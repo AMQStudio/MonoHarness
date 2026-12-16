@@ -118,8 +118,9 @@ pub use state::{
     ARTIFACT_READ_MAX_BYTES, ActorFactsEntry, CoreState, InFlightAction,
     MAX_RECEIPT_ARTIFACT_BYTES, MAX_RECEIPT_ARTIFACTS, MAX_RECENT_TOOL_FINGERPRINTS,
     PendingApprovalEntry, RECEIPT_SPILLOVER_THRESHOLD_BYTES, ReceiptArtifact, ToolCallFingerprint,
-    WakeSnapshotRecord,
+    ToolErrorStreak, WakeSnapshotRecord,
 };
+pub use turn::TurnExitReason;
 pub use working_memory::{
     PlanStep, PlanStepStatus, TouchedArtifact, VerificationEntry, VerificationStatus,
     WorkingMemoryState, WorkingMemoryUpdate, extract_working_memory_update_from_receipt,
@@ -492,6 +493,21 @@ impl<S: Store> Core<S> {
             Vec::new(),
             Some(EventDetail::DeclassGranted { signed_token }),
         );
+        let id = self.store.append(rec.clone())?;
+        if let Some(persisted) = self.store.get(id)? {
+            self.state.apply_event(&persisted);
+        } else {
+            rec.id = id;
+            rec.seq = LogSeq::new(self.state.last_seq.as_u64().saturating_add(1));
+            self.state.apply_event(&rec);
+        }
+        Ok(id)
+    }
+
+    /// Appends a pre-built historical event (e.g., session fork or untrusted external transcript
+    /// import) directly to the append-only store and projects it into [`CoreState`] without
+    /// enqueuing a live reasoning wake.
+    pub fn append_seeded_event(&mut self, mut rec: EventRecord) -> Result<EventId, CoreError> {
         let id = self.store.append(rec.clone())?;
         if let Some(persisted) = self.store.get(id)? {
             self.state.apply_event(&persisted);

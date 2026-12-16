@@ -51,6 +51,63 @@ export interface Session {
   created_at?: string;
   updated_at?: string;
   last_activity_ms?: number;
+  active_schedule_count?: number;
+  has_promise_alert?: boolean;
+  unread_count?: number;
+  manual_title?: boolean;
+  pinned?: boolean;
+}
+
+export interface CustomSkill {
+  slug: string;
+  name: string;
+  description?: string;
+  enabled: boolean;
+  source?: "custom" | "plugin" | (string & {});
+  plugin_id?: string;
+  scope?: string;
+  soul_id?: string;
+  tags?: string[];
+  content: string;
+  updated_at?: string;
+}
+
+export interface LearnedSkill {
+  id: string;
+  title: string;
+  summary?: string;
+  source?: "learned" | (string & {});
+  lifecycle: "Trial" | "Active" | "Stable" | "Retired" | (string & {});
+  success_count?: number;
+  failure_count?: number;
+  success_rate?: number;
+  soul_id?: string;
+  promoted_slug?: string;
+}
+
+export interface SkillsState {
+  custom_skills: CustomSkill[];
+  plugin_skills?: CustomSkill[];
+  learned_skills: LearnedSkill[];
+}
+
+export interface ScheduleJob {
+  id: string;
+  label?: string;
+  title?: string;
+  prompt?: string;
+  place?: string;
+  soul_id?: string;
+  cron?: string;
+  next_due_ms?: number;
+  last_run_ms?: number;
+  status?: string;
+  due_at?: string;
+}
+
+export interface CapabilityUiMeta {
+  activity_label_i18n?: Record<string, string>;
+  completed_label_i18n?: Record<string, string>;
 }
 
 export interface ToolCallInfo {
@@ -60,6 +117,9 @@ export interface ToolCallInfo {
   result?: unknown;
   is_error?: boolean;
   status?: string;
+  plugin_id?: string;
+  activity_label_i18n?: Record<string, string>;
+  completed_label_i18n?: Record<string, string>;
 }
 
 export interface AttachmentInfo {
@@ -71,7 +131,62 @@ export interface AttachmentInfo {
   url?: string;
 }
 
-export type PhaseKind = "reasoning" | "tool_call" | "retry" | "waiting_model" | (string & {});
+export interface MediaDeliveryItem {
+  id?: string;
+  kind: "image" | "video" | "audio" | "voice" | "document" | "interactive_html" | "mermaid" | "svg" | (string & {});
+  path?: string;
+  blob_ref?: string;
+  handle?: string;
+  url?: string;
+  content?: string;
+  filename?: string;
+  mime_type?: string;
+  size_bytes?: number;
+  caption?: string;
+  title?: string;
+  presentation?: "inline" | "dedicated";
+}
+
+export interface BgTaskInfo {
+  id: string;
+  command?: string;
+  status: "running" | "exited" | "killed" | "failed" | string;
+  exit_code?: number;
+  output_preview?: string;
+}
+
+export interface TurnTaskInfo {
+  id: string;
+  title: string;
+  status: "pending" | "in_progress" | "completed" | "failed" | string;
+  detail?: string;
+}
+
+export interface TurnTaskInfo {
+  id: string;
+  title: string;
+  status: "pending" | "in_progress" | "completed" | "failed" | string;
+  detail?: string;
+}
+
+export interface TurnQuestionOption {
+  label: string;
+  description?: string;
+}
+
+export interface TurnQuestionItem {
+  id: string;
+  header: string;
+  question: string;
+  options: TurnQuestionOption[];
+  multiple?: boolean;
+  custom?: boolean;
+  answered?: boolean;
+  dismissed?: boolean;
+  answers?: string[];
+}
+
+export type PhaseKind = "reasoning" | "tool_call" | "retry" | "waiting_model" | "waiting_for_question" | (string & {});
 
 export interface UiMessage {
   id: string;
@@ -83,7 +198,12 @@ export interface UiMessage {
   phase_attempt?: number;
   phase_detail?: string;
   tool_calls?: ToolCallInfo[];
+  bg_tasks?: BgTaskInfo[];
+  tasks?: TurnTaskInfo[];
+  questions?: TurnQuestionItem[];
+  exit_reason?: string;
   attachments?: AttachmentInfo[];
+  media?: MediaDeliveryItem[];
   artifact_ids?: string[];
   /** Source domains backing this answer (grounding pills), when known. */
   sources?: string[];
@@ -305,7 +425,7 @@ export interface Artifact {
   updated_at?: string;
   updated_at_ms?: number;
   pinned?: boolean;
-  origin?: "auto" | "manual";
+  origin?: "auto" | "manual" | "saved";
 }
 
 export interface ProviderInfo {
@@ -360,6 +480,8 @@ export interface PluginInfo {
   icon_url?: string;
   icon_svg?: string;
   assistant_scope?: "all_assistants" | "per_assistant";
+  capabilities?: string[];
+  capability_meta?: Record<string, CapabilityUiMeta>;
   config_schema?: PluginConfigField[];
   managed?: boolean;
   runtime_managed_lifecycle?: boolean;
@@ -383,6 +505,7 @@ export interface MarketplaceEntry {
   assistant_scope?: "all_assistants" | "per_assistant";
   description?: string;
   repo?: string;
+  from_source?: boolean;
   installed?: boolean;
   version?: string;
 }
@@ -435,6 +558,14 @@ export type ChatEvent =
   | { type: "phase"; phase: PhaseKind; tool_name?: string; attempt?: number; detail?: string }
   | { type: "tool_call"; tool_call: ToolCallInfo }
   | { type: "tool_result"; tool_call: ToolCallInfo }
+  | { type: "bg_started"; job_id: string; command?: string; status?: string }
+  | { type: "bg_update"; job_id: string; status?: string; output_preview?: string }
+  | { type: "bg_exited"; job_id: string; status?: string; exit_code?: number; output_preview?: string }
+  | { type: "task_update"; task?: TurnTaskInfo; tasks?: TurnTaskInfo[] }
+  | { type: "question_asked"; question: TurnQuestionItem }
+  | { type: "question_answered"; question_id: string; answers?: string[]; dismissed?: boolean }
+  | { type: "media"; items: MediaDeliveryItem[] }
+  | { type: "turn_exit"; exit_reason: string; detail?: string }
   | { type: "artifact"; artifact: Artifact }
   | { type: "session_title"; place?: string; title: string }
   | { type: "approval_requested"; action_id?: string; soul_id?: string; place?: string; verdict?: string }

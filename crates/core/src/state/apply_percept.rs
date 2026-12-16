@@ -198,6 +198,7 @@ impl CoreState {
             self.consecutive_automated_turns_by_place
                 .insert(percept.place.clone(), 0);
             self.recent_tool_fingerprints.remove(&percept.place);
+            self.recent_tool_errors.remove(&percept.place);
         }
 
         let mut deg_by_actor = BTreeMap::new();

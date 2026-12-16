@@ -49,6 +49,28 @@ pub(super) fn parse_valve_section(
         if let Some(v) = get_opt_bool(valve_tbl, "quiet_hours", "valve.quiet_hours")? {
             cfg.valve.quiet_hours = v;
         }
+        if let Some(s) = get_opt_str(valve_tbl, "quiet_hours_start", "valve.quiet_hours_start")? {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                parse_quiet_hour_str(trimmed).map_err(|_| ConfigError::InvalidValue {
+                    key: "valve.quiet_hours_start".to_owned(),
+                    value: s.clone(),
+                    expected: "HH:MM or hour 0..=23 (e.g. \"22:00\")",
+                })?;
+                cfg.valve.quiet_hours_start = Some(trimmed.to_owned());
+            }
+        }
+        if let Some(s) = get_opt_str(valve_tbl, "quiet_hours_end", "valve.quiet_hours_end")? {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                parse_quiet_hour_str(trimmed).map_err(|_| ConfigError::InvalidValue {
+                    key: "valve.quiet_hours_end".to_owned(),
+                    value: s.clone(),
+                    expected: "HH:MM or hour 0..=23 (e.g. \"06:00\")",
+                })?;
+                cfg.valve.quiet_hours_end = Some(trimmed.to_owned());
+            }
+        }
         if let Some(v) = get_opt_bool(valve_tbl, "proactive_cap", "valve.proactive_cap")? {
             cfg.valve.proactive_cap = v;
         }

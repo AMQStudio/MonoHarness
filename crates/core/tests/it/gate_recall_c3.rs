@@ -410,6 +410,7 @@ fn recall_activation_no_vector_long_gap_faded_links_superseded_importance_and_ca
             byte_len: 512,
             expires_at_ms: Time::from_millis(9_999_999),
             embed_model_ver: "embeddinggemma-2".to_owned(),
+            filename: None,
         }],
         activation: trace_heavy,
         importance: ImportanceInputs::default(),

@@ -1,6 +1,6 @@
 import {
-  Check, ChevronRight, Download, Eye, FileText, Folder, FolderPlus,
-  Loader2, Pencil, RefreshCw, Trash2, Upload, X,
+  Check, ChevronRight, Download, Eye, FileText, Folder, FolderOpen, FolderPlus,
+  Loader2, MessageSquarePlus, Pencil, RefreshCw, Trash2, Upload, X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isMockApi } from "../api/client";
@@ -38,19 +38,25 @@ interface PreviewFileState {
   downloadUrl?: string;
 }
 
+const WORKSPACE_LIST_TIMEOUT_MS = 15_000;
+
 export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: string }) {
   const t = useT();
   const api = useMonoApi();
   const activeSoulId = useStore((s) => s.activeSoulId);
+  const workspaceMutationSeq = useStore((s) => s.workspaceMutationSeq);
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
   const previewWorkspaceFile = useStore((s) => s.previewWorkspaceFile);
   const clearWorkspaceFilePreview = useStore((s) => s.clearWorkspaceFilePreview);
+  const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
+  const addPendingArtifactRef = useStore((s) => s.addPendingArtifactRef);
   const setSettings = useStore((s) => s.setSettings);
   const toast = useStore((s) => s.toast);
 
   const [currentDir, setCurrentDir] = useState("");
   const [entries, setEntries] = useState<WorkspaceFileEntry[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [folderDraft, setFolderDraft] = useState("");
@@ -77,9 +83,17 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
     async (dirPath: string) => {
       const seq = ++loadSeqRef.current;
       setLoading(true);
+      setLoadError(null);
       setUnavailable(false);
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
       try {
-        const res = await api.workspaceListDir(dirPath, activeSoulId ?? undefined, workspacePluginId);
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutId = setTimeout(() => reject(new Error(t.errorTimedOut)), WORKSPACE_LIST_TIMEOUT_MS);
+        });
+        const res = await Promise.race([
+          api.workspaceListDir(dirPath, activeSoulId ?? undefined, workspacePluginId),
+          timeoutPromise,
+        ]);
         if (seq !== loadSeqRef.current) return;
         setEntries(res.entries);
         const normPath = trimSlashes(res.path || "");
@@ -93,20 +107,22 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
           setUnavailable(true);
           setEntries([]);
         } else {
+          setLoadError(msg);
           toast("err", msg);
         }
       } finally {
+        if (timeoutId !== undefined) clearTimeout(timeoutId);
         if (seq === loadSeqRef.current) {
           setLoading(false);
         }
       }
     },
-    [api, activeSoulId, workspacePluginId, toast],
+    [api, activeSoulId, workspacePluginId, toast, t.errorTimedOut],
   );
 
   useEffect(() => {
     void loadDir(currentDir);
-  }, [loadDir, currentDir]);
+  }, [loadDir, currentDir, workspaceMutationSeq]);
 
   async function uploadFiles(files: FileList | File[] | null) {
     if (!files) return;
@@ -322,6 +338,47 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
           <Button
             variant="outline"
             size="xs"
+            data-testid="workspace-save-artifact-btn"
+            onClick={() => {
+              const kind = classifyPreviewKind(previewFile.name, previewFile.mime);
+              const artifactKind =
+                kind === "html" ? "html"
+                  : kind === "svg" ? "svg"
+                    : kind === "mermaid" ? "mermaid"
+                      : kind === "markdown" ? "markdown"
+                        : "code";
+              let content = `Workspace deliverable: \`${previewFile.path}\``;
+              if (previewFile.contentBase64 && (kind === "html" || kind === "svg" || kind === "mermaid" || kind === "markdown" || kind === "code" || kind === "csv" || kind === "json")) {
+                try {
+                  content = new TextDecoder("utf-8", { fatal: false }).decode(base64ToUint8Array(previewFile.contentBase64));
+                } catch { /* fallback to reference */ }
+              }
+              void createArtifactFromCode(content, artifactKind, previewFile.name, { open: true, origin: "saved" });
+            }}
+          >
+            <FolderOpen className="size-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">{t.saveToArtifacts}</span>
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            data-testid="artifact-attach-to-chat"
+            aria-label={`${t.attachToPrompt}: ${previewFile.name}`}
+            onClick={() => {
+              addPendingArtifactRef({
+                id: previewFile.path,
+                title: previewFile.name,
+                kind: classifyPreviewKind(previewFile.name, previewFile.mime),
+              });
+              toast("ok", t.attachToPrompt);
+            }}
+          >
+            <MessageSquarePlus className="size-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">{t.attachToPrompt}</span>
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
             onClick={() =>
               void handleDownload({
                 name: previewFile.name,
@@ -480,6 +537,19 @@ export function WorkspaceFilesPanel({ workspacePluginId }: { workspacePluginId: 
           <div className="flex items-center justify-center py-8 text-xs text-mutedfg">
             <Loader2 className="mr-2 size-4 animate-spin" aria-hidden="true" />
             {t.loading}
+          </div>
+        ) : loadError && entries.length === 0 ? (
+          <div
+            role="alert"
+            data-testid="workspace-files-error"
+            className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-err/40 bg-err/10 p-6 text-center"
+          >
+            <p className="text-xs font-medium text-fg">{t.filesLoadError}</p>
+            <p className="max-w-xs text-[11px] text-fg2">{loadError}</p>
+            <Button type="button" size="xs" variant="outline" onClick={() => void loadDir(currentDir)}>
+              <RefreshCw className="size-3" aria-hidden="true" />
+              {t.retry}
+            </Button>
           </div>
         ) : entries.length === 0 ? (
           <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-borderstrong bg-surface2/40 p-6 text-center">

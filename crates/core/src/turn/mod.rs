@@ -14,4 +14,5 @@ pub(crate) use sleep_and_beliefs::{
     apply_gist_verification_verdict, execute_hard_forget_in_core, record_belief_event,
     record_cited_outcome_events, record_convention_event, run_sleep_if_due,
 };
+pub use step::TurnExitReason;
 pub(crate) use step::execute_turn;

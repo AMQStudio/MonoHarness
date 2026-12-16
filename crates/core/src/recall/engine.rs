@@ -351,16 +351,42 @@ pub fn run_recall<S: Store>(
             for (eid, _) in scored_fallback {
                 candidate_ids.insert(eid);
             }
-        } else if query.query_embeddings.is_empty()
-            && query.query_event_id.is_none()
-            && explicit_query_str.is_none()
-            && candidate_ids.is_empty()
-        {
+        }
+        if candidate_ids.is_empty() && query.query_embeddings.is_empty() {
+            let mut q_tokens: BTreeSet<String> = explicit_query_str
+                .as_deref()
+                .map(|s| {
+                    s.split(|c: char| !c.is_alphanumeric())
+                        .filter(|t| t.len() >= 2)
+                        .map(str::to_lowercase)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if q_tokens.is_empty()
+                && let Some(qid) = query.query_event_id
+                && let Some(qe) = state.memory_entries.get(&qid)
+            {
+                for c in &qe.concepts {
+                    let lc = c.to_lowercase();
+                    if lc.len() >= 2 {
+                        q_tokens.insert(lc);
+                    }
+                }
+            }
             let cap = vec_limit.max(query.limit.max(1));
             let mut scored_fallback: Vec<(EventId, f64)> = vis
                 .iter()
                 .filter_map(|eid| {
+                    if Some(*eid) == query.query_event_id {
+                        return None;
+                    }
                     let e = state.memory_entries.get(eid)?;
+                    if e.erased
+                        || (query.time_mode == RecallTimeMode::CurrentOnly
+                            && e.superseded_by.is_some())
+                    {
+                        return None;
+                    }
                     if let Some(ref pf) = query.place_filter
                         && &e.place != pf
                     {
@@ -371,7 +397,16 @@ pub fn run_recall<S: Store>(
                     {
                         return None;
                     }
-                    Some((*eid, e.activation.base_level(now_ms, DEFAULT_PETROV_D)))
+                    let lex_hits = if q_tokens.is_empty() {
+                        0usize
+                    } else {
+                        e.concepts
+                            .iter()
+                            .filter(|c| q_tokens.contains(&c.to_lowercase()))
+                            .count()
+                    };
+                    let score = (lex_hits as f64) * 2.0 + e.activation.base_level(now_ms, DEFAULT_PETROV_D);
+                    Some((*eid, score))
                 })
                 .collect();
             let cmp_fb = |a: &(EventId, f64), b: &(EventId, f64)| {

@@ -15,7 +15,7 @@ pub use migrate::{LegacyMigration, migrate_legacy_provider_files};
 use std::path::{Path, PathBuf};
 
 use monoharness_protocol::{ActorId, BodyId, CURRENT_PROTOCOL_VERSION, PlaceId, ProtocolVersion};
-use monoharness_reason::{EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER, ProviderSecrets};
+use monoharness_reason::ProviderSecrets;
 use monoharness_store::{ConfigLoadError, LoadedCoreConfig, load_core_config_or_default};
 use monoharness_valve::{ApprovalMode, PlaceAccessRule, RbacConfig, RoleDefinition, RoleTier};
 use schemars::JsonSchema;
@@ -497,6 +497,14 @@ pub struct ValveSectionConfig {
     /// Holds non-urgent outbound notifications during quiet hours (for example 23:00-07:00).
     #[schemars(extend("x-subsection" = "Rule Toggles", "x-tier" = "primary", "x-apply" = "live"))]
     pub quiet_hours: bool,
+    /// # Quiet Hours Start
+    /// Local start hour (HH:MM or 0-23, e.g. "22:00") for quiet hours enforcement.
+    #[schemars(extend("x-subsection" = "Rule Toggles", "x-apply" = "live", "x-optional" = true))]
+    pub quiet_hours_start: Option<String>,
+    /// # Quiet Hours End
+    /// Local end hour (HH:MM or 0-23, e.g. "06:00") for quiet hours enforcement.
+    #[schemars(extend("x-subsection" = "Rule Toggles", "x-apply" = "live", "x-optional" = true))]
+    pub quiet_hours_end: Option<String>,
     /// # Daily Proactive Cap
     /// Caps unsolicited proactive notifications per day.
     #[schemars(extend("x-subsection" = "Rule Toggles", "x-tier" = "primary", "x-apply" = "live"))]
@@ -518,6 +526,46 @@ impl ValveSectionConfig {
             proactive_cap: self.proactive_cap,
         }
     }
+
+    /// Parses optional `quiet_hours_start` (`"HH:MM"` or `"HH"`) into a `0..=23` hour.
+    #[must_use]
+    pub fn quiet_start_hour(&self) -> Option<u8> {
+        self.quiet_hours_start
+            .as_deref()
+            .and_then(|s| parse_quiet_hour_str(s).ok())
+    }
+
+    /// Parses optional `quiet_hours_end` (`"HH:MM"` or `"HH"`) into a `0..=23` hour.
+    #[must_use]
+    pub fn quiet_end_hour(&self) -> Option<u8> {
+        self.quiet_hours_end
+            .as_deref()
+            .and_then(|s| parse_quiet_hour_str(s).ok())
+    }
+}
+
+/// Parses `"22"`, `"22:00"`, `"06:30"` into hour `0..=23`.
+pub(crate) fn parse_quiet_hour_str(raw: &str) -> Result<u8, String> {
+    let trimmed = raw.trim();
+    let (h_str, m_str) = match trimmed.split_once(':') {
+        Some((h, m)) => (h.trim(), Some(m.trim())),
+        None => (trimmed, None),
+    };
+    let hour: u8 = h_str
+        .parse()
+        .map_err(|_| format!("invalid hour '{trimmed}' (expected HH:MM or 0..=23)"))?;
+    if hour > 23 {
+        return Err(format!("hour out of range in '{trimmed}' (expected 0..=23)"));
+    }
+    if let Some(m) = m_str {
+        let min: u8 = m
+            .parse()
+            .map_err(|_| format!("invalid minute in '{trimmed}' (expected HH:MM)"))?;
+        if min > 59 {
+            return Err(format!("minute out of range in '{trimmed}' (expected 00..=59)"));
+        }
+    }
+    Ok(hour)
 }
 
 impl Default for ValveSectionConfig {
@@ -534,6 +582,8 @@ impl Default for ValveSectionConfig {
             budget_guard: toggles.budget_guard,
             chain_brake: toggles.chain_brake,
             quiet_hours: toggles.quiet_hours,
+            quiet_hours_start: None,
+            quiet_hours_end: None,
             proactive_cap: toggles.proactive_cap,
         }
     }
@@ -690,9 +740,9 @@ pub struct EmbedConfig {
 impl Default for EmbedConfig {
     fn default() -> Self {
         Self {
-            backend: EmbedBackendKind::None,
-            model_ver: EMBEDDING_GEMMA_2_VER.to_owned(),
-            dim_d: EMBEDDING_GEMMA_2_DIM,
+            backend: EmbedBackendKind::Hash,
+            model_ver: "hash-blake3-v1".to_owned(),
+            dim_d: 256,
             timeout_ms: 2_000,
             model_path: None,
             endpoint_url: None,

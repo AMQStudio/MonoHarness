@@ -330,6 +330,7 @@ proptest! {
                                 result: None,
                                 is_error: false,
                                 status: Some("running".to_owned()),
+                                ..TurnToolCall::default()
                             },
                         );
                         let outcome = if is_error { "failed" } else { "ok" };

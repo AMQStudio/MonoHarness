@@ -2017,8 +2017,9 @@ impl SoulRegistry {
             .collect()
     }
 
-    /// `(read_categories, write)` for shared user memory. Absent config ⇒
-    /// least-privilege default: read profile+preference, no write.
+    /// `(read_categories, write)` for shared user memory. Absent config defaults to all
+    /// standard categories + write enabled so cross-soul user facts work out of the box;
+    /// explicit `config.user_memory` entries override with strict least-privilege filters.
     pub fn user_memory_access(&self, soul_id: &str) -> (Vec<String>, bool) {
         match self
             .souls
@@ -2039,7 +2040,15 @@ impl SoulRegistry {
                 let write = map.get("write").and_then(Value::as_bool).unwrap_or(false);
                 (read, write)
             }
-            _ => (vec!["profile".to_owned(), "preference".to_owned()], false),
+            _ => (
+                vec![
+                    "profile".to_owned(),
+                    "preference".to_owned(),
+                    "fact".to_owned(),
+                    "context".to_owned(),
+                ],
+                true,
+            ),
         }
     }
 

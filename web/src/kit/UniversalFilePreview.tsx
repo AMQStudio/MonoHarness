@@ -1,5 +1,5 @@
 import {
-  Download, ExternalLink, File as FileIcon, Loader2, Music, ZoomIn, ZoomOut,
+  Download, ExternalLink, File as FileIcon, Loader2, Music, RotateCcw, ZoomIn, ZoomOut,
 } from "lucide-react";
 import { Component, Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
@@ -196,6 +196,8 @@ export function UniversalFilePreview({
   const [fetchedBytes, setFetchedBytes] = useState<Uint8Array<ArrayBuffer> | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [fetching, setFetching] = useState(false);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [mediaNonce, setMediaNonce] = useState(0);
 
   const inlineBytes = useMemo<Uint8Array<ArrayBuffer> | null>(() => {
     if (bytes) return bytes;
@@ -269,6 +271,10 @@ export function UniversalFilePreview({
   }, [kind, streamUrl, effectiveBytes, mime]);
 
   const mediaUrl = streamUrl || blobUrl;
+
+  useEffect(() => {
+    setMediaError(null);
+  }, [mediaUrl, kind]);
 
   const resolvedText = useMemo(() => {
     if (textContent !== undefined) return textContent;
@@ -351,11 +357,49 @@ export function UniversalFilePreview({
     );
   }
 
+  const mediaErrorCard = mediaError ? (
+    <div
+      role="alert"
+      data-testid="universal-media-error"
+      className="flex w-full max-w-md flex-col items-center gap-2 rounded-xl border border-err/40 bg-err/10 p-4 text-center"
+    >
+      <p className="text-xs font-medium text-fg">{mediaError}</p>
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={() => {
+            setMediaError(null);
+            setMediaNonce((n) => n + 1);
+          }}
+        >
+          <RotateCcw className="size-3" aria-hidden="true" />
+          {t.retry}
+        </Button>
+        <Button type="button" size="xs" variant="outline" onClick={triggerDownload}>
+          <Download className="size-3" aria-hidden="true" />
+          {t.download}
+        </Button>
+      </div>
+    </div>
+  ) : null;
+
   if (kind === "video") {
     return (
       <div className={cn("flex flex-col items-center gap-3 p-4", className)} data-testid="universal-video-preview">
-        {mediaUrl ? (
-          <video controls playsInline src={mediaUrl} className="max-h-[65vh] w-full rounded-xl border border-border bg-black" />
+        {mediaErrorCard ? (
+          mediaErrorCard
+        ) : mediaUrl ? (
+          <video
+            key={`${mediaUrl}-${mediaNonce}`}
+            controls
+            playsInline
+            src={mediaUrl}
+            onError={() => setMediaError(t.mediaLoadError)}
+            onStalled={() => setMediaError(t.mediaLoadError)}
+            className="max-h-[65vh] w-full rounded-xl border border-border bg-black"
+          />
         ) : (
           fallbackCard
         )}
@@ -377,7 +421,18 @@ export function UniversalFilePreview({
               {sizeBytes != null ? ` · ${formatBytes(sizeBytes)}` : ""}
             </p>
           </div>
-          {mediaUrl ? <audio controls src={mediaUrl} className="w-full" /> : null}
+          {mediaErrorCard ? (
+            mediaErrorCard
+          ) : mediaUrl ? (
+            <audio
+              key={`${mediaUrl}-${mediaNonce}`}
+              controls
+              src={mediaUrl}
+              onError={() => setMediaError(t.mediaLoadError)}
+              onStalled={() => setMediaError(t.mediaLoadError)}
+              className="w-full"
+            />
+          ) : null}
         </div>
       </div>
     );

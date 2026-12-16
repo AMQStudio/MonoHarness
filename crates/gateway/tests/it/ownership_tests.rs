@@ -880,7 +880,7 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
     let report = owner
         .config_apply(&json!({
             "runtime": { "action_timeout_ms": 45_000 },
-            "embed": { "backend": "hash" },
+            "embed": { "backend": "none" },
             "soul": { "seed": 42 },
             "identity": { "link_challenge_ttl_s": 300 }
         }))
@@ -1517,7 +1517,7 @@ async fn config_schema_rpc_roundtrips_and_matches_reload_restart_required_parity
             json!({
                 "patch": {
                     "runtime": { "action_timeout_ms": 42_000 },
-                    "embed": { "backend": "hash" }
+                    "embed": { "backend": "none" }
                 }
             }),
         )

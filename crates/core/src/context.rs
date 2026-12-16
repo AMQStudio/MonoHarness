@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use monoharness_protocol::{
     ActorId, AttachmentHandle, Audience, CapabilityDescriptor, CapabilityId, CapabilitySchemaHash,
     DomainId, EventId, ExpectKind, OpaquePayload, OriginActor, OwnerSigned, PlaceId,
-    ProtocolVersion, TaggedEmbedding, Taint, Time, VisibleScope, sort_capabilities,
+    ProtocolVersion, TaggedEmbedding, Taint, Time, VisibleScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -381,7 +381,7 @@ pub fn select_tools_for_context_with_ucb(
     budget: ToolSelectionBudget,
 ) -> SelectedToolSet {
     let mut active_cap_hashes: BTreeMap<&CapabilityId, &CapabilitySchemaHash> = BTreeMap::new();
-    let mut static_candidates: Vec<CapabilityDescriptor> = Vec::new();
+    let mut static_entries: Vec<&CapabilityCatalogEntry> = Vec::new();
     let mut dynamic_candidates: Vec<&CapabilityCatalogEntry> = Vec::new();
     let mut excluded_hidden_items = 0usize;
 
@@ -401,37 +401,48 @@ pub fn select_tools_for_context_with_ucb(
         active_cap_hashes.insert(&cap.descriptor.id, &cap.descriptor.capability_schema_hash);
         let is_pinned_static = cap.descriptor.flags.pin_static_core;
         if (cap.is_static_core && cap.owner_signed) || is_pinned_static {
-            let mut desc = cap.descriptor.clone();
-            desc.places.sort();
-            desc.places.dedup();
-            static_candidates.push(desc);
+            static_entries.push(cap);
         } else {
             dynamic_candidates.push(cap);
         }
     }
 
-    sort_capabilities(&mut static_candidates);
-    // Guarantee `pin_static_core` capabilities survive static_core truncation even if other static tools exist.
+    static_entries.sort_by(|a, b| {
+        b.descriptor
+            .flags
+            .pin_static_core
+            .cmp(&a.descriptor.flags.pin_static_core)
+            .then_with(|| a.descriptor.id.cmp(&b.descriptor.id))
+            .then_with(|| {
+                a.descriptor
+                    .capability_schema_hash
+                    .cmp(&b.descriptor.capability_schema_hash)
+            })
+    });
     let cap_limit = budget.max_static_core.min(4);
-    if static_candidates.len() > cap_limit && cap_limit > 0 {
-        let mut pinned = Vec::new();
-        let mut rest = Vec::new();
-        for c in static_candidates {
-            if c.flags.pin_static_core {
-                pinned.push(c);
-            } else {
-                rest.push(c);
-            }
+    let mut static_candidates: Vec<CapabilityDescriptor> = Vec::with_capacity(cap_limit);
+    for (idx, cap) in static_entries.into_iter().enumerate() {
+        if idx < cap_limit {
+            let mut desc = cap.descriptor.clone();
+            desc.places.sort();
+            desc.places.dedup();
+            static_candidates.push(desc);
+        } else {
+            // Preserve evicted static/pinned tools (e.g. workspace.run) in dynamic Tool RAG
+            // rather than dropping them completely when >4 static tools exist.
+            dynamic_candidates.push(cap);
         }
-        pinned.extend(rest);
-        static_candidates = pinned;
     }
-    static_candidates.truncate(cap_limit);
 
     let norm_terms = normalize_tokens(query_terms);
-    let mut scored_caps: Vec<(f64, &CapabilityCatalogEntry)> = dynamic_candidates
+    let mut scored_caps: Vec<(bool, f64, &CapabilityCatalogEntry)> = dynamic_candidates
         .iter()
         .map(|cap| {
+            let place_eligible = cap.descriptor.places.is_empty()
+                || visible_scope
+                    .target_place
+                    .as_ref()
+                    .is_none_or(|p| cap.descriptor.places.contains(p));
             let text_score = bm25_like_score(
                 &norm_terms,
                 cap.descriptor.id.as_str(),
@@ -442,24 +453,30 @@ pub fn select_tools_for_context_with_ucb(
                 .as_ref()
                 .and_then(|emb| max_matching_cosine(query_embeddings, core::slice::from_ref(emb)))
                 .map_or(0.0, |c| c.max(0.0));
-            let score = 0.5 * text_score + 0.5 * vec_score;
-            (score, *cap)
+            let pin_bonus = if cap.descriptor.flags.pin_static_core {
+                0.25
+            } else {
+                0.0
+            };
+            let score = 0.5 * text_score + 0.5 * vec_score + pin_bonus;
+            (place_eligible, score, *cap)
         })
         .collect();
     scored_caps.sort_by(|a, b| {
-        b.0.total_cmp(&a.0)
-            .then_with(|| a.1.descriptor.id.cmp(&b.1.descriptor.id))
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| a.2.descriptor.id.cmp(&b.2.descriptor.id))
             .then_with(|| {
-                a.1.descriptor
+                a.2.descriptor
                     .capability_schema_hash
-                    .cmp(&b.1.descriptor.capability_schema_hash)
+                    .cmp(&b.2.descriptor.capability_schema_hash)
             })
     });
 
     let mut dynamic_caps: Vec<CapabilityDescriptor> = scored_caps
         .into_iter()
         .take(budget.k_cap)
-        .map(|(_, c)| c.descriptor.clone())
+        .map(|(_, _, c)| c.descriptor.clone())
         .collect();
     // Maintain deterministic capability metadata canonicalization on the selected set?
     // Keep ranked order or sorted? Capability descriptors have sorted places.

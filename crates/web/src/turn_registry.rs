@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::response::sse::Event;
@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 use crate::sse::sse_event;
+use crate::working_context::{BgTaskSummary, TurnQuestionItem, WorkingTask};
 
 /// Retention duration for completed/failed turn tombstones so reloads and
 /// late re-attach requests still observe the terminal snapshot.
@@ -124,7 +125,7 @@ fn is_false(b: &bool) -> bool {
 }
 
 /// Recorded tool invocation captured during a turn for reload persistence.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TurnToolCall {
     pub id: String,
     pub name: String,
@@ -136,11 +137,17 @@ pub struct TurnToolCall {
     pub is_error: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_label_i18n: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_label_i18n: Option<BTreeMap<String, String>>,
 }
 
 /// Persisted per-turn trace (thinking, tool calls, timing, and terminal error)
 /// stored atomically in `<data_dir>/web_turn_traces.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TurnTrace {
     pub turn_id: String,
     pub user_text: String,
@@ -150,6 +157,12 @@ pub struct TurnTrace {
     pub reasoning: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<TurnToolCall>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bg_tasks: Vec<BgTaskSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<WorkingTask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_reason: Option<String>,
     pub started_at: u64,
     pub finished_at: u64,
     pub duration_ms: u64,
@@ -200,11 +213,52 @@ pub enum TurnEvent {
     Delta {
         text: String,
     },
+    Media {
+        attachments: Vec<Value>,
+        caption: Option<String>,
+    },
     ApprovalRequested {
         action_id: Option<String>,
         soul_id: String,
         place: String,
         verdict: Option<String>,
+    },
+    ToolCall {
+        tool_call: TurnToolCall,
+    },
+    ToolResult {
+        tool_call: TurnToolCall,
+    },
+    BgStarted {
+        job_id: String,
+        command: Option<String>,
+        status: Option<String>,
+    },
+    BgUpdate {
+        job_id: String,
+        status: Option<String>,
+        output_preview: Option<String>,
+    },
+    BgExited {
+        job_id: String,
+        status: Option<String>,
+        exit_code: Option<i32>,
+        output_preview: Option<String>,
+    },
+    TaskUpdate {
+        tasks: Vec<WorkingTask>,
+    },
+    QuestionAsked {
+        question: TurnQuestionItem,
+    },
+    QuestionAnswered {
+        id: String,
+        dismissed: bool,
+        answers: Option<Vec<String>>,
+    },
+    TurnExit {
+        exit_reason: String,
+        detail: Option<String>,
     },
     Error {
         payload: Value,
@@ -243,6 +297,19 @@ impl TurnEvent {
                 sse_event("reasoning", &json!({ "type": "reasoning", "text": text }))
             }
             Self::Delta { text } => sse_event("delta", &json!({ "type": "delta", "text": text })),
+            Self::Media {
+                attachments,
+                caption,
+            } => {
+                let mut obj = json!({
+                    "type": "media",
+                    "attachments": attachments,
+                });
+                if let Some(c) = caption {
+                    obj["caption"] = json!(c);
+                }
+                sse_event("media", &obj)
+            }
             Self::ApprovalRequested {
                 action_id,
                 soul_id,
@@ -261,6 +328,96 @@ impl TurnEvent {
                     obj["verdict"] = json!(v);
                 }
                 sse_event("approval_requested", &obj)
+            }
+            Self::ToolCall { tool_call } => sse_event(
+                "tool_call",
+                &json!({ "type": "tool_call", "tool_call": tool_call }),
+            ),
+            Self::ToolResult { tool_call } => sse_event(
+                "tool_result",
+                &json!({ "type": "tool_result", "tool_call": tool_call }),
+            ),
+            Self::BgStarted {
+                job_id,
+                command,
+                status,
+            } => {
+                let mut obj = json!({ "type": "bg_started", "job_id": job_id });
+                if let Some(cmd) = command {
+                    obj["command"] = json!(cmd);
+                }
+                if let Some(st) = status {
+                    obj["status"] = json!(st);
+                }
+                sse_event("bg_started", &obj)
+            }
+            Self::BgUpdate {
+                job_id,
+                status,
+                output_preview,
+            } => {
+                let mut obj = json!({ "type": "bg_update", "job_id": job_id });
+                if let Some(st) = status {
+                    obj["status"] = json!(st);
+                }
+                if let Some(out) = output_preview {
+                    obj["output_preview"] = json!(out);
+                }
+                sse_event("bg_update", &obj)
+            }
+            Self::BgExited {
+                job_id,
+                status,
+                exit_code,
+                output_preview,
+            } => {
+                let mut obj = json!({ "type": "bg_exited", "job_id": job_id });
+                if let Some(st) = status {
+                    obj["status"] = json!(st);
+                }
+                if let Some(code) = exit_code {
+                    obj["exit_code"] = json!(code);
+                }
+                if let Some(out) = output_preview {
+                    obj["output_preview"] = json!(out);
+                }
+                sse_event("bg_exited", &obj)
+            }
+            Self::TaskUpdate { tasks } => sse_event(
+                "task_update",
+                &json!({ "type": "task_update", "tasks": tasks }),
+            ),
+            Self::QuestionAsked { question } => {
+                let mut obj = serde_json::to_value(question).unwrap_or_else(|_| json!({}));
+                if let Some(m) = obj.as_object_mut() {
+                    m.insert("type".to_owned(), json!("question_asked"));
+                }
+                sse_event("question_asked", &obj)
+            }
+            Self::QuestionAnswered {
+                id,
+                dismissed,
+                answers,
+            } => {
+                let mut obj = json!({
+                    "type": "question_answered",
+                    "id": id,
+                    "dismissed": dismissed,
+                });
+                if let Some(ans) = answers {
+                    obj["answers"] = json!(ans);
+                }
+                sse_event("question_answered", &obj)
+            }
+            Self::TurnExit {
+                exit_reason,
+                detail,
+            } => {
+                let mut obj = json!({ "type": "turn_exit", "exit_reason": exit_reason });
+                if let Some(d) = detail {
+                    obj["detail"] = json!(d);
+                }
+                sse_event("turn_exit", &obj)
             }
             Self::Error { payload } => sse_event("error", payload),
             Self::Done { ok } => sse_event("done", &json!({ "type": "done", "ok": ok })),
@@ -293,7 +450,11 @@ struct TurnRecord {
     phase: Option<TurnPhase>,
     thinking_chunks: Vec<String>,
     tool_calls: Vec<TurnToolCall>,
+    bg_tasks: BTreeMap<String, BgTaskSummary>,
+    tasks: Vec<WorkingTask>,
+    exit_reason: Option<String>,
     draft_text: String,
+    media: Vec<Value>,
     session_title: Option<String>,
     error: Option<Value>,
     status: TurnStatus,
@@ -351,6 +512,9 @@ impl TurnRecord {
             assistant_text: self.draft_text.clone(),
             reasoning: join_reasoning_chunks(&self.thinking_chunks),
             tool_calls: self.tool_calls.clone(),
+            bg_tasks: self.bg_tasks.values().cloned().collect(),
+            tasks: self.tasks.clone(),
+            exit_reason: self.exit_reason.clone(),
             started_at: self.started_at_ms,
             finished_at,
             duration_ms: finished_at.saturating_sub(self.started_at_ms),
@@ -369,10 +533,14 @@ struct RegistryInner {
     traces: BTreeMap<String, Vec<TurnTrace>>,
 }
 
+type PlaceGate = Arc<tokio::sync::Mutex<()>>;
+type PlaceGateMap = HashMap<(String, String), PlaceGate>;
+
 /// In-memory registry of active (and recently finished tombstone) chat turns
 /// keyed by `(soul_id, place)`, with atomic per-place trace persistence.
 pub struct ActiveTurnRegistry {
     inner: Mutex<RegistryInner>,
+    place_gates: Mutex<PlaceGateMap>,
     global_tx: broadcast::Sender<Value>,
     tombstone_ttl: Duration,
     traces_path: Option<PathBuf>,
@@ -426,6 +594,7 @@ impl ActiveTurnRegistry {
                 next_seq: 0,
                 traces: BTreeMap::new(),
             }),
+            place_gates: Mutex::new(HashMap::new()),
             global_tx,
             tombstone_ttl,
             traces_path: None,
@@ -446,6 +615,7 @@ impl ActiveTurnRegistry {
                 next_seq: 0,
                 traces,
             }),
+            place_gates: Mutex::new(HashMap::new()),
             global_tx,
             tombstone_ttl: TOMBSTONE_TTL,
             traces_path: Some(traces_path),
@@ -468,6 +638,18 @@ impl ActiveTurnRegistry {
                 inner.by_id.remove(&removed.turn_id);
             }
         }
+    }
+
+    /// Returns the per-`(soul_id, place)` FIFO admission gate used to serialize overlapping
+    /// turns at the same place without dropping or clobbering queued user inputs.
+    #[must_use]
+    pub fn place_gate(&self, soul_id: &str, place: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut gates = self.place_gates.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            gates
+                .entry((soul_id.to_owned(), place.to_owned()))
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
     }
 
     /// Registers a new running turn for `(soul_id, place)`, returning its
@@ -524,7 +706,11 @@ impl ActiveTurnRegistry {
             }),
             thinking_chunks: Vec::new(),
             tool_calls: Vec::new(),
+            bg_tasks: BTreeMap::new(),
+            tasks: Vec::new(),
+            exit_reason: None,
             draft_text: String::new(),
+            media: Vec::new(),
             session_title: auto_title,
             error: None,
             status: TurnStatus::Running,
@@ -547,37 +733,30 @@ impl ActiveTurnRegistry {
         (turn_id, rx)
     }
 
-    /// Records a tool call observed during `turn_id`.
-    pub fn record_tool_call(&self, turn_id: &str, tc: TurnToolCall) {
+    /// Records a tool call observed during `turn_id`, returning the stored record.
+    pub fn record_tool_call(&self, turn_id: &str, tc: TurnToolCall) -> Option<TurnToolCall> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(key) = inner.by_id.get(turn_id).cloned() else {
-            return;
-        };
-        let Some(rec) = inner.turns.get_mut(&key) else {
-            return;
-        };
+        let key = inner.by_id.get(turn_id).cloned()?;
+        let rec = inner.turns.get_mut(&key)?;
         if let Some(existing) = rec.tool_calls.iter_mut().find(|x| x.id == tc.id) {
-            *existing = tc;
+            *existing = tc.clone();
         } else {
-            rec.tool_calls.push(tc);
+            rec.tool_calls.push(tc.clone());
         }
+        Some(tc)
     }
 
-    /// Updates the matching (or latest) tool call with a settlement receipt.
+    /// Updates the matching (or latest) tool call with a settlement receipt, returning the updated record.
     pub fn update_tool_receipt(
         &self,
         turn_id: &str,
         action_id: Option<&str>,
         outcome: &str,
         result: Option<Value>,
-    ) {
+    ) -> Option<TurnToolCall> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(key) = inner.by_id.get(turn_id).cloned() else {
-            return;
-        };
-        let Some(rec) = inner.turns.get_mut(&key) else {
-            return;
-        };
+        let key = inner.by_id.get(turn_id).cloned()?;
+        let rec = inner.turns.get_mut(&key)?;
         let target = if let Some(aid) = action_id {
             rec.tool_calls.iter_mut().find(|x| x.id == aid)
         } else {
@@ -590,11 +769,69 @@ impl ActiveTurnRegistry {
             if result.is_some() {
                 tc.result = result;
             }
+            Some(tc.clone())
+        } else {
+            None
         }
     }
 
     /// Cancels and removes any still-running turn on `(soul_id, place)` so a
     /// retry/regenerate starts cleanly without a stale driver overwriting it.
+    /// Returns `true` while `turn_id` is still registered and running (not cancelled/finished).
+    #[must_use]
+    pub fn contains_running(&self, turn_id: &str) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .by_id
+            .get(turn_id)
+            .and_then(|k| inner.turns.get(k))
+            .is_some_and(|r| r.status == TurnStatus::Running)
+    }
+
+    /// Notifies any active running turn at `(soul_id, place)` that a held approval was resolved
+    /// so the UI immediately transitions from `approval_wait` to `tool_call` / `waiting_model`.
+    pub fn notify_approval_resolved(&self, soul_id: &str, place: &str, approved: bool) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let phase_str = if approved { "tool_call" } else { "waiting_model" };
+        let phase = TurnPhase {
+            phase: phase_str.to_owned(),
+            tool_name: None,
+            attempt: None,
+            detail: Some(if approved {
+                "Approval granted; executing action".to_owned()
+            } else {
+                "Approval denied; resuming reply".to_owned()
+            }),
+        };
+        let exact_match = inner.turns.iter().any(|((sid, p), rec)| {
+            rec.status == TurnStatus::Running && sid == soul_id && p == place
+        });
+        for ((sid, p), rec) in &mut inner.turns {
+            if rec.status != TurnStatus::Running {
+                continue;
+            }
+            let matches = if exact_match {
+                sid == soul_id && p == place
+            } else {
+                p == place
+                    || (sid == soul_id
+                        && rec
+                            .phase
+                            .as_ref()
+                            .is_some_and(|ph| ph.phase == "approval_wait"))
+            };
+            if matches {
+                rec.phase = Some(phase.clone());
+                let _ = rec.tx.send(TurnEvent::Phase {
+                    phase: phase.phase.clone(),
+                    tool_name: None,
+                    attempt: None,
+                    detail: phase.detail.clone(),
+                });
+            }
+        }
+    }
+
     pub fn cancel_active_for_place(&self, soul_id: &str, place: &str) -> bool {
         let removed = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -677,6 +914,9 @@ impl ActiveTurnRegistry {
                     TurnEvent::Delta { text } => {
                         rec.draft_text.push_str(text);
                     }
+                    TurnEvent::Media { attachments, .. } => {
+                        rec.media.extend(attachments.iter().cloned());
+                    }
                     TurnEvent::ApprovalRequested {
                         action_id,
                         soul_id,
@@ -696,6 +936,76 @@ impl ActiveTurnRegistry {
                             payload["verdict"] = json!(v);
                         }
                         global_ev = Some(payload);
+                    }
+                    TurnEvent::ToolCall { .. }
+                    | TurnEvent::ToolResult { .. }
+                    | TurnEvent::QuestionAsked { .. }
+                    | TurnEvent::QuestionAnswered { .. } => {}
+                    TurnEvent::BgStarted {
+                        job_id,
+                        command,
+                        status,
+                    } => {
+                        rec.bg_tasks.insert(
+                            job_id.clone(),
+                            BgTaskSummary {
+                                job_id: job_id.clone(),
+                                command: command.clone(),
+                                status: status.clone().unwrap_or_else(|| "running".to_owned()),
+                                exit_code: None,
+                                output_preview: None,
+                            },
+                        );
+                    }
+                    TurnEvent::BgUpdate {
+                        job_id,
+                        status,
+                        output_preview,
+                    } => {
+                        let entry = rec.bg_tasks.entry(job_id.clone()).or_insert_with(|| {
+                            BgTaskSummary {
+                                job_id: job_id.clone(),
+                                command: None,
+                                status: "running".to_owned(),
+                                exit_code: None,
+                                output_preview: None,
+                            }
+                        });
+                        if let Some(st) = status {
+                            entry.status = st.clone();
+                        }
+                        if let Some(prev) = output_preview {
+                            entry.output_preview = Some(prev.clone());
+                        }
+                    }
+                    TurnEvent::BgExited {
+                        job_id,
+                        status,
+                        exit_code,
+                        output_preview,
+                    } => {
+                        let entry = rec.bg_tasks.entry(job_id.clone()).or_insert_with(|| {
+                            BgTaskSummary {
+                                job_id: job_id.clone(),
+                                command: None,
+                                status: "exited".to_owned(),
+                                exit_code: *exit_code,
+                                output_preview: None,
+                            }
+                        });
+                        entry.status = status.clone().unwrap_or_else(|| "exited".to_owned());
+                        if exit_code.is_some() {
+                            entry.exit_code = *exit_code;
+                        }
+                        if let Some(prev) = output_preview {
+                            entry.output_preview = Some(prev.clone());
+                        }
+                    }
+                    TurnEvent::TaskUpdate { tasks } => {
+                        rec.tasks = tasks.clone();
+                    }
+                    TurnEvent::TurnExit { exit_reason, .. } => {
+                        rec.exit_reason = Some(exit_reason.clone());
                     }
                     TurnEvent::Error { payload } => {
                         rec.error = Some(payload.clone());
@@ -823,9 +1133,35 @@ impl ActiveTurnRegistry {
                 text: join_reasoning_chunks(&rec.thinking_chunks),
             });
         }
+        for tc in &rec.tool_calls {
+            replay.push(TurnEvent::ToolCall {
+                tool_call: tc.clone(),
+            });
+            if tc.result.is_some()
+                || tc
+                    .status
+                    .as_deref()
+                    .is_some_and(|s| s != "running")
+            {
+                replay.push(TurnEvent::ToolResult {
+                    tool_call: tc.clone(),
+                });
+            }
+        }
+        if !rec.tasks.is_empty() {
+            replay.push(TurnEvent::TaskUpdate {
+                tasks: rec.tasks.clone(),
+            });
+        }
         if !rec.draft_text.is_empty() {
             replay.push(TurnEvent::Delta {
                 text: rec.draft_text.clone(),
+            });
+        }
+        if !rec.media.is_empty() {
+            replay.push(TurnEvent::Media {
+                attachments: rec.media.clone(),
+                caption: None,
             });
         }
 
@@ -835,6 +1171,12 @@ impl ActiveTurnRegistry {
             if let Some(ref payload) = rec.error {
                 replay.push(TurnEvent::Error {
                     payload: payload.clone(),
+                });
+            }
+            if let Some(ref exit_reason) = rec.exit_reason {
+                replay.push(TurnEvent::TurnExit {
+                    exit_reason: exit_reason.clone(),
+                    detail: None,
                 });
             }
             replay.push(TurnEvent::Done {
@@ -935,6 +1277,7 @@ mod tests {
                 result: None,
                 is_error: false,
                 status: Some("running".to_owned()),
+                ..TurnToolCall::default()
             },
         );
         reg.update_tool_receipt(&tid1, Some("tc1"), "ok", Some(json!("contents")));

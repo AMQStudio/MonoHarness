@@ -282,6 +282,11 @@ pub trait Store {
 
     /// Releases stored vectors associated with `event_id` (e.g. Petrov fade or `hard_forget`).
     fn release_vector(&mut self, event_id: EventId) -> Result<(), StoreError>;
+
+    /// Flushes and checkpoints any underlying write-ahead log on clean shutdown.
+    fn checkpoint_wal(&mut self) -> Result<(), StoreError> {
+        Ok(())
+    }
 }
 
 /// Decision returned by one of the three Gateway doors.

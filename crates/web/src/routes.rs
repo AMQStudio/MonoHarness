@@ -17,6 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Router, extract::Request};
 use futures_util::StreamExt;
+use monoharness_gateway::interactions::{InteractionKind, InteractionSession, InteractionState};
 use monoharness_gateway::{
     AdminError, AssistantScope, ERR_CAPABILITY_UNAVAILABLE, GatewayOwner,
     MAX_UPLOAD_ATTACHMENT_BYTES, PreviewEvent, SoulMemoryStats, sha256_hex,
@@ -34,10 +35,12 @@ use crate::auth::{
     AuthError, CSRF_HEADER, ct_eq, is_allowed_origin, is_loopback_host, session_cookie,
 };
 use crate::sse::{
-    detail_field, event_audience, event_caused_by, event_id_value, event_kind, event_place,
-    messages_from_events, sse_event, turn_reply_texts_in_window, value_text,
+    decode_payload_value, detail_field, event_audience, event_caused_by, event_id_value,
+    event_kind, event_place, messages_from_events, sse_event, turn_reply_texts_in_window,
+    value_text,
 };
 use crate::turn_registry::{ActiveTurnRegistry, TurnEvent, TurnToolCall, TurnTrace};
+use crate::working_context::{QuestionOption, TurnQuestionItem};
 
 const DEFAULT_SOUL_ID: &str = "soul";
 
@@ -172,6 +175,20 @@ fn soul_from_place(place: &str) -> String {
     DEFAULT_SOUL_ID.to_owned()
 }
 
+fn resolve_soul_for_place(owner: &GatewayOwner, place: &str) -> Option<String> {
+    if place == CONCIERGE_PLACE {
+        return Some(default_soul_id(owner));
+    }
+    let candidate = soul_from_place(place);
+    if owner.soul_routable_known(&candidate) {
+        return Some(candidate);
+    }
+    if candidate == "mono" && (place == "web:mono" || place.starts_with("web:mono:")) {
+        return Some(default_soul_id(owner));
+    }
+    None
+}
+
 // ---------------------------------------------------------------- auth middleware
 
 /// `/api/*` gate: session cookie + loopback Host on every request; CSRF
@@ -184,6 +201,45 @@ pub async fn require_api_auth(State(state): State<AppState>, req: Request, next:
         .is_some_and(is_loopback_host);
     if !host_ok {
         return err_json(StatusCode::FORBIDDEN, "bad_host");
+    }
+    // Hosted mode: the Ed25519 service token is the ONLY credential.
+    // Browser cookies are rejected outright (no fallback, no downgrade).
+    // Validation happens here, at request start only — a token expiring
+    // mid-stream never aborts an already-running turn or SSE.
+    if let Some(hosted) = &state.hosted {
+        let Some(token) = crate::hosted::bearer_token(req.headers()) else {
+            crate::hosted::record_telemetry(
+                &state.data_dir,
+                "auth_rejected",
+                json!({"code": "unauthorized", "path": req.uri().path()}),
+            );
+            return err_json(StatusCode::UNAUTHORIZED, "unauthorized");
+        };
+        let identity = match hosted.verify(token) {
+            Ok(id) => id,
+            Err((status, code)) => {
+                crate::hosted::record_telemetry(
+                    &state.data_dir,
+                    "auth_rejected",
+                    json!({"code": code, "path": req.uri().path()}),
+                );
+                return err_json(status, code);
+            }
+        };
+        let path = req.uri().path().to_owned();
+        if let Some(scope) = crate::hosted::required_scope(req.method(), &path)
+            && !identity.has_scope(scope)
+        {
+            crate::hosted::record_telemetry(
+                &state.data_dir,
+                "scope_rejected",
+                json!({"scope": scope, "path": path}),
+            );
+            return err_json(StatusCode::FORBIDDEN, "scope_insufficient");
+        }
+        let mut req = req;
+        req.extensions_mut().insert(identity);
+        return next.run(req).await;
     }
     let cookie = req
         .headers()
@@ -264,6 +320,19 @@ fn auth_error_response(err: AuthError) -> Response {
 /// `GET /api/auth/state`: registration + authentication probe for the SPA
 /// gate. `csrf_token`/`username` are only present when authenticated.
 pub async fn auth_state_handler(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    // Hosted mode: identity comes from the service token, never a cookie.
+    // This is the native answer to the response consumers used to synthesize.
+    if let Some(hosted) = &s.hosted {
+        let identity = crate::hosted::bearer_token(&headers)
+            .and_then(|token| hosted.verify(token).ok());
+        return ok_json(json!({
+            "registered": true,
+            "authenticated": identity.is_some(),
+            "username": identity.as_ref().map(|id| id.subject.clone()),
+            "managed": true,
+            "owner_registered": true,
+        }));
+    }
     let session = caller_session(&headers, &s);
     let authenticated = session.is_some();
     ok_json(json!({
@@ -292,8 +361,21 @@ fn extract_credentials(body: &Value) -> Result<(String, String), (StatusCode, &'
     Ok((username, password))
 }
 
+fn hosted_mode_reject(s: &AppState) -> Option<Response> {
+    s.hosted.as_ref().map(|_| {
+        err_code_json(
+            StatusCode::FORBIDDEN,
+            "hosted_mode",
+            "authentication is owned by the control plane in hosted mode",
+        )
+    })
+}
+
 /// `POST /api/auth/register`: first-visit owner registration (409 once taken).
 pub async fn auth_register_handler(State(s): State<AppState>, Json(body): Json<Value>) -> Response {
+    if let Some(resp) = hosted_mode_reject(&s) {
+        return resp;
+    }
     let (username, password) = match extract_credentials(&body) {
         Ok(pair) => pair,
         Err((status, msg)) => return err_json(status, msg),
@@ -317,6 +399,9 @@ pub async fn auth_register_handler(State(s): State<AppState>, Json(body): Json<V
 
 /// `POST /api/auth/login`: constant-time credential check, rate limited.
 pub async fn auth_login_handler(State(s): State<AppState>, Json(body): Json<Value>) -> Response {
+    if let Some(resp) = hosted_mode_reject(&s) {
+        return resp;
+    }
     let (username, password) = match extract_credentials(&body) {
         Ok(pair) => pair,
         Err((status, msg)) => return err_json(status, msg),
@@ -344,6 +429,10 @@ pub async fn auth_login_handler(State(s): State<AppState>, Json(body): Json<Valu
 
 /// `POST /api/auth/logout`: revokes the caller's session and clears the cookie.
 pub async fn auth_logout_handler(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    if s.hosted.is_some() {
+        // No upstream session exists in hosted mode; logout is edge-owned.
+        return ok_json(json!({ "ok": true }));
+    }
     if let Some((session_id, _)) = caller_session(&headers, &s) {
         let auth = Arc::clone(&s.auth);
         match tokio::task::spawn_blocking(move || auth.try_revoke_session(&session_id)).await {
@@ -417,14 +506,25 @@ fn readiness_status(state: &AppState) -> ReadinessStatus {
 
 pub async fn status_handler(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let pending = all_pending_approvals(&s).await.map_or(0, |v| v.len());
-    let csrf_token = headers
-        .get(header::COOKIE)
-        .and_then(|v| session_cookie(v.to_str().ok()))
-        .and_then(|id| s.auth.csrf_for_session(id))
-        .unwrap_or_else(|| s.auth.csrf_token().to_owned());
+    // Never synthesize a usable CSRF token for unauthenticated callers:
+    // the token is only present with a valid session (standalone) and
+    // never in hosted mode, where no ambient browser credential exists.
+    let csrf_token = if s.hosted.is_some() {
+        String::new()
+    } else {
+        headers
+            .get(header::COOKIE)
+            .and_then(|v| session_cookie(v.to_str().ok()))
+            .and_then(|id| s.auth.csrf_for_session(id))
+            .unwrap_or_default()
+    };
     let readiness = readiness_status(&s);
-    ok_json(json!({
+    let mut payload = json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "api_version": 1,
+        "kit_version_min": "0.1.0",
+        "auth_mode": if s.hosted.is_some() { "hosted" } else { "standalone" },
+        "capabilities": { "artifact_ownership": true },
         "csrf_token": csrf_token,
         "registered": readiness.owner_registered,
         "owner_registered": readiness.owner_registered,
@@ -433,7 +533,59 @@ pub async fn status_handler(State(s): State<AppState>, headers: HeaderMap) -> Re
         "needs_setup": readiness.needs_setup,
         "gateway_online": true,
         "pending_approvals": pending,
-    }))
+    });
+    if let Some(hosted) = &s.hosted {
+        let snap = s.tenant_policy.snapshot();
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("tenant_id".to_string(), json!(hosted.tenant_id()));
+            obj.insert(
+                "policy_state".to_string(),
+                json!(match snap.kind {
+                    crate::hosted::PolicyStateKind::Missing => "missing",
+                    crate::hosted::PolicyStateKind::Ok => "ok",
+                    crate::hosted::PolicyStateKind::Degraded => "degraded",
+                }),
+            );
+            obj.insert(
+                "policy_active_version".to_string(),
+                json!(snap.active.as_ref().map(|p| p.policy_version)),
+            );
+            obj.insert("policy_digest".to_string(), json!(snap.digest));
+        }
+    }
+    ok_json(payload)
+}
+
+/// Hosted tenant-policy enforcement at write points: every explicit
+/// model reference in the request must be entitled. Standalone mode
+/// is a no-op. Missing policy denies (deny-by-default).
+fn reject_if_model_not_entitled(s: &AppState, body: &Value) -> Option<Response> {
+    s.hosted.as_ref()?;
+    let mut refs = Vec::new();
+    crate::hosted::collect_model_refs(body, &mut refs);
+    refs.sort();
+    refs.dedup();
+    if refs.is_empty() {
+        return None;
+    }
+    let snap = s.tenant_policy.snapshot();
+    if snap.active.is_none() {
+        return Some(err_code_json(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "policy_missing",
+            "tenant policy is not loaded; model use is denied by default",
+        ));
+    }
+    for (provider, model) in &refs {
+        if !snap.allows_model(provider.as_deref(), model) {
+            return Some(err_code_json(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "policy_model_not_entitled",
+                &format!("model '{model}' is not entitled for this tenant"),
+            ));
+        }
+    }
+    None
 }
 
 pub async fn setup_status_handler(State(s): State<AppState>) -> Response {
@@ -569,9 +721,15 @@ fn normalize_soul_params(params: &mut serde_json::Map<String, Value>) {
     };
     let instructions = take_str(params, "instructions");
     let timezone = take_str(params, "timezone").filter(|v| !v.trim().is_empty());
+    let provider = take_str(params, "provider").filter(|v| !v.trim().is_empty());
     let model = take_str(params, "model").filter(|v| !v.trim().is_empty());
     let effort = take_str(params, "effort").filter(|v| !v.trim().is_empty());
-    if instructions.is_none() && timezone.is_none() && model.is_none() && effort.is_none() {
+    if instructions.is_none()
+        && timezone.is_none()
+        && provider.is_none()
+        && model.is_none()
+        && effort.is_none()
+    {
         return;
     }
     let mut patch = match params.get("config_patch") {
@@ -591,11 +749,14 @@ fn normalize_soul_params(params: &mut serde_json::Map<String, Value>) {
         }
         patch.insert("soul".to_owned(), Value::Object(soul));
     }
-    if model.is_some() || effort.is_some() {
+    if provider.is_some() || model.is_some() || effort.is_some() {
         let mut model_section = match patch.get("model") {
             Some(Value::Object(m)) => m.clone(),
             _ => serde_json::Map::new(),
         };
+        if let Some(v) = provider {
+            model_section.insert("provider".to_owned(), json!(v));
+        }
         if let Some(v) = model {
             model_section.insert("model".to_owned(), json!(v));
         }
@@ -623,6 +784,9 @@ fn soul_epoch(owner: &GatewayOwner, id: &str) -> Option<u64> {
 }
 
 pub async fn souls_create_handler(State(s): State<AppState>, Json(body): Json<Value>) -> Response {
+    if let Some(resp) = reject_if_model_not_entitled(&s, &body) {
+        return resp;
+    }
     let mut params = body.as_object().cloned().unwrap_or_default();
     normalize_soul_params(&mut params);
     match s
@@ -646,6 +810,9 @@ pub async fn souls_update_handler(
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    if let Some(resp) = reject_if_model_not_entitled(&s, &body) {
+        return resp;
+    }
     let mut params = body.as_object().cloned().unwrap_or_default();
     params.insert("soul_id".to_owned(), json!(id.clone()));
     normalize_soul_params(&mut params);
@@ -692,11 +859,62 @@ pub async fn souls_delete_handler(State(s): State<AppState>, Path(id): Path<Stri
 
 // ---------------------------------------------------------------- sessions / messages
 
+fn compute_session_bell_fields(
+    events: &[Value],
+    schedules: &[Value],
+    place: &str,
+    soul_id: &str,
+    read_event_id: u64,
+) -> (usize, bool, usize) {
+    let default_place = format!("web:{soul_id}");
+    let active_schedule_count = schedules
+        .iter()
+        .filter(|s| s.get("status").and_then(Value::as_str) == Some("active"))
+        .filter(|s| {
+            let sp = s
+                .get("place")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            sp == place || (sp.is_empty() && place == default_place)
+        })
+        .count();
+
+    let mut in_scheduled_turn = false;
+    let mut has_promise_alert = false;
+    let mut unread_count = 0usize;
+    for ev in events {
+        if event_place(ev) != place {
+            continue;
+        }
+        let kind = event_kind(ev).to_ascii_lowercase();
+        if kind == "percept" {
+            let txt = ev.get("payload").map_or_else(String::new, value_text);
+            in_scheduled_turn = txt.trim_start().starts_with("[Scheduled:");
+        } else if kind == "action"
+            && detail_field(ev, "capability_id").and_then(Value::as_str) == Some("chat.speak")
+        {
+            let eid = event_id_value(ev);
+            if eid > read_event_id {
+                if in_scheduled_turn {
+                    has_promise_alert = true;
+                } else {
+                    unread_count += 1;
+                }
+            }
+        }
+    }
+    (active_schedule_count, has_promise_alert, unread_count)
+}
+
 fn session_obj(
     meta: &crate::artifacts::SessionsMeta,
     place: &str,
     soul_id: &str,
     last_activity_ms: u64,
+    active_schedule_count: usize,
+    has_promise_alert: bool,
+    unread_count: usize,
 ) -> Value {
     let title = if place == CONCIERGE_PLACE {
         meta.title_for(place).unwrap_or("Concierge")
@@ -709,7 +927,23 @@ fn session_obj(
         "soul_id": soul_id,
         "title": title,
         "last_activity_ms": effective_activity,
+        "active_schedule_count": active_schedule_count,
+        "has_promise_alert": has_promise_alert,
+        "unread_count": unread_count,
+        "untrusted": meta.is_untrusted(place),
+        "manual_title": meta.is_manual_title(place),
     });
+    if let Some(src) = meta.source_for(place) {
+        obj["source"] = json!(src);
+    }
+    if let Some(parent) = meta
+        .extra
+        .get(place)
+        .and_then(|e| e.get("forked_from"))
+        .and_then(Value::as_str)
+    {
+        obj["forked_from"] = json!(parent);
+    }
     if effective_activity > 0 {
         obj["updated_at"] = json!(effective_activity.to_string());
     }
@@ -756,11 +990,15 @@ pub async fn sessions_list_handler(
         }
     }
     push(&mut places, &format!("web:{soul_id}"));
+    let schedules = monoharness_gateway::list_persisted_schedules(&s.data_dir, Some(&soul_id));
     let mut sessions: Vec<Value> = places
         .iter()
         .map(|p| {
             let ts = latest_by_place.get(p).copied().unwrap_or(0);
-            session_obj(&meta, p, &soul_id, ts)
+            let read_eid = meta.read_event_id(p);
+            let (sched_cnt, alert, unread) =
+                compute_session_bell_fields(&events, &schedules, p, &soul_id, read_eid);
+            session_obj(&meta, p, &soul_id, ts, sched_cnt, alert, unread)
         })
         .collect();
     sessions.sort_by(|a, b| {
@@ -775,6 +1013,123 @@ pub async fn sessions_list_handler(
         tb.cmp(&ta)
     });
     ok_json(json!({ "soul_id": soul_id, "sessions": sessions }))
+}
+
+pub async fn all_sessions_list_handler(
+    State(s): State<AppState>,
+    Query(q): Query<Value>,
+) -> Response {
+    if let Some(soul_id) = q.get("soul_id").and_then(Value::as_str).filter(|v| !v.is_empty()) {
+        return sessions_list_handler(State(s), Path(soul_id.to_owned())).await;
+    }
+    let default_sid = default_soul_id(&s.owner);
+    let mut soul_ids: Vec<String> = s
+        .owner
+        .souls_list()
+        .ok()
+        .and_then(|v| v.get("souls").and_then(Value::as_array).cloned())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.get("soul_id").and_then(Value::as_str).map(ToOwned::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !soul_ids.iter().any(|id| id == &default_sid) {
+        soul_ids.insert(0, default_sid.clone());
+    }
+    let mut combined: Vec<Value> = Vec::new();
+    let mut seen_places = std::collections::HashSet::new();
+    for sid in soul_ids {
+        if !s.owner.soul_routable_known(&sid) {
+            continue;
+        }
+        let events = all_events_for_soul(&s.owner, &sid).await.unwrap_or_default();
+        let meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut latest_by_place: BTreeMap<String, u64> = BTreeMap::new();
+        for ev in &events {
+            let place = event_place(ev);
+            let ts = event_timestamp_ms(ev);
+            if place.starts_with(&format!("web:{sid}"))
+                || (!place.starts_with("web:") && event_audience(ev).iter().any(|a| a == &sid))
+            {
+                latest_by_place
+                    .entry(place)
+                    .and_modify(|cur| *cur = (*cur).max(ts))
+                    .or_insert(ts);
+            }
+        }
+        let default_place = format!("web:{sid}");
+        latest_by_place.entry(default_place).or_insert(0);
+        for (place, entry) in &meta.extra {
+            if entry.get("soul_id").and_then(Value::as_str) == Some(sid.as_str()) {
+                latest_by_place.entry(place.clone()).or_insert(0);
+            }
+        }
+        let schedules = monoharness_gateway::list_persisted_schedules(&s.data_dir, Some(&sid));
+        for (place, ts) in latest_by_place {
+            if !meta.is_hidden(&place) && seen_places.insert(place.clone()) {
+                let read_eid = meta.read_event_id(&place);
+                let (sched_cnt, alert, unread) =
+                    compute_session_bell_fields(&events, &schedules, &place, &sid, read_eid);
+                combined.push(session_obj(
+                    &meta,
+                    &place,
+                    &sid,
+                    ts,
+                    sched_cnt,
+                    alert,
+                    unread,
+                ));
+            }
+        }
+    }
+    combined.sort_by(|a, b| {
+        let ta = a
+            .get("last_activity_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let tb = b
+            .get("last_activity_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        tb.cmp(&ta)
+    });
+    ok_json(json!({ "sessions": combined }))
+}
+
+pub async fn session_get_handler(
+    State(s): State<AppState>,
+    Path(place): Path<String>,
+) -> Response {
+    let Some(soul_id) = resolve_soul_for_place(&s.owner, &place) else {
+        return err_json(StatusCode::NOT_FOUND, "soul_not_found");
+    };
+    let events = all_events_for_soul(&s.owner, &soul_id)
+        .await
+        .unwrap_or_default();
+    let last_activity_ms = events
+        .iter()
+        .filter(|ev| event_place(ev) == place)
+        .map(event_timestamp_ms)
+        .max()
+        .unwrap_or(0);
+    let schedules = monoharness_gateway::list_persisted_schedules(&s.data_dir, Some(&soul_id));
+    let meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
+    if meta.is_hidden(&place) {
+        return err_json(StatusCode::NOT_FOUND, "session_not_found");
+    }
+    let read_eid = meta.read_event_id(&place);
+    let (sched_cnt, alert, unread) =
+        compute_session_bell_fields(&events, &schedules, &place, &soul_id, read_eid);
+    ok_json(session_obj(
+        &meta,
+        &place,
+        &soul_id,
+        last_activity_ms,
+        sched_cnt,
+        alert,
+        unread,
+    ))
 }
 
 pub async fn sessions_create_handler(
@@ -805,6 +1160,245 @@ pub async fn sessions_create_handler(
     let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
     let entry = meta.add_session(&soul_id, &place, title);
     ok_json(entry)
+}
+
+fn msg_id_matches(msg_id: Option<&Value>, target: &Value) -> bool {
+    let Some(mid) = msg_id else {
+        return false;
+    };
+    if mid == target {
+        return true;
+    }
+    match (mid, target) {
+        (Value::Number(n), Value::String(s)) => s.trim().parse::<u64>().ok() == n.as_u64(),
+        (Value::String(s), Value::Number(n)) => s.trim().parse::<u64>().ok() == n.as_u64(),
+        _ => false,
+    }
+}
+
+pub async fn session_fork_handler(
+    State(s): State<AppState>,
+    Path(source_place): Path<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let Some(soul_id) = resolve_soul_for_place(&s.owner, &source_place) else {
+        return err_json(StatusCode::NOT_FOUND, "soul_not_found");
+    };
+    let payload = body.map_or(Value::Null, |Json(v)| v);
+    let up_to_message_id = payload
+        .get("up_to_message_id")
+        .filter(|v| !v.is_null())
+        .cloned();
+    let events = all_events_for_soul(&s.owner, &soul_id)
+        .await
+        .unwrap_or_default();
+    let owner_actor = s.owner.owner_actor().as_str().to_owned();
+    let mut messages = messages_from_events(&events, &source_place, &owner_actor);
+    if let Some(target_id) = up_to_message_id.as_ref() {
+        let Some(pos) = messages
+            .iter()
+            .position(|m| msg_id_matches(m.get("id"), target_id))
+        else {
+            return err_json(StatusCode::NOT_FOUND, "message_not_found");
+        };
+        messages.truncate(pos + 1);
+    }
+
+    let new_place = format!(
+        "web:{soul_id}:{}",
+        crate::auth::random_hex_32()[..8].to_owned()
+    );
+    let (fork_title, is_untrusted, source_tag) = {
+        let meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let parent_title = meta
+            .title_for(&source_place)
+            .unwrap_or(source_place.as_str())
+            .to_owned();
+        let explicit = payload
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(ToOwned::to_owned);
+        let title = explicit.unwrap_or_else(|| format!("{parent_title} (Fork)"));
+        (
+            title,
+            meta.is_untrusted(&source_place),
+            meta.source_for(&source_place).map(ToOwned::to_owned),
+        )
+    };
+
+    let base_ts = now_ms(&s.owner);
+    let seed_items: Vec<monoharness_gateway::runtime::SeedSessionMessage> = messages
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, m)| {
+            let role = m.get("role").and_then(Value::as_str).unwrap_or("user");
+            let text = m
+                .get("text")
+                .or_else(|| m.get("content"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())?
+                .to_owned();
+            let ts = m
+                .get("timestamp_ms")
+                .and_then(Value::as_u64)
+                .filter(|&v| v > 0)
+                .unwrap_or_else(|| base_ts.saturating_add(u64::try_from(idx).unwrap_or(0)));
+            Some(monoharness_gateway::runtime::SeedSessionMessage {
+                role: role.to_owned(),
+                text,
+                timestamp_ms: ts,
+                untrusted: is_untrusted,
+                source: source_tag.clone(),
+            })
+        })
+        .collect();
+    let count = seed_items.len();
+    if let Err(err) = s
+        .owner
+        .session_seed_messages(&soul_id, &new_place, seed_items)
+        .await
+    {
+        return admin_err(&err);
+    }
+
+    let entry = {
+        let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ent = meta.add_session(&soul_id, &new_place, Some(&fork_title));
+        if is_untrusted {
+            meta.mark_untrusted(&new_place, source_tag.as_deref());
+            ent["untrusted"] = json!(true);
+        }
+        meta.mark_forked(&new_place, &source_place);
+        ent["forked_from"] = json!(source_place);
+        ent
+    };
+
+    ok_json(json!({
+        "ok": true,
+        "id": new_place,
+        "place": new_place,
+        "soul_id": soul_id,
+        "title": fork_title,
+        "forked_from": source_place,
+        "untrusted": is_untrusted,
+        "message_count": count,
+        "session": entry,
+    }))
+}
+
+pub async fn session_import_handler(
+    State(s): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(raw_msgs) = body.get("messages").and_then(Value::as_array) else {
+        return err_json(StatusCode::BAD_REQUEST, "missing_messages_array");
+    };
+    let soul_id = body
+        .get("soul_id")
+        .or_else(|| body.get("soul"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| default_soul_id(&s.owner), ToOwned::to_owned);
+    if !s.owner.soul_routable_known(&soul_id) {
+        return err_json(StatusCode::NOT_FOUND, "soul_not_found");
+    }
+    let title = body
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("Imported Chat")
+        .to_owned();
+    let source = body
+        .get("source")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("public_share")
+        .to_owned();
+    let new_place = body
+        .get("place")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map_or_else(
+            || {
+                format!(
+                    "web:{soul_id}:{}",
+                    crate::auth::random_hex_32()[..8].to_owned()
+                )
+            },
+            ToOwned::to_owned,
+        );
+    if new_place.len() > 128 || new_place.chars().any(char::is_whitespace) {
+        return err_json(StatusCode::BAD_REQUEST, "invalid_place");
+    }
+
+    let base_ts = now_ms(&s.owner);
+    let mut seed_items = Vec::with_capacity(raw_msgs.len());
+    for (idx, item) in raw_msgs.iter().enumerate() {
+        let role = item
+            .get("role")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .unwrap_or("user");
+        let text = item
+            .get("text")
+            .or_else(|| item.get("content"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if text.is_empty() {
+            continue;
+        }
+        let ts = item
+            .get("timestamp_ms")
+            .and_then(Value::as_u64)
+            .filter(|&v| v > 0)
+            .unwrap_or_else(|| base_ts.saturating_add(u64::try_from(idx).unwrap_or(0)));
+        seed_items.push(monoharness_gateway::runtime::SeedSessionMessage {
+            role: role.to_owned(),
+            text: text.to_owned(),
+            timestamp_ms: ts,
+            untrusted: true,
+            source: Some(source.clone()),
+        });
+    }
+    let count = seed_items.len();
+    if let Err(err) = s
+        .owner
+        .session_seed_messages(&soul_id, &new_place, seed_items)
+        .await
+    {
+        return admin_err(&err);
+    }
+
+    let entry = {
+        let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ent = meta.add_session(&soul_id, &new_place, Some(&title));
+        meta.mark_untrusted(&new_place, Some(&source));
+        ent["untrusted"] = json!(true);
+        ent["source"] = json!(source);
+        ent
+    };
+
+    ok_json(json!({
+        "ok": true,
+        "id": new_place,
+        "place": new_place,
+        "soul_id": soul_id,
+        "title": title,
+        "source": source,
+        "taint": "untrusted",
+        "untrusted": true,
+        "message_count": count,
+        "session": entry,
+    }))
 }
 
 pub async fn session_patch_handler(
@@ -873,6 +1467,15 @@ fn apply_trace_to_assistant_msg(msg: &mut Value, trace: &TurnTrace) {
     }
     if !trace.tool_calls.is_empty() {
         obj.insert("tool_calls".to_owned(), json!(trace.tool_calls));
+    }
+    if !trace.bg_tasks.is_empty() {
+        obj.insert("bg_tasks".to_owned(), json!(trace.bg_tasks));
+    }
+    if !trace.tasks.is_empty() {
+        obj.insert("tasks".to_owned(), json!(trace.tasks));
+    }
+    if let Some(ref exit_reason) = trace.exit_reason {
+        obj.insert("exit_reason".to_owned(), json!(exit_reason));
     }
     obj.insert("duration_ms".to_owned(), json!(trace.duration_ms));
     obj.insert(
@@ -1034,13 +1637,26 @@ pub(crate) fn merge_traces_into_messages(
 }
 
 pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
-    let soul_id = soul_from_place(&place);
+    let Some(soul_id) = resolve_soul_for_place(&s.owner, &place) else {
+        return err_json(StatusCode::NOT_FOUND, "soul_not_found");
+    };
     let events = match all_events_for_soul(&s.owner, &soul_id).await {
         Ok(e) => e,
         Err(e) => return admin_err(&e),
     };
+    let max_eid = events
+        .iter()
+        .filter(|ev| event_place(ev) == place)
+        .map(event_id_value)
+        .max()
+        .unwrap_or(0);
+    if max_eid > 0 {
+        let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        meta.mark_read_event(&place, max_eid);
+    }
     let owner_actor = s.owner.owner_actor().as_str().to_owned();
-    let messages = messages_from_events(&events, &place, &owner_actor);
+    let mut messages = messages_from_events(&events, &place, &owner_actor);
+    enrich_message_attachments(&s, &mut messages);
     let traces = s.turns.traces_for_place(&place);
     let messages = merge_traces_into_messages(messages, &traces, &place);
     ok_json(json!({ "place": place, "messages": messages }))
@@ -1092,12 +1708,21 @@ fn dedup_flush_deltas(
     out
 }
 
+struct CapUiEntry {
+    plugin_id: String,
+    activity_label_i18n: Option<BTreeMap<String, String>>,
+    completed_label_i18n: Option<BTreeMap<String, String>>,
+}
+
 struct TurnDriver {
     turns: Arc<ActiveTurnRegistry>,
+    sessions: Arc<std::sync::Mutex<crate::artifacts::SessionsMeta>>,
     turn_id: String,
     owner: Arc<GatewayOwner>,
+    data_dir: std::path::PathBuf,
     soul_id: String,
     place: String,
+    user_prompt: String,
     preview: Option<monoharness_gateway::PreviewSubscription>,
     result_rx: Option<tokio::sync::oneshot::Receiver<Result<Value, TurnError>>>,
     current_draft: String,
@@ -1105,6 +1730,16 @@ struct TurnDriver {
     emitted_text: String,
     start_total: usize,
     seen_window_events: usize,
+    pending_tool_ids: std::collections::HashSet<String>,
+    held_tool_ids: std::collections::HashSet<String>,
+    action_caps_by_id: std::collections::HashMap<String, String>,
+    awaiting_followup_wake: bool,
+    saw_terminal_step_decision: bool,
+    emitted_texts_count: usize,
+    media_emitted: bool,
+    cap_ui_meta: std::collections::HashMap<String, CapUiEntry>,
+    working: crate::working_context::WorkingContext,
+    _place_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
     started_at: std::time::Instant,
     last_activity_at: std::time::Instant,
     flushing_started_at: Option<std::time::Instant>,
@@ -1118,8 +1753,9 @@ impl TurnDriver {
     }
 
     /// Checks the event log window once for newly executed tools/approvals
-    /// (emitting honest `phase` / `approval_requested` events) and checks
-    /// whether this turn has produced final assistant speech or a terminal error.
+    /// (emitting `tool_call`, `tool_result`, `bg_*`, `task_update`, `phase`,
+    /// `approval_requested`) and continues across multi-step tool turns until
+    /// all pending tool calls and follow-up wakes settle.
     async fn poll_flush_step(&mut self) -> bool {
         let events = all_events_for_soul(&self.owner, &self.soul_id)
             .await
@@ -1131,33 +1767,70 @@ impl TurnDriver {
             self.last_activity_at = std::time::Instant::now();
             for ev in &window[self.seen_window_events..] {
                 match event_kind(ev).to_ascii_lowercase().as_str() {
+                    "wakestarted" | "wake_started" => {
+                        self.awaiting_followup_wake = true;
+                        self.saw_terminal_step_decision = false;
+                    }
+                    "decision" | "thought" | "withheld" | "failure" => {
+                        self.awaiting_followup_wake = false;
+                        self.saw_terminal_step_decision = true;
+                    }
                     "action" => {
                         if let Some(cap_id) =
                             detail_field(ev, "capability_id").and_then(Value::as_str)
-                            && cap_id != "chat.speak"
                         {
-                            let action_id = detail_field(ev, "action_id")
-                                .and_then(Value::as_str)
-                                .map(ToOwned::to_owned)
-                                .unwrap_or_else(|| format!("act-{}", event_id_value(ev)));
-                            let args = ev.get("payload").cloned().filter(|v| !v.is_null());
-                            self.turns.record_tool_call(
-                                &self.turn_id,
-                                TurnToolCall {
-                                    id: action_id,
-                                    name: cap_id.to_owned(),
-                                    args,
-                                    result: None,
-                                    is_error: false,
-                                    status: Some("running".to_owned()),
-                                },
-                            );
-                            self.publish(TurnEvent::Phase {
-                                phase: "tool_call".to_owned(),
-                                tool_name: Some(cap_id.to_owned()),
-                                attempt: None,
-                                detail: None,
-                            });
+                            if cap_id == "working_memory.update" {
+                                if let Some(tasks) = extract_tasks_from_working_memory_payload(
+                                    ev.get("payload"),
+                                ) {
+                                    for t in tasks {
+                                        self.working.upsert_task(t);
+                                    }
+                                    self.publish(TurnEvent::TaskUpdate {
+                                        tasks: self.working.tasks.clone(),
+                                    });
+                                }
+                            } else if cap_id != "chat.speak" {
+                                let action_id = detail_field(ev, "action_id")
+                                    .and_then(Value::as_str)
+                                    .map(ToOwned::to_owned)
+                                    .unwrap_or_else(|| format!("act-{}", event_id_value(ev)));
+                                let args = ev
+                                    .get("payload")
+                                    .cloned()
+                                    .filter(|v| !v.is_null())
+                                    .map(decode_payload_value);
+                                self.action_caps_by_id
+                                    .insert(action_id.clone(), cap_id.to_owned());
+                                self.pending_tool_ids.insert(action_id.clone());
+                                let ui = self.cap_ui_meta.get(cap_id);
+                                if let Some(stored_tc) = self.turns.record_tool_call(
+                                    &self.turn_id,
+                                    TurnToolCall {
+                                        id: action_id,
+                                        name: cap_id.to_owned(),
+                                        args,
+                                        result: None,
+                                        is_error: false,
+                                        status: Some("running".to_owned()),
+                                        plugin_id: ui.map(|u| u.plugin_id.clone()),
+                                        activity_label_i18n: ui
+                                            .and_then(|u| u.activity_label_i18n.clone()),
+                                        completed_label_i18n: ui
+                                            .and_then(|u| u.completed_label_i18n.clone()),
+                                    },
+                                ) {
+                                    self.publish(TurnEvent::ToolCall {
+                                        tool_call: stored_tc,
+                                    });
+                                }
+                                self.publish(TurnEvent::Phase {
+                                    phase: "tool_call".to_owned(),
+                                    tool_name: Some(cap_id.to_owned()),
+                                    attempt: None,
+                                    detail: None,
+                                });
+                            }
                         }
                     }
                     "receipt" => {
@@ -1165,24 +1838,127 @@ impl TurnDriver {
                         let outcome = detail_field(ev, "outcome")
                             .and_then(Value::as_str)
                             .unwrap_or("ok");
-                        let res_val = detail_field(ev, "detail")
+                        let is_held = outcome.eq_ignore_ascii_case("held");
+                        if let Some(aid) = action_id {
+                            self.pending_tool_ids.remove(aid);
+                            if is_held {
+                                self.held_tool_ids.insert(aid.to_owned());
+                            } else {
+                                self.held_tool_ids.remove(aid);
+                            }
+                        }
+                        let cap_id = action_id
+                            .and_then(|aid| self.action_caps_by_id.get(aid).cloned())
+                            .or_else(|| {
+                                detail_field(ev, "capability_id")
+                                    .and_then(Value::as_str)
+                                    .map(ToOwned::to_owned)
+                            })
+                            .unwrap_or_default();
+                        let reason_code = detail_field(ev, "reason_code")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let raw_res = detail_field(ev, "detail")
                             .cloned()
                             .or_else(|| ev.get("payload").cloned())
-                            .filter(|v| !v.is_null());
-                        self.turns
-                            .update_tool_receipt(&self.turn_id, action_id, outcome, res_val);
-                        self.publish(TurnEvent::Phase {
-                            phase: "waiting_model".to_owned(),
-                            tool_name: None,
-                            attempt: None,
-                            detail: None,
-                        });
+                            .filter(|v| !v.is_null())
+                            .map(decode_payload_value);
+                        if cap_id != "chat.speak" && !cap_id.is_empty() {
+                            let res_val = maybe_spill_tool_result(
+                                &mut self.working,
+                                &self.data_dir,
+                                &self.turn_id,
+                                action_id.unwrap_or("tool"),
+                                &cap_id,
+                                raw_res.clone(),
+                            );
+                            if let Some(updated_tc) = self.turns.update_tool_receipt(
+                                &self.turn_id,
+                                action_id,
+                                outcome,
+                                res_val,
+                            ) {
+                                self.publish(TurnEvent::ToolResult {
+                                    tool_call: updated_tc,
+                                });
+                            }
+                            self.emit_bg_events_from_receipt(&cap_id, raw_res.as_ref());
+                            self.emit_interaction_events_from_receipt(&cap_id, raw_res.as_ref());
+                            if is_held {
+                                self.awaiting_followup_wake = false;
+                                self.publish(TurnEvent::Phase {
+                                    phase: "approval_wait".to_owned(),
+                                    tool_name: Some(cap_id),
+                                    attempt: None,
+                                    detail: None,
+                                });
+                            } else {
+                                if outcome.eq_ignore_ascii_case("done")
+                                    || outcome.eq_ignore_ascii_case("ok")
+                                    || reason_code != "tool_loop_brake"
+                                {
+                                    self.awaiting_followup_wake = true;
+                                }
+                                self.publish(TurnEvent::Phase {
+                                    phase: "waiting_model".to_owned(),
+                                    tool_name: None,
+                                    attempt: None,
+                                    detail: None,
+                                });
+                            }
+                        } else if matches!(cap_id.as_str(), "chat.speak" | "chat.send_media")
+                            && !is_held
+                        {
+                            self.awaiting_followup_wake = false;
+                            if cap_id == "chat.send_media"
+                                && (outcome.eq_ignore_ascii_case("done")
+                                    || outcome.eq_ignore_ascii_case("ok"))
+                            {
+                                if let Some(parsed) = raw_res.as_ref().and_then(parse_value_json)
+                                    && let Some(arr) =
+                                        parsed.get("attachments").and_then(Value::as_array)
+                                    && !arr.is_empty()
+                                {
+                                    let caption = arr
+                                        .iter()
+                                        .filter_map(|a| a.get("caption").and_then(Value::as_str))
+                                        .map(str::trim)
+                                        .find(|s| !s.is_empty())
+                                        .map(ToOwned::to_owned);
+                                    self.media_emitted = true;
+                                    auto_register_binary_deliverables(
+                                        &self.owner,
+                                        &self.soul_id,
+                                        &self.place,
+                                        arr,
+                                    );
+                                    self.publish(TurnEvent::Media {
+                                        attachments: arr.clone(),
+                                        caption,
+                                    });
+                                }
+                            } else if cap_id == "chat.send_media"
+                                && (outcome.eq_ignore_ascii_case("refused")
+                                    || outcome.eq_ignore_ascii_case("failed"))
+                            {
+                                self.awaiting_followup_wake = true;
+                            }
+                        }
                     }
                     "doorverdict" | "door_verdict" => {
                         let verdict = detail_field(ev, "verdict")
                             .and_then(Value::as_str)
                             .unwrap_or("");
                         if verdict.starts_with("hold:") {
+                            if let Some(aid) = detail_field(ev, "action_id").and_then(Value::as_str)
+                            {
+                                self.held_tool_ids.insert(aid.to_owned());
+                            } else {
+                                for aid in &self.pending_tool_ids {
+                                    self.held_tool_ids.insert(aid.clone());
+                                }
+                            }
+                            self.awaiting_followup_wake = false;
                             self.publish(TurnEvent::Phase {
                                 phase: "approval_wait".to_owned(),
                                 tool_name: None,
@@ -1203,30 +1979,433 @@ impl TurnDriver {
             self.seen_window_events = window.len();
         }
 
-        if !texts.is_empty() || extract_turn_error(window, &self.place).is_some() {
-            let had_error = texts.is_empty();
-            for delta in dedup_flush_deltas(
-                &texts,
+        // Emit any newly recorded chat.speak segments immediately (preserving ChatGPT-style
+        // conversational preamble before/between tool turns without ending the turn early!).
+        if texts.len() > self.emitted_texts_count {
+            let new_slice = &texts[self.emitted_texts_count..];
+            let deltas = dedup_flush_deltas(
+                new_slice,
                 &self.current_draft,
                 &self.last_emitted_draft,
                 &self.emitted_text,
-            ) {
-                self.emitted_text.push_str(&delta);
-                self.publish(TurnEvent::Delta { text: delta });
+            );
+            for delta in deltas {
+                let to_emit = if !self.emitted_text.is_empty()
+                    && !self.emitted_text.ends_with('\n')
+                    && !delta.starts_with('\n')
+                {
+                    format!("\n\n{delta}")
+                } else {
+                    delta
+                };
+                self.emitted_text.push_str(&to_emit);
+                self.publish(TurnEvent::Delta { text: to_emit });
             }
+            self.emitted_texts_count = texts.len();
+        }
+
+        let still_working = !self.pending_tool_ids.is_empty()
+            || self.awaiting_followup_wake
+            || !self.current_draft.is_empty();
+        if still_working {
+            return false;
+        }
+
+        let has_held_approval = !self.held_tool_ids.is_empty();
+        let turn_err = extract_turn_error(window, &self.place);
+        if !texts.is_empty() || self.media_emitted || has_held_approval || turn_err.is_some() {
+            let had_error = texts.is_empty() && !self.media_emitted && !has_held_approval;
             if had_error {
-                let err = extract_turn_error(window, &self.place)
-                    .unwrap_or_else(|| TurnError::empty_reply(self.place.clone()));
+                let err = turn_err.unwrap_or_else(|| TurnError::empty_reply(self.place.clone()));
                 err.record(&self.owner, &self.place);
+                let exit_reason = exit_reason_for_error(&err.code);
+                self.publish(TurnEvent::TurnExit {
+                    exit_reason: exit_reason.to_owned(),
+                    detail: Some(err.detail.clone()),
+                });
                 self.publish(TurnEvent::Error {
                     payload: err.payload(),
                 });
+            } else if has_held_approval {
+                self.publish(TurnEvent::TurnExit {
+                    exit_reason: "awaiting_approval".to_owned(),
+                    detail: None,
+                });
+            } else {
+                let exit_reason = if let Some(ref e) = turn_err
+                    && e.code == "doom_loop"
+                {
+                    "doom_loop"
+                } else {
+                    "stop"
+                };
+                self.publish(TurnEvent::TurnExit {
+                    exit_reason: exit_reason.to_owned(),
+                    detail: None,
+                });
             }
             self.publish(TurnEvent::Done { ok: !had_error });
+            if !had_error
+                && !has_held_approval
+                && self.place != CONCIERGE_PLACE
+                && !self.user_prompt.trim().is_empty()
+            {
+                let is_manual = self
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_manual_title(&self.place);
+                if !is_manual {
+                    spawn_background_session_titler(
+                        Arc::clone(&self.owner),
+                        Arc::clone(&self.turns),
+                        Arc::clone(&self.sessions),
+                        self.turn_id.clone(),
+                        self.soul_id.clone(),
+                        self.place.clone(),
+                        self.user_prompt.clone(),
+                        (!self.emitted_text.trim().is_empty()).then(|| self.emitted_text.clone()),
+                    );
+                }
+            }
             return true;
         }
         false
     }
+
+    fn emit_bg_events_from_receipt(&mut self, cap_id: &str, raw_res: Option<&Value>) {
+        let Some(parsed) = raw_res.and_then(parse_value_json) else {
+            return;
+        };
+        if cap_id == "workspace.run"
+            && parsed.get("bg").and_then(Value::as_bool).unwrap_or(false)
+            && let Some(job_id) = parsed.get("job_id").and_then(Value::as_str)
+        {
+            let command = parsed
+                .get("command")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let status = parsed
+                .get("status")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            self.working.upsert_bg_task(crate::working_context::BgTaskSummary {
+                job_id: job_id.to_owned(),
+                command: command.clone(),
+                status: status.clone().unwrap_or_else(|| "running".to_owned()),
+                exit_code: None,
+                output_preview: None,
+            });
+            self.publish(TurnEvent::BgStarted {
+                job_id: job_id.to_owned(),
+                command,
+                status,
+            });
+            return;
+        }
+        if matches!(cap_id, "workspace.bg_status" | "workspace.bg_kill")
+            && let Some(job_id) = parsed.get("job_id").and_then(Value::as_str)
+        {
+            let status = parsed
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("exited")
+                .to_owned();
+            let exit_code = parsed
+                .get("exit_code")
+                .and_then(Value::as_i64)
+                .and_then(|c| i32::try_from(c).ok());
+            let stdout = parsed.get("stdout").and_then(Value::as_str).unwrap_or("");
+            let stderr = parsed.get("stderr").and_then(Value::as_str).unwrap_or("");
+            let preview_raw = if stderr.is_empty() { stdout } else { stderr };
+            let output_preview = (!preview_raw.trim().is_empty())
+                .then(|| preview_raw.chars().take(240).collect::<String>());
+            self.working.upsert_bg_task(crate::working_context::BgTaskSummary {
+                job_id: job_id.to_owned(),
+                command: parsed
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                status: status.clone(),
+                exit_code,
+                output_preview: output_preview.clone(),
+            });
+            if status == "running" {
+                self.publish(TurnEvent::BgUpdate {
+                    job_id: job_id.to_owned(),
+                    status: Some(status),
+                    output_preview,
+                });
+            } else {
+                self.publish(TurnEvent::BgExited {
+                    job_id: job_id.to_owned(),
+                    status: Some(status),
+                    exit_code,
+                    output_preview,
+                });
+            }
+        }
+    }
+
+    fn emit_interaction_events_from_receipt(&self, cap_id: &str, raw_res: Option<&Value>) {
+        if cap_id != "system.interaction_request" {
+            return;
+        }
+        let Some(parsed) = raw_res.and_then(parse_value_json) else {
+            return;
+        };
+        let Some(interaction_id) = parsed.get("interaction_id").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(sess) = self.owner.interactions().get(interaction_id) else {
+            return;
+        };
+        self.turns.emit_global(json!({
+            "type": "interaction_request",
+            "interaction": sess,
+            "place": self.place,
+            "soul_id": self.soul_id,
+        }));
+        if let Some(question) = interaction_to_turn_question(&sess) {
+            self.publish(TurnEvent::QuestionAsked { question });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_background_session_titler(
+    owner: Arc<GatewayOwner>,
+    turns: Arc<ActiveTurnRegistry>,
+    sessions: Arc<std::sync::Mutex<crate::artifacts::SessionsMeta>>,
+    turn_id: String,
+    soul_id: String,
+    place: String,
+    user_prompt: String,
+    assistant_text: Option<String>,
+) {
+    tokio::spawn(async move {
+        let owner_bg = Arc::clone(&owner);
+        let sid = soul_id.clone();
+        let prompt = user_prompt.clone();
+        let reply = assistant_text.clone();
+        let generated = tokio::task::spawn_blocking(move || {
+            owner_bg.generate_short_title(&sid, &prompt, reply.as_deref())
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(title) = generated else {
+            return;
+        };
+        let applied = sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_auto_title(&place, &title);
+        if applied {
+            turns.publish(
+                &turn_id,
+                TurnEvent::SessionTitle {
+                    place: place.clone(),
+                    title: title.clone(),
+                },
+                now_ms(&owner),
+            );
+            turns.emit_global(json!({
+                "type": "session_title",
+                "place": place,
+                "title": title,
+            }));
+        }
+    });
+}
+
+fn auto_register_binary_deliverables(
+    owner: &Arc<GatewayOwner>,
+    soul_id: &str,
+    place: &str,
+    attachments: &[Value],
+) {
+    if place == CONCIERGE_PLACE || !owner.has_live_capability("artifact.write", Some(soul_id)) {
+        return;
+    }
+    let deliverables: Vec<(String, String)> = attachments
+        .iter()
+        .filter_map(|att| {
+            let path = att
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let lower = path.to_ascii_lowercase();
+            let is_deliverable = [".mp3", ".mp4", ".docx", ".pptx", ".xlsx", ".pdf", ".png"]
+                .iter()
+                .any(|ext| lower.ends_with(ext));
+            if !is_deliverable {
+                return None;
+            }
+            let title = att
+                .get("filename")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path))
+                .to_owned();
+            Some((path.to_owned(), title))
+        })
+        .collect();
+    if deliverables.is_empty() {
+        return;
+    }
+    let owner_bg = Arc::clone(owner);
+    let sid = soul_id.to_owned();
+    let pl = place.to_owned();
+    tokio::spawn(async move {
+        for (path, title) in deliverables {
+            let payload = json!({
+                "title": title,
+                "source_path": path,
+                "origin": "auto",
+                "place": pl,
+                "soul_id": sid,
+            });
+            let _ = owner_bg
+                .invoke_body_capability("artifact.write", payload, Some(&sid))
+                .await;
+        }
+    });
+}
+
+fn parse_value_json(v: &Value) -> Option<Value> {
+    match v {
+        Value::Object(_) | Value::Array(_) => Some(v.clone()),
+        Value::String(s) => serde_json::from_str::<Value>(s.trim()).ok(),
+        _ => None,
+    }
+}
+
+fn extract_tasks_from_working_memory_payload(
+    payload: Option<&Value>,
+) -> Option<Vec<crate::working_context::WorkingTask>> {
+    let parsed = payload.and_then(parse_value_json)?;
+    let steps = parsed.get("plan_steps").and_then(Value::as_array)?;
+    let mut out = Vec::new();
+    for (idx, step) in steps.iter().enumerate() {
+        let Some(title) = step
+            .get("label")
+            .or_else(|| step.get("title"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let status = match step.get("status").and_then(Value::as_str) {
+            Some("in_progress") => crate::working_context::WorkingTaskStatus::InProgress,
+            Some("done" | "completed") => crate::working_context::WorkingTaskStatus::Completed,
+            Some("failed" | "skipped") => crate::working_context::WorkingTaskStatus::Failed,
+            _ => crate::working_context::WorkingTaskStatus::Pending,
+        };
+        let id = step
+            .get("id")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("step-{}", idx + 1));
+        let detail = step
+            .get("detail")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        out.push(crate::working_context::WorkingTask {
+            id,
+            title: title.to_owned(),
+            status,
+            detail,
+            bg_job_id: None,
+        });
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn maybe_spill_tool_result(
+    working: &mut crate::working_context::WorkingContext,
+    data_dir: &std::path::Path,
+    turn_id: &str,
+    action_id: &str,
+    cap_id: &str,
+    raw: Option<Value>,
+) -> Option<Value> {
+    let val = raw?;
+    match &val {
+        Value::String(s) if s.len() > 8192 => {
+            let res = working.spill_tool_output(data_dir, turn_id, action_id, cap_id, s, None);
+            Some(Value::String(res.text))
+        }
+        Value::Object(_) | Value::Array(_) => {
+            let serialized = val.to_string();
+            if serialized.len() > 8192 {
+                let res = working.spill_tool_output(
+                    data_dir,
+                    turn_id,
+                    action_id,
+                    cap_id,
+                    &serialized,
+                    None,
+                );
+                Some(Value::String(res.text))
+            } else {
+                Some(val)
+            }
+        }
+        _ => Some(val),
+    }
+}
+
+fn exit_reason_for_error(code: &str) -> &'static str {
+    match code {
+        "doom_loop" => "doom_loop",
+        "daily_token_budget_exhausted" | "budget_exhausted" => "budget",
+        "provider_timeout" => "timeout",
+        "turn_cancelled" => "abort",
+        _ => "error",
+    }
+}
+
+fn build_cap_ui_meta_map(state: &AppState) -> std::collections::HashMap<String, CapUiEntry> {
+    let mut out = std::collections::HashMap::new();
+    let listed = state.owner.plugins_list();
+    let Some(arr) = listed.get("plugins").and_then(Value::as_array) else {
+        return out;
+    };
+    for p in arr {
+        let Some(plugin_id) = p.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let visual = crate::plugin_ui::resolve_plugin_visual_in_state(state, plugin_id);
+        for (cap_id, meta) in &visual.capability_meta {
+            out.insert(
+                cap_id.clone(),
+                CapUiEntry {
+                    plugin_id: plugin_id.to_owned(),
+                    activity_label_i18n: (!meta.activity_label_i18n.is_empty())
+                        .then(|| meta.activity_label_i18n.clone()),
+                    completed_label_i18n: (!meta.completed_label_i18n.is_empty())
+                        .then(|| meta.completed_label_i18n.clone()),
+                },
+            );
+        }
+        if let Some(caps) = p.get("capabilities").and_then(Value::as_array) {
+            for c in caps {
+                let Some(cap_id) = c.as_str() else {
+                    continue;
+                };
+                out.entry(cap_id.to_owned()).or_insert_with(|| CapUiEntry {
+                    plugin_id: plugin_id.to_owned(),
+                    activity_label_i18n: None,
+                    completed_label_i18n: None,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Structured turn failure surfaced to the web client (never a bare message).
@@ -1241,13 +2420,13 @@ struct TurnError {
 impl TurnError {
     fn new(
         code: &str,
-        message: &str,
+        message: impl Into<String>,
         detail: impl Into<String>,
         upstream_status: Option<u16>,
     ) -> Self {
         Self {
             code: code.to_owned(),
-            message: message.to_owned(),
+            message: message.into(),
             detail: detail.into(),
             upstream_status,
         }
@@ -1449,6 +2628,16 @@ fn extract_turn_error(events: &[Value], place: &str) -> Option<TurnError> {
         .map(event_id_value)
         .filter(|id| *id != 0)
         .collect();
+    let mut action_caps: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for ev in events {
+        if event_kind(ev).eq_ignore_ascii_case("action")
+            && let Some(aid) = detail_field(ev, "action_id").and_then(Value::as_str)
+            && let Some(cap) = detail_field(ev, "capability_id").and_then(Value::as_str)
+        {
+            action_caps.insert(aid.to_owned(), cap.to_owned());
+        }
+    }
     let belongs = |ev: &Value| {
         event_place(ev) == place
             || event_place(ev).is_empty()
@@ -1492,6 +2681,14 @@ fn extract_turn_error(events: &[Value], place: &str) -> Option<TurnError> {
                 {
                     continue;
                 }
+                let action_id = detail_field(ev, "action_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let cap_id = action_caps
+                    .get(action_id)
+                    .map(String::as_str)
+                    .or_else(|| detail_field(ev, "capability_id").and_then(Value::as_str))
+                    .unwrap_or("");
                 let reason_code = detail_field(ev, "reason_code")
                     .and_then(Value::as_str)
                     .unwrap_or("");
@@ -1504,6 +2701,24 @@ fn extract_turn_error(events: &[Value], place: &str) -> Option<TurnError> {
                     (true, false) => reason_detail.to_owned(),
                     (false, false) => format!("{reason_code}: {reason_detail}"),
                 };
+                if !cap_id.is_empty() && cap_id != "chat.speak" {
+                    let err = if reason_code == "tool_loop_brake" {
+                        TurnError::new(
+                            "doom_loop",
+                            "Stopped repeating failing tool calls so you can review or adjust the approach.",
+                            detail,
+                            None,
+                        )
+                    } else {
+                        TurnError::new(
+                            "tool_failed",
+                            format!("Tool '{cap_id}' failed during execution."),
+                            detail,
+                            None,
+                        )
+                    };
+                    return Some(err);
+                }
                 let err = match reason_code {
                     "ERR_UNKNOWN_PLACE" => TurnError::new(
                         "place_not_routed",
@@ -1541,6 +2756,14 @@ fn extract_turn_error(events: &[Value], place: &str) -> Option<TurnError> {
                 } else {
                     format!("{rule}: {verdict}")
                 };
+                if verdict.contains("budget_exhausted") {
+                    return Some(TurnError::new(
+                        "daily_token_budget_exhausted",
+                        "Daily token budget reached. Raise your daily budget in Settings or wait for the daily reset.",
+                        detail,
+                        None,
+                    ));
+                }
                 return Some(TurnError::new(
                     "door_refused",
                     "Action blocked by safety policy.",
@@ -1555,9 +2778,17 @@ fn extract_turn_error(events: &[Value], place: &str) -> Option<TurnError> {
                 if reason == "premature_speak_with_pending_tool" {
                     continue;
                 }
+                if reason == "daily_token_budget_exhausted" || reason == "budget_exhausted" {
+                    return Some(TurnError::new(
+                        "daily_token_budget_exhausted",
+                        "Daily token budget reached. Raise your daily budget in Settings or wait for the daily reset.",
+                        "daily_token_budget_exhausted",
+                        None,
+                    ));
+                }
                 return Some(TurnError::new(
                     "reply_withheld",
-                    "The assistant withheld its reply.",
+                    format!("The assistant withheld its reply ({reason})."),
                     reason.to_owned(),
                     None,
                 ));
@@ -1592,15 +2823,27 @@ fn extract_turn_error(events: &[Value], place: &str) -> Option<TurnError> {
 async fn run_turn_driver(mut drv: TurnDriver) {
     let mut max_flush_start: Option<std::time::Instant> = None;
     while !drv.finished {
+        if !drv.turns.contains_running(&drv.turn_id) {
+            drv.finished = true;
+            break;
+        }
         if (drv.result_rx.is_some() || drv.flushing_started_at.is_some())
             && let Some(preview) = drv.preview.as_mut()
         {
             match tokio::time::timeout(Duration::from_millis(30), preview.recv()).await {
                 Ok(Some(PreviewEvent::Draft { text, .. })) => {
-                    let suffix = text
-                        .strip_prefix(&drv.current_draft)
-                        .unwrap_or(&text)
-                        .to_owned();
+                    let suffix = if !drv.current_draft.is_empty() {
+                        text.strip_prefix(&drv.current_draft)
+                            .unwrap_or(&text)
+                            .to_owned()
+                    } else if !drv.emitted_text.is_empty()
+                        && !drv.emitted_text.ends_with('\n')
+                        && !text.starts_with('\n')
+                    {
+                        format!("\n\n{text}")
+                    } else {
+                        text.clone()
+                    };
                     drv.current_draft = text.clone();
                     if !text.is_empty() {
                         drv.last_emitted_draft = text;
@@ -1672,6 +2915,10 @@ async fn run_turn_driver(mut drv: TurnDriver) {
                 Err(err) => {
                     drv.finished = true;
                     err.record(&drv.owner, &drv.place);
+                    drv.publish(TurnEvent::TurnExit {
+                        exit_reason: exit_reason_for_error(&err.code).to_owned(),
+                        detail: Some(err.detail.clone()),
+                    });
                     drv.publish(TurnEvent::Error {
                         payload: err.payload(),
                     });
@@ -1688,8 +2935,12 @@ async fn run_turn_driver(mut drv: TurnDriver) {
                 drv.flushing_started_at = None;
                 continue;
             }
-            if drv.seen_window_events > prev_seen {
-                drv.flushing_started_at = Some(std::time::Instant::now());
+            let now = std::time::Instant::now();
+            if drv.seen_window_events > prev_seen
+                || !drv.pending_tool_ids.is_empty()
+                || drv.awaiting_followup_wake
+            {
+                drv.flushing_started_at = Some(now);
             }
             let hard_cap_elapsed =
                 max_flush_start.is_some_and(|s| s.elapsed() >= CHAT_FLUSH_TIMEOUT * 5);
@@ -1707,6 +2958,10 @@ async fn run_turn_driver(mut drv: TurnDriver) {
                     None,
                 );
                 err.record(&drv.owner, &drv.place);
+                drv.publish(TurnEvent::TurnExit {
+                    exit_reason: "timeout".to_owned(),
+                    detail: Some(err.detail.clone()),
+                });
                 drv.publish(TurnEvent::Error {
                     payload: err.payload(),
                 });
@@ -1734,6 +2989,10 @@ async fn run_turn_driver(mut drv: TurnDriver) {
                 None,
             );
             err.record(&drv.owner, &drv.place);
+            drv.publish(TurnEvent::TurnExit {
+                exit_reason: "timeout".to_owned(),
+                detail: Some(err.detail.clone()),
+            });
             drv.publish(TurnEvent::Error {
                 payload: err.payload(),
             });
@@ -1826,6 +3085,66 @@ async fn chat_sse_response(
         initial.push(TurnEvent::Done { ok: false });
         return turn_event_sse_stream(initial, None);
     }
+    let gate = state.turns.place_gate(&soul_id, &place);
+    if let Ok(place_guard) = gate.clone().try_lock_owned() {
+        let rx = spawn_queued_or_immediate_turn(
+            state.clone(),
+            place,
+            soul_id,
+            text,
+            auto_title,
+            place_guard,
+        )
+        .await;
+        return turn_event_sse_stream(Vec::new(), Some(rx));
+    }
+
+    // Active turn is in progress at `(soul_id, place)`: enqueue cleanly in FIFO order without
+    // dropping input or clobbering the running turn (OpenCode v2 pending-input queue contract).
+    let (queue_tx, queue_rx) = tokio::sync::broadcast::channel(128);
+    let _ = queue_tx.send(TurnEvent::Phase {
+        phase: "queued".to_owned(),
+        tool_name: None,
+        attempt: None,
+        detail: Some("Waiting for active turn at this place to complete".to_owned()),
+    });
+    let state_q = state.clone();
+    tokio::spawn(async move {
+        let place_guard = gate.lock_owned().await;
+        let mut inner_rx = spawn_queued_or_immediate_turn(
+            state_q,
+            place,
+            soul_id,
+            text,
+            auto_title,
+            place_guard,
+        )
+        .await;
+        loop {
+            match inner_rx.recv().await {
+                Ok(ev) => {
+                    let is_done = matches!(ev, TurnEvent::Done { .. });
+                    let _ = queue_tx.send(ev);
+                    if is_done {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+    turn_event_sse_stream(Vec::new(), Some(queue_rx))
+}
+
+async fn spawn_queued_or_immediate_turn(
+    state: AppState,
+    place: String,
+    soul_id: String,
+    text: String,
+    auto_title: Option<String>,
+    place_guard: tokio::sync::OwnedMutexGuard<()>,
+) -> tokio::sync::broadcast::Receiver<TurnEvent> {
     let owner = Arc::clone(&state.owner);
     let started_ms = now_ms(&owner);
     let (turn_id, rx) = state.turns.start_turn_with_prompt(
@@ -1835,8 +3154,8 @@ async fn chat_sse_response(
         auto_title,
         text.clone(),
     );
-    // Capture the pre-turn event count so the final flush only emits this
-    // turn's assistant texts.
+    // Capture the pre-turn event count AFTER acquiring the per-place gate so prior turn's
+    // assistant texts never leak into this turn's window.
     let start_total = all_events_for_soul(&owner, &soul_id)
         .await
         .map_or(0, |e| e.len());
@@ -1845,6 +3164,7 @@ async fn chat_sse_response(
     let owner_t = Arc::clone(&owner);
     let place_t = place.clone();
     let soul_t = soul_id.clone();
+    let prompt_for_title = text.clone();
     tokio::spawn(async move {
         let is_default = soul_t == DEFAULT_SOUL_ID;
         let res = if is_default {
@@ -1856,13 +3176,17 @@ async fn chat_sse_response(
         };
         let _ = tx.send(res.map_err(|e| turn_error_from_admin(&e)));
     });
+    let cap_ui_meta = build_cap_ui_meta_map(&state);
     let now_inst = std::time::Instant::now();
     let driver = TurnDriver {
         turns: Arc::clone(&state.turns),
+        sessions: Arc::clone(&state.sessions),
         turn_id,
         owner,
+        data_dir: state.data_dir.clone(),
         soul_id,
         place,
+        user_prompt: prompt_for_title,
         preview: Some(preview),
         result_rx: Some(result_rx),
         current_draft: String::new(),
@@ -1870,13 +3194,23 @@ async fn chat_sse_response(
         emitted_text: String::new(),
         start_total,
         seen_window_events: 0,
+        pending_tool_ids: std::collections::HashSet::new(),
+        held_tool_ids: std::collections::HashSet::new(),
+        action_caps_by_id: std::collections::HashMap::new(),
+        awaiting_followup_wake: false,
+        saw_terminal_step_decision: false,
+        emitted_texts_count: 0,
+        media_emitted: false,
+        cap_ui_meta,
+        working: crate::working_context::WorkingContext::default(),
+        _place_guard: Some(place_guard),
         started_at: now_inst,
         last_activity_at: now_inst,
         flushing_started_at: None,
         finished: false,
     };
     tokio::spawn(run_turn_driver(driver));
-    turn_event_sse_stream(Vec::new(), Some(rx))
+    rx
 }
 
 pub async fn active_turns_handler(State(s): State<AppState>) -> Response {
@@ -1900,6 +3234,66 @@ fn headers_event_stream() -> HeaderMap {
     h
 }
 
+/// `POST /api/turns/feedback`: records the user's A/B answer preference.
+/// `a` = prefer this answer, `b` = prefer a different answer. This is
+/// the learning signal shared with the control plane (which mirrors it
+/// into its own telemetry for optimization); persistence failure is
+/// surfaced, never silently swallowed.
+pub async fn feedback_handler(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let raw = body
+        .get("choice")
+        .or_else(|| body.get("preference"))
+        .or_else(|| body.get("rating"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let choice = match raw.trim().to_lowercase().as_str() {
+        "a" | "prefer_a" | "up" | "positive" | "good" => "a",
+        "b" | "prefer_b" | "down" | "negative" | "bad" => "b",
+        _ => return err_json(StatusCode::BAD_REQUEST, "invalid_choice"),
+    };
+    let subject = if let Some(hosted) = &s.hosted {
+        crate::hosted::bearer_token(&headers)
+            .and_then(|t| hosted.verify(t).ok())
+            .map(|id| id.subject)
+            .unwrap_or_default()
+    } else {
+        "owner".to_string()
+    };
+    let opt_str = |key: &str| body.get(key).and_then(Value::as_str).map(ToOwned::to_owned);
+    let mut record = serde_json::Map::new();
+    record.insert("choice".to_string(), json!(choice));
+    record.insert("subject".to_string(), json!(subject));
+    for key in ["turn_id", "message_id", "soul_id", "model", "provider"] {
+        if let Some(v) = opt_str(key) {
+            record.insert(key.to_string(), json!(v));
+        }
+    }
+    if let Some(comment) = body.get("comment").and_then(Value::as_str) {
+        record.insert(
+            "comment".to_string(),
+            json!(comment.chars().take(500).collect::<String>()),
+        );
+    }
+    if let Err(e) = crate::hosted::record_feedback(&s.data_dir, &Value::Object(record)) {
+        crate::hosted::record_telemetry(
+            &s.data_dir,
+            "feedback_store_failed",
+            json!({"choice": choice}),
+        );
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, &e);
+    }
+    crate::hosted::record_telemetry(
+        &s.data_dir,
+        "feedback_recorded",
+        json!({"choice": choice}),
+    );
+    ok_json(json!({ "ok": true, "choice": choice }))
+}
+
 pub async fn chat_handler(
     State(s): State<AppState>,
     Path(place): Path<String>,
@@ -1915,28 +3309,45 @@ pub async fn chat_handler(
         return err_json(StatusCode::BAD_REQUEST, "missing_text");
     };
     let is_concierge = place == CONCIERGE_PLACE;
-    let soul_id = if is_concierge {
-        DEFAULT_SOUL_ID.to_owned()
+    let Some(soul_id) = (if let Some(explicit) = body.get("soul_id").and_then(Value::as_str) {
+        if is_concierge || s.owner.soul_routable_known(explicit) {
+            Some(explicit.to_owned())
+        } else {
+            None
+        }
     } else {
-        body.get("soul_id")
-            .and_then(Value::as_str)
-            .map_or_else(|| soul_from_place(&place), ToOwned::to_owned)
-    };
-    if !is_concierge && !s.owner.soul_routable_known(&soul_id) {
+        resolve_soul_for_place(&s.owner, &place)
+    }) else {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
+    };
+    if let Some(resp) = reject_if_model_not_entitled(&s, &body) {
+        return resp;
     }
 
     let now_ms = s.owner.handle().clock().now().as_millis();
+    let max_eid = all_events_for_soul(&s.owner, &soul_id)
+        .await
+        .ok()
+        .and_then(|evs| {
+            evs.iter()
+                .filter(|ev| event_place(ev) == place)
+                .map(event_id_value)
+                .max()
+        })
+        .unwrap_or(0);
     let auto_title = {
         let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
         meta.touch(&place, now_ms);
+        if max_eid > 0 {
+            meta.mark_read_event(&place, max_eid);
+        }
         let cur = meta.title_for(&place).map(str::trim);
         let needs_auto = !is_concierge
             && matches!(cur, None | Some("") | Some("Chat baru") | Some("New chat"))
             || cur == Some(place.as_str());
         if needs_auto {
             if let Some(derived) = derive_session_title(&raw_text) {
-                meta.rename(&place, &derived);
+                meta.set_auto_title(&place, &derived);
                 Some(derived)
             } else {
                 None
@@ -2002,8 +3413,9 @@ pub async fn chat_handler(
                 if let Ok(val) = map_workspace_artifact_receipt(res)
                     && let Some(staged_path) = val.get("staged_path").and_then(Value::as_str)
                 {
+                    let safe_name = sanitize_attachment_filename(filename).replace('"', "");
                     Some(format!(
-                        "\n[staged_workspace_file: path=\"{staged_path}\" filename=\"{filename}\" mime=\"{mime}\"]"
+                        "\n[staged_workspace_file: path=\"{staged_path}\" filename=\"{safe_name}\" mime=\"{mime}\" handle=\"{id}\"]"
                     ))
                 } else {
                     None
@@ -2013,6 +3425,11 @@ pub async fn chat_handler(
             };
             if let Some(line) = staged_line {
                 text.push_str(&line);
+            } else if let Some((ref filename, ref mime)) = info {
+                let safe_name = sanitize_attachment_filename(filename).replace('"', "");
+                text.push_str(&format!(
+                    "\n[attachment:{id} filename=\"{safe_name}\" mime=\"{mime}\"]"
+                ));
             } else {
                 text.push_str(&format!("\n[attachment:{id}]"));
             }
@@ -2022,10 +3439,20 @@ pub async fn chat_handler(
 }
 
 pub async fn cancel_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
-    let soul = soul_from_place(&place);
+    let soul = resolve_soul_for_place(&s.owner, &place)
+        .unwrap_or_else(|| soul_from_place(&place));
     if s.owner.soul_routable_known(&soul) {
+        let cancelled = s.turns.cancel_active_for_place(&soul, &place);
         match s.owner.turn_cancel_soul(Some(&soul)) {
-            Ok(v) => ok_json(v),
+            Ok(mut v) => {
+                if cancelled
+                    && let Some(obj) = v.as_object_mut()
+                    && !obj.get("cancelled").and_then(Value::as_bool).unwrap_or(false)
+                {
+                    obj.insert("cancelled".to_owned(), json!(true));
+                }
+                ok_json(v)
+            }
             Err(e) => admin_err(&e),
         }
     } else {
@@ -2034,7 +3461,9 @@ pub async fn cancel_handler(State(s): State<AppState>, Path(place): Path<String>
 }
 
 pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
-    let soul = soul_from_place(&place);
+    let Some(soul) = resolve_soul_for_place(&s.owner, &place) else {
+        return err_json(StatusCode::NOT_FOUND, "soul_not_found");
+    };
     // Cleanly cancel any lingering active turn on this soul/place before
     // submitting a retry so prior timeouts/stalls never contend for the turn lock.
     let cancelled_reg = s.turns.cancel_active_for_place(&soul, &place);
@@ -2058,6 +3487,16 @@ pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<Str
         Ok(e) => e,
         Err(e) => return admin_err(&e),
     };
+    let max_eid = events
+        .iter()
+        .filter(|ev| event_place(ev) == place)
+        .map(event_id_value)
+        .max()
+        .unwrap_or(0);
+    if max_eid > 0 {
+        let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        meta.mark_read_event(&place, max_eid);
+    }
     let owner_actor = s.owner.owner_actor().as_str().to_owned();
     let messages = messages_from_events(&events, &place, &owner_actor);
     let traces = s.turns.traces_for_place(&place);
@@ -2093,6 +3532,129 @@ fn attachment_kind(mime: &str) -> &'static str {
     }
 }
 
+fn sanitize_attachment_filename(raw: &str) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("upload")
+        .trim();
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"' && *c != '\'')
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "upload".to_owned()
+    } else {
+        trimmed.chars().take(180).collect()
+    }
+}
+
+fn encode_attachment_handle_uri(handle: &str) -> String {
+    handle.replace('%', "%25").replace(':', "%3A")
+}
+
+fn decode_percent_once(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn decode_attachment_handle_param(raw: &str) -> Option<String> {
+    let mut decoded = decode_percent_once(raw)?;
+    if decoded.contains('%')
+        && let Some(second) = decode_percent_once(&decoded)
+    {
+        decoded = second;
+    }
+    let trimmed = decoded.trim();
+    if !trimmed.starts_with("att:")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.bytes().any(|b| b.is_ascii_control() || b == b' ')
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn enrich_message_attachments(s: &AppState, messages: &mut [Value]) {
+    let owner_scope = s.owner.owner_actor().as_str().to_owned();
+    let meta_map = s.attachment_meta.lock().unwrap_or_else(|e| e.into_inner());
+    let store = s.attachments.lock().unwrap_or_else(|e| e.into_inner());
+    for msg in messages {
+        let Some(atts) = msg.get_mut("attachments").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for att in atts {
+            let Some(obj) = att.as_object_mut() else {
+                continue;
+            };
+            let handle = obj
+                .get("handle")
+                .or_else(|| obj.get("handle_id"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .unwrap_or_default();
+            if handle.is_empty() {
+                continue;
+            }
+            let cached = meta_map.get(&handle);
+            let stored = store
+                .get_scoped_metadata("web", &handle)
+                .or_else(|| {
+                    if handle.starts_with(&format!("att:{owner_scope}:")) {
+                        store.get_scoped_metadata(&owner_scope, &handle)
+                    } else {
+                        None
+                    }
+                });
+            let existing_name = obj
+                .get("filename")
+                .and_then(Value::as_str)
+                .filter(|n| !n.is_empty() && !n.starts_with("att:"));
+            if existing_name.is_none()
+                && let Some(fname) = cached
+                    .and_then(|m| m.get("filename").and_then(Value::as_str))
+                    .or_else(|| stored.as_ref().and_then(|(f, _)| f.as_deref()))
+            {
+                obj.insert("filename".to_owned(), json!(fname));
+            }
+            if obj.get("mime_type").and_then(Value::as_str).is_none()
+                && let Some(mime) = cached
+                    .and_then(|m| m.get("mime_type").and_then(Value::as_str))
+                    .or_else(|| stored.as_ref().and_then(|(_, m)| m.as_deref()))
+            {
+                obj.insert("mime_type".to_owned(), json!(mime));
+                obj.insert("kind".to_owned(), json!(attachment_kind(mime)));
+            }
+            if obj.get("size_bytes").is_none()
+                && let Some(sz) = cached.and_then(|m| m.get("size_bytes"))
+            {
+                obj.insert("size_bytes".to_owned(), sz.clone());
+            }
+            obj.entry("url".to_owned())
+                .or_insert_with(|| json!(format!("/api/attachments/{}", encode_attachment_handle_uri(&handle))));
+        }
+    }
+}
+
 pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipart) -> Response {
     while let Some(field) = match mp.next_field().await {
         Ok(f) => f,
@@ -2101,7 +3663,7 @@ pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipar
         if field.name() != Some("file") {
             continue;
         }
-        let filename = field.file_name().unwrap_or("upload").to_owned();
+        let filename = sanitize_attachment_filename(field.file_name().unwrap_or("upload"));
         let mime = field
             .content_type()
             .unwrap_or("application/octet-stream")
@@ -2121,7 +3683,16 @@ pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipar
             let mut store = s.attachments.lock().unwrap_or_else(|e| e.into_inner());
             if bytes.len() <= MAX_INLINE_ATTACHMENT_BYTES {
                 store
-                    .ingest_inline_bytes("web", &actor, None, slot, &bytes, now)
+                    .ingest_inline_bytes_named(
+                        "web",
+                        &actor,
+                        None,
+                        slot,
+                        &bytes,
+                        now,
+                        Some(&filename),
+                        Some(&mime),
+                    )
                     .map_err(|e| match e {
                         monoharness_gateway::AttachmentCustodyError::InlineLimitExceeded {
                             ..
@@ -2143,7 +3714,16 @@ pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipar
                 };
                 match store.put_staged_blob(Some("web"), params, now) {
                     Ok(staged) => store
-                        .promote_staged_blob(&staged.blob_ref, "web", &actor, None, slot, now)
+                        .promote_staged_blob_named(
+                            &staged.blob_ref,
+                            "web",
+                            &actor,
+                            None,
+                            slot,
+                            now,
+                            Some(&filename),
+                            Some(&mime),
+                        )
                         .map_err(|e| {
                             (
                                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2173,7 +3753,7 @@ pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipar
                     "mime_type": mime,
                     "size_bytes": size,
                     "kind": attachment_kind(&mime),
-                    "url": format!("/api/attachments/{}", handle.handle_id),
+                    "url": format!("/api/attachments/{}", encode_attachment_handle_uri(&handle.handle_id)),
                 }))
             }
             Err((status, msg)) => err_json(status, &msg),
@@ -2184,29 +3764,73 @@ pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipar
 
 pub async fn attachment_get_handler(
     State(s): State<AppState>,
-    Path(handle): Path<String>,
+    Path(raw_handle): Path<String>,
 ) -> Response {
-    let now = s.owner.handle().clock().now();
-    let bytes = {
-        let mut store = s.attachments.lock().unwrap_or_else(|e| e.into_inner());
-        store.fetch_scoped_bytes("web", &handle, now)
+    let Some(handle) = decode_attachment_handle_param(&raw_handle) else {
+        return err_json(StatusCode::BAD_REQUEST, "invalid_attachment_handle");
     };
-    match bytes {
+    let now = s.owner.handle().clock().now();
+    let owner_scope = s.owner.owner_actor().as_str().to_owned();
+    let (bytes_res, stored_meta) = {
+        let mut store = s.attachments.lock().unwrap_or_else(|e| e.into_inner());
+        match store.fetch_scoped_bytes("web", &handle, now) {
+            Ok(data) => (Ok(data), store.get_scoped_metadata("web", &handle)),
+            Err(monoharness_gateway::AttachmentCustodyError::NotFound { .. })
+                if handle.starts_with(&format!("att:{owner_scope}:")) =>
+            {
+                let res = store.fetch_scoped_bytes(&owner_scope, &handle, now);
+                let meta = store.get_scoped_metadata(&owner_scope, &handle);
+                (res, meta)
+            }
+            Err(e) => (Err(e), None),
+        }
+    };
+    match bytes_res {
         Ok(data) => {
-            let mime = s
+            let cached = s
                 .attachment_meta
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .get(&handle)
+                .cloned();
+            let mime = cached
+                .as_ref()
                 .and_then(|m| m.get("mime_type"))
                 .and_then(Value::as_str)
-                .unwrap_or("application/octet-stream")
-                .to_owned();
-            Response::builder()
+                .map(ToOwned::to_owned)
+                .or_else(|| stored_meta.as_ref().and_then(|(_, m)| m.clone()))
+                .unwrap_or_else(|| "application/octet-stream".to_owned());
+            let filename = cached
+                .as_ref()
+                .and_then(|m| m.get("filename"))
+                .and_then(Value::as_str)
+                .map(sanitize_attachment_filename)
+                .or_else(|| {
+                    stored_meta
+                        .as_ref()
+                        .and_then(|(f, _)| f.as_deref().map(sanitize_attachment_filename))
+                });
+            let mut builder = Response::builder()
                 .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, mime)
+                .header(header::CONTENT_TYPE, &mime)
                 .header("x-content-type-options", "nosniff")
-                .header(header::CONTENT_LENGTH, data.len().to_string())
+                .header(header::CONTENT_LENGTH, data.len().to_string());
+            if let Some(ref fname) = filename {
+                let disp = if mime.starts_with("image/")
+                    || mime.starts_with("audio/")
+                    || mime.starts_with("video/")
+                    || mime == "application/pdf"
+                {
+                    "inline"
+                } else {
+                    "attachment"
+                };
+                builder = builder.header(
+                    header::CONTENT_DISPOSITION,
+                    format!("{disp}; filename=\"{fname}\""),
+                );
+            }
+            builder
                 .body(axum::body::Body::from(Bytes::from(data)))
                 .unwrap_or_else(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal"))
         }
@@ -2310,16 +3934,38 @@ pub async fn artifacts_list_handler(State(s): State<AppState>, Query(q): Query<V
     }
 }
 
-pub async fn artifacts_create_handler(
-    State(s): State<AppState>,
-    Json(body): Json<Value>,
-) -> Response {
-    let soul = body.get("soul_id").and_then(Value::as_str);
+fn build_artifact_write_payload(id: Option<&str>, body: &Value) -> serde_json::Map<String, Value> {
     let mut payload = serde_json::Map::new();
-    for key in ["id", "title", "content", "mime_type", "soul_id", "origin"] {
+    if let Some(id_val) = id.filter(|s| !s.trim().is_empty()) {
+        payload.insert("id".to_owned(), json!(id_val));
+    } else if let Some(val) = body.get("id").and_then(Value::as_str) {
+        payload.insert("id".to_owned(), json!(val));
+    }
+    for key in [
+        "title",
+        "content",
+        "mime_type",
+        "soul_id",
+        "origin",
+        "bundle_kind",
+        "entry_file",
+        "workspace_dir",
+    ] {
         if let Some(val) = body.get(key).and_then(Value::as_str) {
             payload.insert(key.to_owned(), json!(val));
         }
+    }
+    if let Some(src) = body
+        .get("source_path")
+        .or_else(|| body.get("path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        payload.insert("source_path".to_owned(), json!(src));
+    }
+    if let Some(files) = body.get("files").filter(|v| v.is_array()) {
+        payload.insert("files".to_owned(), files.clone());
     }
     if let Some(pinned) = body.get("pinned").and_then(Value::as_bool) {
         payload.insert("pinned".to_owned(), json!(pinned));
@@ -2340,6 +3986,15 @@ pub async fn artifacts_create_handler(
     {
         payload.insert("place".to_owned(), json!(place));
     }
+    payload
+}
+
+pub async fn artifacts_create_handler(
+    State(s): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    let soul = body.get("soul_id").and_then(Value::as_str);
+    let payload = build_artifact_write_payload(None, &body);
     let res = s
         .owner
         .invoke_body_capability("artifact.write", Value::Object(payload), soul)
@@ -2351,6 +4006,69 @@ pub async fn artifacts_create_handler(
                     .or_insert_with(|| json!("workspace"));
             }
             (StatusCode::CREATED, Json(created)).into_response()
+        }
+        Err((status, code)) => err_json(status, &code),
+    }
+}
+
+pub async fn artifacts_put_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let soul = body.get("soul_id").and_then(Value::as_str);
+    let payload = build_artifact_write_payload(Some(&id), &body);
+    let res = s
+        .owner
+        .invoke_body_capability("artifact.write", Value::Object(payload), soul)
+        .await;
+    match map_workspace_artifact_receipt(res) {
+        Ok(mut updated) => {
+            if let Some(obj) = updated.as_object_mut() {
+                obj.entry("surface".to_owned())
+                    .or_insert_with(|| json!("workspace"));
+            }
+            ok_json(updated)
+        }
+        Err((status, code)) => err_json(status, &code),
+    }
+}
+
+pub async fn artifacts_save_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let body_val = body.map_or(Value::Null, |Json(v)| v);
+    let soul = body_val.get("soul_id").and_then(Value::as_str);
+    let mut payload = serde_json::Map::new();
+    payload.insert("id".to_owned(), json!(id));
+    payload.insert("origin".to_owned(), json!("saved"));
+    if let Some(title) = body_val
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        payload.insert("title".to_owned(), json!(title));
+    }
+    if let Some(pinned) = body_val.get("pinned").and_then(Value::as_bool) {
+        payload.insert("pinned".to_owned(), json!(pinned));
+    }
+    if let Some(sid) = soul {
+        payload.insert("soul_id".to_owned(), json!(sid));
+    }
+    let res = s
+        .owner
+        .invoke_body_capability("artifact.write", Value::Object(payload), soul)
+        .await;
+    match map_workspace_artifact_receipt(res) {
+        Ok(mut saved) => {
+            if let Some(obj) = saved.as_object_mut() {
+                obj.entry("surface".to_owned())
+                    .or_insert_with(|| json!("workspace"));
+            }
+            ok_json(saved)
         }
         Err((status, code)) => err_json(status, &code),
     }
@@ -2375,10 +4093,27 @@ pub async fn artifacts_patch_handler(
     let soul = body.get("soul_id").and_then(Value::as_str);
     let title = body.get("title").and_then(Value::as_str);
     let pinned = body.get("pinned").and_then(Value::as_bool);
-    if title.is_none() && pinned.is_none() {
+    let origin = body.get("origin").and_then(Value::as_str);
+    if title.is_none() && pinned.is_none() && origin.is_none() {
         return err_json(StatusCode::BAD_REQUEST, "missing_patch_fields");
     }
     let mut latest: Option<Value> = None;
+    if let Some(orig) = origin {
+        let mut p = serde_json::Map::new();
+        p.insert("id".to_owned(), json!(id));
+        p.insert("origin".to_owned(), json!(orig));
+        if let Some(sid) = soul {
+            p.insert("soul_id".to_owned(), json!(sid));
+        }
+        let res = s
+            .owner
+            .invoke_body_capability("artifact.write", Value::Object(p), soul)
+            .await;
+        match map_workspace_artifact_receipt(res) {
+            Ok(v) => latest = Some(v),
+            Err((status, code)) => return err_json(status, &code),
+        }
+    }
     if let Some(title) = title {
         let res = s
             .owner
@@ -2693,6 +4428,8 @@ fn valve_projection(owner: &GatewayOwner, soul_config: Option<&Value>) -> Value 
         "budget_guard": cfg.valve.budget_guard,
         "chain_brake": cfg.valve.chain_brake,
         "quiet_hours": cfg.valve.quiet_hours,
+        "quiet_hours_start": cfg.valve.quiet_hours_start,
+        "quiet_hours_end": cfg.valve.quiet_hours_end,
         "proactive_cap": cfg.valve.proactive_cap,
     });
     if let Some(patch) = soul_config
@@ -2738,6 +4475,9 @@ pub async fn config_patch_handler(
     Query(q): Query<Value>,
     Json(body): Json<Value>,
 ) -> Response {
+    if let Some(resp) = reject_if_model_not_entitled(&s, &body) {
+        return resp;
+    }
     let soul_id = q
         .get("soul_id")
         .and_then(Value::as_str)
@@ -2899,6 +4639,9 @@ pub async fn providers_list_handler(State(s): State<AppState>) -> Response {
                     }
                 }
             }
+            if s.hosted.is_some() {
+                crate::hosted::filter_provider_models(&s.tenant_policy.snapshot(), &mut v);
+            }
             ok_json(v)
         }
         Err(e) => admin_err(&e),
@@ -3009,7 +4752,11 @@ pub async fn models_list_handler(State(s): State<AppState>, Query(q): Query<Valu
         }
         let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(false);
         let current = p.get("current").and_then(Value::as_bool).unwrap_or(false);
-        if provider_filter.is_none() && !enabled && !current {
+        let managed = p.get("managed").and_then(Value::as_bool).unwrap_or(false);
+        let key_set = p.get("key_set").and_then(Value::as_bool).unwrap_or(false);
+        let logged_in = p.get("logged_in").and_then(Value::as_bool).unwrap_or(false);
+        let configured = key_set || logged_in;
+        if provider_filter.is_none() && !enabled && !current && !managed && !configured {
             continue;
         }
         let provider_label = p
@@ -3025,18 +4772,35 @@ pub async fn models_list_handler(State(s): State<AppState>, Query(q): Query<Valu
             match cached {
                 Ok(c) => {
                     let empty = c.get("fetched_at_ms").and_then(Value::as_u64).unwrap_or(0) == 0
-                        && c.get("models")
+                        || c.get("models")
                             .and_then(Value::as_array)
                             .is_none_or(Vec::is_empty);
-                    if empty && should_attempt_auto_discovery(&s, &id) {
+                    if empty
+                        && (configured || current || managed || enabled)
+                        && should_attempt_auto_discovery(&s, &id)
+                    {
                         match tokio::time::timeout(
                             Duration::from_millis(2000),
                             s.owner.models_discover(&id, true),
                         )
                         .await
                         {
-                            Ok(Ok(fresh)) => Ok(fresh),
-                            _ => Ok(c),
+                            Ok(Ok(fresh))
+                                if !fresh
+                                    .get("models")
+                                    .and_then(Value::as_array)
+                                    .is_none_or(Vec::is_empty) =>
+                            {
+                                Ok(fresh)
+                            }
+                            _ => {
+                                // Do not permanently poison retry if first discovery failed/timed out.
+                                s.provider_discovery_attempted
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .remove(&id);
+                                Ok(c)
+                            }
                         }
                     } else {
                         Ok(c)
@@ -3045,9 +4809,14 @@ pub async fn models_list_handler(State(s): State<AppState>, Query(q): Query<Valu
                 Err(e) => Err(e),
             }
         };
-        if let Ok(disc) = res
-            && let Some(models) = disc.get("models").and_then(Value::as_array)
-        {
+        let discovered_models = res
+            .ok()
+            .and_then(|disc| disc.get("models").and_then(Value::as_array).cloned())
+            .filter(|m| !m.is_empty())
+            .or_else(|| p.get("models").and_then(Value::as_array).cloned())
+            .filter(|m| !m.is_empty())
+            .or_else(|| fallback_models_for_provider(&s.owner, &id, &p, current));
+        if let Some(models) = discovered_models {
             for m in models {
                 let mut row = m.clone();
                 if let Some(obj) = row.as_object_mut() {
@@ -3209,6 +4978,15 @@ fn enrich_web_plugin_entry(s: &AppState, obj: &mut serde_json::Map<String, Value
     {
         obj.insert("config_schema".to_owned(), json!(visual.config_schema));
     }
+    if !visual.capability_meta.is_empty()
+        || !obj.contains_key("capability_meta")
+        || obj
+            .get("capability_meta")
+            .and_then(Value::as_object)
+            .is_some_and(serde_json::Map::is_empty)
+    {
+        obj.insert("capability_meta".to_owned(), json!(visual.capability_meta));
+    }
     let managed = s.owner.is_plugin_managed(&id);
     obj.entry("managed".to_owned())
         .or_insert(Value::Bool(managed));
@@ -3260,12 +5038,23 @@ fn enrich_web_marketplace_entry(s: &AppState, obj: &mut serde_json::Map<String, 
         .unwrap_or_else(|| monoharness_gateway::friendly_plugin_label(&id, None));
     obj.insert("display_name".to_owned(), Value::String(resolved_display));
 
+    let existing_icon_svg = obj
+        .get("icon_svg")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
     let visual = crate::plugin_ui::resolve_plugin_visual_in_state(s, &id);
+    let resolved_icon_svg = visual
+        .icon_svg
+        .clone()
+        .or(existing_icon_svg)
+        .or_else(|| monoharness_gateway::official_plugin_icon_svg(&id).map(ToOwned::to_owned));
     let has_file_icon = matches!(
         crate::plugin_ui::resolve_plugin_icon_in_state(s, &id),
         monoharness_gateway::PluginIconResolution::Valid(_)
     );
-    let has_icon = has_file_icon || visual.icon_svg.is_some();
+    let has_icon = has_file_icon || resolved_icon_svg.is_some();
     obj.insert(
         "icon_url".to_owned(),
         if has_icon {
@@ -3274,7 +5063,7 @@ fn enrich_web_marketplace_entry(s: &AppState, obj: &mut serde_json::Map<String, 
             Value::Null
         },
     );
-    obj.insert("icon_svg".to_owned(), json!(visual.icon_svg));
+    obj.insert("icon_svg".to_owned(), json!(resolved_icon_svg));
     obj.insert(
         "assistant_scope".to_owned(),
         Value::String(visual.assistant_scope.as_str().to_owned()),
@@ -3351,18 +5140,60 @@ pub async fn plugins_install_handler(
         return err_json(StatusCode::BAD_REQUEST, "missing_plugin_id");
     };
     let version = body.get("version").and_then(Value::as_str);
-    let from_source = body
-        .get("from_source")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let explicit_from_source = body.get("from_source").and_then(Value::as_bool);
+    let from_source = explicit_from_source.unwrap_or(false);
+    if version.is_none()
+        && explicit_from_source != Some(true)
+        && !monoharness_gateway::looks_like_github_target(target)
+        && let Some((bin_path, _, _)) = monoharness_gateway::discover_plugin_command_on_disk(target)
+    {
+        let enable_now = body.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        if enable_now {
+            match s.owner.plugin_set_enabled_soul(target, true, None).await {
+                Ok(()) => {
+                    return ok_json(json!({
+                        "ok": true,
+                        "id": target,
+                        "plugin_id": target,
+                        "installed": true,
+                        "preinstalled": true,
+                        "command": bin_path.display().to_string(),
+                        "enabled": true,
+                    }));
+                }
+                Err(e) => return admin_err(&e),
+            }
+        }
+    }
     match s
         .owner
         .marketplace_install(target, version, from_source, false)
         .await
     {
         Ok(v) => ok_json(v),
+        Err(e) if explicit_from_source.is_none() && is_install_404_error(&e) => {
+            match s.owner.marketplace_install(target, version, true, false).await {
+                Ok(mut v) => {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("fallback_from_source".to_owned(), json!(true));
+                    }
+                    ok_json(v)
+                }
+                Err(fallback_err) => plugin_install_err(&fallback_err),
+            }
+        }
         Err(e) => plugin_install_err(&e),
     }
+}
+
+fn is_install_404_error(e: &AdminError) -> bool {
+    let msg = e.message.as_str();
+    let lower = msg.to_ascii_lowercase();
+    e.code == -32601
+        || msg.contains("HTTP 404")
+        || msg.contains("no release asset")
+        || lower.contains("no prebuilt release")
+        || lower.contains("not found")
 }
 
 fn plugin_install_err(e: &AdminError) -> Response {
@@ -3370,13 +5201,7 @@ fn plugin_install_err(e: &AdminError) -> Response {
         return admin_err(e);
     }
     let msg = e.message.as_str();
-    let lower = msg.to_ascii_lowercase();
-    let status = if e.code == -32601
-        || msg.contains("HTTP 404")
-        || msg.contains("no release asset")
-        || lower.contains("no prebuilt release")
-        || lower.contains("not found")
-    {
+    let status = if is_install_404_error(e) {
         StatusCode::NOT_FOUND
     } else if msg.contains("download failed for")
         || msg.contains("failed to read response body")
@@ -3389,7 +5214,22 @@ fn plugin_install_err(e: &AdminError) -> Response {
     } else {
         return admin_err(e);
     };
-    (status, Json(json!({ "error": e.message, "code": e.code }))).into_response()
+    let hint = if status == StatusCode::NOT_FOUND {
+        "No matching prebuilt GitHub release asset was found; try installing with from_source: true or verify the plugin repository/version."
+    } else {
+        "Check network connectivity and GitHub/source accessibility, then retry plugin installation."
+    };
+    (
+        status,
+        Json(json!({
+            "error": e.message,
+            "error_code": "plugin_install_failed",
+            "code": e.code,
+            "reason": e.message,
+            "hint": hint,
+        })),
+    )
+        .into_response()
 }
 
 async fn plugin_action(s: &AppState, id: &str, action: &str, soul_id: Option<&str>) -> Response {
@@ -3818,16 +5658,122 @@ pub async fn approval_resolve_handler(
         signature: Some(signature),
         out_of_band_channel: true,
     };
-    let (soul_id, _) = approval_soul(&s.owner, &entry.places, &entry.audience);
-    let place = entry.places.first().cloned().unwrap_or_default();
+    let (mut soul_id, _) = approval_soul(&s.owner, &entry.places, &entry.audience);
+    let mut place = entry
+        .places
+        .iter()
+        .find(|p| p.starts_with("web:"))
+        .cloned()
+        .unwrap_or_else(|| entry.places.first().cloned().unwrap_or_default());
+    let pre_events = all_events_for_soul(&s.owner, &soul_id).await.unwrap_or_default();
+    if !place.starts_with("web:")
+        && let Some(ev_place) = pre_events.iter().rev().find_map(|ev| {
+            let kind = event_kind(ev);
+            if !matches!(kind.as_str(), "receipt" | "action") {
+                return None;
+            }
+            let aid = detail_field(ev, "action_id").and_then(Value::as_str)?;
+            let evp = event_place(ev);
+            (aid == id && evp.starts_with("web:")).then(|| evp.to_owned())
+        })
+    {
+        place = ev_place;
+        if let Some(resolved_soul) = resolve_soul_for_place(&s.owner, &place) {
+            soul_id = resolved_soul;
+        }
+    }
+    let baseline_events_len = if soul_id == DEFAULT_SOUL_ID {
+        pre_events.len()
+    } else {
+        all_events_for_soul(&s.owner, &soul_id)
+            .await
+            .map_or(0, |e| e.len())
+    };
     match s.owner.approvals_resolve(params).await {
-        Ok(v) => {
+        Ok(mut v) => {
+            s.turns.notify_approval_resolved(&soul_id, &place, approved);
+            let applied = v
+                .get("applied")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let mut followup_turn_id: Option<String> = None;
+            if approved && applied && place.starts_with("web:") {
+                let place_guard = s.turns.place_gate(&soul_id, &place).lock_owned().await;
+                let started_ms = now_ms(&s.owner);
+                let (turn_id, _) = s.turns.start_turn_with_prompt(
+                    soul_id.clone(),
+                    place.clone(),
+                    started_ms,
+                    None,
+                    String::new(),
+                );
+                let preview = s.owner.handle().preview().subscribe();
+                let cap_ui_meta = build_cap_ui_meta_map(&s);
+                let now_inst = std::time::Instant::now();
+                let driver = TurnDriver {
+                    turns: Arc::clone(&s.turns),
+                    sessions: Arc::clone(&s.sessions),
+                    turn_id: turn_id.clone(),
+                    owner: Arc::clone(&s.owner),
+                    data_dir: s.data_dir.clone(),
+                    soul_id: soul_id.clone(),
+                    place: place.clone(),
+                    user_prompt: String::new(),
+                    preview: Some(preview),
+                    result_rx: None,
+                    current_draft: String::new(),
+                    last_emitted_draft: String::new(),
+                    emitted_text: String::new(),
+                    start_total: baseline_events_len,
+                    seen_window_events: 0,
+                    pending_tool_ids: std::collections::HashSet::new(),
+                    held_tool_ids: std::collections::HashSet::new(),
+                    action_caps_by_id: std::collections::HashMap::new(),
+                    awaiting_followup_wake: true,
+                    saw_terminal_step_decision: false,
+                    emitted_texts_count: 0,
+                    media_emitted: false,
+                    cap_ui_meta,
+                    working: crate::working_context::WorkingContext::default(),
+                    _place_guard: Some(place_guard),
+                    started_at: now_inst,
+                    last_activity_at: now_inst,
+                    flushing_started_at: Some(now_inst),
+                    finished: false,
+                };
+                driver.publish(TurnEvent::Phase {
+                    phase: "tool_call".to_owned(),
+                    tool_name: Some(entry.capability_id.clone()),
+                    attempt: None,
+                    detail: None,
+                });
+                tokio::spawn(run_turn_driver(driver));
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("ok".to_owned(), json!(true));
+                    obj.insert("action_id".to_owned(), json!(id));
+                    obj.insert("approved".to_owned(), json!(true));
+                    obj.insert("place".to_owned(), json!(place));
+                    obj.insert("turn_id".to_owned(), json!(turn_id));
+                    obj.insert(
+                        "stream_url".to_owned(),
+                        json!(format!("/api/turns/{turn_id}/stream")),
+                    );
+                }
+                s.turns.emit_global(json!({
+                    "type": "turn.started",
+                    "turn_id": turn_id,
+                    "soul_id": soul_id,
+                    "place": place,
+                }));
+                followup_turn_id = Some(turn_id);
+            }
             s.turns.emit_global(json!({
                 "type": "approval.resolved",
                 "action_id": id,
                 "approved": approved,
                 "soul_id": soul_id,
                 "place": place,
+                "turn_id": followup_turn_id,
             }));
             ok_json(v)
         }
@@ -4185,6 +6131,47 @@ fn promises_from_events(events: &[Value], soul_id: Option<&str>, now_ms: u64) ->
         std::collections::HashMap::new();
     for ev in events {
         let kind = event_kind(ev);
+        if kind == "expectation_changed" || kind == "expectation_revised" {
+            let target_id = detail_field(ev, "expectation_id").map_or_else(String::new, |v| {
+                match v {
+                    Value::Number(_) => v.to_string(),
+                    _ => value_text(v),
+                }
+            });
+            if let Some(&idx) = index_by_id.get(&target_id)
+                && let Some(obj) = items.get_mut(idx).and_then(Value::as_object_mut)
+            {
+                let next_state = detail_field(ev, "new_state")
+                    .or_else(|| detail_field(ev, "state"))
+                    .or_else(|| detail_field(ev, "status"))
+                    .map_or_else(String::new, value_text)
+                    .to_ascii_lowercase();
+                if !next_state.is_empty() {
+                    let mapped = match next_state.as_str() {
+                        "kept" | "completed" => "kept",
+                        "cancelled" | "canceled" => "cancelled",
+                        "expired" => "expired",
+                        "failed" | "missed" => "failed",
+                        _ => "open",
+                    };
+                    obj.insert("status".to_owned(), json!(mapped));
+                }
+                if let Some(cond) = detail_field(ev, "condition").map(value_text).filter(|s| !s.is_empty()) {
+                    obj.insert("condition".to_owned(), json!(cond));
+                    obj.insert("text".to_owned(), json!(cond));
+                }
+                let due_ms = time_field_ms(ev, "due_ms");
+                if due_ms > 0 {
+                    obj.insert("due_ms".to_owned(), json!(due_ms));
+                    obj.insert("overdue".to_owned(), json!(now_ms >= due_ms));
+                }
+                let exp_ms = time_field_ms(ev, "expiry_ms");
+                if exp_ms > 0 {
+                    obj.insert("expiry_ms".to_owned(), json!(exp_ms));
+                }
+            }
+            continue;
+        }
         if kind != "expectation_record_opened" && kind != "expectation_opened" {
             continue;
         }
@@ -4220,6 +6207,9 @@ fn promises_from_events(events: &[Value], soul_id: Option<&str>, now_ms: u64) ->
             ev.get("payload").map_or_else(String::new, value_text)
         } else {
             condition
+        };
+        let Some(condition) = clean_promise_condition(&condition) else {
+            continue;
         };
         let people: Vec<String> = detail_field(ev, "people")
             .and_then(Value::as_array)
@@ -4259,7 +6249,11 @@ fn promises_from_events(events: &[Value], soul_id: Option<&str>, now_ms: u64) ->
 
 /// Merged promises response: governance `promises.list` items first, then
 /// event-log-derived promises not already present (deduped by id).
-async fn merged_promises(state: &AppState, soul_id: Option<&str>) -> Vec<Value> {
+async fn merged_promises(
+    state: &AppState,
+    soul_id: Option<&str>,
+    include_internal: bool,
+) -> Vec<Value> {
     let params = match soul_id {
         Some(sid) => json!({ "soul_id": sid }),
         None => json!({}),
@@ -4273,10 +6267,28 @@ async fn merged_promises(state: &AppState, soul_id: Option<&str>) -> Vec<Value> 
         for row in rows {
             let mut row = row.clone();
             if let Some(obj) = row.as_object_mut() {
-                if !obj.contains_key("text") {
-                    let condition = obj.get("condition").cloned().unwrap_or(Value::Null);
-                    obj.insert("text".to_owned(), condition);
+                let kind_str = obj
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let raw_cond = obj
+                    .get("text")
+                    .or_else(|| obj.get("condition"))
+                    .map_or_else(String::new, value_text);
+                let clean_opt = clean_promise_condition(&raw_cond);
+                let internal_kind = matches!(
+                    kind_str.trim().to_ascii_lowercase().as_str(),
+                    "effect" | "response" | "wait"
+                );
+                if !include_internal && (internal_kind || clean_opt.is_none()) {
+                    continue;
                 }
+                let text = clean_opt.unwrap_or_else(|| raw_cond.trim().to_owned());
+                if text.is_empty() {
+                    continue;
+                }
+                obj.insert("text".to_owned(), json!(text));
+                obj.insert("condition".to_owned(), json!(text));
                 obj.entry("status".to_owned())
                     .or_insert_with(|| json!("open"));
             }
@@ -4298,7 +6310,153 @@ async fn merged_promises(state: &AppState, soul_id: Option<&str>) -> Vec<Value> 
             merged.push(item);
         }
     }
+    let now = now_ms(&state.owner);
+    let known_all: std::collections::HashSet<String> = merged
+        .iter()
+        .filter_map(|r| r.get("id").and_then(Value::as_str).map(ToOwned::to_owned))
+        .collect();
+    for sched in monoharness_gateway::list_persisted_schedules(&state.data_dir, soul_id) {
+        if let Some(formatted) = format_schedule_promise_item(&sched, now) {
+            let id = formatted
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if !known_all.contains(&id) {
+                merged.push(formatted);
+            }
+        }
+    }
     merged
+}
+
+/// Filters out raw internal `{"effect":...,"response":...}` expectation fragments
+/// that are not user-facing promises, while extracting human `condition`/`text`/`label` if present.
+fn value_is_truthy(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::String(s) => matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"),
+        _ => false,
+    }
+}
+
+fn clean_promise_condition(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "effect" | "response" | "wait") {
+        return None;
+    }
+    if trimmed.starts_with('{')
+        && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed)
+    {
+        for key in ["condition", "text", "label", "title", "prompt"] {
+            if let Some(s) = map
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(s.to_owned());
+            }
+        }
+        if map.contains_key("effect") || map.contains_key("response") {
+            return None;
+        }
+    }
+    Some(trimmed.to_owned())
+}
+
+fn format_schedule_promise_item(sched: &Value, now_ms: u64) -> Option<Value> {
+    let id = sched.get("id").and_then(Value::as_str)?.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let label = sched
+        .get("label")
+        .or_else(|| sched.get("title"))
+        .or_else(|| sched.get("prompt"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(id);
+    let prompt = sched
+        .get("prompt")
+        .and_then(Value::as_str)
+        .unwrap_or(label);
+    let place = sched
+        .get("place")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let soul_id = sched
+        .get("soul_id")
+        .and_then(Value::as_str)
+        .unwrap_or(DEFAULT_SOUL_ID);
+    let next_due_ms = sched.get("next_due_ms").and_then(Value::as_u64).unwrap_or(0);
+    let status = sched
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("active");
+    let cron = sched.get("cron").cloned().unwrap_or(Value::Null);
+    let last_run_ms = sched.get("last_run_ms").cloned().unwrap_or(Value::Null);
+    Some(json!({
+        "id": id,
+        "label": label,
+        "title": label,
+        "text": label,
+        "condition": label,
+        "prompt": prompt,
+        "place": place,
+        "places": if place.is_empty() { vec![] } else { vec![place] },
+        "soul_id": soul_id,
+        "due_ms": next_due_ms,
+        "next_due_ms": next_due_ms,
+        "cron": cron,
+        "status": status,
+        "last_run_ms": last_run_ms,
+        "overdue": status == "active" && next_due_ms > 0 && now_ms >= next_due_ms,
+        "kind": "schedule",
+        "source": "schedule",
+    }))
+}
+
+fn fallback_models_for_provider(
+    owner: &GatewayOwner,
+    id: &str,
+    provider_row: &Value,
+    is_current: bool,
+) -> Option<Vec<Value>> {
+    let cfg = owner.config_snapshot();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut models = Vec::new();
+    let mut push_model = |mid: &str| {
+        let trimmed = mid.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+            models.push(json!({
+                "id": trimmed,
+                "name": trimmed,
+                "provider": id,
+                "source": "config_fallback",
+            }));
+        }
+    };
+    if is_current || cfg.model.catalog_provider.as_deref() == Some(id) {
+        push_model(&cfg.model.model);
+    }
+    if let Some(def) = provider_row.get("default_model").and_then(Value::as_str) {
+        push_model(def);
+    }
+    if let Some(seeds) = provider_row.get("seed_models").and_then(Value::as_array) {
+        for m in seeds {
+            if let Some(s) = m.as_str() {
+                push_model(s);
+            }
+        }
+    }
+    (!models.is_empty()).then_some(models)
 }
 
 pub async fn promises_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
@@ -4307,8 +6465,11 @@ pub async fn promises_handler(State(s): State<AppState>, Query(q): Query<Value>)
         .and_then(Value::as_str)
         .filter(|v| !v.is_empty())
         .map(ToOwned::to_owned);
+    let include_internal = q
+        .get("include_internal")
+        .is_some_and(value_is_truthy);
     let soul_filter = soul_id.as_deref().filter(|sid| *sid != DEFAULT_SOUL_ID);
-    let promises = merged_promises(&s, soul_filter).await;
+    let promises = merged_promises(&s, soul_filter, include_internal).await;
     ok_json(json!({
         "promises": promises,
         "expectations": promises,
@@ -4316,22 +6477,18 @@ pub async fn promises_handler(State(s): State<AppState>, Query(q): Query<Value>)
     }))
 }
 
-/// `GET /api/jobs`: scheduled promise/reminder expectations as jobs. There
-/// is no separate user-job store in the gateway (lab jobs stay on the
-/// admin socket), so jobs are the open promise expectations with due
-/// times projected from the same merged source as `/api/promises`.
 pub async fn jobs_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
     let soul_id = q
         .get("soul_id")
         .and_then(Value::as_str)
         .filter(|v| !v.is_empty())
         .map(ToOwned::to_owned);
+    let include_internal = q
+        .get("include_internal")
+        .is_some_and(value_is_truthy);
     let soul_filter = soul_id.as_deref().filter(|sid| *sid != DEFAULT_SOUL_ID);
-    let mut jobs = merged_promises(&s, soul_filter).await;
+    let jobs = merged_promises(&s, soul_filter, include_internal).await;
     let schedules = monoharness_gateway::list_persisted_schedules(&s.data_dir, soul_id.as_deref());
-    for sched in &schedules {
-        jobs.push(sched.clone());
-    }
     ok_json(json!({ "jobs": jobs, "reminders": jobs, "schedules": schedules }))
 }
 
@@ -4795,14 +6952,19 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             "/souls/{id}/sessions",
             get(sessions_list_handler).post(sessions_create_handler),
         )
+        .route("/sessions/import", post(session_import_handler))
         .route(
             "/sessions/{place}",
-            patch(session_patch_handler).delete(session_delete_handler),
+            get(session_get_handler)
+                .patch(session_patch_handler)
+                .delete(session_delete_handler),
         )
+        .route("/sessions/{place}/fork", post(session_fork_handler))
         .route("/sessions/{place}/messages", get(messages_handler))
         .route("/sessions/{place}/chat", post(chat_handler))
         .route("/sessions/{place}/cancel", post(cancel_handler))
         .route("/sessions/{place}/regenerate", post(regenerate_handler))
+        .route("/turns/feedback", post(feedback_handler))
         .route("/turns/active", get(active_turns_handler))
         .route("/turns/{turn_id}/stream", get(turn_stream_handler))
         .route(
@@ -4820,8 +6982,13 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route(
             "/artifacts/{id}",
             get(artifacts_get_handler)
+                .put(artifacts_put_handler)
                 .patch(artifacts_patch_handler)
                 .delete(artifacts_delete_handler),
+        )
+        .route(
+            "/artifacts/{id}/save",
+            put(artifacts_save_handler).post(artifacts_save_handler),
         )
         .route("/artifacts/{id}/versions", post(artifacts_version_handler))
         .route("/config/schema", get(config_schema_handler))
@@ -4889,6 +7056,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         )
         .route("/promises", get(promises_handler))
         .route("/jobs", get(jobs_handler))
+        .route("/schedules", get(jobs_handler))
         .route(
             "/plugins/ui-visibility",
             get(crate::plugin_ui::ui_visibility_get_handler)
@@ -4901,8 +7069,459 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/doctor", get(doctor_handler))
         .route("/rbac", get(rbac_get_handler).patch(rbac_patch_handler))
         .route("/souls/{id}/reset", post(soul_reset_handler))
+        .route("/sessions", get(all_sessions_list_handler))
+        .route("/questions", get(questions_list_handler))
+        .route("/questions/{id}/reply", post(question_reply_handler))
+        .route("/questions/{id}/dismiss", post(question_dismiss_handler))
+        .route("/interactions", get(interactions_list_handler))
+        .route("/interactions/{id}/submit", post(interactions_submit_handler))
+        .route("/interactions/{id}/cancel", post(interactions_cancel_handler))
+        .route("/skills", get(skills_list_handler).post(skills_create_handler))
+        .route(
+            "/skills/{slug}",
+            get(skills_get_handler)
+                .put(skills_update_handler)
+                .delete(skills_delete_handler),
+        )
+        .route("/skills/learned/{id}/promote", post(skills_promote_handler))
+        .route("/turns/spills/{turn_id}/{file}", get(turn_spill_get_handler))
         .route("/update/check", get(update_check_handler))
         .layer(middleware::from_fn_with_state(state, require_api_auth))
+}
+
+fn interaction_to_turn_question(sess: &InteractionSession) -> Option<TurnQuestionItem> {
+    let header = if sess.title.trim().is_empty() {
+        "Interactive Input".to_owned()
+    } else {
+        sess.title.clone()
+    };
+    let mut question = if sess.prompt.trim().is_empty() {
+        header.clone()
+    } else {
+        sess.prompt.clone()
+    };
+    let mut custom = true;
+    let options = match &sess.kind {
+        InteractionKind::Form { fields } => {
+            if fields.len() == 1 && !fields[0].options.is_empty() {
+                fields[0]
+                    .options
+                    .iter()
+                    .map(|opt| QuestionOption {
+                        label: opt.clone(),
+                        description: String::new(),
+                    })
+                    .collect()
+            } else {
+                fields
+                    .iter()
+                    .map(|f| QuestionOption {
+                        label: f.key.clone(),
+                        description: if f.description.trim().is_empty() {
+                            f.label.clone()
+                        } else {
+                            format!("{}: {}", f.label, f.description)
+                        },
+                    })
+                    .collect()
+            }
+        }
+        InteractionKind::LiveStatus { can_confirm, .. } => {
+            if *can_confirm {
+                vec![QuestionOption {
+                    label: "Confirm".to_owned(),
+                    description: String::new(),
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+        InteractionKind::SecretInput { key, help_url, .. } => {
+            if let Some(url) = help_url.as_deref().filter(|s| !s.trim().is_empty()) {
+                question = format!("{question} ({key} — {url})");
+            }
+            Vec::new()
+        }
+        InteractionKind::QrOrCode { code, .. } => {
+            custom = false;
+            if let Some(c) = code.as_deref().filter(|s| !s.trim().is_empty()) {
+                question = format!("{question} (Code: {c})");
+            }
+            Vec::new()
+        }
+        InteractionKind::OAuthLink { url, code } => {
+            custom = false;
+            if let Some(c) = code.as_deref().filter(|s| !s.trim().is_empty()) {
+                question = format!("{question} — {url} (Code: {c})");
+            } else {
+                question = format!("{question} — {url}");
+            }
+            Vec::new()
+        }
+    };
+    let answered = !sess.state.is_open() && !matches!(sess.state, InteractionState::Cancelled);
+    let dismissed = matches!(sess.state, InteractionState::Cancelled);
+    Some(TurnQuestionItem {
+        id: sess.id.clone(),
+        header,
+        question,
+        options,
+        multiple: false,
+        custom,
+        answered,
+        dismissed,
+        answers: None,
+    })
+}
+
+pub async fn questions_list_handler(State(s): State<AppState>) -> Response {
+    let mut items: Vec<TurnQuestionItem> = s
+        .questions
+        .list()
+        .into_iter()
+        .filter(|q| !q.answered && !q.dismissed)
+        .collect();
+    for sess in s.owner.interactions().list() {
+        if sess.state.is_open()
+            && !items.iter().any(|q| q.id == sess.id)
+            && let Some(q) = interaction_to_turn_question(&sess)
+        {
+            items.push(q);
+        }
+    }
+    ok_json(json!({ "questions": items }))
+}
+
+pub async fn interactions_list_handler(State(s): State<AppState>) -> Response {
+    ok_json(s.owner.interactions_list())
+}
+
+pub async fn interactions_submit_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(mut body): Json<Value>,
+) -> Response {
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("id".to_owned(), Value::String(id.clone()));
+    } else {
+        body = json!({ "id": id });
+    }
+    match s.owner.interactions_submit(&body).await {
+        Ok(res) => {
+            s.turns.emit_global(json!({
+                "type": "interaction_resolved",
+                "id": id,
+                "interaction": res.get("interaction").cloned().unwrap_or(Value::Null),
+            }));
+            ok_json(res)
+        }
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn interactions_cancel_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    match s.owner.interactions_cancel(&id) {
+        Ok(res) => {
+            s.turns.emit_global(json!({
+                "type": "interaction_resolved",
+                "id": id,
+                "cancelled": true,
+                "interaction": res.get("interaction").cloned().unwrap_or(Value::Null),
+            }));
+            ok_json(res)
+        }
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn question_reply_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let answers: Vec<String> = body
+        .get("answers")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            body.get("answer")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|v| vec![v.to_owned()])
+                .unwrap_or_default()
+        });
+    if let Some(resolved) = s.questions.reply(&id, answers.clone()) {
+        s.turns.publish(
+            &resolved.turn_id,
+            TurnEvent::QuestionAnswered {
+                id: resolved.item.id.clone(),
+                dismissed: false,
+                answers: resolved.item.answers.clone(),
+            },
+            now_ms(&s.owner),
+        );
+        if !resolved.had_waiter {
+            let owner = Arc::clone(&s.owner);
+            let soul_id = resolved.soul_id.clone();
+            let place = resolved.place.clone();
+            let continuation = resolved.continuation_text.clone();
+            tokio::spawn(async move {
+                if soul_id == DEFAULT_SOUL_ID {
+                    let _ = owner.turn_submit(&continuation, None, Some(&place), None).await;
+                } else {
+                    let _ = owner
+                        .turn_submit_to_soul(&continuation, None, Some(&place), None, &soul_id)
+                        .await;
+                }
+            });
+        }
+        return ok_json(json!({
+            "ok": true,
+            "id": resolved.item.id,
+            "answered": true,
+            "answers": resolved.item.answers,
+        }));
+    }
+
+    let Some(sess) = s.owner.interactions().get(&id) else {
+        return err_json(StatusCode::NOT_FOUND, "question_not_found");
+    };
+    let is_secret = matches!(sess.kind, InteractionKind::SecretInput { .. });
+    let joined = answers.join(", ");
+    let submit_params = match &sess.kind {
+        InteractionKind::SecretInput { .. } => json!({ "id": id, "value": joined }),
+        InteractionKind::Form { fields } => {
+            if let Some(values_obj) = body.get("values").filter(|v| v.is_object()) {
+                json!({ "id": id, "values": values_obj })
+            } else if fields.len() == 1 {
+                json!({ "id": id, "values": { fields[0].key.clone(): joined } })
+            } else {
+                json!({ "id": id, "values": { "answers": answers } })
+            }
+        }
+        InteractionKind::LiveStatus { .. } => {
+            let confirmed = !answers.iter().any(|a| {
+                a.eq_ignore_ascii_case("cancel")
+                    || a.eq_ignore_ascii_case("no")
+                    || a.eq_ignore_ascii_case("false")
+            });
+            json!({ "id": id, "confirmed": confirmed })
+        }
+        InteractionKind::QrOrCode { .. } | InteractionKind::OAuthLink { .. } => {
+            return err_json(
+                StatusCode::BAD_REQUEST,
+                "interaction_requires_completion_or_cancel",
+            );
+        }
+    };
+    match s.owner.interactions_submit(&submit_params).await {
+        Ok(res) => {
+            s.turns.emit_global(json!({
+                "type": "interaction_resolved",
+                "id": id,
+                "interaction": res.get("interaction").cloned().unwrap_or(Value::Null),
+            }));
+            let soul_id = sess
+                .soul_id
+                .clone()
+                .unwrap_or_else(|| DEFAULT_SOUL_ID.to_owned());
+            let place = body
+                .get("place")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| {
+                    if soul_id == DEFAULT_SOUL_ID {
+                        "web:mono".to_owned()
+                    } else {
+                        format!("web:{soul_id}")
+                    }
+                });
+            let continuation = if is_secret {
+                "User has securely stored the requested secret via interactive prompt. Continue with the pending setup or verification."
+                    .to_owned()
+            } else {
+                format!(
+                    "User submitted interactive prompt \"{}\": {}. Continue with this response.",
+                    sess.title, joined
+                )
+            };
+            let owner = Arc::clone(&s.owner);
+            tokio::spawn(async move {
+                if soul_id == DEFAULT_SOUL_ID {
+                    let _ = owner.turn_submit(&continuation, None, Some(&place), None).await;
+                } else {
+                    let _ = owner
+                        .turn_submit_to_soul(&continuation, None, Some(&place), None, &soul_id)
+                        .await;
+                }
+            });
+            ok_json(json!({
+                "ok": true,
+                "id": id,
+                "answered": true,
+                "interaction": res.get("interaction").cloned().unwrap_or(Value::Null),
+            }))
+        }
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn question_dismiss_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    if let Some(resolved) = s.questions.dismiss(&id) {
+        s.turns.publish(
+            &resolved.turn_id,
+            TurnEvent::QuestionAnswered {
+                id: resolved.item.id.clone(),
+                dismissed: true,
+                answers: Some(Vec::new()),
+            },
+            now_ms(&s.owner),
+        );
+        return ok_json(json!({
+            "ok": true,
+            "id": resolved.item.id,
+            "dismissed": true,
+        }));
+    }
+    if s.owner.interactions().get(&id).is_some() {
+        return match s.owner.interactions_cancel(&id) {
+            Ok(res) => {
+                s.turns.emit_global(json!({
+                    "type": "interaction_resolved",
+                    "id": id,
+                    "cancelled": true,
+                    "interaction": res.get("interaction").cloned().unwrap_or(Value::Null),
+                }));
+                ok_json(json!({
+                    "ok": true,
+                    "id": id,
+                    "dismissed": true,
+                }))
+            }
+            Err(e) => admin_err(&e),
+        };
+    }
+    err_json(StatusCode::NOT_FOUND, "question_not_found")
+}
+
+pub async fn skills_list_handler(
+    State(s): State<AppState>,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Response {
+    let soul = q
+        .get("soul")
+        .or_else(|| q.get("soul_id"))
+        .map(String::as_str);
+    match s.owner.skills_list(soul).await {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn skills_get_handler(
+    State(s): State<AppState>,
+    Path(slug): Path<String>,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Response {
+    let soul = q
+        .get("soul")
+        .or_else(|| q.get("soul_id"))
+        .map(String::as_str);
+    match s.owner.skills_read(&slug, soul).await {
+        Ok(skill) => ok_json(json!({ "skill": skill })),
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn skills_create_handler(
+    State(s): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    match s.owner.skills_create(&body) {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn skills_update_handler(
+    State(s): State<AppState>,
+    Path(slug): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    match s.owner.skills_update(&slug, &body) {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn skills_delete_handler(
+    State(s): State<AppState>,
+    Path(slug): Path<String>,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Response {
+    let scope = q.get("scope").map(String::as_str);
+    let soul = q
+        .get("soul")
+        .or_else(|| q.get("soul_id"))
+        .map(String::as_str);
+    match s.owner.skills_delete(&slug, scope, soul) {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn skills_promote_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let body_val = body.map_or(Value::Null, |Json(v)| v);
+    let soul = body_val
+        .get("soul")
+        .or_else(|| body_val.get("soul_id"))
+        .and_then(Value::as_str);
+    let scope = body_val.get("scope").and_then(Value::as_str);
+    match s.owner.skills_promote_learned(&id, soul, scope).await {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn turn_spill_get_handler(
+    State(s): State<AppState>,
+    Path((turn_id, file)): Path<(String, String)>,
+) -> Response {
+    match crate::working_context::read_spill_file(&s.data_dir, &turn_id, &file) {
+        Ok(content) => ok_json(json!({
+            "turn_id": turn_id,
+            "file": file,
+            "content": content,
+        })),
+        Err(code) => {
+            let status = if code == "invalid_spill_path" {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            err_json(status, code)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -5193,6 +7812,7 @@ mod tests {
                     result: Some(json!("ok")),
                     is_error: false,
                     status: Some("ok".to_owned()),
+                    ..TurnToolCall::default()
                 }],
                 started_at: 1000,
                 finished_at: 1500,
@@ -5201,6 +7821,7 @@ mod tests {
                 error_code: None,
                 error_upstream_status: None,
                 error_detail: None,
+                ..TurnTrace::default()
             },
             TurnTrace {
                 turn_id: "t2".to_owned(),
@@ -5215,6 +7836,7 @@ mod tests {
                 error_code: Some("provider_timeout".to_owned()),
                 error_upstream_status: Some(504),
                 error_detail: Some("idle timeout".to_owned()),
+                ..TurnTrace::default()
             },
         ];
         let merged = merge_traces_into_messages(msgs, &traces, "web:s1");
@@ -5272,10 +7894,157 @@ mod tests {
             error_code: None,
             error_upstream_status: None,
             error_detail: None,
+            ..TurnTrace::default()
         }];
         let merged = merge_traces_into_messages(msgs, &traces, "web:soul");
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[1]["reasoning"], json!("greeting"));
         assert_eq!(merged[1]["duration_ms"], json!(200));
+    }
+
+    #[test]
+    fn extract_turn_error_distinguishes_budget_doom_loop_and_tool_failure() {
+        let budget = vec![json!({
+            "place": "web:soul",
+            "kind": "withheld",
+            "detail": { "detail_kind": "withheld", "reason": "daily_token_budget_exhausted" }
+        })];
+        let b_err = extract_turn_error(&budget, "web:soul").expect("budget error");
+        assert_eq!(b_err.code, "daily_token_budget_exhausted");
+
+        let tool_fail = vec![
+            json!({
+                "place": "web:soul",
+                "kind": "action",
+                "detail": { "detail_kind": "action", "action_id": "act-9", "capability_id": "workspace.edit" }
+            }),
+            json!({
+                "place": "web:soul",
+                "kind": "receipt",
+                "detail": { "detail_kind": "receipt", "action_id": "act-9", "outcome": "failed", "reason_code": "ERR_EDIT_FAILED" }
+            }),
+        ];
+        let t_err = extract_turn_error(&tool_fail, "web:soul").expect("tool error");
+        assert_eq!(t_err.code, "tool_failed");
+
+        let doom = vec![
+            json!({
+                "place": "web:soul",
+                "kind": "action",
+                "detail": { "detail_kind": "action", "action_id": "act-10", "capability_id": "workspace.edit" }
+            }),
+            json!({
+                "place": "web:soul",
+                "kind": "receipt",
+                "detail": { "detail_kind": "receipt", "action_id": "act-10", "outcome": "refused", "reason_code": "tool_loop_brake" }
+            }),
+        ];
+        let d_err = extract_turn_error(&doom, "web:soul").expect("doom error");
+        assert_eq!(d_err.code, "doom_loop");
+    }
+
+    #[test]
+    fn promises_from_events_reflects_opened_and_changed_status() {
+        let events = vec![
+            json!({
+                "id": 10,
+                "place": "web:soul",
+                "kind": "expectation_record_opened",
+                "detail": {
+                    "detail_kind": "expectation_record_opened",
+                    "expectation_id": 10,
+                    "kind": "promise",
+                    "condition": "Send daily status report",
+                    "places": ["web:soul"],
+                    "people": ["owner"],
+                    "due_ms": 2000,
+                    "expiry_ms": 5000
+                }
+            }),
+            json!({
+                "id": 11,
+                "place": "web:soul",
+                "kind": "expectation_changed",
+                "detail": {
+                    "detail_kind": "expectation_changed",
+                    "expectation_id": 10,
+                    "new_state": "kept"
+                }
+            }),
+        ];
+        let rows = promises_from_events(&events, None, 1500);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["text"], json!("Send daily status report"));
+        assert_eq!(rows[0]["status"], json!("kept"));
+    }
+
+    #[test]
+    fn derive_session_title_strips_bracket_prefixes_and_imperative_filler() {
+        assert_eq!(
+            derive_session_title("[NORMAL] Jelaskan singkat cara kerja Rust ownership"),
+            Some("Kerja Rust ownership".to_owned())
+        );
+        assert_eq!(
+            derive_session_title("[attachment:att_1]\n  Summarize Q3 financial slides  \nSecond line"),
+            Some("Summarize Q3 financial slides".to_owned())
+        );
+    }
+
+    #[test]
+    fn clean_promise_condition_filters_internal_fragments_and_bells_distinguish_scheduled_alerts() {
+        assert_eq!(
+            clean_promise_condition(r#"{"effect":"notify","response":"ack"}"#),
+            None
+        );
+        assert_eq!(
+            clean_promise_condition(r#"{"condition":"Remind user at 9am","effect":"notify"}"#),
+            Some("Remind user at 9am".to_owned())
+        );
+        let sched = format_schedule_promise_item(
+            &json!({
+                "id": "sch-1",
+                "label": "Morning brief",
+                "prompt": "Send morning brief",
+                "place": "web:soul",
+                "soul_id": "soul",
+                "next_due_ms": 2000,
+                "cron": "0 9 * * *",
+                "status": "active",
+            }),
+            1000,
+        )
+        .expect("formatted schedule");
+        assert_eq!(sched["text"], json!("Morning brief"));
+        assert_eq!(sched["due_ms"], json!(2000));
+
+        let events = vec![
+            json!({ "id": 1, "place": "web:soul", "kind": "percept", "payload": "hi" }),
+            json!({ "id": 2, "place": "web:soul", "kind": "action", "detail": { "detail_kind": "action", "capability_id": "chat.speak" }, "payload": "normal reply" }),
+            json!({ "id": 3, "place": "web:soul", "kind": "percept", "payload": "[Scheduled: Morning brief] run" }),
+            json!({ "id": 4, "place": "web:soul", "kind": "action", "detail": { "detail_kind": "action", "capability_id": "chat.speak" }, "payload": "scheduled alert reply" }),
+        ];
+        // Read cursor = 1 -> 1 normal unread reply + 1 scheduled promise alert.
+        let (cnt, alert, unread) = compute_session_bell_fields(
+            &events,
+            std::slice::from_ref(&sched),
+            "web:soul",
+            "soul",
+            1,
+        );
+        assert_eq!(cnt, 1);
+        assert!(alert);
+        assert_eq!(unread, 1);
+
+        // Once opened/read up to id 4 -> unread & promise alert clear while active_schedule_count remains 1.
+        let (cnt2, alert2, unread2) = compute_session_bell_fields(
+            &events,
+            std::slice::from_ref(&sched),
+            "web:soul",
+            "soul",
+            4,
+        );
+        assert_eq!(cnt2, 1);
+        assert!(!alert2);
+        assert_eq!(unread2, 0);
     }
 }

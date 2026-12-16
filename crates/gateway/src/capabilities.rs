@@ -65,6 +65,7 @@ fn builtin_capability_label(id: &str) -> Option<&'static str> {
         "system.soul_manage" => "Manage Assistants",
         "system.schedule_manage" => "Manage Schedules",
         "system.subscription_info" => "View Plan & Usage",
+        "skill.read" => "Read Skill SOP",
         _ => return None,
     })
 }

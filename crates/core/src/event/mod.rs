@@ -540,6 +540,7 @@ impl EventRecord {
                 byte_len,
                 expires_at_ms,
                 embed_model_ver,
+                filename: None,
             });
         }
         let detail = decode_opt_detail(&mut r)?;
@@ -951,6 +952,7 @@ mod tests {
                     byte_len: 128,
                     expires_at_ms: Time::from_millis(9_999),
                     embed_model_ver: "embeddinggemma-2".to_owned(),
+                    filename: None,
                 }],
                 None,
             );

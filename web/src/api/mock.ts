@@ -1,7 +1,7 @@
 import type {
-  Approval, Artifact, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema,
-  Delegation, MarketplaceEntry, ModelPreferencesMap, PluginContribution, PluginContributions, PluginInfo,
-  ProviderInfo, RbacState, Session, Soul, StatusResponse, UiMessage, WorkspaceFileEntry,
+  Approval, Artifact, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
+  Delegation, LearnedSkill, MarketplaceEntry, ModelPreferencesMap, PluginContribution, PluginContributions, PluginInfo,
+  ProviderInfo, RbacState, ScheduleJob, Session, Soul, StatusResponse, UiMessage, WorkspaceFileEntry,
 } from "./types";
 
 /* -- local owner auth (mock) -------------------------------------------
@@ -163,6 +163,8 @@ export const mockPromises: Record<string, unknown>[] = [
   { id: "pr-1", text: "Send the project summary by Friday", status: "open", soul_id: "soul" },
 ];
 
+export const mockJobs: ScheduleJob[] = [];
+
 export const mockActivity: Record<string, unknown>[] = [
   { id: "ev-1", type: "chat.completed", summary: "Mono answered in Welcome", created_at: "2026-12-14T09:05:00Z" },
   { id: "ev-2", type: "approval.decided", summary: "workspace.write approved (R2)", created_at: "2026-12-14T09:06:00Z" },
@@ -279,6 +281,10 @@ export const mockApprovals: Approval[] = [
 export const mockDelegations: Delegation[] = [
   { id: "d1", from_soul: "Mono", to_soul: "Sushi", status: "completed", result_summary: "Suggested three dinner ideas.", created_at: "2026-12-14T09:00:00Z" },
 ];
+
+export const mockCustomSkills: CustomSkill[] = [];
+export const mockPluginSkills: CustomSkill[] = [];
+export const mockLearnedSkills: LearnedSkill[] = [];
 
 export const mockArtifacts: Artifact[] = [
   {

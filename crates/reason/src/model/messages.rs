@@ -6,7 +6,7 @@
 //! Replies are mapped into the same [`ModelCallSuccess`] as the OpenAI path through the shared
 //! [`decode_model_response`].
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use monoharness_protocol::ModalitySlot;
 use reqwest::blocking::Client;
@@ -15,8 +15,9 @@ use serde_json::{Value, json};
 
 use crate::model::{
     CallOutcome, MessagePart, MessageRole, ModelCallFailure, ModelCallRecord, ModelCallSuccess,
-    ModelProvider, ModelRequest, OutputLimitProfile, ProviderFailureClass, TokenUsage,
-    classify_http_status, decode_model_response,
+    ModelProvider, ModelRequest, OutputLimitProfile, ProviderFailureClass, RetryBudget, TokenUsage,
+    classify_http_status, decode_model_response, is_retryable_http_status,
+    is_retryable_transport_error, parse_retry_after_ms,
 };
 use crate::secrets::{SecretString, redact_secrets};
 
@@ -31,6 +32,8 @@ pub struct MessagesModelConfig {
     /// Extra fixed headers sent on every call.
     pub extra_headers: Vec<(String, String)>,
     pub default_timeout_ms: u64,
+    /// Bounded automatic retries on transient HTTP (`408`/`429`/`5xx`) or transport errors.
+    pub max_retries: u32,
     pub output_limits: OutputLimitProfile,
     pub profile_name: Option<String>,
 }
@@ -42,6 +45,7 @@ impl core::fmt::Debug for MessagesModelConfig {
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("key_header", &self.key_header)
             .field("default_timeout_ms", &self.default_timeout_ms)
+            .field("max_retries", &self.max_retries)
             .field("output_limits", &self.output_limits)
             .field("profile_name", &self.profile_name)
             .finish()
@@ -58,6 +62,7 @@ impl MessagesModelConfig {
             key_header: "x-api-key".to_owned(),
             extra_headers: Vec::new(),
             default_timeout_ms: 120_000,
+            max_retries: 0,
             output_limits: OutputLimitProfile::default(),
             profile_name: None,
         }
@@ -201,6 +206,10 @@ impl ModelProvider for MessagesModelProvider {
         "messages_api"
     }
 
+    fn is_live_remote(&self) -> bool {
+        true
+    }
+
     fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
         self.invoke_inner(request, None, None)
     }
@@ -229,8 +238,8 @@ impl MessagesModelProvider {
     fn invoke_inner<'a, 'b>(
         &self,
         request: &ModelRequest,
-        stream: Option<&'a mut (dyn FnMut(&str) + 'b)>,
-        reasoning: Option<&'a mut (dyn FnMut(&str) + 'b)>,
+        mut stream: Option<&'a mut (dyn FnMut(&str) + 'b)>,
+        mut reasoning: Option<&'a mut (dyn FnMut(&str) + 'b)>,
     ) -> Result<ModelCallSuccess, ModelCallFailure> {
         let start = Instant::now();
         let timeout_ms = if request.timeout_ms > 0 {
@@ -244,80 +253,125 @@ impl MessagesModelProvider {
         {
             obj.insert("stream".to_owned(), json!(true));
         }
-        let mut req = self
-            .client
-            .post(&self.config.endpoint_url)
-            .timeout(Duration::from_millis(timeout_ms))
-            .json(&payload);
-        for (k, v) in &self.config.extra_headers {
-            req = req.header(k.as_str(), v.as_str());
-        }
-        if let Some(key) = &self.config.api_key {
-            let clean = key.expose().trim();
-            if !clean.is_empty() {
-                req = req.header(self.config.key_header.as_str(), clean);
+        let mut retry = RetryBudget::new(start, timeout_ms, self.config.max_retries);
+        let (status, body) = loop {
+            let remaining = retry.remaining();
+            if remaining.is_zero() {
+                return Err(self.failure(
+                    request,
+                    ProviderFailureClass::Timeout,
+                    None,
+                    start.elapsed().as_millis() as u64,
+                    "model request timeout budget exhausted",
+                ));
             }
-        }
-        let resp = req.send().map_err(|err| {
-            let class = if err.is_timeout() {
-                ProviderFailureClass::Timeout
-            } else {
-                ProviderFailureClass::Server
-            };
-            self.failure(
-                request,
-                class,
-                err.status().map(|s| s.as_u16()),
-                start.elapsed().as_millis() as u64,
-                &err.to_string(),
-            )
-        })?;
-        let status = resp.status();
-        let is_event_stream = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
-        let body = match stream {
-            Some(sink) if status.is_success() && is_event_stream => {
-                let mut folder = match reasoning {
-                    Some(rsink) => {
-                        crate::model::sse::MessagesStreamFolder::with_reasoning(sink, Some(rsink))
+            let mut req = self
+                .client
+                .post(&self.config.endpoint_url)
+                .timeout(remaining)
+                .json(&payload);
+            for (k, v) in &self.config.extra_headers {
+                req = req.header(k.as_str(), v.as_str());
+            }
+            if let Some(key) = &self.config.api_key {
+                let clean = key.expose().trim();
+                if !clean.is_empty() {
+                    req = req.header(self.config.key_header.as_str(), clean);
+                }
+            }
+            match req.send() {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let retry_after_ms = resp
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| parse_retry_after_ms(s, SystemTime::now()));
+                    let is_event_stream = resp
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
+                    let mut emitted_text = false;
+                    let body_result: Result<String, (bool, String)> = match stream.as_deref_mut() {
+                        Some(sink) if status.is_success() && is_event_stream => {
+                            let mut folder = match reasoning.as_deref_mut() {
+                                Some(rsink) => {
+                                    crate::model::sse::MessagesStreamFolder::with_reasoning(
+                                        sink,
+                                        Some(rsink),
+                                    )
+                                }
+                                None => crate::model::sse::MessagesStreamFolder::new(sink),
+                            };
+                            let read = crate::model::sse::read_sse(resp, |d| folder.feed(d));
+                            let folded = folder.finish();
+                            emitted_text = folded.emitted_text;
+                            match read {
+                                Ok(()) => Ok(folded.envelope.to_string()),
+                                Err(err) => Err((
+                                    err.kind() == std::io::ErrorKind::TimedOut,
+                                    err.to_string(),
+                                )),
+                            }
+                        }
+                        _ => resp
+                            .text()
+                            .map_err(|err| (err.is_timeout(), err.to_string())),
+                    };
+                    match body_result {
+                        Ok(body) => {
+                            let code = status.as_u16();
+                            if !status.is_success()
+                                && is_retryable_http_status(code)
+                                && retry.wait_for_retry(retry_after_ms)
+                            {
+                                continue;
+                            }
+                            break (status, body);
+                        }
+                        Err((timed_out, detail)) => {
+                            let ra = if !status.is_success() {
+                                retry_after_ms
+                            } else {
+                                None
+                            };
+                            if !emitted_text && retry.wait_for_retry(ra) {
+                                continue;
+                            }
+                            let class = if timed_out {
+                                ProviderFailureClass::Timeout
+                            } else {
+                                ProviderFailureClass::Server
+                            };
+                            return Err(self.failure(
+                                request,
+                                class,
+                                Some(status.as_u16()),
+                                start.elapsed().as_millis() as u64,
+                                &detail,
+                            ));
+                        }
                     }
-                    None => crate::model::sse::MessagesStreamFolder::new(sink),
-                };
-                let read = crate::model::sse::read_sse(resp, |d| folder.feed(d));
-                let folded = folder.finish();
-                read.map_err(|err| {
-                    let class = if err.kind() == std::io::ErrorKind::TimedOut {
+                }
+                Err(err) => {
+                    if is_retryable_transport_error(&err) && retry.wait_for_retry(None) {
+                        continue;
+                    }
+                    let class = if err.is_timeout() {
                         ProviderFailureClass::Timeout
                     } else {
                         ProviderFailureClass::Server
                     };
-                    self.failure(
+                    return Err(self.failure(
                         request,
                         class,
-                        Some(status.as_u16()),
+                        err.status().map(|s| s.as_u16()),
                         start.elapsed().as_millis() as u64,
                         &err.to_string(),
-                    )
-                })?;
-                folded.envelope.to_string()
+                    ));
+                }
             }
-            _ => resp.text().map_err(|err| {
-                let class = if err.is_timeout() {
-                    ProviderFailureClass::Timeout
-                } else {
-                    ProviderFailureClass::Server
-                };
-                self.failure(
-                    request,
-                    class,
-                    Some(status.as_u16()),
-                    start.elapsed().as_millis() as u64,
-                    &err.to_string(),
-                )
-            })?,
         };
         let latency_ms = start.elapsed().as_millis() as u64;
         if !status.is_success() {

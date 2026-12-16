@@ -157,6 +157,31 @@ struct ApprovalsCache {
     entries: Vec<crate::governance::PendingApprovalEntry>,
 }
 
+/// Sanitizes an LLM-generated short chat title to 2–6 clean words (`<= 64` chars).
+#[must_use]
+pub fn sanitize_generated_short_title(raw: &str) -> Option<String> {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())?
+        .trim_start_matches(['#', '*', '-', '>', ' '])
+        .trim()
+        .trim_matches(['"', '\'', '`'])
+        .trim_end_matches(['.', ':', ';', '!', '?'])
+        .trim();
+    if first_line.is_empty() {
+        return None;
+    }
+    let words: Vec<&str> = first_line.split_whitespace().take(6).collect();
+    if words.is_empty() {
+        return None;
+    }
+    let joined = words.join(" ");
+    let clipped: String = joined.chars().take(64).collect();
+    let trimmed = clipped.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 impl GatewayOwner {
     #[must_use]
     pub fn new(p: OwnerParams) -> Self {
@@ -1239,6 +1264,256 @@ impl GatewayOwner {
             )));
         };
         Ok(json!({ "ok": true, "interaction": updated }))
+    }
+
+    /// Lists custom `SKILL.md` skills, plugin-bundled skills, and learned `SkillBook` procedures/lessons.
+    pub async fn skills_list(&self, soul_id: Option<&str>) -> Result<Value, AdminError> {
+        let sid = soul_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+        let custom_skills = crate::skills::list_custom_skills(&self.data_dir, Some(sid));
+        let plugins = self
+            .config
+            .lock_unpoisoned("owner config lock")
+            .plugins
+            .clone();
+        let plugin_skills = crate::skills::list_plugin_skills(&self.data_dir, &plugins);
+        let learned_skills = self
+            .handle
+            .learned_skills_list_for_soul(Some(sid))
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))?;
+        Ok(json!({
+            "custom_skills": custom_skills,
+            "plugin_skills": plugin_skills,
+            "learned_skills": learned_skills,
+        }))
+    }
+
+    /// Reads full `SKILL.md` / SOP content across custom, plugin-bundled, and learned layers.
+    pub async fn skills_read(
+        &self,
+        slug: &str,
+        soul_id: Option<&str>,
+    ) -> Result<crate::skills::SkillEntry, AdminError> {
+        let sid = soul_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+        let plugins = self
+            .config
+            .lock_unpoisoned("owner config lock")
+            .plugins
+            .clone();
+        let learned = self
+            .handle
+            .learned_skills_list_for_soul(Some(sid))
+            .await
+            .unwrap_or_default();
+        crate::skills::resolve_skill_for_read(&self.data_dir, &plugins, &learned, slug, Some(sid))
+    }
+
+    /// Creates a new `<data_dir>/[souls/<id>/]skills/<slug>/SKILL.md` entry.
+    pub fn skills_create(&self, params: &Value) -> Result<Value, AdminError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        let skill =
+            crate::skills::upsert_custom_skill(&self.data_dir, None, params, true, now_ms)?;
+        Ok(json!({ "ok": true, "skill": skill }))
+    }
+
+    /// Updates a custom `SKILL.md` entry OR toggles a plugin-bundled skill's enabled override.
+    pub fn skills_update(&self, slug: &str, params: &Value) -> Result<Value, AdminError> {
+        let source = params
+            .get("source")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let plugins = self
+            .config
+            .lock_unpoisoned("owner config lock")
+            .plugins
+            .clone();
+        if source == "plugin" {
+            let enabled = params
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| AdminError::invalid_params("missing bool field 'enabled'"))?;
+            let plugin_id = params.get("plugin_id").and_then(Value::as_str);
+            crate::skills::set_plugin_skill_enabled(&self.data_dir, plugin_id, slug, enabled)?;
+            let updated = crate::skills::list_plugin_skills(&self.data_dir, &plugins)
+                .into_iter()
+                .find(|s| {
+                    s.slug == slug
+                        && plugin_id.is_none_or(|pid| s.plugin_id.as_deref() == Some(pid))
+                })
+                .ok_or_else(|| AdminError::invalid_params(format!("plugin skill '{slug}' not found")))?;
+            return Ok(json!({ "ok": true, "skill": updated }));
+        }
+        let now_ms = self.handle.clock().now().as_millis();
+        match crate::skills::upsert_custom_skill(&self.data_dir, Some(slug), params, false, now_ms)
+        {
+            Ok(skill) => Ok(json!({ "ok": true, "skill": skill })),
+            Err(err) => {
+                // If no custom skill matched and only `enabled` toggle was passed, check plugin skills.
+                if let Some(enabled) = params.get("enabled").and_then(Value::as_bool) {
+                    let plugin_matches: Vec<_> =
+                        crate::skills::list_plugin_skills(&self.data_dir, &plugins)
+                            .into_iter()
+                            .filter(|s| s.slug == slug)
+                            .collect();
+                    if let Some(ps) = plugin_matches.first() {
+                        crate::skills::set_plugin_skill_enabled(
+                            &self.data_dir,
+                            ps.plugin_id.as_deref(),
+                            slug,
+                            enabled,
+                        )?;
+                        let mut updated = ps.clone();
+                        updated.enabled = enabled;
+                        return Ok(json!({ "ok": true, "skill": updated }));
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Deletes a `SKILL.md` directory for `slug` under `scope`/`soul_id` (`"global"` by default).
+    pub fn skills_delete(
+        &self,
+        slug: &str,
+        scope: Option<&str>,
+        soul_id: Option<&str>,
+    ) -> Result<Value, AdminError> {
+        crate::skills::delete_custom_skill(&self.data_dir, slug, scope, soul_id)?;
+        Ok(json!({ "ok": true, "deleted": slug }))
+    }
+
+    /// Promotes a learned `SkillBook` procedure or lesson into a persistent `SKILL.md` SOP.
+    pub async fn skills_promote_learned(
+        &self,
+        id: &str,
+        soul_id: Option<&str>,
+        scope: Option<&str>,
+    ) -> Result<Value, AdminError> {
+        let sid = soul_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+        let learned = self
+            .handle
+            .learned_skills_list_for_soul(Some(sid))
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))?;
+        let proc_match = format!("proc:{id}");
+        let lesson_match = format!("lesson:{id}");
+        let Some(item) = learned
+            .into_iter()
+            .find(|l| l.id == id || l.id == proc_match || l.id == lesson_match)
+        else {
+            return Err(AdminError::invalid_params(format!(
+                "learned skill '{id}' not found"
+            )));
+        };
+        let target_scope = scope
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("global");
+        let payload = crate::skills::learned_skill_to_upsert_json(&item, target_scope);
+        let now_ms = self.handle.clock().now().as_millis();
+        let skill =
+            crate::skills::upsert_custom_skill(&self.data_dir, None, &payload, false, now_ms)?;
+        Ok(json!({ "ok": true, "skill": skill }))
+    }
+
+    /// Seeds historical messages (fork or untrusted import) into a session `place`.
+    pub async fn session_seed_messages(
+        &self,
+        soul_id: &str,
+        place: &str,
+        items: Vec<crate::runtime::SeedSessionMessage>,
+    ) -> Result<usize, AdminError> {
+        let sid = if soul_id.trim().is_empty() {
+            crate::souls::DEFAULT_SOUL_ID
+        } else {
+            soul_id.trim()
+        };
+        self.handle
+            .seed_session_messages(Some(sid), place, self.owner_actor.clone(), items)
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
+    /// Generates a concise 2-to-5 word chat title via the configured lightweight `Classify`
+    /// model route with reasoning disabled (`ReasoningEffort::Off`, `ResponseSchemaMode::None`).
+    /// Returns `None` when running offline/scripted or if the provider call fails so callers
+    /// can safely retain deterministic heuristic titles with 0 extra latency on user turns.
+    #[must_use]
+    pub fn generate_short_title(
+        &self,
+        soul_id: &str,
+        user_text: &str,
+        assistant_text: Option<&str>,
+    ) -> Option<String> {
+        let sid = if soul_id.trim().is_empty() {
+            crate::souls::DEFAULT_SOUL_ID
+        } else {
+            soul_id.trim()
+        };
+        let label = self.handle.live_model().label_for(ModelPurpose::Classify);
+        if label.is_empty() || label.eq_ignore_ascii_case("scripted") {
+            return None;
+        }
+        let user_clip: String = user_text
+            .lines()
+            .filter(|l| {
+                let t = l.trim();
+                !t.is_empty()
+                    && !t.starts_with("[attachment:")
+                    && !t.starts_with("[staged_workspace_file:")
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(500)
+            .collect();
+        if user_clip.trim().is_empty() {
+            return None;
+        }
+        let assistant_clip: String = assistant_text
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(300)
+            .collect();
+        let prompt = if assistant_clip.is_empty() {
+            format!("User message:\n{user_clip}")
+        } else {
+            format!("User message:\n{user_clip}\n\nAssistant reply:\n{assistant_clip}")
+        };
+        let (provider, model) = self
+            .handle
+            .metered_classify_route_for_soul(Some(sid))
+            .unwrap_or_else(|| self.handle.metered_classify_route());
+        if !provider.is_live_remote() {
+            return None;
+        }
+        let mut req = monoharness_reason::ModelRequest::text(
+            monoharness_protocol::EventId::new(0),
+            ModelPurpose::Classify,
+            model,
+            "Write a short, descriptive 2-to-5 word topic title for this chat in the same language as the user message. Output ONLY the plain title text with no quotes, markdown, or trailing punctuation.",
+            prompt,
+        );
+        req.response_schema = monoharness_reason::ResponseSchemaMode::None;
+        req.reasoning_effort = Some(monoharness_reason::ReasoningEffort::Off);
+        req.max_output_tokens = Some(32);
+        req.temperature = Some(0.2);
+        req.timeout_ms = 8_000;
+
+        let res = provider.invoke(&req).ok()?;
+        sanitize_generated_short_title(&res.raw_text)
     }
 
     /// Waits until the built-in in-process `builtin-concierge` Waist-2 body has finished
@@ -3020,6 +3295,7 @@ impl GatewayOwner {
                 icon_svg: m.icon_svg,
                 assistant_scope: m.assistant_scope,
                 config_schema: m.config_schema,
+                capability_meta: m.capability_meta,
             })
             .unwrap_or_default();
         if let Some(live) = live_meta {
@@ -3032,6 +3308,14 @@ impl GatewayOwner {
             if !live.config_schema.is_empty() {
                 merged.config_schema = live.config_schema.clone();
             }
+            if !live.capability_meta.is_empty() {
+                merged.capability_meta = live.capability_meta.clone();
+            }
+        }
+        if merged.icon_svg.is_none()
+            && let Some(shipped) = crate::marketplace::official_plugin_icon_svg(plugin_id)
+        {
+            merged.icon_svg = Some(shipped.to_owned());
         }
         merged
     }
@@ -3105,6 +3389,7 @@ impl GatewayOwner {
                     icon_svg: m.icon_svg,
                     assistant_scope: m.assistant_scope,
                     config_schema: m.config_schema,
+                    capability_meta: m.capability_meta,
                 })
                 .unwrap_or_default();
             if let Some(live) = live_visual {
@@ -3116,6 +3401,9 @@ impl GatewayOwner {
                 }
                 if !live.config_schema.is_empty() {
                     visual.config_schema = live.config_schema.clone();
+                }
+                if !live.capability_meta.is_empty() {
+                    visual.capability_meta = live.capability_meta.clone();
                 }
             }
             let icon_path = match crate::plugins::resolve_plugin_icon_from_dirs(&candidate_dirs) {
@@ -3278,7 +3566,42 @@ impl GatewayOwner {
     ) -> Result<(), AdminError> {
         self.require_soul_known(soul_id)?;
         if Self::is_default_soul(soul_id) {
-            let patch = json!({ "plugins": { id: { "enabled": enabled } } });
+            let cfg = self.config_snapshot();
+            let existing = cfg.plugins.iter().find(|p| p.id == id);
+            let missing_command = existing.is_none_or(|p| {
+                matches!(
+                    &p.transport,
+                    crate::config::BodyTransportConfig::Stdio { command, .. }
+                        if command.trim().is_empty()
+                )
+            });
+            let patch = if enabled && missing_command {
+                if let Some((path, kind, default_args)) =
+                    crate::plugin_presets::discover_plugin_command_on_disk(id)
+                {
+                    let mut obj = serde_json::Map::new();
+                    obj.insert("enabled".to_owned(), json!(true));
+                    obj.insert("transport".to_owned(), json!("stdio"));
+                    obj.insert("command".to_owned(), json!(path.display().to_string()));
+                    if existing.is_none() {
+                        obj.insert("kind".to_owned(), json!(kind.as_str()));
+                        if !default_args.is_empty() {
+                            obj.insert("args".to_owned(), json!(default_args));
+                        }
+                    }
+                    json!({ "plugins": { id: Value::Object(obj) } })
+                } else if existing.is_none() {
+                    return Err(AdminError::invalid_params(format!(
+                        "plugin '{id}' is not configured and no binary was found on disk (install it first)"
+                    )));
+                } else {
+                    json!({ "plugins": { id: { "enabled": true } } })
+                }
+            } else if !enabled && existing.is_none() {
+                return Ok(());
+            } else {
+                json!({ "plugins": { id: { "enabled": enabled } } })
+            };
             self.config_apply(&patch).await?;
             return Ok(());
         }
@@ -3566,6 +3889,10 @@ impl GatewayOwner {
                 };
                 let configured = cfg.plugins.iter().any(|cp| cp.id == p.id);
                 let enabled = cfg.plugins.iter().any(|cp| cp.id == p.id && cp.enabled);
+                let icon_svg = self
+                    .plugin_visual_metadata(&p.id, &[])
+                    .icon_svg
+                    .or_else(|| crate::marketplace::official_plugin_icon_svg(&p.id).map(ToOwned::to_owned));
                 Some(json!({
                     "id": p.id,
                     "display_name": p.display_name,
@@ -3573,6 +3900,7 @@ impl GatewayOwner {
                     "kind": p.kind.as_str(),
                     "tier": p.tier.as_str(),
                     "binary": p.binary,
+                    "icon_svg": icon_svg,
                     "release_repo": repo,
                     "secrets": p.secret_hints,
                     "pairing_required": p.needs_pairing,

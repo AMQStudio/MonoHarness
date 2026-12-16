@@ -14,13 +14,14 @@ export { buildWorkspaceFileUrl, getMonoApiBasePrefix, setMonoApiBasePrefix } fro
 export { Sidebar, NewBotModal, EditBotModal } from "./MultiBotSidebar";
 export { DeleteChatModal } from "./DeleteChatModal";
 export { InlineDiagram, SandboxedHtmlPreview, stripCodeFences } from "./InlineDiagram";
-export { Chat } from "./ChatCanvas";
+export { Chat, type ShareRequest, type ShareResult } from "./ChatCanvas";
 export { ArtifactSplitPane } from "./ArtifactSplitPane";
 export {
   UniversalFilePreview, classifyPreviewKind, parseDelimitedTable,
   type PreviewKind, type UniversalFilePreviewProps,
 } from "./UniversalFilePreview";
 export { ScopedSettings } from "./ScopedSettings";
+export { PluginsDirectoryPage } from "./PluginsDirectoryPage";
 export { ApprovalsDrawer, DelegationsDrawer } from "./Drawers";
 export { SetupWizard } from "./SetupWizard";
 export { QuickSearch } from "./QuickSearch";
@@ -78,6 +79,8 @@ export interface MonoKitComposition {
   sidebarHeaderActionsSlot?: ReactNode;
   sidebarFooterSlot?: ReactNode;
   settingsHeaderSlot?: ReactNode;
+  /** Optional SaaS share handler; enables the Share Modal when provided. */
+  onShare?: (req: import("./ChatCanvas").ShareRequest) => Promise<import("./ChatCanvas").ShareResult>;
   /** Hide the first-run setup wizard (consumer owns onboarding). */
   hideSetupWizard?: boolean;
   /** Hide the built-in local owner auth gate (consumer owns auth). */

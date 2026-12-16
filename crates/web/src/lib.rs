@@ -15,14 +15,17 @@ use serde_json::Value;
 pub mod artifacts;
 pub mod assets;
 pub mod auth;
+pub mod hosted;
 pub mod plugin_ui;
 pub mod routes;
 pub mod server;
 pub mod sse;
 pub mod turn_registry;
 pub mod web_body;
+pub mod working_context;
 
 pub use auth::{AuthState, OwnerAuth};
+pub use hosted::{HostedAuth, TenantPolicyState};
 pub use server::{WebConfig, WebServerHandle, build_app, start};
 
 /// Shared application state handed to every handler.
@@ -48,11 +51,19 @@ pub struct AppState {
     pub attachment_meta: Arc<Mutex<BTreeMap<String, Value>>>,
     /// Backend-owned active turn registry for disconnect resilience and SSE re-attach.
     pub turns: Arc<turn_registry::ActiveTurnRegistry>,
+    /// Open/recent structured user questions waiting on UI replies or dismissals.
+    pub questions: Arc<working_context::PendingQuestionRegistry>,
     /// Tracks providers for which automatic initial model discovery has been attempted.
     pub provider_discovery_attempted: Arc<Mutex<std::collections::BTreeSet<String>>>,
     /// Approvals observed as expired or settled/unknown by the runtime so they
     /// are never re-surfaced by `GET /api/approvals`.
     pub stale_approvals: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// Hosted-mode verifier material; `Some` only when the data dir carries
+    /// an explicit `hosted_auth.json` with `"mode": "hosted"`.
+    pub hosted: Option<Arc<HostedAuth>>,
+    /// Tenant-policy state (hot-reloaded). In standalone mode this stays
+    /// permanently `Missing` and is never consulted for enforcement.
+    pub tenant_policy: Arc<TenantPolicyState>,
 }
 
 impl AppState {
@@ -65,18 +76,16 @@ impl AppState {
     /// with an ephemeral master key only when no seam was registered (tests).
     ///
     /// # Panics
-    /// Panics only if the OS RNG is unavailable (token generation) or the
-    /// fallback custody store cannot open under the gateway data dir.
+    /// Panics only if the OS RNG is unavailable (token generation), the
+    /// fallback custody store cannot open under the gateway data dir, or
+    /// an explicitly present hosted-auth trust file is invalid (hosted
+    /// mode must fail closed at startup, never downgrade to standalone).
     pub fn new(
         owner: Arc<GatewayOwner>,
         auth: Arc<AuthState>,
         data_dir: PathBuf,
         dev_proxy: Option<String>,
     ) -> Self {
-        // Virtual in-process body declaring `chat.speak` for `web:*`
-        // places: without it Core refuses every web reply as an
-        // undisclosed capability when no TUI body is connected.
-        web_body::register_web_body(Arc::clone(&owner));
         let store = attachment_store_for_root(&data_dir).unwrap_or_else(|| {
             let master = AttachmentMasterKey::generate_ephemeral().unwrap_or_else(|_| {
                 AttachmentMasterKey::from_secret_str("monoharness-web-ephemeral")
@@ -85,9 +94,23 @@ impl AppState {
                 "attachment custody store must open under the gateway data dir",
             )))
         });
+        // Virtual in-process body declaring `chat.speak` and `chat.send_media` for `web:*`
+        // places: without it Core refuses web replies when no TUI body is connected.
+        web_body::register_web_body_with_attachments(Arc::clone(&owner), Some(Arc::clone(&store)));
+        let hosted = hosted::load_hosted_auth(&data_dir)
+            .expect("hosted auth configuration invalid; refusing to downgrade to standalone");
+        let tenant_policy = TenantPolicyState::new(
+            &data_dir,
+            hosted.as_ref().map_or("", |h| h.tenant_id()),
+        );
+        if hosted.is_some() {
+            tenant_policy.spawn_watcher();
+        }
         Self {
             owner,
             auth,
+            hosted,
+            tenant_policy,
             owner_auth: Arc::new(OwnerAuth::load(&data_dir)),
             plugin_roots: Arc::new(Mutex::new(plugin_ui::default_plugin_roots())),
             data_dir: data_dir.clone(),
@@ -97,6 +120,7 @@ impl AppState {
             attachments: store,
             attachment_meta: Arc::new(Mutex::new(BTreeMap::new())),
             turns: Arc::new(turn_registry::ActiveTurnRegistry::with_data_dir(&data_dir)),
+            questions: Arc::new(working_context::PendingQuestionRegistry::new()),
             provider_discovery_attempted: Arc::new(Mutex::new(std::collections::BTreeSet::new())),
             stale_approvals: Arc::new(Mutex::new(std::collections::HashSet::new())),
         }

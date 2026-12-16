@@ -8,6 +8,7 @@ license.workspace = true
 axum = { version = "0.8", features = ["multipart"] }
 futures-util = "0.3"
 getrandom = "0.4"
+jsonwebtoken = "9"
 mime_guess = "2"
 monoharness-core = { workspace = true }
 monoharness-gateway = { workspace = true }
@@ -20,6 +21,7 @@ sha2 = "0.11"
 tokio = { version = "1.54", features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
+jsonwebtoken = "9"
 monoharness-core = { workspace = true }
 monoharness-reason = { path = "../reason" }
 proptest = { workspace = true }

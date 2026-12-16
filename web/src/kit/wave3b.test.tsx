@@ -129,11 +129,18 @@ describe("ThinkingTimeline", () => {
     expect(await screen.findByText(/deep thought trace/)).toBeInTheDocument();
   });
 
-  it("search tools collapse to Searched the web and surface source domain pills", () => {
+  it("tools with plugin completed_label_i18n collapse to their localized label and surface source domain pills", () => {
     const msg: UiMessage = {
       ...baseMsg,
       reasoning: undefined,
-      tool_calls: [{ id: "tc1", name: "web.search", result: { urls: ["https://docs.amqs.net/guide", "https://example.com/x"] } }],
+      tool_calls: [
+        {
+          id: "tc1",
+          name: "web.search",
+          completed_label_i18n: { en: "Searched the web" },
+          result: { urls: ["https://docs.amqs.net/guide", "https://example.com/x"] },
+        },
+      ],
     };
     expect(sourceDomains(msg)).toEqual(["docs.amqs.net", "example.com"]);
     wrap(

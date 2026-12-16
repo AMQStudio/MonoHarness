@@ -1,6 +1,6 @@
 import {
-  Camera, Check, ChevronDown, FolderOpen, History, Loader2, LogOut, Moon, MoreHorizontal,
-  Pencil, Plus, Puzzle, Search, Settings as SettingsIcon, Settings2, ShieldAlert, Sparkles, Sun, Trash2, X,
+  Camera, Check, ChevronDown, FolderOpen, GitBranch, History, Loader2, LogOut, Moon, MoreHorizontal,
+  Pencil, Pin, Plus, Puzzle, Search, Settings as SettingsIcon, Settings2, Share2, ShieldAlert, Sparkles, Sun, Trash2, X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
@@ -12,6 +12,7 @@ import { BrandLockup, BrandSymbol } from "./Brand";
 import { BotAvatar, resizeAvatar } from "./BotAvatar";
 import { DeleteChatModal } from "./DeleteChatModal";
 import { useMonoApi } from "./MonoClientProvider";
+import { SchedulesButton } from "./SchedulesMenu";
 import { GOLDEN } from "./tokens";
 import { Modal } from "./Modal";
 import { TimezonePicker } from "./TimezonePicker";
@@ -290,9 +291,11 @@ function useIsMobileViewport(): boolean {
 export function Sidebar({
   headerActionsSlot,
   footerSlot,
+  canShare = false,
 }: {
   headerActionsSlot?: React.ReactNode;
   footerSlot?: React.ReactNode;
+  canShare?: boolean;
 } = {}) {
   const t = useT();
   const isMobile = useIsMobileViewport();
@@ -327,14 +330,20 @@ export function Sidebar({
   const processingPlaces = useStore((s) => s.processingPlaces);
   const unreadPlaces = useStore((s) => s.unreadPlaces);
   const promiseAlertsByPlace = useStore((s) => s.promiseAlertsByPlace);
+  const jobs = useStore((s) => s.jobs);
   const selectSession = useStore((s) => s.selectSession);
   const startDraftSession = useStore((s) => s.startDraftSession);
   const renameSession = useStore((s) => s.renameSession);
+  const forkSession = useStore((s) => s.forkSession);
+  const setShareTarget = useStore((s) => s.setShareTarget);
+  const pinnedPlaces = useStore((s) => s.pinnedPlaces);
+  const togglePinSession = useStore((s) => s.togglePinSession);
   const deleteSession = useStore((s) => s.deleteSession);
   const deleteSoul = useStore((s) => s.deleteSoul);
   const setNewBotOpen = useStore((s) => s.setNewBotOpen);
   const newBotOpen = useStore((s) => s.newBotOpen);
   const setSettings = useStore((s) => s.setSettings);
+  const setPluginsDirectoryOpen = useStore((s) => s.setPluginsDirectoryOpen);
   const setDrawer = useStore((s) => s.setDrawer);
   const approvals = useStore((s) => s.approvals);
   const setQuickSearchOpen = useStore((s) => s.setQuickSearchOpen);
@@ -360,7 +369,7 @@ export function Sidebar({
 
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [editingSoul, setEditingSoul] = useState<Soul | null>(null);
-  const [renamingPlace, setRenamingPlace] = useState<string | null>(null);
+  const [renamingKey, setRenamingKey] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<{ place: string; soulId: string; title: string } | null>(null);
   const [confirmDeleteSoul, setConfirmDeleteSoul] = useState<string | null>(null);
@@ -523,7 +532,7 @@ export function Sidebar({
                 <FolderOpen className="size-4" />
               </FooterButton>
             ) : null}
-            <FooterButton label={isManagedMode ? t.connectors : t.plugins} onClick={() => setSettings(true, "global", "plugins")}>
+            <FooterButton label={isManagedMode ? t.connectors : t.plugins} onClick={() => setPluginsDirectoryOpen(true)}>
               <Puzzle className="size-4" />
             </FooterButton>
             {(contributions?.sidebar_views ?? []).map((c) => (
@@ -545,137 +554,179 @@ export function Sidebar({
               ))}
             </div>
           ) : null}
-          {orderedSouls.map((soul) => {
-            const sessions = sortSessionsRecentFirst(sessionsBySoul[soul.id] ?? []);
-            const open = isExpanded(soul.id);
-            const active = activeSoulId === soul.id;
-            return (
-              <div key={soul.id} className="mb-[13px]">
+          {(() => {
+            const renderSessionRow = (session: (typeof sessionsBySoul)[string][number], soul: Soul) => {
+              const isActive = activePlace === session.place;
+              const isProcessing = Boolean(processingPlaces[session.place]);
+              const hasPromiseAlert = Boolean(promiseAlertsByPlace[session.place] || session.has_promise_alert);
+              const activeScheduleCount =
+                session.active_schedule_count ??
+                jobs.filter((j) => j.place === session.place && j.status !== "completed" && j.status !== "cancelled").length;
+              const unreadCount = unreadPlaces[session.place] ?? (session.unread_count ?? 0);
+              const sessionTitle = displaySessionTitle(session, t.newChat);
+              if (renamingKey === `${soul.id}:${session.place}`) {
+                return (
+                  <form
+                    key={`${soul.id}:${session.place}`}
+                    className="flex items-center gap-1"
+                    onSubmit={(e) => { e.preventDefault(); if (renameDraft.trim()) void renameSession(session.place, renameDraft.trim(), soul.id); setRenamingKey(null); }}
+                  >
+                    <Input autoFocus value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)} className="h-6 text-xs" aria-label={t.renameSession} />
+                    <Button type="submit" size="icon-sm" variant="ghost" aria-label={t.save}><Check className="size-3.5" /></Button>
+                    <Button type="button" size="icon-sm" variant="ghost" aria-label={t.cancel} onClick={() => setRenamingKey(null)}><X className="size-3.5" /></Button>
+                  </form>
+                );
+              }
+              return (
                 <div
-                  onContextMenu={(e) => openContextMenu(e, { kind: "bot", soul })}
-                  className={cn(
-                    "group/bot flex items-center gap-1 rounded-lg px-2 py-1.5 hover:bg-surface2",
-                  )}
+                  key={session.place}
+                  data-testid={`session-row-${session.place}`}
+                  onContextMenu={(e) => openContextMenu(e, { kind: "session", soul, sessionPlace: session.place, sessionTitle })}
+                  className={cn("group/session flex items-center gap-0.5 rounded-md hover:bg-surface2", isActive && "bg-surface shadow-sm dark:bg-surface2")}
                 >
                   <button
                     type="button"
-                    onClick={() => {
-                      startDraftSession(soul.id);
-                      setExpanded((prev) => (prev.has(soul.id) ? prev : new Set(prev).add(soul.id)));
-                      setMobileOpen(false);
-                    }}
-                    className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md text-left"
+                    onClick={() => { void selectSession(session.place, soul.id); setMobileOpen(false); }}
+                    aria-current={isActive ? "true" : undefined}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 px-2 py-2.5 text-left text-sm text-fg2 hover:text-fg"
                   >
-                    <BotAvatar soul={soul} size={32} />
-                    <span className={cn("min-w-0 truncate text-sm", active ? "font-semibold text-fg" : "font-medium text-fg2")}>{soul.name}</span>
-                    {soul.is_default ? (
-                      <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[11px] text-fg2">{t.soulDefaultBadge}</span>
+                    {isProcessing ? (
+                      <Loader2 className="size-3.5 shrink-0 animate-spin text-mutedfg" aria-label={t.chatProcessing} />
+                    ) : !hasPromiseAlert && unreadCount > 0 ? (
+                      <span data-testid="session-unread-dot" className="size-2 shrink-0 rounded-full bg-terra ring-2 ring-surface" title={t.unreadReply} aria-label={t.unreadReply} />
                     ) : null}
+                    <span className="min-w-0 flex-1 truncate">{sessionTitle}</span>
                   </button>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    className="shrink-0"
-                    onClick={() => {
-                      startDraftSession(soul.id);
-                      setExpanded((prev) => (prev.has(soul.id) ? prev : new Set(prev).add(soul.id)));
-                    }}
-                    aria-label={`${t.newChatForBot}: ${soul.name}`}
-                    title={`${t.newChatForBot}: ${soul.name}`}
-                  >
-                    <Plus className="size-3.5 text-mutedfg hover:text-fg" />
-                  </Button>
-                  <Button variant="ghost" size="icon-sm" className="shrink-0" onClick={() => toggleExpanded(soul.id)} aria-expanded={open} aria-label={`${t.toggleSessions}: ${soul.name}`} title={t.toggleSessions}>
-                    <ChevronDown className={cn("size-4 text-mutedfg transition-transform", !open && "-rotate-90")} />
-                  </Button>
+                  {(session.pinned || (pinnedPlaces[soul.id] ?? []).includes(session.place)) ? (
+                    <Pin data-testid="session-pin-badge" className="size-3 shrink-0 text-mutedfg" aria-hidden="true" />
+                  ) : null}
+                  {hasPromiseAlert ? (
+                    <SchedulesButton
+                      place={session.place}
+                      soulId={soul.id}
+                      variant="bell-solid"
+                      hasAlert
+                      scheduleCount={activeScheduleCount}
+                      align="left"
+                    />
+                  ) : activeScheduleCount > 0 ? (
+                    <SchedulesButton
+                      place={session.place}
+                      soulId={soul.id}
+                      variant="bell-outline"
+                      scheduleCount={activeScheduleCount}
+                      align="left"
+                    />
+                  ) : null}
                   <div className="relative shrink-0">
                     <Button
                       variant="ghost"
                       size="icon-sm"
                       data-sidebar-menu-trigger="true"
-                      className="transition-opacity sm:opacity-0 sm:group-hover/bot:opacity-100 sm:group-focus-within/bot:opacity-100"
+                      className="size-6 opacity-0 transition-opacity group-hover/session:opacity-100 group-focus-within/session:opacity-100"
                       aria-haspopup="menu"
-                      aria-expanded={menuKey === `bot:${soul.id}`}
-                      aria-label={`${t.moreActions}: ${soul.name}`}
-                      title={t.moreActions}
-                      onClick={(e) => openButtonMenu(e, { kind: "bot", soul })}
+                      aria-expanded={menuKey === `session:${session.place}`}
+                      aria-label={`${t.moreActions}: ${sessionTitle}`}
+                      onClick={(e) => openButtonMenu(e, { kind: "session", soul, sessionPlace: session.place, sessionTitle })}
                     >
-                      <MoreHorizontal className="size-4" />
+                      <MoreHorizontal className="size-3.5" />
                     </Button>
                   </div>
                 </div>
+              );
+            };
 
-                <SoulSessionList open={open}>
-                      <div className="ml-[23px] border-l border-border pl-[26px] py-1 space-y-0.5">
-                        {sessions.length === 0 ? (
-                          <p className="px-2 py-1 text-xs text-fg2">{t.noSessions}</p>
-                        ) : (
-                          sessions.map((session) => {
-                            const isActive = activePlace === session.place;
-                            const isProcessing = Boolean(processingPlaces[session.place]);
-                            const hasPromiseAlert = Boolean(promiseAlertsByPlace[session.place]);
-                            const unreadCount = unreadPlaces[session.place] ?? 0;
-                            const sessionTitle = displaySessionTitle(session, t.newChat);
-                            if (renamingPlace === session.place) {
-                              return (
-                                <form
-                                  key={session.place}
-                                  className="flex items-center gap-1"
-                                  onSubmit={(e) => { e.preventDefault(); if (renameDraft.trim()) void renameSession(session.place, renameDraft.trim()); setRenamingPlace(null); }}
-                                >
-                                  <Input autoFocus value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)} className="h-6 text-xs" aria-label={t.renameSession} />
-                                  <Button type="submit" size="icon-sm" variant="ghost" aria-label={t.save}><Check className="size-3.5" /></Button>
-                                  <Button type="button" size="icon-sm" variant="ghost" aria-label={t.cancel} onClick={() => setRenamingPlace(null)}><X className="size-3.5" /></Button>
-                                </form>
-                              );
-                            }
-                            return (
-                              <div
-                                key={session.place}
-                                onContextMenu={(e) => openContextMenu(e, { kind: "session", soul, sessionPlace: session.place, sessionTitle })}
-                                className={cn("group/session flex items-center gap-0.5 rounded-md hover:bg-surface2", isActive && "bg-surface shadow-sm dark:bg-surface2")}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => { void selectSession(session.place, soul.id); setMobileOpen(false); }}
-                                  aria-current={isActive ? "true" : undefined}
-                                  className="flex min-w-0 flex-1 items-center gap-1.5 px-2 py-2.5 text-left text-sm text-fg2 hover:text-fg"
-                                >
-                                  {isProcessing ? (
-                                    <Loader2 className="size-3.5 shrink-0 animate-spin text-mutedfg" aria-label={t.chatProcessing} />
-                                  ) : hasPromiseAlert ? (
-                                    <span className="size-2 shrink-0 rounded-full bg-ok" title={t.promiseUpdate} aria-label={t.promiseUpdate} />
-                                  ) : unreadCount > 0 ? (
-                                    <span className="size-2 shrink-0 rounded-full bg-accent" title={t.unreadReply} aria-label={t.unreadReply} />
-                                  ) : null}
-                                  <span className="min-w-0 flex-1 truncate">{sessionTitle}</span>
-                                </button>
-                                <div className="relative shrink-0">
-                                  <Button
-                                    variant="ghost"
-                                    size="icon-sm"
-                                    data-sidebar-menu-trigger="true"
-                                    className="size-6 opacity-0 transition-opacity group-hover/session:opacity-100 group-focus-within/session:opacity-100"
-                                    aria-haspopup="menu"
-                                    aria-expanded={menuKey === `session:${session.place}`}
-                                    aria-label={`${t.moreActions}: ${sessionTitle}`}
-                                    onClick={(e) => openButtonMenu(e, { kind: "session", soul, sessionPlace: session.place, sessionTitle })}
-                                  >
-                                    <MoreHorizontal className="size-3.5" />
-                                  </Button>
-                                </div>
-                              </div>
-                            );
-                          })
+            return (
+              <>
+                {orderedSouls.map((soul) => {
+                  const pinnedSet = new Set(pinnedPlaces[soul.id] ?? []);
+                  const tierFor = (sess: (typeof sessionsBySoul)[string][number]): number => {
+                    if (promiseAlertsByPlace[sess.place] || sess.has_promise_alert) return 0;
+                    const schedCount =
+                      sess.active_schedule_count ??
+                      jobs.filter((j) => j.place === sess.place && j.status !== "completed" && j.status !== "cancelled").length;
+                    if (schedCount > 0) return 1;
+                    if (sess.pinned || pinnedSet.has(sess.place)) return 2;
+                    return 3;
+                  };
+                  const recentSorted = sortSessionsRecentFirst(sessionsBySoul[soul.id] ?? []);
+                  const sessions = [...recentSorted].sort((a, b) => tierFor(a) - tierFor(b));
+                  const open = isExpanded(soul.id);
+                  const active = activeSoulId === soul.id;
+                  return (
+                    <div key={soul.id} className="mb-[13px]">
+                      <div
+                        onContextMenu={(e) => openContextMenu(e, { kind: "bot", soul })}
+                        className={cn(
+                          "group/bot flex items-center gap-1 rounded-lg px-2 py-1.5 hover:bg-surface2",
                         )}
-                        <button type="button" onClick={() => startDraftSession(soul.id)} className="flex items-center gap-1.5 rounded-md px-2 py-2.5 text-[13px] text-fg2 hover:bg-surface2 hover:text-fg w-full text-left">
-                          <Plus className="size-3.5" /> {t.newChat}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            startDraftSession(soul.id);
+                            setExpanded((prev) => (prev.has(soul.id) ? prev : new Set(prev).add(soul.id)));
+                            setMobileOpen(false);
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md text-left"
+                        >
+                          <BotAvatar soul={soul} size={32} />
+                          <span className={cn("min-w-0 truncate text-sm", active ? "font-semibold text-fg" : "font-medium text-fg2")}>{soul.name}</span>
+                          {soul.is_default ? (
+                            <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[11px] text-fg2">{t.soulDefaultBadge}</span>
+                          ) : null}
                         </button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          className="shrink-0"
+                          onClick={() => {
+                            startDraftSession(soul.id);
+                            setExpanded((prev) => (prev.has(soul.id) ? prev : new Set(prev).add(soul.id)));
+                          }}
+                          aria-label={`${t.newChatForBot}: ${soul.name}`}
+                          title={`${t.newChatForBot}: ${soul.name}`}
+                        >
+                          <Plus className="size-3.5 text-mutedfg hover:text-fg" />
+                        </Button>
+                        <Button variant="ghost" size="icon-sm" className="shrink-0" onClick={() => toggleExpanded(soul.id)} aria-expanded={open} aria-label={`${t.toggleSessions}: ${soul.name}`} title={t.toggleSessions}>
+                          <ChevronDown className={cn("size-4 text-mutedfg transition-transform", !open && "-rotate-90")} />
+                        </Button>
+                        <div className="relative shrink-0">
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            data-sidebar-menu-trigger="true"
+                            className="transition-opacity sm:opacity-0 sm:group-hover/bot:opacity-100 sm:group-focus-within/bot:opacity-100"
+                            aria-haspopup="menu"
+                            aria-expanded={menuKey === `bot:${soul.id}`}
+                            aria-label={`${t.moreActions}: ${soul.name}`}
+                            title={t.moreActions}
+                            onClick={(e) => openButtonMenu(e, { kind: "bot", soul })}
+                          >
+                            <MoreHorizontal className="size-4" />
+                          </Button>
+                        </div>
                       </div>
-                </SoulSessionList>
-              </div>
+
+                      <SoulSessionList open={open}>
+                            <div className="ml-[23px] border-l border-border pl-[26px] py-1 space-y-0.5">
+                              {sessions.length === 0 ? (
+                                <p className="px-2 py-1 text-xs text-fg2">{t.noSessions}</p>
+                              ) : (
+                                sessions.map((session) => renderSessionRow(session, soul))
+                              )}
+                              <button type="button" onClick={() => startDraftSession(soul.id)} className="flex items-center gap-1.5 rounded-md px-2 py-2.5 text-[13px] text-fg2 hover:bg-surface2 hover:text-fg w-full text-left">
+                                <Plus className="size-3.5" /> {t.newChat}
+                              </button>
+                            </div>
+                      </SoulSessionList>
+                    </div>
+                  );
+                })}
+              </>
             );
-          })}
+          })()}
 
           <button
             type="button"
@@ -882,15 +933,65 @@ export function Sidebar({
               </>
             ) : (
               <>
+                {(() => {
+                  const isPinned = (pinnedPlaces[portalMenu.soul.id] ?? []).includes(portalMenu.sessionPlace);
+                  const pinLabel = isPinned ? t.unpinChat : t.pinChat;
+                  return (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-fg2 transition-colors hover:bg-surface2 hover:text-fg"
+                      aria-label={`${pinLabel}: ${portalMenu.sessionTitle}`}
+                      onClick={() => {
+                        const { sessionPlace, soul } = portalMenu;
+                        closePortalMenu();
+                        togglePinSession(sessionPlace, soul.id);
+                      }}
+                    >
+                      <Pin className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{pinLabel}</span>
+                    </button>
+                  );
+                })()}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-fg2 transition-colors hover:bg-surface2 hover:text-fg"
+                  aria-label={`${t.forkChat}: ${portalMenu.sessionTitle}`}
+                  onClick={() => {
+                    const { sessionPlace, soul } = portalMenu;
+                    closePortalMenu();
+                    void forkSession(sessionPlace, { soul_id: soul.id });
+                  }}
+                >
+                  <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{t.forkChat}</span>
+                </button>
+                {canShare ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-fg2 transition-colors hover:bg-surface2 hover:text-fg"
+                    aria-label={`${t.shareChat}: ${portalMenu.sessionTitle}`}
+                    onClick={() => {
+                      const { sessionPlace } = portalMenu;
+                      closePortalMenu();
+                      setShareTarget({ place: sessionPlace });
+                    }}
+                  >
+                    <Share2 className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{t.shareChat}</span>
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   role="menuitem"
                   className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-fg2 transition-colors hover:bg-surface2 hover:text-fg"
                   aria-label={`${t.renameSession}: ${portalMenu.sessionTitle}`}
                   onClick={() => {
-                    const { sessionPlace, sessionTitle } = portalMenu;
+                    const { sessionPlace, soul, sessionTitle } = portalMenu;
                     closePortalMenu();
-                    setRenamingPlace(sessionPlace);
+                    setRenamingKey(`${soul.id}:${sessionPlace}`);
                     setRenameDraft(sessionTitle);
                   }}
                 >

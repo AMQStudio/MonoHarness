@@ -79,6 +79,7 @@ fn all_waist1_messages_round_trip() {
         byte_len: 4096,
         expires_at_ms: Time::from_millis(1_700_000_060_000),
         embed_model_ver: "embeddinggemma-2".to_owned(),
+        filename: None,
     }];
     percept.dialogue_act_gap = Some(0.91);
     percept.peer_expertise_margin = Some(0.42);

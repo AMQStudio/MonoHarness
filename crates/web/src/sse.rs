@@ -19,6 +19,40 @@ pub fn sse_event(kind: &str, data: &Value) -> Event {
     Event::default().event(kind).data(payload.to_string())
 }
 
+/// Decodes an event payload or tool argument/result value: if it is a raw
+/// JSON array of `u8` bytes (or `{ "bytes": [u8] }`), converts it to UTF-8 text
+/// and parses embedded JSON objects/arrays cleanly instead of leaking numeric byte arrays.
+#[must_use]
+pub fn decode_payload_value(v: Value) -> Value {
+    match &v {
+        Value::Array(items) if !items.is_empty() => {
+            let mut bytes = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(b) = item.as_u64().and_then(|n| u8::try_from(n).ok()) else {
+                    return v;
+                };
+                bytes.push(b);
+            }
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let trimmed = text.trim();
+            if (trimmed.starts_with('{') || trimmed.starts_with('['))
+                && let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
+                && matches!(parsed, Value::Object(_) | Value::Array(_))
+            {
+                return parsed;
+            }
+            Value::String(text)
+        }
+        Value::Object(map) if map.len() == 1 && map.contains_key("bytes") => {
+            let Some(inner) = map.get("bytes").cloned() else {
+                return v;
+            };
+            decode_payload_value(inner)
+        }
+        _ => v,
+    }
+}
+
 /// Extracts readable text from a JSON payload value of unknown exact shape:
 /// plain string, byte array (UTF-8), `{bytes:[..]}`, or `{text|content}`.
 #[must_use]
@@ -338,26 +372,260 @@ pub fn turn_reply_texts(events: &[Value], place: &str) -> Vec<String> {
 
 /// Maps filtered event entries to the UI message list (`UiMessage` shape).
 #[must_use]
+fn quoted_attr(line: &str, key: &str) -> Option<String> {
+    let prefix = format!("{key}=\"");
+    let start = line.find(&prefix)? + prefix.len();
+    let rest = &line[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_owned())
+}
+
+fn mime_kind(mime: &str) -> &'static str {
+    if mime.starts_with("image/") {
+        "image"
+    } else if mime.starts_with("audio/") {
+        "audio"
+    } else if mime.starts_with("video/") {
+        "video"
+    } else {
+        "file"
+    }
+}
+
+fn encode_handle_uri(handle: &str) -> String {
+    handle.replace('%', "%25").replace(':', "%3A")
+}
+
+fn extract_user_attachments_and_clean_text(raw: &str, ev_attachments: Option<&Value>) -> (String, Vec<Value>) {
+    let mut visible_lines: Vec<&str> = Vec::new();
+    let mut atts: Vec<Value> = Vec::new();
+    let mut seen_handles: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    if let Some(arr) = ev_attachments.and_then(Value::as_array) {
+        for a in arr {
+            if let Some(hid) = a.get("handle_id").and_then(Value::as_str)
+                && seen_handles.insert(hid.to_owned())
+            {
+                let fname = a
+                    .get("filename")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let kind = match a.get("modality_slot").and_then(Value::as_str) {
+                    Some("image") => "image",
+                    Some("audio_voice") => "audio",
+                    Some("video") => "video",
+                    _ => "file",
+                };
+                let mut entry = json!({
+                    "handle": hid,
+                    "handle_id": hid,
+                    "kind": kind,
+                    "url": format!("/api/attachments/{}", encode_handle_uri(hid)),
+                });
+                if let Some(name) = fname {
+                    entry["filename"] = json!(name);
+                }
+                if let Some(sz) = a.get("byte_len") {
+                    entry["size_bytes"] = sz.clone();
+                }
+                atts.push(entry);
+            }
+        }
+    }
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("[attachment:")
+            && let Some(inner) = rest.strip_suffix(']')
+        {
+            let hid = inner.split_whitespace().next().unwrap_or("").trim();
+            if !hid.is_empty() {
+                let fname = quoted_attr(inner, "filename");
+                let mime = quoted_attr(inner, "mime");
+                if seen_handles.insert(hid.to_owned()) {
+                    let kind = mime.as_deref().map(mime_kind).unwrap_or("file");
+                    let mut entry = json!({
+                        "handle": hid,
+                        "handle_id": hid,
+                        "kind": kind,
+                        "url": format!("/api/attachments/{}", encode_handle_uri(hid)),
+                    });
+                    if let Some(f) = fname {
+                        entry["filename"] = json!(f);
+                    }
+                    if let Some(m) = mime {
+                        entry["mime_type"] = json!(m);
+                    }
+                    atts.push(entry);
+                } else if let Some(existing) = atts.iter_mut().find(|x| x["handle"] == hid) {
+                    if existing.get("filename").is_none()
+                        && let Some(f) = fname
+                    {
+                        existing["filename"] = json!(f);
+                    }
+                    if existing.get("mime_type").is_none()
+                        && let Some(m) = mime
+                    {
+                        existing["kind"] = json!(mime_kind(&m));
+                        existing["mime_type"] = json!(m);
+                    }
+                }
+                continue;
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("[staged_workspace_file:")
+            && let Some(inner) = rest.strip_suffix(']')
+        {
+            let fname = quoted_attr(inner, "filename");
+            let mime = quoted_attr(inner, "mime");
+            let path = quoted_attr(inner, "path");
+            let hid = quoted_attr(inner, "handle");
+            if let Some(ref h) = hid
+                && seen_handles.insert(h.clone())
+            {
+                let kind = mime.as_deref().map(mime_kind).unwrap_or("file");
+                let mut entry = json!({
+                    "handle": h,
+                    "handle_id": h,
+                    "kind": kind,
+                    "url": format!("/api/attachments/{}", encode_handle_uri(h)),
+                });
+                if let Some(f) = fname {
+                    entry["filename"] = json!(f);
+                }
+                if let Some(m) = mime {
+                    entry["mime_type"] = json!(m);
+                }
+                if let Some(p) = path {
+                    entry["path"] = json!(p);
+                }
+                atts.push(entry);
+            } else if hid.is_none()
+                && let Some(f) = fname
+            {
+                let kind = mime.as_deref().map(mime_kind).unwrap_or("file");
+                let mut entry = json!({ "filename": f, "kind": kind });
+                if let Some(m) = mime {
+                    entry["mime_type"] = json!(m);
+                }
+                if let Some(p) = path {
+                    entry["path"] = json!(p);
+                }
+                atts.push(entry);
+            }
+            continue;
+        }
+        visible_lines.push(line);
+    }
+
+    (visible_lines.join("\n").trim().to_owned(), atts)
+}
+
+fn parse_media_receipt_attachments(ev: &Value) -> Option<Vec<Value>> {
+    if event_kind(ev) != "receipt" {
+        return None;
+    }
+    let cap_id = detail_field(ev, "capability_id").and_then(Value::as_str)?;
+    if cap_id != "chat.send_media" {
+        return None;
+    }
+    let outcome = detail_field(ev, "outcome").and_then(Value::as_str)?;
+    if !outcome.eq_ignore_ascii_case("done") && !outcome.eq_ignore_ascii_case("ok") {
+        return None;
+    }
+    let raw = detail_field(ev, "detail")
+        .or_else(|| ev.get("payload"))
+        .map(value_text)?;
+    let parsed: Value = serde_json::from_str(&raw).ok()?;
+    let arr = parsed.get("attachments").and_then(Value::as_array)?.clone();
+    (!arr.is_empty()).then_some(arr)
+}
+
 pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) -> Vec<Value> {
-    // id -> (place, kind), for resolving a speak action recorded at a
+    // id -> (place, kind), for resolving a speak/send_media action recorded at a
     // model-addressed place (often the prompt-example `cli:terminal`)
     // back to the conversation that triggered it via `caused_by`.
     let index: HashMap<u64, (String, String)> = events
         .iter()
         .map(|ev| (event_id_value(ev), (event_place(ev), event_kind(ev))))
         .collect();
-    let mut out = Vec::new();
+    let media_by_action: HashMap<String, Vec<Value>> = events
+        .iter()
+        .filter_map(|ev| {
+            let aid = detail_field(ev, "action_id")
+                .and_then(Value::as_str)?
+                .to_owned();
+            let items = parse_media_receipt_attachments(ev)?;
+            Some((aid, items))
+        })
+        .collect();
+    let mut out: Vec<Value> = Vec::new();
     for ev in events {
         let kind = event_kind(ev);
-        let (text, role) = if kind == "percept" {
+        let (text, role, attachments) = if kind == "percept" {
             if event_place(ev) != place {
                 continue;
             }
-            let text = event_text(ev, place);
-            if text.trim().is_empty() {
+            let raw_text = event_text(ev, place);
+            let (clean_text, atts) =
+                extract_user_attachments_and_clean_text(&raw_text, ev.get("attachments"));
+            if clean_text.trim().is_empty() && atts.is_empty() {
                 continue;
             }
-            (text, "user".to_owned())
+            (clean_text, "user".to_owned(), atts)
+        } else if kind == "action"
+            && detail_field(ev, "capability_id").and_then(Value::as_str) == Some("chat.send_media")
+        {
+            let triggered_place = event_caused_by(ev).iter().find_map(|cid| {
+                let (p, k) = index.get(cid)?;
+                (k == "percept" || k == "thought").then(|| p.clone())
+            });
+            let effective_place = triggered_place.unwrap_or_else(|| event_place(ev));
+            if effective_place != place {
+                continue;
+            }
+            let Some(aid) = detail_field(ev, "action_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(items) = media_by_action.get(aid) else {
+                continue;
+            };
+            if let Some(last) = out.last_mut()
+                && last.get("role").and_then(Value::as_str) == Some("assistant")
+            {
+                let mut merged = last
+                    .get("media")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                merged.extend(items.iter().cloned());
+                last["media"] = Value::Array(merged.clone());
+                last["attachments"] = Value::Array(merged);
+                continue;
+            }
+            let caption = items
+                .iter()
+                .filter_map(|m| m.get("caption").and_then(Value::as_str))
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+                .unwrap_or("")
+                .to_owned();
+            let mut msg = json!({
+                "id": ev.get("seq").cloned().unwrap_or(Value::Null),
+                "role": "assistant",
+                "text": caption,
+                "content": caption,
+                "kind": kind,
+                "place": place,
+                "timestamp_ms": event_timestamp_ms(ev),
+                "media": items,
+                "attachments": items,
+            });
+            if let Some(obj) = msg.as_object_mut() {
+                obj.entry("media").or_insert_with(|| json!([]));
+            }
+            out.push(msg);
+            continue;
         } else if kind == "action" && is_speak_action(ev) {
             let triggered_place = event_caused_by(ev).iter().find_map(|cid| {
                 let (p, k) = index.get(cid)?;
@@ -376,7 +644,7 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
             } else {
                 "assistant"
             };
-            (text, role.to_owned())
+            (text, role.to_owned(), Vec::new())
         } else {
             // Thoughts (internal batch), failures, receipts, verdicts and
             // other records are not chat messages; a dispatched speak
@@ -391,7 +659,7 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
         {
             continue;
         }
-        out.push(json!({
+        let mut msg = json!({
             "id": ev.get("seq").cloned().unwrap_or(Value::Null),
             "role": role,
             "text": text,
@@ -399,7 +667,11 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
             "kind": kind,
             "place": place,
             "timestamp_ms": event_timestamp_ms(ev),
-        }));
+        });
+        if !attachments.is_empty() {
+            msg["attachments"] = Value::Array(attachments);
+        }
+        out.push(msg);
     }
     out
 }
@@ -564,5 +836,19 @@ mod tests {
         assert_eq!(msgs[0]["role"], "user");
         assert_eq!(msgs[1]["role"], "assistant");
         assert_eq!(msgs[1]["text"], "Identical reply");
+    }
+
+    #[test]
+    fn decode_payload_value_converts_byte_arrays_and_preserves_json_objects() {
+        let ascii_json = json!([
+            123, 34, 99, 111, 109, 109, 97, 110, 100, 34, 58, 34, 108, 115, 34, 125
+        ]);
+        assert_eq!(decode_payload_value(ascii_json), json!({ "command": "ls" }));
+
+        let plain_bytes = json!({ "bytes": [97, 117, 116, 111, 95, 114, 101, 99, 97, 108, 108] });
+        assert_eq!(decode_payload_value(plain_bytes), json!("auto_recall"));
+
+        // Non-byte numeric arrays (e.g. genuine numeric array `[1, 300]`) stay intact.
+        assert_eq!(decode_payload_value(json!([1, 300])), json!([1, 300]));
     }
 }

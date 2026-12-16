@@ -75,6 +75,9 @@ pub const CAP_SCHEDULE_MANAGE: &str = "system.schedule_manage";
 /// Strictly read-only plan, usage, and quota explainer (never mutates billing/subscription).
 pub const CAP_SUBSCRIPTION_INFO: &str = "system.subscription_info";
 
+/// Read-only on-demand loader for enabled `SKILL.md` / learned SOP instructions.
+pub const CAP_SKILL_READ: &str = "skill.read";
+
 /// Built-in in-process Waist-2 capability body for Gateway configuration and diagnostics.
 pub struct ConciergeBody;
 
@@ -137,7 +140,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_CONFIG_SET,
-            "Validate and apply non-secret configuration updates to monoharness.toml with backup, live reload, and honest restart_required reporting (refuses secrets). JSON payload: {\"soul.language\": \"id\"} or nested tables or {\"key\": \"...\", \"value\": ...}.",
+            "Validate and apply non-secret configuration updates to monoharness.toml with backup, live reload, and honest restart_required reporting (refuses secrets). Supported quiet-hours keys: valve.quiet_hours (bool), valve.quiet_hours_start (\"HH:MM\"), valve.quiet_hours_end (\"HH:MM\"). JSON payload: {\"soul.language\": \"id\"} or nested tables or {\"key\": \"...\", \"value\": ...}.",
             true,
             150,
         ),
@@ -194,6 +197,12 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             "Strictly read-only plan, usage, and quota info. Explains current token usage, daily budget, and active model setup, and directs the user to Account / Usage in App Mono for any subscription or billing changes. JSON payload: {}.",
             false,
             50,
+        ),
+        make_descriptor(
+            CAP_SKILL_READ,
+            "Read the full SKILL.md procedure/SOP body for an enabled skill by slug. Call BEFORE executing whenever a task matches a skill in [SKILLS]. JSON payload: {\"slug\": string, \"soul_id\"?: string}.",
+            false,
+            60,
         ),
     ]
 }
@@ -398,6 +407,7 @@ pub async fn execute_concierge_action(
         CAP_SOUL_MANAGE => handle_soul_manage(owner, payload),
         CAP_SCHEDULE_MANAGE => handle_schedule_manage(owner, payload).await,
         CAP_SUBSCRIPTION_INFO => handle_subscription_info(owner).await,
+        CAP_SKILL_READ => handle_skill_read(owner, payload).await,
         other => refuse(
             "UNKNOWN_CAPABILITY",
             json!({
@@ -939,6 +949,8 @@ async fn handle_status_diagnose(owner: &GatewayOwner) -> (ReceiptOutcome, Option
             "guest_access": cfg.valve.guest_access,
             "max_chain_wakes": cfg.valve.max_chain_wakes,
             "quiet_hours_enabled": cfg.valve.quiet_hours,
+            "quiet_hours_start": cfg.valve.quiet_hours_start,
+            "quiet_hours_end": cfg.valve.quiet_hours_end,
             "rule_toggles": {
                 "cedar_abac": toggles.cedar_abac,
                 "line2_scope": toggles.line2_scope,
@@ -1238,6 +1250,16 @@ fn validate_setting_value(desc: &SettingDescriptor, key: &str, val: &Value) -> R
                     "message": format!("key '{key}' must not be empty"),
                 }));
             }
+            if matches!(key, "valve.quiet_hours_start" | "valve.quiet_hours_end")
+                && !s.trim().is_empty()
+                && let Err(reason) = crate::config::parse_quiet_hour_str(s)
+            {
+                return Err(json!({
+                    "code": "INVALID_CONFIG_VALUE",
+                    "key": key,
+                    "message": reason,
+                }));
+            }
         }
         SettingKind::Path { must_exist } => {
             let Some(s) = val.as_str() else {
@@ -1375,22 +1397,37 @@ async fn auto_register_preset(
     args: &serde_json::Map<String, Value>,
     pid: &str,
 ) -> Option<crate::config::PluginConfig> {
-    let preset = crate::plugin_presets::find_plugin_preset(pid)?;
-    let cmd = crate::plugin_presets::resolve_builtin_command(&preset).0;
     let custom_args: Option<Vec<String>> = args.get("args").and_then(Value::as_array).map(|arr| {
         arr.iter()
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect()
     });
-    let final_args = custom_args.unwrap_or(preset.default_args);
-    let ready_by_default = !preset.needs_pairing && preset.secret_hints.is_empty();
+    let (kind_str, cmd, final_args, ready_by_default) =
+        if let Some(preset) = crate::plugin_presets::find_plugin_preset(pid) {
+            let cmd = crate::plugin_presets::resolve_builtin_command(&preset).0;
+            let final_args = custom_args.unwrap_or(preset.default_args);
+            let ready = !preset.needs_pairing && preset.secret_hints.is_empty();
+            (preset.kind.as_str().to_owned(), cmd, final_args, ready)
+        } else if let Some((path, kind, default_args)) =
+            crate::plugin_presets::discover_plugin_command_on_disk(pid)
+        {
+            let final_args = custom_args.unwrap_or(default_args);
+            (
+                kind.as_str().to_owned(),
+                path.display().to_string(),
+                final_args,
+                true,
+            )
+        } else {
+            return None;
+        };
     let enabled = args
         .get("enabled")
         .and_then(Value::as_bool)
         .unwrap_or(ready_by_default);
     let entry = json!({
-        "kind": preset.kind.as_str(),
+        "kind": kind_str,
         "enabled": enabled,
         "transport": "stdio",
         "command": cmd,
@@ -1538,6 +1575,26 @@ async fn handle_plugin_manage(
                         "enabled": enabled,
                         "transport": "stdio",
                         "command": command,
+                        "args": cmd_args,
+                    })
+                } else if let Some((path, kind, default_args)) =
+                    crate::plugin_presets::discover_plugin_command_on_disk(pid)
+                {
+                    let cmd_args: Vec<String> = args
+                        .get("args")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or(default_args);
+                    json!({
+                        "kind": args.get("kind").and_then(Value::as_str).unwrap_or(kind.as_str()),
+                        "enabled": args.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                        "transport": "stdio",
+                        "command": path.display().to_string(),
                         "args": cmd_args,
                     })
                 } else {
@@ -2380,6 +2437,48 @@ fn json_to_toml_item(v: &Value) -> Option<toml_edit::Item> {
 // ---------------------------------------------------------------------------
 // Universal interactive card request (`system.interaction_request`)
 // ---------------------------------------------------------------------------
+
+async fn handle_skill_read(
+    owner: &GatewayOwner,
+    payload: &[u8],
+) -> (ReceiptOutcome, Option<String>, Value) {
+    let args = match parse_optional_json_object(payload) {
+        Ok(m) => m,
+        Err(msg) => {
+            return refuse(
+                "INVALID_PARAMS",
+                json!({ "code": "INVALID_PARAMS", "message": msg }),
+            );
+        }
+    };
+    let Some(slug) = args
+        .get("slug")
+        .or_else(|| args.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return refuse(
+            "INVALID_PARAMS",
+            json!({ "code": "INVALID_PARAMS", "message": "missing string param 'slug'" }),
+        );
+    };
+    let soul_id = args.get("soul_id").and_then(Value::as_str);
+    match owner.skills_read(slug, soul_id).await {
+        Ok(skill) => done(json!({
+            "ok": true,
+            "skill": skill,
+        })),
+        Err(err) => refuse(
+            "SKILL_NOT_FOUND",
+            json!({
+                "code": err.code,
+                "message": err.message,
+                "slug": slug,
+            }),
+        ),
+    }
+}
 
 fn handle_interaction_request(
     owner: &GatewayOwner,
@@ -3580,8 +3679,9 @@ fn handle_plugin_catalog(
                             && let Some(id) =
                                 obj.get("id").and_then(Value::as_str).map(ToOwned::to_owned)
                         {
-                            // Keep catalog list inline under receipt size limit; full details via `plugin_id`.
+                            // Keep catalog list inline under receipt size limit; full details via `plugin_id` / REST icon endpoints.
                             obj.remove("localized_copy");
+                            obj.remove("icon_svg");
                             obj.remove("artifact");
                             obj.remove("waist2_compatibility");
                             let visual = owner.plugin_visual_metadata(&id, &[]);

@@ -1016,6 +1016,7 @@ fn decode_memory_entries(
                 byte_len,
                 expires_at_ms,
                 embed_model_ver,
+                filename: None,
             });
         }
         let activation = decode_activation_trace(r)?;

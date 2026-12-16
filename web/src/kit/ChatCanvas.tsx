@@ -5,8 +5,8 @@ import {
 } from "@assistant-ui/react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Box, Check, ChevronDown, ChevronRight, Cpu, Download, Eye, FileArchive, FileText, Film, Flame, FolderOpen,
-  Copy, Gauge, HelpCircle, Image as ImageIcon, Loader2, Lock, Menu, MoreHorizontal, Music, PanelRight, Paperclip, Pencil, Plus, Puzzle, RotateCcw, Settings,
+  AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Box, Check, ChevronDown, ChevronRight, Cpu, Download, Eye, FileArchive, FileCode, FileText, Film, Flame, FolderOpen,
+  Copy, Gauge, GitBranch, HelpCircle, Image as ImageIcon, Link2, Loader2, Lock, Menu, MessageCircle, MoreHorizontal, Music, PanelRight, Paperclip, Pencil, Plus, Puzzle, RotateCcw, Send, Settings,
   Share2, ShieldAlert, Sparkles, Square, Table2, Terminal, Trash2, X,
 } from "lucide-react";
 import {
@@ -17,15 +17,18 @@ import { bucketForHour, greetingForDate } from "../lib/greetings";
 import { cn, displaySessionTitle, effortOptionsForModel, extractDiagramTitle, focusRing, formatBytes, modShiftHintCombo } from "../lib/utils";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { useStore, workspaceSurfaceAvailable } from "../store";
-import { isMockApi } from "../api/client";
-import type { Artifact, AttachmentInfo, ToolCallInfo, UiMessage } from "../api/types";
+import { api, isMockApi } from "../api/client";
+import type { Artifact, AttachmentInfo, MediaDeliveryItem, ToolCallInfo, TurnQuestionItem, UiMessage } from "../api/types";
 import { base64ToUint8Array, classifyPreviewKind } from "./UniversalFilePreview";
 import { MarkdownText } from "./assistant-ui/markdown-text";
 import { BrandSymbol } from "./Brand";
 import { BotAvatar } from "./BotAvatar";
 import { DeleteChatModal } from "./DeleteChatModal";
+import { Modal } from "./Modal";
+import { InlineDiagram } from "./InlineDiagram";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
-import { MessageToolbar, SourcePills, ThinkingTimeline } from "./ThinkingTimeline";
+import { SchedulesButton } from "./SchedulesMenu";
+import { LiveTurnActivity, MessageToolbar, SourcePills, ThinkingTimeline, useIsMobileViewport } from "./ThinkingTimeline";
 import { ModelSelect, formatProviderName, type ModelGroupOption } from "./ProviderBrand";
 import { useMonoApi } from "./MonoClientProvider";
 import { APPROVAL_PRESETS, detectPreset, type ApprovalPreset } from "./approvalMode";
@@ -39,14 +42,47 @@ function useT() {
 
 type ComposerPopoverKind = null | "add" | "model" | "effort" | "approval" | "connectors";
 
+function sanitizeManagedReasonTag(raw: UiMessage): string {
+  const code = (raw.error_code ?? "").toLowerCase();
+  const detail = (raw.error_detail ?? "").toLowerCase();
+  const msg = (raw.error ?? "").toLowerCase();
+  const combined = `${code} ${detail} ${msg}`;
+  if (combined.includes("budget") || combined.includes("token_limit") || combined.includes("daily_token")) {
+    return "daily token budget limit";
+  }
+  if (combined.includes("policy") || combined.includes("safety") || combined.includes("cedar") || combined.includes("door")) {
+    return "safety/policy gate";
+  }
+  if (combined.includes("timeout") || combined.includes("timed out")) {
+    return "provider timeout";
+  }
+  if (combined.includes("rate") || combined.includes("429") || combined.includes("quota")) {
+    return "provider rate limit";
+  }
+  if (combined.includes("citation")) {
+    return "citation/grounding check";
+  }
+  return "provider or policy gate";
+}
+
 function friendlyManagedError(raw: UiMessage, t: Dictionary): string {
   const msg = raw.error ?? "";
   const lower = msg.toLowerCase();
-  if (raw.error_code === "provider_timeout" || /timed?\s?out/i.test(msg)) {
+  const code = (raw.error_code ?? "").toLowerCase();
+  const detail = (raw.error_detail ?? "").toLowerCase();
+  if (code === "provider_timeout" || /timed?\s?out/i.test(msg)) {
     return t.errorTimedOut;
   }
   if (
-    raw.error_code === "rate_limited" ||
+    code === "daily_token_budget_exhausted" ||
+    detail.includes("daily_token_budget") ||
+    detail.includes("token_budget") ||
+    lower.includes("daily_token_budget")
+  ) {
+    return t.managedDailyBudgetReached;
+  }
+  if (
+    code === "rate_limited" ||
     raw.error_upstream_status === 429 ||
     lower.includes("rate limit") ||
     lower.includes("rate_limit") ||
@@ -56,7 +92,7 @@ function friendlyManagedError(raw: UiMessage, t: Dictionary): string {
     return t.managedRateLimited;
   }
   if (
-    raw.error_code === "model_not_found" ||
+    code === "model_not_found" ||
     lower.includes("ai providers") ||
     lower.includes("not found at the provider") ||
     lower.includes("configured model") ||
@@ -67,6 +103,20 @@ function friendlyManagedError(raw: UiMessage, t: Dictionary): string {
     msg.includes("{")
   ) {
     return t.managedModelUnavailable;
+  }
+  if (
+    code === "context_door_blocked" ||
+    code === "door_refused" ||
+    detail.includes("policy") ||
+    detail.includes("cedar")
+  ) {
+    return t.managedPolicyBlocked;
+  }
+  if (code === "delivery_refused" || lower.includes("delivery_refused")) {
+    return t.managedDeliveryRefused.replace("{reason}", sanitizeManagedReasonTag(raw));
+  }
+  if (code === "reply_withheld" || lower.includes("withheld")) {
+    return t.managedReplyWithheldReason.replace("{reason}", sanitizeManagedReasonTag(raw));
   }
   return msg || t.errorGeneric;
 }
@@ -301,6 +351,7 @@ function ConnectorsSelect({
   const loadPlugins = useStore((s) => s.loadPlugins);
   const activeSoulId = useStore((s) => s.activeSoulId);
   const setSettings = useStore((s) => s.setSettings);
+  const toast = useStore((s) => s.toast);
   const enabledCount = plugins.filter((p) => p.enabled).length;
 
   return (
@@ -344,7 +395,9 @@ function ConnectorsSelect({
                   aria-label={displayName}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg2 transition-colors hover:bg-surface2 hover:text-fg"
                   onClick={() => {
-                    void api.pluginAction(p.id, p.enabled ? "disable" : "enable").then(() => loadPlugins()).catch(() => undefined);
+                    void api.pluginAction(p.id, p.enabled ? "disable" : "enable").then(() => loadPlugins()).catch((e) => {
+                      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+                    });
                   }}
                 >
                   <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={15} />
@@ -376,14 +429,26 @@ function ConnectorsSelect({
   );
 }
 
+export interface ShareRequest {
+  scope: "message" | "conversation";
+  title: string;
+  messages: Array<{ role: "user" | "assistant"; text: string }>;
+}
+
+export interface ShareResult {
+  url: string;
+}
+
 interface Actions {
   attachmentsByMessage: Record<string, AttachmentInfo[]>;
   messageById: Record<string, UiMessage>;
   isLastAssistant: (id: string) => boolean;
+  isInlineHtmlActive: (key: string) => boolean;
   onRegenerate: () => void;
   onSwitchModel: () => void;
   onOpenCodeArtifact: (code: string, lang: string) => void;
-  onShareChat: () => void;
+  onShareMessage?: (messageId?: string) => void;
+  onForkMessage?: (messageId?: string) => void;
   onEditSend: (text: string, attachments: AttachmentInfo[]) => void;
   running: boolean;
 }
@@ -391,10 +456,12 @@ const ActionsCtx = createContext<Actions>({
   attachmentsByMessage: {},
   messageById: {},
   isLastAssistant: () => false,
+  isInlineHtmlActive: () => true,
   onRegenerate: () => undefined,
   onSwitchModel: () => undefined,
   onOpenCodeArtifact: () => undefined,
-  onShareChat: () => undefined,
+  onShareMessage: undefined,
+  onForkMessage: undefined,
   onEditSend: () => undefined,
   running: false,
 });
@@ -411,10 +478,41 @@ export function buildChatMarkdown(messages: readonly UiMessage[], assistantName:
   return blocks.join("\n\n");
 }
 
-function UserMessageActions({ text, onShare, onEdit, editDisabled }: { text: string; onShare: () => void; onEdit: () => void; editDisabled: boolean }) {
+function UserMessageActions({
+  text,
+  onEdit,
+  onShare,
+  onFork,
+  editDisabled,
+}: {
+  text: string;
+  onEdit: () => void;
+  onShare?: () => void;
+  onFork?: () => void;
+  editDisabled: boolean;
+}) {
   const t = useT();
   const { isCopied, copyToClipboard } = useCopyToClipboard();
+  const mobile = useIsMobileViewport();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
   const btn = "inline-flex size-7 items-center justify-center rounded-full text-mutedfg transition-colors hover:bg-surface2 hover:text-fg";
+  const hasSecondary = Boolean(onShare || onFork);
   return (
     <div className="mt-1 flex justify-end gap-0.5" data-testid="user-message-actions">
       {text.trim() ? (
@@ -425,9 +523,83 @@ function UserMessageActions({ text, onShare, onEdit, editDisabled }: { text: str
       <button type="button" className={cn(btn, editDisabled && "pointer-events-none opacity-40")} aria-label={t.editMessage} title={t.editMessage} disabled={editDisabled} onClick={onEdit}>
         <Pencil className="size-3.5" aria-hidden="true" />
       </button>
-      <button type="button" className={btn} aria-label={t.shareChat} title={t.shareChat} onClick={onShare}>
-        <Share2 className="size-3.5" aria-hidden="true" />
-      </button>
+      {!mobile ? (
+        <>
+          {onShare ? (
+            <button
+              type="button"
+              className={btn}
+              data-testid="user-share-btn"
+              aria-label={t.sharePrompt}
+              title={t.sharePrompt}
+              onClick={onShare}
+            >
+              <Share2 className="size-3.5" aria-hidden="true" />
+            </button>
+          ) : null}
+          {onFork ? (
+            <button
+              type="button"
+              className={cn(btn, editDisabled && "pointer-events-none opacity-40")}
+              data-testid="user-fork-btn"
+              aria-label={t.forkFromHere}
+              title={t.forkFromHere}
+              disabled={editDisabled}
+              onClick={onFork}
+            >
+              <GitBranch className="size-3.5" aria-hidden="true" />
+            </button>
+          ) : null}
+        </>
+      ) : hasSecondary ? (
+        <div ref={menuRef} className="relative">
+          <button
+            type="button"
+            className={btn}
+            data-testid="user-toolbar-overflow"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-label={t.moreActions}
+            title={t.moreActions}
+            onClick={() => setMenuOpen((o) => !o)}
+          >
+            <MoreHorizontal className="size-3.5" aria-hidden="true" />
+          </button>
+          {menuOpen ? (
+            <div
+              role="menu"
+              data-testid="user-toolbar-overflow-menu"
+              className="absolute right-0 bottom-full z-30 mb-1 min-w-[164px] rounded-xl border border-border bg-surface p-1 shadow-xl"
+            >
+              {onShare ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="user-share-btn"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg hover:bg-surface2"
+                  onClick={() => { setMenuOpen(false); onShare(); }}
+                >
+                  <Share2 className="size-3.5 text-mutedfg" aria-hidden="true" />
+                  <span>{t.sharePrompt}</span>
+                </button>
+              ) : null}
+              {onFork ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="user-fork-btn"
+                  disabled={editDisabled}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg hover:bg-surface2 disabled:opacity-40"
+                  onClick={() => { setMenuOpen(false); onFork(); }}
+                >
+                  <GitBranch className="size-3.5 text-mutedfg" aria-hidden="true" />
+                  <span>{t.forkFromHere}</span>
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -438,14 +610,17 @@ export interface WorkspaceAssetRef {
   ext: string;
   mime?: string;
   sizeBytes?: number;
+  inlineContent?: string;
 }
 
 const DELIVERABLE_ASSET_EXTS = new Set([
   "mp4", "webm", "mov", "m4v", "mp3", "wav", "ogg", "m4a", "flac", "aac",
   "png", "jpg", "jpeg", "gif", "webp", "avif", "svg",
   "pdf", "docx", "pptx", "xlsx", "xls", "ods", "csv", "tsv",
-  "html", "obj", "stl", "gltf", "glb", "zip",
+  "html", "htm", "mmd", "mermaid", "obj", "stl", "gltf", "glb", "zip",
 ]);
+
+const INLINE_PREVIEWABLE_ASSET_EXTS = new Set(["HTML", "HTM", "SVG", "MMD", "MERMAID"]);
 
 function normalizeWorkspaceAssetPath(rawPath: string): string | null {
   let cleaned = rawPath.trim();
@@ -464,25 +639,13 @@ function normalizeWorkspaceAssetPath(rawPath: string): string | null {
   return cleaned;
 }
 
-function scanDelimitedSpans(text: string, openDelim: string, closeDelim: string, out: string[]): void {
-  let pos = 0;
-  while (pos < text.length) {
-    const start = text.indexOf(openDelim, pos);
-    if (start < 0) break;
-    const valStart = start + openDelim.length;
-    const end = text.indexOf(closeDelim, valStart);
-    if (end < 0) break;
-    out.push(text.slice(valStart, end));
-    pos = end + closeDelim.length;
-  }
-}
-
 export function extractReferencedWorkspaceAssets(
-  text: string,
+  _text: string,
   toolCalls?: readonly ToolCallInfo[],
+  attachments?: readonly AttachmentInfo[],
 ): WorkspaceAssetRef[] {
   const byPath = new Map<string, WorkspaceAssetRef>();
-  const add = (rawPath: unknown, mime?: unknown, sizeBytes?: unknown) => {
+  const add = (rawPath: unknown, mime?: unknown, sizeBytes?: unknown, inlineContent?: unknown) => {
     if (typeof rawPath !== "string") return;
     const norm = normalizeWorkspaceAssetPath(rawPath);
     if (!norm) return;
@@ -491,7 +654,18 @@ export function extractReferencedWorkspaceAssets(
     const existing = byPath.get(norm);
     const nextMime = typeof mime === "string" && mime ? mime : existing?.mime;
     const nextSize = typeof sizeBytes === "number" && Number.isFinite(sizeBytes) ? sizeBytes : existing?.sizeBytes;
-    byPath.set(norm, { path: norm, name, ext, mime: nextMime, sizeBytes: nextSize });
+    const nextContent =
+      INLINE_PREVIEWABLE_ASSET_EXTS.has(ext) && typeof inlineContent === "string" && inlineContent.trim()
+        ? inlineContent
+        : existing?.inlineContent;
+    byPath.set(norm, {
+      path: norm,
+      name,
+      ext,
+      mime: nextMime,
+      sizeBytes: nextSize,
+      ...(nextContent !== undefined ? { inlineContent: nextContent } : {}),
+    });
   };
 
   const inspectObject = (val: unknown) => {
@@ -511,33 +685,40 @@ export function extractReferencedWorkspaceAssets(
     }
     if (!val || typeof val !== "object") return;
     const obj = val as Record<string, unknown>;
+    if (obj.ok === false || obj.exists === false || obj.created === false || Boolean(obj.error)) return;
     const candidatePath = obj.staged_path ?? obj.output_path ?? obj.file_path ?? obj.path ?? obj.dest;
-    add(candidatePath, obj.mime ?? obj.mime_type, obj.size_bytes);
+    add(candidatePath, obj.mime ?? obj.mime_type, obj.size_bytes, obj.content ?? obj.html ?? obj.code);
     if (Array.isArray(obj.files)) inspectObject(obj.files);
   };
 
+  // Only emit inline asset cards for files backed by verified successful tool
+  // calls or explicit message attachments (never unverified prose mentions).
   for (const tc of toolCalls ?? []) {
     if (tc.is_error) continue;
-    inspectObject(tc.result);
     const lowerName = tc.name.toLowerCase();
     if (
-      (lowerName.includes("write") || lowerName.includes("create") || lowerName.includes("save") || lowerName.includes("stage") || lowerName.includes("render") || lowerName.includes("export")) &&
-      !lowerName.includes("delete") &&
-      !lowerName.includes("remove")
+      lowerName.includes("delete") ||
+      lowerName.includes("remove") ||
+      lowerName.includes("rmdir") ||
+      lowerName.includes("mkdir")
+    ) {
+      continue;
+    }
+    inspectObject(tc.result);
+    if (
+      lowerName.includes("write") ||
+      lowerName.includes("create") ||
+      lowerName.includes("save") ||
+      lowerName.includes("stage") ||
+      lowerName.includes("render") ||
+      lowerName.includes("export")
     ) {
       inspectObject(tc.args);
     }
   }
 
-  if (text) {
-    const candidates: string[] = [];
-    scanDelimitedSpans(text, "path=\"", "\"", candidates);
-    scanDelimitedSpans(text, "`", "`", candidates);
-    scanDelimitedSpans(text, "](", ")", candidates);
-    for (const c of candidates) {
-      const clean = c.split(/\s+/)[0] ?? "";
-      add(clean);
-    }
+  for (const att of attachments ?? []) {
+    add(att.filename || att.handle, att.mime_type, att.size_bytes);
   }
 
   return Array.from(byPath.values()).slice(0, 8);
@@ -555,12 +736,282 @@ function AssetIcon({ name, mime }: { name: string; mime?: string }) {
   return <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />;
 }
 
+function AssistantMediaList({
+  messageId,
+  items,
+  isInlineHtmlActive,
+}: {
+  messageId: string;
+  items: readonly MediaDeliveryItem[];
+  isInlineHtmlActive: (key: string) => boolean;
+}) {
+  const t = useT();
+  const api = useMonoApi();
+  const activeSoulId = useStore((s) => s.activeSoulId);
+  const plugins = useStore((s) => s.plugins);
+  const openWorkspaceFilePreview = useStore((s) => s.openWorkspaceFilePreview);
+  const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
+  const [lightboxItem, setLightboxItem] = useState<{ src: string; label: string } | null>(null);
+  const workspacePluginId = useMemo(
+    () => plugins.find((p) => /^(plugin-|mono-)?workspace$/.test(p.id))?.id ?? "workspace",
+    [plugins],
+  );
+
+  if (items.length === 0) return null;
+
+  return (
+    <div className="mt-2.5 space-y-2.5" data-testid="assistant-media-list">
+      {items.map((item, idx) => {
+        const label = item.filename || item.title || (item.path ? item.path.split("/").pop() : "") || `media-${idx + 1}`;
+        const lowerLabel = label.toLowerCase();
+        const mime = (item.mime_type ?? "").toLowerCase();
+        const resolvedHandle = item.handle || item.id;
+        const src =
+          item.url ??
+          (resolvedHandle
+            ? api.attachmentUrl(resolvedHandle)
+            : item.path && typeof api.workspaceFileUrl === "function"
+              ? api.workspaceFileUrl(item.path, { soulId: activeSoulId ?? undefined, pluginId: workspacePluginId })
+              : undefined);
+        const downloadHref =
+          item.path && !isMockApi() && typeof api.workspaceFileUrl === "function"
+            ? api.workspaceFileUrl(item.path, { soulId: activeSoulId ?? undefined, pluginId: workspacePluginId, download: true })
+            : src;
+        const key = item.id || item.path || resolvedHandle || item.blob_ref || `${idx}-${label}`;
+
+        const isMermaid =
+          (item.kind === "mermaid" || lowerLabel.endsWith(".mmd") || lowerLabel.endsWith(".mermaid")) &&
+          item.presentation !== "dedicated" &&
+          Boolean(item.content);
+        if (isMermaid) {
+          return (
+            <div key={key} className="space-y-1">
+              <InlineDiagram kind="mermaid" code={item.content!} />
+              {item.caption ? <p className="text-xs text-mutedfg">{item.caption}</p> : null}
+            </div>
+          );
+        }
+
+        const isInlineInteractive =
+          (item.kind === "interactive_html" ||
+            item.kind === "svg" ||
+            lowerLabel.endsWith(".html") ||
+            lowerLabel.endsWith(".htm") ||
+            lowerLabel.endsWith(".svg")) &&
+          item.presentation !== "dedicated" &&
+          Boolean(item.content);
+        if (isInlineInteractive) {
+          const inlineCode =
+            item.kind === "svg" && !/^\s*<!doctype|^\s*<html/i.test(item.content!)
+              ? `<!doctype html><html><body style="margin:0;display:flex;justify-content:center;align-items:center">${item.content!}</body></html>`
+              : item.content!;
+          const htmlKey = `${messageId}:media:${key}`;
+          return (
+            <div key={key} className="space-y-1.5" data-testid="media-inline-interactive">
+              <InlineDiagram
+                kind="html"
+                code={inlineCode}
+                deferred={!isInlineHtmlActive(htmlKey)}
+              />
+              <div className="flex flex-wrap items-center gap-1.5">
+                {item.path ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => openWorkspaceFilePreview({ path: item.path!, name: label, mime: item.mime_type })}
+                  >
+                    <Eye className="size-3" aria-hidden="true" />
+                    {t.expandPreview}
+                  </Button>
+                ) : null}
+                {downloadHref ? (
+                  <a
+                    href={downloadHref}
+                    download={label}
+                    className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 text-xs text-fg2 hover:bg-surface2 hover:text-fg"
+                  >
+                    <Download className="size-3" aria-hidden="true" />
+                    {t.download}
+                  </a>
+                ) : null}
+                {item.caption ? <span className="text-xs text-mutedfg">{item.caption}</span> : null}
+              </div>
+            </div>
+          );
+        }
+
+        const isAudio =
+          item.kind === "audio" ||
+          item.kind === "voice" ||
+          mime.startsWith("audio/") ||
+          /\.(mp3|wav|ogg|m4a|flac|aac)$/i.test(lowerLabel);
+        if (isAudio && src) {
+          return (
+            <div key={key} data-testid="media-audio-card" className="max-w-md space-y-2 rounded-xl border border-border bg-surface2/60 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-fg">
+                  <Music className="size-3.5 shrink-0 text-fg2" aria-hidden="true" />
+                  <span className="truncate">{label}</span>
+                </span>
+                {downloadHref ? (
+                  <a href={downloadHref} download={label} className="inline-flex items-center gap-1 text-xs text-fg2 hover:text-fg">
+                    <Download className="size-3" aria-hidden="true" />
+                    {t.download}
+                  </a>
+                ) : null}
+              </div>
+              <audio controls preload="metadata" src={src} className="w-full" />
+              {item.caption ? <p className="text-xs text-mutedfg">{item.caption}</p> : null}
+            </div>
+          );
+        }
+
+        const isVideo =
+          item.kind === "video" ||
+          mime.startsWith("video/") ||
+          /\.(mp4|webm|mov|m4v)$/i.test(lowerLabel);
+        if (isVideo && src) {
+          return (
+            <div key={key} data-testid="media-video-card" className="max-w-lg space-y-2 rounded-xl border border-border bg-surface2/60 p-3">
+              <video controls preload="metadata" src={src} className="max-h-80 w-full rounded-lg bg-black" />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="truncate font-medium text-fg">{item.caption || label}</span>
+                <div className="flex items-center gap-1.5">
+                  {item.path ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => openWorkspaceFilePreview({ path: item.path!, name: label, mime: item.mime_type })}
+                    >
+                      <Eye className="size-3" aria-hidden="true" />
+                      {t.expandPreview}
+                    </Button>
+                  ) : null}
+                  {downloadHref ? (
+                    <a
+                      href={downloadHref}
+                      download={label}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 text-xs text-fg2 hover:bg-surface2 hover:text-fg"
+                    >
+                      <Download className="size-3" aria-hidden="true" />
+                      {t.download}
+                    </a>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          );
+        }
+
+        const isImage =
+          (item.kind === "image" || mime.startsWith("image/") || /\.(png|jpe?g|webp|gif|avif)$/i.test(lowerLabel)) &&
+          Boolean(src);
+        if (isImage && src) {
+          return (
+            <div key={key} data-testid="media-image-card" className="inline-block max-w-sm space-y-1.5">
+              <button
+                type="button"
+                onClick={() => setLightboxItem({ src, label })}
+                aria-label={label}
+                className="block overflow-hidden rounded-xl border border-border bg-surface p-0"
+              >
+                <img src={src} alt={label} className="max-h-72 w-auto max-w-full cursor-zoom-in object-contain" />
+              </button>
+              <div className="flex items-center justify-between gap-2 text-xs text-mutedfg">
+                <span className="truncate">{item.caption || label}</span>
+                {downloadHref ? (
+                  <a href={downloadHref} download={label} className="inline-flex shrink-0 items-center gap-1 hover:text-fg">
+                    <Download className="size-3" aria-hidden="true" />
+                    {t.download}
+                  </a>
+                ) : null}
+              </div>
+            </div>
+          );
+        }
+
+        const saveArtifact = () => {
+          if (item.content) {
+            const kind =
+              item.kind === "mermaid" ? "mermaid"
+                : item.kind === "svg" ? "svg"
+                  : lowerLabel.endsWith(".html") || lowerLabel.endsWith(".htm") || item.kind === "interactive_html" ? "html"
+                    : "markdown";
+            void createArtifactFromCode(item.content, kind, label, { open: true, origin: "manual" });
+          } else if (item.path) {
+            openWorkspaceFilePreview({ path: item.path, name: label, mime: item.mime_type });
+          }
+        };
+
+        return (
+          <div
+            key={key}
+            data-testid="media-dedicated-card"
+            className="flex flex-wrap items-center gap-2.5 rounded-xl border border-border bg-surface2/60 px-3 py-2.5"
+          >
+            <AttachmentTypeBadge filename={label} mimeType={item.mime_type} />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-semibold text-fg">{item.title || label}</p>
+              <p className="truncate text-[11px] text-mutedfg">
+                {item.caption || item.path || label}
+                {item.size_bytes != null ? ` · ${formatBytes(item.size_bytes)}` : ""}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {item.path || item.content ? (
+                <Button type="button" size="xs" variant="outline" onClick={saveArtifact}>
+                  <Eye className="size-3" aria-hidden="true" />
+                  {t.preview}
+                </Button>
+              ) : null}
+              {item.content ? (
+                <Button type="button" size="xs" variant="outline" onClick={saveArtifact}>
+                  <FolderOpen className="size-3" aria-hidden="true" />
+                  {t.saveToArtifacts}
+                </Button>
+              ) : null}
+              {downloadHref ? (
+                <a
+                  href={downloadHref}
+                  download={label}
+                  aria-label={`${t.download}: ${label}`}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 text-xs text-fg2 hover:bg-surface2 hover:text-fg"
+                >
+                  <Download className="size-3" aria-hidden="true" />
+                  {t.download}
+                </a>
+              ) : null}
+            </div>
+          </div>
+        );
+      })}
+      {lightboxItem ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxItem.label}
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4"
+        >
+          <button type="button" aria-label={t.close} onClick={() => setLightboxItem(null)} className="fixed inset-0 cursor-default bg-black/70" />
+          <div className="relative z-10 flex max-h-full max-w-full flex-col items-center gap-3">
+            <img src={lightboxItem.src} alt={lightboxItem.label} className="max-h-[80vh] max-w-full rounded-xl object-contain" />
+            <Button type="button" size="sm" variant="secondary" onClick={() => setLightboxItem(null)}>{t.close}</Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function InlineAssetCards({ assets }: { assets: WorkspaceAssetRef[] }) {
   const t = useT();
   const api = useMonoApi();
   const activeSoulId = useStore((s) => s.activeSoulId);
   const plugins = useStore((s) => s.plugins);
   const openWorkspaceFilePreview = useStore((s) => s.openWorkspaceFilePreview);
+  const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
   const toast = useStore((s) => s.toast);
   const [downloadingPath, setDownloadingPath] = useState<string | null>(null);
   const workspacePluginId = useMemo(
@@ -639,6 +1090,25 @@ function InlineAssetCards({ assets }: { assets: WorkspaceAssetRef[] }) {
                 <Eye className="size-3" aria-hidden="true" />
                 <span className="hidden sm:inline">{t.preview}</span>
               </Button>
+              {INLINE_PREVIEWABLE_ASSET_EXTS.has(asset.ext) ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="inline-artifact-preview-btn"
+                  onClick={() => {
+                    if (asset.inlineContent) {
+                      const kind = asset.ext === "MMD" || asset.ext === "MERMAID" ? "mermaid" : "html";
+                      void createArtifactFromCode(asset.inlineContent, kind, asset.name, { open: true, origin: "manual" });
+                    } else {
+                      openWorkspaceFilePreview({ path: asset.path, name: asset.name, mime: asset.mime });
+                    }
+                  }}
+                >
+                  <FolderOpen className="size-3" aria-hidden="true" />
+                  <span className="hidden sm:inline">{t.openInArtifacts}</span>
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 size="xs"
@@ -658,6 +1128,158 @@ function InlineAssetCards({ assets }: { assets: WorkspaceAssetRef[] }) {
           </div>
         );
       })}
+    </div>
+  );
+}
+
+function TurnQuestionCard({
+  messageId,
+  item,
+}: {
+  messageId: string;
+  item: TurnQuestionItem;
+}) {
+  const t = useT();
+  const replyQuestion = useStore((s) => s.replyQuestion);
+  const dismissQuestion = useStore((s) => s.dismissQuestion);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [customText, setCustomText] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  if (item.answered || item.dismissed) {
+    return (
+      <div
+        data-testid="turn-question-card"
+        data-question-id={item.id}
+        className="mt-2 rounded-xl border border-border bg-surface2/40 px-3 py-2 text-xs text-fg2"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-full border border-border bg-surface px-2 py-0.5 font-medium text-fg">
+            {item.header}
+          </span>
+          <span className="text-mutedfg">
+            {item.answered
+              ? `${t.questionAnswered}: ${(item.answers ?? []).join(", ") || t.questionAnswered}`
+              : t.questionSkipped}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  const toggleOption = (label: string) => {
+    setSelected((prev) => {
+      if (item.multiple) {
+        return prev.includes(label) ? prev.filter((x) => x !== label) : [...prev, label];
+      }
+      return prev.includes(label) ? [] : [label];
+    });
+  };
+
+  const trimmedCustom = customText.trim();
+  const finalAnswers = trimmedCustom
+    ? (item.multiple ? [...selected, trimmedCustom] : [trimmedCustom])
+    : selected;
+
+  async function submit() {
+    if (finalAnswers.length === 0 || submitting) return;
+    setSubmitting(true);
+    try {
+      await replyQuestion(messageId, item.id, finalAnswers);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function skip() {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      await dismissQuestion(messageId, item.id);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div
+      role="region"
+      aria-label={item.header}
+      data-testid="turn-question-card"
+      data-question-id={item.id}
+      className="mt-2.5 space-y-2.5 rounded-xl border border-border bg-surface2/60 p-3 text-sm text-fg"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-xs font-semibold text-fg">
+          {item.header}
+        </span>
+        <span className="text-xs font-medium text-mutedfg">{t.phaseWaitingQuestion}</span>
+      </div>
+      <p className="text-sm leading-relaxed text-fg">{item.question}</p>
+      {item.options.length > 0 ? (
+        <div className="space-y-1.5">
+          {item.options.map((opt) => {
+            const isSelected = selected.includes(opt.label);
+            return (
+              <button
+                key={opt.label}
+                type="button"
+                aria-pressed={isSelected}
+                disabled={submitting}
+                onClick={() => toggleOption(opt.label)}
+                className={cn(
+                  focusRing,
+                  "flex w-full items-start gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors",
+                  isSelected
+                    ? "border-accent bg-surface font-medium text-fg"
+                    : "border-border bg-surface/60 text-fg2 hover:bg-surface2",
+                )}
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block text-xs font-medium text-fg">{opt.label}</span>
+                  {opt.description ? (
+                    <span className="block text-[11px] leading-snug text-mutedfg">{opt.description}</span>
+                  ) : null}
+                </span>
+                {isSelected ? <Check className="mt-0.5 size-3.5 shrink-0 text-accent" aria-hidden="true" /> : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+      {item.custom !== false ? (
+        <input
+          type="text"
+          value={customText}
+          disabled={submitting}
+          onChange={(e) => setCustomText(e.target.value)}
+          placeholder={t.questionCustomPlaceholder}
+          aria-label={t.questionCustomPlaceholder}
+          className={cn(
+            focusRing,
+            "h-8 w-full rounded-lg border border-border bg-surface px-2.5 text-xs text-fg placeholder:text-mutedfg",
+          )}
+        />
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="xs"
+          disabled={submitting || finalAnswers.length === 0}
+          onClick={() => void submit()}
+        >
+          {t.questionSubmit}
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={submitting}
+          onClick={() => void skip()}
+        >
+          {t.questionSkip}
+        </Button>
+      </div>
     </div>
   );
 }
@@ -714,13 +1336,73 @@ function UserEditBox({ initial, onCancel, onSend }: { initial: string; onCancel:
   );
 }
 
+type AttachmentKindCategory = "pdf" | "code" | "sheet" | "video" | "audio" | "archive" | "doc" | "file";
+
+const ATTACHMENT_EXT_MAP: Record<string, AttachmentKindCategory> = {
+  pdf: "pdf",
+  ts: "code", tsx: "code", js: "code", jsx: "code", py: "code", rs: "code", go: "code", java: "code",
+  c: "code", cpp: "code", h: "code", sh: "code", json: "code", yaml: "code", yml: "code", toml: "code",
+  html: "code", css: "code", sql: "code", xml: "code",
+  csv: "sheet", xlsx: "sheet", xls: "sheet", ods: "sheet", tsv: "sheet",
+  mp4: "video", webm: "video", mov: "video", mkv: "video",
+  mp3: "audio", wav: "audio", ogg: "audio", m4a: "audio", flac: "audio",
+  zip: "archive", tar: "archive", gz: "archive", tgz: "archive", "7z": "archive", rar: "archive",
+  doc: "doc", docx: "doc", odt: "doc", rtf: "doc", md: "doc", txt: "doc",
+};
+
+const ATTACHMENT_CATEGORY_META: Record<AttachmentKindCategory, { typeLabel: string; badgeClass: string }> = {
+  pdf: { typeLabel: "PDF", badgeClass: "bg-red-500/15 text-red-600 dark:text-red-400" },
+  code: { typeLabel: "Code", badgeClass: "bg-violet-500/15 text-violet-600 dark:text-violet-400" },
+  sheet: { typeLabel: "Spreadsheet", badgeClass: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" },
+  video: { typeLabel: "Video", badgeClass: "bg-amber-500/15 text-amber-600 dark:text-amber-400" },
+  audio: { typeLabel: "Audio", badgeClass: "bg-sky-500/15 text-sky-600 dark:text-sky-400" },
+  archive: { typeLabel: "Archive", badgeClass: "bg-orange-500/15 text-orange-600 dark:text-orange-400" },
+  doc: { typeLabel: "Document", badgeClass: "bg-blue-500/15 text-blue-600 dark:text-blue-400" },
+  file: { typeLabel: "File", badgeClass: "bg-surface text-fg2" },
+};
+
+function classifyAttachmentMeta(filename: string, mimeType?: string): {
+  category: AttachmentKindCategory;
+  typeLabel: string;
+  badgeClass: string;
+} {
+  const mime = (mimeType ?? "").toLowerCase();
+  const dotIdx = filename.lastIndexOf(".");
+  const ext = dotIdx >= 0 ? filename.slice(dotIdx + 1).toLowerCase() : "";
+  let category: AttachmentKindCategory | undefined;
+  if (mime === "application/pdf") category = "pdf";
+  else if (mime.startsWith("video/")) category = "video";
+  else if (mime.startsWith("audio/")) category = "audio";
+  else if (ext && ATTACHMENT_EXT_MAP[ext]) category = ATTACHMENT_EXT_MAP[ext];
+  else if (mime.startsWith("text/")) category = "doc";
+  const resolved = category ?? "file";
+  return { category: resolved, ...ATTACHMENT_CATEGORY_META[resolved] };
+}
+
+function AttachmentTypeBadge({ filename, mimeType }: { filename: string; mimeType?: string }) {
+  const { category, badgeClass } = classifyAttachmentMeta(filename, mimeType);
+  const Icon =
+    category === "code" ? FileCode
+      : category === "sheet" ? Table2
+        : category === "video" ? Film
+          : category === "audio" ? Music
+            : category === "archive" ? FileArchive
+              : FileText;
+  return (
+    <span className={cn("inline-flex size-8 shrink-0 items-center justify-center rounded-lg", badgeClass)} aria-hidden="true">
+      <Icon className="size-4" />
+    </span>
+  );
+}
+
 function UserAttachmentView({ att }: { att: AttachmentInfo }) {
   const api = useMonoApi();
   const t = useT();
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
-  const src = att.url ?? api.attachmentUrl(att.handle);
-  const label = att.filename || att.handle;
+  const resolvedHandle = att.handle || (att as { id?: string }).id || "";
+  const src = att.url ?? (resolvedHandle ? api.attachmentUrl(resolvedHandle) : "");
+  const label = att.filename || resolvedHandle;
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
@@ -728,16 +1410,20 @@ function UserAttachmentView({ att }: { att: AttachmentInfo }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
   if (att.kind === "file" || failed) {
+    const meta = classifyAttachmentMeta(label, att.mime_type);
     return (
       <a
         href={src}
         download={att.filename || undefined}
         data-testid="user-attachment-file"
-        className="inline-flex max-w-64 items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-xs text-fg2 hover:bg-surface2"
+        className="inline-flex min-w-[220px] max-w-xs items-center gap-2.5 rounded-xl border border-border bg-surface2 px-3 py-2.5 text-left transition-colors hover:bg-surface"
       >
-        <FileText className="size-3.5 shrink-0" aria-hidden="true" />
-        <span className="truncate">{label}</span>
-        <Download className="size-3 shrink-0" aria-hidden="true" />
+        <AttachmentTypeBadge filename={label} mimeType={att.mime_type} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-xs font-medium text-fg">{label}</span>
+          <span className="block truncate text-[11px] text-mutedfg">{meta.typeLabel}</span>
+        </span>
+        <Download className="size-3.5 shrink-0 text-mutedfg" aria-hidden="true" />
       </a>
     );
   }
@@ -747,14 +1433,14 @@ function UserAttachmentView({ att }: { att: AttachmentInfo }) {
         type="button"
         onClick={() => setOpen(true)}
         aria-label={label}
-        className="block overflow-hidden rounded-2xl border border-border p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="block size-24 overflow-hidden rounded-xl border border-border p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <img
           src={src}
           alt={label}
           data-testid="user-attachment-image"
           onError={() => setFailed(true)}
-          className="block max-h-56 max-w-64 cursor-zoom-in object-cover"
+          className="block size-24 cursor-zoom-in object-cover"
         />
       </button>
       {open ? (
@@ -850,7 +1536,15 @@ const MessageItem: FC = memo(function MessageItem() {
               <MessagePrimitive.Parts components={{ Text: UserText }} />
             </div>
           ) : null}
-          {editing ? null : <UserMessageActions text={markers.text} onShare={actions.onShareChat} onEdit={() => setEditing(true)} editDisabled={actions.running} />}
+          {editing ? null : (
+            <UserMessageActions
+              text={markers.text}
+              onEdit={() => setEditing(true)}
+              onShare={actions.onShareMessage ? () => actions.onShareMessage?.(rawUser?.id || String(message.id)) : undefined}
+              onFork={actions.onForkMessage ? () => actions.onForkMessage?.(rawUser?.id || String(message.id)) : undefined}
+              editDisabled={actions.running}
+            />
+          )}
           {artifactIds.length > 0 ? (
             <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
               {artifactIds.map((id) => (
@@ -871,9 +1565,17 @@ const MessageItem: FC = memo(function MessageItem() {
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
   const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
   const assets = useMemo(
-    () => (workspaceAvailable && raw && !raw.pending ? extractReferencedWorkspaceAssets(text, raw.tool_calls) : []),
+    () => (workspaceAvailable && raw && !raw.pending ? extractReferencedWorkspaceAssets(text, raw.tool_calls, raw.attachments) : []),
     [workspaceAvailable, raw, text],
   );
+  const previewBlocks = useMemo(
+    () =>
+      workspaceAvailable
+        ? blocks
+        : blocks.filter((b) => /^(html?|mermaid)$/i.test(b.lang)),
+    [workspaceAvailable, blocks],
+  );
+  const hasRenderedText = Boolean(text.trim());
   const autoArchivedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!workspaceAvailable || !raw || raw.pending || blocks.length === 0) return;
@@ -896,18 +1598,32 @@ const MessageItem: FC = memo(function MessageItem() {
           <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
         </div>
       ) : null}
+      {raw?.pending && hasRenderedText ? <LiveTurnActivity message={raw} /> : null}
+      {raw?.questions?.map((q) => (
+        <TurnQuestionCard key={q.id} messageId={raw.id} item={q} />
+      ))}
       {raw?.error ? (
         <div
           role="alert"
           data-testid="chat-inline-error"
+          data-notice-kind={hasRenderedText ? "auxiliary-warning" : "turn-error"}
           className={cn(
             "mt-2 rounded-xl border p-3 text-sm text-fg",
-            isManagedMode ? "border-border bg-surface2/70" : "border-err/40 bg-err/10",
+            hasRenderedText
+              ? "border-warn/40 bg-warn/10"
+              : isManagedMode
+                ? "border-border bg-surface2/70"
+                : "border-err/40 bg-err/10",
           )}
         >
           <div className="flex items-start gap-2">
-            <AlertCircle className="mt-0.5 size-4 shrink-0 text-err" aria-hidden="true" />
+            <AlertCircle className={cn("mt-0.5 size-4 shrink-0", hasRenderedText ? "text-warn" : "text-err")} aria-hidden="true" />
             <div className="min-w-0 flex-1 space-y-2">
+              {hasRenderedText ? (
+                <p className="text-xs font-semibold uppercase tracking-wide text-fg2">
+                  {t.deliveryNoticeTitle}
+                </p>
+              ) : null}
               <p className="leading-relaxed text-fg">
                 {isManagedMode ? friendlyManagedError(raw, t) : raw.error}
               </p>
@@ -951,10 +1667,27 @@ const MessageItem: FC = memo(function MessageItem() {
         </div>
       ) : null}
       {raw ? <SourcePills message={raw} /> : null}
+      {raw?.media?.length ? (
+        <AssistantMediaList
+          messageId={raw.id}
+          items={raw.media}
+          isInlineHtmlActive={actions.isInlineHtmlActive}
+        />
+      ) : null}
+      {assets
+        .filter((a) => a.inlineContent && INLINE_PREVIEWABLE_ASSET_EXTS.has(a.ext) && blocks.length === 0)
+        .map((a) => (
+          <InlineDiagram
+            key={`inline-${a.path}`}
+            kind={a.ext === "MMD" || a.ext === "MERMAID" ? "mermaid" : "html"}
+            code={a.inlineContent!}
+            deferred={a.ext !== "MMD" && a.ext !== "MERMAID" && !actions.isInlineHtmlActive(`${raw?.id ?? message.id}:asset:${a.path}`)}
+          />
+        ))}
       {assets.length > 0 ? <InlineAssetCards assets={assets} /> : null}
-      {workspaceAvailable && blocks.length > 0 ? (
+      {previewBlocks.length > 0 ? (
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
-          {blocks.map((b, i) => (
+          {previewBlocks.map((b, i) => (
             <Button
               key={i}
               variant="outline"
@@ -972,6 +1705,9 @@ const MessageItem: FC = memo(function MessageItem() {
           text={text}
           createdAt={raw.created_at ?? raw.finished_at}
           running={actions.running}
+          messageId={raw.id}
+          onShare={actions.onShareMessage ? () => actions.onShareMessage?.(raw.id) : undefined}
+          onFork={actions.onForkMessage ? () => actions.onForkMessage?.(raw.id) : undefined}
           onRegenerate={isLast ? () => actions.onRegenerate() : undefined}
         />
       ) : null}
@@ -1487,7 +2223,9 @@ function ComposerInputArea({
                   aria-label={displayName}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
                   onClick={() => {
-                    void api.pluginAction(p.id, p.enabled ? "disable" : "enable").then(() => loadPlugins()).catch(() => undefined);
+                    void api.pluginAction(p.id, p.enabled ? "disable" : "enable").then(() => loadPlugins()).catch((e) => {
+                      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+                    });
                   }}
                 >
                   <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={16} />
@@ -1578,7 +2316,266 @@ function ComposerInputArea({
   );
 }
 
-export function Chat() {
+function ShareChatModal({
+  open,
+  targetMessageId,
+  targetPlace,
+  activePlace,
+  messages: activeMessages,
+  sessionTitle,
+  onShare,
+  onClose,
+}: {
+  open: boolean;
+  targetMessageId?: string;
+  targetPlace?: string;
+  activePlace?: string | null;
+  messages: readonly UiMessage[];
+  sessionTitle: string;
+  onShare?: (req: ShareRequest) => Promise<ShareResult>;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const toast = useStore((s) => s.toast);
+  const [scope, setScope] = useState<"message" | "conversation">(targetMessageId ? "message" : "conversation");
+  const [urlsByScope, setUrlsByScope] = useState<{ message?: string; conversation?: string }>({});
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [fetchedMessages, setFetchedMessages] = useState<UiMessage[] | null>(null);
+
+  useEffect(() => {
+    if (!open || !targetPlace || targetPlace === activePlace) {
+      setFetchedMessages(null);
+      return;
+    }
+    let cancelled = false;
+    void api.listMessages(targetPlace)
+      .then((loaded) => {
+        if (!cancelled) setFetchedMessages(loaded);
+      })
+      .catch(() => {
+        if (!cancelled) setFetchedMessages([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, targetPlace, activePlace]);
+
+  const messages = targetPlace && targetPlace !== activePlace ? (fetchedMessages ?? []) : activeMessages;
+
+  const effectiveMessage = useMemo(() => {
+    if (targetMessageId) {
+      const hit = messages.find((m) => m.id === targetMessageId && !m.pending);
+      if (hit) return hit;
+    }
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.role === "assistant" && !m.pending && m.text.trim()) return m;
+    }
+    return undefined;
+  }, [messages, targetMessageId]);
+
+  useEffect(() => {
+    if (!open) return;
+    setScope(targetMessageId ? "message" : "conversation");
+    setUrlsByScope({});
+    setBusy(false);
+    setCopied(false);
+  }, [open, targetMessageId]);
+
+  const scopedMessages = useMemo<Array<{ role: "user" | "assistant"; text: string }>>(() => {
+    if (scope === "message" && effectiveMessage) {
+      return [{ role: effectiveMessage.role === "user" ? "user" : "assistant", text: effectiveMessage.text }];
+    }
+    const cutoff = effectiveMessage ? messages.findIndex((m) => m.id === effectiveMessage.id) : -1;
+    const slice = cutoff >= 0 ? messages.slice(0, cutoff + 1) : messages;
+    return slice
+      .filter((m) => (m.role === "user" || m.role === "assistant") && !m.pending)
+      .map((m) => ({
+        role: m.role === "user" ? ("user" as const) : ("assistant" as const),
+        text: extractAttachmentMarkers(m.text).text.trim(),
+      }))
+      .filter((m) => m.text.length > 0);
+  }, [scope, effectiveMessage, messages]);
+
+  const previewText = useMemo(() => {
+    if (scope === "message" && scopedMessages.length === 1) {
+      return scopedMessages[0].text;
+    }
+    return scopedMessages.map((m) => `${m.role === "user" ? "You" : "Assistant"}: ${m.text}`).join("\n\n");
+  }, [scope, scopedMessages]);
+
+  async function ensureShareUrl(nextScope: "message" | "conversation"): Promise<string | null> {
+    if (!onShare) return null;
+    const cached = urlsByScope[nextScope];
+    if (cached) return cached;
+    setBusy(true);
+    try {
+      const res = await onShare({ scope: nextScope, title: sessionTitle, messages: scopedMessages });
+      setUrlsByScope((prev) => ({ ...prev, [nextScope]: res.url }));
+      return res.url;
+    } catch {
+      toast("err", t.shareError);
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCopyLink() {
+    const url = await ensureShareUrl(scope);
+    if (!url) return;
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(url);
+      } catch {
+        toast("err", t.shareError);
+        return;
+      }
+    }
+    setCopied(true);
+    toast("ok", t.linkCopied);
+  }
+
+  async function handleSocialShare(platform: "whatsapp" | "facebook" | "telegram") {
+    const url = await ensureShareUrl(scope);
+    if (!url) return;
+    const encodedUrl = encodeURIComponent(url);
+    const encodedTitleUrl = encodeURIComponent(`${sessionTitle} ${url}`);
+    const encodedTitle = encodeURIComponent(sessionTitle);
+    const target =
+      platform === "whatsapp"
+        ? `https://wa.me/?text=${encodedTitleUrl}`
+        : platform === "facebook"
+          ? `https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}`
+          : `https://t.me/share/url?url=${encodedUrl}&text=${encodedTitle}`;
+    if (typeof window !== "undefined") {
+      window.open(target, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  const shareCaption = scope === "message" ? t.shareCaptionMessage : t.shareCaptionConversation;
+  const socialBtn =
+    "inline-flex size-9 items-center justify-center rounded-full border border-border bg-surface text-fg2 transition-colors hover:bg-surface2 hover:text-fg disabled:opacity-50";
+
+  return (
+    <Modal open={open} onClose={onClose} title={t.shareTitle}>
+      <div className="space-y-4 px-5 py-4" data-testid="share-chat-modal">
+        <div className="max-h-44 overflow-y-auto rounded-xl border border-border bg-surface2/50 p-3 text-xs leading-relaxed text-fg2 whitespace-pre-wrap">
+          {previewText}
+        </div>
+
+        <div className="grid grid-cols-2 gap-1 rounded-xl border border-border bg-surface2 p-1" role="group" aria-label={t.shareTitle}>
+          <button
+            type="button"
+            disabled={!effectiveMessage}
+            aria-pressed={scope === "message"}
+            onClick={() => { setScope("message"); setCopied(false); }}
+            className={cn(
+              "rounded-lg px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-40",
+              scope === "message" ? "bg-surface text-fg shadow-sm" : "text-mutedfg hover:text-fg",
+            )}
+          >
+            {t.shareScopeMessage}
+          </button>
+          <button
+            type="button"
+            aria-pressed={scope === "conversation"}
+            onClick={() => { setScope("conversation"); setCopied(false); }}
+            className={cn(
+              "rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
+              scope === "conversation" ? "bg-surface text-fg shadow-sm" : "text-mutedfg hover:text-fg",
+            )}
+          >
+            {t.shareScopeConversation}
+          </button>
+        </div>
+
+        <p className="text-xs leading-relaxed text-mutedfg" data-testid="share-privacy-caption">
+          {shareCaption}
+        </p>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy || scopedMessages.length === 0}
+            onClick={() => { void handleCopyLink(); }}
+            className="rounded-full"
+          >
+            <Link2 className="size-3.5" aria-hidden="true" />
+            {copied ? t.linkCopied : t.copyLink}
+          </Button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={busy || scopedMessages.length === 0}
+              aria-label={t.shareViaWhatsApp}
+              title={t.shareViaWhatsApp}
+              onClick={() => { void handleSocialShare("whatsapp"); }}
+              className={socialBtn}
+            >
+              <MessageCircle className="size-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={busy || scopedMessages.length === 0}
+              aria-label={t.shareViaFacebook}
+              title={t.shareViaFacebook}
+              onClick={() => { void handleSocialShare("facebook"); }}
+              className={socialBtn}
+            >
+              <Share2 className="size-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={busy || scopedMessages.length === 0}
+              aria-label={t.shareViaTelegram}
+              title={t.shareViaTelegram}
+              onClick={() => { void handleSocialShare("telegram"); }}
+              className={socialBtn}
+            >
+              <Send className="size-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function EmptyStarterPrompts() {
+  const t = useT();
+  const aui = useAui();
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ delay: 0.22, duration: 0.2 }}
+      className="mt-5 flex w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-center"
+      data-testid="empty-starter-prompts"
+      aria-label={t.starterUsePrompt}
+    >
+      {[t.starterWorkspace, t.starterSchedule].map((prompt) => (
+        <button
+          key={prompt}
+          type="button"
+          onClick={() => {
+            aui.composer.setText(prompt, { origin: "user" });
+            const textarea = document.querySelector<HTMLTextAreaElement>("textarea");
+            textarea?.focus();
+          }}
+          className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-surface/80 px-3.5 py-2 text-left text-xs text-fg2 transition-colors hover:border-borderstrong hover:bg-surface2 hover:text-fg"
+        >
+          <Sparkles className="size-3.5 shrink-0 text-mutedfg" aria-hidden="true" />
+          <span className="truncate">{prompt}</span>
+        </button>
+      ))}
+    </motion.div>
+  );
+}
+
+export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<ShareResult> } = {}) {
   const t = useT();
   const messages = useStore((s) => s.messages);
   const isStreaming = useStore((s) => s.isStreaming);
@@ -1603,6 +2600,7 @@ export function Chat() {
   const setComposerModel = useStore((s) => s.setComposerModel);
   const composerEffort = useStore((s) => s.composerEffort);
   const setComposerEffort = useStore((s) => s.setComposerEffort);
+  const syncComposerEffort = useStore((s) => s.syncComposerEffort);
   const error = useStore((s) => s.error);
   const initialLoading = useStore((s) => s.initialLoading);
   const loadingSessionPlace = useStore((s) => s.loadingSessionPlace);
@@ -1617,8 +2615,13 @@ export function Chat() {
   const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
   const activePlace = useStore((s) => s.activePlace);
   const sessionsBySoul = useStore((s) => s.sessionsBySoul);
+  const jobs = useStore((s) => s.jobs);
+  const promiseAlertsByPlace = useStore((s) => s.promiseAlertsByPlace);
   const startDraftSession = useStore((s) => s.startDraftSession);
   const deleteSession = useStore((s) => s.deleteSession);
+  const forkSession = useStore((s) => s.forkSession);
+  const shareTarget = useStore((s) => s.shareTarget);
+  const setShareTarget = useStore((s) => s.setShareTarget);
   const approvals = useStore((s) => s.approvals);
   const resolveApproval = useStore((s) => s.resolveApproval);
   const setDrawer = useStore((s) => s.setDrawer);
@@ -1629,7 +2632,6 @@ export function Chat() {
   const [openPopover, setOpenPopover] = useState<ComposerPopoverKind>(null);
   const composerRootRef = useRef<HTMLDivElement | null>(null);
   const setProviderModels = useStore((s) => s.setProviderModels);
-  const toast = useStore((s) => s.toast);
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
   const api = useMonoApi();
 
@@ -1731,31 +2733,58 @@ export function Chat() {
     },
   });
 
+  const activeInlineHtmlKeys = useMemo(() => {
+    const keys: string[] = [];
+    for (let i = messages.length - 1; i >= 0 && keys.length < 4; i -= 1) {
+      const m = messages[i];
+      if (m.role !== "assistant") continue;
+      if (m.media?.length) {
+        for (let j = m.media.length - 1; j >= 0 && keys.length < 4; j -= 1) {
+          const item = m.media[j];
+          const lower = (item.filename || item.title || item.path || "").toLowerCase();
+          const isHtmlLike =
+            (item.kind === "interactive_html" ||
+              item.kind === "svg" ||
+              lower.endsWith(".html") ||
+              lower.endsWith(".htm") ||
+              lower.endsWith(".svg")) &&
+            item.presentation !== "dedicated" &&
+            Boolean(item.content);
+          if (isHtmlLike) {
+            const k = item.id || item.path || item.handle || item.id || item.blob_ref || `${j}-${item.filename || item.title || ""}`;
+            keys.push(`${m.id}:media:${k}`);
+          }
+        }
+      }
+      if (keys.length < 4 && !m.pending) {
+        const refs = extractReferencedWorkspaceAssets(m.text, m.tool_calls, m.attachments);
+        for (let j = refs.length - 1; j >= 0 && keys.length < 4; j -= 1) {
+          const a = refs[j];
+          if (a.inlineContent && (a.ext === "HTML" || a.ext === "HTM" || a.ext === "SVG")) {
+            keys.push(`${m.id}:asset:${a.path}`);
+          }
+        }
+      }
+    }
+    return new Set(keys);
+  }, [messages]);
+
   const actions: Actions = {
     attachmentsByMessage,
     messageById,
     isLastAssistant: (id) => id === lastAssistantId,
+    isInlineHtmlActive: (key) => activeInlineHtmlKeys.has(key),
     onRegenerate: () => void regenerate(),
     onEditSend: (text, attachments) => { void sendRef.current(text, { attachments }); },
-    onShareChat: () => {
-      const md = buildChatMarkdown(messages, activeSoul?.name ?? "Mono", t.chatShareYou);
-      if (!md) return;
-      const toClipboard = () => {
-        if (typeof navigator === "undefined" || !navigator.clipboard) return;
-        navigator.clipboard.writeText(md).then(
-          () => toast("ok", t.chatCopied),
-          () => toast("err", t.errorGeneric),
-        );
-      };
-      if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
-        navigator.share({ text: md }).then(
-          () => undefined,
-          (e: unknown) => { if (!(e instanceof DOMException && e.name === "AbortError")) toClipboard(); },
-        );
-      } else {
-        toClipboard();
-      }
-    },
+    onShareMessage: onShare ? (messageId?: string) => setShareTarget({ messageId }) : undefined,
+    onForkMessage: activePlace
+      ? (messageId?: string) => {
+          void forkSession(activePlace, {
+            up_to_message_id: messageId,
+            soul_id: activeSoulId ?? undefined,
+          });
+        }
+      : undefined,
     onSwitchModel: () => {
       setOpenPopover("model");
       requestAnimationFrame(() => {
@@ -1793,8 +2822,9 @@ export function Chat() {
   }, [activePlace]);
 
   const showChatSkeleton =
-    Boolean(loadingSessionPlace && loadingSessionPlace === activePlace) ||
-    Boolean(initialLoading && messages.length === 0);
+    !isStreaming &&
+    messages.length === 0 &&
+    (Boolean(loadingSessionPlace && loadingSessionPlace === activePlace) || Boolean(initialLoading));
 
   useEffect(() => {
     if (!activePlace || showChatSkeleton || messages.length === 0) return;
@@ -1933,9 +2963,9 @@ export function Chat() {
     const supported = effortOptionsForModel(selectedModelEntry, "");
     if (composerEffort && supported.length > 0 && !supported.includes(composerEffort)) {
       const firstReal = supported.find((v) => v !== "off") ?? supported[0];
-      setComposerEffort(supported.includes("medium") ? "medium" : (firstReal ?? "medium"));
+      syncComposerEffort(supported.includes("medium") ? "medium" : (firstReal ?? "medium"));
     }
-  }, [selectedModelEntry, composerEffort, setComposerEffort]);
+  }, [selectedModelEntry, composerEffort, syncComposerEffort]);
 
   const hasFailedUpload = pendingAttachments.some((a) => Boolean(a.error));
   const attachmentsBlocked = pendingAttachments.some((a) => a.uploading || Boolean(a.error));
@@ -1944,16 +2974,28 @@ export function Chat() {
     () => approvals.filter((a) => a.status === "pending"),
     [approvals],
   );
-  const bannerApproval = useMemo(() => {
+  // Single approval surface right above the composer: prioritize active chat, then active soul, then any pending approval.
+  const activeApproval = useMemo(() => {
     if (pendingApprovals.length === 0) return null;
-    return (
-      pendingApprovals.find((a) => {
-        if (a.soul_id && activeSoulId && a.soul_id !== activeSoulId) return true;
-        if (a.places?.length && activePlace && !a.places.includes(activePlace)) return true;
-        return false;
-      }) ?? null
-    );
+    if (activePlace) {
+      const forPlace = pendingApprovals.find((a) => a.places?.includes(activePlace));
+      if (forPlace) return forPlace;
+    }
+    if (activeSoulId) {
+      const forSoul = pendingApprovals.find((a) => a.soul_id === activeSoulId);
+      if (forSoul) return forSoul;
+    }
+    return pendingApprovals[0] ?? null;
   }, [pendingApprovals, activeSoulId, activePlace]);
+
+  const activeSessionScheduleCount = useMemo(() => {
+    if (activePlace && activeSoulId) {
+      const sess = (sessionsBySoul[activeSoulId] ?? []).find((s) => s.place === activePlace);
+      if (typeof sess?.active_schedule_count === "number") return sess.active_schedule_count;
+      return jobs.filter((j) => j.place === activePlace && j.status !== "completed" && j.status !== "cancelled").length;
+    }
+    return jobs.filter((j) => (!activeSoulId || !j.soul_id || j.soul_id === activeSoulId) && j.status !== "completed" && j.status !== "cancelled").length;
+  }, [activePlace, activeSoulId, sessionsBySoul, jobs]);
 
   async function handleBannerResolve(id: string, decision: "approved" | "denied") {
     setResolvingApprovalId(id);
@@ -1967,7 +3009,7 @@ export function Chat() {
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ActionsCtx.Provider value={actions}>
-        <main className="flex min-w-0 flex-1 flex-col bg-canvas" aria-label={activeSoul?.name ?? "Mono"}>
+        <main className="flex min-w-0 sm:min-w-[320px] flex-1 flex-col bg-canvas" aria-label={activeSoul?.name ?? "Mono"}>
           <div className="flex items-center gap-2 border-b border-border bg-canvas px-3 py-2.5">
             <Button variant="ghost" size="icon" className="min-h-11 min-w-11 sm:hidden" aria-label="Menu" onClick={() => setMobileSidebarOpen(true)}>
               <Menu className="size-5" />
@@ -1994,8 +3036,8 @@ export function Chat() {
                   <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" onClick={() => { setTitleMenuOpen(false); startDraftSession(activeSoulId ?? undefined); }}>
                     <Plus className="size-3.5" aria-hidden="true" /> {t.newChat}
                   </button>
-                  {messages.length > 0 ? (
-                    <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" onClick={() => { setTitleMenuOpen(false); actions.onShareChat(); }}>
+                  {onShare && messages.length > 0 ? (
+                    <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" onClick={() => { setTitleMenuOpen(false); setShareTarget({}); }}>
                       <Share2 className="size-3.5" aria-hidden="true" /> {t.shareChat}
                     </button>
                   ) : null}
@@ -2016,10 +3058,18 @@ export function Chat() {
                 </div>
               ) : null}
             </div>
-            <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px] text-mutedfg" title={gatewayOnline ? t.gatewayOnline : t.gatewayOffline}>
-              <span className={cn("size-1.5 rounded-full", gatewayOnline ? "bg-ok" : "bg-silver")} />
-              <span className="hidden sm:inline">{gatewayOnline ? t.gatewayOnline : t.gatewayOffline}</span>
+            <span className="ml-auto flex shrink-0 items-center gap-2">
+              <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-mutedfg" title={gatewayOnline ? t.gatewayOnline : t.gatewayOffline}>
+                <span className={cn("size-1.5 rounded-full", gatewayOnline ? "bg-ok" : "bg-silver")} />
+                <span className="hidden sm:inline">{gatewayOnline ? t.gatewayOnline : t.gatewayOffline}</span>
+              </span>
             </span>
+            <SchedulesButton
+              place={activePlace}
+              soulId={activeSoulId}
+              hasAlert={Boolean(activePlace && promiseAlertsByPlace[activePlace])}
+              scheduleCount={activeSessionScheduleCount}
+            />
             <div className="relative shrink-0">
               <Button
                 variant="ghost"
@@ -2084,57 +3134,6 @@ export function Chat() {
           {error ? (
             <div role="alert" className="shrink-0 border-b border-err/30 bg-err/10 px-4 py-2 text-sm text-err">
               {error}
-            </div>
-          ) : null}
-          {bannerApproval ? (
-            <div
-              role="region"
-              aria-label={t.pendingApprovalBanner}
-              data-testid="global-approval-banner"
-              className="flex shrink-0 flex-wrap items-center gap-2 border-b border-warn/35 bg-warn/10 px-3 py-2 text-xs text-fg"
-            >
-              <ShieldAlert className="size-4 shrink-0 text-warn" aria-hidden="true" />
-              <span className="rounded-full border border-warn/30 bg-surface px-2 py-0.5 font-semibold text-fg">
-                {bannerApproval.soul_name?.trim() || bannerApproval.soul_id?.trim() || "Mono"}
-              </span>
-              <span className="min-w-0 flex-1 truncate font-medium text-fg">
-                {bannerApproval.human_prompt
-                  || bannerApproval.summary
-                  || t.approvalPermissionFallback
-                    .replace("{bot}", bannerApproval.soul_name?.trim() || bannerApproval.soul_id?.trim() || "Mono")
-                    .replace("{action}", bannerApproval.action ?? "action")}
-              </span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Button
-                  type="button"
-                  size="xs"
-                  disabled={resolvingApprovalId === bannerApproval.id}
-                  onClick={() => void handleBannerResolve(bannerApproval.id, "approved")}
-                >
-                  <Check className="size-3" aria-hidden="true" />
-                  {t.approve}
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="destructive"
-                  disabled={resolvingApprovalId === bannerApproval.id}
-                  onClick={() => void handleBannerResolve(bannerApproval.id, "denied")}
-                >
-                  <X className="size-3" aria-hidden="true" />
-                  {t.denyAction}
-                </Button>
-                {pendingApprovals.length > 1 ? (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => setDrawer("approvals")}
-                  >
-                    {t.pendingApprovalsMore.replace("{n}", String(pendingApprovals.length - 1))}
-                  </Button>
-                ) : null}
-              </div>
             </div>
           ) : null}
 
@@ -2212,18 +3211,7 @@ export function Chat() {
                     >
                       {activeSoul ? `${activeSoul.name} · ` : ""}{t.emptySubtitle}
                     </motion.p>
-                    <div className="mt-6 flex flex-wrap justify-center gap-2">
-                      {[t.suggestionPlan, t.suggestionCode, t.suggestionTool].map((sug) => (
-                        <button
-                          key={sug}
-                          type="button"
-                          onClick={() => void sendMessage(sug)}
-                          className="rounded-full border border-border bg-surface px-3 py-1.5 text-sm text-fg2 shadow-sm transition-transform duration-150 hover:-translate-y-0.5 hover:bg-surface2 hover:text-fg"
-                        >
-                          {sug}
-                        </button>
-                      ))}
-                    </div>
+                    <EmptyStarterPrompts />
                   </div>
                 ) : (
                   <div className="mx-auto w-full max-w-3xl py-[21px]">
@@ -2291,6 +3279,57 @@ export function Chat() {
                     if (files.length) handleFiles(e.clipboardData.files);
                   }}
                 >
+                  {activeApproval ? (
+                    <div
+                      role="region"
+                      aria-label={t.pendingApprovalBanner}
+                      data-testid="composer-approval-bar"
+                      className="mb-2 flex flex-wrap items-center gap-2 rounded-2xl border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-fg"
+                    >
+                      <ShieldAlert className="size-4 shrink-0 text-warn" aria-hidden="true" />
+                      <span className="rounded-full border border-warn/30 bg-surface px-2 py-0.5 font-semibold text-fg">
+                        {activeApproval.soul_name?.trim() || activeApproval.soul_id?.trim() || "Mono"}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate font-medium text-fg">
+                        {activeApproval.human_prompt
+                          || activeApproval.summary
+                          || t.approvalPermissionFallback
+                            .replace("{bot}", activeApproval.soul_name?.trim() || activeApproval.soul_id?.trim() || "Mono")
+                            .replace("{action}", activeApproval.action ?? "action")}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="xs"
+                          disabled={resolvingApprovalId === activeApproval.id}
+                          onClick={() => void handleBannerResolve(activeApproval.id, "approved")}
+                        >
+                          <Check className="size-3" aria-hidden="true" />
+                          {t.approve}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="destructive"
+                          disabled={resolvingApprovalId === activeApproval.id}
+                          onClick={() => void handleBannerResolve(activeApproval.id, "denied")}
+                        >
+                          <X className="size-3" aria-hidden="true" />
+                          {t.denyAction}
+                        </Button>
+                        {pendingApprovals.length > 1 ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() => setDrawer("approvals")}
+                          >
+                            {t.pendingApprovalsMore.replace("{n}", String(pendingApprovals.length - 1))}
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
                   {dragMode === "artifact" ? (
                     <p className="mb-1.5 px-5 pt-2.5 pb-1 text-xs font-medium text-fg transition-opacity duration-150 ease-out" data-testid="artifact-drop-hint">{t.dropArtifactHint}</p>
                   ) : null}
@@ -2317,41 +3356,60 @@ export function Chat() {
                     </div>
                   ) : null}
                   {pendingAttachments.length > 0 ? (
-                    <div className="mb-2 flex flex-wrap gap-1.5" data-testid="pending-attachments">
-                      {pendingAttachments.map((a, i) => (
-                        <span
-                          key={i}
-                          className={cn(
-                            "inline-flex items-center gap-1.5 rounded-full border py-0.5 pl-1 pr-2 text-xs text-fg2",
-                            a.error ? "border-err/50 bg-err/10" : "border-border bg-surface",
-                          )}
-                        >
-                          {a.handle && a.previewUrl ? (
-                            <img src={a.previewUrl} alt="" className="size-6 rounded-full object-cover" />
-                          ) : (
-                            <FileText className="size-3.5 shrink-0" />
-                          )}
-                          {a.uploading ? <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" /> : null}
-                          <span className="inline-flex min-w-0 flex-col">
-                            <span className="max-w-40 truncate">{a.file.name}</span>
-                            {a.error ? <span className="text-err">{a.error}</span> : null}
-                          </span>
-                          <span className="text-mutedfg">{formatBytes(a.file.size)}</span>
-                          {a.error ? (
+                    <div className="mb-2 flex flex-wrap gap-2" data-testid="pending-attachments">
+                      {pendingAttachments.map((a, i) => {
+                        const isImage = Boolean(a.previewUrl && a.file.type.startsWith("image/"));
+                        return (
+                          <div
+                            key={i}
+                            data-testid="pending-attachment-tile"
+                            className={cn(
+                              "group relative flex w-24 h-24 shrink-0 flex-col overflow-hidden rounded-xl border bg-surface2 text-xs text-fg2",
+                              a.error ? "border-err/60 bg-err/10" : "border-border",
+                            )}
+                          >
+                            {isImage ? (
+                              <img src={a.previewUrl} alt={a.file.name} className="size-full object-cover" />
+                            ) : (
+                              <div className="flex flex-1 flex-col items-center justify-between p-2">
+                                <div className="flex flex-1 items-center justify-center">
+                                  <AttachmentTypeBadge filename={a.file.name} mimeType={a.file.type} />
+                                </div>
+                                <div className="w-full text-center">
+                                  <span className="block truncate text-[11px] font-medium text-fg">{a.file.name}</span>
+                                  <span className="block text-[10px] text-mutedfg">{formatBytes(a.file.size)}</span>
+                                </div>
+                              </div>
+                            )}
+                            {a.uploading ? (
+                              <span className="absolute inset-0 flex items-center justify-center bg-surface/70">
+                                <Loader2 className="size-4 animate-spin text-fg" aria-hidden="true" />
+                              </span>
+                            ) : null}
+                            {a.error ? (
+                              <div className="absolute inset-x-1 bottom-1 flex flex-col items-center gap-1 rounded-lg bg-surface/95 px-1 py-1 text-center shadow-sm">
+                                <span className="line-clamp-1 text-[10px] text-err">{a.error}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => retryPending(i)}
+                                  className="inline-flex items-center gap-1 rounded-full border border-err/40 bg-surface px-1.5 py-0.5 text-[10px] font-medium text-fg hover:bg-surface2"
+                                >
+                                  <RotateCcw className="size-2.5" aria-hidden="true" />
+                                  {t.retryUpload}
+                                </button>
+                              </div>
+                            ) : null}
                             <button
                               type="button"
-                              onClick={() => retryPending(i)}
-                              className="inline-flex items-center gap-1 rounded-full border border-err/40 bg-surface px-1.5 py-0.5 text-[11px] font-medium text-fg hover:bg-surface2"
+                              aria-label={`${t.removeAttachment}: ${a.file.name}`}
+                              onClick={() => removePending(i)}
+                              className="absolute right-1 top-1 inline-flex size-5 items-center justify-center rounded-full bg-surface/90 text-mutedfg shadow-sm transition-opacity hover:text-fg sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
                             >
-                              <RotateCcw className="size-3" aria-hidden="true" />
-                              {t.retryUpload}
+                              <X className="size-3" />
                             </button>
-                          ) : null}
-                          <button type="button" aria-label={`${t.removeAttachment}: ${a.file.name}`} onClick={() => removePending(i)} className="text-mutedfg hover:text-fg">
-                            <X className="size-3" />
-                          </button>
-                        </span>
-                      ))}
+                          </div>
+                        );
+                      })}
                     </div>
                   ) : null}
                   {hasFailedUpload ? (
@@ -2436,6 +3494,26 @@ export function Chat() {
                 await deleteSession(activePlace, activeSoulId, { deleteFiles });
               }
             }}
+          />
+          <ShareChatModal
+            open={Boolean(onShare && shareTarget)}
+            targetMessageId={shareTarget?.messageId}
+            targetPlace={shareTarget?.place}
+            activePlace={activePlace}
+            messages={messages}
+            sessionTitle={
+              (shareTarget?.place
+                ? (() => {
+                    const hit = Object.values(sessionsBySoul).flat().find((s) => s.place === shareTarget.place);
+                    return hit ? displaySessionTitle(hit, t.newChat) : null;
+                  })()
+                : null) ??
+              activeSessionTitle ??
+              activeSoul?.name ??
+              "Mono"
+            }
+            onShare={onShare}
+            onClose={() => setShareTarget(null)}
           />
         </main>
       </ActionsCtx.Provider>

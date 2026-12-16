@@ -1,7 +1,7 @@
 import { AnimatePresence, motion } from "motion/react";
 import {
   Bookmark, Check, Copy, Download, FileCode2, FileText, FolderOpen,
-  GripVertical, Layers, Monitor, Pencil, Plus, Trash2, X,
+  GripVertical, Layers, LayoutGrid, List, MessageSquarePlus, Monitor, Pencil, Plus, Save, Search, Trash2, Upload, X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DICTS } from "../i18n";
@@ -88,6 +88,28 @@ export function buildProjectSrcDoc(entryHtml: string, files: readonly ArtifactBu
   return html;
 }
 
+type SpaceFilter = "all" | "docs" | "slides" | "sheets" | "images" | "html3d" | "media";
+
+function matchesSpaceFilter(a: Pick<Artifact, "kind" | "title" | "bundle_kind">, filter: SpaceFilter): boolean {
+  if (filter === "all") return true;
+  const k = (a.kind || "").toLowerCase();
+  const title = (a.title || "").toLowerCase();
+  switch (filter) {
+    case "docs":
+      return k === "markdown" || k === "doc" || k === "pdf" || title.endsWith(".md") || title.endsWith(".pdf") || title.endsWith(".docx") || title.endsWith(".txt");
+    case "slides":
+      return k === "slides" || title.endsWith(".pptx") || title.endsWith(".key");
+    case "sheets":
+      return k === "sheet" || k === "csv" || k === "xlsx" || title.endsWith(".csv") || title.endsWith(".xlsx");
+    case "images":
+      return k === "image" || k === "svg" || /\.(png|jpe?g|webp|gif|svg)$/i.test(title);
+    case "html3d":
+      return k === "html" || k === "mermaid" || k === "project" || a.bundle_kind === "project" || /\.(html?|glb|gltf|obj|stl)$/i.test(title);
+    case "media":
+      return k === "video" || k === "audio" || /\.(mp4|webm|mov|mp3|wav|ogg)$/i.test(title);
+  }
+}
+
 /**
  * Unified Workspace split pane with Artifacts (single + multi-file project
  * bundles) and interactive Files tabs. Live HTML/SVG preview is sandboxed
@@ -112,20 +134,35 @@ export function ArtifactSplitPane() {
   const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
   const pinArtifact = useStore((s) => s.pinArtifact);
   const renameArtifact = useStore((s) => s.renameArtifact);
+  const updateArtifact = useStore((s) => s.updateArtifact);
+  const promoteArtifactSaved = useStore((s) => s.promoteArtifactSaved);
   const deleteArtifact = useStore((s) => s.deleteArtifact);
   const toast = useStore((s) => s.toast);
   const { isCopied, copyToClipboard } = useCopyToClipboard();
 
   const [workspaceTab, setWorkspaceTab] = useState<"artifacts" | "files">("artifacts");
+  const [spaceFilter, setSpaceFilter] = useState<SpaceFilter>("all");
+  const [spaceQuery, setSpaceQuery] = useState("");
+  const [spaceView, setSpaceView] = useState<"list" | "grid">("list");
   const [viewingVersion, setViewingVersion] = useState<number | null>(null);
   const [tab, setTab] = useState<"preview" | "code">("preview");
   const [selectedBundlePath, setSelectedBundlePath] = useState<string | null>(null);
   const [hydratedProjectFiles, setHydratedProjectFiles] = useState<Record<string, ArtifactBundleFile[]>>({});
-  const [width, setWidth] = useState<number>(GOLDEN.artifactPanePx);
+  const [width, setWidth] = useState<number>(() => {
+    try {
+      const saved = Number.parseInt(localStorage.getItem("mono_right_panel_width") ?? "", 10);
+      if (Number.isFinite(saved) && saved >= 320) return saved;
+    } catch { /* noop */ }
+    return GOLDEN.artifactPanePx;
+  });
+  const [isDragging, setIsDragging] = useState(false);
   const [reviseText, setReviseText] = useState("");
+  const [editingContent, setEditingContent] = useState(false);
+  const [contentDraft, setContentDraft] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const dragRef = useRef<{ startX: number; startW: number } | null>(null);
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -189,15 +226,30 @@ export function ArtifactSplitPane() {
   }
 
   useEffect(() => {
-    if (open) {
+    if (open && workspaceTab === "artifacts" && !artifact) {
       setLoading(true);
       void loadArtifacts().finally(() => setLoading(false));
     }
-  }, [open, loadArtifacts]);
+  }, [open, workspaceTab, artifact, loadArtifacts]);
 
+  const addPendingArtifactRef = useStore((s) => s.addPendingArtifactRef);
   const sortedArtifacts = useMemo(() => sortArtifactsPinnedFirst(artifacts), [artifacts]);
-  const pinnedArtifacts = useMemo(() => sortedArtifacts.filter((a) => a.pinned), [sortedArtifacts]);
-  const autoArtifacts = useMemo(() => sortedArtifacts.filter((a) => !a.pinned), [sortedArtifacts]);
+  const filteredArtifacts = useMemo(() => {
+    const q = spaceQuery.trim().toLowerCase();
+    return sortedArtifacts.filter((a) => {
+      if (!matchesSpaceFilter(a, spaceFilter)) return false;
+      if (!q) return true;
+      return `${a.title} ${a.kind}`.toLowerCase().includes(q);
+    });
+  }, [sortedArtifacts, spaceFilter, spaceQuery]);
+  const savedArtifacts = useMemo(
+    () => filteredArtifacts.filter((a) => a.origin === "saved" || a.origin === "manual" || Boolean(a.pinned)),
+    [filteredArtifacts],
+  );
+  const autoArtifacts = useMemo(
+    () => filteredArtifacts.filter((a) => a.origin !== "saved" && a.origin !== "manual" && !a.pinned),
+    [filteredArtifacts],
+  );
 
   const versions = useMemo(
     () => (artifact?.versions?.length ? artifact.versions : artifact ? [{ version: artifact.current_version, content: artifact.content }] : []),
@@ -283,6 +335,8 @@ export function ArtifactSplitPane() {
         artifact.kind === "mermaid";
       setTab(defaultPreview ? "preview" : "code");
       setReviseText("");
+      setEditingContent(false);
+      setContentDraft(artifact.content);
       setRenamingId(null);
     }
   }, [artifact]);
@@ -340,17 +394,30 @@ export function ArtifactSplitPane() {
     }
   }
 
+  function clampPaneWidth(w: number): number {
+    const maxW = typeof window !== "undefined" ? Math.max(320, Math.floor(window.innerWidth * 0.75)) : 760;
+    return Math.min(maxW, Math.max(320, w));
+  }
+  function commitPaneWidth(w: number) {
+    const next = clampPaneWidth(w);
+    setWidth(next);
+    try { localStorage.setItem("mono_right_panel_width", String(next)); } catch { /* noop */ }
+  }
   function onDragStart(e: React.PointerEvent) {
     dragRef.current = { startX: e.clientX, startW: width };
+    setIsDragging(true);
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
   }
   function onDragMove(e: React.PointerEvent) {
     if (!dragRef.current) return;
     const delta = dragRef.current.startX - e.clientX;
-    setWidth(Math.min(760, Math.max(320, dragRef.current.startW + delta)));
+    setWidth(clampPaneWidth(dragRef.current.startW + delta));
   }
   function onDragEnd() {
+    if (!dragRef.current) return;
     dragRef.current = null;
+    setIsDragging(false);
+    commitPaneWidth(width);
   }
 
   return (
@@ -361,16 +428,24 @@ export function ArtifactSplitPane() {
           initial={{ x: 24, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 24, opacity: 0 }}
           transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
           style={{ width }}
-          className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[100vw] flex-col border-l border-border bg-surface shadow-xl sm:static sm:max-w-none sm:shadow-none"
+          className="fixed inset-y-0 right-0 z-40 flex w-full max-w-[100vw] flex-col border-l border-border bg-surface shadow-xl lg:static lg:max-w-[75vw] lg:shrink-0 lg:shadow-none"
         >
           <div
             role="separator"
+            data-testid="artifact-panel-resizer"
             aria-orientation="vertical"
             aria-label="Resize workspace pane"
+            tabIndex={0}
             onPointerDown={onDragStart}
             onPointerMove={onDragMove}
             onPointerUp={onDragEnd}
-            className="absolute inset-y-0 -left-1 z-10 hidden w-2 cursor-col-resize touch-none sm:block hover:bg-silver/40"
+            onPointerCancel={onDragEnd}
+            onDoubleClick={() => commitPaneWidth(GOLDEN.artifactPanePx)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft") commitPaneWidth(width + 24);
+              else if (e.key === "ArrowRight") commitPaneWidth(width - 24);
+            }}
+            className={cn("absolute inset-y-0 -left-1 z-10 hidden w-2 cursor-col-resize touch-none sm:block hover:bg-silver/40", focusRing)}
           />
 
           <div className="flex items-center gap-2 border-b border-border px-3 py-2.5">
@@ -418,23 +493,77 @@ export function ArtifactSplitPane() {
           </div>
 
           {workspaceTab === "files" ? (
-            <WorkspaceFilesPanel workspacePluginId={workspacePluginId} />
+            <div className={cn("flex min-h-0 flex-1 flex-col", isDragging && "pointer-events-none")}>
+              <WorkspaceFilesPanel workspacePluginId={workspacePluginId} />
+            </div>
           ) : !artifact ? (
-            <>
+            <div className="flex min-h-0 flex-1 flex-col" data-testid="workspace-artifacts-pane">
               <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
                 <span className="text-xs font-semibold uppercase tracking-wide text-mutedfg">
                   {t.savedArtifacts}
                 </span>
-                {artifacts.length > 0 ? (
+                <div className="flex items-center gap-1.5">
                   <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => void createArtifactFromCode(t.scratchArtifactContent, "markdown", t.scratchArtifactTitle)}
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    data-testid="space-view-toggle"
+                    aria-label={spaceView === "grid" ? t.spaceViewList : t.spaceViewGrid}
+                    title={spaceView === "grid" ? t.spaceViewList : t.spaceViewGrid}
+                    aria-pressed={spaceView === "grid"}
+                    onClick={() => setSpaceView((v) => (v === "list" ? "grid" : "list"))}
                   >
-                    <Plus className="size-3" aria-hidden="true" />
-                    {t.newScratchArtifact.replace(/^\+\s*/, "")}
+                    {spaceView === "grid" ? <List className="size-3.5" /> : <LayoutGrid className="size-3.5" />}
                   </Button>
-                ) : null}
+                  {artifacts.length > 0 ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => void createArtifactFromCode(t.scratchArtifactContent, "markdown", t.scratchArtifactTitle)}
+                    >
+                      <Plus className="size-3" aria-hidden="true" />
+                      {t.newScratchArtifact.replace(/^\+\s*/, "")}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+              <div className="space-y-2 border-b border-border/70 px-3 py-2">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-mutedfg" aria-hidden="true" />
+                  <Input
+                    value={spaceQuery}
+                    onChange={(e) => setSpaceQuery(e.target.value)}
+                    placeholder={t.spaceSearchPlaceholder}
+                    aria-label={t.spaceSearchPlaceholder}
+                    className="h-7 pl-8 text-xs"
+                  />
+                </div>
+                <div className="no-scrollbar flex gap-1 overflow-x-auto" role="group" aria-label={t.savedArtifacts}>
+                  {([
+                    { id: "all", label: t.spaceFilterAll },
+                    { id: "docs", label: t.spaceFilterDocs },
+                    { id: "slides", label: t.spaceFilterSlides },
+                    { id: "sheets", label: t.spaceFilterSheets },
+                    { id: "images", label: t.spaceFilterImages },
+                    { id: "html3d", label: t.spaceFilterHtml3d },
+                    { id: "media", label: t.spaceFilterMedia },
+                  ] as const).map((pill) => (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      aria-pressed={spaceFilter === pill.id}
+                      onClick={() => setSpaceFilter(pill.id)}
+                      className={cn(
+                        "shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+                        spaceFilter === pill.id
+                          ? "border-accent bg-accent text-accentfg"
+                          : "border-border bg-surface2/50 text-fg2 hover:text-fg",
+                      )}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div
                 data-testid="artifact-library-dropzone"
@@ -457,23 +586,26 @@ export function ArtifactSplitPane() {
                       <div key={i} className="mono-skeleton h-[52px] rounded-xl" />
                     ))}
                   </div>
-                ) : sortedArtifacts.length > 0 ? (
+                ) : filteredArtifacts.length > 0 ? (
                   <div className="space-y-4">
                     {[
-                      ...(pinnedArtifacts.length > 0
-                        ? [{ key: "pinned", label: t.pinnedSection, items: pinnedArtifacts }]
+                      ...(savedArtifacts.length > 0
+                        ? [{ key: "saved", label: t.savedSection, items: savedArtifacts }]
                         : []),
                       ...(autoArtifacts.length > 0
-                        ? [{ key: "auto", label: pinnedArtifacts.length > 0 ? t.autoSavedSection : null, items: autoArtifacts }]
+                        ? [{ key: "auto", label: t.autoSection, items: autoArtifacts }]
                         : []),
                     ].map((group) => (
-                      <div key={group.key} className="space-y-2">
+                      <div key={group.key} data-testid={`artifacts-section-${group.key}`} className="space-y-2">
                         {group.label ? (
                           <p className="px-1 text-[11px] font-semibold uppercase tracking-wide text-mutedfg">
                             {group.label}
                           </p>
                         ) : null}
-                        <ul className="space-y-2">
+                        <ul
+                          data-testid="artifact-collection"
+                          className={cn(spaceView === "grid" ? "grid grid-cols-1 gap-2.5 sm:grid-cols-2" : "space-y-2")}
+                        >
                           {group.items.map((a) => (
                             <li key={a.id} className="group/art">
                               {renamingId === a.id ? (
@@ -501,40 +633,70 @@ export function ArtifactSplitPane() {
                                   onDragStart={(e) => setArtifactDragData(e, a)}
                                   data-testid={`artifact-row-${a.id}`}
                                   className={cn(
-                                    "flex cursor-grab items-center gap-1.5 rounded-xl border px-3 py-2.5 transition-colors hover:border-borderstrong hover:bg-surface2 active:cursor-grabbing",
+                                    "flex cursor-grab gap-1.5 rounded-xl border px-3 py-2.5 transition-colors hover:border-borderstrong hover:bg-surface2 active:cursor-grabbing",
+                                    spaceView === "grid" ? "flex-col items-stretch justify-between" : "items-center",
                                     a.pinned ? "border-borderstrong bg-surface2/80" : "border-border bg-surface2/40",
                                   )}
                                 >
-                                  <GripVertical className="size-3.5 shrink-0 text-mutedfg/70" aria-hidden="true" />
-                                  <button
-                                    type="button"
-                                    onClick={() => openArtifact(a)}
-                                    className={cn("flex min-w-0 flex-1 items-center gap-2.5 text-left", focusRing)}
-                                  >
-                                    {a.bundle_kind === "project" || a.kind === "project" ? (
-                                      <Layers className="size-4 shrink-0 text-fg2" aria-hidden="true" />
-                                    ) : (
-                                      <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />
-                                    )}
-                                    <span className="min-w-0 flex-1">
-                                      <span className="flex items-center gap-1.5">
-                                        <span className="truncate text-sm font-medium text-fg">{a.title}</span>
-                                        {a.bundle_kind === "project" || a.kind === "project" ? (
-                                          <span className="shrink-0 rounded-full border border-accent/30 bg-accent/10 px-1.5 py-px text-[10px] font-medium text-fg">
-                                            {t.projectBundleBadge}
+                                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                                    <GripVertical className="size-3.5 shrink-0 text-mutedfg/70" aria-hidden="true" />
+                                    <button
+                                      type="button"
+                                      onClick={() => openArtifact(a)}
+                                      className={cn("flex min-w-0 flex-1 items-center gap-2.5 text-left", focusRing)}
+                                    >
+                                      {a.bundle_kind === "project" || a.kind === "project" ? (
+                                        <Layers className="size-4 shrink-0 text-fg2" aria-hidden="true" />
+                                      ) : (
+                                        <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />
+                                      )}
+                                      <span className="min-w-0 flex-1">
+                                        <span className="flex items-center gap-1.5">
+                                          <span className="truncate text-sm font-medium text-fg">{a.title}</span>
+                                          {a.bundle_kind === "project" || a.kind === "project" ? (
+                                            <span className="shrink-0 rounded-full border border-accent/30 bg-accent/10 px-1.5 py-px text-[10px] font-medium text-fg">
+                                              {t.projectBundleBadge}
+                                            </span>
+                                          ) : null}
+                                          <span className="shrink-0 rounded-full border border-border bg-surface px-1.5 py-px text-[10px] text-mutedfg">
+                                            {a.pinned ? t.pinnedBadge : t.autoArchivedBadge}
                                           </span>
-                                        ) : null}
-                                        <span className="shrink-0 rounded-full border border-border bg-surface px-1.5 py-px text-[10px] text-mutedfg">
-                                          {a.pinned ? t.pinnedBadge : t.autoArchivedBadge}
+                                        </span>
+                                        <span className="block text-[11px] text-mutedfg">
+                                          {a.kind} · v{a.current_version}
+                                          {a.preview?.file_count ? ` · ${a.preview.file_count} files` : ""}
                                         </span>
                                       </span>
-                                      <span className="block text-[11px] text-mutedfg">
-                                        {a.kind} · v{a.current_version}
-                                        {a.preview?.file_count ? ` · ${a.preview.file_count} files` : ""}
-                                      </span>
-                                    </span>
-                                  </button>
-                                  <div className="flex shrink-0 items-center gap-0.5">
+                                    </button>
+                                  </div>
+                                  <div className={cn("flex shrink-0 items-center gap-0.5", spaceView === "grid" && "justify-end border-t border-border/50 pt-1.5")}>
+                                    {group.key === "auto" ? (
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon-sm"
+                                        data-testid="artifact-save-btn"
+                                        aria-label={`${t.saveToSaved}: ${a.title}`}
+                                        title={t.saveToSaved}
+                                        onClick={() => void promoteArtifactSaved(a.id)}
+                                      >
+                                        <Save className="size-3.5 text-mutedfg hover:text-fg" />
+                                      </Button>
+                                    ) : null}
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon-sm"
+                                      data-testid="artifact-attach-to-chat"
+                                      aria-label={`${t.attachToPrompt}: ${a.title}`}
+                                      title={t.attachToPrompt}
+                                      onClick={() => {
+                                        addPendingArtifactRef({ id: a.id, title: a.title, kind: a.kind });
+                                        toast("ok", t.attachToPrompt);
+                                      }}
+                                    >
+                                      <MessageSquarePlus className="size-3.5 text-mutedfg hover:text-fg" />
+                                    </Button>
                                     <Button
                                       type="button"
                                       variant="ghost"
@@ -574,6 +736,8 @@ export function ArtifactSplitPane() {
                       </div>
                     ))}
                   </div>
+                ) : sortedArtifacts.length > 0 ? (
+                  <p className="py-8 text-center text-sm text-mutedfg">{t.noResults}</p>
                 ) : (
                   <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-borderstrong bg-surface2/40 p-6 text-center">
                     <FolderOpen className="size-7 text-mutedfg" aria-hidden="true" />
@@ -589,9 +753,9 @@ export function ArtifactSplitPane() {
                   </div>
                 )}
               </div>
-            </>
+            </div>
           ) : (
-            <>
+            <div className="flex min-h-0 flex-1 flex-col" data-testid="workspace-artifacts-pane">
               <div className="flex items-center gap-2 border-b border-border px-3 py-2">
                 <Button
                   variant="ghost"
@@ -643,6 +807,20 @@ export function ArtifactSplitPane() {
                 )}
                 {!isEphemeral ? (
                   <>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  data-testid="artifact-attach-to-chat"
+                  aria-label={`${t.attachToPrompt}: ${artifact.title}`}
+                  title={t.attachToPrompt}
+                  onClick={() => {
+                    addPendingArtifactRef({ id: artifact.id, title: artifact.title, kind: artifact.kind });
+                    toast("ok", t.attachToPrompt);
+                  }}
+                >
+                  <MessageSquarePlus className="size-3.5 text-mutedfg hover:text-fg" />
+                </Button>
                 <Button
                   type="button"
                   variant="ghost"
@@ -707,6 +885,50 @@ export function ArtifactSplitPane() {
                   ))}
                 </div>
                 <div className="ml-auto flex items-center gap-1">
+                  {!isEphemeral ? (
+                    <>
+                      <input
+                        ref={replaceInputRef}
+                        type="file"
+                        className="hidden"
+                        aria-label={t.replaceFile}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          void file.text().then((txt) => {
+                            if (txt) return updateArtifact(artifact.id, { content: txt, title: file.name, origin: "saved" });
+                            return null;
+                          });
+                        }}
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-testid="artifact-edit-btn"
+                        aria-label={t.editArtifact}
+                        onClick={() => {
+                          setContentDraft(content);
+                          setEditingContent((v) => !v);
+                        }}
+                      >
+                        <Pencil className="size-3.5" />
+                        <span className="hidden sm:inline">{t.editArtifact}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-testid="artifact-replace-btn"
+                        aria-label={t.replaceFile}
+                        onClick={() => replaceInputRef.current?.click()}
+                      >
+                        <Upload className="size-3.5" />
+                        <span className="hidden sm:inline">{t.replaceFile}</span>
+                      </Button>
+                    </>
+                  ) : null}
                   <Button variant="ghost" size="sm" onClick={() => copyToClipboard(content)} aria-label={t.copy}>
                     {isCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
                     <span className="hidden sm:inline">{isCopied ? t.copied : t.copy}</span>
@@ -755,15 +977,41 @@ export function ArtifactSplitPane() {
                 </div>
               ) : null}
 
-              <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
-                <UniversalFilePreview
-                  name={previewFilename}
-                  mime={previewMime}
-                  textContent={html ? entryHtmlContent : content}
-                  forceCode={tab === "code"}
-                  htmlTestId="artifact-html-iframe"
-                  onDownload={download}
-                />
+              <div data-testid="artifact-preview-container" className={cn("thin-scroll min-h-0 flex-1 overflow-y-auto", isDragging && "pointer-events-none")}>
+                {editingContent ? (
+                  <div className="space-y-3 p-4" data-testid="artifact-inline-editor">
+                    <Textarea
+                      value={contentDraft}
+                      onChange={(e) => setContentDraft(e.target.value)}
+                      rows={16}
+                      aria-label={t.editArtifact}
+                      className="font-mono text-xs"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <Button type="button" size="sm" variant="outline" onClick={() => setEditingContent(false)}>{t.cancel}</Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => {
+                          void updateArtifact(artifact.id, { content: contentDraft, origin: "saved" }).then((ok) => {
+                            if (ok) setEditingContent(false);
+                          });
+                        }}
+                      >
+                        {t.save}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <UniversalFilePreview
+                    name={previewFilename}
+                    mime={previewMime}
+                    textContent={html ? entryHtmlContent : content}
+                    forceCode={tab === "code"}
+                    htmlTestId="artifact-html-iframe"
+                    onDownload={download}
+                  />
+                )}
               </div>
 
               {!isEphemeral ? (
@@ -781,7 +1029,7 @@ export function ArtifactSplitPane() {
                 </div>
               </div>
               ) : null}
-            </>
+            </div>
           )}
         </motion.section>
       ) : null}

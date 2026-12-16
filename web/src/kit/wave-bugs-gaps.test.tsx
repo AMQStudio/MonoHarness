@@ -390,7 +390,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     expect(within(toolbars[0]).getAllByRole("button", { name: /Copy/i })).toHaveLength(1);
   });
 
-  it("shows Global Pending Approval Banner for another soul/chat and resolves inline", async () => {
+  it("shows single bottom Composer Approval Bar for pending approvals and resolves inline", async () => {
     const resolveSpy = vi.spyOn(defaultApiClient, "resolveApproval").mockResolvedValue();
     useStore.setState({
       approvals: [
@@ -406,10 +406,11 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       ],
     });
     wrap(<Chat />);
-    const banner = await screen.findByTestId("global-approval-banner");
-    expect(banner).toHaveTextContent("Sushi");
-    expect(banner).toHaveTextContent("May Sushi write menu.md?");
-    fireEvent.click(within(banner).getByRole("button", { name: /Approve/i }));
+    expect(screen.queryByTestId("global-approval-banner")).toBeNull();
+    const bar = await screen.findByTestId("composer-approval-bar");
+    expect(bar).toHaveTextContent("Sushi");
+    expect(bar).toHaveTextContent("May Sushi write menu.md?");
+    fireEvent.click(within(bar).getByRole("button", { name: /Approve/i }));
     await waitFor(() => expect(resolveSpy).toHaveBeenCalledWith("ap-other-1", "approved"));
   });
 

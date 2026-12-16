@@ -18,7 +18,8 @@ use monoharness_reason::{
     EMBEDDING_GEMMA_300M_VER, EmbedError, EmbedInput, Embedder, EmbeddingGemma2Config,
     EmbeddingGemma2Embedder, EmbeddingGemma300mConfig, EmbeddingGemma300mEmbedder,
     GenerateContentModelConfig, GenerateContentModelProvider, HUMAN_PROMPT_PAYLOAD_KEY,
-    HashEmbedder, InMemoryAttachmentStore, InfoGapClassifier, ModelOutput, ModelProvider,
+    HashEmbedder, InMemoryAttachmentStore, InfoGapClassifier, MessagesModelConfig,
+    MessagesModelProvider, ModelOutput, ModelProvider,
     ModelRequest, MotivationLevel, NoneEmbedder, OpenAiModelConfig, OpenAiModelProvider,
     ParseOptions, ProcedureCatalogItem, ProviderFailureClass, ProviderSecrets, ScriptedEmbedder,
     ScriptedModelProvider, ScriptedReply, SecretError, SecretString, TaskPrefix,
@@ -1023,6 +1024,7 @@ fn dialogue_act_gap_bounded_with_none_embeddings_and_attachments_fail_closed() {
         byte_len: b"SECRET_IMAGE_BYTES".len() as u64,
         expires_at_ms: Time::from_millis(50_000),
         embed_model_ver: EMBEDDING_GEMMA_2_VER.to_owned(),
+        filename: None,
     };
 
     let public_scope = VisibleScope::new(
@@ -1899,6 +1901,19 @@ fn generate_content_ok_body() -> String {
     .to_string()
 }
 
+fn messages_ok_body() -> String {
+    json!({
+        "id": "msg_retry_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "neutral-retry-model",
+        "content": [{ "type": "text", "text": golden_multi_act_json() }],
+        "stop_reason": "end_turn",
+        "usage": { "input_tokens": 12, "output_tokens": 8 }
+    })
+    .to_string()
+}
+
 #[test]
 fn both_dialects_retry_transient_429_503_and_transport_errors_and_never_retry_400() {
     use std::sync::atomic::Ordering;
@@ -2080,6 +2095,65 @@ fn both_dialects_retry_transient_429_503_and_transport_errors_and_never_retry_40
         let mut cfg = OpenAiModelConfig::new(format!("{base}/v1/chat/completions"), None);
         cfg.max_retries = 3;
         let provider = OpenAiModelProvider::new(cfg).expect("oa provider");
+        let t0 = Instant::now();
+        let err = provider
+            .invoke(&make_req(200))
+            .expect_err("Retry-After exceeding timeout_ms must not sleep 60s");
+        srv.join().expect("server joins");
+        assert_eq!(err.class, ProviderFailureClass::RateLimit);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(t0.elapsed() < Duration::from_millis(500));
+    }
+
+    // 5. MessagesModelProvider also honors RetryBudget, Retry-After, 503/drop recovery, and skips 400.
+    {
+        let (base, hits, srv) = spawn_fault_injection_server(vec![FaultScriptStep::RawHttp {
+            status_line: "400 Bad Request",
+            extra_headers: vec![],
+            body: r#"{"error":"bad request"}"#.to_owned(),
+        }]);
+        let mut cfg = MessagesModelConfig::new(format!("{base}/v1/messages"), None);
+        cfg.max_retries = 2;
+        let provider = MessagesModelProvider::new(cfg).expect("messages provider");
+        let err = provider.invoke(&make_req(5_000)).expect_err("400 fails");
+        srv.join().expect("server joins");
+        assert_eq!(err.class, ProviderFailureClass::InvalidOutput);
+        assert_eq!(err.status_code, Some(400));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+    {
+        let (base, hits, srv) = spawn_fault_injection_server(vec![
+            FaultScriptStep::RawHttp {
+                status_line: "429 Too Many Requests",
+                extra_headers: vec![("Retry-After", "0")],
+                body: r#"{"error":"rate limited"}"#.to_owned(),
+            },
+            FaultScriptStep::DropConnection,
+            FaultScriptStep::RawHttp {
+                status_line: "200 OK",
+                extra_headers: vec![],
+                body: messages_ok_body(),
+            },
+        ]);
+        let mut cfg = MessagesModelConfig::new(format!("{base}/v1/messages"), None);
+        cfg.max_retries = 2;
+        let provider = MessagesModelProvider::new(cfg).expect("messages provider");
+        let ok = provider
+            .invoke(&make_req(5_000))
+            .expect("429 + drop recovers within 2 retries");
+        srv.join().expect("server joins");
+        assert_eq!(ok.record.outcome, CallOutcome::Success);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
+    {
+        let (base, hits, srv) = spawn_fault_injection_server(vec![FaultScriptStep::RawHttp {
+            status_line: "429 Too Many Requests",
+            extra_headers: vec![("Retry-After", "60")],
+            body: "slow down".to_owned(),
+        }]);
+        let mut cfg = MessagesModelConfig::new(format!("{base}/v1/messages"), None);
+        cfg.max_retries = 3;
+        let provider = MessagesModelProvider::new(cfg).expect("messages provider");
         let t0 = Instant::now();
         let err = provider
             .invoke(&make_req(200))

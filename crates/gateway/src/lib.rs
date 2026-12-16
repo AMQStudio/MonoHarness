@@ -37,6 +37,7 @@ pub mod runlog;
 pub mod runtime;
 pub mod seams;
 pub mod secrets;
+pub mod skills;
 pub mod souls;
 pub mod supervisor;
 pub mod sync_util;
@@ -60,10 +61,10 @@ pub use clock::{Clock, ClockTimeout, SystemClock, VirtualClock, run_with_clock_t
 pub use commands::{CommandOutcome, CommandRegistry, CommandSpec};
 pub use concierge::{
     CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_INTERACTION_REQUEST, CAP_PEOPLE_MANAGE,
-    CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_SCHEDULE_MANAGE,
-    CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID,
-    CONCIERGE_PLACE_ID, ConciergeBody, concierge_capabilities, execute_concierge_action,
-    list_persisted_schedules,
+    CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE,
+    CAP_SCHEDULE_MANAGE, CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE,
+    CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, ConciergeBody,
+    concierge_capabilities, execute_concierge_action, list_persisted_schedules,
 };
 pub use config::{
     BodyPluginConfig, BodyTransportConfig, CONFIG_FILENAME, CURRENT_CONFIG_VERSION, ConfigError,
@@ -107,7 +108,8 @@ pub use marketplace::{
     MarketplaceError, OFFICIAL_CATALOG_JSON, OFFICIAL_CATALOG_SCHEMA_VERSION,
     OFFICIAL_PLUGIN_RELEASE_REPOS, OfficialCatalog, OfficialCatalogEntry, RequestedAccess,
     SUPPORTED_RELEASE_TARGETS, VerificationStatus, Waist2Compatibility, current_release_target,
-    looks_like_github_target, official_catalog, official_release_repo, parse_github_repo_spec,
+    looks_like_github_target, official_catalog, official_plugin_icon_svg, official_release_repo,
+    parse_github_repo_spec,
     parse_sha256sums_entry, release_target_for_platform, verify_bytes_with_sha256sums,
 };
 pub use notices::{
@@ -120,14 +122,14 @@ pub use owner::{
 };
 pub use plugin_presets::{
     PluginPreset, PluginTier, all_plugin_presets, discover_builtin_binary,
-    discover_builtin_binary_by_id, find_plugin_preset, known_plugin_preset_ids,
-    resolve_builtin_command,
+    discover_builtin_binary_by_id, discover_plugin_command_on_disk, find_plugin_preset,
+    known_plugin_preset_ids, resolve_builtin_command,
 };
 pub use plugins::{
-    AssistantScope, ENV_BODY_STATE_DIR, ENV_PLUGIN_CONFIG, ENV_PLUGIN_STATE_DIR, ENV_RBAC_ENABLED,
-    MAX_ICON_SVG_BYTES, PluginBootPlan, PluginConfigField, PluginEnvContext, PluginIconResolution,
-    PluginManifest, PluginStartupReport, PluginUiContribution, PluginUiContributions,
-    PluginVisualMetadata, SkippedPlugin, build_plugin_env, default_plugin_candidate_dirs,
+    AssistantScope, CapabilityUiMeta, ENV_BODY_STATE_DIR, ENV_PLUGIN_CONFIG, ENV_PLUGIN_STATE_DIR,
+    ENV_RBAC_ENABLED, MAX_ICON_SVG_BYTES, PluginBootPlan, PluginConfigField, PluginEnvContext,
+    PluginIconResolution, PluginManifest, PluginStartupReport, PluginUiContribution,
+    PluginUiContributions, PluginVisualMetadata, SkippedPlugin, build_plugin_env, default_plugin_candidate_dirs,
     load_plugin_manifest, load_plugin_manifest_from_dirs, load_plugin_ui_contributions,
     parse_plugin_manifest, parse_plugin_metadata_json, parse_plugin_ui_contributions,
     resolve_plugin_boot_order, resolve_plugin_display_name, resolve_plugin_icon_from_dirs,

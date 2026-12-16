@@ -468,6 +468,7 @@ fn hard_forget_scrubs_all_files_zero_residue_and_no_resurrection() {
         byte_len: 1024,
         expires_at_ms: Time::from_millis(99_000),
         embed_model_ver: "egemma2-256".to_owned(),
+        filename: None,
     });
     let id_secret_in_shard = store.append(rec1).unwrap();
 

@@ -165,7 +165,7 @@ pub fn resolve_place_plugin(
 /// Valve configuration the CLI, TUI, and admin methods derive from the gateway config.
 #[must_use]
 pub fn build_valve_config(cfg: &GatewayConfig) -> ValveConfig {
-    ValveConfig {
+    let mut out = ValveConfig {
         mode: match cfg.valve.mode.as_str() {
             "partial" => ValveMode::Partial,
             "off" => ValveMode::Off,
@@ -184,7 +184,14 @@ pub fn build_valve_config(cfg: &GatewayConfig) -> ValveConfig {
         rbac: cfg.rbac.clone(),
         guest_access: cfg.valve.guest_access,
         ..ValveConfig::default()
+    };
+    if let Some(h) = cfg.valve.quiet_start_hour() {
+        out.quiet_start_hour = h;
     }
+    if let Some(h) = cfg.valve.quiet_end_hour() {
+        out.quiet_end_hour = h;
+    }
+    out
 }
 
 /// Builds the initial [`monoharness_valve::ValveSnapshot`] for `cfg`, seeding the owner actor,

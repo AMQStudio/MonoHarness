@@ -150,8 +150,11 @@ describe("chat streaming + attachments", () => {
     await screen.findByText("Welcome");
     fireEvent.click(screen.getByRole("button", { name: /More actions: Mono/i }));
     fireEvent.click(screen.getByRole("menuitem", { name: /New chat with this assistant: Mono/i }));
-    fireEvent.click(await screen.findByText("Run a tool and show the receipt"));
-    expect(await screen.findByText(/You said: Run a tool/i, undefined, { timeout: 5000 })).toBeInTheDocument();
+    fireEvent.click(await screen.findByText("Create an interactive architecture diagram in Workspace"));
+    const input = screen.getByRole("textbox");
+    expect((input as HTMLTextAreaElement).value).toBe("Create an interactive architecture diagram in Workspace");
+    fireEvent.click(screen.getByRole("button", { name: /Send message/i }));
+    expect(await screen.findByText(/You said: Create an interactive architecture diagram/i, undefined, { timeout: 5000 })).toBeInTheDocument();
     const thinking = screen.getByTestId("reasoning-block");
     expect(thinking).toBeInTheDocument();
     fireEvent.click(thinking.querySelector("button") as HTMLElement);
@@ -233,9 +236,9 @@ describe("approvals drawer", () => {
   it("renders the agent's natural human_prompt and soul_name as the headline, keeping H_act in technical details", async () => {
     renderApp();
     fireEvent.click(await screen.findByRole("button", { name: /Approvals/i }));
+    const dialog = await screen.findByRole("dialog", { name: /Approvals/i });
     const prompt = "May I write the project summary to notes.md?";
-    const headline = await screen.findByText(prompt);
-    const dialog = screen.getByRole("dialog", { name: /Approvals/i });
+    const headline = await within(dialog).findByText(prompt);
     expect(within(dialog).getByText("Mono")).toBeInTheDocument();
     expect(within(dialog).getByText("R2")).toBeInTheDocument();
     expect(headline.closest("details")).toBeNull();
@@ -253,7 +256,8 @@ describe("approvals drawer", () => {
   it("falls back to a natural permission question when a legacy approval has no human_prompt", async () => {
     renderApp();
     fireEvent.click(await screen.findByRole("button", { name: /Approvals/i }));
-    await screen.findByText("May I write the project summary to notes.md?");
+    const dialog = await screen.findByRole("dialog", { name: /Approvals/i });
+    await within(dialog).findByText("May I write the project summary to notes.md?");
     act(() => {
       useStore.setState({
         approvals: [
@@ -270,7 +274,6 @@ describe("approvals drawer", () => {
         ],
       });
     });
-    const dialog = screen.getByRole("dialog", { name: /Approvals/i });
     expect(await within(dialog).findByText("May Mono run workspace.write?")).toBeInTheDocument();
   });
 });

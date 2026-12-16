@@ -75,6 +75,8 @@ pub struct AttachmentHandle {
     pub byte_len: u64,
     pub expires_at_ms: Time,
     pub embed_model_ver: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
 }
 
 /// 10-element structural acoustic/prosody slot `f_modal` (`R-37`, zero emotion labels).
