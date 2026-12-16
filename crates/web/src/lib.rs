@@ -50,6 +50,9 @@ pub struct AppState {
     pub turns: Arc<turn_registry::ActiveTurnRegistry>,
     /// Tracks providers for which automatic initial model discovery has been attempted.
     pub provider_discovery_attempted: Arc<Mutex<std::collections::BTreeSet<String>>>,
+    /// Approvals observed as expired or settled/unknown by the runtime so they
+    /// are never re-surfaced by `GET /api/approvals`.
+    pub stale_approvals: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 impl AppState {
@@ -95,6 +98,7 @@ impl AppState {
             attachment_meta: Arc::new(Mutex::new(BTreeMap::new())),
             turns: Arc::new(turn_registry::ActiveTurnRegistry::with_data_dir(&data_dir)),
             provider_discovery_attempted: Arc::new(Mutex::new(std::collections::BTreeSet::new())),
+            stale_approvals: Arc::new(Mutex::new(std::collections::HashSet::new())),
         }
     }
 }

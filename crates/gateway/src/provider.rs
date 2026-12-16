@@ -1501,15 +1501,27 @@ impl GatewayModelExecutor {
 
     /// Hot-reloads non-secret prompt-rendering metadata (timezone, person names, roles, plugin labels).
     pub(crate) fn reload_render_config(&self, config: &GatewayConfig) {
-        *self.render_cfg.write_unpoisoned("render cfg lock") =
-            RenderRuntimeConfig::from_config(config);
+        let mut next = RenderRuntimeConfig::from_config(config);
+        let mut guard = self.render_cfg.write_unpoisoned("render cfg lock");
+        if next.model_cache_dir.is_none() {
+            next.model_cache_dir = guard.model_cache_dir.clone();
+        }
+        *guard = next;
     }
 
     /// Registers or updates a non-default soul's prompt-rendering metadata.
     pub(crate) fn set_soul_render_config(&self, soul_id: &str, config: &GatewayConfig) {
+        let mut next = RenderRuntimeConfig::from_config(config);
+        if next.model_cache_dir.is_none() {
+            next.model_cache_dir = self
+                .render_cfg
+                .read_unpoisoned("render cfg lock")
+                .model_cache_dir
+                .clone();
+        }
         self.soul_render_cfgs
             .write_unpoisoned("soul render cfg lock")
-            .insert(soul_id.to_owned(), RenderRuntimeConfig::from_config(config));
+            .insert(soul_id.to_owned(), next);
     }
 
     /// Evicts a non-default soul's cached prompt-rendering metadata.
@@ -3347,6 +3359,63 @@ mod tests {
             "custom-relay",
             "meta/muse-ember-1.1:free"
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reload_render_config_preserves_model_cache_dir_when_data_dir_omitted() {
+        let dir = std::env::temp_dir().join(format!(
+            "monoharness-reload-cache-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let cache_dir = dir.join("cache").join("models");
+        std::fs::create_dir_all(&cache_dir).expect("temp cache dir");
+        std::fs::write(
+            cache_dir.join("monosaas-relay.json"),
+            r#"{"models":[{"id":"meta/muse-ember-1.1:free","supports_reasoning":true}],"fetched_at_ms":1}"#,
+        )
+        .expect("write model list fixture");
+
+        let cfg = GatewayConfig {
+            data_dir: Some(dir.clone()),
+            ..GatewayConfig::default()
+        };
+        let clock = Arc::new(crate::SystemClock::new());
+        let exec = GatewayModelExecutor::with_routes(
+            test_routes("meta/muse-ember-1.1:free"),
+            &cfg,
+            DailyBudgetTracker::new(clock.now(), 0),
+            crate::DiagnosticSink::new(&ProviderSecrets::default()),
+            crate::CueRecorder::new(),
+            clock,
+        );
+
+        let mut reloaded_cfg = GatewayConfig {
+            data_dir: None,
+            ..GatewayConfig::default()
+        };
+        reloaded_cfg.soul.timezone = "Asia/Jakarta".to_owned();
+        exec.reload_render_config(&reloaded_cfg);
+
+        let guard = exec.render_cfg.read_unpoisoned("render cfg lock");
+        assert_eq!(guard.soul_timezone, "Asia/Jakarta");
+        assert_eq!(guard.model_cache_dir.as_deref(), Some(cache_dir.as_path()));
+        assert!(
+            cached_model_supports_reasoning(
+                guard.model_cache_dir.as_deref(),
+                "scripted",
+                "meta/muse-ember-1.1:free"
+            ) || cached_model_supports_reasoning(
+                guard.model_cache_dir.as_deref(),
+                "monosaas-relay",
+                "meta/muse-ember-1.1:free"
+            )
+        );
+        drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

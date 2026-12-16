@@ -761,3 +761,159 @@ async fn model_switch_through_config_apply_applies_live_without_a_hook_warning()
     );
     env.rt.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn config_apply_preserves_cli_data_dir_and_model_cache_dir_reasoning_eligibility() {
+    let sse_chat =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"acts\\\":[]}\"}}]}\n\ndata: [DONE]\n\n";
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let seen: Seen = Arc::default();
+    let seen_bg = Arc::clone(&seen);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let seen = Arc::clone(&seen_bg);
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut headers = Vec::new();
+                let mut len = 0usize;
+                loop {
+                    let mut h = String::new();
+                    reader.read_line(&mut h).expect("hdr");
+                    let h = h.trim_end().to_owned();
+                    if h.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = h.split_once(':') {
+                        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_owned());
+                        if k == "content-length" {
+                            len = v.parse().unwrap_or(0);
+                        }
+                        headers.push((k, v));
+                    }
+                }
+                let mut body = vec![0u8; len];
+                reader.read_exact(&mut body).expect("body");
+                seen.lock().expect("lock").push((
+                    line.trim().to_owned(),
+                    headers,
+                    String::from_utf8_lossy(&body).into_owned(),
+                ));
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse_chat}",
+                    sse_chat.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            });
+        }
+    });
+
+    let dir = test_dir();
+    let text = config_text(&format!("http://{addr}"), "alpha", "");
+    let config_path = dir.path().join("monoharness.toml");
+    std::fs::write(&config_path, &text).unwrap();
+
+    // Seed model discovery cache marking `alpha` as reasoning-capable.
+    let cache_dir = dir.path().join("cache").join("models");
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    std::fs::write(
+        cache_dir.join("ollama.json"),
+        r#"{"models":[{"id":"alpha","supports_reasoning":true}],"fetched_at_ms":1}"#,
+    )
+    .unwrap();
+
+    // Emulate CLI `--data-dir`: `monoharness.toml` omits `data_dir`, while boot sets `cfg.data_dir`.
+    let mut cfg = parse(&text);
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let secrets = ProviderSecrets::default();
+    let rt = GatewayRuntime::start(
+        cfg.clone(),
+        &secrets,
+        || Ok(MemStore::new()),
+        CoreConfig::default(),
+        NoopDoors,
+        GatewayOptions {
+            clock: Arc::new(SystemClock::new()),
+            provider: None,
+            diagnostics: DiagnosticSink::new(&secrets),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+    let log = RunLog::new(
+        Arc::clone(handle.clock()),
+        handle.diagnostics().clone(),
+        None,
+    );
+    let sup = PluginSupervisor::new(
+        handle.clone(),
+        PluginEnvContext {
+            config_dir: None,
+            data_dir: Some(dir.path().to_path_buf()),
+            rbac_enabled: false,
+            plugin_env: Default::default(),
+        },
+        Arc::new(SystemClock::new()),
+        log.clone(),
+        RestartPolicy::default(),
+        vec![],
+    );
+    let owner = Arc::new(GatewayOwner::new(OwnerParams {
+        handle: handle.clone(),
+        supervisor: sup,
+        runlog: log,
+        mode: OwnerMode::Serve,
+        config: cfg,
+        config_path,
+        secrets_path: dir.path().join("secrets.toml"),
+        data_dir: dir.path().to_path_buf(),
+        owner_actor: ActorId::new("per_owner"),
+    }));
+
+    // Trigger live config reload via `PATCH /api/config` equivalent (`soul.timezone`).
+    let report = owner
+        .config_apply(&json!({ "soul": { "timezone": "Asia/Jakarta" } }))
+        .await
+        .expect("config_apply");
+    assert!(
+        !report.restart_required.iter().any(|k| k == "data_dir"),
+        "spurious restart_required for CLI data_dir: {:?}",
+        report.restart_required
+    );
+    assert_eq!(
+        owner.config_snapshot().data_dir.as_deref(),
+        Some(dir.path())
+    );
+
+    // Subscribe to PreviewHub and run a `web:soul:1` turn; `stream` MUST stay `true`.
+    let _rx = handle.preview().subscribe();
+    let mut p = percept("hello after timezone patch");
+    p.place = PlaceId::new("web:soul:1");
+    let _ = handle
+        .submit_and_wait(monoharness_core::Input::Percept(Box::new(p)))
+        .await
+        .expect("submit percept");
+    wait_until("streaming model request seen", || {
+        !seen.lock().unwrap().is_empty()
+    })
+    .await;
+
+    let first_body = seen.lock().unwrap()[0].2.clone();
+    let req_body: Value = serde_json::from_str(&first_body).expect("request json");
+    assert_eq!(
+        req_body["stream"],
+        json!(true),
+        "config_apply wiped model_cache_dir and silently forced stream=false: {req_body}"
+    );
+    rt.shutdown().await;
+}

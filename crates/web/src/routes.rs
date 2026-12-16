@@ -416,7 +416,7 @@ fn readiness_status(state: &AppState) -> ReadinessStatus {
 }
 
 pub async fn status_handler(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let pending = all_pending_approvals(&s.owner).await.map_or(0, |v| v.len());
+    let pending = all_pending_approvals(&s).await.map_or(0, |v| v.len());
     let csrf_token = headers
         .get(header::COOKIE)
         .and_then(|v| session_cookie(v.to_str().ok()))
@@ -3449,8 +3449,9 @@ fn approval_human_prompt(canonical_payload_utf8: &str) -> Option<String> {
 }
 
 async fn all_pending_approvals(
-    owner: &GatewayOwner,
+    state: &AppState,
 ) -> Result<Vec<monoharness_gateway::governance::PendingApprovalEntry>, AdminError> {
+    let owner = &state.owner;
     let mut entries = owner.approvals_pending().await?;
     let mut seen: std::collections::HashSet<String> =
         entries.iter().map(|e| e.action_id.clone()).collect();
@@ -3475,6 +3476,29 @@ async fn all_pending_approvals(
             }
         }
     }
+    let now_ms = owner.handle().clock().now().as_millis();
+    let live_ids: Option<std::collections::HashSet<String>> = owner
+        .handle()
+        .live_pending_approval_ids()
+        .await
+        .map(|ids| ids.into_iter().collect());
+    let stale_ids = state
+        .stale_approvals
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    entries.retain(|e| {
+        if stale_ids.contains(&e.action_id) {
+            return false;
+        }
+        if e.expires_at_ms > 0 && now_ms > e.expires_at_ms {
+            return false;
+        }
+        if let Some(ref live) = live_ids {
+            return live.contains(&e.action_id);
+        }
+        true
+    });
     Ok(entries)
 }
 
@@ -3496,7 +3520,7 @@ fn parse_approval_decision(body: &Value) -> Result<bool, &'static str> {
 }
 
 pub async fn approvals_list_handler(State(s): State<AppState>) -> Response {
-    match all_pending_approvals(&s.owner).await {
+    match all_pending_approvals(&s).await {
         Ok(entries) => {
             let list: Vec<Value> = entries
                 .iter()
@@ -3530,7 +3554,7 @@ pub async fn approval_resolve_handler(
         Ok(v) => v,
         Err(code) => return err_json(StatusCode::BAD_REQUEST, code),
     };
-    let entries = match all_pending_approvals(&s.owner).await {
+    let entries = match all_pending_approvals(&s).await {
         Ok(v) => v,
         Err(e) => return admin_err(&e),
     };
@@ -3589,7 +3613,17 @@ pub async fn approval_resolve_handler(
             }));
             ok_json(v)
         }
-        Err(e) => admin_err(&e),
+        Err(e) => {
+            if e.message.contains("unknown_or_settled_action") || e.message.contains("expired_ttl")
+            {
+                s.stale_approvals
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .insert(id);
+                return err_code_json(StatusCode::GONE, "approval_stale", &e.message);
+            }
+            admin_err(&e)
+        }
     }
 }
 

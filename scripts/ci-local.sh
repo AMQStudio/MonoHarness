@@ -8,7 +8,10 @@
 #   bash scripts/ci-local.sh            # Full CI (all required GitHub Actions jobs)
 #   bash scripts/ci-local.sh --fast     # Fast pre-commit checks (arch, security, rustfmt, web TZ=UTC + Sonar guard, clippy)
 #   bash scripts/ci-local.sh --all      # Full CI + Desloppify (Web SPA & Rust)
-#   bash scripts/ci-local.sh --job <id> # Single job: arch|security|quality|web|rust|conformance|e2e|desloppify|sonar|codeql
+#   bash scripts/ci-local.sh --parity   # Full CI + MonoSaaS Production-Parity Playwright E2E
+#   bash scripts/ci-local.sh --deep     # State-machine proptest + mutation tests + combinatorial/chaos
+#   bash scripts/ci-local.sh --release  # Full CI + OpenSpec strict + Production-Parity + strict report gate
+#   bash scripts/ci-local.sh --job <id> # Single job: arch|security|quality|web|rust|conformance|e2e|desloppify|parity|deep|release|sonar|codeql
 #   bash scripts/ci-local.sh --sonar    # Also run sonar-scanner when installed and SONAR_TOKEN is set
 #   bash scripts/ci-local.sh --codeql   # Also run codeql CLI analysis when installed
 
@@ -42,6 +45,18 @@ while [[ $# -gt 0 ]]; do
       ;;
     --all)
       MODE="all"
+      shift
+      ;;
+    --parity)
+      MODE="parity"
+      shift
+      ;;
+    --deep)
+      MODE="deep"
+      shift
+      ;;
+    --release)
+      MODE="release"
       shift
       ;;
     --sonar)
@@ -297,6 +312,54 @@ run_codeql() {
   codeql database analyze "$db_dir" --format=sarif-latest --output="$db_dir/results.sarif"
 }
 
+run_parity() {
+  step_banner "Production-Parity Gate (MonoSaaS frozen + contracts + Podman + Playwright)"
+  local saas_dir="$ROOT_DIR/../MonoSaaS"
+  if [[ ! -f "$saas_dir/scripts/ci-local.sh" ]]; then
+    echo "ERROR: ../MonoSaaS/scripts/ci-local.sh not found for --parity." >&2
+    exit 1
+  fi
+  bash "$saas_dir/scripts/ci-local.sh" --parity
+}
+
+run_deep() {
+  step_banner "Deep Verification (proptest + cargo-mutants + MonoSaaS combinatorial/chaos)"
+  require_cmd cargo
+  cargo test -p monoharness-web --test turn_state_machine_proptest
+  if [[ -x "$ROOT_DIR/qa/mutation/run-mutants.sh" ]]; then
+    if command -v cargo-mutants >/dev/null 2>&1 || [[ "${CI_RUN_MUTANTS:-0}" == "1" ]]; then
+      bash "$ROOT_DIR/qa/mutation/run-mutants.sh"
+    else
+      echo "[ci-local] Skipping cargo-mutants (not installed; set CI_RUN_MUTANTS=1 or install cargo-mutants)."
+    fi
+  fi
+  local saas_dir="$ROOT_DIR/../MonoSaaS"
+  if [[ -f "$saas_dir/scripts/ci-local.sh" ]]; then
+    bash "$saas_dir/scripts/ci-local.sh" --deep
+  fi
+}
+
+run_release() {
+  step_banner "Release Gate (MonoHarness full + OpenSpec strict + MonoSaaS --release)"
+  run_arch
+  run_security
+  run_quality
+  run_web
+  run_clippy
+  run_rust_tests
+  run_conformance
+  run_e2e
+  if command -v openspec >/dev/null 2>&1; then
+    openspec validate --specs --strict
+  else
+    npm exec --yes --package=@fission-ai/openspec@2.2.0 -- openspec validate --specs --strict --no-interactive
+  fi
+  local saas_dir="$ROOT_DIR/../MonoSaaS"
+  if [[ -f "$saas_dir/scripts/ci-local.sh" ]]; then
+    bash "$saas_dir/scripts/ci-local.sh" --release
+  fi
+}
+
 case "$MODE" in
   fast)
     run_arch
@@ -326,6 +389,23 @@ case "$MODE" in
     run_e2e
     run_desloppify
     ;;
+  parity)
+    run_arch
+    run_security
+    run_quality
+    run_web
+    run_clippy
+    run_rust_tests
+    run_conformance
+    run_e2e
+    run_parity
+    ;;
+  deep)
+    run_deep
+    ;;
+  release)
+    run_release
+    ;;
   single)
     case "$SINGLE_JOB" in
       arch) run_arch ;;
@@ -339,6 +419,9 @@ case "$MODE" in
       conformance) run_conformance ;;
       e2e) run_e2e ;;
       desloppify) run_desloppify ;;
+      parity) run_parity ;;
+      deep) run_deep ;;
+      release) run_release ;;
       sonar) run_sonar ;;
       codeql) run_codeql ;;
       *)

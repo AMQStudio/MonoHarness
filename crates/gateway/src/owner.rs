@@ -2883,12 +2883,18 @@ impl GatewayOwner {
 
     async fn reload_from_parsed(
         &self,
-        new_cfg: GatewayConfig,
+        mut new_cfg: GatewayConfig,
         secrets: Option<ProviderSecrets>,
         secrets_changed: bool,
         verb: &str,
     ) -> Result<ReloadReport, AdminError> {
         let old = self.config_snapshot();
+        // Preserve CLI/boot-supplied `data_dir` when `monoharness.toml` omits it so
+        // live config reloads neither warn `restart required for: data_dir` nor
+        // wipe `model_cache_dir` in `RenderRuntimeConfig`.
+        if new_cfg.data_dir.is_none() && old.data_dir.is_some() {
+            new_cfg.data_dir = old.data_dir.clone();
+        }
         let mut report = ReloadReport {
             restart_required: crate::config_schema::restart_required_keys(&old, &new_cfg),
             ..ReloadReport::default()
