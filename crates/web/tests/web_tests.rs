@@ -1285,6 +1285,7 @@ fn register_fake_workspace_body(owner: Arc<GatewayOwner>) {
             "artifact.pin",
             "artifact.delete",
             "workspace.stage_blob",
+            "workspace.read_binary",
         ],
     );
 }
@@ -2199,6 +2200,103 @@ enabled = true
         retry_body.contains("recovered reply") || retry_body.contains(r#""ok":true"#),
         "retry should recover cleanly: {retry_body}"
     );
+
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn workspace_file_endpoint_supports_range_streaming_and_download() {
+    let env = boot().await;
+    register_fake_workspace_body(Arc::clone(&env.state.owner));
+
+    // 1. Full response -> 200 OK with inline disposition and Accept-Ranges: bytes
+    let r = json_req(
+        "GET",
+        "/api/workspace/file?path=videos%2Fdemo.mp4",
+        &json!({}),
+        &env,
+        false,
+    );
+    let (status, headers, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, "0123456789abcdef0123456789abcdef");
+    assert_eq!(
+        headers.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("video/mp4")
+    );
+    assert_eq!(
+        headers.get("accept-ranges").and_then(|v| v.to_str().ok()),
+        Some("bytes")
+    );
+    assert_eq!(
+        headers
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok()),
+        Some("inline; filename=\"demo.mp4\"")
+    );
+
+    // 2. Single byte range -> 206 Partial Content
+    let mut r = json_req(
+        "GET",
+        "/api/workspace/file?path=videos%2Fdemo.mp4",
+        &json!({}),
+        &env,
+        false,
+    );
+    r.headers_mut()
+        .insert("range", "bytes=0-15".parse().expect("range header"));
+    let (status, headers, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT, "{body}");
+    assert_eq!(body, "0123456789abcdef");
+    assert_eq!(
+        headers.get("content-range").and_then(|v| v.to_str().ok()),
+        Some("bytes 0-15/32")
+    );
+
+    // 3. Invalid range -> 416 Range Not Satisfiable
+    let mut r = json_req(
+        "GET",
+        "/api/workspace/file?path=videos%2Fdemo.mp4",
+        &json!({}),
+        &env,
+        false,
+    );
+    r.headers_mut()
+        .insert("range", "bytes=999-1200".parse().expect("range header"));
+    let (status, headers, _) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        headers.get("content-range").and_then(|v| v.to_str().ok()),
+        Some("bytes */32")
+    );
+
+    // 4. download=1 -> Content-Disposition: attachment
+    let r = json_req(
+        "GET",
+        "/api/workspace/file?path=videos%2Fdemo.mp4&download=1",
+        &json!({}),
+        &env,
+        false,
+    );
+    let (status, headers, _) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok()),
+        Some("attachment; filename=\"demo.mp4\"")
+    );
+
+    // 5. Missing file -> 404
+    let r = json_req(
+        "GET",
+        "/api/workspace/file?path=missing.bin",
+        &json!({}),
+        &env,
+        false,
+    );
+    let (status, _, _) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     drop(env.rt);
 }

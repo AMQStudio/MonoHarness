@@ -131,6 +131,25 @@ describe("token pacer", () => {
     expect(patches).toBeLessThan(20);
     expect(patches).toBeGreaterThanOrEqual(1);
   });
+
+  it("joins reasoning chunks with sentence boundary spacing while preserving versions and URLs", async () => {
+    streamImpl = () => eventsOf([
+      { type: "reasoning", text: "Check v1." },
+      { type: "reasoning", text: "0 in app." },
+      { type: "reasoning", text: "tsx." },
+      { type: "reasoning", text: "Next visit https://docs." },
+      { type: "reasoning", text: "amqs.net." },
+      { type: "reasoning", text: "Then reply." },
+      { type: "delta", text: "Ready." },
+      { type: "done" },
+    ]);
+    installFakeClient();
+    await useStore.getState().sendMessage("hello");
+    const assistant = useStore.getState().messages.find((m) => m.role === "assistant");
+    expect(assistant?.reasoning).toBe(
+      "Check v1.0 in app.tsx. Next visit https://docs.amqs.net. Then reply.",
+    );
+  });
 });
 
 describe("transient 401 retry", () => {

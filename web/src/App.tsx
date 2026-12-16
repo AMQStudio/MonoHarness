@@ -23,6 +23,7 @@ export default function App({
   hideSetupWizard = false,
   hideAuthGate = false,
   visibleSettingsTabs,
+  deploymentMode = "local",
   sidebarHeaderActionsSlot,
   sidebarFooterSlot,
   settingsHeaderSlot,
@@ -36,6 +37,11 @@ export default function App({
   const auth = useStore((s) => s.auth);
   const activePluginPanel = useStore((s) => s.activePluginPanel);
   const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
+  const setDeploymentMode = useStore((s) => s.setDeploymentMode);
+
+  useEffect(() => {
+    setDeploymentMode(deploymentMode);
+  }, [deploymentMode, setDeploymentMode]);
 
   useEffect(() => {
     void useStore.getState().init();
@@ -107,7 +113,7 @@ export default function App({
         </Suspense>
       </div>
       <Suspense fallback={null}>
-        <ScopedSettings visibleTabs={visibleSettingsTabs} headerSlot={settingsHeaderSlot} />
+        <ScopedSettings visibleTabs={visibleSettingsTabs} headerSlot={settingsHeaderSlot} deploymentMode={deploymentMode} />
         <ApprovalsDrawer />
         <DelegationsDrawer />
         <QuickSearch />

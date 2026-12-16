@@ -37,28 +37,57 @@ export function buildSandboxedHtmlDoc(
   dark: boolean,
   autoResize = true,
 ): string {
+  const autoResizeStyle = autoResize
+    ? `<style>html,body{height:auto!important;min-height:0!important;}</style>`
+    : "";
   const resizeScript = autoResize
     ? `<script>
 (function(){
   var id = ${JSON.stringify(frameId)};
   function postHeight(){
     try {
-      var h = Math.max(document.documentElement ? document.documentElement.scrollHeight : 0, document.body ? document.body.scrollHeight : 0);
+      var body = document.body;
+      if (!body) return;
+      var cs = window.getComputedStyle ? window.getComputedStyle(body) : null;
+      var padBottom = cs ? (parseFloat(cs.paddingBottom) || 0) : 0;
+      var maxBottom = 0;
+      var children = body.children;
+      for (var i = 0; i < children.length; i++) {
+        var el = children[i];
+        var tag = el.tagName;
+        if (tag === "SCRIPT" || tag === "STYLE" || tag === "LINK") continue;
+        var rect = el.getBoundingClientRect();
+        if (rect.height > 0 || rect.width > 0) {
+          if (rect.bottom > maxBottom) maxBottom = rect.bottom;
+        }
+      }
+      var h = maxBottom > 0
+        ? Math.ceil(maxBottom + padBottom)
+        : Math.max(document.documentElement ? document.documentElement.scrollHeight : 0, body.scrollHeight || 0);
       if (h > 0) window.parent.postMessage({ type: "mono:diagram_height", id: id, height: h }, "*");
     } catch (e) {}
   }
   window.addEventListener("load", postHeight);
   if (typeof ResizeObserver !== "undefined") {
-    try { new ResizeObserver(postHeight).observe(document.documentElement); } catch (e) {}
+    try {
+      var ro = new ResizeObserver(postHeight);
+      if (document.body) ro.observe(document.body);
+      ro.observe(document.documentElement);
+    } catch (e) {}
   }
   setTimeout(postHeight, 60);
   setTimeout(postHeight, 250);
 })();
 </script>`
     : "";
-  const baseStyle = `<style>html,body{margin:0;padding:12px;min-height:100%;font-family:system-ui,-apple-system,sans-serif;background:${dark ? "#141413" : "#ffffff"};color:${dark ? "#faf9f6" : "#111111"};}</style>`;
+  const baseStyle = `<style>html,body{margin:0;padding:12px;${autoResize ? "height:auto;min-height:0;" : "min-height:100%;"}font-family:system-ui,-apple-system,sans-serif;background:${dark ? "#141413" : "#ffffff"};color:${dark ? "#faf9f6" : "#111111"};}</style>`;
   if (/<head[^>]*>/i.test(rawCode)) {
     let doc = rawCode.replace(/<head([^>]*)>/i, `<head$1>${INLINE_HTML_CSP}`);
+    if (autoResizeStyle) {
+      doc = /<\/head>/i.test(doc)
+        ? doc.replace(/<\/head>/i, `${autoResizeStyle}</head>`)
+        : `${autoResizeStyle}${doc}`;
+    }
     if (resizeScript) {
       doc = /<\/body>/i.test(doc)
         ? doc.replace(/<\/body>/i, `${resizeScript}</body>`)
@@ -67,9 +96,9 @@ export function buildSandboxedHtmlDoc(
     return doc;
   }
   if (/^\s*<!doctype|^\s*<html/i.test(rawCode)) {
-    return `${INLINE_HTML_CSP}${rawCode}${resizeScript}`;
+    return `${INLINE_HTML_CSP}${autoResizeStyle}${rawCode}${resizeScript}`;
   }
-  return `<!doctype html><html><head>${INLINE_HTML_CSP}${baseStyle}</head><body>${rawCode}${resizeScript}</body></html>`;
+  return `<!doctype html><html><head>${INLINE_HTML_CSP}${baseStyle}${autoResizeStyle}</head><body>${rawCode}${resizeScript}</body></html>`;
 }
 
 /**
@@ -90,7 +119,7 @@ export const SandboxedHtmlPreview = memo(function SandboxedHtmlPreview({
   className?: string;
 }) {
   const dark = useIsDark();
-  const [frameHeight, setFrameHeight] = useState(380);
+  const [frameHeight, setFrameHeight] = useState(240);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const reactId = useId();
   const frameId = useMemo(() => `mono-html-${reactId.replace(/[^a-zA-Z0-9_-]/g, "")}`, [reactId]);
@@ -102,7 +131,7 @@ export const SandboxedHtmlPreview = memo(function SandboxedHtmlPreview({
       if (!iframeRef.current?.contentWindow || ev.source !== iframeRef.current.contentWindow) return;
       const d = ev.data as { type?: string; id?: string; height?: number } | null;
       if (d?.type === "mono:diagram_height" && d.id === frameId && typeof d.height === "number" && Number.isFinite(d.height)) {
-        setFrameHeight(Math.min(840, Math.max(360, Math.ceil(d.height) + 12)));
+        setFrameHeight(Math.min(560, Math.max(160, Math.ceil(d.height) + 8)));
       }
     };
     window.addEventListener("message", onMsg);
@@ -122,7 +151,7 @@ export const SandboxedHtmlPreview = memo(function SandboxedHtmlPreview({
       sandbox="allow-scripts"
       referrerPolicy="no-referrer"
       srcDoc={srcDoc}
-      style={autoResize ? { height: frameHeight, minHeight: 360 } : undefined}
+      style={autoResize ? { height: frameHeight, minHeight: 160 } : undefined}
       className={cn("block w-full border-0 bg-canvas", className)}
     />
   );

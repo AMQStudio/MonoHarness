@@ -5,7 +5,8 @@ import { DICTS, type Dictionary } from "../i18n";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import type { UiMessage } from "../api/types";
 import { useStore } from "../store";
-import { cn } from "@/lib/utils";
+import { appendReasoningChunk, cn, normalizeReasoningSpacing } from "@/lib/utils";
+export { appendReasoningChunk };
 import { Button } from "./ui/button";
 
 function useT() {
@@ -218,7 +219,7 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
             className="overflow-hidden"
           >
             <div className="mt-1.5 space-y-2 border-l-2 border-border/70 pl-3 text-xs leading-relaxed text-mutedfg">
-              {message.reasoning ? <p className="whitespace-pre-wrap">{message.reasoning}</p> : null}
+              {message.reasoning ? <p className="whitespace-pre-wrap">{normalizeReasoningSpacing(message.reasoning)}</p> : null}
               {tools.map((tc) => (
                 <div key={tc.id} className="space-y-0.5">
                   <p className="flex items-center gap-1.5 font-medium text-fg2">

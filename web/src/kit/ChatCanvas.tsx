@@ -5,18 +5,21 @@ import {
 } from "@assistant-ui/react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  AlertCircle, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, Cpu, FileText, Flame, FolderOpen,
-  Gauge, HelpCircle, Image as ImageIcon, Loader2, Lock, Menu, MoreHorizontal, PanelRight, Paperclip, Plus, Puzzle, RotateCcw, Settings,
-  ShieldAlert, Sparkles, Square, Terminal, Trash2, X,
+  AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Box, Check, ChevronDown, ChevronRight, Cpu, Download, Eye, FileArchive, FileText, Film, Flame, FolderOpen,
+  Copy, Gauge, HelpCircle, Image as ImageIcon, Loader2, Lock, Menu, MoreHorizontal, Music, PanelRight, Paperclip, Pencil, Plus, Puzzle, RotateCcw, Settings,
+  Share2, ShieldAlert, Sparkles, Square, Table2, Terminal, Trash2, X,
 } from "lucide-react";
 import {
   createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type FC,
 } from "react";
-import { DICTS } from "../i18n";
+import { DICTS, type Dictionary } from "../i18n";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
 import { cn, displaySessionTitle, effortOptionsForModel, extractDiagramTitle, focusRing, formatBytes, modShiftHintCombo } from "../lib/utils";
+import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { useStore, workspaceSurfaceAvailable } from "../store";
-import type { Artifact, AttachmentInfo, UiMessage } from "../api/types";
+import { isMockApi } from "../api/client";
+import type { Artifact, AttachmentInfo, ToolCallInfo, UiMessage } from "../api/types";
+import { base64ToUint8Array, classifyPreviewKind } from "./UniversalFilePreview";
 import { MarkdownText } from "./assistant-ui/markdown-text";
 import { BrandSymbol } from "./Brand";
 import { BotAvatar } from "./BotAvatar";
@@ -34,7 +37,39 @@ function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
 }
 
-type ComposerPopoverKind = null | "add" | "model" | "effort" | "approval";
+type ComposerPopoverKind = null | "add" | "model" | "effort" | "approval" | "connectors";
+
+function friendlyManagedError(raw: UiMessage, t: Dictionary): string {
+  const msg = raw.error ?? "";
+  const lower = msg.toLowerCase();
+  if (raw.error_code === "provider_timeout" || /timed?\s?out/i.test(msg)) {
+    return t.errorTimedOut;
+  }
+  if (
+    raw.error_code === "rate_limited" ||
+    raw.error_upstream_status === 429 ||
+    lower.includes("rate limit") ||
+    lower.includes("rate_limit") ||
+    lower.includes("quota") ||
+    lower.includes("429")
+  ) {
+    return t.managedRateLimited;
+  }
+  if (
+    raw.error_code === "model_not_found" ||
+    lower.includes("ai providers") ||
+    lower.includes("not found at the provider") ||
+    lower.includes("configured model") ||
+    lower.includes("upstream") ||
+    lower.includes("provider") ||
+    lower.includes("http://") ||
+    lower.includes("https://") ||
+    msg.includes("{")
+  ) {
+    return t.managedModelUnavailable;
+  }
+  return msg || t.errorGeneric;
+}
 
 function parseDroppedArtifact(
   dt: DataTransfer | null | undefined,
@@ -252,12 +287,104 @@ function EffortSelect({
   );
 }
 
+/** Quick-toggle Connectors popover in the composer for managed mode. */
+function ConnectorsSelect({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const t = useT();
+  const api = useMonoApi();
+  const plugins = useStore((s) => s.plugins);
+  const loadPlugins = useStore((s) => s.loadPlugins);
+  const activeSoulId = useStore((s) => s.activeSoulId);
+  const setSettings = useStore((s) => s.setSettings);
+  const enabledCount = plugins.filter((p) => p.enabled).length;
+
+  return (
+    <div className="relative inline-flex items-center gap-1.5 text-[11px] text-mutedfg">
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={t.connectors}
+        data-testid="composer-connectors-button"
+        onClick={() => onOpenChange(!open)}
+        className={cn(focusRing, "inline-flex h-6 items-center gap-1.5 rounded-full border border-border bg-surface2 px-2 text-[11px] text-fg")}
+      >
+        <Puzzle className="size-3 shrink-0 text-fg2" aria-hidden="true" />
+        <span>{t.connectors}</span>
+        {plugins.length > 0 ? (
+          <span className="rounded-full bg-surface px-1.5 py-px font-mono text-[10px] text-mutedfg">
+            {enabledCount}/{plugins.length}
+          </span>
+        ) : null}
+        <ChevronDown className={cn("size-3 shrink-0 text-mutedfg transition-transform duration-150", open && "rotate-180")} aria-hidden="true" />
+      </button>
+      {open ? (
+        <div
+          role="menu"
+          aria-label={t.connectors}
+          data-testid="composer-connectors-popover"
+          className="mono-pop-in thin-scroll absolute bottom-full left-0 z-50 mb-1 max-h-72 w-64 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl"
+        >
+          {plugins.length === 0 ? (
+            <p className="px-2.5 py-2 text-xs text-mutedfg">{t.noConnectors}</p>
+          ) : (
+            plugins.map((p) => {
+              const displayName = getPluginDisplayName(p);
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={p.enabled}
+                  aria-label={displayName}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg2 transition-colors hover:bg-surface2 hover:text-fg"
+                  onClick={() => {
+                    void api.pluginAction(p.id, p.enabled ? "disable" : "enable").then(() => loadPlugins()).catch(() => undefined);
+                  }}
+                >
+                  <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={15} />
+                  <span className="min-w-0 flex-1 truncate font-medium text-fg">{displayName}</span>
+                  <span className="shrink-0 text-[10px] text-mutedfg">
+                    {p.enabled ? t.activeStatus : t.inactiveStatus}
+                  </span>
+                  {p.enabled ? <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" /> : null}
+                </button>
+              );
+            })
+          )}
+          <div className="my-1 border-t border-border" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-fg2 hover:bg-surface2 hover:text-fg"
+            onClick={() => {
+              onOpenChange(false);
+              setSettings(true, activeSoulId ?? "global", "plugins");
+            }}
+          >
+            <Settings className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>{t.manageConnectors}</span>
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 interface Actions {
   attachmentsByMessage: Record<string, AttachmentInfo[]>;
   messageById: Record<string, UiMessage>;
   isLastAssistant: (id: string) => boolean;
   onRegenerate: () => void;
+  onSwitchModel: () => void;
   onOpenCodeArtifact: (code: string, lang: string) => void;
+  onShareChat: () => void;
+  onEditSend: (text: string, attachments: AttachmentInfo[]) => void;
   running: boolean;
 }
 const ActionsCtx = createContext<Actions>({
@@ -265,13 +392,390 @@ const ActionsCtx = createContext<Actions>({
   messageById: {},
   isLastAssistant: () => false,
   onRegenerate: () => undefined,
+  onSwitchModel: () => undefined,
   onOpenCodeArtifact: () => undefined,
+  onShareChat: () => undefined,
+  onEditSend: () => undefined,
   running: false,
 });
 
+/** Clean Markdown transcript of a chat (attachment markers stripped, pending/empty turns skipped). */
+export function buildChatMarkdown(messages: readonly UiMessage[], assistantName: string, userName: string): string {
+  const blocks: string[] = [];
+  for (const m of messages) {
+    if (m.pending) continue;
+    const body = m.role === "user" ? extractAttachmentMarkers(m.text ?? "").text : (m.text ?? "");
+    if (!body.trim()) continue;
+    blocks.push(`**${m.role === "user" ? userName : assistantName}:**\n${body.trim()}`);
+  }
+  return blocks.join("\n\n");
+}
+
+function UserMessageActions({ text, onShare, onEdit, editDisabled }: { text: string; onShare: () => void; onEdit: () => void; editDisabled: boolean }) {
+  const t = useT();
+  const { isCopied, copyToClipboard } = useCopyToClipboard();
+  const btn = "inline-flex size-7 items-center justify-center rounded-full text-mutedfg transition-colors hover:bg-surface2 hover:text-fg";
+  return (
+    <div className="mt-1 flex justify-end gap-0.5" data-testid="user-message-actions">
+      {text.trim() ? (
+        <button type="button" className={btn} aria-label={isCopied ? t.copied : t.copyMessage} title={t.copyMessage} onClick={() => copyToClipboard(text)}>
+          {isCopied ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
+        </button>
+      ) : null}
+      <button type="button" className={cn(btn, editDisabled && "pointer-events-none opacity-40")} aria-label={t.editMessage} title={t.editMessage} disabled={editDisabled} onClick={onEdit}>
+        <Pencil className="size-3.5" aria-hidden="true" />
+      </button>
+      <button type="button" className={btn} aria-label={t.shareChat} title={t.shareChat} onClick={onShare}>
+        <Share2 className="size-3.5" aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
+export interface WorkspaceAssetRef {
+  path: string;
+  name: string;
+  ext: string;
+  mime?: string;
+  sizeBytes?: number;
+}
+
+const DELIVERABLE_ASSET_EXTS = new Set([
+  "mp4", "webm", "mov", "m4v", "mp3", "wav", "ogg", "m4a", "flac", "aac",
+  "png", "jpg", "jpeg", "gif", "webp", "avif", "svg",
+  "pdf", "docx", "pptx", "xlsx", "xls", "ods", "csv", "tsv",
+  "html", "obj", "stl", "gltf", "glb", "zip",
+]);
+
+function normalizeWorkspaceAssetPath(rawPath: string): string | null {
+  let cleaned = rawPath.trim();
+  if (!cleaned || cleaned.length > 320) return null;
+  if (cleaned.startsWith("./")) cleaned = cleaned.slice(2);
+  while (cleaned.startsWith("/")) cleaned = cleaned.slice(1);
+  if (!cleaned || cleaned.includes("..") || cleaned.includes("://") || cleaned.startsWith("data:") || cleaned.startsWith("mailto:")) {
+    return null;
+  }
+  if (/[\r\n<>]/.test(cleaned)) return null;
+  const name = cleaned.includes("/") ? cleaned.slice(cleaned.lastIndexOf("/") + 1) : cleaned;
+  const dotIdx = name.lastIndexOf(".");
+  if (dotIdx <= 0 || dotIdx === name.length - 1) return null;
+  const ext = name.slice(dotIdx + 1).toLowerCase();
+  if (!DELIVERABLE_ASSET_EXTS.has(ext)) return null;
+  return cleaned;
+}
+
+function scanDelimitedSpans(text: string, openDelim: string, closeDelim: string, out: string[]): void {
+  let pos = 0;
+  while (pos < text.length) {
+    const start = text.indexOf(openDelim, pos);
+    if (start < 0) break;
+    const valStart = start + openDelim.length;
+    const end = text.indexOf(closeDelim, valStart);
+    if (end < 0) break;
+    out.push(text.slice(valStart, end));
+    pos = end + closeDelim.length;
+  }
+}
+
+export function extractReferencedWorkspaceAssets(
+  text: string,
+  toolCalls?: readonly ToolCallInfo[],
+): WorkspaceAssetRef[] {
+  const byPath = new Map<string, WorkspaceAssetRef>();
+  const add = (rawPath: unknown, mime?: unknown, sizeBytes?: unknown) => {
+    if (typeof rawPath !== "string") return;
+    const norm = normalizeWorkspaceAssetPath(rawPath);
+    if (!norm) return;
+    const name = norm.includes("/") ? norm.slice(norm.lastIndexOf("/") + 1) : norm;
+    const ext = name.slice(name.lastIndexOf(".") + 1).toUpperCase();
+    const existing = byPath.get(norm);
+    const nextMime = typeof mime === "string" && mime ? mime : existing?.mime;
+    const nextSize = typeof sizeBytes === "number" && Number.isFinite(sizeBytes) ? sizeBytes : existing?.sizeBytes;
+    byPath.set(norm, { path: norm, name, ext, mime: nextMime, sizeBytes: nextSize });
+  };
+
+  const inspectObject = (val: unknown) => {
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        try {
+          inspectObject(JSON.parse(trimmed));
+          return;
+        } catch { /* fallback below */ }
+      }
+      return;
+    }
+    if (Array.isArray(val)) {
+      for (const item of val) inspectObject(item);
+      return;
+    }
+    if (!val || typeof val !== "object") return;
+    const obj = val as Record<string, unknown>;
+    const candidatePath = obj.staged_path ?? obj.output_path ?? obj.file_path ?? obj.path ?? obj.dest;
+    add(candidatePath, obj.mime ?? obj.mime_type, obj.size_bytes);
+    if (Array.isArray(obj.files)) inspectObject(obj.files);
+  };
+
+  for (const tc of toolCalls ?? []) {
+    if (tc.is_error) continue;
+    inspectObject(tc.result);
+    const lowerName = tc.name.toLowerCase();
+    if (
+      (lowerName.includes("write") || lowerName.includes("create") || lowerName.includes("save") || lowerName.includes("stage") || lowerName.includes("render") || lowerName.includes("export")) &&
+      !lowerName.includes("delete") &&
+      !lowerName.includes("remove")
+    ) {
+      inspectObject(tc.args);
+    }
+  }
+
+  if (text) {
+    const candidates: string[] = [];
+    scanDelimitedSpans(text, "path=\"", "\"", candidates);
+    scanDelimitedSpans(text, "`", "`", candidates);
+    scanDelimitedSpans(text, "](", ")", candidates);
+    for (const c of candidates) {
+      const clean = c.split(/\s+/)[0] ?? "";
+      add(clean);
+    }
+  }
+
+  return Array.from(byPath.values()).slice(0, 8);
+}
+
+function AssetIcon({ name, mime }: { name: string; mime?: string }) {
+  const kind = classifyPreviewKind(name, mime);
+  const ext = name.split(".").pop()?.toLowerCase() ?? "";
+  if (kind === "video") return <Film className="size-4 shrink-0 text-fg2" aria-hidden="true" />;
+  if (kind === "audio") return <Music className="size-4 shrink-0 text-fg2" aria-hidden="true" />;
+  if (kind === "image" || kind === "svg") return <ImageIcon className="size-4 shrink-0 text-fg2" aria-hidden="true" />;
+  if (kind === "model3d") return <Box className="size-4 shrink-0 text-fg2" aria-hidden="true" />;
+  if (kind === "csv" || kind === "spreadsheet") return <Table2 className="size-4 shrink-0 text-fg2" aria-hidden="true" />;
+  if (ext === "zip" || ext === "tar" || ext === "gz") return <FileArchive className="size-4 shrink-0 text-fg2" aria-hidden="true" />;
+  return <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />;
+}
+
+function InlineAssetCards({ assets }: { assets: WorkspaceAssetRef[] }) {
+  const t = useT();
+  const api = useMonoApi();
+  const activeSoulId = useStore((s) => s.activeSoulId);
+  const plugins = useStore((s) => s.plugins);
+  const openWorkspaceFilePreview = useStore((s) => s.openWorkspaceFilePreview);
+  const toast = useStore((s) => s.toast);
+  const [downloadingPath, setDownloadingPath] = useState<string | null>(null);
+  const workspacePluginId = useMemo(
+    () => plugins.find((p) => /^(plugin-|mono-)?workspace$/.test(p.id))?.id ?? "workspace",
+    [plugins],
+  );
+
+  async function downloadAsset(asset: WorkspaceAssetRef) {
+    if (!isMockApi() && typeof api.workspaceFileUrl === "function") {
+      const a = document.createElement("a");
+      a.href = api.workspaceFileUrl(asset.path, {
+        soulId: activeSoulId ?? undefined,
+        pluginId: workspacePluginId,
+        download: true,
+      });
+      a.download = asset.name;
+      a.click();
+      return;
+    }
+    setDownloadingPath(asset.path);
+    try {
+      const data = await api.workspaceReadBinary(asset.path, activeSoulId ?? undefined, workspacePluginId);
+      const bytes = base64ToUint8Array(data.content_base64);
+      const blob = new Blob([bytes], { type: data.mime || asset.mime || "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = asset.name;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    } finally {
+      setDownloadingPath((cur) => (cur === asset.path ? null : cur));
+    }
+  }
+
+  return (
+    <div className="mt-2.5 flex flex-wrap gap-2" data-testid="inline-asset-cards">
+      {assets.map((asset) => {
+        const parentDir = asset.path.includes("/") ? asset.path.slice(0, asset.path.lastIndexOf("/")) : "";
+        return (
+          <div
+            key={asset.path}
+            data-testid="inline-asset-card"
+            className="flex min-w-[240px] max-w-full flex-1 items-center gap-2.5 rounded-xl border border-border bg-surface2/60 px-3 py-2 sm:max-w-sm"
+          >
+            <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-surface">
+              <AssetIcon name={asset.name} mime={asset.mime} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-xs font-semibold text-fg" title={asset.path}>
+                  {asset.name}
+                </span>
+                <span className="shrink-0 rounded bg-surface px-1.5 py-px font-mono text-[10px] font-medium text-mutedfg">
+                  {asset.ext}
+                </span>
+              </div>
+              {parentDir || asset.sizeBytes != null ? (
+                <p className="truncate text-[11px] text-mutedfg">
+                  {parentDir}
+                  {parentDir && asset.sizeBytes != null ? " · " : ""}
+                  {asset.sizeBytes != null ? formatBytes(asset.sizeBytes) : ""}
+                </p>
+              ) : null}
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                aria-label={`${t.preview}: ${asset.name}`}
+                onClick={() => openWorkspaceFilePreview({ path: asset.path, name: asset.name, mime: asset.mime })}
+              >
+                <Eye className="size-3" aria-hidden="true" />
+                <span className="hidden sm:inline">{t.preview}</span>
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={downloadingPath === asset.path}
+                aria-label={`${t.download}: ${asset.name}`}
+                onClick={() => void downloadAsset(asset)}
+              >
+                {downloadingPath === asset.path ? (
+                  <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Download className="size-3" aria-hidden="true" />
+                )}
+                <span className="hidden sm:inline">{t.download}</span>
+              </Button>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Linear-time scan for `[attachment:<handle>]` markers (no regex, no backtracking). */
+export function extractAttachmentMarkers(text: string): { text: string; handles: string[] } {
+  const OPEN = "[attachment:";
+  const handles: string[] = [];
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const start = text.indexOf(OPEN, i);
+    if (start < 0) break;
+    const end = text.indexOf("]", start + OPEN.length);
+    if (end < 0) break;
+    const handle = text.slice(start + OPEN.length, end).trim();
+    out += text.slice(i, start);
+    if (handle && !handles.includes(handle)) handles.push(handle);
+    i = end + 1;
+  }
+  out += text.slice(i);
+  return { text: handles.length > 0 ? out.replace(/[ \t]+\n/g, "\n").trim() : text, handles };
+}
+
 const UserText: FC<TextMessagePartProps> = ({ text }) => (
-  <span className="whitespace-pre-wrap break-words">{text}</span>
+  <span className="whitespace-pre-wrap break-words">{extractAttachmentMarkers(text).text}</span>
 );
+
+function UserEditBox({ initial, onCancel, onSend }: { initial: string; onCancel: () => void; onSend: (text: string) => void }) {
+  const t = useT();
+  const [value, setValue] = useState(initial);
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => { ref.current?.focus(); }, []);
+  const submit = () => { if (value.trim()) onSend(value.trim()); };
+  return (
+    <div className="w-full min-w-[min(100%,18rem)] rounded-3xl border border-border bg-surface2 p-3" data-testid="user-edit-box">
+      <textarea
+        ref={ref}
+        value={value}
+        rows={Math.min(8, Math.max(2, value.split("\n").length))}
+        aria-label={t.editMessage}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); }
+          else if (e.key === "Escape") { e.preventDefault(); onCancel(); }
+        }}
+        className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-fg outline-none"
+      />
+      <div className="mt-2 flex justify-end gap-2">
+        <Button type="button" size="sm" variant="outline" onClick={onCancel}>{t.cancel}</Button>
+        <Button type="button" size="sm" disabled={!value.trim()} onClick={submit}>{t.send}</Button>
+      </div>
+    </div>
+  );
+}
+
+function UserAttachmentView({ att }: { att: AttachmentInfo }) {
+  const api = useMonoApi();
+  const t = useT();
+  const [failed, setFailed] = useState(false);
+  const [open, setOpen] = useState(false);
+  const src = att.url ?? api.attachmentUrl(att.handle);
+  const label = att.filename || att.handle;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+  if (att.kind === "file" || failed) {
+    return (
+      <a
+        href={src}
+        download={att.filename || undefined}
+        data-testid="user-attachment-file"
+        className="inline-flex max-w-64 items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-xs text-fg2 hover:bg-surface2"
+      >
+        <FileText className="size-3.5 shrink-0" aria-hidden="true" />
+        <span className="truncate">{label}</span>
+        <Download className="size-3 shrink-0" aria-hidden="true" />
+      </a>
+    );
+  }
+  return (
+    <>
+      <img
+        src={src}
+        alt={label}
+        data-testid="user-attachment-image"
+        onError={() => setFailed(true)}
+        onClick={() => setOpen(true)}
+        className="max-h-56 max-w-64 cursor-zoom-in rounded-2xl border border-border object-cover"
+      />
+      {open ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={label}
+          data-testid="attachment-lightbox"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setOpen(false)}
+        >
+          <div className="relative flex max-h-full max-w-full flex-col items-center gap-3" onClick={(e) => e.stopPropagation()}>
+            <img src={src} alt={label} className="max-h-[80vh] max-w-full rounded-xl object-contain" />
+            <div className="flex gap-2">
+              <a href={src} download={att.filename || undefined} className="inline-flex items-center gap-1.5 rounded-full bg-surface px-3 py-1.5 text-xs text-fg">
+                <Download className="size-3.5" aria-hidden="true" /> {t.download ?? "Download"}
+              </a>
+              <button type="button" aria-label="Close" onClick={() => setOpen(false)} className="inline-flex items-center gap-1.5 rounded-full bg-surface px-3 py-1.5 text-xs text-fg">
+                <X className="size-3.5" aria-hidden="true" /> Close
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}
 
 function getText(message: { content: readonly { type: string }[] }): string {
   return message.content
@@ -289,8 +793,17 @@ const MessageItem: FC = memo(function MessageItem() {
     workspaceSurfaceAvailable(s.plugins, s.contributions, s.workspaceArtifactsEnabled),
   );
   const isUser = message.role === "user";
+  const [editing, setEditing] = useState(false);
   const text = getText(message);
-  const atts = actions.attachmentsByMessage[String(message.id)] ?? [];
+  const markers = useMemo(() => (isUser ? extractAttachmentMarkers(text) : { text, handles: [] as string[] }), [isUser, text]);
+  const atts = useMemo(() => {
+    const known = actions.attachmentsByMessage[String(message.id)] ?? [];
+    const seen = new Set(known.map((a) => a.handle));
+    const extra: AttachmentInfo[] = markers.handles
+      .filter((h) => !seen.has(h))
+      .map((h) => ({ handle: h, filename: h, mime_type: "", size_bytes: 0, kind: "image" as const }));
+    return [...known, ...extra];
+  }, [actions.attachmentsByMessage, message.id, markers.handles]);
   const blocks = useMemo(() => {
     if (isUser) return [] as { lang: string; code: string }[];
     const out: { lang: string; code: string }[] = [];
@@ -308,17 +821,27 @@ const MessageItem: FC = memo(function MessageItem() {
     return (
       <div className="flex w-full justify-end px-4 py-2">
         <div className="max-w-[85%] sm:max-w-[75%]">
-          <div className="inline-block rounded-3xl border border-border bg-surface2 px-4 py-2.5 text-[15px] leading-relaxed text-fg">
-            <MessagePrimitive.Parts components={{ Text: UserText }} />
-          </div>
-          {atts.length > 0 || artifactIds.length > 0 ? (
-            <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
+          {atts.length > 0 ? (
+            <div className="mb-1.5 flex flex-wrap justify-end gap-1.5" data-testid="user-attachments">
               {atts.map((a) => (
-                <span key={a.handle} className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2 py-0.5 text-xs text-mutedfg">
-                  {a.kind === "image" ? <ImageIcon className="size-3" aria-hidden="true" /> : <FileText className="size-3" />}
-                  {a.filename}
-                </span>
+                <UserAttachmentView key={a.handle} att={a} />
               ))}
+            </div>
+          ) : null}
+          {editing ? (
+            <UserEditBox
+              initial={markers.text}
+              onCancel={() => setEditing(false)}
+              onSend={(next) => { setEditing(false); actions.onEditSend(next, atts); }}
+            />
+          ) : markers.text.trim() || atts.length === 0 ? (
+            <div className="inline-block rounded-3xl border border-border bg-surface2 px-4 py-2.5 text-[15px] leading-relaxed text-fg">
+              <MessagePrimitive.Parts components={{ Text: UserText }} />
+            </div>
+          ) : null}
+          {editing ? null : <UserMessageActions text={markers.text} onShare={actions.onShareChat} onEdit={() => setEditing(true)} editDisabled={actions.running} />}
+          {artifactIds.length > 0 ? (
+            <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
               {artifactIds.map((id) => (
                 <span key={id} className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2 py-0.5 text-xs text-mutedfg">
                   <FolderOpen className="size-3" aria-hidden="true" />
@@ -334,7 +857,12 @@ const MessageItem: FC = memo(function MessageItem() {
 
   const raw = actions.messageById[String(message.id)];
   const isLast = actions.isLastAssistant(String(message.id));
+  const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
   const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
+  const assets = useMemo(
+    () => (workspaceAvailable && raw && !raw.pending ? extractReferencedWorkspaceAssets(text, raw.tool_calls) : []),
+    [workspaceAvailable, raw, text],
+  );
   const autoArchivedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!workspaceAvailable || !raw || raw.pending || blocks.length === 0) return;
@@ -361,27 +889,43 @@ const MessageItem: FC = memo(function MessageItem() {
         <div
           role="alert"
           data-testid="chat-inline-error"
-          className="mt-2 rounded-xl border border-err/40 bg-err/10 p-3 text-sm text-fg"
+          className={cn(
+            "mt-2 rounded-xl border p-3 text-sm text-fg",
+            isManagedMode ? "border-border bg-surface2/70" : "border-err/40 bg-err/10",
+          )}
         >
           <div className="flex items-start gap-2">
             <AlertCircle className="mt-0.5 size-4 shrink-0 text-err" aria-hidden="true" />
             <div className="min-w-0 flex-1 space-y-2">
-              <p className="leading-relaxed text-fg">{raw.error}</p>
+              <p className="leading-relaxed text-fg">
+                {isManagedMode ? friendlyManagedError(raw, t) : raw.error}
+              </p>
               <div className="flex flex-wrap gap-2">
                 <Button size="xs" variant="outline" onClick={() => actions.onRegenerate()}>
                   <RotateCcw className="size-3" aria-hidden="true" />
                   {t.retry}
                 </Button>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => useStore.getState().setSettings(true, "global", "providers")}
-                >
-                  <Settings className="size-3" aria-hidden="true" />
-                  {t.openAiProviders}
-                </Button>
+                {isManagedMode ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => actions.onSwitchModel()}
+                  >
+                    <Cpu className="size-3" aria-hidden="true" />
+                    {t.switchModel}
+                  </Button>
+                ) : (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => useStore.getState().setSettings(true, "global", "providers")}
+                  >
+                    <Settings className="size-3" aria-hidden="true" />
+                    {t.openAiProviders}
+                  </Button>
+                )}
               </div>
-              {raw.error_detail || raw.error_code || raw.error_upstream_status !== undefined ? (
+              {!isManagedMode && (raw.error_detail || raw.error_code || raw.error_upstream_status !== undefined) ? (
                 <details className="mt-1">
                   <summary className="cursor-pointer text-xs font-medium text-mutedfg hover:text-fg">{t.technicalDetails}</summary>
                   <div className="mt-1.5 space-y-0.5 font-mono text-[11px] leading-relaxed text-fg2">
@@ -396,6 +940,7 @@ const MessageItem: FC = memo(function MessageItem() {
         </div>
       ) : null}
       {raw ? <SourcePills message={raw} /> : null}
+      {assets.length > 0 ? <InlineAssetCards assets={assets} /> : null}
       {workspaceAvailable && blocks.length > 0 ? (
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
           {blocks.map((b, i) => (
@@ -466,8 +1011,10 @@ interface AutocompleteItem {
   id: string;
   label: string;
   description?: string;
+  badge?: string;
   shortcut?: string;
   chevron?: boolean;
+  testId?: string;
   icon: React.ReactNode;
   onSelect: (replaceToken: (replacement: string) => void) => void;
 }
@@ -511,11 +1058,14 @@ function ComposerInputArea({
   const setSetupWizardOpen = useStore((s) => s.setSetupWizardOpen);
   const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
   const toast = useStore((s) => s.toast);
+  const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const [caret, setCaret] = useState(0);
   const [activeIdx, setActiveIdx] = useState(0);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  const [mentionView, setMentionView] = useState<"root" | "artifacts">("root");
+  const [artifactSubQuery, setArtifactSubQuery] = useState("");
 
   const effectiveCaret = inputRef.current && document.activeElement === inputRef.current
     ? (inputRef.current.selectionStart ?? composerText.length)
@@ -523,14 +1073,22 @@ function ComposerInputArea({
   const trigger = detectComposerTrigger(composerText, effectiveCaret);
   const triggerKey = trigger ? `${trigger.kind}:${trigger.start}` : null;
   const open = trigger !== null && dismissedKey !== triggerKey;
+  const isArtifactsSubmenu = open && trigger?.kind === "mention" && mentionView === "artifacts" && workspaceAvailable;
 
   useEffect(() => {
     if (dismissedKey && dismissedKey !== triggerKey) setDismissedKey(null);
   }, [dismissedKey, triggerKey]);
 
   useEffect(() => {
+    if (!open || trigger?.kind !== "mention") {
+      setMentionView("root");
+      setArtifactSubQuery("");
+    }
+  }, [open, trigger?.kind]);
+
+  useEffect(() => {
     setActiveIdx(0);
-  }, [trigger?.kind, trigger?.query]);
+  }, [trigger?.kind, trigger?.query, mentionView]);
 
   useEffect(() => {
     if (open && trigger?.kind === "mention" && workspaceAvailable && artifacts.length === 0) {
@@ -585,8 +1143,8 @@ function ComposerInputArea({
         },
         {
           id: "cmd-plugins",
-          label: "/plugins",
-          description: t.plugins,
+          label: isManagedMode ? "/connectors" : "/plugins",
+          description: isManagedMode ? t.connectors : t.plugins,
           icon: <Puzzle className="size-4" aria-hidden="true" />,
           onSelect: (replace) => { replace(""); setSettings(true, "global", "plugins"); },
         },
@@ -662,30 +1220,64 @@ function ComposerInputArea({
       return {
         id: `mention-plugin-${p.id}`,
         label: displayName,
-        description: p.status === "running" ? t.running : t.stopped,
+        description: p.status === "running"
+          ? (isManagedMode ? t.activeStatus : t.running)
+          : (isManagedMode ? t.inactiveStatus : t.stopped),
         icon: <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={16} />,
         onSelect: (replace) => replace(`@${displayName} `),
       };
     });
-    const artifactItems: AutocompleteItem[] = workspaceAvailable
-      ? artifacts.map((a) => ({
-          id: `mention-artifact-${a.id}`,
-          label: a.title || a.id,
-          description: `${a.kind} · ${t.artifacts}`,
-          icon: <FileText className="size-4" aria-hidden="true" />,
-          onSelect: (replace) => replace(`@${a.title || a.id} `),
-        }))
-      : [];
-    return [uploadItem, ...botItems, ...pluginItems, ...artifactItems].filter((item) =>
+    const rootItems = [uploadItem, ...botItems, ...pluginItems].filter((item) =>
       matches(item.label, item.description),
     );
+    if (workspaceAvailable) {
+      const matchingArtifacts = q
+        ? artifacts.filter((a) => matches(a.title || a.id, `${a.kind} ${t.artifacts}`))
+        : artifacts;
+      if (!q || matches(t.artifacts) || matchingArtifacts.length > 0) {
+        rootItems.push({
+          id: "mention-category-artifacts",
+          testId: "mention-category-artifacts",
+          label: t.artifacts,
+          description: matchingArtifacts.length === 0 ? t.noArtifacts : undefined,
+          badge: String(matchingArtifacts.length),
+          chevron: true,
+          icon: <FolderOpen className="size-4" aria-hidden="true" />,
+          onSelect: () => {
+            setMentionView("artifacts");
+            setArtifactSubQuery(q);
+            setActiveIdx(0);
+          },
+        });
+      }
+    }
+    return rootItems;
   }, [
-    open, trigger, t, composerModel, composerEffort, activeSoulId, contributions,
+    open, trigger, t, isManagedMode, composerModel, composerEffort, activeSoulId, contributions,
     souls, plugins, artifacts, workspaceAvailable, fileInputRef, setSettings, setComposerEffort, toast,
     startDraftSession, setDrawer, setArtifactOpen, setSetupWizardOpen, setActivePluginPanel,
   ]);
 
-  const safeIdx = items.length > 0 ? Math.min(activeIdx, items.length - 1) : 0;
+  const artifactSubItems = useMemo<AutocompleteItem[]>(() => {
+    if (!isArtifactsSubmenu) return [];
+    const subQ = artifactSubQuery.trim().toLowerCase();
+    return artifacts
+      .filter((a) => !subQ || (a.title || a.id).toLowerCase().includes(subQ) || a.kind.toLowerCase().includes(subQ))
+      .map((a) => ({
+        id: `mention-artifact-${a.id}`,
+        label: a.title || a.id,
+        description: a.kind,
+        icon: <FileText className="size-4" aria-hidden="true" />,
+        onSelect: (replace) => {
+          setMentionView("root");
+          setArtifactSubQuery("");
+          replace(`@${a.title || a.id} `);
+        },
+      }));
+  }, [isArtifactsSubmenu, artifactSubQuery, artifacts]);
+
+  const visibleItems = isArtifactsSubmenu ? artifactSubItems : items;
+  const safeIdx = visibleItems.length > 0 ? Math.min(activeIdx, visibleItems.length - 1) : 0;
 
   function selectItem(item: AutocompleteItem) {
     if (!trigger) return;
@@ -702,7 +1294,9 @@ function ComposerInputArea({
         inputRef.current?.setSelectionRange(nextPos, nextPos);
       });
     });
-    setDismissedKey(null);
+    if (item.id !== "mention-category-artifacts") {
+      setDismissedKey(null);
+    }
   }
 
   return (
@@ -710,11 +1304,11 @@ function ComposerInputArea({
       className="relative flex items-end gap-1"
     >
       <AnimatePresence initial={false}>
-        {open && items.length > 0 ? (
+        {open && (isArtifactsSubmenu || visibleItems.length > 0) ? (
           <motion.div
             key={trigger?.kind}
             role="listbox"
-            aria-label={trigger?.kind === "slash" ? "Slash commands" : "Mentions"}
+            aria-label={trigger?.kind === "slash" ? "Slash commands" : isArtifactsSubmenu ? t.artifacts : "Mentions"}
             data-testid={trigger?.kind === "slash" ? "composer-slash-popover" : "composer-mention-popover"}
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
@@ -722,7 +1316,67 @@ function ComposerInputArea({
             transition={{ duration: 0.14, ease: "easeOut" }}
             className="thin-scroll absolute bottom-full left-0 right-0 z-40 mb-2 max-h-72 w-full overflow-y-auto rounded-2xl border border-border bg-surface p-1.5 shadow-xl"
           >
-            {items.map((item, idx) => {
+            {isArtifactsSubmenu ? (
+              <div data-testid="mention-artifacts-submenu" className="space-y-1">
+                <div className="flex items-center gap-2 border-b border-border px-1.5 pb-1.5">
+                  <button
+                    type="button"
+                    data-testid="mention-artifacts-back"
+                    aria-label={t.back}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setMentionView("root");
+                      setArtifactSubQuery("");
+                      setActiveIdx(0);
+                      inputRef.current?.focus();
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-fg2 transition-colors hover:bg-surface2 hover:text-fg"
+                  >
+                    <ArrowLeft className="size-3.5" aria-hidden="true" />
+                    <span>{t.back}</span>
+                  </button>
+                  <span className="text-xs font-semibold text-fg">{t.artifacts}</span>
+                  <input
+                    type="text"
+                    value={artifactSubQuery}
+                    onChange={(e) => {
+                      setArtifactSubQuery(e.target.value);
+                      setActiveIdx(0);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" || (e.key === "ArrowLeft" && e.currentTarget.selectionStart === 0)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setMentionView("root");
+                        setArtifactSubQuery("");
+                        setActiveIdx(0);
+                        inputRef.current?.focus();
+                      } else if (e.key === "ArrowDown" && visibleItems.length > 0) {
+                        e.preventDefault();
+                        setActiveIdx((i) => (i + 1) % visibleItems.length);
+                      } else if (e.key === "ArrowUp" && visibleItems.length > 0) {
+                        e.preventDefault();
+                        setActiveIdx((i) => (i - 1 + visibleItems.length) % visibleItems.length);
+                      } else if (e.key === "Enter" && visibleItems.length > 0) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        selectItem(visibleItems[safeIdx]);
+                      }
+                    }}
+                    placeholder={t.searchArtifacts}
+                    aria-label={t.searchArtifacts}
+                    data-testid="mention-artifacts-search"
+                    className="ml-auto h-7 w-44 max-w-[50%] rounded-lg border border-border bg-surface2 px-2 text-xs text-fg placeholder:text-mutedfg outline-none focus-visible:border-ring"
+                  />
+                </div>
+                {visibleItems.length === 0 ? (
+                  <p className="px-2.5 py-2 text-xs text-mutedfg">
+                    {artifacts.length === 0 ? t.noArtifacts : t.noResults}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            {visibleItems.map((item, idx) => {
               const selected = idx === safeIdx;
               return (
                 <button
@@ -730,6 +1384,7 @@ function ComposerInputArea({
                   type="button"
                   role="option"
                   aria-selected={selected}
+                  data-testid={item.testId}
                   onMouseDown={(e) => e.preventDefault()}
                   onMouseEnter={() => setActiveIdx(idx)}
                   onClick={() => selectItem(item)}
@@ -745,6 +1400,14 @@ function ComposerInputArea({
                   ) : (
                     <span className="flex-1" />
                   )}
+                  {item.badge !== undefined ? (
+                    <span
+                      data-testid={item.id === "mention-category-artifacts" ? "mention-artifacts-count" : undefined}
+                      className="shrink-0 rounded-full border border-border bg-surface2 px-1.5 py-0.5 font-mono text-[10px] text-mutedfg"
+                    >
+                      {item.badge}
+                    </span>
+                  ) : null}
                   {item.shortcut ? (
                     <kbd className="shrink-0 rounded border border-border bg-surface2 px-1.5 py-0.5 font-mono text-[10px] text-mutedfg">{item.shortcut}</kbd>
                   ) : item.chevron ? (
@@ -794,7 +1457,7 @@ function ComposerInputArea({
             </button>
             <div className="mx-2.5 my-1.5 border-t border-border" role="separator" />
             <p className="flex items-center gap-2 px-2.5 pb-1 pt-1.5 text-xs font-semibold uppercase tracking-wide text-mutedfg">
-              {t.pluginsMenu}
+              {isManagedMode ? t.connectors : t.pluginsMenu}
               {pluginsNeedAttention ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-warn/40 bg-warn/10 px-1.5 py-px text-[10px] font-medium normal-case tracking-normal text-warn" aria-label={t.needsAttention}>
                   <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
@@ -841,28 +1504,48 @@ function ComposerInputArea({
           }
           if (e.key === "Escape") {
             setOpenPopover(null);
-            if (!open || items.length === 0) return;
+            if (isArtifactsSubmenu) {
+              e.preventDefault();
+              e.stopPropagation();
+              setMentionView("root");
+              setArtifactSubQuery("");
+              setActiveIdx(0);
+              return;
+            }
+            if (!open || visibleItems.length === 0) return;
             e.preventDefault();
             e.stopPropagation();
             setDismissedKey(triggerKey);
             return;
           }
-          if (!open || items.length === 0) {
+          if (isArtifactsSubmenu && e.key === "ArrowLeft") {
+            e.preventDefault();
+            e.stopPropagation();
+            setMentionView("root");
+            setArtifactSubQuery("");
+            setActiveIdx(0);
+            return;
+          }
+          if (!open || visibleItems.length === 0) {
             if (e.key === "Enter" && !e.shiftKey && attachmentsBlocked) {
               e.preventDefault();
             }
             return;
           }
-          if (e.key === "ArrowDown") {
+          if (e.key === "ArrowRight" && !isArtifactsSubmenu && visibleItems[safeIdx]?.id === "mention-category-artifacts") {
             e.preventDefault();
-            setActiveIdx((i) => (i + 1) % items.length);
+            e.stopPropagation();
+            selectItem(visibleItems[safeIdx]);
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setActiveIdx((i) => (i + 1) % visibleItems.length);
           } else if (e.key === "ArrowUp") {
             e.preventDefault();
-            setActiveIdx((i) => (i - 1 + items.length) % items.length);
+            setActiveIdx((i) => (i - 1 + visibleItems.length) % visibleItems.length);
           } else if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
             e.preventDefault();
             e.stopPropagation();
-            selectItem(items[safeIdx]);
+            selectItem(visibleItems[safeIdx]);
           }
         }}
         className="max-h-40 min-w-0 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] text-fg placeholder:text-mutedfg outline-none"
@@ -935,6 +1618,8 @@ export function Chat() {
   const [openPopover, setOpenPopover] = useState<ComposerPopoverKind>(null);
   const composerRootRef = useRef<HTMLDivElement | null>(null);
   const setProviderModels = useStore((s) => s.setProviderModels);
+  const toast = useStore((s) => s.toast);
+  const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
   const api = useMonoApi();
 
   useEffect(() => {
@@ -1040,6 +1725,33 @@ export function Chat() {
     messageById,
     isLastAssistant: (id) => id === lastAssistantId,
     onRegenerate: () => void regenerate(),
+    onEditSend: (text, attachments) => { void sendRef.current(text, { attachments }); },
+    onShareChat: () => {
+      const md = buildChatMarkdown(messages, activeSoul?.name ?? "Mono", t.chatShareYou);
+      if (!md) return;
+      const toClipboard = () => {
+        if (typeof navigator === "undefined" || !navigator.clipboard) return;
+        navigator.clipboard.writeText(md).then(
+          () => toast("ok", t.chatCopied),
+          () => toast("err", t.errorGeneric),
+        );
+      };
+      if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+        navigator.share({ text: md }).then(
+          () => undefined,
+          (e: unknown) => { if (!(e instanceof DOMException && e.name === "AbortError")) toClipboard(); },
+        );
+      } else {
+        toClipboard();
+      }
+    },
+    onSwitchModel: () => {
+      setOpenPopover("model");
+      requestAnimationFrame(() => {
+        const modelBtn = composerRootRef.current?.querySelector<HTMLButtonElement>(`button[aria-haspopup="listbox"][aria-label^="${t.model}"]`);
+        modelBtn?.focus();
+      });
+    },
     onOpenCodeArtifact: (code, lang) => {
       const normalized = lang.toLowerCase();
       const kind =
@@ -1125,7 +1837,7 @@ export function Chat() {
       const isEnabledProvider = p.enabled !== false && (p.current || p.configured || p.managed || (p.models?.length ?? 0) > 0);
       if (!isEnabledProvider) continue;
       const models = (p.models ?? []).filter((m) => {
-        if (m.id === composerModel) return true;
+        if (!isManagedMode && m.id === composerModel) return true;
         const pref = modelPreferences[`${p.id}/${m.id}`];
         const enabled = pref?.enabled_in_selector ?? m.enabled_in_selector ?? true;
         return enabled !== false;
@@ -1138,7 +1850,7 @@ export function Chat() {
       });
     }
     return out;
-  }, [providers, modelPreferences, composerModel]);
+  }, [providers, modelPreferences, composerModel, isManagedMode]);
 
   const modelOptions = useMemo(() => {
     const seen = new Set<string>();
@@ -1150,6 +1862,34 @@ export function Chat() {
     }
     return out;
   }, [modelGroups]);
+
+  // Managed mode: never surface a stale/disabled model; fall back to the managed provider's default.
+  const managedFallbackModel = useMemo(() => {
+    if (!isManagedMode || modelOptions.length === 0) return "";
+    const allowed = new Set(modelOptions.map((m) => m.id));
+    const preferred = modelGroups
+      .map((g) => providers.find((p) => p.id === g.providerId)?.default_model)
+      .find((id): id is string => Boolean(id) && allowed.has(id as string));
+    return preferred ?? modelOptions[0]?.id ?? "";
+  }, [isManagedMode, modelOptions, modelGroups, providers]);
+  const managedAllowedIds = useMemo(() => new Set(modelOptions.map((m) => m.id)), [modelOptions]);
+  const rawInheritedModel = inheritedModel;
+  const effectiveInheritedModel =
+    managedFallbackModel && rawInheritedModel && !managedAllowedIds.has(rawInheritedModel)
+      ? managedFallbackModel
+      : rawInheritedModel;
+  const effectiveComposerModel =
+    managedFallbackModel && composerModel && !managedAllowedIds.has(composerModel)
+      ? managedFallbackModel
+      : composerModel;
+  useEffect(() => {
+    if (!managedFallbackModel) return;
+    if (composerModel && !managedAllowedIds.has(composerModel)) {
+      setComposerModel(managedFallbackModel);
+    } else if (!composerModel && rawInheritedModel && !managedAllowedIds.has(rawInheritedModel)) {
+      setComposerModel(managedFallbackModel);
+    }
+  }, [managedFallbackModel, composerModel, rawInheritedModel, managedAllowedIds, setComposerModel]);
 
   const handleSelectComposerModel = useCallback(
     (nextModelId: string) => {
@@ -1170,17 +1910,19 @@ export function Chat() {
     [setComposerModel, inheritedModel, providers, modelPreferences, setComposerEffort],
   );
 
-  const selectedModelId = composerModel || inheritedModel;
+  const selectedModelId = effectiveComposerModel || effectiveInheritedModel;
   const selectedModelEntry = providers.flatMap((p) => p.models ?? []).find((m) => m.id === selectedModelId);
   const effortValues = useMemo(
     () => effortOptionsForModel(selectedModelEntry, composerEffort),
     [selectedModelEntry, composerEffort],
   );
   useEffect(() => {
-    if (!selectedModelEntry?.supported_efforts?.length) return;
+    if (!selectedModelEntry || selectedModelEntry.supports_reasoning === false) return;
+    if (selectedModelEntry.supports_reasoning !== true && !selectedModelEntry.supported_efforts?.length) return;
     const supported = effortOptionsForModel(selectedModelEntry, "");
-    if (composerEffort && !supported.includes(composerEffort)) {
-      setComposerEffort(supported.includes("medium") ? "medium" : (supported[1] ?? supported[0] ?? "medium"));
+    if (composerEffort && supported.length > 0 && !supported.includes(composerEffort)) {
+      const firstReal = supported.find((v) => v !== "off") ?? supported[0];
+      setComposerEffort(supported.includes("medium") ? "medium" : (firstReal ?? "medium"));
     }
   }, [selectedModelEntry, composerEffort, setComposerEffort]);
 
@@ -1241,6 +1983,11 @@ export function Chat() {
                   <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" onClick={() => { setTitleMenuOpen(false); startDraftSession(activeSoulId ?? undefined); }}>
                     <Plus className="size-3.5" aria-hidden="true" /> {t.newChat}
                   </button>
+                  {messages.length > 0 ? (
+                    <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" onClick={() => { setTitleMenuOpen(false); actions.onShareChat(); }}>
+                      <Share2 className="size-3.5" aria-hidden="true" /> {t.shareChat}
+                    </button>
+                  ) : null}
                   {activePlace ? (
                     <button
                       type="button"
@@ -1624,29 +2371,37 @@ export function Chat() {
                           compact
                           models={modelOptions.map((m) => ({ id: m.id, name: m.label }))}
                           groups={modelGroups}
-                          value={composerModel}
+                          value={effectiveComposerModel}
                           onChange={handleSelectComposerModel}
                           ariaLabel={t.model}
                           emptyLabel={t.auto}
-                          emptyHint={t.noEnabledModelsHint}
-                          inheritedModel={inheritedModel}
+                          emptyHint={isManagedMode ? undefined : t.noEnabledModelsHint}
+                          inheritedModel={effectiveInheritedModel}
                           className="w-auto"
                           open={openPopover === "model"}
                           onOpenChange={(o) => setOpenPopover(o ? "model" : null)}
                         />
                       </div>
-                      <EffortSelect
-                        values={effortValues}
-                        value={composerEffort}
-                        onChange={setComposerEffort}
-                        open={openPopover === "effort"}
-                        onOpenChange={(o) => setOpenPopover(o ? "effort" : null)}
-                      />
+                      {effortValues.length > 0 ? (
+                        <EffortSelect
+                          values={effortValues}
+                          value={composerEffort}
+                          onChange={setComposerEffort}
+                          open={openPopover === "effort"}
+                          onOpenChange={(o) => setOpenPopover(o ? "effort" : null)}
+                        />
+                      ) : null}
                       <ApprovalModeSelect
                         soulId={activeSoulId ?? undefined}
                         open={openPopover === "approval"}
                         onOpenChange={(o) => setOpenPopover(o ? "approval" : null)}
                       />
+                      {isManagedMode ? (
+                        <ConnectorsSelect
+                          open={openPopover === "connectors"}
+                          onOpenChange={(o) => setOpenPopover(o ? "connectors" : null)}
+                        />
+                      ) : null}
                       {pendingAttachments.length > 0 ? (
                         <span className="text-[11px] text-mutedfg">{t.attachNote}</span>
                       ) : null}

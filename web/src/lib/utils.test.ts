@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { effortOptionsForModel, modHintCombo, modShiftHintCombo } from "./utils";
+import {
+  appendReasoningChunk, effortOptionsForModel, modHintCombo, modShiftHintCombo,
+  normalizeReasoningSpacing,
+} from "./utils";
 
 describe("platform shortcut hints", () => {
   it("uses ⌘ on Apple platforms and Ctrl elsewhere", () => {
@@ -13,21 +16,29 @@ describe("platform shortcut hints", () => {
 });
 
 describe("effortOptionsForModel", () => {
-  it("uses advertised supported_efforts plus off, canonicalized", () => {
+  it("returns ONLY advertised supported_efforts canonicalized without adding off/extra levels", () => {
     expect(
       effortOptionsForModel({ supported_efforts: ["LOW", "Extra High", "max", "low"] }, "low"),
-    ).toEqual(["off", "low", "xhigh", "max"]);
+    ).toEqual(["low", "xhigh", "max"]);
+    expect(
+      effortOptionsForModel({ supports_reasoning: true, supported_efforts: ["off", "low", "medium", "high"] }, "medium"),
+    ).toEqual(["off", "low", "medium", "high"]);
   });
 
-  it("falls back to legacy scale when reasoning unsupported", () => {
-    expect(effortOptionsForModel({ supports_reasoning: false }, "medium")).toEqual([
+  it("returns empty array when supports_reasoning is false even if current is set", () => {
+    expect(effortOptionsForModel({ supports_reasoning: false }, "medium")).toEqual([]);
+    expect(effortOptionsForModel({ supports_reasoning: false, supported_efforts: ["low"] }, "xhigh")).toEqual([]);
+  });
+
+  it("defaults to low/medium/high when supports_reasoning is true without supported_efforts", () => {
+    expect(effortOptionsForModel({ supports_reasoning: true }, "medium")).toEqual([
       "low",
       "medium",
       "high",
     ]);
   });
 
-  it("falls back to the full off..max scale otherwise", () => {
+  it("falls back to the full off..max scale when model metadata is absent", () => {
     expect(effortOptionsForModel(null, "medium")).toEqual([
       "off",
       "minimal",
@@ -40,12 +51,43 @@ describe("effortOptionsForModel", () => {
     expect(effortOptionsForModel(undefined, "off")).toContain("xhigh");
   });
 
-  it("preserves a stored current value missing from the computed list", () => {
-    expect(effortOptionsForModel({ supports_reasoning: false }, "xhigh")).toEqual([
+  it("preserves a stored current value missing from a reasoning-capable model list", () => {
+    expect(effortOptionsForModel({ supports_reasoning: true }, "xhigh")).toEqual([
       "xhigh",
       "low",
       "medium",
       "high",
     ]);
+  });
+});
+
+describe("reasoning boundary spacing", () => {
+  it("inserts a space after sentence-ending punctuation without mangling decimals, filenames, or URLs", () => {
+    const chunks = [
+      "First thought.",
+      "Next I check v1.",
+      "0 and 1.",
+      "5 inside app.",
+      "tsx at https://docs.",
+      "amqs.net.",
+      "Why?",
+      "Because!",
+      "Done.",
+    ];
+    let joined = "";
+    for (const c of chunks) {
+      joined = appendReasoningChunk(joined, c);
+    }
+    expect(joined).toBe(
+      "First thought. Next I check v1.0 and 1.5 inside app.tsx at https://docs.amqs.net. Why? Because! Done.",
+    );
+  });
+
+  it("preserves already-spaced chunks and normalizes concatenated sentence boundaries", () => {
+    expect(appendReasoningChunk("Already spaced. ", "Next")).toBe("Already spaced. Next");
+    expect(appendReasoningChunk("Already spaced.", " Next")).toBe("Already spaced. Next");
+    expect(
+      normalizeReasoningSpacing("thought.Next check app.tsx, v1.0, 1.5, Node.JS, and https://docs.amqs.net.Then stop."),
+    ).toBe("thought. Next check app.tsx, v1.0, 1.5, Node.JS, and https://docs.amqs.net. Then stop.");
   });
 });

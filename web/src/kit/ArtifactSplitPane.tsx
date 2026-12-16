@@ -4,15 +4,12 @@ import {
   GripVertical, Layers, Monitor, Pencil, Plus, Trash2, X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { DICTS } from "../i18n";
 import type { Artifact, ArtifactBundleFile } from "../api/types";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { useStore } from "../store";
-import { InlineDiagram, SandboxedHtmlPreview } from "./InlineDiagram";
-import { MarkdownErrorBoundary, sharedMarkdownElements } from "./assistant-ui/markdown-text";
 import { useMonoApi } from "./MonoClientProvider";
+import { UniversalFilePreview } from "./UniversalFilePreview";
 import { WorkspaceFilesPanel } from "./WorkspaceFilesPanel";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -101,6 +98,7 @@ export function ArtifactSplitPane() {
   const t = useT();
   const api = useMonoApi();
   const artifact = useStore((s) => s.selectedArtifact);
+  const previewWorkspaceFile = useStore((s) => s.previewWorkspaceFile);
   const artifacts = useStore((s) => s.artifacts);
   const plugins = useStore((s) => s.plugins);
   const open = useStore((s) =>
@@ -251,8 +249,23 @@ export function ArtifactSplitPane() {
     : false;
   const isMermaid = artifact?.kind === "mermaid";
   const isMarkdown = artifact?.kind === "markdown" || artifact?.kind === "doc";
+  const previewFilename = artifact
+    ? (selectedBundlePath ?? `${artifact.title || "artifact"}.${extForKind(artifact.kind)}`)
+    : "artifact.txt";
+  const previewMime = html
+    ? "text/html"
+    : isMermaid
+      ? "text/vnd.mermaid"
+      : isMarkdown
+        ? "text/markdown"
+        : (artifact?.preview?.entry_mime ?? "text/plain");
 
   const artifactIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (previewWorkspaceFile) {
+      setWorkspaceTab("files");
+    }
+  }, [previewWorkspaceFile]);
   useEffect(() => {
     if (artifact) {
       setWorkspaceTab("artifacts");
@@ -743,30 +756,14 @@ export function ArtifactSplitPane() {
               ) : null}
 
               <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
-                {tab === "code" ? (
-                  <pre className="p-4 font-mono text-[13px] leading-relaxed text-fg whitespace-pre-wrap break-words">{content}</pre>
-                ) : html ? (
-                  <SandboxedHtmlPreview
-                    title={artifact.title}
-                    code={entryHtmlContent}
-                    testId="artifact-html-iframe"
-                    className="h-full min-h-[50vh] bg-canvas"
-                  />
-                ) : isMermaid ? (
-                  <div className="p-4">
-                    <InlineDiagram kind="mermaid" code={content} compactHeader />
-                  </div>
-                ) : isMarkdown ? (
-                  <div className="md artifact-md mx-auto w-full max-w-[720px] px-5 py-4">
-                    <MarkdownErrorBoundary fallback={content}>
-                      <ReactMarkdown remarkPlugins={[remarkGfm]} components={sharedMarkdownElements}>
-                        {content}
-                      </ReactMarkdown>
-                    </MarkdownErrorBoundary>
-                  </div>
-                ) : (
-                  <pre className="p-4 font-mono text-[13px] leading-relaxed text-fg whitespace-pre-wrap break-words">{content}</pre>
-                )}
+                <UniversalFilePreview
+                  name={previewFilename}
+                  mime={previewMime}
+                  textContent={html ? entryHtmlContent : content}
+                  forceCode={tab === "code"}
+                  htmlTestId="artifact-html-iframe"
+                  onDownload={download}
+                />
               </div>
 
               {!isEphemeral ? (

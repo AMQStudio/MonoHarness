@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthGate } from "./AuthGate";
@@ -459,7 +459,15 @@ describe("settings parity pieces", () => {
     const mentionMenu = await screen.findByTestId("composer-mention-popover");
     expect(mentionMenu).toHaveTextContent(/@Mono/i);
     expect(mentionMenu).toHaveTextContent(/Workspace/i);
+    expect(mentionMenu).toHaveTextContent(/Artifacts/i);
+    expect(mentionMenu).not.toHaveTextContent(/SpecNotes/i);
+    // Drill into Artifacts submenu via click -> see SpecNotes -> Back to root -> select @Mono
+    fireEvent.click(within(mentionMenu).getByTestId("mention-category-artifacts"));
+    const submenu = await screen.findByTestId("mention-artifacts-submenu");
+    expect(submenu).toBeInTheDocument();
     expect(mentionMenu).toHaveTextContent(/SpecNotes/i);
+    fireEvent.click(within(submenu).getByTestId("mention-artifacts-back"));
+    await waitFor(() => expect(screen.queryByTestId("mention-artifacts-submenu")).not.toBeInTheDocument());
     fireEvent.keyDown(input, { key: "ArrowDown" });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(input.value).toBe("Ask @Mono "));

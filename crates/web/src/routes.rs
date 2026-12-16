@@ -2452,6 +2452,224 @@ pub async fn artifacts_version_handler(
     }
 }
 
+fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, ()> {
+    let mut out = Vec::with_capacity((input.len() / 4) * 3);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    let mut padding = 0u8;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            padding += 1;
+            continue;
+        }
+        if padding > 0 {
+            return Err(());
+        }
+        let val = match b {
+            b'A'..=b'Z' => u32::from(b - b'A'),
+            b'a'..=b'z' => u32::from(b - b'a' + 26),
+            b'0'..=b'9' => u32::from(b - b'0' + 52),
+            b'+' => 62,
+            b'/' => 63,
+            _ => return Err(()),
+        };
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    if padding > 2 {
+        return Err(());
+    }
+    Ok(out)
+}
+
+fn parse_single_byte_range(header_val: &str, total_len: usize) -> Result<(usize, usize), ()> {
+    if total_len == 0 {
+        return Err(());
+    }
+    let spec = header_val.trim().strip_prefix("bytes=").ok_or(())?.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return Err(());
+    }
+    let (start_s, end_s) = spec.split_once('-').ok_or(())?;
+    let start_s = start_s.trim();
+    let end_s = end_s.trim();
+    if start_s.is_empty() {
+        let suffix: usize = end_s.parse().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        let start = total_len.saturating_sub(suffix);
+        return Ok((start, total_len - 1));
+    }
+    let start: usize = start_s.parse().map_err(|_| ())?;
+    if start >= total_len {
+        return Err(());
+    }
+    let end = if end_s.is_empty() {
+        total_len - 1
+    } else {
+        let parsed: usize = end_s.parse().map_err(|_| ())?;
+        if parsed < start {
+            return Err(());
+        }
+        parsed.min(total_len - 1)
+    };
+    Ok((start, end))
+}
+
+fn sanitize_download_filename(path: &str) -> String {
+    let base = path.rsplit(['/', '\\']).next().unwrap_or("file");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '"' | '\\') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "file".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+/// `GET /api/workspace/file?path=<relpath>&soul_id=<opt>&plugin_id=<opt>&download=<0|1>`:
+/// streams a workspace file via Waist-2 `workspace.read_binary` with HTTP `Range` (`206`)
+/// support for video/audio seeking and optional `Content-Disposition: attachment` download.
+pub async fn workspace_file_get_handler(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<Value>,
+) -> Response {
+    let Some(rel_path) = q
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(ToOwned::to_owned)
+    else {
+        return err_json(StatusCode::BAD_REQUEST, "invalid_path");
+    };
+    let soul_id = q
+        .get("soul_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned);
+    if let Some(sid) = &soul_id
+        && !s.owner.soul_routable_known(sid)
+    {
+        return err_json(StatusCode::NOT_FOUND, "soul_not_found");
+    }
+    let _plugin_id = q
+        .get("plugin_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let as_download = q
+        .get("download")
+        .and_then(Value::as_str)
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+
+    let owner_actor = s.owner.owner_actor().clone();
+    let soul_part = soul_id.as_deref().unwrap_or("soul");
+    let place = monoharness_protocol::PlaceId::new(format!("web:{soul_part}"));
+    let cfg = s.owner.config_snapshot();
+    if let Some(rbac) = &cfg.rbac
+        && let monoharness_valve::RbacDecision::Deny { .. } =
+            rbac.evaluate(&owner_actor, &owner_actor, Some(&place), "workspace.read_binary")
+    {
+        return err_json(StatusCode::FORBIDDEN, "denied");
+    }
+
+    let res = s
+        .owner
+        .invoke_body_capability(
+            "workspace.read_binary",
+            json!({ "path": rel_path }),
+            soul_id.as_deref(),
+        )
+        .await;
+    let val = match map_workspace_artifact_receipt(res) {
+        Ok(v) => v,
+        Err((status, code)) => return err_json(status, &code),
+    };
+    let Some(b64) = val.get("content_base64").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_GATEWAY, "invalid_workspace_response");
+    };
+    let Ok(bytes) = decode_base64_bytes(b64) else {
+        return err_json(StatusCode::BAD_GATEWAY, "invalid_workspace_response");
+    };
+    let detected_mime = val
+        .get("mime")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| {
+            mime_guess::from_path(&rel_path)
+                .first_or_octet_stream()
+                .essence_str()
+                .to_owned()
+        });
+    let filename = sanitize_download_filename(&rel_path);
+    let disposition = if as_download {
+        format!("attachment; filename=\"{filename}\"")
+    } else {
+        format!("inline; filename=\"{filename}\"")
+    };
+    let total = bytes.len();
+
+    let (status, body_bytes, content_range) =
+        if let Some(range_hdr) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+            match parse_single_byte_range(range_hdr, total) {
+                Ok((start, end)) => (
+                    StatusCode::PARTIAL_CONTENT,
+                    Bytes::copy_from_slice(&bytes[start..=end]),
+                    Some(format!("bytes {start}-{end}/{total}")),
+                ),
+                Err(()) => {
+                    return Response::builder()
+                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                        .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+                        .header(header::ACCEPT_RANGES, "bytes")
+                        .body(axum::body::Body::empty())
+                        .unwrap_or_else(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal"));
+                }
+            }
+        } else {
+            (StatusCode::OK, Bytes::from(bytes), None)
+        };
+
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, detected_mime.as_str())
+        .header(header::CONTENT_DISPOSITION, disposition)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .header(header::CONTENT_LENGTH, body_bytes.len().to_string())
+        .header("x-content-type-options", "nosniff");
+    if let Some(cr) = content_range {
+        builder = builder.header(header::CONTENT_RANGE, cr);
+    }
+    if !as_download && (detected_mime.contains("html") || detected_mime.contains("svg")) {
+        builder = builder.header(header::CONTENT_SECURITY_POLICY, "sandbox");
+    }
+    builder
+        .body(axum::body::Body::from(body_bytes))
+        .unwrap_or_else(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal"))
+}
+
 // ---------------------------------------------------------------- config / providers
 
 pub async fn config_schema_handler(State(s): State<AppState>) -> Response {
@@ -4594,6 +4812,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             )),
         )
         .route("/attachments/{handle}", get(attachment_get_handler))
+        .route("/workspace/file", get(workspace_file_get_handler))
         .route(
             "/artifacts",
             get(artifacts_list_handler).post(artifacts_create_handler),

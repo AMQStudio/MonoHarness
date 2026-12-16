@@ -16,7 +16,7 @@ import type {
 } from "./api/types";
 import { contributionVisibilityKey, type ContributionSurface } from "./api/types";
 import { detectLocale, DICTS } from "./i18n";
-import { MAX_ATTACHMENT_BYTES, sortArtifactsPinnedFirst, sortSessionsRecentFirst } from "./lib/utils";
+import { MAX_ATTACHMENT_BYTES, appendReasoningChunk, sortArtifactsPinnedFirst, sortSessionsRecentFirst } from "./lib/utils";
 
 /** All contribution surfaces (hide/show toggler + client-side filter). */
 export const CONTRIBUTION_SURFACES: ContributionSurface[] = [
@@ -66,6 +66,7 @@ export type SettingsTab =
 export const GLOBAL_SETTINGS_TABS: SettingsTab[] = ["appearance", "model", "providers", "plugins", "runtime"];
 export const BOT_SETTINGS_TABS: SettingsTab[] = ["soul", "model", "valve", "rbac", "plugins"];
 export type DrawerKind = "approvals" | "delegations" | null;
+export type DeploymentMode = "local" | "managed";
 
 export interface PendingAttachment {
   file: File;
@@ -86,6 +87,7 @@ interface State {
   theme: ThemeSetting;
   localeSetting: LocaleSetting;
   resolvedLocale: "en" | "id";
+  deploymentMode: DeploymentMode;
   sidebarCollapsed: boolean;
   sidebarWidth: number;
   mobileSidebarOpen: boolean;
@@ -94,6 +96,7 @@ interface State {
   bootReady: boolean;
   initialLoading: boolean;
   loadingSessionPlace: string | null;
+  loadedSessionPlace: string | null;
   auth: AuthState | null;
   setupWizardOpen: boolean;
   contributions: PluginContributions | null;
@@ -122,6 +125,7 @@ interface State {
   workspaceArtifactsEnabled: boolean | null;
   selectedArtifact: Artifact | null;
   artifactOpen: boolean;
+  previewWorkspaceFile: { path: string; name?: string; mime?: string } | null;
   settingsOpen: boolean;
   settingsScope: string; // "global" | soul id
   settingsTab: SettingsTab;
@@ -138,6 +142,7 @@ interface State {
   init: () => Promise<void>;
   setTheme: (t: ThemeSetting) => void;
   setLocale: (l: LocaleSetting) => void;
+  setDeploymentMode: (mode: DeploymentMode) => void;
   toggleSidebar: () => void;
   setSidebarWidth: (width: number) => void;
   setMobileSidebarOpen: (open: boolean) => void;
@@ -161,7 +166,7 @@ interface State {
   createSession: (soulId?: string) => Promise<Session | null>;
   renameSession: (place: string, title: string) => Promise<void>;
   deleteSession: (place: string, soulId: string, options?: { deleteFiles?: boolean }) => Promise<void>;
-  sendMessage: (text: string) => Promise<void>;
+  sendMessage: (text: string, opts?: { attachments?: AttachmentInfo[] }) => Promise<void>;
   cancelStream: () => Promise<void>;
   regenerate: () => Promise<void>;
   addPendingFiles: (files: File[]) => void;
@@ -190,6 +195,8 @@ interface State {
     options?: { open?: boolean; origin?: "auto" | "manual" },
   ) => Promise<Artifact | null>;
   setArtifactOpen: (open: boolean) => void;
+  openWorkspaceFilePreview: (file: { path: string; name?: string; mime?: string }) => void;
+  clearWorkspaceFilePreview: () => void;
   setSettings: (open: boolean, scope?: string, tab?: SettingsTab) => void;
   setDrawer: (d: DrawerKind) => void;
   setQuickSearchOpen: (open: boolean) => void;
@@ -249,12 +256,12 @@ async function consumeChatStream(
     bufferedReasoning = "";
     patchAssistant((m) => ({
       ...(textPart ? { text: m.text + textPart } : {}),
-      ...(reasoningPart ? { reasoning: (m.reasoning ?? "") + reasoningPart } : {}),
+      ...(reasoningPart ? { reasoning: appendReasoningChunk(m.reasoning ?? "", reasoningPart) } : {}),
     }));
   };
   const bufferText = (kind: "text" | "reasoning", value: string) => {
     if (kind === "text") bufferedText += value;
-    else bufferedReasoning += value;
+    else bufferedReasoning = appendReasoningChunk(bufferedReasoning, value);
     const now = Date.now();
     if (now - lastFlushMs >= 50) {
       lastFlushMs = now;
@@ -557,6 +564,7 @@ export const useStore = create<State>((set, get) => ({
   theme: storedTheme(),
   localeSetting: storedLocale(),
   resolvedLocale: detectLocale(storedLocale()),
+  deploymentMode: "local",
   sidebarCollapsed: storedSidebarCollapsed(),
   sidebarWidth: storedSidebarWidth(),
   mobileSidebarOpen: false,
@@ -565,6 +573,7 @@ export const useStore = create<State>((set, get) => ({
   bootReady: false,
   initialLoading: false,
   loadingSessionPlace: null,
+  loadedSessionPlace: null,
   auth: null,
   setupWizardOpen: false,
   contributions: null,
@@ -591,6 +600,7 @@ export const useStore = create<State>((set, get) => ({
   workspaceArtifactsEnabled: null,
   selectedArtifact: null,
   artifactOpen: false,
+  previewWorkspaceFile: null,
   settingsOpen: false,
   settingsScope: "global",
   settingsTab: "appearance",
@@ -620,6 +630,7 @@ export const useStore = create<State>((set, get) => ({
     try { localStorage.setItem("mono_locale", localeSetting); } catch { /* noop */ }
     set({ localeSetting, resolvedLocale: detectLocale(localeSetting) });
   },
+  setDeploymentMode: (deploymentMode) => set({ deploymentMode }),
   toggleSidebar: () => set((s) => {
     const next = !s.sidebarCollapsed;
     try { localStorage.setItem("mono_sidebar_collapsed", next ? "1" : "0"); } catch { /* noop */ }
@@ -874,12 +885,32 @@ export const useStore = create<State>((set, get) => ({
     if (first) await get().selectSession(first.place, soulId);
     else {
       persistActiveSelection(soulId, null);
-      set({ activePlace: null, loadingSessionPlace: null, messages: [], error: null });
+      set({ activePlace: null, loadingSessionPlace: null, loadedSessionPlace: null, messages: [], error: null });
     }
   },
 
   selectSession: async (place, soulId) => {
-    const resolvedSoulId = soulId ?? get().activeSoulId;
+    const state = get();
+    const resolvedSoulId = soulId ?? state.activeSoulId;
+    const alreadyLoaded = state.messages.length > 0 || state.loadedSessionPlace === place;
+    if (
+      state.activePlace === place &&
+      state.activeSoulId === resolvedSoulId &&
+      !state.loadingSessionPlace &&
+      !state.error &&
+      alreadyLoaded
+    ) {
+      if (state.unreadPlaces[place] || state.promiseAlertsByPlace[place]) {
+        set((s) => {
+          const nextUnread = { ...s.unreadPlaces };
+          delete nextUnread[place];
+          const nextPromises = { ...s.promiseAlertsByPlace };
+          delete nextPromises[place];
+          return { unreadPlaces: nextUnread, promiseAlertsByPlace: nextPromises };
+        });
+      }
+      return;
+    }
     persistActiveSelection(resolvedSoulId, place);
     set((s) => {
       const nextUnread = { ...s.unreadPlaces };
@@ -890,6 +921,7 @@ export const useStore = create<State>((set, get) => ({
         activePlace: place,
         activeSoulId: soulId ?? s.activeSoulId,
         loadingSessionPlace: place,
+        loadedSessionPlace: s.loadedSessionPlace === place ? s.loadedSessionPlace : null,
         messages: [],
         error: null,
         unreadPlaces: nextUnread,
@@ -899,7 +931,7 @@ export const useStore = create<State>((set, get) => ({
     try {
       const messages = await api.listMessages(place);
       if (get().activePlace === place) {
-        set({ messages, loadingSessionPlace: null });
+        set({ messages, loadingSessionPlace: null, loadedSessionPlace: place });
         if (get().processingPlaces[place] && !get().isStreaming && typeof api.getActiveTurns === "function") {
           void api.getActiveTurns().then((turns) => {
             const running = turns.find((t) => t.status === "running" && t.place === place);
@@ -972,6 +1004,7 @@ export const useStore = create<State>((set, get) => ({
       activeSoulId: target,
       activePlace: null,
       loadingSessionPlace: null,
+      loadedSessionPlace: null,
       messages: [],
       error: null,
       mobileSidebarOpen: false,
@@ -990,6 +1023,7 @@ export const useStore = create<State>((set, get) => ({
         activeSoulId: target,
         activePlace: session.place,
         loadingSessionPlace: null,
+        loadedSessionPlace: session.place,
         messages: [],
       }));
       return session;
@@ -1028,6 +1062,7 @@ export const useStore = create<State>((set, get) => ({
           sessionsBySoul: { ...s.sessionsBySoul, [soulId]: (s.sessionsBySoul[soulId] ?? []).filter((x) => x.place !== place) },
           activePlace: nextPlace,
           loadingSessionPlace: s.loadingSessionPlace === place ? null : s.loadingSessionPlace,
+          loadedSessionPlace: s.activePlace === place ? null : s.loadedSessionPlace,
           messages: s.activePlace === place ? [] : s.messages,
           unreadPlaces: nextUnread,
           processingPlaces: nextProc,
@@ -1123,7 +1158,7 @@ export const useStore = create<State>((set, get) => ({
       pendingArtifactRefs: s.pendingArtifactRefs.filter((a) => a.id !== id),
     })),
 
-  sendMessage: async (text) => {
+  sendMessage: async (text, opts) => {
     const trimmed = text.trim();
     if (!trimmed || get().isStreaming) return;
     // Attachments upload on add; never send while one is still uploading,
@@ -1145,7 +1180,9 @@ export const useStore = create<State>((set, get) => ({
       if (!session) return;
       place = session.place;
     }
-    const uploaded = pending.flatMap((p) => (p.attachment ? [p.attachment] : []));
+    const uploadedFromPending = pending.flatMap((p) => (p.attachment ? [p.attachment] : []));
+    const reattached = (opts?.attachments ?? []).filter((a) => !uploadedFromPending.some((u) => u.handle === a.handle));
+    const uploaded = [...reattached, ...uploadedFromPending];
     const artifactRefs = get().pendingArtifactRefs;
     set({ pendingAttachments: [], pendingArtifactRefs: [] });
     const userId = `user-${Date.now()}`;
@@ -1340,7 +1377,7 @@ export const useStore = create<State>((set, get) => ({
     } catch { /* noop */ }
   },
   openArtifact: (artifact) =>
-    set((s) => (s.workspaceArtifactsEnabled === false ? s : { selectedArtifact: artifact, artifactOpen: true, drawer: null })),
+    set((s) => (s.workspaceArtifactsEnabled === false ? s : { selectedArtifact: artifact, artifactOpen: true, previewWorkspaceFile: null, drawer: null })),
   openArtifactById: async (id) => {
     try { const artifact = await api.getArtifact(id); get().openArtifact(artifact); }
     catch (e) { get().toast("err", e instanceof Error ? e.message : "Artifact failed"); }
@@ -1437,8 +1474,13 @@ export const useStore = create<State>((set, get) => ({
   },
   setArtifactOpen: (open) =>
     set((s) => (open && s.workspaceArtifactsEnabled !== false
-      ? { artifactOpen: true, selectedArtifact: null, drawer: null }
-      : { artifactOpen: false })),
+      ? { artifactOpen: true, selectedArtifact: null, previewWorkspaceFile: null, drawer: null }
+      : { artifactOpen: false, previewWorkspaceFile: null })),
+  openWorkspaceFilePreview: (file) =>
+    set((s) => (s.workspaceArtifactsEnabled === false
+      ? s
+      : { artifactOpen: true, selectedArtifact: null, previewWorkspaceFile: file, drawer: null })),
+  clearWorkspaceFilePreview: () => set({ previewWorkspaceFile: null }),
   setSettings: (open, scope, tab) =>
     set((s) => ({
       settingsOpen: open,

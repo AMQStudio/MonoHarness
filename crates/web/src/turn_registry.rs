@@ -23,6 +23,102 @@ const TURN_CHANNEL_CAPACITY: usize = 1024;
 const GLOBAL_CHANNEL_CAPACITY: usize = 256;
 const TRACES_FILENAME: &str = "web_turn_traces.json";
 
+const KNOWN_DOT_EXTENSIONS_OR_TLDS: &[&str] = &[
+    "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts",
+    "rs", "py", "go", "rb", "java", "c", "cpp", "h", "hpp", "cs", "php", "swift", "kt",
+    "md", "mdx", "txt", "json", "jsonc", "toml", "yaml", "yml", "xml", "csv", "tsv", "sql", "sh", "bash", "zsh",
+    "html", "htm", "css", "scss", "sass", "less", "svg", "vue", "svelte", "astro",
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico",
+    "mp4", "webm", "mov", "m4v", "mp3", "wav", "ogg", "m4a", "flac", "aac",
+    "pdf", "doc", "docx", "xls", "xlsx", "ods", "ppt", "pptx",
+    "obj", "stl", "gltf", "glb", "zip", "tar", "gz", "wasm", "lock", "log", "env", "ini", "conf",
+    "com", "net", "org", "io", "dev", "ai", "app", "edu", "gov", "co", "uk", "de", "id", "xyz",
+];
+
+fn trailing_non_ws_token(text: &str) -> &str {
+    match text.rfind(char::is_whitespace) {
+        Some(idx) => {
+            let ws_len = text[idx..].chars().next().map_or(0, char::len_utf8);
+            &text[idx + ws_len..]
+        }
+        None => text,
+    }
+}
+
+fn leading_non_ws_token(text: &str) -> &str {
+    match text.find(char::is_whitespace) {
+        Some(idx) => &text[..idx],
+        None => text,
+    }
+}
+
+fn is_known_dot_suffix(next: &str) -> bool {
+    let lead: String = next
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    !lead.is_empty() && KNOWN_DOT_EXTENSIONS_OR_TLDS.contains(&lead.as_str())
+}
+
+fn should_insert_reasoning_space(prev: &str, next: &str) -> bool {
+    let Some(last) = prev.chars().next_back() else {
+        return false;
+    };
+    if !matches!(last, '.' | '!' | '?') {
+        return false;
+    }
+    let Some(first) = next.chars().next() else {
+        return false;
+    };
+    if !first.is_alphabetic() {
+        return false;
+    }
+    if last == '!' {
+        return true;
+    }
+    let prev_token = trailing_non_ws_token(prev);
+    if last == '?' {
+        return !prev_token.contains("://") && !prev_token.starts_with('/');
+    }
+    if first.is_lowercase() {
+        if prev_token.contains("://")
+            || prev_token.to_ascii_lowercase().starts_with("www.")
+            || prev_token.contains('/')
+            || prev_token.contains('\\')
+        {
+            return false;
+        }
+        if leading_non_ws_token(next).contains('.') || is_known_dot_suffix(next) {
+            return false;
+        }
+        let without_dot = &prev_token[..prev_token.len().saturating_sub(1)];
+        if without_dot.contains('.') {
+            return false;
+        }
+    }
+    true
+}
+
+/// Joins streamed reasoning chunks while inserting a single space at sentence
+/// boundaries (`.` / `!` / `?` followed by an alphabetic char without leading
+/// whitespace) while preserving decimals, filenames, and URLs.
+#[must_use]
+pub fn join_reasoning_chunks(chunks: &[String]) -> String {
+    let total_len: usize = chunks.iter().map(String::len).sum();
+    let mut out = String::with_capacity(total_len + chunks.len());
+    for chunk in chunks {
+        if chunk.is_empty() {
+            continue;
+        }
+        if should_insert_reasoning_space(&out, chunk) {
+            out.push(' ');
+        }
+        out.push_str(chunk);
+    }
+    out
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -253,7 +349,7 @@ impl TurnRecord {
             turn_id: self.turn_id.clone(),
             user_text: self.user_text.clone(),
             assistant_text: self.draft_text.clone(),
-            reasoning: self.thinking_chunks.concat(),
+            reasoning: join_reasoning_chunks(&self.thinking_chunks),
             tool_calls: self.tool_calls.clone(),
             started_at: self.started_at_ms,
             finished_at,
@@ -724,7 +820,7 @@ impl ActiveTurnRegistry {
         }
         if !rec.thinking_chunks.is_empty() {
             replay.push(TurnEvent::Thinking {
-                text: rec.thinking_chunks.concat(),
+                text: join_reasoning_chunks(&rec.thinking_chunks),
             });
         }
         if !rec.draft_text.is_empty() {
@@ -891,5 +987,36 @@ mod tests {
         assert_eq!(traces[1].error_code.as_deref(), Some("provider_timeout"));
         assert_eq!(traces[1].error_upstream_status, Some(504));
         assert_eq!(traces[1].error_detail.as_deref(), Some("idle read timeout"));
+    }
+
+    #[test]
+    fn join_reasoning_chunks_inserts_sentence_spaces_without_mangling_tokens() {
+        let sentence_chunks = vec![
+            "First thought.".to_owned(),
+            "Next I will check.".to_owned(),
+            "Why?".to_owned(),
+            "Because!".to_owned(),
+            "Done.".to_owned(),
+        ];
+        assert_eq!(
+            join_reasoning_chunks(&sentence_chunks),
+            "First thought. Next I will check. Why? Because! Done."
+        );
+
+        let preserved = vec![
+            "Version v1.".to_owned(),
+            "0 and ratio 1.".to_owned(),
+            "5 in app.".to_owned(),
+            "tsx at https://docs.".to_owned(),
+            "amqs.net.".to_owned(),
+            "Then verify.".to_owned(),
+        ];
+        assert_eq!(
+            join_reasoning_chunks(&preserved),
+            "Version v1.0 and ratio 1.5 in app.tsx at https://docs.amqs.net. Then verify."
+        );
+
+        let spaced = vec!["Already spaced. ".to_owned(), "Next".to_owned()];
+        assert_eq!(join_reasoning_chunks(&spaced), "Already spaced. Next");
     }
 }

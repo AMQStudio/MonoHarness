@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Folder } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { cn, focusRing } from "@/lib/utils";
 import { BrandSymbol } from "./Brand";
@@ -393,7 +393,6 @@ function CustomBrandSelect({
                     data-testid={`model-folder-header-${opt.groupId}`}
                     className="mt-1 flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-mutedfg first:mt-0"
                   >
-                    <Folder className="size-3 shrink-0 text-mutedfg" aria-hidden="true" />
                     <ProviderLogo id={opt.groupLogoId ?? opt.groupId!} name={opt.groupLabel} size={12} />
                     <span className="truncate">{opt.groupLabel}</span>
                   </div>

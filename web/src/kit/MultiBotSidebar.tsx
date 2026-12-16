@@ -267,6 +267,26 @@ export function clampMenuCoords(rawX: number, rawY: number, menuW = MENU_W, menu
   };
 }
 
+function useIsMobileViewport(): boolean {
+  const [isMobile, setIsMobile] = useState(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+    return window.matchMedia("(max-width: 639px)").matches;
+  });
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 639px)");
+    setIsMobile(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    }
+    mq.addListener?.(onChange);
+    return () => mq.removeListener?.(onChange);
+  }, []);
+  return isMobile;
+}
+
 export function Sidebar({
   headerActionsSlot,
   footerSlot,
@@ -275,7 +295,10 @@ export function Sidebar({
   footerSlot?: React.ReactNode;
 } = {}) {
   const t = useT();
+  const isMobile = useIsMobileViewport();
   const collapsed = useStore((s) => s.sidebarCollapsed);
+  const effectiveCollapsed = isMobile ? false : collapsed;
+  const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
   const mobileOpen = useStore((s) => s.mobileSidebarOpen);
   const setMobileOpen = useStore((s) => s.setMobileSidebarOpen);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
@@ -443,10 +466,15 @@ export function Sidebar({
       ) : null}
     <aside
       data-testid="sidebar"
-      style={{ width: collapsed ? GOLDEN.sidebarCollapsedPx : sidebarWidth }}
-      className={cn("fixed inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col overflow-hidden border-r border-border bg-sidebar text-fg sm:relative sm:z-20 sm:translate-x-0", sidebarDragging ? "transition-none" : "transition-[width,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none", !mobileOpen && "-translate-x-full sm:translate-x-0")}
+      aria-hidden={isMobile && !mobileOpen ? true : undefined}
+      style={{ width: isMobile ? "min(85vw, 300px)" : (effectiveCollapsed ? GOLDEN.sidebarCollapsedPx : sidebarWidth) }}
+      className={cn(
+        "fixed inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col overflow-hidden border-r border-border bg-sidebar text-fg sm:relative sm:z-20 sm:translate-x-0",
+        sidebarDragging ? "transition-none" : "transition-[width,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+        !mobileOpen && "-translate-x-full pointer-events-none invisible sm:visible sm:pointer-events-auto sm:translate-x-0",
+      )}
     >
-      {!collapsed ? (
+      {!effectiveCollapsed ? (
         <div
           role="separator"
           aria-orientation="vertical"
@@ -467,21 +495,24 @@ export function Sidebar({
           className={cn("absolute inset-y-0 right-0 z-10 hidden w-2 cursor-col-resize touch-none sm:block hover:bg-silver/40", focusRing)}
         />
       ) : null}
-      <div className={cn("flex items-center gap-2 px-[13px] pt-[21px] pb-[13px]", collapsed && "flex-col px-2")}>
-        {collapsed ? (
+      <div className={cn("flex items-center gap-2 px-[13px] pt-[21px] pb-[13px]", effectiveCollapsed && "flex-col px-2")}>
+        {effectiveCollapsed ? (
           <BrandSymbol size={28} />
         ) : (
           <BrandLockup width={120} className="min-w-[96px]" />
         )}
-        <div className={cn("ml-auto flex items-center gap-1", collapsed && "ml-0 flex-col")}>
-          <Button variant="ghost" size="icon-sm" onClick={toggleSidebar} aria-label={collapsed ? t.expandSidebar : t.collapseSidebar} aria-expanded={!collapsed}>
-            {collapsed ? <ChevronDoubleRight /> : <ChevronDoubleLeft />}
+        <div className={cn("ml-auto flex items-center gap-1", effectiveCollapsed && "ml-0 flex-col")}>
+          <Button variant="ghost" size="icon-sm" className="hidden sm:inline-flex" onClick={toggleSidebar} aria-label={effectiveCollapsed ? t.expandSidebar : t.collapseSidebar} aria-expanded={!effectiveCollapsed}>
+            {effectiveCollapsed ? <ChevronDoubleRight /> : <ChevronDoubleLeft />}
           </Button>
-          {!collapsed ? headerActionsSlot : null}
+          <Button variant="ghost" size="icon-sm" className="sm:hidden" onClick={() => setMobileOpen(false)} aria-label={t.close}>
+            <X className="size-4" />
+          </Button>
+          {!effectiveCollapsed ? headerActionsSlot : null}
         </div>
       </div>
 
-      {!collapsed ? (
+      {!effectiveCollapsed ? (
         <nav className="thin-scroll min-h-0 flex-1 overflow-y-auto px-[13px] pb-[13px]" aria-label={t.searchHint}>
           <div className="space-y-0.5 pb-[13px]" aria-label={t.settings}>
             <FooterButton label={t.searchShort} hint={modHintCombo()} onClick={() => setQuickSearchOpen(true)}>
@@ -492,7 +523,7 @@ export function Sidebar({
                 <FolderOpen className="size-4" />
               </FooterButton>
             ) : null}
-            <FooterButton label={t.plugins} onClick={() => setSettings(true, "global", "plugins")}>
+            <FooterButton label={isManagedMode ? t.connectors : t.plugins} onClick={() => setSettings(true, "global", "plugins")}>
               <Puzzle className="size-4" />
             </FooterButton>
             {(contributions?.sidebar_views ?? []).map((c) => (
@@ -658,7 +689,7 @@ export function Sidebar({
         <div className="flex-1" />
       )}
 
-      {!collapsed ? (
+      {!effectiveCollapsed ? (
         <div className="border-t border-border p-[13px]">
           {footerSlot}
           {(contributions?.status_bar ?? []).length > 0 ? (
