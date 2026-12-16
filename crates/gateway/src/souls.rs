@@ -1229,7 +1229,6 @@ impl SoulRegistry {
     }
 
     fn append(&self, rec: &JournalRecord) -> Result<(), AdminError> {
-        use std::os::unix::fs::OpenOptionsExt;
         if let Some(parent) = self.journal_path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -1241,9 +1240,16 @@ impl SoulRegistry {
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .mode(0o600)
             .open(&self.journal_path)
             .map_err(|e| AdminError::server(format!("soul journal open failed: {e}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(
+                &self.journal_path,
+                std::fs::Permissions::from_mode(0o600),
+            );
+        }
         writeln!(f, "{line}")
             .map_err(|e| AdminError::server(format!("soul journal write failed: {e}")))?;
         f.flush()

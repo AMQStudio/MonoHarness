@@ -20,7 +20,6 @@
 //! `-32601`.
 
 use std::collections::VecDeque;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,7 +29,9 @@ use crate::sync_util::{BoundedSendOutcome, DEFAULT_BOUNDED_QUEUE_CAP, try_send_b
 use monoharness_protocol::{ApprovalResolveParams, BodyId, Percept};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -56,28 +57,40 @@ const MAX_SOCKET_PATH_BYTES: usize = 107;
 pub fn admin_socket_path(data_dir: &Path) -> PathBuf {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            use std::os::unix::fs::MetadataExt;
-            let uid = std::fs::metadata("/proc/self").ok()?.uid();
-            let dir = PathBuf::from(format!("/run/user/{uid}"));
-            dir.is_dir().then_some(dir)
-        });
+        .filter(|p| p.is_absolute());
+    #[cfg(unix)]
+    let runtime = runtime.or_else(|| {
+        use std::os::unix::fs::MetadataExt;
+        let uid = std::fs::metadata("/proc/self").ok()?.uid();
+        let dir = PathBuf::from(format!("/run/user/{uid}"));
+        dir.is_dir().then_some(dir)
+    });
     admin_socket_path_in(data_dir, runtime.as_deref())
 }
 
 /// [`admin_socket_path`] with an explicit runtime directory.
 #[must_use]
 pub fn admin_socket_path_in(data_dir: &Path, runtime_dir: Option<&Path>) -> PathBuf {
-    use std::os::unix::ffi::OsStrExt;
+    #[cfg(unix)]
+    use std::os::unix::ffi::OsStrExt as _;
     let primary = data_dir.join(ADMIN_SOCKET_FILENAME);
-    if primary.as_os_str().as_bytes().len() <= MAX_SOCKET_PATH_BYTES {
+    #[cfg(unix)]
+    let primary_len = {
+        use std::os::unix::ffi::OsStrExt;
+        primary.as_os_str().as_bytes().len()
+    };
+    #[cfg(not(unix))]
+    let primary_len = primary.as_os_str().len();
+    if primary_len <= MAX_SOCKET_PATH_BYTES {
         return primary;
     }
     let Some(runtime_dir) = runtime_dir else {
         return primary;
     };
+    #[cfg(unix)]
     let hash = blake3::hash(data_dir.as_os_str().as_bytes()).to_hex();
+    #[cfg(not(unix))]
+    let hash = blake3::hash(data_dir.to_string_lossy().as_bytes()).to_hex();
     runtime_dir.join(format!("monoharness-{}.sock", &hash.as_str()[..16]))
 }
 
@@ -92,6 +105,7 @@ static ADMIN_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 impl AdminServer {
     /// Binds `<data_dir>/gateway.sock` (replacing any stale socket; holding `_lock` proves no
     /// other gateway owns the directory), restricts it to mode `0600` and starts serving.
+    #[cfg(unix)]
     pub async fn start(
         _lock: &DataDirLock,
         data_dir: &Path,
@@ -110,6 +124,7 @@ impl AdminServer {
         let tmp_setup = tmp.clone();
         let path_setup = path.clone();
         let (listener, uid) = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
             let _ = std::fs::remove_file(&tmp_setup);
             let std_listener = std::os::unix::net::UnixListener::bind(&tmp_setup)?;
             std_listener.set_nonblocking(true)?;
@@ -141,6 +156,21 @@ impl AdminServer {
             }
         });
         Ok(Self { path, accept })
+    }
+
+    /// Non-Unix stub: the admin socket is Unix-socket only, so there is no
+    /// listener to bind. Returns a no-op server so `serve`/`web` still run;
+    /// TUI attach over the admin socket is unavailable on this platform.
+    #[cfg(not(unix))]
+    pub async fn start(
+        _lock: &DataDirLock,
+        data_dir: &Path,
+        _owner: Arc<GatewayOwner>,
+    ) -> std::io::Result<Self> {
+        Ok(Self {
+            path: admin_socket_path(data_dir),
+            accept: tokio::spawn(async {}),
+        })
     }
 
     /// Path of the socket.
@@ -186,6 +216,7 @@ async fn read_limited_line<R: tokio::io::AsyncBufRead + Unpin>(
     Ok(n)
 }
 
+#[cfg(unix)]
 async fn serve_connection(stream: UnixStream, owner: Arc<GatewayOwner>) {
     let (rd, mut wr) = stream.into_split();
     let (out_tx, mut out_rx) = mpsc::channel::<String>(DEFAULT_BOUNDED_QUEUE_CAP);
@@ -845,8 +876,50 @@ async fn dispatch(owner: &GatewayOwner, method: &str, params: &Value) -> Result<
     }
 }
 
+/// Non-Unix stub: the admin client speaks over a Unix socket, which is
+/// unavailable here. Every operation fails with `Unsupported`.
+#[cfg(not(unix))]
+pub struct AdminClient {
+    _private: (),
+}
+
+#[cfg(not(unix))]
+impl AdminClient {
+    /// Connects to `<data_dir>/gateway.sock`.
+    pub async fn connect(_data_dir: &Path) -> std::io::Result<Self> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "admin socket unavailable on this platform",
+        ))
+    }
+
+    /// Connects to an explicit socket path.
+    pub async fn connect_path(_path: &Path) -> std::io::Result<Self> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "admin socket unavailable on this platform",
+        ))
+    }
+
+    /// Calls `method` and returns its result, or the JSON-RPC error as an [`AdminError`].
+    pub async fn call(&mut self, _method: &str, _params: Value) -> Result<Value, AdminError> {
+        Err(AdminError::server(
+            "admin socket unavailable on this platform",
+        ))
+    }
+
+    /// Next pushed notification (`logs.entry`, `plugins.state`).
+    pub async fn next_notification(&mut self) -> std::io::Result<Value> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "admin socket unavailable on this platform",
+        ))
+    }
+}
+
 /// Minimal admin client (NDJSON JSON-RPC over the owner socket), used by tests and by the
 /// attach path of later changes.
+#[cfg(unix)]
 pub struct AdminClient {
     reader: BufReader<OwnedReadHalf>,
     writer: OwnedWriteHalf,
@@ -854,6 +927,7 @@ pub struct AdminClient {
     pending_notifications: VecDeque<Value>,
 }
 
+#[cfg(unix)]
 impl AdminClient {
     /// Connects to `<data_dir>/gateway.sock`.
     pub async fn connect(data_dir: &Path) -> std::io::Result<Self> {
