@@ -27,6 +27,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -970,8 +971,7 @@ impl BodyRouter {
         self.connect_ndjson_stream(stdout, stdin, None).await
     }
 
-    /// Connects a Unix domain socket body speaking Waist-2 NDJSON, runs `body/discover`,
-    /// and registers it into routing and Core.
+    #[cfg(unix)]
     pub async fn connect_unix_socket(&self, path: &Path) -> Result<BodyId, BodyRpcError> {
         let stream = UnixStream::connect(path).await.map_err(|e| {
             BodyRpcError::Transport(format!("failed to connect '{}': {e}", path.display()))
@@ -979,6 +979,16 @@ impl BodyRouter {
         let (read_half, write_half) = stream.into_split();
         self.connect_ndjson_stream(read_half, write_half, None)
             .await
+    }
+
+    /// Non-Unix stub: Unix-domain-socket transport is unavailable here.
+    #[cfg(not(unix))]
+    pub async fn connect_unix_socket(&self, path: &Path) -> Result<BodyId, BodyRpcError> {
+        let _ = self;
+        Err(BodyRpcError::Transport(format!(
+            "unix socket transport unavailable on this platform: {}",
+            path.display()
+        )))
     }
 
     /// Connects any bidirectional async NDJSON stream (`AsyncRead` + `AsyncWrite`), runs

@@ -11,7 +11,6 @@
 use crate::sync_util::UnpoisonedMutexExt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::os::unix::process::ExitStatusExt;
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -668,10 +667,18 @@ enum Attempt {
 }
 
 fn describe_exit(status: &ExitStatus) -> String {
-    match (status.code(), status.signal()) {
-        (Some(code), _) => format!("exited {code}"),
-        (None, Some(sig)) => format!("exited by signal {sig}"),
-        (None, None) => "exited".to_owned(),
+    match status.code() {
+        Some(code) => format!("exited {code}"),
+        None => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt as _;
+                if let Some(sig) = status.signal() {
+                    return format!("exited by signal {sig}");
+                }
+            }
+            "exited".to_owned()
+        }
     }
 }
 
@@ -832,19 +839,38 @@ async fn fail_and_backoff(
 /// Registers the sandbox restriction to run in the child after fork, before
 /// exec. Isolated so the single `unsafe` pre-exec registration (required by
 /// std) stays in one audited place.
+#[cfg(unix)]
 #[allow(unsafe_code)]
-fn apply_sandbox_pre_exec(cmd: &mut Command, write_root: Option<std::path::PathBuf>) {
+fn apply_sandbox_pre_exec(
+    cmd: &mut Command,
+    write_root: Option<std::path::PathBuf>,
+) -> std::io::Result<()> {
     // SAFETY: closure only issues landlock syscalls via the crate's restrict
     // path before exec; it captures only the owned write-root path.
     unsafe {
         cmd.pre_exec(move || restrict_plugin_sandbox(write_root.as_deref()));
     }
+    Ok(())
+}
+
+/// Non-Unix: `pre_exec` does not exist, so no sandboxed spawn is possible.
+/// Refuse (fail-closed) instead of spawning the plugin unsandboxed.
+#[cfg(not(unix))]
+fn apply_sandbox_pre_exec(
+    _cmd: &mut Command,
+    _write_root: Option<std::path::PathBuf>,
+) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "sandbox pre-exec unavailable on this platform",
+    ))
 }
 
 /// Applies Landlock mediation in the child before exec (pre-exec context):
 /// read/execute system trees, write only the plugin instance state dir (and
 /// `/dev/null`), network fully denied. Any failure aborts the spawn
 /// (fail-closed: the plugin is refused to start, never run unsandboxed).
+#[cfg(target_os = "linux")]
 fn restrict_plugin_sandbox(write_root: Option<&std::path::Path>) -> std::io::Result<()> {
     use landlock::*;
     fn map_err(e: landlock::RulesetError) -> std::io::Error {
@@ -884,6 +910,17 @@ fn restrict_plugin_sandbox(write_root: Option<&std::path::Path>) -> std::io::Res
     }
 }
 
+/// Non-Linux stub: Landlock exists only on Linux, so the sandbox cannot be
+/// enforced here. Fail closed (refuse the spawn) instead of running the
+/// plugin unsandboxed, matching the unenforced-kernel path above.
+#[cfg(not(target_os = "linux"))]
+fn restrict_plugin_sandbox(_write_root: Option<&std::path::Path>) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "landlock sandbox unavailable on this platform",
+    ))
+}
+
 /// Blocking directory creation for the async supervisor loop: always run
 /// via `spawn_blocking` so the executor threads are never stalled on disk I/O.
 fn create_dir_all_blocking(path: &std::path::Path) {
@@ -921,7 +958,9 @@ async fn run_once(
                 let root = root.clone();
                 let _ = tokio::task::spawn_blocking(move || create_dir_all_blocking(&root)).await;
             }
-            apply_sandbox_pre_exec(&mut cmd, write_root);
+            if let Err(e) = apply_sandbox_pre_exec(&mut cmd, write_root) {
+                return Attempt::Failed(format!("sandbox '{id}' unavailable: {e}"));
+            }
         }
         let mut c = match cmd.spawn() {
             Ok(c) => c,

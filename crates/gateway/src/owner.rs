@@ -771,7 +771,6 @@ impl GatewayOwner {
 
     fn save_chat_places(&self, file: &ChatPlacesFile) -> Result<(), AdminError> {
         use std::io::Write as _;
-        use std::os::unix::fs::OpenOptionsExt as _;
         let path = self.chat_places_path();
         let tmp = path.with_extension("json.tmp");
         let text = serde_json::to_string_pretty(file)
@@ -781,9 +780,13 @@ impl GatewayOwner {
                 .write(true)
                 .create(true)
                 .truncate(true)
-                .mode(0o600)
                 .open(&tmp)
                 .map_err(|e| AdminError::server(format!("chat places open failed: {e}")))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+            }
             writeln!(f, "{text}")
                 .map_err(|e| AdminError::server(format!("chat places write failed: {e}")))?;
             f.flush()
