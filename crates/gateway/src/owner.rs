@@ -4343,7 +4343,6 @@ fn write_secrets_doc_private(
     doc: &toml_edit::DocumentMut,
 ) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -4352,8 +4351,12 @@ fn write_secrets_doc_private(
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
         .open(&tmp)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
     f.write_all(doc.to_string().as_bytes())?;
     f.sync_all()?;
     drop(f);
