@@ -180,6 +180,12 @@ pub trait DoorController: Doors + Send {
     fn pending_approvals(&self) -> Vec<(ActionId, String)> {
         Vec::new()
     }
+
+    /// Whether this controller is backed by a live `ApprovalManager` (true for
+    /// [`ValveDoorController`], false for [`NoopDoors`]).
+    fn has_live_approval_manager(&self) -> bool {
+        false
+    }
 }
 
 impl DoorController for NoopDoors {}
@@ -397,6 +403,9 @@ impl Doors for ValveDoorController {
 impl DoorController for ValveDoorController {
     fn pending_approvals(&self) -> Vec<(ActionId, String)> {
         self.pending_approval_pairs()
+    }
+    fn has_live_approval_manager(&self) -> bool {
+        true
     }
     fn reload_valve(&mut self, config: &crate::config::GatewayConfig) -> bool {
         use monoharness_valve::ValveMode;

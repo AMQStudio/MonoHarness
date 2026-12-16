@@ -820,6 +820,167 @@ async fn approval_resolve_endpoint_signs_oob_and_succeeds() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn stale_or_expired_approvals_filtered_from_list_and_resolve() {
+    use monoharness_core::{EventDetail, EventKind, EventRecord, NumericFeatures, Store as _};
+    use monoharness_gateway::{
+        Clock as _, ValveDoorController, build_valve_config, build_valve_snapshot,
+        load_approval_secrets, resolve_approval_mac_key,
+    };
+    use monoharness_protocol::{
+        Action, ActionId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityId, OpaquePayload,
+        OriginActor, PlaceId, ReceiptOutcome, Taint, TerminationReason, Time,
+    };
+    use monoharness_valve::{Valve, compute_h_act};
+
+    let dir = tempfile::Builder::new()
+        .prefix("web-stale-approval-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir");
+    let config_path = dir.path().join("monoharness.toml");
+    let text = ollama_config("http://127.0.0.1:9");
+    let secrets_path = dir.path().join("secrets.toml");
+    std::fs::write(&config_path, &text).unwrap();
+    std::fs::write(
+        &secrets_path,
+        "approval_attestation_key = \"test-secret-key\"\n",
+    )
+    .unwrap();
+    let cfg: GatewayConfig = parse_config_str(&text, &config_path, &secrets_path).expect("parse");
+
+    let clock = Arc::new(SystemClock::new());
+    let now = clock.now();
+    // 1,000,000 ms (~16.6 min) ago exceeds the 900s chat approval TTL.
+    let expired_ts = Time::from_millis(now.as_millis().saturating_sub(1_000_000));
+    let owner_actor = ActorId::new("per_owner");
+    let approval_secrets =
+        load_approval_secrets(Some(&secrets_path), |_| None).expect("approval secrets");
+    let mac_key = resolve_approval_mac_key(&approval_secrets);
+    let valve_cfg = build_valve_config(&cfg);
+    let mut snap = build_valve_snapshot(&cfg, &owner_actor, now);
+    snap.known_actors.insert(ActorId::new("soul"));
+    let mut valve = tokio::task::block_in_place(|| Valve::with_default_policies(valve_cfg, snap))
+        .expect("build valve");
+    valve.set_approval_attestation_key(mac_key);
+
+    let action_id = ActionId::new("act-stale-expired");
+    let cap_id = CapabilityId::new("plugins.enable");
+    let payload_bytes =
+        br#"{"plugin":"whatsapp","human_prompt":"Bolehkah saya mengaktifkan plugin WhatsApp?"}"#
+            .to_vec();
+    let act = Action {
+        protocol_version: CURRENT_PROTOCOL_VERSION,
+        action_id: action_id.clone(),
+        capability_id: cap_id.clone(),
+        places: vec![PlaceId::new("web:soul:main")],
+        audience: Audience::new([owner_actor.clone()]),
+        origin_actor: OriginActor::new(ActorId::new("soul")),
+        taint: Taint::Trusted,
+        payload: OpaquePayload::from_bytes(payload_bytes.clone()),
+        correlation_id: None,
+        expected_effect: None,
+        h_act: None,
+        timestamp_ms: expired_ts,
+    };
+    let h_act = compute_h_act(&act, 0);
+    let seeded_action = EventRecord::new_root(
+        EventKind::Action,
+        expired_ts,
+        ActorId::new("soul"),
+        PlaceId::new("web:soul:main"),
+        Audience::new([owner_actor.clone()]),
+        OriginActor::new(ActorId::new("soul")),
+        Taint::Trusted,
+        NumericFeatures::default(),
+        OpaquePayload::from_bytes(payload_bytes),
+        Vec::new(),
+        Some(EventDetail::Action {
+            action_id: action_id.clone(),
+            capability_id: cap_id.clone(),
+            h_act: Some(h_act.clone()),
+            correlation_id: None,
+        }),
+    );
+    let seeded_receipt = EventRecord::new_root(
+        EventKind::Receipt,
+        Time::from_millis(expired_ts.as_millis() + 1),
+        ActorId::new("soul"),
+        PlaceId::new("web:soul:main"),
+        Audience::new([owner_actor]),
+        OriginActor::new(ActorId::new("soul")),
+        Taint::Trusted,
+        NumericFeatures::default(),
+        OpaquePayload::default(),
+        Vec::new(),
+        Some(EventDetail::Receipt {
+            action_id,
+            capability_id: cap_id,
+            outcome: ReceiptOutcome::Held,
+            reason_code: None,
+            detail: None,
+            termination_reason: Some(TerminationReason::Normal),
+            progress: Some(0.0),
+            delivered_units: Some(0),
+            h_act: Some(h_act),
+        }),
+    );
+
+    let (rt, state, app) = boot_on_dir_with(
+        dir.path(),
+        cfg,
+        4173,
+        clock,
+        None,
+        ValveDoorController::new(valve),
+        move || {
+            let mut store = MemStore::new();
+            store.append(seeded_action.clone()).expect("append action");
+            store
+                .append(seeded_receipt.clone())
+                .expect("append receipt");
+            Ok(store)
+        },
+    )
+    .await;
+    let csrf = state.auth.csrf_token().to_owned();
+    let cookie = format!("mono_session={}", state.auth.session_id());
+    let env = Env {
+        rt,
+        state,
+        app,
+        dir,
+        cookie,
+        csrf,
+    };
+
+    // Expired/stale approval MUST NOT appear in GET /api/approvals.
+    let (status, body) = call(
+        &env.app,
+        json_req("GET", "/api/approvals", &json!({}), &env, false),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !body.contains("act-stale-expired"),
+        "stale approval leaked: {body}"
+    );
+
+    // Resolving a stale/expired approval fails cleanly with 404 approval_not_found.
+    let (status, body) = call(
+        &env.app,
+        json_req(
+            "POST",
+            "/api/approvals/act-stale-expired/resolve",
+            &json!({ "decision": "approve" }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn system_and_status_endpoints_return_expected_shapes() {
     let env = boot().await;
     let endpoints = [

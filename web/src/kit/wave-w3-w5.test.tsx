@@ -793,4 +793,25 @@ describe("Wave 3-5 WebUI features", () => {
     listDirSpy.mockRestore();
     readBinSpy.mockRestore();
   });
+
+  it("REG-021: resolveApproval prunes stale/expired approvals and emits quiet info toast", async () => {
+    const resolveSpy = vi
+      .spyOn(defaultApiClient, "resolveApproval")
+      .mockRejectedValueOnce(new Error("ERR_INVALID_RECEIPT_TRANSITION: approval_resolve_rejected_unknown_or_settled_action"));
+    const listSpy = vi.spyOn(defaultApiClient, "listApprovals").mockResolvedValue([]);
+    useStore.setState({
+      approvals: [{ id: "act-stale-1", status: "pending", human_prompt: "Enable WhatsApp?" }],
+      toasts: [],
+    });
+
+    await useStore.getState().resolveApproval("act-stale-1", "approved");
+
+    expect(useStore.getState().approvals).toEqual([]);
+    const toasts = useStore.getState().toasts;
+    expect(toasts.some((t) => t.kind === "info" && t.text.includes("expired or been resolved"))).toBe(true);
+    expect(toasts.some((t) => t.kind === "err")).toBe(false);
+
+    resolveSpy.mockRestore();
+    listSpy.mockRestore();
+  });
 });

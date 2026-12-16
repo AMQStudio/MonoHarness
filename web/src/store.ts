@@ -1246,7 +1246,23 @@ export const useStore = create<State>((set, get) => ({
       set((s) => ({ approvals: s.approvals.map((a) => (a.id === id ? { ...a, status: decision } : a)) }));
       void get().loadApprovals();
       void api.getStatus().then((s) => set({ status: s })).catch(() => undefined);
-    } catch (e) { get().toast("err", e instanceof Error ? e.message : "Resolve failed"); }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Resolve failed";
+      const code = (e as { code?: string } | null)?.code;
+      if (
+        code === "approval_stale" ||
+        msg.includes("unknown_or_settled_action") ||
+        msg.includes("expired_ttl") ||
+        msg.includes("approval_not_found")
+      ) {
+        set((s) => ({ approvals: s.approvals.filter((a) => a.id !== id) }));
+        get().toast("info", "This approval request has already expired or been resolved.");
+        void get().loadApprovals();
+        void api.getStatus().then((s) => set({ status: s })).catch(() => undefined);
+        return;
+      }
+      get().toast("err", msg);
+    }
   },
   loadDelegations: async () => {
     try { const delegations = await api.listDelegations(); set({ delegations }); } catch { /* noop */ }

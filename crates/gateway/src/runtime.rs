@@ -379,6 +379,9 @@ pub(crate) enum ControlCommand {
         from_in_band_body: Option<BodyId>,
         reply: oneshot::Sender<Result<ApprovalResolveResult, Waist2Error>>,
     },
+    LivePendingApprovalIds {
+        reply: oneshot::Sender<Option<Vec<String>>>,
+    },
     ReloadValve {
         config: Box<GatewayConfig>,
         reply: oneshot::Sender<bool>,
@@ -820,6 +823,21 @@ impl GatewayHandle {
             .map_err(|_| Waist2Error::invalid_receipt_transition("owner task exited"))?;
         rx.await
             .map_err(|_| Waist2Error::invalid_receipt_transition("owner task exited"))?
+    }
+
+    /// Returns all currently active pending `action_id`s across all live door
+    /// approval managers, or `None` when running with [`NoopDoors`].
+    pub async fn live_pending_approval_ids(&self) -> Option<Vec<String>> {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .control_tx
+            .send(ControlCommand::LivePendingApprovalIds { reply: tx })
+            .await
+            .is_err()
+        {
+            return None;
+        }
+        rx.await.ok().flatten()
     }
 
     /// Returns the shared [`IngressQueue`].
@@ -2263,6 +2281,12 @@ impl<D: DoorController> DoorController for DoorsSlot<D> {
             DoorsSlot::Extra(d) => d.pending_approval_pairs(),
         }
     }
+    fn has_live_approval_manager(&self) -> bool {
+        match self {
+            DoorsSlot::Global(d) => d.has_live_approval_manager(),
+            DoorsSlot::Extra(_) => true,
+        }
+    }
 }
 
 // Bundles live behind BTreeMap entries; the size asymmetry is intentional and
@@ -3504,6 +3528,42 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             let _ = reply.send(res);
             false
         }
+        ControlCommand::LivePendingApprovalIds { reply } => {
+            if !ctx.doors.has_live_approval_manager() {
+                let _ = reply.send(None);
+                return false;
+            }
+            if !ctx.soul_data_root.as_os_str().is_empty() {
+                let ids = crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root).soul_ids();
+                for sid in &ids {
+                    if sid == crate::souls::DEFAULT_SOUL_ID || bundles.contains_key(sid) {
+                        continue;
+                    }
+                    let args = SoulBundleArgs::from_ctx(ctx, template);
+                    if let Ok(lang) = ensure_soul_bundle(bundles, &args, sid).await {
+                        ctx.soul_languages.insert(sid.clone(), lang);
+                    }
+                }
+            }
+            let mut out: Vec<String> = ctx
+                .doors
+                .pending_approvals()
+                .into_iter()
+                .map(|(aid, _)| aid.as_str().to_owned())
+                .collect();
+            for bundle in bundles.values() {
+                if let SoulBundle::Extra(_, Some(extra_doors), _) = bundle {
+                    for (aid, _) in extra_doors.pending_approval_pairs() {
+                        let s = aid.as_str().to_owned();
+                        if !out.contains(&s) {
+                            out.push(s);
+                        }
+                    }
+                }
+            }
+            let _ = reply.send(Some(out));
+            false
+        }
         ControlCommand::HardForget {
             actors,
             reason,
@@ -4106,6 +4166,20 @@ fn handle_control_command<S: Store, D: DoorController>(
             };
             trace_await("control-resolve-reply", params.action_id.as_str());
             let _ = reply.send(res);
+            false
+        }
+        ControlCommand::LivePendingApprovalIds { reply } => {
+            if !ctx.doors.has_live_approval_manager() {
+                let _ = reply.send(None);
+            } else {
+                let out: Vec<String> = ctx
+                    .doors
+                    .pending_approvals()
+                    .into_iter()
+                    .map(|(aid, _)| aid.as_str().to_owned())
+                    .collect();
+                let _ = reply.send(Some(out));
+            }
             false
         }
     }

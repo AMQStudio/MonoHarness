@@ -52,3 +52,10 @@ split-debuginfo = "unpacked"
 
 [profile.dev.package."*"]
 debug = false
+
+[profile.release]
+incremental = false
+
+[profile.debugging]
+inherits = "dev"
+debug = true
