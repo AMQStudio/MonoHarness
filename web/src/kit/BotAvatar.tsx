@@ -1,6 +1,6 @@
 import { memo, useMemo } from "react";
 import type { Soul } from "../api/types";
-import { cn } from "@/lib/utils";
+import { cn } from "../lib/utils";
 import { BrandSymbol } from "./Brand";
 
 const IDENTICON_PALETTE = [

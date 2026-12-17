@@ -179,7 +179,7 @@ export const mockPolicy: Record<string, unknown> = {
   ],
 };
 
-/** In-memory mock backend for VITE_MOCK_API=1 standalone preview/tests. */
+/** In-memory mock backend for standalone preview/tests (localStorage mono_mock_api=1). */
 let counter = 100;
 const nextId = (p: string) => `${p}-${++counter}`;
 

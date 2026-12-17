@@ -4,7 +4,7 @@ import { useEffect, useId, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
-import { cn } from "@/lib/utils";
+import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 
 function ModalCard({

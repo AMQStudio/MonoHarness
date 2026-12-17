@@ -6,7 +6,7 @@ import { fuzzyScore } from "./settings/SchemaForm";
 import { Modal } from "./Modal";
 import { useMonoApi } from "./MonoClientProvider";
 import { Input } from "./ui/input";
-import { cn, displaySessionTitle, modShiftHintCombo, sortSessionsRecentFirst } from "@/lib/utils";
+import { cn, displaySessionTitle, modShiftHintCombo, sortSessionsRecentFirst } from "../lib/utils";
 
 interface PaletteEntry {
   section: "chats" | "assistants" | "settings" | "commands" | "plugins";

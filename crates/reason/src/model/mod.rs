@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::attachments::ResolvedAttachment;
 use crate::parse::{
-    FailedWake, ParseOptions, ParsedModelActs, parse_classification_verdict,
-    parse_thought_output_with_options,
+    FailedWake, ParseOptions, ParsedModelActs, SalvageAttempt, parse_classification_verdict,
+    parse_thought_output_with_options, salvage_embedded_acts,
 };
 
 pub mod catalog;
@@ -101,6 +101,95 @@ impl ModelMessage {
     }
 }
 
+/// One native function-tool definition offered to the model.
+///
+/// Wave 5: live OpenAI-compatible providers receive real `tools` (not just the
+/// legacy `ThoughtBatch` JSON-in-content contract). `name` is the wire-safe
+/// sanitized form of `capability_id` (OpenAI restricts function names to
+/// `[A-Za-z0-9_-]`), while `capability_id` keeps the canonical dotted id the
+/// Core turn pipeline dispatches on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NativeToolDef {
+    /// Canonical capability id (e.g. `workspace.run`, `chat.speak`).
+    pub capability_id: String,
+    /// Wire function name (`native_tool_name(capability_id)`).
+    pub name: String,
+    /// Human/model-facing description (capability description + payload hint).
+    pub description: String,
+    /// JSON Schema for the tool arguments object.
+    pub parameters: serde_json::Value,
+    /// Places declared by the capability descriptor (fallback act `places`).
+    pub places: Vec<String>,
+    /// Triggering place of the current wake (fallback act `places` for
+    /// communicative capabilities such as `chat.speak`).
+    pub default_place: Option<String>,
+}
+
+/// Sanitizes a capability id into a legal OpenAI function name
+/// (`[A-Za-z0-9_-]{1,64}`): every other byte (including `.`) becomes `_`.
+#[must_use]
+pub fn native_tool_name(capability_id: &str) -> String {
+    let mut name: String = capability_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    while name.ends_with('_') {
+        name.pop();
+    }
+    if name.is_empty() {
+        "tool".to_owned()
+    } else {
+        name
+    }
+}
+
+/// Generic JSON Schema shared by every native tool: the Mono turn contract
+/// (`payload` plus routing/meta fields) expressed as function arguments.
+/// Tool-specific argument JSON (e.g. `workspace.run`'s `{command, ...}`) is
+/// carried inside the string `payload`, exactly as in a legacy ThoughtBatch act.
+#[must_use]
+pub fn native_tool_parameters() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+            "payload": {
+                "type": "string",
+                "description": "Capability payload as a string. For chat.speak this is the reply text shown to the user. For JSON-payload tools (workspace.run, workspace.write, skill.read, ...) this is the JSON-encoded arguments object as a string, e.g. {\"command\": \"ls\", \"cwd\": \".\"}."
+            },
+            "places": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Place ids this act targets: the triggering place for chat.speak/chat.send_media, or the capability's own declared place(s) for tool calls. Never empty."
+            },
+            "people": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Actor ids the act addresses (never place ids). Empty to address the whole room."
+            },
+            "human_prompt": {
+                "type": ["string", "null"],
+                "description": "One short, polite permission question in the user's language describing what you are about to do (e.g. 'May I save these notes to notes.md?'). Null only when there is genuinely nothing to ask."
+            },
+            "motivation": { "type": "integer", "minimum": 1, "maximum": 5 },
+            "confidence_0_20": { "type": "integer", "minimum": 0, "maximum": 20 },
+            "used_ids": {
+                "type": "array",
+                "items": { "type": "integer" },
+                "description": "Event ids this act is based on; usually empty."
+            }
+        },
+        "required": []
+    })
+}
+
 /// Strict structured-output schema selection for [`ModelRequest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -129,6 +218,10 @@ pub struct ModelRequest {
     pub conversation_id: Option<String>,
     /// Additional per-request HTTP headers. Never contains credentials; values are not recorded.
     pub extra_headers: Vec<(String, String)>,
+    /// Native function tools offered to live chat-completions providers (Wave 5).
+    /// Empty keeps the legacy ThoughtBatch contract (scripted/mock providers and
+    /// models without native tool support).
+    pub native_tools: Vec<NativeToolDef>,
 }
 
 impl ModelRequest {
@@ -163,6 +256,7 @@ impl ModelRequest {
             reasoning_effort: None,
             conversation_id: None,
             extra_headers: Vec::new(),
+            native_tools: Vec::new(),
         }
     }
 }
@@ -584,6 +678,92 @@ impl RetryBudget {
     }
 }
 
+fn extract_places_bracket_list(line: &str) -> Vec<String> {
+    let Some(start) = line.find("places=[") else {
+        return Vec::new();
+    };
+    let rest = &line[start + "places=[".len()..];
+    let Some(end) = rest.find(']') else {
+        return Vec::new();
+    };
+    rest[..end]
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+pub(crate) fn lookup_cap_places_from_request(
+    request: &ModelRequest,
+    capability_id: &str,
+) -> Vec<String> {
+    if let Some(def) = request
+        .native_tools
+        .iter()
+        .find(|d| d.capability_id == capability_id)
+    {
+        if (capability_id == "chat.speak" || capability_id == "chat.send_media")
+            && let Some(dp) = def.default_place.as_ref().filter(|s| !s.is_empty())
+        {
+            return vec![dp.clone()];
+        }
+        if !def.places.is_empty() {
+            return def.places.clone();
+        }
+        if let Some(dp) = def.default_place.as_ref().filter(|s| !s.is_empty()) {
+            return vec![dp.clone()];
+        }
+    }
+    let prefix = format!("- {capability_id} ");
+    for msg in &request.messages {
+        for part in &msg.parts {
+            if let MessagePart::Text(txt) = part {
+                for line in txt.lines() {
+                    if line.trim_start().starts_with(&prefix) {
+                        let places = extract_places_bracket_list(line);
+                        if !places.is_empty() {
+                            return places;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
+pub(crate) fn infer_default_place_from_request(request: &ModelRequest) -> Option<String> {
+    if let Some(dp) = request
+        .native_tools
+        .iter()
+        .find_map(|d| d.default_place.as_ref().filter(|s| !s.is_empty()).cloned())
+    {
+        return Some(dp);
+    }
+    let speak_places = lookup_cap_places_from_request(request, "chat.speak");
+    if let Some(first) = speak_places.into_iter().next() {
+        return Some(first);
+    }
+    for msg in &request.messages {
+        for part in &msg.parts {
+            if let MessagePart::Text(txt) = part {
+                for line in txt.lines() {
+                    let trimmed = line.trim_start();
+                    if trimmed.starts_with("- ") {
+                        for p in extract_places_bracket_list(trimmed) {
+                            if p != "*" && p != "__concierge__" {
+                                return Some(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Shared parser entrypoint used identically by `scripted` and HTTP providers (`9.6`).
 pub(crate) fn decode_model_response(
     provider_name: &str,
@@ -605,9 +785,38 @@ pub(crate) fn decode_model_response(
         strict_schema,
     };
 
+    let mut parse_source = raw_text.clone();
+    if request.purpose == ModelPurpose::Reason {
+        let default_place = infer_default_place_from_request(request);
+        let cap_lookup = |cap_id: &str| lookup_cap_places_from_request(request, cap_id);
+        match salvage_embedded_acts(&raw_text, default_place.as_deref(), Some(&cap_lookup)) {
+            SalvageAttempt::SalvagedEnvelope(envelope) => {
+                parse_source = envelope;
+            }
+            SalvageAttempt::Unparseable => {
+                let fw = FailedWake::new(
+                    "output",
+                    "model output contained unparseable act-like JSON or [ACT: ...] syntax",
+                );
+                let detail = fw.to_string();
+                return Err(ModelCallFailure {
+                    class: ProviderFailureClass::InvalidOutput,
+                    record: Box::new(build_record(CallOutcome::Failed(
+                        ProviderFailureClass::InvalidOutput,
+                    ))),
+                    status_code: Some(200),
+                    failed_wake: Some(Box::new(fw)),
+                    detail,
+                    raw_text: Some(raw_text),
+                });
+            }
+            SalvageAttempt::NotActLike => {}
+        }
+    }
+
     let output = match request.purpose {
         ModelPurpose::Reason | ModelPurpose::Consolidate => {
-            match parse_thought_output_with_options(&raw_text, request.parse_options) {
+            match parse_thought_output_with_options(&parse_source, request.parse_options) {
                 Ok(parsed) => ModelOutput::ThoughtActs(parsed),
                 Err(fw) => {
                     let detail = fw.to_string();
@@ -627,17 +836,31 @@ pub(crate) fn decode_model_response(
         ModelPurpose::Classify => match parse_classification_verdict(&raw_text) {
             Ok(verdict) => ModelOutput::Verdict(verdict),
             Err(fw) => {
-                let detail = fw.to_string();
-                return Err(ModelCallFailure {
-                    class: ProviderFailureClass::InvalidOutput,
-                    record: Box::new(build_record(CallOutcome::Failed(
-                        ProviderFailureClass::InvalidOutput,
-                    ))),
-                    status_code: Some(200),
-                    failed_wake: Some(Box::new(fw)),
-                    detail,
-                    raw_text: Some(raw_text),
-                });
+                // Schema-free classify callers (chat titler) asked for plain
+                // text via ResponseSchemaMode::None: surface the raw reply
+                // as the verdict label instead of failing InvalidOutput.
+                // Strict-schema classify callers keep the failure contract.
+                let label = raw_text.trim();
+                if request.response_schema == ResponseSchemaMode::None && !label.is_empty() {
+                    ModelOutput::Verdict(ClassificationVerdict {
+                        protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+                        label: label.to_owned(),
+                        score: None,
+                        rationale: None,
+                    })
+                } else {
+                    let detail = fw.to_string();
+                    return Err(ModelCallFailure {
+                        class: ProviderFailureClass::InvalidOutput,
+                        record: Box::new(build_record(CallOutcome::Failed(
+                            ProviderFailureClass::InvalidOutput,
+                        ))),
+                        status_code: Some(200),
+                        failed_wake: Some(Box::new(fw)),
+                        detail,
+                        raw_text: Some(raw_text),
+                    });
+                }
             }
         },
     };
@@ -654,6 +877,61 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use super::*;
+
+    #[test]
+    fn classify_without_schema_accepts_plain_text_reply() {
+        // Chat titler contract (live repro): ResponseSchemaMode::None plus a
+        // plain-text reply must succeed with the raw reply as label, never
+        // fail InvalidOutput on classification JSON parsing.
+        let mut req = ModelRequest::text(
+            EventId::new(7),
+            ModelPurpose::Classify,
+            "muse-ember",
+            "sys",
+            "user",
+        );
+        req.response_schema = ResponseSchemaMode::None;
+        let out = decode_model_response(
+            "openai",
+            &req,
+            "muse-ember".to_owned(),
+            "Probabilitas Bersyarat".to_owned(),
+            None,
+            1,
+        )
+        .expect("plain classify reply with None schema must succeed");
+        match out.output {
+            ModelOutput::Verdict(verdict) => {
+                assert_eq!(verdict.label, "Probabilitas Bersyarat");
+            }
+            other => panic!("expected Verdict, got {other:?}"),
+        }
+
+        // Strict-schema classify keeps failing on non-JSON replies.
+        let strict = ModelRequest::text(
+            EventId::new(8),
+            ModelPurpose::Classify,
+            "muse-ember",
+            "sys",
+            "user",
+        );
+        assert!(
+            strict.response_schema != ResponseSchemaMode::None,
+            "default classify schema must stay strict"
+        );
+        assert!(
+            decode_model_response(
+                "openai",
+                &strict,
+                "muse-ember".to_owned(),
+                "Probabilitas Bersyarat".to_owned(),
+                None,
+                1,
+            )
+            .is_err(),
+            "strict classify must still reject plain-text replies"
+        );
+    }
 
     #[test]
     fn retry_status_classification_matches_transient_policy() {
@@ -732,5 +1010,91 @@ mod tests {
         assert!(budget.wait_for_retry(Some(0)));
         assert!(!budget.wait_for_retry(Some(0)));
         let _ = SystemTime::now();
+    }
+
+    #[test]
+    fn decode_model_response_salvages_bracket_acts_and_trailing_json_after_preamble() {
+        let mut req = ModelRequest::text(
+            EventId::new(1),
+            ModelPurpose::Reason,
+            "generate-content-test-model",
+            "- chat.speak schema_hash=h1 places=[web:concierge] comm=true\n- system.config_set schema_hash=h2 places=[__concierge__,web:concierge] comm=false\n- system.soul_manage schema_hash=h3 places=[__concierge__,web:concierge] comm=false",
+            "Atur jam tenang 22:00 sampai 07:00",
+        );
+        // 1. Legacy [ACT: ...] bracket acts (Re-Audit #4 generate_content repro)
+        let bracket_raw = "[ACT: chat.speak Baik, saya atur jam tenang sekarang.] [ACT: system.config_set valve.quiet_hours=true valve.quiet_hours_start=22:00 valve.quiet_hours_end=07:00]";
+        let ok = decode_model_response(
+            "generate_content",
+            &req,
+            "generate-content-test-model".to_owned(),
+            bracket_raw.to_owned(),
+            None,
+            10,
+        )
+        .expect("bracket acts must salvage");
+        let ModelOutput::ThoughtActs(parsed) = ok.output else {
+            panic!("expected ThoughtActs");
+        };
+        assert!(!parsed.fallback_plain_text);
+        assert_eq!(parsed.acts.len(), 2);
+        match &parsed.acts[1] {
+            monoharness_protocol::ThoughtAct::Act {
+                capability_id,
+                places,
+                payload,
+                ..
+            } => {
+                assert_eq!(capability_id.as_str(), "system.config_set");
+                assert_eq!(places[0].as_str(), "__concierge__");
+                let payload_json: serde_json::Value =
+                    serde_json::from_slice(&payload.0).expect("valid config_set JSON payload");
+                assert_eq!(payload_json["valve.quiet_hours"], true);
+                assert_eq!(payload_json["valve.quiet_hours_start"], "22:00");
+                assert_eq!(payload_json["valve.quiet_hours_end"], "07:00");
+            }
+            other => panic!("expected Act, got {other:?}"),
+        }
+
+        // 2. Preamble followed by trailing act JSON (Re-Audit #4 Muse/parity repro)
+        req.native_tools.push(NativeToolDef {
+            name: native_tool_name("system.soul_manage"),
+            capability_id: "system.soul_manage".to_owned(),
+            description: "Manage soul".to_owned(),
+            places: vec!["__concierge__".to_owned()],
+            default_place: Some("web:concierge".to_owned()),
+            parameters: native_tool_parameters(),
+        });
+        let trailing_raw = "Baik, saya simpan preferensi bahasa Indonesia sekarang.\n{\"capability_id\":\"system.soul_manage\",\"act\":\"act\",\"payload\":{\"action\":\"add_fact\",\"fact\":\"Selalu jawab dalam bahasa Indonesia\"}}";
+        let ok2 = decode_model_response(
+            "openai_compatible",
+            &req,
+            "muse".to_owned(),
+            trailing_raw.to_owned(),
+            None,
+            10,
+        )
+        .expect("trailing act JSON after preamble must salvage");
+        let ModelOutput::ThoughtActs(parsed2) = ok2.output else {
+            panic!("expected ThoughtActs");
+        };
+        assert!(!parsed2.fallback_plain_text);
+        assert_eq!(parsed2.acts.len(), 2);
+        match &parsed2.acts[0] {
+            monoharness_protocol::ThoughtAct::Act { capability_id, .. } => {
+                assert_eq!(capability_id.as_str(), "chat.speak");
+            }
+            other => panic!("expected preamble speak Act, got {other:?}"),
+        }
+        match &parsed2.acts[1] {
+            monoharness_protocol::ThoughtAct::Act {
+                capability_id,
+                places,
+                ..
+            } => {
+                assert_eq!(capability_id.as_str(), "system.soul_manage");
+                assert_eq!(places[0].as_str(), "__concierge__");
+            }
+            other => panic!("expected soul_manage Act, got {other:?}"),
+        }
     }
 }

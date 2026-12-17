@@ -1637,6 +1637,26 @@ impl BodyRouter {
             }
         }
 
+        // Wave 5 reactive wakeup routing: a `bg_job_completed` percept emitted by a
+        // plugin (e.g. mono-workspace after a 10s-promoted run finishes) carries the
+        // originating `session_place`; retarget delivery there (after the ownership
+        // guard above, so no place is claimed on the plugin's behalf) so Core wakes
+        // the LLM in the originating chat with the job result.
+        {
+            let payload_text = String::from_utf8_lossy(percept.payload.as_bytes());
+            if let Ok(v) = serde_json::from_str::<Value>(&payload_text)
+                && v.get("kind").and_then(Value::as_str) == Some("bg_job_completed")
+                && let Some(session_place) = v
+                    .get("session_place")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                && session_place != percept.place.as_str()
+            {
+                percept.place = PlaceId::new(session_place);
+            }
+        }
+
         // Seam 4.3: canonical κ(b, a) identity resolution if wired.
         // Keep the sender's raw account ID for direct gateway slash commands (`/whoami`),
         // while pseudonymizing unmapped WhatsApp guest phone numbers (`wa:user:...`) to

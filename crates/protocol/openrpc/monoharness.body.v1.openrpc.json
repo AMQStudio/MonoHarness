@@ -338,6 +338,12 @@
           "expires_at_ms": {
             "$ref": "#/components/schemas/Time"
           },
+          "filename": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "handle_id": {
             "type": "string"
           },

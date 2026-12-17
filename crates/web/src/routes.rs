@@ -615,6 +615,16 @@ pub async fn setup_complete_handler(
     {
         return admin_err(&e);
     }
+    // Wave 5 N7: onboarding may detect the key from the environment
+    // (OPENROUTER_API_KEY) for display/test while the user never typed it.
+    // Persist that env key into the secret store now so the chat runtime —
+    // which reads secrets.toml — can use it without a manual re-save.
+    if let Some(p) = provider
+        && api_key.is_none_or(|k| k.trim().is_empty())
+        && let Some(env_key) = s.owner.env_api_key_for(p)
+    {
+        let _ = s.owner.secrets_set(p, &env_key).await;
+    }
     let mut patch = serde_json::Map::new();
     let mut soul_patch = serde_json::Map::new();
     if let Some(locale) = body.get("locale").and_then(Value::as_str)
@@ -1468,6 +1478,9 @@ fn apply_trace_to_assistant_msg(msg: &mut Value, trace: &TurnTrace) {
     if !trace.tool_calls.is_empty() {
         obj.insert("tool_calls".to_owned(), json!(trace.tool_calls));
     }
+    if !trace.steps.is_empty() {
+        obj.insert("steps".to_owned(), json!(trace.steps));
+    }
     if !trace.bg_tasks.is_empty() {
         obj.insert("bg_tasks".to_owned(), json!(trace.bg_tasks));
     }
@@ -1517,6 +1530,21 @@ fn synthesized_error_message(trace: &TurnTrace, place: &str) -> Value {
     msg
 }
 
+fn normalize_trace_match_text(s: &str) -> String {
+    s.lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty()
+                && !line.starts_with("[attachment:")
+                && !line.starts_with("[staged_workspace_file:")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Merges persisted per-place turn traces onto `messages_from_events` output
 /// and synthesizes assistant error entries for failed turns that emitted no
 /// `chat.speak` event, so page reload/relog restores thinking & error cards.
@@ -1547,6 +1575,7 @@ pub(crate) fn merge_traces_into_messages(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
+        let u_norm = normalize_trace_match_text(&u_text);
         let next_is_assistant = messages
             .get(i + 1)
             .and_then(|m| m.get("role"))
@@ -1559,19 +1588,37 @@ pub(crate) fn merge_traces_into_messages(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
+            let a_norm = normalize_trace_match_text(&a_text);
+            let a_ts = assistant_msg.get("timestamp_ms").and_then(Value::as_u64);
             let matched = traces
                 .iter()
                 .enumerate()
                 .find(|(idx, tr)| {
                     !used[*idx]
                         && tr.error.is_none()
-                        && (tr.user_text == u_text || tr.assistant_text == a_text)
+                        && (tr.user_text == u_text
+                            || tr.assistant_text == a_text
+                            || (!u_norm.is_empty()
+                                && normalize_trace_match_text(&tr.user_text) == u_norm)
+                            || (!a_norm.is_empty()
+                                && normalize_trace_match_text(&tr.assistant_text) == a_norm))
                 })
                 .or_else(|| {
-                    traces
-                        .iter()
-                        .enumerate()
-                        .find(|(idx, tr)| !used[*idx] && tr.user_text == u_text)
+                    traces.iter().enumerate().find(|(idx, tr)| {
+                        !used[*idx]
+                            && (tr.user_text == u_text
+                                || (!u_norm.is_empty()
+                                    && normalize_trace_match_text(&tr.user_text) == u_norm))
+                    })
+                })
+                .or_else(|| {
+                    let ts = a_ts.filter(|&t| t > 0)?;
+                    traces.iter().enumerate().find(|(idx, tr)| {
+                        !used[*idx]
+                            && tr.error.is_none()
+                            && ts >= tr.started_at.saturating_sub(5_000)
+                            && ts <= tr.finished_at.saturating_add(10_000)
+                    })
                 });
             if let Some((idx, tr)) = matched {
                 used[idx] = true;
@@ -1664,9 +1711,45 @@ pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<Strin
 
 // ---------------------------------------------------------------- chat SSE
 
+fn text_looks_like_interim_preamble(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 260 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    trimmed.ends_with("...")
+        || trimmed.ends_with('…')
+        || [
+            "sebentar",
+            "tunggu",
+            "sedang saya",
+            "sedang ku",
+            "saya cek",
+            "saya baca",
+            "saya jalankan",
+            "saya simpan",
+            "saya buatkan",
+            "akan saya",
+            "mari saya",
+            "let me ",
+            "i'll ",
+            "i will ",
+            "checking ",
+            "reading ",
+            "creating ",
+            "running ",
+            "saving ",
+            "working on",
+            "one moment",
+            "just a moment",
+        ]
+        .iter()
+        .any(|m| lower.contains(m))
+}
+
 /// Deduplicates final `chat.speak` texts against already-streamed draft text
 /// so `PreviewEvent::Draft` followed by `PreviewEvent::End` never re-emits
-/// the full reply as a duplicate `delta`.
+/// the full reply or near-identical preambles as duplicate deltas.
 fn dedup_flush_deltas(
     texts: &[String],
     current_draft: &str,
@@ -1674,6 +1757,7 @@ fn dedup_flush_deltas(
     emitted_text: &str,
 ) -> Vec<String> {
     let mut out = Vec::new();
+    let mut pushed_trimmed: Vec<String> = Vec::new();
     for text in texts {
         let trimmed = text.trim();
         if *text == current_draft
@@ -1683,7 +1767,12 @@ fn dedup_flush_deltas(
                 && (trimmed == current_draft.trim()
                     || trimmed == last_emitted_draft.trim()
                     || trimmed == emitted_text.trim()
-                    || emitted_text.trim_end().ends_with(trimmed)))
+                    || emitted_text.trim_end().ends_with(trimmed)
+                    || emitted_text.contains(trimmed)
+                    || crate::sse::is_near_duplicate_text(emitted_text, trimmed)
+                    || pushed_trimmed
+                        .iter()
+                        .any(|p| p == trimmed || crate::sse::is_near_duplicate_text(p, trimmed))))
         {
             continue;
         }
@@ -1692,6 +1781,7 @@ fn dedup_flush_deltas(
         {
             if !suffix.is_empty() {
                 out.push(suffix.to_owned());
+                pushed_trimmed.push(trimmed.to_owned());
             }
             continue;
         }
@@ -1700,10 +1790,12 @@ fn dedup_flush_deltas(
         {
             if !suffix.is_empty() {
                 out.push(suffix.to_owned());
+                pushed_trimmed.push(trimmed.to_owned());
             }
             continue;
         }
         out.push(text.clone());
+        pushed_trimmed.push(trimmed.to_owned());
     }
     out
 }
@@ -1737,6 +1829,9 @@ struct TurnDriver {
     saw_terminal_step_decision: bool,
     emitted_texts_count: usize,
     media_emitted: bool,
+    /// Media attachment keys (`path`/`handle`/`id`) already emitted this turn, so one
+    /// file yields exactly one live card even if its receipt is observed twice.
+    emitted_media_keys: std::collections::HashSet<String>,
     cap_ui_meta: std::collections::HashMap<String, CapUiEntry>,
     working: crate::working_context::WorkingContext,
     _place_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
@@ -1909,39 +2004,69 @@ impl TurnDriver {
                         } else if matches!(cap_id.as_str(), "chat.speak" | "chat.send_media")
                             && !is_held
                         {
-                            self.awaiting_followup_wake = false;
                             if cap_id == "chat.send_media"
                                 && (outcome.eq_ignore_ascii_case("done")
                                     || outcome.eq_ignore_ascii_case("ok"))
                             {
+                                // Wave 5 anti-"nyicil": a successful send_media is a tool
+                                // receipt like any other — the loop MUST continue to the
+                                // next model step (final summary) instead of closing the
+                                // turn here. Only a later zero-tool-call step exits.
+                                self.awaiting_followup_wake = true;
                                 if let Some(parsed) = raw_res.as_ref().and_then(parse_value_json)
                                     && let Some(arr) =
                                         parsed.get("attachments").and_then(Value::as_array)
                                     && !arr.is_empty()
                                 {
-                                    let caption = arr
+                                    // Immediate + deduplicated: emit only attachments not
+                                    // already emitted this turn (by path/handle/id), live
+                                    // as soon as the receipt lands.
+                                    let fresh: Vec<Value> = arr
                                         .iter()
-                                        .filter_map(|a| a.get("caption").and_then(Value::as_str))
-                                        .map(str::trim)
-                                        .find(|s| !s.is_empty())
-                                        .map(ToOwned::to_owned);
-                                    self.media_emitted = true;
-                                    auto_register_binary_deliverables(
-                                        &self.owner,
-                                        &self.soul_id,
-                                        &self.place,
-                                        arr,
-                                    );
-                                    self.publish(TurnEvent::Media {
-                                        attachments: arr.clone(),
-                                        caption,
-                                    });
+                                        .filter(|att| {
+                                            let key = att
+                                                .get("path")
+                                                .or_else(|| att.get("handle"))
+                                                .or_else(|| att.get("id"))
+                                                .and_then(Value::as_str)
+                                                .map(str::trim)
+                                                .filter(|s| !s.is_empty());
+                                            match key {
+                                                Some(k) => self.emitted_media_keys.insert(k.to_owned()),
+                                                None => true,
+                                            }
+                                        })
+                                        .cloned()
+                                        .collect();
+                                    if !fresh.is_empty() {
+                                        let caption = fresh
+                                            .iter()
+                                            .filter_map(|a| a.get("caption").and_then(Value::as_str))
+                                            .map(str::trim)
+                                            .find(|s| !s.is_empty())
+                                            .map(ToOwned::to_owned);
+                                        self.media_emitted = true;
+                                        auto_register_binary_deliverables(
+                                            &self.owner,
+                                            &self.soul_id,
+                                            &self.place,
+                                            &fresh,
+                                        );
+                                        self.publish(TurnEvent::Media {
+                                            attachments: fresh,
+                                            caption,
+                                        });
+                                    }
                                 }
                             } else if cap_id == "chat.send_media"
                                 && (outcome.eq_ignore_ascii_case("refused")
                                     || outcome.eq_ignore_ascii_case("failed"))
                             {
                                 self.awaiting_followup_wake = true;
+                            } else {
+                                // chat.speak preamble/final: never blocks follow-up wakes
+                                // on its own; pending tools / follow-up wake state decide.
+                                self.awaiting_followup_wake = false;
                             }
                         }
                     }
@@ -2046,7 +2171,6 @@ impl TurnDriver {
             }
             self.publish(TurnEvent::Done { ok: !had_error });
             if !had_error
-                && !has_held_approval
                 && self.place != CONCIERGE_PLACE
                 && !self.user_prompt.trim().is_empty()
             {
@@ -2236,6 +2360,21 @@ fn auto_register_binary_deliverables(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())?;
+            // Inline-vs-artifact distinction (Wave 5): transient inline visuals
+            // (inline mermaid/SVG/interactive HTML/images rendered in the bubble)
+            // stay ephemeral and must NOT be promoted into the Auto artifacts list.
+            // Only genuine durable files (documents, media files, deliverables sent
+            // with presentation=artifact) register as artifacts.
+            let kind = att.get("kind").and_then(Value::as_str).unwrap_or("");
+            let presentation = att
+                .get("presentation")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if presentation == "inline"
+                && matches!(kind, "mermaid" | "svg" | "interactive_html" | "image")
+            {
+                return None;
+            }
             let lower = path.to_ascii_lowercase();
             let is_deliverable = [".mp3", ".mp4", ".docx", ".pptx", ".xlsx", ".pdf", ".png"]
                 .iter()
@@ -2832,6 +2971,19 @@ async fn run_turn_driver(mut drv: TurnDriver) {
         {
             match tokio::time::timeout(Duration::from_millis(30), preview.recv()).await {
                 Ok(Some(PreviewEvent::Draft { text, .. })) => {
+                    let is_fresh_step_draft = drv.current_draft.is_empty();
+                    let suppress_repeat = is_fresh_step_draft
+                        && (crate::sse::is_near_duplicate_text(&drv.emitted_text, &text)
+                            || (!drv.action_caps_by_id.is_empty()
+                                && !drv.emitted_text.trim().is_empty()
+                                && text_looks_like_interim_preamble(&text)));
+                    if suppress_repeat {
+                        drv.last_activity_at = std::time::Instant::now();
+                        if drv.flushing_started_at.is_some() {
+                            drv.flushing_started_at = Some(std::time::Instant::now());
+                        }
+                        continue;
+                    }
                     let suffix = if !drv.current_draft.is_empty() {
                         text.strip_prefix(&drv.current_draft)
                             .unwrap_or(&text)
@@ -2875,6 +3027,9 @@ async fn run_turn_driver(mut drv: TurnDriver) {
                     detail,
                     ..
                 })) => {
+                    if phase == "retry" {
+                        drv.current_draft.clear();
+                    }
                     drv.publish(TurnEvent::Phase {
                         phase,
                         tool_name,
@@ -3063,6 +3218,7 @@ async fn chat_sse_response(
     soul_id: String,
     text: String,
     auto_title: Option<String>,
+    attachment_handle_ids: Vec<String>,
 ) -> Response {
     if needs_setup(&state.owner) {
         let mut initial = Vec::new();
@@ -3093,6 +3249,7 @@ async fn chat_sse_response(
             soul_id,
             text,
             auto_title,
+            attachment_handle_ids,
             place_guard,
         )
         .await;
@@ -3117,6 +3274,7 @@ async fn chat_sse_response(
             soul_id,
             text,
             auto_title,
+            attachment_handle_ids,
             place_guard,
         )
         .await;
@@ -3143,6 +3301,7 @@ async fn spawn_queued_or_immediate_turn(
     soul_id: String,
     text: String,
     auto_title: Option<String>,
+    attachment_handle_ids: Vec<String>,
     place_guard: tokio::sync::OwnedMutexGuard<()>,
 ) -> tokio::sync::broadcast::Receiver<TurnEvent> {
     let owner = Arc::clone(&state.owner);
@@ -3167,7 +3326,15 @@ async fn spawn_queued_or_immediate_turn(
     let prompt_for_title = text.clone();
     tokio::spawn(async move {
         let is_default = soul_t == DEFAULT_SOUL_ID;
-        let res = if is_default {
+        // Wave 5.1 vision carry-over: when the client sent attachment handle
+        // ids, submit them as real percept attachments (chat_turn_submit)
+        // so the recorded event carries attachments deterministically,
+        // regardless of marker-scope resolution in the ingest seam.
+        let res = if !attachment_handle_ids.is_empty() {
+            owner_t
+                .chat_turn_submit(&soul_t, &place_t, &text, &attachment_handle_ids)
+                .await
+        } else if is_default {
             owner_t.turn_submit(&text, None, Some(&place_t), None).await
         } else {
             owner_t
@@ -3201,6 +3368,7 @@ async fn spawn_queued_or_immediate_turn(
         saw_terminal_step_decision: false,
         emitted_texts_count: 0,
         media_emitted: false,
+        emitted_media_keys: std::collections::HashSet::new(),
         cap_ui_meta,
         working: crate::working_context::WorkingContext::default(),
         _place_guard: Some(place_guard),
@@ -3364,6 +3532,7 @@ pub async fn chat_handler(
         .owner
         .has_live_capability("workspace.stage_blob", Some(&soul_id));
     let actor_str = s.owner.owner_actor().as_str().to_owned();
+    let mut attachment_handle_ids: Vec<String> = Vec::new();
     if let Some(handles) = body.get("attachments").and_then(Value::as_array) {
         let att_meta: Vec<(String, Option<(String, String)>)> = {
             let meta_map = s.attachment_meta.lock().unwrap_or_else(|e| e.into_inner());
@@ -3391,6 +3560,7 @@ pub async fn chat_handler(
                 })
                 .collect()
         };
+        attachment_handle_ids = att_meta.iter().map(|(id, _)| id.clone()).collect();
         for (id, info) in att_meta {
             let staged_line = if let Some((ref filename, ref mime)) = info
                 && can_stage_workspace
@@ -3435,7 +3605,7 @@ pub async fn chat_handler(
             }
         }
     }
-    chat_sse_response(&s, place, soul_id, text, auto_title).await
+    chat_sse_response(&s, place, soul_id, text, auto_title, attachment_handle_ids).await
 }
 
 pub async fn cancel_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
@@ -3515,7 +3685,7 @@ pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<Str
     let Some(last_user) = last_user else {
         return err_json(StatusCode::BAD_REQUEST, "no_user_message_to_regenerate");
     };
-    chat_sse_response(&s, place, soul, last_user, None).await
+    chat_sse_response(&s, place, soul, last_user, None, Vec::new()).await
 }
 
 // ---------------------------------------------------------------- attachments
@@ -5147,22 +5317,14 @@ pub async fn plugins_install_handler(
         && !monoharness_gateway::looks_like_github_target(target)
         && let Some((bin_path, _, _)) = monoharness_gateway::discover_plugin_command_on_disk(target)
     {
-        let enable_now = body.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-        if enable_now {
-            match s.owner.plugin_set_enabled_soul(target, true, None).await {
-                Ok(()) => {
-                    return ok_json(json!({
-                        "ok": true,
-                        "id": target,
-                        "plugin_id": target,
-                        "installed": true,
-                        "preinstalled": true,
-                        "command": bin_path.display().to_string(),
-                        "enabled": true,
-                    }));
-                }
-                Err(e) => return admin_err(&e),
-            }
+        let enable_override = body.get("enabled").and_then(Value::as_bool);
+        match s
+            .owner
+            .register_local_plugin_install(target, &bin_path, enable_override)
+            .await
+        {
+            Ok(v) => return ok_json(v),
+            Err(e) => return admin_err(&e),
         }
     }
     match s
@@ -5733,6 +5895,7 @@ pub async fn approval_resolve_handler(
                     saw_terminal_step_decision: false,
                     emitted_texts_count: 0,
                     media_emitted: false,
+                    emitted_media_keys: std::collections::HashSet::new(),
                     cap_ui_meta,
                     working: crate::working_context::WorkingContext::default(),
                     _place_guard: Some(place_guard),
@@ -8046,5 +8209,43 @@ mod tests {
         assert_eq!(cnt2, 1);
         assert!(!alert2);
         assert_eq!(unread2, 0);
+    }
+
+    #[test]
+    fn merge_traces_restores_reasoning_when_user_text_had_attachment_tags() {
+        let messages = vec![
+            json!({ "role": "user", "text": "Jelaskan gambar ini", "timestamp_ms": 1_000 }),
+            json!({ "role": "assistant", "text": "Ini gambar gunung.", "timestamp_ms": 2_000 }),
+        ];
+        let traces = vec![crate::turn_registry::TurnTrace {
+            turn_id: "t-1".to_owned(),
+            user_text: "[attachment:att-1 image/png 10B]\nJelaskan gambar ini".to_owned(),
+            assistant_text: "Ini gambar gunung.".to_owned(),
+            reasoning: "Inspecting the attached image details first.".to_owned(),
+            exit_reason: Some("stop".to_owned()),
+            started_at: 1_000,
+            finished_at: 2_000,
+            duration_ms: 1_000,
+            ..Default::default()
+        }];
+        let merged = merge_traces_into_messages(messages, &traces, "web:soul");
+        assert_eq!(
+            merged[1]["reasoning"],
+            json!("Inspecting the attached image details first.")
+        );
+    }
+
+    #[test]
+    fn dedup_flush_deltas_drops_near_duplicate_preambles() {
+        let deltas = dedup_flush_deltas(
+            &[
+                "Sebentar ya, saya akan mengecek dulu.".to_owned(),
+                "Selesai, file sudah dibuat.".to_owned(),
+            ],
+            "",
+            "",
+            "Sebentar ya, saya mengecek dulu.",
+        );
+        assert_eq!(deltas, vec!["Selesai, file sudah dibuat.".to_owned()]);
     }
 }

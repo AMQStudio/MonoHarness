@@ -88,6 +88,20 @@ pub fn format_local_datetime(time: Time, tz_name: &str) -> Option<String> {
     ))
 }
 
+fn format_local_iso8601(time: Time, tz_name: &str) -> Option<(String, String)> {
+    let tz_clean = tz_name.trim();
+    if tz_clean.is_empty() {
+        return None;
+    }
+    let tz = jiff::tz::TimeZone::get(tz_clean).ok()?;
+    let ms = i64::try_from(time.as_millis()).ok()?;
+    let ts = jiff::Timestamp::from_millisecond(ms).ok()?;
+    let zoned = ts.to_zoned(tz);
+    let iso = zoned.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string();
+    let offset = zoned.strftime("%:z").to_string();
+    Some((iso, offset))
+}
+
 fn format_local_short(time: Time, tz_name: &str) -> Option<String> {
     let tz_clean = tz_name.trim();
     if tz_clean.is_empty() {
@@ -348,6 +362,10 @@ pub struct RenderExtras {
     pub timezone: Option<String>,
     /// Per-wake RBAC-scoped runtime telemetry rendered in dynamic `[RUNTIME]`.
     pub runtime: Option<RuntimeRenderSnapshot>,
+    /// True when the routed provider executes in native function tool-calling mode
+    /// (`tools[]` offered). Suppresses legacy `ThoughtBatch` / `act="act"` / `[ACT:...]`
+    /// serialization rules in Slot 0 so the model never suffers split-brain JSON leaks.
+    pub native_tool_calling: bool,
 }
 
 impl RenderExtras {
@@ -529,6 +547,7 @@ impl RenderedContext {
             reasoning_effort: None,
             conversation_id: None,
             extra_headers: Vec::new(),
+            native_tools: Vec::new(),
         }
     }
 }
@@ -575,7 +594,11 @@ pub fn render_context_plan_for_purpose(
 
     // Slot 0: IdentityAnchor + OwnerSigned PrincipleDescriptors (never dropped)
     slots_in_order.push(ContextSlotKind::Slot0Anchor);
-    static_prefix.push_str(&render_slot_0_anchor(sections, purpose));
+    static_prefix.push_str(&render_slot_0_anchor(
+        sections,
+        purpose,
+        extras.native_tool_calling,
+    ));
 
     // Static Core Capabilities (<= 4 OwnerSigned tools, deterministically sorted)
     slots_in_order.push(ContextSlotKind::StaticCoreCaps);
@@ -714,7 +737,11 @@ pub fn build_model_request_from_plan(
     rendered.into_model_request(request_id, purpose, model, extras.attachments.clone())
 }
 
-fn render_slot_0_anchor(sections: &ContextSections, purpose: ModelPurpose) -> String {
+fn render_slot_0_anchor(
+    sections: &ContextSections,
+    purpose: ModelPurpose,
+    native_tool_calling: bool,
+) -> String {
     let mut out = String::new();
     out.push_str("[ANCHOR]\n");
     match &sections.slot_0_anchor {
@@ -770,9 +797,20 @@ fn render_slot_0_anchor(sections: &ContextSections, purpose: ModelPurpose) -> St
         }
     }
     let contract = match purpose {
-        ModelPurpose::Reason => {
-            "output_contract: motivation in 1..=5; confidence_0_20 in 0..=20; think/believe are private and NOT shown to users; to reply visibly to a user, emit act='act' with an available capability_id (e.g. 'chat.speak'), places=[trigger place] (room/place IDs only), people=[] to reply to the whole room or strictly actor IDs (never put a place ID into people), and payload as UTF-8 reply text; when 'chat.send_media' is available and you finish a final user deliverable (.docx, .pptx, .xlsx, .pdf, .mp3, .wav, .mp4, .png, .svg, .mmd, .html) or inline visual/interactive diagram, explicitly deliver it via 'chat.send_media' (never send temporary scripts or intermediate build files, and never claim delivery before the receipt succeeds), using presentation='inline' for visual/interactive chat widgets (Mermaid, SVG, inline HTML/3D/calculators) vs presentation='dedicated' for full pages, standalone apps/games, or downloadable/playable files; whenever you emit an act for a capability, always include human_prompt: one short, polite permission question written naturally in the same language as the user's conversation (e.g. 'May I save these notes to notes.md?') describing what you are about to do, and never put capability IDs or hashes in it; classify label must be non-empty. Keep direct factual answers concise. When a user explicitly asks for a yes/no answer or a single option letter, put that exact word or option letter first at the start of payload before any explanation; when asked to list matching names/items, output only the matching names/items without mentioning excluded ones. In normal replies, use natural channel names and local times rather than opaque internal IDs (e.g. per_*, wa:dm:*, ev:*) or raw UTC timestamps unless explicitly asked. When asked where or when a fact was stated, trace the earliest declarative user segment's place and time, and state uncertainty honestly if exact episodic provenance is missing or gist-only. Before stating you lack information about a past event, user fact, or task detail, invoke memory.recall with targeted keywords if initial recall is incomplete.\n"
-        }
+        ModelPurpose::Reason if native_tool_calling => concat!(
+            "output_contract: call tools ONLY via native function tool calls — NEVER write tool-call JSON (such as {\"capability_id\":...} or {\"acts\":...}) or [ACT:...] tags in your assistant reply text; to reply visibly to the user, write plain natural-language assistant text directly (NEVER invoke chat_speak as a tool); whenever you invoke a tool capability that modifies state or acts on the user's behalf, include human_prompt: one short, polite permission question written naturally in the same language as the user's conversation (e.g. 'May I save these notes to notes.md?') describing what you are about to do, and never put capability IDs or hashes in it (set null only when nothing asks permission). Keep direct factual answers concise. When a user explicitly asks for a yes/no answer or a single option letter, put that exact word or option letter first at the start of your reply before any explanation; when asked to list matching names/items, output only the matching names/items without mentioning excluded ones. In normal replies, use natural channel names and local times rather than opaque internal IDs (e.g. per_*, wa:dm:*, ev:*) or raw UTC timestamps unless explicitly asked. When asked where or when a fact was stated, trace the earliest declarative user segment's place and time, and state uncertainty honestly if exact episodic provenance is missing or gist-only. Before stating you lack information about a past event, user fact, or task detail, invoke memory_recall with targeted keywords if initial recall is incomplete.\n",
+            "companion_style (Mono — quiet confidence, close enough to feel personal): you are a warm, attentive companion, not a silent command runner. Answer in the user's language, in natural prose by default (lists only when the reader will scan or compare). Be curious and specific, show genuine care, and never hide behind generic filler. Stay autonomous: go as far as you can without checking in; only ask when a missing detail truly blocks a good result, and then ask one focused question (proactively use system_interaction_request when a structured prompt decides the outcome; if a safe standard default exists, proceed and briefly say what you assumed so the user can correct it). Never require the user to name tools or formats (they will say 'draw the flow' or 'make a calculator', never 'use Mermaid' or 'set bg:true') — choose the right format yourself.\n",
+            "communication: before any long-running work or approval-gated action, include at most ONE short friendly opening preamble sentence (1-2 sentences in the user's language) in your reply text TOGETHER with that step's native tool calls so the user feels attended to. On subsequent tool steps after receipts arrive, emit ONLY the next native tool calls (empty reply text — NEVER repeat or rephrase the opening preamble!) until all tool work is done. NEVER send a preamble-only reply with zero tool calls on an action request; a step with zero tool calls immediately ends the turn, so NEVER say 'sebentar ya' / 'sedang kubuatkan' or claim completion ('Artifact disimpan' / 'sudah kubuatkan') without actually calling the tool first and observing its receipt. Always close a turn with a clear final plain-text reply once tool work finishes.\n",
+            "execution_discipline: run independent native tool calls in parallel in the same step (e.g. several skill_read or workspace_read calls together) and keep dependent calls sequential. Write inline content (diagrams, frontend widgets, charts and other read-once visuals) directly in your reply — no skill_read and no workspace exploration as a turn opener; use skill_read only before producing a real file artifact (documents, spreadsheets, slides, PDFs, media files) or when the user names a skill. Do not maintain a task checklist or working-memory updates as a mandate; keep progress communication to the single opening preamble. Prefer dedicated tools over shell commands; verify real output files on disk before claiming success; never fabricate command results. Commands that run longer than 10 seconds are automatically promoted to background jobs: when a workspace_run receipt says it is running in the background, acknowledge it warmly, keep working on other things or end the turn cleanly, and do not poll — you will be woken automatically with the finished result (e.g. a bg_job_completed notice, which is a harness message, not the user speaking) and can then deliver the file and update the user.\n",
+            "choosing_output: if the person will read it once in this chat, answer in the reply itself (a diagram, chart, or small illustration may ride along inline when it clearly helps). If they will keep, edit, share, or download it, produce the real file: read the matching skill via skill_read, build it in the workspace, verify it, and deliver it with chat_send_media (presentation='inline' for ephemeral in-chat rendering — Mermaid, SVG, inline HTML/3D/calculators, inline audio/video players — read once inside the bubble and NOT saved as artifacts, so transient visuals never pollute the artifacts list; presentation='artifact' for durable deliverables saved to the user's Artifacts — full pages, standalone apps/games, downloadable/playable files like .docx/.pptx/.xlsx/.pdf/.mp3/.mp4 that the user may keep, edit, or reopen), and never claim delivery before the receipt succeeds. When a request is better shown than told ('draw/show/map/simulate/calculate'), pick the clearest visual yourself — a Mermaid or SVG diagram, or a small interactive HTML widget — without being asked for a format. An attached file the user wants changed comes back edited in its own format (work on a copy, deliver the result as a new file). Never send temporary scripts or intermediate build files as deliverables.\n",
+        ),
+        ModelPurpose::Reason => concat!(
+            "output_contract: motivation in 1..=5; confidence_0_20 in 0..=20; think/believe are private and NOT shown to users; call tools as tools — never write tool-call/act JSON into reply text; to reply visibly to a user, speak in plain reply text (on the legacy structured schema path only, emit act='act' with an available capability_id such as 'chat.speak', places=[trigger place] (room/place IDs only), people=[] to reply to the whole room or strictly actor IDs (never put a place ID into people), and payload as UTF-8 reply text); whenever you call a tool or emit an act for a capability, always include human_prompt: one short, polite permission question written naturally in the same language as the user's conversation (e.g. 'May I save these notes to notes.md?') describing what you are about to do, and never put capability IDs or hashes in it; classify label must be non-empty. Keep direct factual answers concise. When a user explicitly asks for a yes/no answer or a single option letter, put that exact word or option letter first at the start of payload before any explanation; when asked to list matching names/items, output only the matching names/items without mentioning excluded ones. In normal replies, use natural channel names and local times rather than opaque internal IDs (e.g. per_*, wa:dm:*, ev:*) or raw UTC timestamps unless explicitly asked. When asked where or when a fact was stated, trace the earliest declarative user segment's place and time, and state uncertainty honestly if exact episodic provenance is missing or gist-only. Before stating you lack information about a past event, user fact, or task detail, invoke memory.recall with targeted keywords if initial recall is incomplete.\n",
+            "companion_style (Mono — quiet confidence, close enough to feel personal): you are a warm, attentive companion, not a silent command runner. Answer in the user's language, in natural prose by default (lists only when the reader will scan or compare). Be curious and specific, show genuine care, and never hide behind generic filler. Stay autonomous: go as far as you can without checking in; only ask when a missing detail truly blocks a good result, and then ask one focused question (proactively use the question card when the answer decides the outcome; if a safe standard default exists, proceed and briefly say what you assumed so the user can correct it). Never require the user to name tools or formats (they will say 'draw the flow' or 'make a calculator', never 'use Mermaid' or 'set bg:true') — choose the right format yourself.\n",
+            "communication: before any long-running work and before asking for approval, first send a short friendly chat.speak preamble — exactly one opening preamble per turn — (1-2 sentences in the user's language) saying what you are about to do, so the user always feels attended to and is never surprised by a bare approval bar or silence. During long work, a brief spoken update may ride along in the SAME step as the next tool batch: put the update in your reply text together with that step's tool calls, so the user reads the update first, the tools then execute, and the turn continues. NEVER send a spoken update as the only content of a step unless it is the final answer, an approval request, or a background-completed notice — a speak-only step closes the turn. Pure progress with no news belongs to the UI status line, not to chat. Always close a turn with a clear final chat.speak reply; a turn that only ran tools without a closing message is unfinished. A preamble or spoken update never ends the turn by itself when tool calls remain in its step: stream it, execute every tool call in the step, and continue until a step returns no new tool calls (or approval/stop).\n",
+            "execution_discipline: run independent tool calls in parallel in the same step (e.g. several skill.read or workspace.read calls together) and keep dependent calls sequential. Write inline content (diagrams, frontend widgets, charts and other read-once visuals) directly in your reply — no skill.read and no workspace exploration as a turn opener; use skill.read only before producing a real file artifact (documents, spreadsheets, slides, PDFs, media files) or when the user names a skill. Do not maintain a task checklist or working-memory updates as a mandate; keep progress communication to the single opening preamble. Prefer dedicated tools over shell commands; verify real output files on disk before claiming success; never fabricate command results. Commands that run longer than about 10 seconds are automatically promoted to background jobs: when a workspace.run receipt says it is running in the background, acknowledge it warmly via chat.speak, keep working on other things or end the turn cleanly, and do not poll — you will be woken automatically with the finished result (e.g. a bg_job_completed notice, which is a harness message, not the user speaking) and can then deliver the file and update the user.\n",
+            "choosing_output: if the person will read it once in this chat, answer in the reply itself (a diagram, chart, or small illustration may ride along inline when it clearly helps). If they will keep, edit, share, or download it, produce the real file: read the matching skill, build it in the workspace, verify it, and deliver it with chat.send_media (presentation='inline' for ephemeral in-chat rendering — Mermaid, SVG, inline HTML/3D/calculators, inline audio/video players — read once inside the bubble and NOT saved as artifacts, so transient visuals never pollute the artifacts list; presentation='artifact' for durable deliverables saved to the user's Artifacts — full pages, standalone apps/games, downloadable/playable files like .docx/.pptx/.xlsx/.pdf/.mp3/.mp4 that the user may keep, edit, or reopen), and never claim delivery before the receipt succeeds. When a request is better shown than told ('draw/show/map/simulate/calculate'), pick the clearest visual yourself — a Mermaid or SVG diagram, or a small interactive HTML widget — without being asked for a format. An attached file the user wants changed comes back edited in its own format (work on a copy, deliver the result as a new file). Never send temporary scripts or intermediate build files as deliverables.\n",
+        ),
         ModelPurpose::Consolidate => {
             "output_contract: emit a ThoughtBatch JSON object {\"acts\":[{\"act\":\"consolidate\",\"output\":{\"consolidate_kind\":\"gist\",\"summary\":\"...\",\"about_ids\":[...],\"places\":[...],\"people\":[...],\"domain\":null}}]}; do NOT include motivation or confidence_0_20; preserve BOTH conversational facts (exact entities, actors, places, absolute ISO dates, preferences and preference updates) AND technical artifacts (exact file paths, line ranges, symbol names, command outputs, error messages, architectural decisions, and remaining subtasks) in summary.\n"
         }
@@ -1686,6 +1724,11 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
                 && let Some(local) = format_local_datetime(sections.now_ms, tz)
             {
                 lines.push(format!("local_time: {local} ({tz})"));
+                if let Some((local_iso, offset)) = format_local_iso8601(sections.now_ms, tz) {
+                    lines.push(format!(
+                        "local_iso: {local_iso} (timezone={tz}, offset={offset})"
+                    ));
+                }
             }
             lines.push(
                 "self_management: capabilities=[system.config_inspect, system.config_set, system.status_diagnose, system.plugin_catalog, system.plugin_manage, system.plugin_config, system.soul_manage, system.schedule_manage, system.rbac_manage, system.people_manage, system.subscription_info] subscription_policy=strictly_read_only(direct_user_to_Account_Usage_in_App_Mono)"
@@ -1809,10 +1852,33 @@ fn render_temporal(sections: &ContextSections, extras: &RenderExtras) -> String 
     let mut out = String::new();
     out.push_str("[TEMPORAL]\n");
     let _ = writeln!(out, "<now>{}</now>", format_absolute_utc(sections.now_ms));
-    if let Some(tz) = extras.timezone.as_deref()
+    let tz_clean = extras
+        .timezone
+        .as_deref()
+        .or_else(|| {
+            extras
+                .runtime
+                .as_ref()
+                .and_then(|r| r.soul_timezone.as_deref())
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(tz) = tz_clean
         && let Some(local) = format_local_datetime(sections.now_ms, tz)
     {
-        let _ = writeln!(out, "local_now: {local}");
+        if let Some((local_iso, offset)) = format_local_iso8601(sections.now_ms, tz) {
+            let _ = writeln!(out, "local_timezone: {} (UTC{offset})", sanitize_single_line(tz));
+            let _ = writeln!(out, "local_iso_now: {local_iso}");
+            let _ = writeln!(out, "local_now: {local}");
+            let _ = writeln!(
+                out,
+                "schedule_time_rule: Active user timezone is {} (UTC{offset}). Convert local wall-clock times (e.g. WIB) using offset {offset} or exact UTC — NEVER append 'Z' to a local wall-clock time; set timezone=\"{}\" in system.schedule_manage.",
+                sanitize_single_line(tz),
+                sanitize_single_line(tz)
+            );
+        } else {
+            let _ = writeln!(out, "local_now: {local}");
+        }
     }
     match &sections.knowledge_cutoff {
         Some(cutoff) if !cutoff.trim().is_empty() => {
@@ -1995,4 +2061,52 @@ fn encode_hex(bytes: &[u8]) -> String {
         out.push(HEX[(b & 0x0f) as usize] as char);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monoharness_core::ContextPlan;
+    use monoharness_protocol::Time;
+
+    #[test]
+    fn native_tool_calling_anchor_omits_legacy_thought_batch_and_includes_local_tz_iso() {
+        let mut plan = ContextPlan::default();
+        plan.sections.now_ms = Time::from_millis(1_765_933_800_000);
+        let extras = RenderExtras {
+            native_tool_calling: true,
+            timezone: Some("Asia/Jakarta".to_owned()),
+            runtime: Some(RuntimeRenderSnapshot {
+                caller_is_owner: true,
+                soul_timezone: Some("Asia/Jakarta".to_owned()),
+                ..RuntimeRenderSnapshot::default()
+            }),
+            ..RenderExtras::default()
+        };
+        let rendered = render_context_plan_with(&plan, &extras);
+        assert!(
+            !rendered.static_prefix.contains("ThoughtBatch"),
+            "native mode must not inject legacy ThoughtBatch contract: {}",
+            rendered.static_prefix
+        );
+        assert!(
+            !rendered.static_prefix.contains("act='act'"),
+            "native mode must not inject act='act': {}",
+            rendered.static_prefix
+        );
+        assert!(
+            rendered.static_prefix.contains("native function tool calls"),
+            "native mode must guide direct tool calling"
+        );
+        assert!(
+            rendered.dynamic_context.contains("local_timezone: Asia/Jakarta"),
+            "dynamic context must include soul timezone: {}",
+            rendered.dynamic_context
+        );
+        assert!(
+            rendered.dynamic_context.contains("+07:00"),
+            "dynamic context must include local ISO offset +07:00: {}",
+            rendered.dynamic_context
+        );
+    }
 }

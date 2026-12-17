@@ -2,7 +2,7 @@ import { Bell, CalendarClock } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
-import { cn, focusRing } from "@/lib/utils";
+import { cn, focusRing } from "../lib/utils";
 import { isInternalExpectationFragment } from "../api/client";
 import { useMonoApi } from "./MonoClientProvider";
 import { Button } from "./ui/button";

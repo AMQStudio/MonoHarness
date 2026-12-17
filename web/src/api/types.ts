@@ -144,7 +144,8 @@ export interface MediaDeliveryItem {
   size_bytes?: number;
   caption?: string;
   title?: string;
-  presentation?: "inline" | "dedicated";
+  /** `inline` = chat-bubble only. `artifact` = durable artifact pane delivery. */
+  presentation?: "inline" | "artifact";
 }
 
 export interface BgTaskInfo {
@@ -188,11 +189,24 @@ export interface TurnQuestionItem {
 
 export type PhaseKind = "reasoning" | "tool_call" | "retry" | "waiting_model" | "waiting_for_question" | (string & {});
 
+/** One chronological step of a turn: thought → its tool calls (Wave 5 #21). */
+export interface TurnStepInfo {
+  id: string;
+  index?: number;
+  reasoning?: string;
+  text?: string;
+  tool_calls?: ToolCallInfo[];
+}
+
+export type ApprovalState = "awaiting_approval" | "approved" | "denied" | (string & {});
+
 export interface UiMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
   reasoning?: string;
+  /** Interleaved chronological steps (preferred over the flat reasoning blob). */
+  steps?: TurnStepInfo[];
   phase?: PhaseKind;
   phase_tool?: string;
   phase_attempt?: number;
@@ -202,6 +216,7 @@ export interface UiMessage {
   tasks?: TurnTaskInfo[];
   questions?: TurnQuestionItem[];
   exit_reason?: string;
+  approval_state?: ApprovalState;
   attachments?: AttachmentInfo[];
   media?: MediaDeliveryItem[];
   artifact_ids?: string[];
@@ -569,6 +584,9 @@ export type ChatEvent =
   | { type: "artifact"; artifact: Artifact }
   | { type: "session_title"; place?: string; title: string }
   | { type: "approval_requested"; action_id?: string; soul_id?: string; place?: string; verdict?: string }
+  | { type: "soul_created"; soul_id?: string; place?: string }
+  | { type: "schedule_fired"; place?: string; text?: string; label?: string }
+  | { type: "promise_alert"; place?: string; text?: string; label?: string }
   | { type: "done" }
   | { type: "error"; message: string; code?: string; upstream_status?: number; detail?: string };
 

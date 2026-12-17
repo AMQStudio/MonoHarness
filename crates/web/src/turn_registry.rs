@@ -101,6 +101,54 @@ fn should_insert_reasoning_space(prev: &str, next: &str) -> bool {
     true
 }
 
+/// Builds chronological per-step records from thinking chunks interleaved with
+/// tool calls. `marks[i]` is the number of tool calls already recorded when chunk
+/// `i` arrived, so chunks group into the step they preceded; every tool call keeps
+/// its arrival position and the full history is preserved in order.
+#[must_use]
+pub fn build_turn_steps(
+    chunks: &[String],
+    marks: &[usize],
+    tool_calls: &[TurnToolCall],
+) -> Vec<TurnStep> {
+    if tool_calls.is_empty() {
+        return Vec::new();
+    }
+    // Group chunk texts by the tool-call count at their arrival time.
+    let mut reasoning_by_mark: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for (i, chunk) in chunks.iter().enumerate() {
+        let mark = marks.get(i).copied().unwrap_or(0).min(tool_calls.len());
+        reasoning_by_mark.entry(mark).or_default().push(chunk.clone());
+    }
+    let mut steps = Vec::new();
+    // Step boundaries are the distinct marks in arrival order, plus a trailing step
+    // for tool calls recorded after the last reasoning chunk.
+    let mut boundaries: Vec<usize> = reasoning_by_mark.keys().copied().collect();
+    if !boundaries.contains(&tool_calls.len()) {
+        boundaries.push(tool_calls.len());
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    for (step_idx, mark) in boundaries.iter().enumerate() {
+        let prev = if step_idx == 0 { 0 } else { boundaries[step_idx - 1] };
+        let ids: Vec<String> = tool_calls[prev.min(*mark)..*mark.min(&tool_calls.len())]
+            .iter()
+            .map(|tc| tc.id.clone())
+            .collect();
+        let chunk_texts = reasoning_by_mark.get(mark).cloned().unwrap_or_default();
+        let reasoning = join_reasoning_chunks(&chunk_texts);
+        if ids.is_empty() && reasoning.trim().is_empty() {
+            continue;
+        }
+        steps.push(TurnStep {
+            index: steps.len(),
+            reasoning,
+            tool_call_ids: ids,
+        });
+    }
+    steps
+}
+
 /// Joins streamed reasoning chunks while inserting a single space at sentence
 /// boundaries (`.` / `!` / `?` followed by an alphabetic char without leading
 /// whitespace) while preserving decimals, filenames, and URLs.
@@ -145,6 +193,18 @@ pub struct TurnToolCall {
     pub completed_label_i18n: Option<BTreeMap<String, String>>,
 }
 
+/// One chronological step of a turn: the reasoning streamed before its tool calls,
+/// plus the tool calls themselves. Steps preserve full turn history order so
+/// collapsing/expanding the timeline never drops early calls (Wave 5 #15/#21).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TurnStep {
+    pub index: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reasoning: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_call_ids: Vec<String>,
+}
+
 /// Persisted per-turn trace (thinking, tool calls, timing, and terminal error)
 /// stored atomically in `<data_dir>/web_turn_traces.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -157,6 +217,8 @@ pub struct TurnTrace {
     pub reasoning: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<TurnToolCall>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<TurnStep>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bg_tasks: Vec<BgTaskSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -449,6 +511,8 @@ struct TurnRecord {
     started_at_ms: u64,
     phase: Option<TurnPhase>,
     thinking_chunks: Vec<String>,
+    /// `tool_calls.len()` at the moment each thinking chunk arrived (step interleave marks).
+    thinking_marks: Vec<usize>,
     tool_calls: Vec<TurnToolCall>,
     bg_tasks: BTreeMap<String, BgTaskSummary>,
     tasks: Vec<WorkingTask>,
@@ -512,6 +576,7 @@ impl TurnRecord {
             assistant_text: self.draft_text.clone(),
             reasoning: join_reasoning_chunks(&self.thinking_chunks),
             tool_calls: self.tool_calls.clone(),
+            steps: build_turn_steps(&self.thinking_chunks, &self.thinking_marks, &self.tool_calls),
             bg_tasks: self.bg_tasks.values().cloned().collect(),
             tasks: self.tasks.clone(),
             exit_reason: self.exit_reason.clone(),
@@ -705,6 +770,7 @@ impl ActiveTurnRegistry {
                 detail: None,
             }),
             thinking_chunks: Vec::new(),
+            thinking_marks: Vec::new(),
             tool_calls: Vec::new(),
             bg_tasks: BTreeMap::new(),
             tasks: Vec::new(),
@@ -910,6 +976,8 @@ impl ActiveTurnRegistry {
                     }
                     TurnEvent::Thinking { text } => {
                         rec.thinking_chunks.push(text.clone());
+                        let mark = rec.tool_calls.len();
+                        rec.thinking_marks.push(mark);
                     }
                     TurnEvent::Delta { text } => {
                         rec.draft_text.push_str(text);

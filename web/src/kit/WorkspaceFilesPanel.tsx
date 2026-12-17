@@ -11,7 +11,7 @@ import { useMonoApi } from "./MonoClientProvider";
 import { UniversalFilePreview, base64ToUint8Array, classifyPreviewKind } from "./UniversalFilePreview";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
-import { cn, focusRing, formatBytes, MAX_ATTACHMENT_BYTES, trimSlashes } from "@/lib/utils";
+import { cn, focusRing, formatBytes, MAX_ATTACHMENT_BYTES, trimSlashes } from "../lib/utils";
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];

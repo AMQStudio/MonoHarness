@@ -1,5 +1,5 @@
 import { humanizePluginName } from "../kit/PluginIcon";
-import { trimSlashes } from "../lib/utils";
+import { dedupeMediaItems, normalizeMediaPresentation, trimSlashes } from "../lib/utils";
 import {
   mockActivity, mockApprovals, mockArtifacts, mockAuthState, mockConfig, mockConfigSchema,
   mockContributionsGrouped, mockCustomSkills, mockDelegations, mockDoctor, mockHiddenPluginUi, mockJobs, mockLearnedSkills, mockLogin, mockLogout, mockMarketplace, mockPluginSkills,
@@ -43,7 +43,9 @@ export function buildWorkspaceFileUrl(
 }
 
 export function isMockApi(): boolean {
-  if (typeof import.meta !== "undefined" && import.meta.env?.VITE_MOCK_API === "1") return true;
+  // Consumer-neutral mock switch: localStorage only, so the same source runs
+  // under Vite and other bundlers/consumers without build-tool env leaks.
+  // Set localStorage mono_mock_api=1 to preview.
   try {
     return typeof localStorage !== "undefined" && localStorage.getItem("mono_mock_api") === "1";
   } catch {
@@ -151,28 +153,95 @@ function normScheduleJob(r: Raw): ScheduleJob {
     ...(r.due_at ? { due_at: str(r.due_at) } : {}),
   };
 }
-function normMessage(r: Raw): UiMessage {
-  const toolCalls = arr<Raw>(r.tool_calls ?? r.toolCalls).map((t) => ({
-    id: str(t.id ?? t.toolCallId ?? "tool"),
+function normToolCallInfo(t: Raw): ToolCallInfo {
+  const activity = normI18nMap(t.activity_label_i18n);
+  const completed = normI18nMap(t.completed_label_i18n);
+  const pluginId = t.plugin_id ? str(t.plugin_id) : undefined;
+  return {
+    id: str(t.id ?? t.toolCallId ?? t.call_id ?? "tool"),
     name: str(t.name ?? t.toolName ?? t.tool_name ?? "tool"),
     args: t.args,
     result: t.result,
     is_error: Boolean(t.is_error ?? t.isError),
     status: t.status ? str(t.status) : undefined,
+    ...(pluginId ? { plugin_id: pluginId } : {}),
+    ...(activity ? { activity_label_i18n: activity } : {}),
+    ...(completed ? { completed_label_i18n: completed } : {}),
+  };
+}
+
+function dedupeToolCallsChronological(calls: ToolCallInfo[]): ToolCallInfo[] {
+  const out: ToolCallInfo[] = [];
+  const idxById = new Map<string, number>();
+  for (const tc of calls) {
+    const at = tc.id ? idxById.get(tc.id) : undefined;
+    if (at !== undefined) out[at] = { ...out[at], ...tc };
+    else {
+      if (tc.id) idxById.set(tc.id, out.length);
+      out.push(tc);
+    }
+  }
+  return out;
+}
+
+function normMessage(r: Raw): UiMessage {
+  const toolCalls = dedupeToolCallsChronological(arr<Raw>(r.tool_calls ?? r.toolCalls).map(normToolCallInfo));
+  const rawSteps = arr<Raw>(r.steps);
+  const steps = rawSteps.length > 0
+    ? rawSteps.map((st, i) => ({
+        id: str(st.id ?? `step-${i + 1}`),
+        index: typeof st.index === "number" ? st.index : i + 1,
+        reasoning: st.reasoning ? str(st.reasoning) : undefined,
+        text: st.text ? str(st.text) : undefined,
+        tool_calls: dedupeToolCallsChronological(arr<Raw>(st.tool_calls ?? st.toolCalls).map(normToolCallInfo)),
+      })).filter((st) => st.reasoning || st.tool_calls.length > 0 || st.text)
+    : undefined;
+  const stepToolCalls = steps?.flatMap((st) => st.tool_calls) ?? [];
+  const mergedToolCalls = dedupeToolCallsChronological([...toolCalls, ...stepToolCalls]);
+  const bgTasks = arr<Raw>(r.bg_tasks ?? r.bgTasks).map((b) => ({
+    id: str(b.id ?? b.job_id ?? "bg"),
+    command: b.command ? str(b.command) : undefined,
+    status: str(b.status || "exited"),
+    ...(b.exit_code != null && Number.isFinite(Number(b.exit_code)) ? { exit_code: Number(b.exit_code) } : {}),
+    ...(b.output_preview != null ? { output_preview: str(b.output_preview) } : {}),
   }));
+  const tasks = arr<Raw>(r.tasks).map((t) => ({
+    id: str(t.id ?? t.task_id ?? t.title ?? "task"),
+    title: str(t.title ?? t.label ?? t.id ?? "task"),
+    status: str(t.status || "pending"),
+    ...(t.detail ? { detail: str(t.detail) } : {}),
+  }));
+  const questions = arr<Raw>(r.questions).map((q) => normQuestionItem(q)).filter((q): q is TurnQuestionItem => q !== null);
   const tsMs = parseTimestampMs(r.timestamp_ms);
   const createdAt = r.created_at
     ? str(r.created_at)
     : tsMs !== undefined
       ? new Date(tsMs).toISOString()
       : undefined;
-  const mediaItems = arr<Raw>(r.media).map(normMediaItem);
+  const mediaItems = dedupeMediaItems(arr<Raw>(r.media).map(normMediaItem));
+  const exitReason = r.exit_reason ? str(r.exit_reason) : undefined;
+  const approvalState = r.approval_state ? str(r.approval_state) : exitReason === "awaiting_approval" ? "awaiting_approval" : undefined;
+  const thinkingChunksText = arr<unknown>(r.thinking_chunks).map((c) => str(c).trim()).filter(Boolean).join("\n\n");
+  const reasoningText =
+    (r.reasoning ? str(r.reasoning) : "") ||
+    steps?.map((s) => s.reasoning ?? "").filter(Boolean).join("\n\n") ||
+    thinkingChunksText ||
+    undefined;
   return {
     id: str(r.id ?? crypto.randomUUID?.() ?? "msg"),
     role: r.role === "assistant" ? "assistant" : "user",
     text: str(r.text ?? r.content ?? r.body),
-    reasoning: r.reasoning ? str(r.reasoning) : undefined,
-    tool_calls: toolCalls.length ? toolCalls : undefined,
+    reasoning: reasoningText,
+    ...(steps && steps.length > 0 ? { steps } : {}),
+    ...(mergedToolCalls.length ? { tool_calls: mergedToolCalls } : {}),
+    ...(bgTasks.length ? { bg_tasks: bgTasks } : {}),
+    ...(tasks.length ? { tasks } : {}),
+    ...(questions.length ? { questions } : {}),
+    ...(exitReason ? { exit_reason: exitReason } : {}),
+    ...(approvalState ? { approval_state: approvalState } : {}),
+    ...(r.phase ? { phase: str(r.phase) } : {}),
+    ...(r.phase_tool ? { phase_tool: str(r.phase_tool) } : {}),
+    ...(typeof r.phase_attempt === "number" ? { phase_attempt: r.phase_attempt } : {}),
     attachments: arr<Raw>(r.attachments).map((a) => normAttachment(a)),
     ...(mediaItems.length ? { media: mediaItems } : {}),
     created_at: createdAt,
@@ -189,9 +258,9 @@ function normMessage(r: Raw): UiMessage {
 }
 function normMediaItem(r: Raw): MediaDeliveryItem {
   const mime = str(r.mime_type || r.mime);
-  const pres = r.presentation === "inline" || r.presentation === "dedicated" ? r.presentation : undefined;
+  const pres = normalizeMediaPresentation(r.presentation ? str(r.presentation) : undefined);
   const filename = str(r.filename || r.name);
-  const pathStr = str(r.path);
+  const pathStr = str(r.path || r.file_path || r.staged_path || r.output_path);
   const handleStr = str(r.handle || r.id);
   const blobStr = str(r.blob_ref);
   return {
@@ -200,7 +269,7 @@ function normMediaItem(r: Raw): MediaDeliveryItem {
     ...(pathStr ? { path: pathStr } : {}),
     ...(blobStr ? { blob_ref: blobStr } : {}),
     ...(handleStr ? { handle: handleStr } : {}),
-    ...(r.url ? { url: str(r.url) } : {}),
+    ...(r.url ? { url: prefixApiUrl(str(r.url)) } : {}),
     ...(typeof r.content === "string" ? { content: r.content } : {}),
     ...(filename ? { filename } : {}),
     ...(mime ? { mime_type: mime } : {}),
@@ -249,7 +318,7 @@ function normAttachment(r: Raw): AttachmentInfo {
     mime_type: mime,
     size_bytes: Number(r.size_bytes ?? r.sizeBytes ?? 0),
     kind: mime.startsWith("image/") || r.kind === "image" ? "image" : "file",
-    url: r.url ? str(r.url) : undefined,
+    url: r.url ? prefixApiUrl(str(r.url)) : undefined,
   };
 }
 function kindFromMime(mime: unknown): string | undefined {
@@ -424,7 +493,7 @@ function normPlugin(r: Raw): PluginInfo {
     id,
     name: displayName,
     display_name: rawDisplay ? humanizePluginName(rawDisplay) : displayName,
-    icon_url: r.icon_url ? str(r.icon_url) : undefined,
+    icon_url: r.icon_url ? prefixApiUrl(str(r.icon_url)) : undefined,
     icon_svg: typeof r.icon_svg === "string" && r.icon_svg.trim() ? r.icon_svg : undefined,
     assistant_scope: assistantScope,
     ...(capabilities.length > 0 ? { capabilities } : {}),
@@ -481,7 +550,7 @@ export class ApiRequestError extends Error {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function request<T>(path: string, init: RequestInit = {}, _retriedCsrf = false): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   const headers = new Headers(init.headers);
   if (init.body && typeof init.body === "string") headers.set("Content-Type", "application/json");
@@ -528,6 +597,17 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       if (typeof data.code === "string" && data.code) code = data.code;
     } else if (trimmed && !trimmed.startsWith("<")) {
       msg = `${msg}: ${trimmed.slice(0, 160)}`;
+    }
+    if (
+      res.status === 403 &&
+      !_retriedCsrf &&
+      method !== "GET" &&
+      method !== "HEAD" &&
+      path !== "/api/status" &&
+      (code === "invalid_csrf" || /csrf/i.test(msg))
+    ) {
+      await api.getStatus().catch(() => undefined);
+      return request<T>(path, init, true);
     }
     throw new ApiRequestError(msg, res.status, code);
   }
@@ -610,7 +690,21 @@ export function toChatEvent(r: Raw): ChatEvent | null {
       verdict: r.verdict ? str(r.verdict) : undefined,
     };
   }
-  if (type === "tool_call") {
+  if (type === "soul_created" || type === "agent_created") {
+    return {
+      type: "soul_created",
+      ...(r.soul_id ? { soul_id: str(r.soul_id) } : r.id ? { soul_id: str(r.id) } : {}),
+      ...(r.place ? { place: str(r.place) } : {}),
+    };
+  }
+  if (type === "schedule_fired" || type === "promise_alert" || type === "schedule_due") {
+    return {
+      type: type === "promise_alert" ? "promise_alert" : "schedule_fired",
+      ...(r.place ? { place: str(r.place) } : {}),
+      ...(r.text || r.label || r.title ? { text: str(r.text || r.label || r.title), label: str(r.label || r.title) } : {}),
+    };
+  }
+  if (type === "tool_call" || type === "tool_start" || type === "tool_started") {
     const t = rec(r.tool_call ?? r.toolCall ?? r);
     const activity = normI18nMap(t.activity_label_i18n ?? r.activity_label_i18n);
     const completed = normI18nMap(t.completed_label_i18n ?? r.completed_label_i18n);
@@ -650,6 +744,14 @@ export function toChatEvent(r: Raw): ChatEvent | null {
       job_id: str(r.job_id ?? r.id ?? "bg"),
       command: r.command ? str(r.command) : undefined,
       status: r.status ? str(r.status) : "running",
+    };
+  }
+  if (type === "bg_wait" || type === "bg_running") {
+    return {
+      type: "bg_update",
+      job_id: str(r.job_id ?? r.id ?? "bg"),
+      status: r.status ? str(r.status) : "running",
+      output_preview: r.output_preview != null ? str(r.output_preview) : undefined,
     };
   }
   if (type === "bg_update") {
@@ -955,14 +1057,28 @@ export const api = {
       yield* mockStreamChat(body.text, signal);
       return;
     }
-    const headers = new Headers({ "Content-Type": "application/json" });
-    const csrf = readCsrf();
-    if (csrf) headers.set("X-Mono-CSRF", csrf);
-    const res = await fetch(prefixApiUrl(`/api/sessions/${encodeURIComponent(place)}/chat`), {
-      method: "POST", headers, credentials: "same-origin",
-      body: JSON.stringify(body), signal,
-    });
-    if (!res.ok) throw new Error(`Chat request failed (${res.status})`);
+    const sendChatFetch = async () => {
+      const headers = new Headers({ "Content-Type": "application/json" });
+      const csrf = readCsrf();
+      if (csrf) headers.set("X-Mono-CSRF", csrf);
+      return fetch(prefixApiUrl(`/api/sessions/${encodeURIComponent(place)}/chat`), {
+        method: "POST", headers, credentials: "same-origin",
+        body: JSON.stringify(body), signal,
+      });
+    };
+    let res = await sendChatFetch();
+    if (!res.ok && res.status === 403) {
+      const errPeek = await res.clone().text().catch(() => "");
+      if (/csrf/i.test(errPeek)) {
+        await api.getStatus().catch(() => undefined);
+        res = await sendChatFetch();
+      }
+    }
+    if (!res.ok) {
+      const bodyText = await res.text().catch(() => "");
+      const detail = bodyText.trim() ? ` ${bodyText.trim().slice(0, 600)}` : "";
+      throw new Error(`Chat request failed (${res.status})${detail}`);
+    }
     yield* consumeChatSse(res, signal);
   },
 
@@ -1593,7 +1709,7 @@ export const api = {
         id,
         name: displayName,
         display_name: rawDisplay ? humanizePluginName(rawDisplay) : displayName,
-        icon_url: e.icon_url ? str(e.icon_url) : undefined,
+        icon_url: e.icon_url ? prefixApiUrl(str(e.icon_url)) : undefined,
         icon_svg: typeof e.icon_svg === "string" && e.icon_svg.trim() ? e.icon_svg : undefined,
         assistant_scope: scopeRaw === "per_assistant" || scopeRaw === "all_assistants" ? scopeRaw : undefined,
         description: e.description ? str(e.description) : undefined,

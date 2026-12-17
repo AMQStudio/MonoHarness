@@ -113,7 +113,7 @@ describe("ThinkingTimeline", () => {
     const started = new Date(Date.now() - 10_000).toISOString();
     wrap(<ThinkingTimeline message={{ ...baseMsg, pending: true, started_at: started, duration_ms: undefined }} running />);
     expect(screen.getByTestId("continuum-loader")).toBeInTheDocument();
-    expect(screen.getByText(/Thinking 1\d?s/)).toBeInTheDocument();
+    expect(screen.getByText(/Thinking · 1\d?s/)).toBeInTheDocument();
   });
   it("live: reasoning auto-opens while running without a click", async () => {
     wrap(<ThinkingTimeline message={{ ...baseMsg, pending: true, reasoning: "live reasoning trace" }} running />);
@@ -129,7 +129,7 @@ describe("ThinkingTimeline", () => {
     expect(await screen.findByText(/deep thought trace/)).toBeInTheDocument();
   });
 
-  it("tools with plugin completed_label_i18n collapse to their localized label and surface source domain pills", () => {
+  it("tools with plugin completed_label_i18n show localized label as expanded step line and surface source domain pills", async () => {
     const msg: UiMessage = {
       ...baseMsg,
       reasoning: undefined,
@@ -149,7 +149,10 @@ describe("ThinkingTimeline", () => {
         <SourcePills message={msg} />
       </>,
     );
-    expect(screen.getByText(/Searched the web/)).toBeInTheDocument();
+    // Wave 5.1: header collapses to total duration; completed label is a plain step line when expanded.
+    expect(screen.getByTestId("reasoning-block")).toHaveTextContent(/Thought for 7s/);
+    fireEvent.click(screen.getByTestId("reasoning-block").querySelector("button") as HTMLElement);
+    expect(await screen.findByText(/›\s*Searched the web/)).toBeInTheDocument();
     expect(screen.getByText("docs.amqs.net")).toBeInTheDocument();
   });
 });

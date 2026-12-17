@@ -33,6 +33,7 @@ pub use model::{
     GenerateContentModelConfig, GenerateContentModelProvider, MessagePart, MessageRole,
     MessagesModelConfig, MessagesModelProvider, ModelCallFailure, ModelCallRecord,
     ModelCallSuccess, ModelEffortMeta, ModelMessage, ModelOutput, ModelProvider, ModelRequest,
+    NativeToolDef, native_tool_name, native_tool_parameters,
     OpenAiModelConfig, OpenAiModelProvider, OutputFormatFailureRecord, OutputLimitProfile,
     PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS, ProviderFailureClass, ReasoningEffort, ResponseSchemaMode,
     ScriptedModelProvider, ScriptedReply, TokenUsage, UsageFieldPaths, lookup_in_registry,

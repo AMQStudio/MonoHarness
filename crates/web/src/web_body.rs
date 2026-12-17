@@ -72,7 +72,7 @@ fn send_media_descriptor() -> CapabilityDescriptor {
         id: CapabilityId::new(SEND_MEDIA_CAPABILITY),
         description: "Deliver verified media files, documents, audio, video, or inline visual/HTML \
                       deliverables into an App Mono conversation place (web:*). \
-                      JSON payload: {\"attachments\":[{\"kind\":\"image|video|audio|voice|document|interactive_html|mermaid|svg\",\"path\"|\"blob_ref\"|\"content\":string,\"caption\"?:string,\"title\"?:string,\"presentation\"?:\"inline\"|\"dedicated\"}]}"
+                      JSON payload: {\"attachments\":[{\"kind\":\"image|video|audio|voice|document|interactive_html|mermaid|svg\",\"path\"|\"blob_ref\"|\"content\":string,\"caption\"?:string,\"title\"?:string,\"presentation\"?:\"inline\"|\"artifact\"}]}"
             .to_owned(),
         places: vec![
             PlaceId::new(WEB_PLACE_ID),
@@ -312,7 +312,10 @@ async fn execute_web_send_media(
             .map(str::trim)
         {
             Some("inline") => "inline",
-            Some("dedicated") => "dedicated",
+            // Wave 5: the durable mechanism is named `artifact` (persisted in the
+            // Artifacts Saved list, editable/reopenable) — clean rename, no legacy
+            // `dedicated` values are accepted anymore.
+            Some("artifact") => "artifact",
             _ if matches!(
                 kind,
                 "mermaid" | "svg" | "interactive_html" | "image" | "audio" | "voice" | "video"
@@ -320,7 +323,7 @@ async fn execute_web_send_media(
             {
                 "inline"
             }
-            _ => "dedicated",
+            _ => "artifact",
         };
 
         if let Some(content_str) = raw_content {

@@ -1,4 +1,5 @@
 import "@assistant-ui/react-markdown/styles/dot.css";
+import "katex/dist/katex.min.css";
 import {
   MarkdownTextPrimitive,
   memoizeMarkdownComponents,
@@ -9,8 +10,10 @@ import { Check, Copy } from "lucide-react";
 import { Children, Component, isValidElement, memo, type FC, type ReactNode } from "react";
 import type { TextMessagePartProps } from "@assistant-ui/react";
 import remarkGfm from "remark-gfm";
-import { useCopyToClipboard } from "@/lib/useCopyToClipboard";
-import { cn } from "@/lib/utils";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import { useCopyToClipboard } from "../../lib/useCopyToClipboard";
+import { cn } from "../../lib/utils";
 import { InlineDiagram } from "../InlineDiagram";
 
 /** Error boundary preventing malformed markdown or streaming syntax from crashing chat/previews. */
@@ -155,7 +158,8 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = (props) => {
     <div className="md">
       <MarkdownErrorBoundary fallback={rawFallback}>
         <MarkdownTextPrimitive
-          remarkPlugins={[remarkGfm]}
+          remarkPlugins={[remarkGfm, remarkMath]}
+          rehypePlugins={[rehypeKatex]}
           components={defaultComponents}
           componentsByLanguage={componentsByLanguage}
           {...props}

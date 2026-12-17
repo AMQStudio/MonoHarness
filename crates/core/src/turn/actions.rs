@@ -172,7 +172,6 @@ pub(super) fn handle_model_result_input<S: Store>(
         acts
     };
 
-    let mut batch_dispatched_tool_act = false;
     let mut effects = Vec::new();
     for act in acts {
         match act {
@@ -1136,24 +1135,12 @@ pub(super) fn handle_model_result_input<S: Store>(
                     continue;
                 }
 
-                // Guard 4b: Mixed tool + communicative batch gating (D.6)
-                // Only withhold premature speech when a non-communicative tool act in this batch
-                // was actually dispatched and awaits a receipt; if all tool acts were Held/Refused,
-                // allow the communicative act so the user is not left in silence.
-                if batch_dispatched_tool_act
-                    && is_communicative_capability(core.state(), &capability_id)
-                {
-                    record_withheld(
-                        core,
-                        &stored_thought,
-                        confidence_0_20,
-                        f64::from(confidence_0_20),
-                        0.0,
-                        "premature_speak_with_pending_tool",
-                        now,
-                    )?;
-                    continue;
-                }
+                // Guard 4b (relaxed, Wave 5): a friendly `chat.speak` preamble may
+                // always accompany tool acts or precede a `PendingApproval` in the
+                // same batch, so the user is never left staring at silence or a bare
+                // approval bar. The turn loop still continues on tool receipts and
+                // only exits on a step with zero new tool calls (or approval/stop),
+                // so an early preamble can no longer end the turn prematurely.
 
                 // Guard 5: `[0, 20]` confidence + `1-5` motivation bars & `P_rc` report control (7.4)
                 if capability_id.as_str() != "memory.recall"
@@ -1408,24 +1395,21 @@ pub(super) fn handle_model_result_input<S: Store>(
                             .map(str::to_owned)
                     })
                     .flatten();
-                if let Some(fp) = tool_fp.as_ref()
-                    && (core.state().would_trip_tool_loop(&loop_place, fp)
-                        || error_loop_code.is_some())
+                // Wave 5: no brake on successful calls. Identical or ping-pong tool
+                // calls that previously succeeded (or are still in flight) always
+                // dispatch — reading several skills/files in a row is normal work.
+                // The only remaining guard stops a capability after >= 5 consecutive
+                // identical failing receipts on the same target.
+                if tool_fp.is_some()
+                    && let Some(err_code) = error_loop_code.as_deref()
                 {
-                    let recovery_cue = match error_loop_code.as_deref() {
-                        Some(err_code) => format!(
-                            "tool_loop_brake: [doom_loop] stopped '{}' after >= 3 repeated '{}' failures on target '{}' in place '{}'; re-read target or change approach instead of repeating failing edits.",
-                            capability_id.as_str(),
-                            err_code,
-                            tool_target,
-                            loop_place.as_str()
-                        ),
-                        None => format!(
-                            "tool_loop_brake: blocked repeated or ping-pong call to '{}' in place '{}'; inspect prior tool receipts, change arguments or strategy, or ask the user for guidance.",
-                            capability_id.as_str(),
-                            loop_place.as_str()
-                        ),
-                    };
+                    let recovery_cue = format!(
+                        "tool_loop_brake: [doom_loop] stopped '{}' after >= 5 repeated '{}' failures on target '{}' in place '{}'; re-read target or change approach instead of repeating failing edits.",
+                        capability_id.as_str(),
+                        err_code,
+                        tool_target,
+                        loop_place.as_str()
+                    );
                     record_act_refused_with_reason(
                         core,
                         &stored_thought,
@@ -1457,12 +1441,6 @@ pub(super) fn handle_model_result_input<S: Store>(
                     && !is_held_pending_approval
                 {
                     core.state_mut().record_tool_fingerprint(&loop_place, fp);
-                }
-                // Only withhold trailing `chat.speak` when a non-communicative tool was actually
-                // dispatched and awaits an async receipt. When held for owner approval, allow the
-                // LLM's natural awaiting-approval explanation and close the turn cleanly.
-                if is_non_comm_tool && !dispatched.is_empty() {
-                    batch_dispatched_tool_act = true;
                 }
                 effects.append(&mut dispatched);
             }

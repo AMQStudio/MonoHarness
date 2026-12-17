@@ -9,7 +9,7 @@ import { DICTS } from "../../i18n";
 import { useStore } from "../../store";
 import { useMonoApi } from "../MonoClientProvider";
 import { Button } from "../ui/button";
-import { cn } from "@/lib/utils";
+import { cn } from "../../lib/utils";
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];

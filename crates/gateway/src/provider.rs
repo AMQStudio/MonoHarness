@@ -1787,16 +1787,6 @@ impl GatewayModelExecutor {
         store: &dyn Store,
         soul_id: &str,
     ) {
-        let Some(custody) = self
-            .attachment_store
-            .read_unpoisoned("attachment store lock")
-            .clone()
-        else {
-            return;
-        };
-        let Some(scope) = plan.visible_scope.as_ref() else {
-            return;
-        };
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut pending: Vec<(AttachmentHandle, String, Option<EventId>)> = Vec::new();
         for seg in plan
@@ -1827,11 +1817,56 @@ impl GatewayModelExecutor {
         if pending.is_empty() {
             return;
         }
+        // Every attach failure below logs its reason (Wave 5.1 vision
+        // follow-up): the text note alone was invisible in production logs.
+        let Some(custody) = self
+            .attachment_store
+            .read_unpoisoned("attachment store lock")
+            .clone()
+        else {
+            for (handle, _, _) in &pending {
+                self.diagnostics.log(
+                    self.clock.now(),
+                    LogLevel::Warn,
+                    "gateway.attachments",
+                    &format!(
+                        "attachment {} unavailable: attachment custody store unavailable",
+                        handle.handle_id
+                    ),
+                );
+            }
+            return;
+        };
+        let Some(scope) = plan.visible_scope.as_ref() else {
+            for (handle, _, _) in &pending {
+                self.diagnostics.log(
+                    self.clock.now(),
+                    LogLevel::Warn,
+                    "gateway.attachments",
+                    &format!(
+                        "attachment {} unavailable: no visible scope in plan",
+                        handle.handle_id
+                    ),
+                );
+            }
+            return;
+        };
         let Some(user_idx) = req
             .messages
             .iter()
             .rposition(|m| m.role == MessageRole::User)
         else {
+            for (handle, _, _) in &pending {
+                self.diagnostics.log(
+                    self.clock.now(),
+                    LogLevel::Warn,
+                    "gateway.attachments",
+                    &format!(
+                        "attachment {} unavailable: no user message in request",
+                        handle.handle_id
+                    ),
+                );
+            }
             return;
         };
         let now = self.clock.now();
@@ -1866,6 +1901,13 @@ impl GatewayModelExecutor {
                 let mut scopes = vec![soul_id.to_owned()];
                 if origin_actor != soul_id {
                     scopes.push(origin_actor);
+                }
+                // Wave 5 multimodal follow-through: web uploads live in the `web` custody
+                // scope until promotion rewrites the handle; trying that scope last keeps
+                // images visible on later turns of the same session even when the promoted
+                // actor scope differs from both soul and origin ids.
+                if !scopes.iter().any(|s| s == "web") {
+                    scopes.push("web".to_owned());
                 }
                 for sc in &scopes {
                     let reader = crate::attachments::ScopedAttachmentBlobReader::new(
@@ -1927,6 +1969,12 @@ impl GatewayModelExecutor {
                 }
                 None => {
                     let why = reason.unwrap_or("unavailable");
+                    self.diagnostics.log(
+                        self.clock.now(),
+                        LogLevel::Warn,
+                        "gateway.attachments",
+                        &format!("attachment {} unavailable: {why}", handle.handle_id),
+                    );
                     let note = if why.starts_with("non_pdf_file") {
                         format!("[attachment:{} {}]", handle.handle_id, why)
                     } else {
@@ -2243,6 +2291,23 @@ impl GatewayModelExecutor {
             *self.last_wake_stats.lock_unpoisoned("last wake stats lock") = Some(stats);
         }
 
+        let native_tools = if purpose == ModelPurpose::Reason {
+            let provider_is_openai_compatible = route
+                .provider
+                .0
+                .0
+                .as_ref()
+                .is_some_and(|p| p.provider_name() == "openai_compatible");
+            if provider_is_openai_compatible {
+                build_native_tool_defs(plan)
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        extras.native_tool_calling = !native_tools.is_empty();
+
         let mut req =
             build_model_request_from_plan(plan, &extras, request_id, purpose, &model_name);
         if purpose == ModelPurpose::Reason {
@@ -2275,6 +2340,7 @@ impl GatewayModelExecutor {
         }
         if purpose == ModelPurpose::Reason {
             self.attach_resolved_attachments(&mut req, plan, store, soul_id);
+            req.native_tools = native_tools;
         }
         req.timeout_ms = self.timeout_ms;
         let place_str = plan
@@ -2320,19 +2386,21 @@ impl GatewayModelExecutor {
             }
             map.insert(request_id.as_u64(), place.clone());
         }
-        // A draft preview is only ever offered for a reasoning call triggered at the preview
-        // hub's own place or a `web:` place while a listener is present, and only when cached
-        // discovery explicitly says this model supports reasoning; nothing else streams.
+        // A draft preview is offered for a reasoning call triggered at the preview hub's own
+        // place or a `web:` place while a listener is present, when cached discovery says the
+        // model supports reasoning OR the profile explicitly configures reasoning effort.
         if purpose == ModelPurpose::Reason
             && self.preview.is_active()
             && plan.place.as_ref().is_some_and(|p| {
                 p.as_str() == self.preview.place() || p.as_str().starts_with("web:")
             })
-            && cached_model_supports_reasoning(
+            && (cached_model_supports_reasoning(
                 rcfg.model_cache_dir.as_deref(),
                 route.label.as_str(),
                 route.model.as_str(),
-            )
+            ) || rcfg
+                .reasoning_effort
+                .is_some_and(|e| e != monoharness_reason::ReasoningEffort::Off))
             && let Some(place) = plan.place.as_ref()
         {
             self.preview
@@ -2879,8 +2947,198 @@ fn meter_failed_repair_attempt(
     meter.diagnostics.redact(&first_err.to_string())
 }
 
+/// `true` when a Reason step executed only `chat.speak` acts (private
+/// `think` acts allowed): no tool/other act ran, so the step alone must not
+/// be treated as turn completion when untouched work remains (Wave 5.1
+/// speak-only continuation guard).
+fn output_is_speak_only(output: &ModelOutput) -> bool {
+    let ModelOutput::ThoughtActs(parsed) = output else {
+        return false;
+    };
+    if parsed.fallback_plain_text || parsed.acts.is_empty() {
+        return false;
+    }
+    let mut saw_speak = false;
+    for act in &parsed.acts {
+        match act {
+            monoharness_protocol::ThoughtAct::Think { .. } => {}
+            monoharness_protocol::ThoughtAct::Act { capability_id, .. }
+                if capability_id.as_str() == "chat.speak" =>
+            {
+                saw_speak = true;
+            }
+            _ => return false,
+        }
+    }
+    saw_speak
+}
+
+/// Untouched-work signals visible in the model request: native attachment
+/// parts, unresolved `[attachment:` markers, or staged `.uploads/` file
+/// references the model has not read yet in this step.
+fn request_has_untouched_work(req: &monoharness_reason::ModelRequest) -> bool {
+    req.messages.iter().flat_map(|m| &m.parts).any(|part| match part {
+        MessagePart::Attachment(_) => true,
+        MessagePart::Text(t) => {
+            t.contains("[staged_workspace_file:")
+                || t.contains(".uploads/")
+                || t.contains("[attachment:")
+        }
+    })
+}
+
+/// Returns true when the wake offers at least one executable non-chat tool
+/// AND the `[TRIGGER]` in the request is a fresh user input (not a tool receipt
+/// or background completion wakeup) whose speak-only response appears to be an
+/// unfinished holding preamble ("sebentar ya, sedang kubuatkan...") or an
+/// unbacked completion claim ("berhasil disimpan") despite zero tools running.
+fn speak_only_requires_action_continuation(
+    req: &monoharness_reason::ModelRequest,
+    speak_texts: &[String],
+) -> bool {
+    if request_has_untouched_work(req) {
+        return true;
+    }
+    let has_action_tools = req
+        .native_tools
+        .iter()
+        .any(|d| d.capability_id != "chat.speak");
+    let has_prompt_caps = !has_action_tools
+        && req.messages.iter().flat_map(|m| &m.parts).any(|p| match p {
+            MessagePart::Text(t) => {
+                t.contains("artifact.write")
+                    || t.contains("workspace.run")
+                    || t.contains("system.schedule_manage")
+                    || t.contains("system.config_set")
+                    || t.contains("system.soul_manage")
+                    || t.contains("skill.read")
+            }
+            MessagePart::Attachment(_) => false,
+        });
+    if !has_action_tools && !has_prompt_caps {
+        return false;
+    }
+    // Only check fresh user turns — tool receipt / bg completion wakes carry
+    // tool_receipt / bg_job_completed / schedule_fired markers in [TRIGGER].
+    let is_fresh_user_wake = req.messages.iter().flat_map(|m| &m.parts).any(|p| match p {
+        MessagePart::Text(t) => {
+            if let Some(trig_start) = t.find("[TRIGGER]") {
+                let trig = &t[trig_start..];
+                !trig.contains("tool_receipt")
+                    && !trig.contains("bg_job_completed")
+                    && !trig.contains("schedule_fired")
+                    && !trig.contains("capability_receipt")
+            } else {
+                false
+            }
+        }
+        MessagePart::Attachment(_) => false,
+    });
+    if !is_fresh_user_wake {
+        return false;
+    }
+    let combined = speak_texts.join(" ");
+    let trimmed = combined.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let ends_ellipsis = trimmed.ends_with("...") || trimmed.ends_with('…');
+    let holding_markers = [
+        "sebentar",
+        "tunggu sebentar",
+        "mohon tunggu",
+        "sedang saya",
+        "sedang ku",
+        "sedang kusiapkan",
+        "kubuatkan",
+        "saya cek",
+        "saya baca",
+        "saya jalankan",
+        "saya simpan",
+        "saya buatkan",
+        "akan saya",
+        "mari saya",
+        "one moment",
+        "just a moment",
+        "hang on",
+        "hold on",
+        "let me ",
+        "i'll ",
+        "i will ",
+        "checking ",
+        "reading ",
+        "working on",
+    ];
+    let unbacked_claim_markers = [
+        "berhasil disimpan",
+        "sudah saya simpan",
+        "sudah disimpan",
+        "sudah dijadwalkan",
+        "berhasil dijadwalkan",
+        "berhasil dibuat",
+        "artifact saved",
+        "saved as an artifact",
+        "successfully scheduled",
+    ];
+    let looks_holding =
+        trimmed.len() <= 320 && (ends_ellipsis || holding_markers.iter().any(|m| lower.contains(m)));
+    let looks_unbacked_claim =
+        trimmed.len() <= 480 && unbacked_claim_markers.iter().any(|m| lower.contains(m));
+    looks_holding || looks_unbacked_claim
+}
+
+/// Visible `chat.speak` payload texts of a model output (lossy UTF-8).
+fn output_speak_texts(output: &ModelOutput) -> Vec<String> {
+    let ModelOutput::ThoughtActs(parsed) = output else {
+        return Vec::new();
+    };
+    parsed
+        .acts
+        .iter()
+        .filter_map(|act| match act {
+            monoharness_protocol::ThoughtAct::Act {
+                capability_id, payload, ..
+            } if capability_id.as_str() == "chat.speak" => {
+                Some(String::from_utf8_lossy(payload.as_bytes()).into_owned())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Builds a speak-only continuation reprompt (mirrors the repair
+/// pattern): replay the preamble as assistant text, then order tool calls
+/// now. Applied at most twice per wake by `invoke_target_with_repair`.
+fn build_speak_only_continuation_request(
+    req: &monoharness_reason::ModelRequest,
+    first_ok: &ModelCallSuccess,
+    remaining_ms: u64,
+) -> monoharness_reason::ModelRequest {
+    let mut continuation = req.clone();
+    continuation.timeout_ms = remaining_ms;
+    let speak_text = output_speak_texts(&first_ok.output)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let assistant_text = if speak_text.trim().is_empty() {
+        truncate_utf8(&first_ok.raw_text, 4096).to_owned()
+    } else {
+        truncate_utf8(&speak_text, 4096).to_owned()
+    };
+    continuation.messages.push(monoharness_reason::ModelMessage::text(
+        monoharness_reason::MessageRole::Assistant,
+        assistant_text,
+    ));
+    continuation.messages.push(monoharness_reason::ModelMessage::text(
+        monoharness_reason::MessageRole::User,
+        "Your previous reply only spoke to the user and called no tools, but this turn still has untouched work: the task you just promised has not been started with any tool call yet (this includes attached or staged files no tool has read). Do not end the turn on a preamble. Call tools as tools NOW to start that work, then continue the turn until the work is actually done.",
+    ));
+    continuation
+}
+
 #[allow(clippy::too_many_arguments)]
-fn invoke_target_with_repair(
+fn invoke_once_with_preview(
     provider: &Arc<dyn ModelProvider>,
     req: &monoharness_reason::ModelRequest,
     preview: Option<&crate::preview::PreviewHub>,
@@ -2888,13 +3146,9 @@ fn invoke_target_with_repair(
     stream_activity: Option<&Arc<tokio::sync::Notify>>,
     preview_place: &str,
     call_for_worker: &Arc<InFlightCall>,
-    wall_start: std::time::Instant,
-    timeout_ms: u64,
-    meter: &AttemptMeterCtx<'_>,
-    route_label: &str,
-    model: &str,
-) -> (Option<String>, Result<ModelCallSuccess, ModelCallFailure>) {
-    let attempt1 = match preview {
+    stream_draft: bool,
+) -> Result<ModelCallSuccess, ModelCallFailure> {
+    match preview {
         Some(hub) => {
             let id = call_for_worker.request_id.as_u64();
             let draft_place = if preview_place.is_empty() {
@@ -2906,8 +3160,7 @@ fn invoke_target_with_repair(
             let call = Arc::clone(call_for_worker);
             let activity_text = stream_activity.cloned();
             let mut sink = |delta: &str| {
-                // A call the owner already cancelled (or that timed out) shows nothing more.
-                if call.is_claimed() {
+                if !stream_draft || call.is_claimed() {
                     return;
                 }
                 if let Some(n) = &activity_text {
@@ -2951,7 +3204,34 @@ fn invoke_target_with_repair(
             provider.invoke_streaming_with_reasoning(req, &mut sink, &mut reasoning_sink)
         }
         None => provider.invoke(req),
-    };
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn invoke_target_with_repair(
+    provider: &Arc<dyn ModelProvider>,
+    req: &monoharness_reason::ModelRequest,
+    preview: Option<&crate::preview::PreviewHub>,
+    phase_hub: Option<&crate::preview::PreviewHub>,
+    stream_activity: Option<&Arc<tokio::sync::Notify>>,
+    preview_place: &str,
+    call_for_worker: &Arc<InFlightCall>,
+    wall_start: std::time::Instant,
+    timeout_ms: u64,
+    meter: &AttemptMeterCtx<'_>,
+    route_label: &str,
+    model: &str,
+) -> (Option<String>, Result<ModelCallSuccess, ModelCallFailure>) {
+    let attempt1 = invoke_once_with_preview(
+        provider,
+        req,
+        preview,
+        phase_hub,
+        stream_activity,
+        preview_place,
+        call_for_worker,
+        true,
+    );
 
     let purpose = meter.purpose;
     match attempt1 {
@@ -2978,7 +3258,19 @@ fn invoke_target_with_repair(
                 let redacted_reason =
                     meter_failed_repair_attempt(meter, route_label, model, &first_err);
                 let repair_req = build_repair_request(req, &first_err, fw, remaining_ms);
-                let attempt2 = reject_plain_text_fallback(provider.invoke(&repair_req), purpose);
+                let attempt2 = reject_plain_text_fallback(
+                    invoke_once_with_preview(
+                        provider,
+                        &repair_req,
+                        preview,
+                        phase_hub,
+                        stream_activity,
+                        preview_place,
+                        call_for_worker,
+                        false,
+                    ),
+                    purpose,
+                );
                 (Some(redacted_reason), attempt2)
             } else {
                 (None, Err(first_err))
@@ -3007,10 +3299,81 @@ fn invoke_target_with_repair(
                 let redacted_reason =
                     meter_failed_repair_attempt(meter, route_label, model, &first_err);
                 let repair_req = build_repair_request(req, &first_err, fw, remaining_ms);
-                let attempt2 = reject_plain_text_fallback(provider.invoke(&repair_req), purpose);
+                let attempt2 = reject_plain_text_fallback(
+                    invoke_once_with_preview(
+                        provider,
+                        &repair_req,
+                        preview,
+                        phase_hub,
+                        stream_activity,
+                        preview_place,
+                        call_for_worker,
+                        false,
+                    ),
+                    purpose,
+                );
                 (Some(redacted_reason), attempt2)
             } else {
                 (None, Err(first_err))
+            }
+        }
+        Ok(first_ok)
+            if purpose == ModelPurpose::Reason
+                && output_is_speak_only(&first_ok.output)
+                && speak_only_requires_action_continuation(
+                    req,
+                    &output_speak_texts(&first_ok.output),
+                )
+                && !call_for_worker.is_claimed() =>
+        {
+            // Speak-only continuation guard (Wave 5.1/5.2): a preamble-only step
+            // must not close a turn that still has untouched attachments/staged files
+            // or returned an unfinished holding/unbacked-claim preamble without
+            // calling a tool. Reprompt at most twice; suppress duplicate drafts on retry.
+            let elapsed_ms = wall_start.elapsed().as_millis() as u64;
+            let remaining_ms = timeout_ms.saturating_sub(elapsed_ms);
+            if remaining_ms > 500 {
+                let mut chosen: Option<ModelCallSuccess> = None;
+                for attempt in 2..=3u32 {
+                    let elapsed_ms = wall_start.elapsed().as_millis() as u64;
+                    let remaining_ms = timeout_ms.saturating_sub(elapsed_ms);
+                    if remaining_ms <= 500 {
+                        break;
+                    }
+                    if let Some(hub) = phase_hub {
+                        hub.publish(&crate::preview::PreviewEvent::Phase {
+                            request_id: call_for_worker.request_id.as_u64(),
+                            phase: "retry".to_owned(),
+                            tool_name: None,
+                            attempt: Some(attempt),
+                            detail: Some("continuing turn: tool work pending".to_owned()),
+                        });
+                    }
+                    let continuation_req =
+                        build_speak_only_continuation_request(req, &first_ok, remaining_ms);
+                    match invoke_once_with_preview(
+                        provider,
+                        &continuation_req,
+                        preview,
+                        phase_hub,
+                        stream_activity,
+                        preview_place,
+                        call_for_worker,
+                        false,
+                    ) {
+                        Ok(second)
+                            if !output_is_speak_only(&second.output)
+                                && !matches!(&second.output, ModelOutput::ThoughtActs(p) if p.fallback_plain_text) =>
+                        {
+                            chosen = Some(second);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                (None, Ok(chosen.unwrap_or(first_ok)))
+            } else {
+                (None, Ok(first_ok))
             }
         }
         other => (None, other),
@@ -3300,23 +3663,33 @@ fn build_repair_request(
         .as_deref()
         .map(|s| truncate_utf8(s, 4096).to_owned())
         .unwrap_or_else(|| failure.detail.clone());
-    let act_hint = if fw.field.ends_with(".act") {
-        " Valid `act` values are \"think\", \"act\", \"expect\", \"resolve\", \"revise\", or \"consolidate\" \
-         (for capabilities such as \"chat.speak\", set \"act\": \"act\" and put the capability in \"capability_id\")."
-    } else if fw.field == "output" {
-        " Return a strict JSON ThoughtBatch object {\"acts\":[...]} (use \"act\": \"act\" with \"capability_id\": \"chat.speak\" \
-         and \"places\": [trigger place] to reply visibly to the user, or \"act\": \"think\" to stay silent)."
+    let user_prompt = if !req.native_tools.is_empty() {
+        format!(
+            "Your previous response could not be processed ({}: {}). \
+             Invoke the required function tool(s) directly via native tool calling, \
+             OR respond with clean natural-language text for the user. \
+             NEVER output raw ThoughtBatch JSON, act/capability_id objects, or [ACT: ...] tags in assistant text.",
+            fw.field, fw.reason
+        )
     } else {
-        " Top-level JSON MUST have ONLY the key \"acts\" (array). \
-         Inside \"acts\", \"act\":\"act\" allows ONLY keys [act, capability_id, places, people, payload, motivation, confidence_0_20, used_ids, expected, domain] \
-         and \"act\":\"think\" allows ONLY keys [act, thought, motivation, confidence_0_20, used_ids, importance, basis, value, cost, domain]. \
-         Remove all extra/unknown keys."
+        let act_hint = if fw.field.ends_with(".act") {
+            " Valid `act` values are \"think\", \"act\", \"expect\", \"resolve\", \"revise\", or \"consolidate\" \
+             (for capabilities such as \"chat.speak\", set \"act\": \"act\" and put the capability in \"capability_id\")."
+        } else if fw.field == "output" {
+            " Return a strict JSON ThoughtBatch object {\"acts\":[...]} (use \"act\": \"act\" with \"capability_id\": \"chat.speak\" \
+             and \"places\": [trigger place] to reply visibly to the user, or \"act\": \"think\" to stay silent)."
+        } else {
+            " Top-level JSON MUST have ONLY the key \"acts\" (array). \
+             Inside \"acts\", \"act\":\"act\" allows ONLY keys [act, capability_id, places, people, payload, motivation, confidence_0_20, used_ids, expected, domain] \
+             and \"act\":\"think\" allows ONLY keys [act, thought, motivation, confidence_0_20, used_ids, importance, basis, value, cost, domain]. \
+             Remove all extra/unknown keys."
+        };
+        format!(
+            "Your previous JSON output failed schema validation on field '{}': {}.{} \
+             Return corrected JSON matching the schema with no commentary.",
+            fw.field, fw.reason, act_hint
+        )
     };
-    let user_prompt = format!(
-        "Your previous JSON output failed schema validation on field '{}': {}.{} \
-         Return corrected JSON matching the schema with no commentary.",
-        fw.field, fw.reason, act_hint
-    );
     repair.messages.push(monoharness_reason::ModelMessage::text(
         monoharness_reason::MessageRole::Assistant,
         assistant_text,
@@ -3331,6 +3704,44 @@ fn build_repair_request(
 /// Stable provider-visible conversation id for `key` (a place, or a TUI chat id): the value
 /// that fills `{conversation_id}` in `[model.extra_headers]` for every model request.
 #[must_use]
+/// Builds native function-tool definitions from this wake's selected capabilities
+/// (Wave 5). Gateway-internal capabilities the model must never see are excluded;
+/// duplicates across static/dynamic selections collapse by capability id.
+fn build_native_tool_defs(
+    plan: &ContextPlan,
+) -> Vec<monoharness_reason::NativeToolDef> {
+    let default_place = plan
+        .place
+        .as_ref()
+        .or_else(|| plan.visible_scope.as_ref().and_then(|s| s.target_place.as_ref()))
+        .map(|p| p.as_str().to_owned());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut defs = Vec::new();
+    for desc in plan
+        .sections
+        .static_core_caps
+        .iter()
+        .chain(plan.sections.dynamic_caps.iter())
+    {
+        if desc.flags.gateway_internal {
+            continue;
+        }
+        let capability_id = desc.id.as_str().to_owned();
+        if !seen.insert(capability_id.clone()) {
+            continue;
+        }
+        defs.push(monoharness_reason::NativeToolDef {
+            name: monoharness_reason::native_tool_name(&capability_id),
+            capability_id,
+            description: desc.description.clone(),
+            parameters: monoharness_reason::native_tool_parameters(),
+            places: desc.places.iter().map(|p| p.as_str().to_owned()).collect(),
+            default_place: default_place.clone(),
+        });
+    }
+    defs
+}
+
 pub fn conversation_id_for(key: &str) -> String {
     format!("conv_{}", &blake3::hash(key.as_bytes()).to_hex()[..32])
 }
@@ -3604,6 +4015,324 @@ mod tests {
             "system prompt",
             "user prompt",
         )
+    }
+
+    fn act_outcome(
+        provider: &str,
+        model: &str,
+        capability_id: &str,
+        payload: &str,
+    ) -> Result<ModelCallSuccess, ModelCallFailure> {
+        Ok(ModelCallSuccess {
+            output: ModelOutput::ThoughtActs(monoharness_reason::ParsedModelActs {
+                protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+                acts: vec![monoharness_protocol::ThoughtAct::Act {
+                    capability_id: monoharness_protocol::CapabilityId::new(capability_id),
+                    places: vec![monoharness_protocol::PlaceId::new("web:soul")],
+                    people: Vec::new(),
+                    payload: monoharness_protocol::OpaquePayload::from_bytes(payload.as_bytes()),
+                    motivation: 4,
+                    confidence_0_20: 16,
+                    used_ids: Vec::new(),
+                    expected: None,
+                    domain: None,
+                }],
+                rubrics: Vec::new(),
+                fallback_plain_text: false,
+            }),
+            record: ModelCallRecord {
+                request_id: EventId::new(1),
+                purpose: ModelPurpose::Reason,
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+                usage: None,
+                latency_ms: 5,
+                outcome: CallOutcome::Success,
+                strict_schema: true,
+            },
+            raw_text: format!("{{\"acts\":{{\"capability_id\":\"{capability_id}\"}}}}"),
+        })
+    }
+
+    #[tokio::test]
+    async fn speak_only_step_with_staged_work_continues_once_to_tool_act() {
+        // Direct predicate evidence.
+        let speak_only = act_outcome("openai", "gpt-4o", "chat.speak", "Siap, saya cek dulu.");
+        assert!(output_is_speak_only(&speak_only.as_ref().expect("ok").output));
+        let mut staged_req = sample_request(90, "gpt-4o");
+        staged_req.messages.push(monoharness_reason::ModelMessage::text(
+            monoharness_reason::MessageRole::User,
+            "[staged_workspace_file: path=\".uploads/catatan.txt\" filename=\"catatan.txt\"]",
+        ));
+        assert!(request_has_untouched_work(&staged_req));
+        assert!(!request_has_untouched_work(&sample_request(91, "gpt-4o")));
+
+        let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(10_000)));
+        let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
+        let budget = DailyBudgetTracker::new(clock.now(), 100_000);
+        let provider = Arc::new(CountingTestProvider::new(
+            "openai",
+            [
+                act_outcome("openai", "gpt-4o", "chat.speak", "Siap, saya cek dulu."),
+                act_outcome(
+                    "openai",
+                    "gpt-4o",
+                    "workspace.run",
+                    "{\"command\":\"cat .uploads/catatan.txt\"}",
+                ),
+            ],
+        ));
+        let mut cfg = GatewayConfig::default();
+        cfg.model.catalog_provider = Some("openai".to_owned());
+        cfg.model.model = "gpt-4o".to_owned();
+        let routes = ModelRoutes::single(Arc::clone(&provider) as Arc<dyn ModelProvider>, &cfg);
+        let exec = GatewayModelExecutor::with_routes(
+            routes,
+            &cfg,
+            budget,
+            diagnostics,
+            CueRecorder::new(),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        );
+        let out = exec
+            .execute_prepared_cancellable(staged_req)
+            .await
+            .expect("continuation result");
+        assert_eq!(provider.call_models().len(), 2, "speak-only step must continue once, not close the turn");
+        match out {
+            Input::ModelResult { acts, .. } => {
+                assert_eq!(acts.len(), 1);
+                match &acts[0] {
+                    monoharness_protocol::ThoughtAct::Act { capability_id, .. } => {
+                        assert_eq!(capability_id.as_str(), "workspace.run", "continuation must reach the tool act");
+                    }
+                    other => panic!("expected tool act after continuation, got {other:?}"),
+                }
+            }
+            other => panic!("expected ModelResult, got {other:?}"),
+        }
+
+        // Negative control: speak-only with no untouched work closes in one call.
+        let provider2 = Arc::new(CountingTestProvider::new(
+            "openai",
+            [act_outcome("openai", "gpt-4o", "chat.speak", "Jawaban final.")],
+        ));
+        let routes2 = ModelRoutes::single(Arc::clone(&provider2) as Arc<dyn ModelProvider>, &cfg);
+        let exec2 = GatewayModelExecutor::with_routes(
+            routes2,
+            &cfg,
+            DailyBudgetTracker::new(clock.now(), 100_000),
+            DiagnosticSink::new(&ProviderSecrets::default()),
+            CueRecorder::new(),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        );
+        let out2 = exec2
+            .execute_prepared_cancellable(sample_request(92, "gpt-4o"))
+            .await
+            .expect("plain speak result");
+        assert_eq!(provider2.call_models().len(), 1, "no work signal must not trigger continuation");
+        assert!(matches!(out2, Input::ModelResult { .. }));
+
+        // Bounded second continuation: speak-only twice, then a tool act.
+        let provider3 = Arc::new(CountingTestProvider::new(
+            "openai",
+            [
+                act_outcome("openai", "gpt-4o", "chat.speak", "Siap, saya cek dulu ya."),
+                act_outcome("openai", "gpt-4o", "chat.speak", "Saya periksa sekarang ya."),
+                act_outcome(
+                    "openai",
+                    "gpt-4o",
+                    "workspace.run",
+                    "{\"command\":\"cat .uploads/catatan.txt\"}",
+                ),
+            ],
+        ));
+        let routes3 = ModelRoutes::single(Arc::clone(&provider3) as Arc<dyn ModelProvider>, &cfg);
+        let exec3 = GatewayModelExecutor::with_routes(
+            routes3,
+            &cfg,
+            DailyBudgetTracker::new(clock.now(), 100_000),
+            DiagnosticSink::new(&ProviderSecrets::default()),
+            CueRecorder::new(),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        );
+        let mut staged_req3 = sample_request(93, "gpt-4o");
+        staged_req3.messages.push(monoharness_reason::ModelMessage::text(
+            monoharness_reason::MessageRole::User,
+            "[staged_workspace_file: path=\".uploads/catatan.txt\" filename=\"catatan.txt\"]",
+        ));
+        let out3 = exec3
+            .execute_prepared_cancellable(staged_req3)
+            .await
+            .expect("second continuation result");
+        assert_eq!(provider3.call_models().len(), 3, "speak-only twice must continue a bounded second time");
+        match out3 {
+            Input::ModelResult { acts, .. } => {
+                assert_eq!(acts.len(), 1);
+                match &acts[0] {
+                    monoharness_protocol::ThoughtAct::Act { capability_id, .. } => {
+                        assert_eq!(capability_id.as_str(), "workspace.run", "second continuation must reach the tool act");
+                    }
+                    other => panic!("expected tool act after second continuation, got {other:?}"),
+                }
+            }
+            other => panic!("expected ModelResult, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn native_tool_defs_include_skill_read_and_exclude_gateway_internal() {
+        // Descriptor evidence: the live concierge descriptor for skill.read
+        // is not gateway_internal (lock-in for finding #8).
+        let concierge = crate::concierge::ConciergeBody::capabilities();
+        let skill_desc = concierge
+            .iter()
+            .find(|d| d.id.as_str() == "skill.read")
+            .expect("skill.read descriptor registered");
+        assert!(!skill_desc.flags.gateway_internal, "skill.read must not be gateway_internal");
+
+        let mut plan = ContextPlan::default();
+        plan.sections.dynamic_caps.push(monoharness_protocol::CapabilityDescriptor {
+            id: monoharness_protocol::CapabilityId::new("skill.read"),
+            description: "Read skill".to_owned(),
+            places: vec![monoharness_protocol::PlaceId::new("builtin-concierge")],
+            flags: monoharness_protocol::CapabilityFlags {
+                communicative: false,
+                identity_changing: false,
+                irreversible: false,
+                pin_static_core: false,
+                gateway_internal: false,
+            },
+            typical_latency_ms: 1,
+            capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new("test:skill.read"),
+            sensed_effect: None,
+        });
+        plan.sections.dynamic_caps.push(monoharness_protocol::CapabilityDescriptor {
+            id: monoharness_protocol::CapabilityId::new("system.internal_only"),
+            description: "internal".to_owned(),
+            places: Vec::new(),
+            flags: monoharness_protocol::CapabilityFlags {
+                communicative: false,
+                identity_changing: false,
+                irreversible: false,
+                pin_static_core: false,
+                gateway_internal: true,
+            },
+            typical_latency_ms: 1,
+            capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new("test:internal"),
+            sensed_effect: None,
+        });
+        let defs = build_native_tool_defs(&plan);
+        let skill = defs.iter().find(|d| d.capability_id == "skill.read").expect("skill.read must enter NativeToolDef");
+        assert_eq!(skill.name, "skill_read");
+        assert!(defs.iter().all(|d| d.capability_id != "system.internal_only"), "gateway_internal caps must be excluded");
+    }
+
+    #[test]
+    fn followup_turn_attaches_image_from_history_segment_handle() {
+        use monoharness_protocol::{Audience, OriginActor, Taint, VisibleScope};
+        let dir = std::env::temp_dir().join(format!(
+            "monoharness-attach-followup-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let owner = ActorId::new("per_owner");
+        let soul_actor = ActorId::new("soul");
+        let now = Time::from_millis(10_000);
+        let png: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+        let mut att_store = crate::attachments::AttachmentStore::open(
+            &dir,
+            crate::attachments::AttachmentMasterKey::from_secret_str("unit-test-master-key"),
+        )
+        .expect("open attachment store");
+        let handle = att_store
+            .ingest_inline_bytes_named(
+                "web",
+                &owner,
+                Some(EventId::new(41)),
+                monoharness_protocol::ModalitySlot::Image,
+                &png,
+                now,
+                Some("bukti.png"),
+                Some("image/png"),
+            )
+            .expect("ingest png into web custody");
+
+        let clock = Arc::new(crate::clock::VirtualClock::new(now));
+        let mut cfg = GatewayConfig::default();
+        cfg.model.model = "gpt-4o".to_owned();
+        let exec = GatewayModelExecutor::with_routes(
+            test_routes("gpt-4o"),
+            &cfg,
+            DailyBudgetTracker::new(now, 100_000),
+            DiagnosticSink::new(&ProviderSecrets::default()),
+            CueRecorder::new(),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        );
+        exec.attach_attachment_store(Arc::new(Mutex::new(att_store)));
+
+        // History event (turn 1 upload) carrying the audience; its segment
+        // rides in place_tail of turn 2's plan (no re-upload in turn 2).
+        let audience = Audience::new([owner.clone(), soul_actor.clone()]);
+        let mut rec = monoharness_core::EventRecord::new_root(
+            monoharness_core::EventKind::Percept,
+            now,
+            owner.clone(),
+            PlaceId::new("web:soul"),
+            audience.clone(),
+            OriginActor::new(owner.clone()),
+            Taint::Trusted,
+            monoharness_core::NumericFeatures::default(),
+            monoharness_protocol::OpaquePayload::from_bytes(b"[attachment:turn1]"),
+            Vec::new(),
+            None,
+        );
+        rec.id = EventId::new(41);
+        rec.attachments = vec![handle.clone()];
+        let mut store = monoharness_core::MemStore::new();
+        store.append(rec).expect("append history event");
+
+        let segment = monoharness_core::ContextSegment {
+            slot: monoharness_core::ContextSlotKind::PlaceTail,
+            segment_kind: monoharness_core::TrustSegmentKind::Trusted,
+            event_id: Some(EventId::new(41)),
+            place: Some(PlaceId::new("web:soul")),
+            origin_actor: OriginActor::new(owner.clone()),
+            taint: Taint::Trusted,
+            timestamp_ms: Some(now),
+            basis: None,
+            recollection: None,
+            is_gist: false,
+            superseded_by: None,
+            attachments: vec![handle],
+            estimated_bytes: png.len(),
+            is_reference_only: false,
+            label: "turn1 upload".to_owned(),
+        };
+        let mut plan = ContextPlan {
+            visible_scope: Some(VisibleScope::new(audience, Some(PlaceId::new("web:soul")))),
+            ..ContextPlan::default()
+        };
+        plan.sections.place_tail = vec![segment];
+        let mut req = monoharness_reason::ModelRequest::text(
+            EventId::new(42),
+            ModelPurpose::Reason,
+            "gpt-4o",
+            "sys",
+            "turn2 question without re-upload",
+        );
+        exec.attach_resolved_attachments(&mut req, &plan, &store, "soul");
+        let _ = std::fs::remove_dir_all(&dir);
+        let has_attachment = req
+            .messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .any(|part| matches!(part, MessagePart::Attachment(_)));
+        assert!(has_attachment, "follow-up request must carry the image part from the history segment handle");
     }
 
     #[tokio::test]
@@ -4096,5 +4825,136 @@ max_retries = 3
         drop(g2);
         drop(g3);
         assert_eq!(reg.in_flight(), 0);
+    }
+
+    #[test]
+    fn build_native_tool_defs_exposes_all_system_skill_media_and_workspace_caps() {
+        use monoharness_protocol::{CapabilityFlags, CapabilityId};
+        let mut plan = ContextPlan {
+            place: Some(PlaceId::new("web:concierge")),
+            ..ContextPlan::default()
+        };
+        let make_cap = |id: &str| monoharness_protocol::CapabilityDescriptor {
+            id: CapabilityId::new(id),
+            capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new(format!("h_{id}")),
+            places: vec![PlaceId::new("web:concierge")],
+            flags: CapabilityFlags::default(),
+            typical_latency_ms: 10,
+            description: format!("desc {id}"),
+            sensed_effect: None,
+        };
+        for id in [
+            "chat.speak",
+            "chat.send_media",
+            "artifact.write",
+            "system.soul_manage",
+            "system.schedule_manage",
+            "system.config_set",
+            "system.config_inspect",
+            "system.plugin_manage",
+            "skill.read",
+            "question",
+            "task",
+        ] {
+            plan.sections.static_core_caps.push(make_cap(id));
+        }
+        for id in ["workspace.list_dir", "workspace.run", "workspace.write"] {
+            plan.sections.dynamic_caps.push(make_cap(id));
+        }
+        let defs = build_native_tool_defs(&plan);
+        let caps: BTreeSet<String> = defs.into_iter().map(|d| d.capability_id).collect();
+        for expected in [
+            "chat.speak",
+            "chat.send_media",
+            "artifact.write",
+            "system.soul_manage",
+            "system.schedule_manage",
+            "system.config_set",
+            "system.config_inspect",
+            "system.plugin_manage",
+            "skill.read",
+            "question",
+            "task",
+            "workspace.list_dir",
+            "workspace.run",
+            "workspace.write",
+        ] {
+            assert!(caps.contains(expected), "missing native tool {expected}");
+        }
+    }
+
+    #[test]
+    fn build_repair_request_uses_native_guidance_when_native_tools_present() {
+        let mut req = sample_request(77, "mock-model");
+        req.native_tools.push(monoharness_reason::NativeToolDef {
+            name: "system__soul_manage".to_owned(),
+            capability_id: "system.soul_manage".to_owned(),
+            description: "Manage soul".to_owned(),
+            parameters: monoharness_reason::native_tool_parameters(),
+            places: vec!["__concierge__".to_owned()],
+            default_place: Some("web:concierge".to_owned()),
+        });
+        let failure = ModelCallFailure {
+            class: ProviderFailureClass::InvalidOutput,
+            record: monoharness_reason::ModelCallRecord {
+                request_id: EventId::new(77),
+                purpose: ModelPurpose::Reason,
+                provider: "openai_compatible".to_owned(),
+                model: "mock-model".to_owned(),
+                usage: None,
+                latency_ms: 5,
+                outcome: monoharness_reason::CallOutcome::Failed(
+                    ProviderFailureClass::InvalidOutput,
+                ),
+                strict_schema: true,
+            }
+            .into(),
+            status_code: Some(200),
+            failed_wake: Some(Box::new(monoharness_reason::FailedWake::new(
+                "output",
+                "bad act json",
+            ))),
+            detail: "bad".to_owned(),
+            raw_text: Some("{\"capability_id\":\"system.soul_manage\"".to_owned()),
+        };
+        let repair = build_repair_request(
+            &req,
+            &failure,
+            failure.failed_wake.as_deref().expect("fw"),
+            5_000,
+        );
+        let last_msg = match &repair.messages.last().expect("repair user msg").parts[0] {
+            MessagePart::Text(t) => t.as_str(),
+            _ => "",
+        };
+        assert!(last_msg.contains("native tool calling"));
+        assert!(!last_msg.contains("{\"acts\":[...]}"));
+    }
+
+    #[test]
+    fn speak_only_holding_preamble_triggers_continuation_when_tools_available() {
+        let mut req = monoharness_reason::ModelRequest::text(
+            EventId::new(88),
+            ModelPurpose::Reason,
+            "mock-model",
+            "sys",
+            "[TRIGGER]\nfrom=owner: Hai, buatkan esai dan simpan sebagai artifact.\n[/TRIGGER]",
+        );
+        req.native_tools.push(monoharness_reason::NativeToolDef {
+            name: "artifact__write".to_owned(),
+            capability_id: "artifact.write".to_owned(),
+            description: "Write artifact".to_owned(),
+            parameters: monoharness_reason::native_tool_parameters(),
+            places: vec!["web:soul".to_owned()],
+            default_place: Some("web:soul".to_owned()),
+        });
+        assert!(speak_only_requires_action_continuation(
+            &req,
+            &["Sebentar ya, sedang kubuatkan artifact-nya...".to_owned()]
+        ));
+        assert!(!speak_only_requires_action_continuation(
+            &req,
+            &["Halo! Ada yang bisa saya bantu hari ini?".to_owned()]
+        ));
     }
 }

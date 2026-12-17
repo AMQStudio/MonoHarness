@@ -12,11 +12,11 @@ const api: MonoApiClient = new Proxy({} as MonoApiClient, {
 import type {
   ActiveTurn, Approval, Artifact, AttachmentInfo, AuthState, BgTaskInfo, ChatEvent, Delegation, LocaleSetting,
   MarketplaceEntry, MediaDeliveryItem, ModelPreference, ModelPreferencesMap, PluginContributions, PluginContribution, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul,
-  StatusResponse, ThemeSetting, TurnQuestionItem, TurnTaskInfo, UiMessage,
+  StatusResponse, ThemeSetting, ToolCallInfo, TurnQuestionItem, TurnStepInfo, TurnTaskInfo, UiMessage,
 } from "./api/types";
 import { contributionVisibilityKey, type ContributionSurface } from "./api/types";
 import { detectLocale, DICTS } from "./i18n";
-import { MAX_ATTACHMENT_BYTES, appendReasoningChunk, sortArtifactsPinnedFirst, sortSessionsRecentFirst } from "./lib/utils";
+import { MAX_ATTACHMENT_BYTES, appendReasoningChunk, dedupeMediaItems, extractUsageResetLabel, isUsageWindowExceeded, isArtifactPresentation, mediaFilePath, normalizeMediaPresentation, sortArtifactsPinnedFirst, sortSessionsRecentFirst } from "./lib/utils";
 
 /** All contribution surfaces (hide/show toggler + client-side filter). */
 export const CONTRIBUTION_SURFACES: ContributionSurface[] = [
@@ -110,8 +110,12 @@ interface State {
   sessionsBySoul: Record<string, Session[]>;
   activeSoulId: string | null;
   activePlace: string | null;
+  messagesByPlace: Record<string, UiMessage[]>;
   messages: UiMessage[];
+  /** Legacy/global mirror of the active place's streaming flag (compat). */
   isStreaming: boolean;
+  /** Per-session streaming flags: Chat B stays sendable while Chat A streams. */
+  streamingByPlace: Record<string, boolean>;
   processingPlaces: Record<string, boolean>;
   unreadPlaces: Record<string, number>;
   promiseAlertsByPlace: Record<string, boolean>;
@@ -238,6 +242,157 @@ function placeBelongsToSoul(place: string, soulId: string, explicitSoulId?: stri
 
 let activeAbortController: AbortController | null = null;
 let userCancelledStream = false;
+let msgSeq = 0;
+function nextMsgId(prefix: "user" | "assistant"): string {
+  msgSeq += 1;
+  return `${prefix}-${msgSeq}-${Date.now()}`;
+}
+const abortControllersByPlace = new Map<string, AbortController>();
+const cancelledPlaces = new Set<string>();
+/** Latest assistant snapshot per place, so a stream keeps patching its own
+ * bubble even while the user is viewing another chat (#7). */
+const placeAssistantCache = new Map<string, UiMessage>();
+
+function messagesForPlace(
+  s: Pick<State, "messagesByPlace" | "activePlace" | "messages">,
+  place: string,
+): UiMessage[] {
+  if (Object.prototype.hasOwnProperty.call(s.messagesByPlace, place)) {
+    return s.messagesByPlace[place];
+  }
+  return s.activePlace === place ? s.messages : [];
+}
+
+function patchPlaceMessagesState(
+  s: State,
+  place: string,
+  updater: (msgs: UiMessage[]) => UiMessage[],
+): Partial<State> {
+  const current = messagesForPlace(s, place);
+  const nextForPlace = updater(current);
+  const nextByPlace = { ...s.messagesByPlace, [place]: nextForPlace };
+  return {
+    messagesByPlace: nextByPlace,
+    ...(s.activePlace === place ? { messages: nextForPlace } : {}),
+  };
+}
+
+type StreamingStateLike = {
+  streamingByPlace?: Record<string, boolean>;
+  isStreaming?: boolean;
+  activePlace?: string | null;
+};
+
+/** Whether `place` (default: active place) is streaming. Legacy `isStreaming`
+ * is honoured only while no per-place map is populated. */
+export function selectIsPlaceStreaming(s: StreamingStateLike, place?: string | null): boolean {
+  const target = place ?? s.activePlace ?? null;
+  const map = s.streamingByPlace ?? {};
+  if (target && map[target]) return true;
+  if (Object.keys(map).length === 0) {
+    return Boolean(s.isStreaming && (!target || !s.activePlace || target === s.activePlace));
+  }
+  return false;
+}
+
+function streamingPatchFor(s: State, place: string, streaming: boolean): Partial<State> {
+  const next = { ...s.streamingByPlace };
+  if (streaming) next[place] = true;
+  else delete next[place];
+  return {
+    streamingByPlace: next,
+    isStreaming: Boolean(s.activePlace && next[s.activePlace]),
+  };
+}
+
+/** Chronologically merges tool calls by id: updates keep their original
+ * position, new calls append — early steps are never overwritten (#15). */
+export function mergeToolCallsChronological(
+  existing: readonly ToolCallInfo[] | undefined,
+  incoming: readonly ToolCallInfo[] | ToolCallInfo,
+): ToolCallInfo[] {
+  const out = [...(existing ?? [])];
+  const list = Array.isArray(incoming) ? incoming : [incoming];
+  for (const tc of list) {
+    const at = tc.id ? out.findIndex((t) => t.id === tc.id) : -1;
+    if (at >= 0) out[at] = { ...out[at], ...tc };
+    else out.push(tc);
+  }
+  return out;
+}
+
+type StepSeedSource = Pick<UiMessage, "steps" | "reasoning" | "tool_calls" | "text">;
+
+/** Steps for a message, seeding one legacy step from flat reasoning/tool_calls when needed. */
+export function seedTurnSteps(m: StepSeedSource): TurnStepInfo[] {
+  if (m.steps && m.steps.length > 0) {
+    return m.steps.map((st) => ({ ...st, tool_calls: st.tool_calls ? [...st.tool_calls] : st.tool_calls }));
+  }
+  if (m.reasoning || (m.tool_calls && m.tool_calls.length > 0)) {
+    return [{
+      id: "step-1",
+      index: 1,
+      reasoning: m.reasoning || undefined,
+      tool_calls: m.tool_calls ? [...m.tool_calls] : [],
+    }];
+  }
+  return [];
+}
+
+function nextStepId(steps: readonly TurnStepInfo[]): string {
+  return `step-${steps.length + 1}`;
+}
+
+/** Appends a reasoning chunk to the current step, starting a new step when
+ * the previous step already produced tool results or visible text (#21). */
+export function appendReasoningToSteps(m: StepSeedSource, chunk: string): TurnStepInfo[] {
+  const steps = seedTurnSteps(m);
+  const last = steps.at(-1);
+  const needsNewStep = Boolean(
+    last && (
+      (last.tool_calls ?? []).some((tc) => tc.result != null && tc.result !== "" || tc.status === "ok" || tc.status === "done" || tc.status === "completed") ||
+      (last.text && last.text.trim().length > 0)
+    ),
+  );
+  if (!last || needsNewStep) {
+    steps.push({ id: nextStepId(steps), index: steps.length + 1, reasoning: chunk, tool_calls: [] });
+    return steps;
+  }
+  steps[steps.length - 1] = {
+    ...last,
+    reasoning: appendReasoningChunk(last.reasoning ?? "", chunk),
+  };
+  return steps;
+}
+
+/** Upserts a tool call into the current (last) chronological step. */
+export function appendToolCallToSteps(m: StepSeedSource, tc: ToolCallInfo): TurnStepInfo[] {
+  const steps = seedTurnSteps(m);
+  const last = steps.at(-1);
+  if (!last) {
+    return [{ id: "step-1", index: 1, tool_calls: [tc] }];
+  }
+  steps[steps.length - 1] = { ...last, tool_calls: mergeToolCallsChronological(last.tool_calls, tc) };
+  return steps;
+}
+
+function appendTextToSteps(m: StepSeedSource, text: string): TurnStepInfo[] | undefined {
+  if (!m.steps && !m.reasoning && !(m.tool_calls && m.tool_calls.length > 0)) return m.steps;
+  const steps = seedTurnSteps(m);
+  const last = steps.at(-1);
+  if (!last) return m.steps;
+  steps[steps.length - 1] = { ...last, text: `${last.text ?? ""}${text}` };
+  return steps;
+}
+
+function usageWindowFriendlyMessage(locale: "en" | "id", parts: readonly (string | number | undefined | null)[]): string | null {
+  if (!isUsageWindowExceeded(parts)) return null;
+  const dict = DICTS[locale];
+  const reset = extractUsageResetLabel(parts.map((p) => String(p ?? "")).join(" "));
+  return reset
+    ? dict.usageWindowExceeded.replace("{reset}", reset)
+    : dict.usageWindowExceededNoReset;
+}
 const recentlyFinishedStreamAt = new Map<string, number>();
 const notifiedEventKeys = new Set<string>();
 let artifactsMutationSeq = 0;
@@ -277,13 +432,72 @@ function maybeNotifyBrowser(opts: {
   } catch { /* ignore notification errors in restricted contexts */ }
 }
 
+function normalizePreambleKey(p: string): string {
+  return p
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isProtectedMarkdownBlock(p: string): boolean {
+  const t = p.trim();
+  if (!t) return true;
+  return (
+    t.startsWith("```") ||
+    t.startsWith("#") ||
+    t.startsWith(">") ||
+    /^([-*+]|\d+[.)])\s/.test(t) ||
+    t.includes("\n")
+  );
+}
+
+function tokenJaccard(a: string, b: string): number {
+  const ta = new Set(a.split(" ").filter((w) => w.length > 1));
+  const tb = new Set(b.split(" ").filter((w) => w.length > 1));
+  if (ta.size === 0 || tb.size === 0) return 0;
+  let inter = 0;
+  for (const w of ta) if (tb.has(w)) inter += 1;
+  return inter / (ta.size + tb.size - inter);
+}
+
+/** Deduplicate identical or near-identical short preamble paragraphs without
+ * touching lists, headings, code blocks, or long substantive prose. */
+export function dedupePreambleParagraphs(text: string): string {
+  if (!text.includes("\n\n")) return text;
+  const parts = text.split(/\n\n+/);
+  if (parts.length <= 1) return text;
+  const kept: string[] = [];
+  const seenKeys: string[] = [];
+  for (const raw of parts) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (trimmed.length <= 240 && !isProtectedMarkdownBlock(trimmed)) {
+      const key = normalizePreambleKey(trimmed);
+      if (key.length >= 10) {
+        const isDup = seenKeys.some((prev) => prev === key || tokenJaccard(prev, key) >= 0.6);
+        if (isDup) continue;
+        seenKeys.push(key);
+      }
+    }
+    kept.push(raw);
+  }
+  return kept.join("\n\n");
+}
+
 function appendTurnText(prev: string, next: string, separate: boolean): string {
   if (!prev) return next;
   if (!next) return prev;
+  // Draft-then-final double-generate guard (#8): a full re-emit of the
+  // segment (`next` starts with everything streamed so far) replaces it.
+  if (!separate && prev.length >= 20 && next.startsWith(prev)) return next;
   if (!separate) return prev + next;
-  if (prev.endsWith("\n\n") || next.startsWith("\n")) return prev + next;
-  if (prev.endsWith("\n")) return `${prev}\n${next}`;
-  return `${prev}\n\n${next}`;
+  const joined = prev.endsWith("\n\n") || next.startsWith("\n")
+    ? prev + next
+    : prev.endsWith("\n")
+      ? `${prev}\n${next}`
+      : `${prev}\n\n${next}`;
+  return dedupePreambleParagraphs(joined);
 }
 
 async function consumeChatStream(
@@ -296,15 +510,36 @@ async function consumeChatStream(
 ) {
   const controller = new AbortController();
   activeAbortController = controller;
+  abortControllersByPlace.set(place, controller);
   userCancelledStream = false;
+  cancelledPlaces.delete(place);
+  set((s) => streamingPatchFor(s, place, true));
   const patchAssistant = (patch: Partial<UiMessage> | ((m: UiMessage) => Partial<UiMessage>)) =>
-    set((s) => ({
-      messages: s.messages.map((m) => (m.id === assistantId ? { ...m, ...(typeof patch === "function" ? patch(m) : patch) } : m)),
-    }));
+    set((s) => {
+      const applyPatch = (m: UiMessage): UiMessage => ({ ...m, ...(typeof patch === "function" ? patch(m) : patch) });
+      const placeMsgs = messagesForPlace(s, place);
+      const existingIdx = placeMsgs.findIndex((m) => m.id === assistantId);
+      const cached = placeAssistantCache.get(place);
+      const base = existingIdx >= 0 ? placeMsgs[existingIdx] : cached;
+      if (!base) return {};
+      const updated = applyPatch(base);
+      placeAssistantCache.set(place, updated);
+      const nextForPlace = existingIdx >= 0
+        ? placeMsgs.map((m) => (m.id === assistantId ? updated : m))
+        : [...placeMsgs, updated];
+      const nextByPlace = { ...s.messagesByPlace, [place]: nextForPlace };
+      return {
+        messagesByPlace: nextByPlace,
+        ...(s.activePlace === place ? { messages: nextForPlace } : {}),
+      };
+    });
+  const getAssistantMsg = (): UiMessage | undefined =>
+    messagesForPlace(get(), place).find((m) => m.id === assistantId) ?? placeAssistantCache.get(place);
   let receivedError: string | null = null;
   let receivedErrorCode = "";
   let sawContent = false;
   let sawText = false;
+  let committedText = getAssistantMsg()?.text ?? "";
   let needsSegmentSeparator = false;
   let sawSoulMutation = false;
   // Token pacer: coalesce bursty SSE delta/reasoning chunks into patches at
@@ -325,10 +560,18 @@ async function consumeChatStream(
     }
     bufferedText = "";
     bufferedReasoning = "";
-    patchAssistant((m) => ({
-      ...(textPart ? { text: appendTurnText(m.text, textPart, shouldSeparate) } : {}),
-      ...(reasoningPart ? { reasoning: appendReasoningChunk(m.reasoning ?? "", reasoningPart) } : {}),
-    }));
+    patchAssistant((m) => {
+      const withReasoningSteps = reasoningPart ? appendReasoningToSteps(m, reasoningPart) : undefined;
+      const stepSource: StepSeedSource = withReasoningSteps
+        ? { ...m, steps: withReasoningSteps }
+        : m;
+      const withTextSteps = textPart ? appendTextToSteps(stepSource, textPart) : undefined;
+      return {
+        ...(textPart ? { text: appendTurnText(m.text, textPart, shouldSeparate) } : {}),
+        ...(reasoningPart ? { reasoning: appendReasoningChunk(m.reasoning ?? "", reasoningPart) } : {}),
+        ...(withTextSteps ?? withReasoningSteps ? { steps: withTextSteps ?? withReasoningSteps } : {}),
+      };
+    });
   };
   const bufferText = (kind: "text" | "reasoning", value: string) => {
     if (kind === "text") bufferedText += value;
@@ -347,20 +590,99 @@ async function consumeChatStream(
   };
   try {
     for await (const ev of streamFactory(controller.signal)) {
+      // Defensive aliases: backend/stable event names may vary slightly
+      // (`tool_start`, `bg_wait`, `soul_created`, `schedule_fired`, ...).
+      const rawEv = ev as ChatEvent & Record<string, unknown>;
+      const rawType: string = typeof rawEv.type === "string" ? rawEv.type : "";
+      if (rawType === "tool_start" || rawType === "tool_started") {
+        sawContent = true;
+        flushText();
+        committedText = getAssistantMsg()?.text ?? committedText;
+        if (sawText) needsSegmentSeparator = true;
+        const rawTc = (rawEv.tool_call && typeof rawEv.tool_call === "object" ? rawEv.tool_call : rawEv) as Record<string, unknown>;
+        const tc: ToolCallInfo = {
+          id: String(rawTc.id ?? rawTc.tool_call_id ?? rawTc.call_id ?? `tool-${Date.now()}`),
+          name: String(rawTc.name ?? rawTc.tool_name ?? rawTc.tool ?? "tool"),
+          args: rawTc.args,
+          result: rawTc.result,
+          status: rawTc.status ? String(rawTc.status) : "running",
+        };
+        patchAssistant((m) => ({
+          phase: "tool_call",
+          phase_tool: tc.name,
+          tool_calls: mergeToolCallsChronological(m.tool_calls, tc),
+          steps: appendToolCallToSteps(m, tc),
+        }));
+        continue;
+      }
+      if (rawType === "bg_wait" || rawType === "bg_running") {
+        sawContent = true;
+        flushText();
+        if (sawText) needsSegmentSeparator = true;
+        const jobId = String(rawEv.job_id ?? rawEv.id ?? "bg");
+        const command = typeof rawEv.command === "string" ? rawEv.command : undefined;
+        patchAssistant((m) => {
+          const existing = m.bg_tasks ?? [];
+          const nextTask: BgTaskInfo = { id: jobId, command, status: "running" };
+          return {
+            phase: "tool_call",
+            bg_tasks: existing.some((b) => b.id === jobId)
+              ? existing.map((b) => (b.id === jobId ? { ...b, ...nextTask } : b))
+              : [...existing, nextTask],
+          };
+        });
+        continue;
+      }
+      if (rawType === "soul_created" || rawType === "agent_created") {
+        sawSoulMutation = true;
+        void get().loadSoulsAndSessions();
+        continue;
+      }
+      if (rawType === "schedule_fired" || rawType === "promise_alert" || rawType === "schedule_due") {
+        void get().loadJobs();
+        const alertText = String(rawEv.text ?? rawEv.label ?? rawEv.title ?? "").trim();
+        const alertPlace = typeof rawEv.place === "string" && rawEv.place ? rawEv.place : place;
+        set((s) => ({ promiseAlertsByPlace: { ...s.promiseAlertsByPlace, [alertPlace]: true } }));
+        if (alertText) get().toast("info", alertText.slice(0, 120));
+        continue;
+      }
       if (ev.type === "delta") { sawContent = true; bufferText("text", ev.text); }
       else if (ev.type === "reasoning") { sawContent = true; bufferText("reasoning", ev.text); }
       else if (ev.type === "phase") {
-        flushText();
-        if (sawText) needsSegmentSeparator = true;
-        patchAssistant({
-          phase: ev.phase,
-          phase_tool: ev.tool_name,
-          phase_attempt: ev.attempt,
-          phase_detail: ev.detail,
-        });
+        if (ev.phase === "retry") {
+          // Discard un-committed preamble/draft text from a failed attempt so
+          // repair-retries never stack duplicate preambles in the bubble.
+          if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+          bufferedText = "";
+          bufferedReasoning = "";
+          sawText = Boolean(committedText);
+          needsSegmentSeparator = Boolean(committedText);
+          patchAssistant((m) => ({
+            text: committedText,
+            steps: m.steps?.map((st, idx) =>
+              idx === (m.steps?.length ?? 0) - 1 && !(st.tool_calls?.length)
+                ? { ...st, text: undefined }
+                : st,
+            ),
+            phase: ev.phase,
+            phase_tool: ev.tool_name,
+            phase_attempt: ev.attempt,
+            phase_detail: ev.detail,
+          }));
+        } else {
+          flushText();
+          if (sawText) needsSegmentSeparator = true;
+          patchAssistant({
+            phase: ev.phase,
+            phase_tool: ev.tool_name,
+            phase_attempt: ev.attempt,
+            phase_detail: ev.detail,
+          });
+        }
       }
       else if (ev.type === "approval_requested") {
         flushText();
+        patchAssistant({ approval_state: "awaiting_approval" });
         void get().loadApprovals();
       }
       else if (ev.type === "session_title") {
@@ -378,12 +700,19 @@ async function consumeChatStream(
       else if (ev.type === "tool_call") {
         sawContent = true;
         flushText();
+        committedText = getAssistantMsg()?.text ?? committedText;
         if (sawText) needsSegmentSeparator = true;
-        patchAssistant((m) => ({ phase: "tool_call", phase_tool: ev.tool_call.name, tool_calls: [...(m.tool_calls ?? []), ev.tool_call] }));
+        patchAssistant((m) => ({
+          phase: "tool_call",
+          phase_tool: ev.tool_call.name,
+          tool_calls: mergeToolCallsChronological(m.tool_calls, ev.tool_call),
+          steps: appendToolCallToSteps(m, ev.tool_call),
+        }));
       }
       else if (ev.type === "tool_result") {
         sawContent = true;
         flushText();
+        committedText = getAssistantMsg()?.text ?? committedText;
         if (sawText) needsSegmentSeparator = true;
         const lowerName = ev.tool_call.name.toLowerCase();
         if (!ev.tool_call.is_error) {
@@ -403,9 +732,8 @@ async function consumeChatStream(
           : [];
         patchAssistant((m) => ({
           ...(sentMedia.length > 0 ? { media: mergeMediaItems(m.media, sentMedia) } : {}),
-          tool_calls: (m.tool_calls ?? []).some((t) => t.id === ev.tool_call.id)
-            ? (m.tool_calls ?? []).map((t) => (t.id === ev.tool_call.id ? { ...t, ...ev.tool_call } : t))
-            : [...(m.tool_calls ?? []), ev.tool_call],
+          tool_calls: mergeToolCallsChronological(m.tool_calls, ev.tool_call),
+          steps: appendToolCallToSteps(m, ev.tool_call),
         }));
       }
       else if (ev.type === "bg_started") {
@@ -430,17 +758,18 @@ async function consumeChatStream(
         sawContent = true;
         flushText();
         if (sawText) needsSegmentSeparator = true;
-        patchAssistant((m) => ({
-          bg_tasks: (m.bg_tasks ?? []).map((b) =>
-            b.id === ev.job_id
-              ? {
-                  ...b,
-                  ...(ev.status ? { status: ev.status } : {}),
-                  ...(ev.output_preview !== undefined ? { output_preview: ev.output_preview } : {}),
-                }
-              : b,
-          ),
-        }));
+        patchAssistant((m) => {
+          const existing = m.bg_tasks ?? [];
+          const patch: Partial<BgTaskInfo> = {
+            ...(ev.status ? { status: ev.status } : {}),
+            ...(ev.output_preview !== undefined ? { output_preview: ev.output_preview } : {}),
+          };
+          return {
+            bg_tasks: existing.some((b) => b.id === ev.job_id)
+              ? existing.map((b) => (b.id === ev.job_id ? { ...b, ...patch } : b))
+              : [...existing, { id: ev.job_id, status: ev.status ?? "running", ...patch }],
+          };
+        });
       }
       else if (ev.type === "bg_exited") {
         sawContent = true;
@@ -495,8 +824,12 @@ async function consumeChatStream(
       }
       else if (ev.type === "question_answered") {
         flushText();
+        // Escape any stuck live `Reasoning…` label the moment the answer lands (#6).
         patchAssistant((m) => ({
-          ...(m.phase === "waiting_for_question" ? { phase: "waiting_model" } : {}),
+          phase: undefined,
+          phase_tool: undefined,
+          phase_attempt: undefined,
+          phase_detail: undefined,
           questions: (m.questions ?? []).map((q) =>
             q.id === ev.question_id
               ? {
@@ -516,25 +849,26 @@ async function consumeChatStream(
         patchAssistant((m) => ({ media: mergeMediaItems(m.media, ev.items) }));
         set((s) => ({ workspaceMutationSeq: s.workspaceMutationSeq + 1 }));
         if (typeof window !== "undefined" && !window.matchMedia?.("(max-width: 1023px)").matches) {
-          const dedicated = ev.items.find((it) => it.presentation === "dedicated" && (it.path || it.content));
-          if (dedicated) {
-            if (dedicated.path) {
+          const artifactItem = ev.items.find((it) => isArtifactPresentation(it) && (mediaFilePath(it) || it.content));
+          if (artifactItem) {
+            const artifactPath = mediaFilePath(artifactItem);
+            if (artifactPath) {
               get().openWorkspaceFilePreview({
-                path: dedicated.path,
-                name: dedicated.filename || dedicated.title || dedicated.path.split("/").pop(),
-                mime: dedicated.mime_type,
+                path: artifactPath,
+                name: artifactItem.filename || artifactItem.title || artifactPath.split("/").pop(),
+                mime: artifactItem.mime_type,
               });
-            } else if (dedicated.content) {
+            } else if (artifactItem.content) {
               const kind =
-                dedicated.kind === "mermaid"
+                artifactItem.kind === "mermaid"
                   ? "mermaid"
-                  : dedicated.kind === "svg"
+                  : artifactItem.kind === "svg"
                     ? "svg"
                     : "html";
               void get().createArtifactFromCode(
-                dedicated.content,
+                artifactItem.content,
                 kind,
-                dedicated.title || dedicated.filename || "Deliverable",
+                artifactItem.title || artifactItem.filename || "Deliverable",
                 { open: true, origin: "auto" },
               );
             }
@@ -543,8 +877,18 @@ async function consumeChatStream(
       }
       else if (ev.type === "turn_exit") {
         flushText();
-        patchAssistant({ exit_reason: ev.exit_reason, pending: false, phase: undefined });
-        set({ isStreaming: false });
+        patchAssistant((m) => ({
+          text: dedupePreambleParagraphs(m.text),
+          exit_reason: ev.exit_reason,
+          pending: false,
+          phase: undefined,
+          phase_tool: undefined,
+          phase_attempt: undefined,
+          phase_detail: undefined,
+          ...(ev.exit_reason === "awaiting_approval" ? { approval_state: "awaiting_approval" as const } : {}),
+          ...(ev.exit_reason === "approved" || ev.exit_reason === "denied" ? { approval_state: ev.exit_reason } : {}),
+        }));
+        set((s) => streamingPatchFor(s, place, false));
         if (ev.exit_reason === "awaiting_approval") {
           void get().loadApprovals();
         }
@@ -568,36 +912,58 @@ async function consumeChatStream(
       } else if (ev.type === "error") {
         flushText();
         const isTimeout = ev.code === "provider_timeout" || /timed? ?out/i.test(ev.message);
-        const friendly = isTimeout ? DICTS[get().resolvedLocale].errorTimedOut : (ev.message || DICTS[get().resolvedLocale].errorGeneric);
+        const usageFriendly = usageWindowFriendlyMessage(get().resolvedLocale, [ev.code, ev.message, ev.detail, ev.upstream_status]);
+        const friendly = usageFriendly ?? (isTimeout ? DICTS[get().resolvedLocale].errorTimedOut : (ev.message || DICTS[get().resolvedLocale].errorGeneric));
         receivedError = friendly;
         receivedErrorCode = [ev.code ?? "", ev.upstream_status !== undefined ? String(ev.upstream_status) : ""].join(" ");
         patchAssistant({
           error: friendly,
-          ...(ev.code ? { error_code: ev.code } : {}),
+          phase: undefined,
+          phase_tool: undefined,
+          phase_attempt: undefined,
+          phase_detail: undefined,
+          ...(ev.code ? { error_code: ev.code } : usageFriendly ? { error_code: "usage_window_exceeded" } : {}),
           ...(ev.upstream_status !== undefined ? { error_upstream_status: ev.upstream_status } : {}),
           ...(ev.detail ? { error_detail: ev.detail } : {}),
         });
         get().toast("err", friendly);
       } else if (ev.type === "done") {
         flushText();
-        patchAssistant({ pending: false, phase: undefined });
-        set({ isStreaming: false });
+        patchAssistant((m) => ({
+          text: dedupePreambleParagraphs(m.text),
+          pending: false,
+          phase: undefined,
+          phase_tool: undefined,
+          phase_attempt: undefined,
+          phase_detail: undefined,
+        }));
+        set((s) => streamingPatchFor(s, place, false));
         break;
       }
     }
   } catch (e) {
-    if (!controller.signal.aborted || !userCancelledStream) {
+    if (!controller.signal.aborted || !(userCancelledStream || cancelledPlaces.has(place))) {
       const raw = e instanceof Error ? e.message : "Stream failed";
-      const friendly = DICTS[get().resolvedLocale].errorGeneric;
+      const usageFriendly = usageWindowFriendlyMessage(get().resolvedLocale, [raw]);
+      const friendly = usageFriendly ?? DICTS[get().resolvedLocale].errorGeneric;
       receivedError = friendly;
-      patchAssistant({ error: friendly, error_detail: raw });
+      receivedErrorCode = raw;
+      patchAssistant({
+        error: friendly,
+        phase: undefined,
+        phase_tool: undefined,
+        phase_attempt: undefined,
+        phase_detail: undefined,
+        ...(usageFriendly ? { error_code: "usage_window_exceeded" } : {}),
+        error_detail: raw,
+      });
       get().toast("err", friendly);
     }
   } finally {
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-    const cancelledByUser = controller.signal.aborted && userCancelledStream;
+    const cancelledByUser = controller.signal.aborted && (userCancelledStream || cancelledPlaces.has(place));
     flushText();
-    const msg = get().messages.find((m) => m.id === assistantId);
+    const msg = getAssistantMsg();
     if (
       !cancelledByUser &&
       !receivedError &&
@@ -626,12 +992,19 @@ async function consumeChatStream(
     const finished = new Date();
     const finishedMs = finished.getTime();
     recentlyFinishedStreamAt.set(place, finishedMs);
-    patchAssistant({
+    patchAssistant((m) => ({
+      text: dedupePreambleParagraphs(m.text),
       pending: false,
       phase: undefined,
+      phase_tool: undefined,
+      phase_attempt: undefined,
+      phase_detail: undefined,
       finished_at: finished.toISOString(),
       duration_ms: Math.max(0, finishedMs - startedMs),
-    });
+      ...(!m.steps?.length && (m.reasoning || m.tool_calls?.length)
+        ? { steps: seedTurnSteps(m) }
+        : {}),
+    }));
     set((s) => {
       const sessionsBySoul = { ...s.sessionsBySoul };
       for (const k of Object.keys(sessionsBySoul)) {
@@ -645,8 +1018,11 @@ async function consumeChatStream(
       }
       const nextProcessing = { ...s.processingPlaces };
       delete nextProcessing[place];
+      const nextStreaming = { ...s.streamingByPlace };
+      delete nextStreaming[place];
       return {
-        isStreaming: false,
+        streamingByPlace: nextStreaming,
+        isStreaming: Boolean(s.activePlace && nextStreaming[s.activePlace]),
         processingPlaces: nextProcessing,
         sessionsBySoul,
         ...(s.activePlace !== place && !cancelledByUser
@@ -654,6 +1030,10 @@ async function consumeChatStream(
           : {}),
       };
     });
+    if (abortControllersByPlace.get(place) === controller) {
+      abortControllersByPlace.delete(place);
+    }
+    cancelledPlaces.delete(place);
     if (activeAbortController === controller) {
       activeAbortController = null;
       userCancelledStream = false;
@@ -730,20 +1110,13 @@ async function hydrateEffortFromConfig(
   } catch { /* noop */ }
 }
 
-function mediaItemKey(m: MediaDeliveryItem): string {
+export function mediaItemKey(m: MediaDeliveryItem): string {
   return m.id || m.path || m.handle || m.blob_ref || m.url || `${m.kind}:${m.title ?? m.filename ?? ""}`;
 }
 
-function mergeMediaItems(existing: readonly MediaDeliveryItem[] | undefined, incoming: readonly MediaDeliveryItem[]): MediaDeliveryItem[] {
-  const out = [...(existing ?? [])];
-  const seen = new Set(out.map(mediaItemKey));
-  for (const item of incoming) {
-    const k = mediaItemKey(item);
-    if (k && seen.has(k)) continue;
-    if (k) seen.add(k);
-    out.push(item);
-  }
-  return out;
+/** Merges media deduped per path/handle/blob/id — one file, one card (#12/#18). */
+export function mergeMediaItems(existing: readonly MediaDeliveryItem[] | undefined, incoming: readonly MediaDeliveryItem[]): MediaDeliveryItem[] {
+  return dedupeMediaItems([...(existing ?? []), ...incoming]);
 }
 
 function extractMediaFromToolPayload(payload: unknown): MediaDeliveryItem[] {
@@ -755,7 +1128,7 @@ function extractMediaFromToolPayload(payload: unknown): MediaDeliveryItem[] {
     .map((x) => ({
       ...(typeof x.id === "string" ? { id: x.id } : {}),
       kind: typeof x.kind === "string" ? x.kind : "document",
-      ...(typeof x.path === "string" ? { path: x.path } : {}),
+      ...(typeof x.path === "string" ? { path: x.path } : typeof x.file_path === "string" ? { path: x.file_path } : typeof x.staged_path === "string" ? { path: x.staged_path } : typeof x.output_path === "string" ? { path: x.output_path } : {}),
       ...(typeof x.blob_ref === "string" ? { blob_ref: x.blob_ref } : {}),
       ...(typeof x.handle === "string" ? { handle: x.handle } : {}),
       ...(typeof x.url === "string" ? { url: x.url } : {}),
@@ -765,7 +1138,7 @@ function extractMediaFromToolPayload(payload: unknown): MediaDeliveryItem[] {
       ...(typeof x.size_bytes === "number" ? { size_bytes: x.size_bytes } : {}),
       ...(typeof x.caption === "string" ? { caption: x.caption } : {}),
       ...(typeof x.title === "string" ? { title: x.title } : {}),
-      ...(x.presentation === "inline" || x.presentation === "dedicated" ? { presentation: x.presentation } : {}),
+      ...(() => { const pres = normalizeMediaPresentation(typeof x.presentation === "string" ? x.presentation : undefined); return pres ? { presentation: pres } : {}; })(),
     }));
 }
 
@@ -774,21 +1147,22 @@ async function reattachActiveTurn(
   set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
   get: () => State,
 ) {
-  if (typeof api.streamTurn !== "function" || get().isStreaming) return;
-  const assistantId = `turn-${turn.turn_id}`;
+  if (typeof api.streamTurn !== "function" || selectIsPlaceStreaming(get(), turn.place)) return;
   let skipped = false;
+  let assistantId = `turn-${turn.turn_id}`;
   set((s) => {
     if (s.activePlace !== turn.place) {
       skipped = true;
       return {};
     }
+    const placeMsgs = messagesForPlace(s, turn.place);
     let lastUserIdx = -1;
     let lastAssistantIdx = -1;
-    for (let i = 0; i < s.messages.length; i += 1) {
-      if (s.messages[i].role === "user") lastUserIdx = i;
-      else if (s.messages[i].role === "assistant") lastAssistantIdx = i;
+    for (let i = 0; i < placeMsgs.length; i += 1) {
+      if (placeMsgs[i].role === "user") lastUserIdx = i;
+      else if (placeMsgs[i].role === "assistant") lastAssistantIdx = i;
     }
-    const tailAssistant = lastAssistantIdx > lastUserIdx ? s.messages[lastAssistantIdx] : null;
+    const tailAssistant = lastAssistantIdx > lastUserIdx ? placeMsgs[lastAssistantIdx] : null;
     if (
       tailAssistant &&
       !tailAssistant.pending &&
@@ -798,13 +1172,23 @@ async function reattachActiveTurn(
       skipped = true;
       return {};
     }
-    const filtered = s.messages.filter((m) => m.id !== assistantId && !m.pending);
-    return {
-      messages: [
-        ...filtered,
-        {
+    // Reuse a live pending bubble (preserving its trace/steps) instead of
+    // discarding it and minting a second assistant bubble (#8/#15).
+    const pendingTail = tailAssistant && tailAssistant.pending ? tailAssistant : null;
+    if (pendingTail) assistantId = pendingTail.id;
+    const filtered = placeMsgs.filter((m) => m.id !== assistantId && !m.pending);
+    const nextAssistant: UiMessage = pendingTail
+      ? {
+          ...pendingTail,
+          pending: true,
+          phase: turn.phase?.phase ?? pendingTail.phase ?? "waiting_model",
+          phase_tool: turn.phase?.tool_name ?? pendingTail.phase_tool,
+          phase_attempt: turn.phase?.attempt ?? pendingTail.phase_attempt,
+          phase_detail: turn.phase?.detail ?? pendingTail.phase_detail,
+        }
+      : {
           id: assistantId,
-          role: "assistant",
+          role: "assistant" as const,
           text: "",
           reasoning: "",
           tool_calls: [],
@@ -814,8 +1198,11 @@ async function reattachActiveTurn(
           phase_attempt: turn.phase?.attempt,
           phase_detail: turn.phase?.detail,
           started_at: new Date(turn.started_at_ms || Date.now()).toISOString(),
-        },
-      ],
+        };
+    placeAssistantCache.set(turn.place, nextAssistant);
+    return {
+      ...patchPlaceMessagesState(s, turn.place, () => [...filtered, nextAssistant]),
+      streamingByPlace: { ...s.streamingByPlace, [turn.place]: true },
       isStreaming: true,
       processingPlaces: { ...s.processingPlaces, [turn.place]: true },
     };
@@ -994,8 +1381,10 @@ export const useStore = create<State>((set, get) => ({
   sessionsBySoul: {},
   activeSoulId: storedActiveSoulId(),
   activePlace: storedActivePlace(),
+  messagesByPlace: {},
   messages: [],
   isStreaming: false,
+  streamingByPlace: {},
   processingPlaces: {},
   unreadPlaces: {},
   promiseAlertsByPlace: {},
@@ -1161,7 +1550,7 @@ export const useStore = create<State>((set, get) => ({
         return;
       }
     } catch {
-      // Backend offline: keep UI usable; user can enable VITE_MOCK_API=1 for preview.
+      // Backend offline: keep UI usable; user can enable the mock API preview via localStorage mono_mock_api=1.
       set({ status: null, needsSetup: false });
     }
     set({ bootReady: true, initialLoading: true });
@@ -1223,10 +1612,10 @@ export const useStore = create<State>((set, get) => ({
           const lastFinished = recentlyFinishedStreamAt.get(evPlace) ?? 0;
           if (Date.now() - lastFinished > 2000) {
             set((s) => ({ processingPlaces: { ...s.processingPlaces, [evPlace]: true } }));
-            if (get().activePlace === evPlace && !get().isStreaming && typeof api.getActiveTurns === "function") {
+            if (get().activePlace === evPlace && !selectIsPlaceStreaming(get(), evPlace) && typeof api.getActiveTurns === "function") {
               void api.getActiveTurns().then((turns) => {
                 const running = turns.find((t) => t.status === "running" && t.place === evPlace);
-                if (running && get().activePlace === evPlace && !get().isStreaming) {
+                if (running && get().activePlace === evPlace && !selectIsPlaceStreaming(get(), evPlace)) {
                   void reattachActiveTurn(running, set, get);
                 }
               }).catch(() => undefined);
@@ -1261,9 +1650,11 @@ export const useStore = create<State>((set, get) => ({
             };
           });
           const lastFinished = recentlyFinishedStreamAt.get(evPlace) ?? 0;
-          if (get().activePlace === evPlace && !get().isStreaming && nowMs - lastFinished > 2000) {
+          if (get().activePlace === evPlace && !selectIsPlaceStreaming(get(), evPlace) && nowMs - lastFinished > 2000) {
             void api.listMessages(evPlace).then((msgs) => {
-              if (get().activePlace === evPlace && !get().isStreaming) set({ messages: msgs });
+              if (!selectIsPlaceStreaming(get(), evPlace)) {
+                set((s) => patchPlaceMessagesState(s, evPlace, () => msgs));
+              }
             }).catch(() => undefined);
           }
           if (isPromise && typeof ev.text === "string" && ev.text.trim()) {
@@ -1417,6 +1808,11 @@ export const useStore = create<State>((set, get) => ({
       }
       return;
     }
+    if (state.activePlace && state.activePlace !== place) {
+      const prevMsgs = messagesForPlace(state, state.activePlace);
+      const prevAssistant = [...prevMsgs].reverse().find((m) => m.role === "assistant");
+      if (prevAssistant) placeAssistantCache.set(state.activePlace, prevAssistant);
+    }
     persistActiveSelection(resolvedSoulId, place);
     set((s) => {
       const nextUnread = { ...s.unreadPlaces };
@@ -1431,13 +1827,15 @@ export const useStore = create<State>((set, get) => ({
           ));
         }
       }
+      const cachedPlaceMsgs = s.messagesByPlace[place] ?? [];
       return {
         activePlace: place,
         activeSoulId: soulId ?? s.activeSoulId,
         loadingSessionPlace: place,
         loadedSessionPlace: s.loadedSessionPlace === place ? s.loadedSessionPlace : null,
-        messages: [],
+        messages: cachedPlaceMsgs,
         error: null,
+        isStreaming: selectIsPlaceStreaming(s, place),
         unreadPlaces: nextUnread,
         promiseAlertsByPlace: nextPromises,
         sessionsBySoul,
@@ -1448,23 +1846,57 @@ export const useStore = create<State>((set, get) => ({
         api.listMessages(place),
         typeof api.listQuestions === "function" ? api.listQuestions(place).catch(() => [] as TurnQuestionItem[]) : Promise.resolve([] as TurnQuestionItem[]),
       ]);
-      if (get().activePlace === place) {
-        let hydrated = messages;
-        const openQuestions = pendingQuestions.filter((q) => !q.answered && !q.dismissed);
-        if (openQuestions.length > 0 && hydrated.length > 0) {
-          const lastAsstIdx = [...hydrated].reverse().findIndex((m) => m.role === "assistant");
-          if (lastAsstIdx >= 0) {
-            const pos = hydrated.length - 1 - lastAsstIdx;
-            hydrated = hydrated.map((m, idx) => {
-              if (idx !== pos) return m;
-              const existing = m.questions ?? [];
-              const missing = openQuestions.filter((oq) => !existing.some((eq) => eq.id === oq.id));
-              return missing.length > 0 ? { ...m, questions: [...existing, ...missing] } : m;
-            });
-          }
+      let hydrated = messages;
+      const openQuestions = pendingQuestions.filter((q) => !q.answered && !q.dismissed);
+      if (openQuestions.length > 0 && hydrated.length > 0) {
+        const lastAsstIdx = [...hydrated].reverse().findIndex((m) => m.role === "assistant");
+        if (lastAsstIdx >= 0) {
+          const pos = hydrated.length - 1 - lastAsstIdx;
+          hydrated = hydrated.map((m, idx) => {
+            if (idx !== pos) return m;
+            const existing = m.questions ?? [];
+            const missing = openQuestions.filter((oq) => !existing.some((eq) => eq.id === oq.id));
+            return missing.length > 0 ? { ...m, questions: [...existing, ...missing] } : m;
+          });
         }
-        set({ messages: hydrated, loadingSessionPlace: null, loadedSessionPlace: place });
-        if (get().processingPlaces[place] && !get().isStreaming && typeof api.getActiveTurns === "function") {
+      }
+      // A stream still running for THIS place keeps its live bubble (#7):
+      // server history wins, the live pending turn for `place` re-attaches once.
+      const livePlaceMsgs = messagesForPlace(get(), place);
+      const livePendingIdx = [...livePlaceMsgs].reverse().findIndex((m) => m.role === "assistant" && m.pending);
+      const livePending = livePendingIdx >= 0 ? livePlaceMsgs[livePlaceMsgs.length - 1 - livePendingIdx] : placeAssistantCache.get(place);
+      const livePrecedingUser = livePendingIdx >= 0
+        ? livePlaceMsgs[livePlaceMsgs.length - 2 - livePendingIdx]
+        : undefined;
+      let finalMessages = hydrated;
+      if (
+        livePending &&
+        selectIsPlaceStreaming(get(), place) &&
+        !hydrated.some((m) => m.id === livePending.id) &&
+        !hydrated.some((m) => m.role === "assistant" && m.pending)
+      ) {
+        const prefix =
+          livePrecedingUser &&
+          livePrecedingUser.role === "user" &&
+          !hydrated.some((m) => m.id === livePrecedingUser.id) &&
+          hydrated.at(-1)?.role !== "user"
+            ? [livePrecedingUser]
+            : [];
+        finalMessages = [...hydrated, ...prefix, livePending];
+      }
+      set((s) => ({
+        messagesByPlace: { ...s.messagesByPlace, [place]: finalMessages },
+        ...(s.activePlace === place
+          ? {
+              messages: finalMessages,
+              loadingSessionPlace: null,
+              loadedSessionPlace: place,
+              isStreaming: selectIsPlaceStreaming(s, place),
+            }
+          : {}),
+      }));
+      if (get().activePlace === place) {
+        if (get().processingPlaces[place] && !selectIsPlaceStreaming(get(), place) && typeof api.getActiveTurns === "function") {
           void api.getActiveTurns().then((turns) => {
             const running = turns.find((t) => t.status === "running" && t.place === place);
             if (!running) {
@@ -1476,7 +1908,7 @@ export const useStore = create<State>((set, get) => ({
               });
               return;
             }
-            if (get().activePlace === place && !get().isStreaming) {
+            if (get().activePlace === place && !selectIsPlaceStreaming(get(), place)) {
               void reattachActiveTurn(running, set, get);
             }
           }).catch(() => undefined);
@@ -1536,6 +1968,9 @@ export const useStore = create<State>((set, get) => ({
     const target = soulId ?? get().activeSoulId;
     if (!target) return;
     persistActiveSelection(target, null, true);
+    // New chats preserve the hydrated effort (e.g. Max) — never reset (#7).
+    const soul = get().souls.find((x) => x.id === target);
+    const soulEffort = soul?.effort?.trim();
     set({
       activeSoulId: target,
       activePlace: null,
@@ -1543,8 +1978,13 @@ export const useStore = create<State>((set, get) => ({
       loadedSessionPlace: null,
       messages: [],
       error: null,
+      isStreaming: false,
       mobileSidebarOpen: false,
+      ...(!get().composerEffortTouched && soulEffort ? { composerEffort: soulEffort } : {}),
     });
+    if (!get().composerEffortTouched && !soulEffort) {
+      void hydrateEffortFromConfig(target, get);
+    }
   },
 
   createSession: async (soulId) => {
@@ -1560,7 +2000,9 @@ export const useStore = create<State>((set, get) => ({
         activePlace: session.place,
         loadingSessionPlace: null,
         loadedSessionPlace: session.place,
+        messagesByPlace: { ...s.messagesByPlace, [session.place]: [] },
         messages: [],
+        isStreaming: selectIsPlaceStreaming(s, session.place),
       }));
       return session;
     } catch (e) {
@@ -1615,6 +2057,11 @@ export const useStore = create<State>((set, get) => ({
         delete nextProc[place];
         const nextProm = { ...s.promiseAlertsByPlace };
         delete nextProm[place];
+        const nextStreaming = { ...s.streamingByPlace };
+        delete nextStreaming[place];
+        const nextByPlace = { ...s.messagesByPlace };
+        delete nextByPlace[place];
+        placeAssistantCache.delete(place);
         const nextPlace = s.activePlace === place ? null : s.activePlace;
         if (s.activePlace === place) persistActiveSelection(s.activeSoulId, null);
         return {
@@ -1622,10 +2069,13 @@ export const useStore = create<State>((set, get) => ({
           activePlace: nextPlace,
           loadingSessionPlace: s.loadingSessionPlace === place ? null : s.loadingSessionPlace,
           loadedSessionPlace: s.activePlace === place ? null : s.loadedSessionPlace,
+          messagesByPlace: nextByPlace,
           messages: s.activePlace === place ? [] : s.messages,
           unreadPlaces: nextUnread,
           processingPlaces: nextProc,
           promiseAlertsByPlace: nextProm,
+          streamingByPlace: nextStreaming,
+          isStreaming: nextPlace ? Boolean(nextStreaming[nextPlace]) : false,
         };
       });
     } catch { get().toast("err", "Delete chat failed"); }
@@ -1719,7 +2169,7 @@ export const useStore = create<State>((set, get) => ({
 
   sendMessage: async (text, opts) => {
     const trimmed = text.trim();
-    if (!trimmed || get().isStreaming) return;
+    if (!trimmed) return;
     // Attachments upload on add; never send while one is still uploading,
     // failed, or missing its handle (chips stay visible for retry/removal).
     const pending = get().pendingAttachments;
@@ -1739,13 +2189,15 @@ export const useStore = create<State>((set, get) => ({
       if (!session) return;
       place = session.place;
     }
+    // Per-session gate (#7): only this place's own stream blocks sending.
+    if (selectIsPlaceStreaming(get(), place)) return;
     const uploadedFromPending = pending.flatMap((p) => (p.attachment ? [p.attachment] : []));
     const reattached = (opts?.attachments ?? []).filter((a) => !uploadedFromPending.some((u) => u.handle === a.handle));
     const uploaded = [...reattached, ...uploadedFromPending];
     const artifactRefs = get().pendingArtifactRefs;
     set({ pendingAttachments: [], pendingArtifactRefs: [] });
-    const userId = `user-${Date.now()}`;
-    const assistantId = `assistant-${Date.now()}`;
+    const userId = nextMsgId("user");
+    const assistantId = nextMsgId("assistant");
     const userMsg: UiMessage = {
       id: userId,
       role: "user",
@@ -1754,12 +2206,12 @@ export const useStore = create<State>((set, get) => ({
       artifact_ids: artifactRefs.length ? artifactRefs.map((r) => r.id) : undefined,
     };
     const assistantMsg: UiMessage = { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true, started_at: new Date().toISOString() };
+    placeAssistantCache.set(place, assistantMsg);
     set((s) => ({
-      messages: [...s.messages, userMsg, assistantMsg],
-      isStreaming: true,
-      loadingSessionPlace: null,
+      ...patchPlaceMessagesState(s, place, (msgs) => [...msgs, userMsg, assistantMsg]),
+      streamingByPlace: { ...s.streamingByPlace, [place]: true },
+      ...(s.activePlace === place ? { isStreaming: true, loadingSessionPlace: null, error: null } : {}),
       processingPlaces: { ...s.processingPlaces, [place]: true },
-      error: null,
     }));
 
     const turnText = artifactRefs.length
@@ -1781,12 +2233,15 @@ export const useStore = create<State>((set, get) => ({
       !turnResult.errorDetail.includes("delivery_refused")
     ) {
       set((s) => ({
-        messages: s.messages.map((m) =>
-          m.id === assistantId
-            ? { ...m, text: "", reasoning: "", tool_calls: [], error: undefined, error_code: undefined, error_upstream_status: undefined, error_detail: undefined, pending: true }
-            : m,
+        ...patchPlaceMessagesState(s, place, (msgs) =>
+          msgs.map((m) =>
+            m.id === assistantId
+              ? { ...m, text: "", reasoning: "", steps: undefined, tool_calls: [], phase: undefined, error: undefined, error_code: undefined, error_upstream_status: undefined, error_detail: undefined, pending: true }
+              : m,
+          ),
         ),
-        isStreaming: true,
+        streamingByPlace: { ...s.streamingByPlace, [place]: true },
+        ...(s.activePlace === place ? { isStreaming: true } : {}),
       }));
       const { promise: retryDelay, resolve: resolveRetryDelay } = Promise.withResolvers<void>();
       setTimeout(resolveRetryDelay, 1500);
@@ -1797,42 +2252,58 @@ export const useStore = create<State>((set, get) => ({
 
   cancelStream: async () => {
     userCancelledStream = true;
-    activeAbortController?.abort();
     const place = get().activePlace;
+    if (place) {
+      cancelledPlaces.add(place);
+      (abortControllersByPlace.get(place) ?? activeAbortController)?.abort();
+    } else {
+      activeAbortController?.abort();
+    }
     if (place) await api.cancelChat(place).catch(() => undefined);
     set((s) => {
       const nextProc = { ...s.processingPlaces };
-      if (place) delete nextProc[place];
+      const nextStreaming = { ...s.streamingByPlace };
+      if (place) {
+        delete nextProc[place];
+        delete nextStreaming[place];
+      }
+      const markStopped = (msgs: UiMessage[]) =>
+        msgs.map((m) =>
+          m.pending ? { ...m, pending: false, phase: undefined, phase_tool: undefined, phase_attempt: undefined, phase_detail: undefined, exit_reason: m.exit_reason ?? "stopped" } : m,
+        );
       return {
-        isStreaming: false,
+        streamingByPlace: nextStreaming,
+        isStreaming: place ? Boolean(nextStreaming[place]) : false,
         processingPlaces: nextProc,
-        messages: s.messages.map((m) =>
-          m.pending ? { ...m, pending: false, phase: undefined, exit_reason: m.exit_reason ?? "stopped" } : m,
-        ),
+        ...(place
+          ? patchPlaceMessagesState(s, place, markStopped)
+          : { messages: markStopped(s.messages) }),
       };
     });
   },
 
   regenerate: async () => {
-    if (get().isStreaming) return;
-    const msgs = get().messages;
+    const place = get().activePlace;
+    if (!place || selectIsPlaceStreaming(get(), place)) return;
+    const msgs = messagesForPlace(get(), place);
     const lastUser = [...msgs].reverse().find((m) => m.role === "user");
     if (!lastUser) return;
-    set((s) => {
-      const idx = [...s.messages].reverse().findIndex((m) => m.role === "assistant");
-      if (idx < 0) return {};
-      const pos = s.messages.length - 1 - idx;
-      return { messages: s.messages.filter((_, i) => i !== pos) };
-    });
-    const place = get().activePlace;
-    if (!place) return;
+    set((s) =>
+      patchPlaceMessagesState(s, place, (placeMsgs) => {
+        const idx = [...placeMsgs].reverse().findIndex((m) => m.role === "assistant");
+        if (idx < 0) return placeMsgs;
+        const pos = placeMsgs.length - 1 - idx;
+        return placeMsgs.filter((_, i) => i !== pos);
+      }),
+    );
     await api.cancelChat(place).catch(() => undefined);
-    const assistantId = `assistant-${Date.now()}`;
+    const assistantId = nextMsgId("assistant");
+    const regenMsg: UiMessage = { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true, started_at: new Date().toISOString() };
+    placeAssistantCache.set(place, regenMsg);
     set((s) => ({
-      messages: [...s.messages, { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true, started_at: new Date().toISOString() }],
-      isStreaming: true,
-      loadingSessionPlace: null,
-      error: null,
+      ...patchPlaceMessagesState(s, place, (placeMsgs) => [...placeMsgs, regenMsg]),
+      streamingByPlace: { ...s.streamingByPlace, [place]: true },
+      ...(s.activePlace === place ? { isStreaming: true, loadingSessionPlace: null, error: null } : {}),
     }));
     const artifactSuffix = lastUser.artifact_ids?.length
       ? `\n${lastUser.artifact_ids.map((id) => `[artifact:${id}]`).join("\n")}`
@@ -1853,15 +2324,29 @@ export const useStore = create<State>((set, get) => ({
     const targetPlace = approval?.places?.find((p) => p === get().activePlace) ?? approval?.places?.[0] ?? get().activePlace;
     try {
       await api.resolveApproval(id, decision);
-      set((s) => ({ approvals: s.approvals.map((a) => (a.id === id ? { ...a, status: decision } : a)) }));
+      set((s) => {
+        const updateApproval = (msgs: UiMessage[]) =>
+          msgs.map((m) =>
+            m.role === "assistant" && (m.approval_state === "awaiting_approval" || m.exit_reason === "awaiting_approval")
+              ? { ...m, approval_state: decision }
+              : m,
+          );
+        return {
+          approvals: s.approvals.map((a) => (a.id === id ? { ...a, status: decision } : a)),
+          // Resolved trace badge flips Awaiting → Approved/Denied in place (#25b).
+          ...(targetPlace
+            ? patchPlaceMessagesState(s, targetPlace, updateApproval)
+            : { messages: updateApproval(s.messages) }),
+        };
+      });
       void get().loadApprovals();
       void api.getStatus().then((s) => set({ status: s })).catch(() => undefined);
       if (decision === "approved" && targetPlace && targetPlace === get().activePlace && typeof api.getActiveTurns === "function") {
         const attachFollowUp = async () => {
-          if (get().isStreaming || get().activePlace !== targetPlace) return false;
+          if (selectIsPlaceStreaming(get(), targetPlace) || get().activePlace !== targetPlace) return false;
           const turns = await api.getActiveTurns().catch(() => [] as ActiveTurn[]);
           const running = turns.find((t) => t.status === "running" && t.place === targetPlace);
-          if (running && !get().isStreaming && get().activePlace === targetPlace) {
+          if (running && !selectIsPlaceStreaming(get(), targetPlace) && get().activePlace === targetPlace) {
             void reattachActiveTurn(running, set, get);
             return true;
           }
@@ -1894,19 +2379,24 @@ export const useStore = create<State>((set, get) => ({
   replyQuestion: async (messageId, questionId, answers) => {
     try {
       await api.replyQuestion(questionId, answers);
-      set((s) => ({
-        messages: s.messages.map((m) =>
-          m.id !== messageId
-            ? m
-            : {
-                ...m,
-                ...(m.phase === "waiting_for_question" ? { phase: "waiting_model" } : {}),
-                questions: (m.questions ?? []).map((q) =>
-                  q.id === questionId ? { ...q, answered: true, dismissed: false, answers } : q,
-                ),
-              },
-        ),
-      }));
+      set((s) => {
+        const updateQ = (msgs: UiMessage[]) =>
+          msgs.map((m) =>
+            m.id !== messageId
+              ? m
+              : {
+                  ...m,
+                  ...(m.phase === "waiting_for_question" ? { phase: "waiting_model" } : {}),
+                  questions: (m.questions ?? []).map((q) =>
+                    q.id === questionId ? { ...q, answered: true, dismissed: false, answers } : q,
+                  ),
+                },
+          );
+        const ownerPlace =
+          (s.activePlace && messagesForPlace(s, s.activePlace).some((m) => m.id === messageId) ? s.activePlace : null) ??
+          Object.keys(s.messagesByPlace).find((p) => s.messagesByPlace[p].some((m) => m.id === messageId));
+        return ownerPlace ? patchPlaceMessagesState(s, ownerPlace, updateQ) : { messages: updateQ(s.messages) };
+      });
     } catch (e) {
       get().toast("err", e instanceof Error ? e.message : "Failed to submit answer");
     }
@@ -1914,19 +2404,24 @@ export const useStore = create<State>((set, get) => ({
   dismissQuestion: async (messageId, questionId) => {
     try {
       await api.dismissQuestion(questionId);
-      set((s) => ({
-        messages: s.messages.map((m) =>
-          m.id !== messageId
-            ? m
-            : {
-                ...m,
-                ...(m.phase === "waiting_for_question" ? { phase: "waiting_model" } : {}),
-                questions: (m.questions ?? []).map((q) =>
-                  q.id === questionId ? { ...q, answered: false, dismissed: true } : q,
-                ),
-              },
-        ),
-      }));
+      set((s) => {
+        const updateQ = (msgs: UiMessage[]) =>
+          msgs.map((m) =>
+            m.id !== messageId
+              ? m
+              : {
+                  ...m,
+                  ...(m.phase === "waiting_for_question" ? { phase: "waiting_model" } : {}),
+                  questions: (m.questions ?? []).map((q) =>
+                    q.id === questionId ? { ...q, answered: false, dismissed: true } : q,
+                  ),
+                },
+          );
+        const ownerPlace =
+          (s.activePlace && messagesForPlace(s, s.activePlace).some((m) => m.id === messageId) ? s.activePlace : null) ??
+          Object.keys(s.messagesByPlace).find((p) => s.messagesByPlace[p].some((m) => m.id === messageId));
+        return ownerPlace ? patchPlaceMessagesState(s, ownerPlace, updateQ) : { messages: updateQ(s.messages) };
+      });
     } catch (e) {
       get().toast("err", e instanceof Error ? e.message : "Failed to skip question");
     }
@@ -2207,3 +2702,32 @@ export const useStore = create<State>((set, get) => ({
   setComposerEffort: (composerEffort) => set({ composerEffort, composerEffortTouched: true }),
   syncComposerEffort: (composerEffort) => set({ composerEffort }),
 }));
+
+// Keep `messagesByPlace` synchronized whenever tests or external callers reset
+// `messages` via `useStore.setState({ messages: ... })`.
+const rawStoreSetState = useStore.setState;
+useStore.setState = ((partial, replace) => {
+  if (
+    typeof partial === "object" &&
+    partial !== null &&
+    "messages" in partial &&
+    !("messagesByPlace" in partial)
+  ) {
+    const nextMsgs = (partial as Partial<State>).messages ?? [];
+    const cur = useStore.getState();
+    const targetPlace = "activePlace" in partial ? (partial as Partial<State>).activePlace : cur.activePlace;
+    if (targetPlace) {
+      return rawStoreSetState(
+        (s) => ({
+          ...partial,
+          messagesByPlace: { ...s.messagesByPlace, [targetPlace]: nextMsgs },
+        }),
+        replace as never,
+      );
+    }
+    if (nextMsgs.length === 0 && Object.keys(cur.messagesByPlace).length > 0 && !("activePlace" in partial)) {
+      return rawStoreSetState({ ...partial, messagesByPlace: {} }, replace as never);
+    }
+  }
+  return rawStoreSetState(partial, replace as never);
+}) as typeof useStore.setState;

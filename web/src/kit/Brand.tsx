@@ -16,9 +16,26 @@ export function useIsDark(): boolean {
   return dark;
 }
 
-export function BrandLockup({ width = 120, className }: { width?: number; className?: string }) {
+export function BrandLockup({
+  width = 120,
+  className,
+  variant = "harness",
+}: {
+  width?: number;
+  className?: string;
+  /** "harness" (default, MonoHarness wordmark) or "mono" (consumer wordmark, CSS dark-variant lockup). */
+  variant?: "harness" | "mono";
+}) {
   const dark = useIsDark();
   const w = Math.max(96, width);
+  if (variant === "mono") {
+    return (
+      <span role="img" aria-label="Mono" className={`inline-block ${className ?? ""}`} style={{ width: w }}>
+        <img src="/brand/mono-lockup-gradient-on-light.svg" alt="" width={w} className="block h-auto dark:hidden" draggable={false} />
+        <img src="/brand/mono-lockup-gradient-on-dark.svg" alt="" width={w} className="hidden h-auto dark:block" draggable={false} />
+      </span>
+    );
+  }
   return (
     <img
       src={dark ? "/brand/harness-lockup-gradient-on-dark.svg" : "/brand/harness-lockup-gradient-on-light.svg"}

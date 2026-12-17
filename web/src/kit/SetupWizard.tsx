@@ -10,7 +10,7 @@ import { ProviderSelect } from "./ProviderBrand";
 import { springSnappy } from "./motion";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
-import { cn } from "@/lib/utils";
+import { cn } from "../lib/utils";
 
 type SlideKind = "continuum" | "bots" | "valve" | "plugins";
 

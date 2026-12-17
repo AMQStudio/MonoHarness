@@ -113,7 +113,8 @@ describe("Wave 3-5 WebUI features", () => {
     expect(hint.className).toContain("pb-1");
 
     const pillText = screen.getByTestId("thinking-pill-text");
-    expect(pillText).toHaveTextContent(/Waiting for model…/);
+    // Wave 5.1: header pill is `Thinking · <total>s` (phase label moved to the loop status line).
+    expect(pillText).toHaveTextContent(/Thinking · \d+s/);
     expect(pillText.querySelector(".mono-thinking-shimmer")).toBeTruthy();
   });
 
@@ -420,7 +421,8 @@ describe("Wave 3-5 WebUI features", () => {
     expect(block).not.toHaveTextContent("meta/muse-ember-1.1:free");
     const trigger = block.querySelector("button") as HTMLButtonElement;
     expect(trigger.className).not.toContain("rounded-full");
-    expect(trigger.getAttribute("aria-expanded")).toBeNull();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger.querySelector("svg")).not.toBeNull();
     // Brandkit Mono Continuum SVG infinity ribbon instead of 4-dot carnival
     const loader = screen.getByTestId("continuum-loader");
     expect(loader.querySelectorAll("svg path").length).toBeGreaterThanOrEqual(1);

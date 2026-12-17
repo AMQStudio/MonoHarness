@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { DICTS } from "../i18n";
 import type { CustomSkill, LearnedSkill, MarketplaceEntry, PluginInfo } from "../api/types";
 import { useStore, type DeploymentMode } from "../store";
-import { cn } from "@/lib/utils";
+import { cn } from "../lib/utils";
 import { Modal } from "./Modal";
 import { useMonoApi } from "./MonoClientProvider";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";

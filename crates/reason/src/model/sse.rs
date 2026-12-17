@@ -73,6 +73,10 @@ pub(crate) struct ChatStreamFolder<'a, 'b> {
     model: Option<String>,
     usage: Option<Value>,
     emitted: bool,
+    /// Native tool calls accumulated from `delta.tool_calls`, keyed by stream index:
+    /// `(id, function name, arguments fragment)`. Wave 5 streaming contracts rely on
+    /// these arriving incrementally alongside `delta.content` preambles.
+    tool_calls: std::collections::BTreeMap<usize, (String, String, String)>,
     on_text: &'a mut (dyn FnMut(&str) + 'b),
     on_reasoning: Option<&'a mut (dyn FnMut(&str) + 'b)>,
     done: bool,
@@ -94,6 +98,7 @@ impl<'a, 'b> ChatStreamFolder<'a, 'b> {
             model: None,
             usage: None,
             emitted: false,
+            tool_calls: std::collections::BTreeMap::new(),
             on_text,
             on_reasoning,
             done: false,
@@ -136,6 +141,42 @@ impl<'a, 'b> ChatStreamFolder<'a, 'b> {
                 if let Some(r) = delta.get("refusal").and_then(Value::as_str) {
                     self.refusal.push_str(r);
                 }
+                // Native tool calls stream as indexed fragments: the first chunk for an
+                // index carries `id` + function name, later chunks append argument text.
+                if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+                    for (pos, call) in calls.iter().enumerate() {
+                        let index = call
+                            .get("index")
+                            .and_then(Value::as_u64)
+                            .map(|n| n as usize)
+                            .unwrap_or(pos);
+                        let entry = self.tool_calls.entry(index).or_default();
+                        if let Some(id) = call.get("id").and_then(Value::as_str)
+                            && !id.is_empty()
+                        {
+                            entry.0 = id.to_owned();
+                        }
+                        let function = call.get("function");
+                        let name = function
+                            .and_then(|f| f.get("name"))
+                            .or_else(|| call.get("name"))
+                            .and_then(Value::as_str);
+                        if let Some(name) = name
+                            && !name.is_empty()
+                        {
+                            entry.1 = name.to_owned();
+                        }
+                        if let Some(args) = function
+                            .and_then(|f| f.get("arguments"))
+                            .or_else(|| call.get("arguments"))
+                        {
+                            match args {
+                                Value::String(s) => entry.2.push_str(s),
+                                other => entry.2.push_str(&other.to_string()),
+                            }
+                        }
+                    }
+                }
                 if let Some(sink) = self.on_reasoning.as_deref_mut() {
                     // Reasoning-capable SSE streams often mirror the exact same reasoning delta
                     // across `reasoning`, `reasoning_content`, and `reasoning_details[]` in a
@@ -156,7 +197,10 @@ impl<'a, 'b> ChatStreamFolder<'a, 'b> {
                         delta.get("reasoning_details").and_then(Value::as_array)
                     {
                         for entry in details {
-                            if let Some(t) = entry.get("text").and_then(Value::as_str)
+                            if let Some(t) = entry
+                                .get("text")
+                                .or_else(|| entry.get("summary"))
+                                .and_then(Value::as_str)
                                 && !t.is_empty()
                             {
                                 sink(t);
@@ -177,6 +221,23 @@ impl<'a, 'b> ChatStreamFolder<'a, 'b> {
         let mut message = json!({ "role": "assistant", "content": self.content });
         if !self.refusal.is_empty() {
             message["refusal"] = json!(self.refusal);
+        }
+        if !self.tool_calls.is_empty() {
+            let calls: Vec<Value> = self
+                .tool_calls
+                .values()
+                .filter(|(_, name, _)| !name.is_empty())
+                .map(|(id, name, arguments)| {
+                    json!({
+                        "id": id,
+                        "type": "function",
+                        "function": { "name": name, "arguments": arguments },
+                    })
+                })
+                .collect();
+            if !calls.is_empty() {
+                message["tool_calls"] = Value::Array(calls);
+            }
         }
         let mut env = json!({
             "choices": [{ "index": 0, "message": message, "finish_reason": self.finish_reason }],
@@ -465,6 +526,30 @@ mod tests {
         assert_eq!(env["choices"][0]["finish_reason"], "stop");
         assert_eq!(env["usage"]["total_tokens"], 5);
         assert_eq!(seen, "Hello");
+    }
+
+    #[test]
+    fn chat_folder_folds_delta_tool_calls_with_content() {
+        let mut seen = String::new();
+        let mut sink = |t: &str| seen.push_str(t);
+        let mut f = ChatStreamFolder::new(&mut sink);
+        for d in [
+            r#"{"model":"m1","choices":[{"delta":{"role":"assistant","content":"Let me check. "}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"workspace_run","arguments":"{\"pay"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"load\":1}"}}]},"finish_reason":"tool_calls"}]}"#,
+        ] {
+            assert!(f.feed(d));
+        }
+        let folded = f.finish().envelope;
+        assert_eq!(seen, "Let me check. ");
+        assert_eq!(folded["choices"][0]["message"]["content"], "Let me check. ");
+        let calls = folded["choices"][0]["message"]["tool_calls"]
+            .as_array()
+            .expect("tool_calls folded into envelope");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["id"], "call_1");
+        assert_eq!(calls[0]["function"]["name"], "workspace_run");
+        assert_eq!(calls[0]["function"]["arguments"], "{\"payload\":1}");
     }
 
     #[test]

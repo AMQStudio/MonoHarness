@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { DICTS } from "../i18n";
 import { useStore, workspaceSurfaceAvailable } from "../store";
 import type { Soul } from "../api/types";
-import { cn, displaySessionTitle, effortOptionsForModel, focusRing, modHintCombo, modShiftHintCombo, sortSessionsRecentFirst } from "@/lib/utils";
+import { cn, displaySessionTitle, effortOptionsForModel, focusRing, modHintCombo, modShiftHintCombo, sortSessionsRecentFirst } from "../lib/utils";
 import { BrandLockup, BrandSymbol } from "./Brand";
 import { BotAvatar, resizeAvatar } from "./BotAvatar";
 import { DeleteChatModal } from "./DeleteChatModal";
@@ -292,10 +292,12 @@ export function Sidebar({
   headerActionsSlot,
   footerSlot,
   canShare = false,
+  brandVariant = "harness",
 }: {
   headerActionsSlot?: React.ReactNode;
   footerSlot?: React.ReactNode;
   canShare?: boolean;
+  brandVariant?: "harness" | "mono";
 } = {}) {
   const t = useT();
   const isMobile = useIsMobileViewport();
@@ -508,7 +510,7 @@ export function Sidebar({
         {effectiveCollapsed ? (
           <BrandSymbol size={28} />
         ) : (
-          <BrandLockup width={120} className="min-w-[96px]" />
+          <BrandLockup variant={brandVariant} width={120} className="min-w-[96px]" />
         )}
         <div className={cn("ml-auto flex items-center gap-1", effectiveCollapsed && "ml-0 flex-col")}>
           <Button variant="ghost" size="icon-sm" className="hidden sm:inline-flex" onClick={toggleSidebar} aria-label={effectiveCollapsed ? t.expandSidebar : t.collapseSidebar} aria-expanded={!effectiveCollapsed}>

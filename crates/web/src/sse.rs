@@ -286,10 +286,101 @@ pub fn action_text(ev: &Value) -> String {
     raw
 }
 
-fn push_unique(texts: &mut Vec<String>, text: String) {
-    if !text.trim().is_empty() && !texts.contains(&text) {
-        texts.push(text);
+fn normalize_dedup_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+fn is_near_duplicate_paragraph(a: &str, b: &str) -> bool {
+    let at = a.trim();
+    let bt = b.trim();
+    if at.is_empty() || bt.is_empty() {
+        return false;
     }
+    if at == bt {
+        return true;
+    }
+    let wa = normalize_dedup_words(at);
+    let wb = normalize_dedup_words(bt);
+    if wa.is_empty() || wb.is_empty() {
+        return false;
+    }
+    if wa == wb {
+        return true;
+    }
+    if wa.len() < 4 || wb.len() < 4 {
+        return false;
+    }
+    let set_a: HashSet<&str> = wa.iter().map(String::as_str).collect();
+    let set_b: HashSet<&str> = wb.iter().map(String::as_str).collect();
+    let inter = set_a.intersection(&set_b).count();
+    let union = set_a.union(&set_b).count();
+    union > 0 && (inter * 100) / union >= 65
+}
+
+/// Returns true if `candidate` duplicates or nearly duplicates any paragraph
+/// in `existing` (used to prevent ×8–×13 repeated preambles across wakes/retries).
+pub(crate) fn is_near_duplicate_text(existing: &str, candidate: &str) -> bool {
+    let ct = candidate.trim();
+    if ct.is_empty() {
+        return false;
+    }
+    if existing.trim() == ct {
+        return true;
+    }
+    existing
+        .split("\n\n")
+        .any(|para| is_near_duplicate_paragraph(para, ct))
+}
+
+fn push_unique_dedup(texts: &mut Vec<String>, text: String) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if texts
+        .iter()
+        .any(|existing| is_near_duplicate_text(existing, trimmed))
+    {
+        return;
+    }
+    texts.push(text);
+}
+
+fn thought_ids_with_tool_actions(
+    events: &[Value],
+    kind_by_id: &HashMap<u64, String>,
+) -> HashSet<u64> {
+    let mut out = HashSet::new();
+    for ev in events {
+        if !event_kind(ev).eq_ignore_ascii_case("action") {
+            continue;
+        }
+        let cap = detail_field(ev, "capability_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if cap.is_empty() || cap == "chat.speak" || cap == "working_memory.update" {
+            continue;
+        }
+        for cid in event_caused_by(ev) {
+            if kind_by_id.get(&cid).is_some_and(|k| k == "thought") {
+                out.insert(cid);
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn direct_parent_thought_id(
+    ev: &Value,
+    kind_by_id: &HashMap<u64, String>,
+) -> Option<u64> {
+    event_caused_by(ev)
+        .into_iter()
+        .find(|cid| kind_by_id.get(cid).is_some_and(|k| k == "thought"))
 }
 
 /// Whether `ev`'s `caused_by` ancestor chain (resolved against `by_id`,
@@ -336,6 +427,15 @@ pub fn turn_reply_texts_in_window(all: &[Value], start: usize, place: &str) -> V
     // Full-log index so ancestor chains crossing the window boundary
     // resolve (and are then judged against the window-local triggers).
     let by_id: HashMap<u64, &Value> = all.iter().map(|e| (event_id_value(e), e)).collect();
+    let kind_by_id: HashMap<u64, String> = all
+        .iter()
+        .filter_map(|e| {
+            let id = event_id_value(e);
+            (id != 0).then(|| (id, event_kind(e)))
+        })
+        .collect();
+    let tool_thoughts = thought_ids_with_tool_actions(window, &kind_by_id);
+    let mut first_pre_tool_thought: Option<u64> = None;
     let mut texts = Vec::new();
     for ev in window {
         if !is_speak_action(ev) {
@@ -344,7 +444,17 @@ pub fn turn_reply_texts_in_window(all: &[Value], start: usize, place: &str) -> V
         let belongs = ancestors_reach(ev, &by_id, &triggers)
             || (event_caused_by(ev).is_empty() && event_place(ev) == place);
         if belongs {
-            push_unique(&mut texts, action_text(ev));
+            if let Some(tid) = direct_parent_thought_id(ev, &kind_by_id)
+                && tool_thoughts.contains(&tid)
+            {
+                if let Some(prev_tid) = first_pre_tool_thought
+                    && prev_tid != tid
+                {
+                    continue;
+                }
+                first_pre_tool_thought.get_or_insert(tid);
+            }
+            push_unique_dedup(&mut texts, action_text(ev));
         }
     }
     if texts.is_empty() {
@@ -354,7 +464,7 @@ pub fn turn_reply_texts_in_window(all: &[Value], start: usize, place: &str) -> V
                 && let Some(payload) = ev.get("payload")
             {
                 for text in batch_speak_texts(payload) {
-                    push_unique(&mut texts, text);
+                    push_unique_dedup(&mut texts, text);
                 }
             }
         }
@@ -541,6 +651,27 @@ fn parse_media_receipt_attachments(ev: &Value) -> Option<Vec<Value>> {
     (!arr.is_empty()).then_some(arr)
 }
 
+/// Resolves the trigger percept id for one event by walking its `caused_by`
+/// ancestor chain (Wave 5.1 history grouping): consecutive assistant speaks
+/// sharing this id belong to the same turn and render as one message.
+fn trigger_percept_id(ev: &Value, by_id: &HashMap<u64, &Value>) -> Option<u64> {
+    let mut visited: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    let mut queue: std::collections::VecDeque<u64> = event_caused_by(ev).into_iter().collect();
+    while let Some(id) = queue.pop_front() {
+        if id == 0 || !visited.insert(id) {
+            continue;
+        }
+        let Some(source) = by_id.get(&id) else {
+            continue;
+        };
+        if event_kind(source) == "percept" {
+            return Some(id);
+        }
+        queue.extend(event_caused_by(source));
+    }
+    None
+}
+
 pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) -> Vec<Value> {
     // id -> (place, kind), for resolving a speak/send_media action recorded at a
     // model-addressed place (often the prompt-example `cli:terminal`)
@@ -549,6 +680,19 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
         .iter()
         .map(|ev| (event_id_value(ev), (event_place(ev), event_kind(ev))))
         .collect();
+    let by_id: HashMap<u64, &Value> = events.iter().map(|ev| (event_id_value(ev), ev)).collect();
+    let kind_by_id: HashMap<u64, String> = index
+        .iter()
+        .map(|(&id, (_, k))| (id, k.clone()))
+        .collect();
+    let tool_thoughts = thought_ids_with_tool_actions(events, &kind_by_id);
+    // Wave 5.1 history grouping: trigger percept of the currently open
+    // assistant message, the last speak segment appended to it (for
+    // identical-consecutive-segment dedup inside a group), and the thought id
+    // of the first pre-tool preamble kept for this trigger group.
+    let mut group_trigger: Option<u64> = None;
+    let mut last_speak_segment: Option<String> = None;
+    let mut group_preamble_thought: Option<u64> = None;
     let media_by_action: HashMap<String, Vec<Value>> = events
         .iter()
         .filter_map(|ev| {
@@ -562,7 +706,7 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
     let mut out: Vec<Value> = Vec::new();
     for ev in events {
         let kind = event_kind(ev);
-        let (text, role, attachments) = if kind == "percept" {
+        let (text, role, attachments, trigger) = if kind == "percept" {
             if event_place(ev) != place {
                 continue;
             }
@@ -572,7 +716,7 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
             if clean_text.trim().is_empty() && atts.is_empty() {
                 continue;
             }
-            (clean_text, "user".to_owned(), atts)
+            (clean_text, "user".to_owned(), atts, None)
         } else if kind == "action"
             && detail_field(ev, "capability_id").and_then(Value::as_str) == Some("chat.send_media")
         {
@@ -624,6 +768,9 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
             if let Some(obj) = msg.as_object_mut() {
                 obj.entry("media").or_insert_with(|| json!([]));
             }
+            group_trigger = trigger_percept_id(ev, &by_id);
+            last_speak_segment = None;
+            group_preamble_thought = None;
             out.push(msg);
             continue;
         } else if kind == "action" && is_speak_action(ev) {
@@ -644,7 +791,8 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
             } else {
                 "assistant"
             };
-            (text, role.to_owned(), Vec::new())
+            let trigger = trigger_percept_id(ev, &by_id);
+            (text, role.to_owned(), Vec::new(), trigger)
         } else {
             // Thoughts (internal batch), failures, receipts, verdicts and
             // other records are not chat messages; a dispatched speak
@@ -659,6 +807,54 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
         {
             continue;
         }
+        // Wave 5.1: group consecutive assistant speaks caused by the same
+        // trigger percept into ONE message (id/timestamp from the first
+        // speak; texts joined blank-line separated). Identical consecutive
+        // segments inside a group are dropped, preserving the dedup above.
+        let parent_thought = direct_parent_thought_id(ev, &kind_by_id);
+        let is_pre_tool_preamble = parent_thought.is_some_and(|tid| tool_thoughts.contains(&tid));
+        if role == "assistant"
+            && trigger.is_some()
+            && group_trigger == trigger
+            && out
+                .last()
+                .is_some_and(|prev| prev.get("role").and_then(Value::as_str) == Some("assistant"))
+        {
+            if is_pre_tool_preamble
+                && let Some(tid) = parent_thought
+                && let Some(prev_tid) = group_preamble_thought
+                && prev_tid != tid
+            {
+                continue;
+            }
+            let existing = out
+                .last()
+                .and_then(|last| last.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if last_speak_segment.as_deref() == Some(text.trim())
+                || is_near_duplicate_text(&existing, &text)
+            {
+                continue;
+            }
+            let segment = text.trim().to_owned();
+            if let Some(last) = out.last_mut() {
+                let merged = if existing.trim().is_empty() {
+                    text.clone()
+                } else {
+                    format!("{existing}\n\n{text}")
+                };
+                last["text"] = json!(merged);
+                last["content"] = json!(merged);
+            }
+            if is_pre_tool_preamble && let Some(tid) = parent_thought {
+                group_preamble_thought.get_or_insert(tid);
+            }
+            last_speak_segment = Some(segment);
+            continue;
+        }
+        let segment = text.trim().to_owned();
         let mut msg = json!({
             "id": ev.get("seq").cloned().unwrap_or(Value::Null),
             "role": role,
@@ -670,6 +866,15 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
         });
         if !attachments.is_empty() {
             msg["attachments"] = Value::Array(attachments);
+        }
+        if role == "assistant" {
+            group_trigger = trigger;
+            last_speak_segment = Some(segment);
+            group_preamble_thought = if is_pre_tool_preamble { parent_thought } else { None };
+        } else {
+            group_trigger = None;
+            last_speak_segment = None;
+            group_preamble_thought = None;
         }
         out.push(msg);
     }
@@ -839,6 +1044,56 @@ mod tests {
     }
 
     #[test]
+    fn multi_speak_one_turn_groups_into_single_assistant_message() {
+        let percept = json!({"id": 1, "seq": 1, "place": "web:soul", "kind": "percept", "actor": "per_owner", "payload": "make a bot"});
+        let thought = json!({"id": 2, "seq": 2, "place": "web:soul", "kind": "thought", "actor": "soul", "caused_by": [1]});
+        let speak1 = json!({"id": 3, "seq": 3, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [2, 1], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "Siap, saya buatkan.", "timestamp_ms": 100});
+        let speak2 = json!({"id": 4, "seq": 4, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [2, 1], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "Bot RisetBot sudah jadi.", "timestamp_ms": 200});
+        let msgs = messages_from_events(&[percept, thought, speak1, speak2], "web:soul", "per_owner");
+        let assistants: Vec<_> = msgs.iter().filter(|m| m["role"] == "assistant").collect();
+        assert_eq!(assistants.len(), 1, "one turn must render as one assistant message: {msgs:?}");
+        assert_eq!(assistants[0]["text"], "Siap, saya buatkan.\n\nBot RisetBot sudah jadi.");
+        assert_eq!(assistants[0]["id"], 3, "grouped message keeps first speak id");
+        assert_eq!(assistants[0]["timestamp_ms"], 100, "grouped message keeps first speak timestamp");
+    }
+
+    #[test]
+    fn speaks_from_two_turns_stay_two_assistant_messages() {
+        let p1 = json!({"id": 1, "seq": 1, "place": "web:soul", "kind": "percept", "actor": "per_owner", "payload": "first"});
+        let t1 = json!({"id": 2, "seq": 2, "place": "web:soul", "kind": "thought", "actor": "soul", "caused_by": [1]});
+        let a1 = json!({"id": 3, "seq": 3, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [2, 1], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "answer one"});
+        let p2 = json!({"id": 4, "seq": 4, "place": "web:soul", "kind": "percept", "actor": "per_owner", "payload": "second"});
+        let t2 = json!({"id": 5, "seq": 5, "place": "web:soul", "kind": "thought", "actor": "soul", "caused_by": [4]});
+        let a2 = json!({"id": 6, "seq": 6, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [5, 4], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "answer two"});
+        let msgs = messages_from_events(&[p1, t1, a1, p2, t2, a2], "web:soul", "per_owner");
+        let assistants: Vec<_> = msgs.iter().filter(|m| m["role"] == "assistant").collect();
+        assert_eq!(assistants.len(), 2, "two turns must stay two messages: {msgs:?}");
+        assert_eq!(assistants[0]["text"], "answer one");
+        assert_eq!(assistants[1]["text"], "answer two");
+    }
+
+    #[test]
+    fn send_media_merges_onto_grouped_assistant_message() {
+        let percept = json!({"id": 1, "seq": 1, "place": "web:soul", "kind": "percept", "actor": "per_owner", "payload": "make the report"});
+        let thought = json!({"id": 2, "seq": 2, "place": "web:soul", "kind": "thought", "actor": "soul", "caused_by": [1]});
+        let speak1 = json!({"id": 3, "seq": 3, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [2, 1], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "Siap, saya buatkan laporan."});
+        let speak2 = json!({"id": 4, "seq": 4, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [2, 1], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "Laporan selesai."});
+        let media_action = json!({"id": 5, "seq": 5, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [2, 1], "detail": {"detail_kind": "action", "action_id": "act-media-1", "capability_id": "chat.send_media"}, "payload": "{}"});
+        let media_receipt = json!({"id": 6, "seq": 6, "place": "web:soul", "kind": "receipt", "actor": "soul", "detail": {"detail_kind": "receipt", "action_id": "act-media-1", "capability_id": "chat.send_media", "outcome": "done", "detail": "{\"attachments\":[{\"path\":\"laporan.docx\",\"filename\":\"laporan.docx\"}]}"}});
+        let msgs = messages_from_events(
+            &[percept, thought, speak1, speak2, media_action, media_receipt],
+            "web:soul",
+            "per_owner",
+        );
+        let assistants: Vec<_> = msgs.iter().filter(|m| m["role"] == "assistant").collect();
+        assert_eq!(assistants.len(), 1, "media must merge onto the grouped message: {msgs:?}");
+        assert_eq!(assistants[0]["text"], "Siap, saya buatkan laporan.\n\nLaporan selesai.");
+        let media = assistants[0]["media"].as_array().expect("media array");
+        assert_eq!(media.len(), 1);
+        assert_eq!(media[0]["path"], "laporan.docx");
+    }
+
+    #[test]
     fn decode_payload_value_converts_byte_arrays_and_preserves_json_objects() {
         let ascii_json = json!([
             123, 34, 99, 111, 109, 109, 97, 110, 100, 34, 58, 34, 108, 115, 34, 125
@@ -850,5 +1105,39 @@ mod tests {
 
         // Non-byte numeric arrays (e.g. genuine numeric array `[1, 300]`) stay intact.
         assert_eq!(decode_payload_value(json!([1, 300])), json!([1, 300]));
+    }
+
+    #[test]
+    fn repeated_multi_wake_tool_preambles_collapse_to_one_preamble_plus_final_answer() {
+        let p = json!({"id": 1, "seq": 1, "place": "web:soul", "kind": "percept", "actor": "per_owner", "payload": "build research bot"});
+        let t1 = json!({"id": 2, "seq": 2, "place": "web:soul", "kind": "thought", "actor": "soul", "caused_by": [1]});
+        let s1 = json!({"id": 3, "seq": 3, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [2, 1], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "Sebentar, saya cek proyek dulu."});
+        let tool1 = json!({"id": 4, "seq": 4, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [2, 1], "detail": {"detail_kind": "action", "action_id": "a1", "capability_id": "workspace.list_dir"}, "payload": "{}"});
+        let t2 = json!({"id": 5, "seq": 5, "place": "web:soul", "kind": "thought", "actor": "soul", "caused_by": [4, 1]});
+        let s2 = json!({"id": 6, "seq": 6, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [5, 1], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "Baik, saya jalankan script sekarang."});
+        let tool2 = json!({"id": 7, "seq": 7, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [5, 1], "detail": {"detail_kind": "action", "action_id": "a2", "capability_id": "workspace.run"}, "payload": "{}"});
+        let t3 = json!({"id": 8, "seq": 8, "place": "web:soul", "kind": "thought", "actor": "soul", "caused_by": [7, 1]});
+        let s3 = json!({"id": 9, "seq": 9, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [8, 1], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "Saya simpan hasilnya sebagai artifact."});
+        let tool3 = json!({"id": 10, "seq": 10, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [8, 1], "detail": {"detail_kind": "action", "action_id": "a3", "capability_id": "artifact.write"}, "payload": "{}"});
+        let t4 = json!({"id": 11, "seq": 11, "place": "web:soul", "kind": "thought", "actor": "soul", "caused_by": [10, 1]});
+        let s_final = json!({"id": 12, "seq": 12, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [11, 1], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "Selesai! Laporan riset telah dibuat."});
+        let events = vec![p, t1, s1, tool1, t2, s2, tool2, t3, s3, tool3, t4, s_final];
+
+        let replies = turn_reply_texts_in_window(&events, 0, "web:soul");
+        assert_eq!(
+            replies,
+            vec![
+                "Sebentar, saya cek proyek dulu.".to_owned(),
+                "Selesai! Laporan riset telah dibuat.".to_owned()
+            ]
+        );
+
+        let msgs = messages_from_events(&events, "web:soul", "per_owner");
+        let assistants: Vec<_> = msgs.iter().filter(|m| m["role"] == "assistant").collect();
+        assert_eq!(assistants.len(), 1);
+        assert_eq!(
+            assistants[0]["text"],
+            "Sebentar, saya cek proyek dulu.\n\nSelesai! Laporan riset telah dibuat."
+        );
     }
 }

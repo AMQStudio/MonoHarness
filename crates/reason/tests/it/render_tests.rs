@@ -339,6 +339,53 @@ fn identical_plan_renders_byte_identical_and_preserves_structural_slot_order() {
 }
 
 #[test]
+fn reason_prompt_is_tool_oriented_with_single_preamble_and_inline_first_skill_rule() {
+    let rendered = render_context_plan(&sample_plan(false, None));
+    let prompt = &rendered.full_prompt;
+    assert!(prompt.contains("call tools as tools"), "output_contract must be tool-oriented");
+    assert!(
+        prompt.contains("never write tool-call/act JSON into reply text"),
+        "output_contract must forbid act JSON in reply text"
+    );
+    assert!(
+        prompt.contains("exactly one opening preamble per turn"),
+        "communication must allow exactly one opening preamble per turn"
+    );
+    assert!(
+        prompt.contains("ride along in the SAME step as the next tool batch"),
+        "mid-turn spoken updates must ride along with the next tool batch in the same step"
+    );
+    assert!(
+        prompt.contains("NEVER send a spoken update as the only content of a step"),
+        "spoken updates must never be speak-only steps (a speak-only step closes the turn)"
+    );
+    assert!(
+        prompt.contains("no skill.read and no workspace exploration as a turn opener"),
+        "execution_discipline must drop the skill.read-first mandate for inline content"
+    );
+    assert!(
+        prompt.contains("use skill.read only before producing a real file artifact"),
+        "skill.read must remain for real file artifacts"
+    );
+    assert!(
+        !prompt.contains("maintain a live task checklist"),
+        "task checklist mandate must be removed"
+    );
+    assert!(
+        !prompt.contains("During long work, send brief progress updates"),
+        "per-step progress mandate must be removed"
+    );
+    assert!(
+        prompt.contains("run independent tool calls in parallel in the same step"),
+        "parallel batching guidance must be preserved"
+    );
+    assert!(
+        prompt.contains("verify real output files on disk before claiming success"),
+        "verify-on-disk guidance must be preserved"
+    );
+}
+
+#[test]
 fn tight_budget_core_plan_keeps_slot0_anchor_overdue_commitment_and_trigger() {
     let cfg = CoreConfig {
         max_context_bytes: 600,

@@ -14,7 +14,7 @@ import { WorkspaceFilesPanel } from "./WorkspaceFilesPanel";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
-import { cn, focusRing, MAX_ATTACHMENT_BYTES, sortArtifactsPinnedFirst } from "@/lib/utils";
+import { cn, focusRing, MAX_ATTACHMENT_BYTES, sortArtifactsPinnedFirst } from "../lib/utils";
 import { GOLDEN } from "./tokens";
 
 const SUPPORTED_ARTIFACT_EXTS = new Set([

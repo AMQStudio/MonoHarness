@@ -636,6 +636,61 @@ fn human_prompt_never_corrupts_plain_text_payload() {
 }
 
 #[test]
+fn fenced_act_json_salvages_into_acts_never_spoken_raw() {
+    // Live repro (vision follow-up): the model wrapped a complete act
+    // object in a ```json fence; it must decode as acts, not fall back to
+    // plain-text Think whose synthesized speak leaks the raw contract JSON.
+    let act = json!({
+        "act": "act",
+        "capability_id": "chat.speak",
+        "places": ["web:soul"],
+        "people": [],
+        "payload": "Gambar tersebut berwarna merah.",
+        "motivation": 5,
+        "confidence_0_20": 20,
+        "used_ids": []
+    });
+    let raw = format!("```json\n{act}\n```");
+    let parsed = parse_thought_output(&raw).expect("fenced act JSON must salvage");
+    assert!(
+        !parsed.fallback_plain_text,
+        "fenced act JSON must not degrade to plain-text fallback"
+    );
+    assert_eq!(parsed.acts.len(), 1);
+    assert_eq!(
+        act_payload_bytes(&parsed),
+        b"Gambar tersebut berwarna merah."
+    );
+}
+
+#[test]
+fn fenced_non_act_json_stays_plain_text_answer() {
+    // Legitimate JSON answers (no act shape) keep the plain-text fallback.
+    let raw = "```json\n{\"warna\": \"merah\", \"jumlah\": 16}\n```";
+    let parsed = parse_thought_output(raw).expect("non-act JSON stays plain text");
+    assert!(parsed.fallback_plain_text);
+    assert_eq!(parsed.acts.len(), 1);
+}
+
+#[test]
+fn concatenated_act_objects_salvage_as_burst() {
+    let act = json!({
+        "act": "act",
+        "capability_id": "chat.speak",
+        "places": ["web:soul"],
+        "people": [],
+        "payload": "Siap, saya simpan sekarang ya.",
+        "motivation": 5,
+        "confidence_0_20": 20,
+        "used_ids": []
+    });
+    let raw = format!("{act}{act}");
+    let parsed = parse_thought_output(&raw).expect("act burst must salvage");
+    assert!(!parsed.fallback_plain_text);
+    assert_eq!(parsed.acts.len(), 2);
+}
+
+#[test]
 fn strict_thought_batch_schema_advertises_human_prompt_for_act() {
     let schema = strict_thought_batch_schema();
     let validator = jsonschema::validator_for(&schema).expect("valid batch schema");

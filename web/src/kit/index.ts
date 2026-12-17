@@ -26,7 +26,7 @@ export { ApprovalsDrawer, DelegationsDrawer } from "./Drawers";
 export { SetupWizard } from "./SetupWizard";
 export { QuickSearch } from "./QuickSearch";
 export { AuthGate } from "./AuthGate";
-export { ThinkingTimeline, MessageToolbar, SourcePills, ContinuumLoader, sourceDomains, relativeTimeLabel } from "./ThinkingTimeline";
+export { ThinkingTimeline, MessageToolbar, SourcePills, ContinuumLoader, sourceDomains, relativeTimeLabel, LiveTurnActivity, buildTimelineSteps, isQuestionSettledStuck, useElapsedSeconds } from "./ThinkingTimeline";
 export { PluginWebviewHost } from "./PluginWebviewHost";
 export { PluginIcon, humanizePluginName, getPluginDisplayName, type PluginIconProps } from "./PluginIcon";
 export { BotAvatar, BotIdenticon, resizeAvatar } from "./BotAvatar";
@@ -76,6 +76,8 @@ export interface MonoKitComposition {
   visibleSettingsTabs?: SettingsTab[];
   /** "local" (default developer/daemon controls) or "managed" (consumer-friendly hosted UX). */
   deploymentMode?: DeploymentMode;
+  /** Sidebar wordmark lockup variant ("harness" default for MonoHarness, "mono" for consumer apps). */
+  brandVariant?: "harness" | "mono";
   sidebarHeaderActionsSlot?: ReactNode;
   sidebarFooterSlot?: ReactNode;
   settingsHeaderSlot?: ReactNode;
