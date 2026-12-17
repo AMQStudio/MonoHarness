@@ -1,6 +1,6 @@
 import { Puzzle } from "lucide-react";
 import { useState } from "react";
-import { cn } from "@/lib/utils";
+import { cn } from "../lib/utils";
 
 // Acronym styling only — brand/product display names come from the plugin
 // manifest/catalog (server-resolved), never a client-side brand map.

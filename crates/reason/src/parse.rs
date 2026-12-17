@@ -328,6 +328,605 @@ fn tighten_object_schemas(val: &mut Value) {
     }
 }
 
+/// Strips one surrounding markdown code fence (optionally tagged `json`)
+/// from the whole trimmed text; returns the trimmed text unchanged when no
+/// single fence wraps it. Used to detect act JSON that models wrap in
+/// fences so it salvages into real acts instead of leaking as spoken text.
+pub(crate) fn strip_json_code_fence(text: &str) -> &str {
+    let trimmed = text.trim();
+    let Some(rest) = trimmed.strip_prefix("```") else {
+        return trimmed;
+    };
+    let Some(body) = rest.strip_suffix("```") else {
+        return trimmed;
+    };
+    let body = body
+        .strip_prefix("json")
+        .or_else(|| body.strip_prefix("JSON"))
+        .unwrap_or(body);
+    body.trim()
+}
+
+/// Structural act-shape test: an object carrying `act` / `capability_id` /
+/// `acts`, or a non-empty array whose items all do. Content-shape only —
+/// never matches on natural-language phrasing.
+pub(crate) fn json_value_is_act_like(value: &Value) -> bool {
+    match value {
+        Value::Object(obj) => {
+            obj.contains_key("act") || obj.contains_key("capability_id") || obj.contains_key("acts")
+        }
+        Value::Array(items) => {
+            !items.is_empty() && items.iter().all(json_value_is_act_like)
+        }
+        _ => false,
+    }
+}
+
+/// Result of attempting to salvage embedded acts from prose, trailing act JSON,
+/// or legacy `[ACT: <capability_id> ...]` bracket notation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SalvageAttempt {
+    /// Text contains no act-like JSON or bracket acts; safe as ordinary prose.
+    NotActLike,
+    /// Salvaged into a normalized `{"acts":[...]}` JSON envelope.
+    SalvagedEnvelope(String),
+    /// Text clearly attempted act JSON or `[ACT: ...]` syntax but could not be
+    /// decoded cleanly; callers must fail/repair rather than leak raw text.
+    Unparseable,
+}
+
+const SALVAGE_ACT_META_KEYS: &[&str] = &[
+    "act",
+    "capability_id",
+    "places",
+    "people",
+    "payload",
+    "motivation",
+    "confidence_0_20",
+    "used_ids",
+    "expected",
+    "domain",
+    "human_prompt",
+];
+
+/// Builds a strict-schema-compatible `"act":"act"` JSON object from a
+/// capability ID, raw argument object, resolved places, and fallback place.
+pub(crate) fn build_normalized_act_object(
+    capability_id: &str,
+    args: &Value,
+    places: Vec<String>,
+) -> Value {
+    let people: Vec<String> = args
+        .get("people")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !places.iter().any(|p| p == s))
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let motivation = args
+        .get("motivation")
+        .and_then(Value::as_i64)
+        .unwrap_or(4)
+        .clamp(1, 5);
+    let confidence = args
+        .get("confidence_0_20")
+        .and_then(Value::as_i64)
+        .unwrap_or(16)
+        .clamp(0, 20);
+    let used_ids: Vec<Value> = args
+        .get("used_ids")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_u64().map(Value::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let payload = if let Some(p) = args.get("payload") {
+        match p {
+            Value::String(s) => s.clone(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        }
+    } else {
+        let remaining: Map<String, Value> = args
+            .as_object()
+            .map(|obj| {
+                obj.iter()
+                    .filter(|(k, _)| !SALVAGE_ACT_META_KEYS.contains(&k.as_str()))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if remaining.is_empty() {
+            String::new()
+        } else {
+            Value::Object(remaining).to_string()
+        }
+    };
+    let mut act = serde_json::json!({
+        "act": "act",
+        "capability_id": capability_id,
+        "places": places,
+        "people": people,
+        "payload": payload,
+        "motivation": motivation,
+        "confidence_0_20": confidence,
+        "used_ids": used_ids,
+    });
+    if let Some(hp) = args.get("human_prompt") {
+        match hp {
+            Value::String(s) => act["human_prompt"] = Value::String(s.clone()),
+            Value::Null => act["human_prompt"] = Value::Null,
+            _ => {}
+        }
+    }
+    for key in ["expected", "domain"] {
+        if matches!(args.get(key), Some(Value::String(_)) | Some(Value::Null)) {
+            act[key] = args[key].clone();
+        }
+    }
+    act
+}
+
+pub(crate) type CapPlacesLookup<'a> = &'a dyn Fn(&str) -> Vec<String>;
+
+fn resolve_salvaged_places(
+    args: &Value,
+    capability_id: &str,
+    default_place: Option<&str>,
+    cap_places: Option<CapPlacesLookup<'_>>,
+) -> Vec<String> {
+    let from_args: Vec<String> = args
+        .get("places")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !from_args.is_empty() {
+        return from_args;
+    }
+    if let Some(lookup) = cap_places {
+        let looked = lookup(capability_id);
+        if !looked.is_empty() {
+            return looked;
+        }
+    }
+    default_place
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| vec![s.to_owned()])
+        .unwrap_or_default()
+}
+
+fn normalize_salvaged_value(
+    val: Value,
+    default_place: Option<&str>,
+    cap_places: Option<CapPlacesLookup<'_>>,
+    out: &mut Vec<Value>,
+) -> bool {
+    let Value::Object(obj) = val else {
+        return false;
+    };
+    if let Some(Value::Array(items)) = obj.get("acts") {
+        let mut ok = !items.is_empty();
+        for item in items {
+            ok &= normalize_salvaged_value(item.clone(), default_place, cap_places, out);
+        }
+        return ok;
+    }
+    let act_kind = obj.get("act").and_then(Value::as_str);
+    if matches!(act_kind, Some("think" | "expect" | "resolve" | "revise" | "consolidate")) {
+        out.push(Value::Object(obj));
+        return true;
+    }
+    let Some(cap_id) = obj
+        .get("capability_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    let val_obj = Value::Object(obj.clone());
+    let places = resolve_salvaged_places(&val_obj, cap_id, default_place, cap_places);
+    if places.is_empty() {
+        return false;
+    }
+    out.push(build_normalized_act_object(cap_id, &val_obj, places));
+    true
+}
+
+fn finalize_salvaged_acts(
+    preamble: &str,
+    mut acts: Vec<Value>,
+    default_place: Option<&str>,
+    cap_places: Option<CapPlacesLookup<'_>>,
+) -> Option<String> {
+    if acts.is_empty() {
+        return None;
+    }
+    let preamble = preamble.trim();
+    let has_speak = acts.iter().any(|a| {
+        a.get("capability_id").and_then(Value::as_str) == Some("chat.speak")
+    });
+    if !preamble.is_empty() && !has_speak {
+        let mut speak_places = cap_places
+            .map(|f| f("chat.speak"))
+            .unwrap_or_default();
+        if speak_places.is_empty()
+            && let Some(dp) = default_place.map(str::trim).filter(|s| !s.is_empty())
+        {
+            speak_places.push(dp.to_owned());
+        }
+        if speak_places.is_empty() {
+            speak_places = acts
+                .iter()
+                .find_map(|a| {
+                    a.get("places").and_then(Value::as_array).map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .unwrap_or_default();
+        }
+        if !speak_places.is_empty() {
+            let speak_act = build_normalized_act_object(
+                "chat.speak",
+                &serde_json::json!({ "payload": preamble }),
+                speak_places,
+            );
+            acts.insert(0, speak_act);
+        }
+    }
+    Some(serde_json::json!({ "acts": acts }).to_string())
+}
+
+fn find_bracket_act_start(text: &str, from: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = from;
+    while i + 5 <= bytes.len() {
+        if bytes[i] == b'['
+            && bytes[i + 1..i + 4].eq_ignore_ascii_case(b"ACT")
+            && bytes[i + 4] == b':'
+        {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_matching_bracket_end(text: &str, open_idx: usize) -> Option<usize> {
+    let mut square_depth = 0usize;
+    let mut brace_depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut escape = false;
+    for (rel, b) in text[open_idx..].bytes().enumerate() {
+        if let Some(q) = quote {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == q {
+                quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'{' => brace_depth += 1,
+            b'}' => brace_depth = brace_depth.saturating_sub(1),
+            b'[' => square_depth += 1,
+            b']' if brace_depth == 0 => {
+                square_depth = square_depth.saturating_sub(1);
+                if square_depth == 0 {
+                    return Some(open_idx + rel);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_kv_scalar(raw: &str) -> Value {
+    if raw == "true" {
+        return Value::Bool(true);
+    }
+    if raw == "false" {
+        return Value::Bool(false);
+    }
+    if raw == "null" {
+        return Value::Null;
+    }
+    if (raw == "0" || (!raw.starts_with('0') && raw.bytes().all(|b| b.is_ascii_digit())))
+        && let Ok(n) = raw.parse::<i64>()
+    {
+        return Value::Number(n.into());
+    }
+    if (raw.starts_with('{') || raw.starts_with('['))
+        && let Ok(v) = serde_json::from_str::<Value>(raw)
+    {
+        return v;
+    }
+    Value::String(raw.to_owned())
+}
+
+fn parse_bracket_kv_args(rest: &str) -> Option<Map<String, Value>> {
+    let bytes = rest.as_bytes();
+    let mut i = 0usize;
+    let mut out = Map::new();
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let key_start = i;
+        while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' || i == key_start {
+            return None;
+        }
+        let key = &rest[key_start..i];
+        i += 1; // skip '='
+        if i >= bytes.len() {
+            out.insert(key.to_owned(), Value::String(String::new()));
+            break;
+        }
+        let val = if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let q = bytes[i];
+            i += 1;
+            let mut s = String::new();
+            let mut escaped = false;
+            while i < bytes.len() {
+                let ch = rest[i..].chars().next()?;
+                if escaped {
+                    s.push(ch);
+                    escaped = false;
+                    i += ch.len_utf8();
+                } else if ch == '\\' {
+                    escaped = true;
+                    i += 1;
+                } else if ch as u32 == u32::from(q) {
+                    i += 1;
+                    break;
+                } else {
+                    s.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            Value::String(s)
+        } else if bytes[i] == b'{' || bytes[i] == b'[' {
+            let start = i;
+            let mut depth = 0usize;
+            let mut quote: Option<u8> = None;
+            let mut escaped = false;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if let Some(q) = quote {
+                    if escaped {
+                        escaped = false;
+                    } else if b == b'\\' {
+                        escaped = true;
+                    } else if b == q {
+                        quote = None;
+                    }
+                } else {
+                    match b {
+                        b'"' | b'\'' => quote = Some(b),
+                        b'{' | b'[' => depth += 1,
+                        b'}' | b']' => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                i += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                i += 1;
+            }
+            parse_kv_scalar(&rest[start..i])
+        } else {
+            let start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            parse_kv_scalar(&rest[start..i])
+        };
+        out.insert(key.to_owned(), val);
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+fn unquote_bracket_text(text: &str) -> String {
+    let t = text.trim();
+    if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
+    {
+        return t[1..t.len() - 1].to_owned();
+    }
+    t.to_owned()
+}
+
+fn try_salvage_bracket_acts(
+    raw: &str,
+    default_place: Option<&str>,
+    cap_places: Option<CapPlacesLookup<'_>>,
+) -> Option<SalvageAttempt> {
+    let first = find_bracket_act_start(raw, 0)?;
+    let mut cursor = 0usize;
+    let mut preamble_parts = Vec::new();
+    let mut acts = Vec::new();
+    let mut search_from = first;
+    let mut saw_valid_cap = false;
+
+    while let Some(start) = find_bracket_act_start(raw, search_from) {
+        let between = raw[cursor..start].trim();
+        if !between.is_empty() {
+            preamble_parts.push(between);
+        }
+        let Some(end) = find_matching_bracket_end(raw, start) else {
+            return Some(if saw_valid_cap {
+                SalvageAttempt::Unparseable
+            } else {
+                SalvageAttempt::NotActLike
+            });
+        };
+        let inner = raw[start + 5..end].trim();
+        let (cap_id, rest) = match inner.find(char::is_whitespace) {
+            Some(ws) => (&inner[..ws], inner[ws..].trim()),
+            None => (inner, ""),
+        };
+        let valid_cap = !cap_id.is_empty()
+            && cap_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            && (cap_id.contains('.') || matches!(cap_id, "question" | "task"));
+        if !valid_cap {
+            if acts.is_empty() {
+                return None;
+            }
+            return Some(SalvageAttempt::Unparseable);
+        }
+        saw_valid_cap = true;
+        let args = if rest.starts_with('{') {
+            match serde_json::from_str::<Value>(rest) {
+                Ok(Value::Object(map)) => Value::Object(map),
+                _ => return Some(SalvageAttempt::Unparseable),
+            }
+        } else if cap_id == "chat.speak" {
+            let cleaned = rest
+                .strip_prefix("payload=")
+                .map_or(rest, str::trim);
+            serde_json::json!({ "payload": unquote_bracket_text(cleaned) })
+        } else if rest.is_empty() {
+            serde_json::json!({})
+        } else if let Some(kv) = parse_bracket_kv_args(rest) {
+            Value::Object(kv)
+        } else {
+            serde_json::json!({ "payload": unquote_bracket_text(rest) })
+        };
+
+        let places = resolve_salvaged_places(&args, cap_id, default_place, cap_places);
+        if places.is_empty() {
+            return Some(SalvageAttempt::Unparseable);
+        }
+        acts.push(build_normalized_act_object(cap_id, &args, places));
+        cursor = end + 1;
+        search_from = cursor;
+    }
+
+    if acts.is_empty() {
+        return None;
+    }
+    let tail = raw[cursor..].trim();
+    if !tail.is_empty() {
+        preamble_parts.push(tail);
+    }
+    let preamble = preamble_parts.join("\n\n");
+    Some(
+        finalize_salvaged_acts(&preamble, acts, default_place, cap_places)
+            .map_or(SalvageAttempt::Unparseable, SalvageAttempt::SalvagedEnvelope),
+    )
+}
+
+fn strip_trailing_fence_opener(text: &str) -> &str {
+    let trimmed = text.trim_end();
+    for suffix in ["```json", "```JSON", "```"] {
+        if let Some(prefix) = trimmed.strip_suffix(suffix) {
+            return prefix.trim_end();
+        }
+    }
+    trimmed
+}
+
+/// Salvages trailing/fenced/burst act JSON objects and `[ACT: ...]` bracket
+/// syntax from mixed model replies so structured capabilities execute cleanly
+/// instead of leaking raw syntax into the chat bubble.
+pub(crate) fn salvage_embedded_acts(
+    raw: &str,
+    default_place: Option<&str>,
+    cap_places: Option<CapPlacesLookup<'_>>,
+) -> SalvageAttempt {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return SalvageAttempt::NotActLike;
+    }
+    if let Some(bracket_attempt) = try_salvage_bracket_acts(trimmed, default_place, cap_places) {
+        return bracket_attempt;
+    }
+
+    let unfenced = strip_json_code_fence(trimmed);
+    let candidate_root = if unfenced != trimmed { unfenced } else { trimmed };
+
+    for (idx, _) in candidate_root.match_indices('{') {
+        let tail = candidate_root[idx..].trim_end();
+        let tail = tail.strip_suffix("```").map_or(tail, str::trim_end);
+        let mut stream = serde_json::Deserializer::from_str(tail).into_iter::<Value>();
+        let mut parsed = Vec::new();
+        let mut had_err = false;
+        for item in stream.by_ref() {
+            match item {
+                Ok(val) => parsed.push(val),
+                Err(_) => {
+                    had_err = true;
+                    break;
+                }
+            }
+        }
+        let consumed = stream.byte_offset();
+        let remainder = tail.get(consumed..).unwrap_or("").trim();
+        let all_act_like = !parsed.is_empty() && parsed.iter().all(json_value_is_act_like);
+        if !had_err && remainder.is_empty() && all_act_like {
+            let preamble = strip_trailing_fence_opener(&candidate_root[..idx]);
+            if preamble.is_empty()
+                && parsed.len() == 1
+                && parsed[0].as_object().is_some_and(|o| o.contains_key("acts"))
+            {
+                return SalvageAttempt::NotActLike;
+            }
+            let mut normalized = Vec::new();
+            for val in parsed {
+                if !normalize_salvaged_value(val, default_place, cap_places, &mut normalized) {
+                    return SalvageAttempt::Unparseable;
+                }
+            }
+            return finalize_salvaged_acts(preamble, normalized, default_place, cap_places)
+                .map_or(SalvageAttempt::Unparseable, SalvageAttempt::SalvagedEnvelope);
+        }
+    }
+
+    if candidate_root.contains('{')
+        && (candidate_root.contains("\"capability_id\"")
+            || (candidate_root.contains("\"acts\"") && candidate_root.contains('[')))
+    {
+        SalvageAttempt::Unparseable
+    } else {
+        SalvageAttempt::NotActLike
+    }
+}
+
 /// Parses raw model output using default [`ParseOptions`].
 pub fn parse_thought_output(raw: &str) -> Result<ParsedModelActs, FailedWake> {
     parse_thought_output_with_options(raw, ParseOptions::default())
@@ -348,7 +947,34 @@ pub fn parse_thought_output_with_options(
         return Err(FailedWake::new("output", "model returned empty output"));
     }
 
-    if !trimmed.starts_with('{') && !trimmed.starts_with('[') {
+    // Act JSON wrapped in a markdown fence must salvage into real acts,
+    // never fall back to speaking the raw contract JSON. Only structural
+    // act shape diverts; legitimate fenced JSON answers stay plain text.
+    let fenced = strip_json_code_fence(trimmed);
+    let effective = if fenced != trimmed
+        && (fenced.starts_with('{') || fenced.starts_with('['))
+        && serde_json::from_str::<Value>(fenced)
+            .map(|v| json_value_is_act_like(&v))
+            .unwrap_or(false)
+    {
+        fenced
+    } else {
+        trimmed
+    };
+
+    if !effective.starts_with('{') && !effective.starts_with('[') {
+        match salvage_embedded_acts(trimmed, None, None) {
+            SalvageAttempt::SalvagedEnvelope(envelope) => {
+                return parse_thought_output_with_options(&envelope, opts);
+            }
+            SalvageAttempt::Unparseable => {
+                return Err(FailedWake::new(
+                    "output",
+                    "model output contained unparseable act JSON or [ACT: ...] syntax",
+                ));
+            }
+            SalvageAttempt::NotActLike => {}
+        }
         let rubric = decode_rubric(3, 0)?;
         let think = ThoughtAct::Think {
             thought: trimmed.to_owned(),
@@ -369,8 +995,25 @@ pub fn parse_thought_output_with_options(
         });
     }
 
-    let json_val: Value = serde_json::from_str(trimmed)
-        .map_err(|err| FailedWake::new("json", format!("malformed JSON output: {err}")))?;
+    let json_val: Value = match serde_json::from_str(effective) {
+        Ok(val) => val,
+        Err(err) => {
+            // Concatenated top-level act objects (burst) salvage into acts;
+            // anything else stays a strict InvalidOutput for the repair path.
+            let burst: Vec<Value> =
+                serde_json::Deserializer::from_str(effective)
+                    .into_iter::<Value>()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap_or_default();
+            if burst.len() > 1 && burst.iter().all(json_value_is_act_like) {
+                return parse_act_array(&burst, CURRENT_PROTOCOL_VERSION, false, opts);
+            }
+            return Err(FailedWake::new(
+                "json",
+                format!("malformed JSON output: {err}"),
+            ));
+        }
+    };
 
     let supported = opts.supported_version.unwrap_or(CURRENT_PROTOCOL_VERSION);
 
@@ -409,6 +1052,16 @@ pub fn parse_thought_output_with_options(
             } else if obj.contains_key("act") {
                 let items = vec![Value::Object(obj)];
                 parse_act_array(&items, CURRENT_PROTOCOL_VERSION, false, opts)
+            } else if obj.contains_key("capability_id") {
+                let mut normalized = Vec::new();
+                if normalize_salvaged_value(Value::Object(obj), None, None, &mut normalized) {
+                    parse_act_array(&normalized, CURRENT_PROTOCOL_VERSION, false, opts)
+                } else {
+                    Err(FailedWake::new(
+                        "places",
+                        "act object carrying capability_id could not resolve places",
+                    ))
+                }
             } else {
                 Err(FailedWake::new(
                     "acts",

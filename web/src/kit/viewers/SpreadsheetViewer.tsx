@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import readXlsxFile from "read-excel-file/browser";
 import JSZip from "jszip";
 import { DataTableView, type TableSheet } from "./DataTableView";
-import { cn } from "@/lib/utils";
+import { cn } from "../../lib/utils";
 
 function formatCellValue(value: unknown): string {
   if (value === null || value === undefined) return "";

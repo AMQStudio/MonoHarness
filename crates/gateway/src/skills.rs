@@ -671,6 +671,39 @@ pub fn upsert_custom_skill(
     Ok(entry)
 }
 
+/// Finds a custom skill by slug across the global scope and every per-soul scope
+/// (Wave 5 N1): UI toggle/delete calls may omit scope/soul_id, so update/delete must
+/// resolve the skill wherever it was actually created instead of 400ing.
+#[must_use]
+pub fn find_custom_skill_any_scope(data_dir: &Path, slug: &str) -> Option<SkillEntry> {
+    let valid_slug = validate_skill_slug(slug).ok()?;
+    let mut scopes: Vec<(PathBuf, String)> = vec![(data_dir.join("skills"), "global".to_owned())];
+    if let Ok(entries) = fs::read_dir(data_dir.join("souls")) {
+        for ent in entries.flatten() {
+            if !ent.path().is_dir() {
+                continue;
+            }
+            let Some(sid) = ent.file_name().to_str().map(ToOwned::to_owned) else {
+                continue;
+            };
+            if validate_soul_id_segment(&sid).is_err() {
+                continue;
+            }
+            scopes.push((
+                ent.path().join("skills"),
+                format!("soul:{sid}"),
+            ));
+        }
+    }
+    for (root, scope) in scopes {
+        let md_path = root.join(&valid_slug).join(SKILL_FILENAME);
+        if let Ok(raw) = fs::read_to_string(&md_path) {
+            return Some(parse_skill_md(&valid_slug, &scope, &raw, file_mtime_ms(&md_path)));
+        }
+    }
+    None
+}
+
 /// Deletes `<data_dir>/[souls/<id>/]skills/<slug>`.
 pub fn delete_custom_skill(
     data_dir: &Path,

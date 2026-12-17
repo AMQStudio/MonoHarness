@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useStore } from "./store";
+import { dedupePreambleParagraphs, useStore } from "./store";
 import { setMonoApiClient, type MonoApiClient } from "./kit/client";
-import type { AttachmentInfo } from "./api/types";
+import type { AttachmentInfo, UiMessage } from "./api/types";
 
 type StreamEvent =
   | { type: "delta"; text: string }
   | { type: "reasoning"; text: string }
+  | { type: "phase"; phase: string; attempt?: number; tool_name?: string }
+  | { type: "tool_call"; tool_call: { id: string; name: string; status?: string; result?: unknown } }
   | { type: "error"; message: string; code?: string; upstream_status?: number }
   | { type: "done" };
 
@@ -48,7 +50,9 @@ beforeEach(() => {
   streamImpl = () => eventsOf([{ type: "delta", text: "ok" }, { type: "done" }]);
   installFakeClient();
   useStore.setState({
+    activeSoulId: null,
     activePlace: "web:test-place",
+    messagesByPlace: {},
     messages: [],
     pendingAttachments: [],
     isStreaming: false,
@@ -192,4 +196,114 @@ describe("transient 401 retry", () => {
     await useStore.getState().sendMessage("hello again");
     expect(streamCalls).toHaveLength(1);
   }, 15000);
+});
+
+describe("cross-session isolation & preamble deduplication", () => {
+  it("keeps Session B messages & steps 100% clean while Session A streams in background", async () => {
+    let pushA: ((ev: StreamEvent) => void) | null = null;
+    let finishA: (() => void) | null = null;
+    const listMessagesMap: Record<string, UiMessage[]> = {
+      "web:soul:a": [],
+      "web:soul:b": [{ id: "b-prev", role: "user", text: "Hello B" }],
+    };
+    const fake = {
+      listMessages: async (place: string) => [...(listMessagesMap[place] ?? [])],
+      listQuestions: async () => [],
+      streamChat: (_place: string) => ({
+        async *[Symbol.asyncIterator]() {
+          const queue: StreamEvent[] = [];
+          let notify: (() => void) | null = null;
+          let closed = false;
+          pushA = (ev) => {
+            queue.push(ev);
+            notify?.();
+            notify = null;
+          };
+          finishA = () => {
+            closed = true;
+            notify?.();
+            notify = null;
+          };
+          while (!closed || queue.length > 0) {
+            if (queue.length > 0) {
+              yield queue.shift()!;
+              continue;
+            }
+            await new Promise<void>((resolve) => {
+              notify = resolve;
+            });
+          }
+        },
+      }),
+    };
+    setMonoApiClient(fake as unknown as MonoApiClient);
+    useStore.setState({
+      activeSoulId: "soul",
+      activePlace: "web:soul:a",
+      messagesByPlace: { "web:soul:a": [], "web:soul:b": [...listMessagesMap["web:soul:b"]] },
+      messages: [],
+      streamingByPlace: {},
+      isStreaming: false,
+    });
+
+    const sendPromise = useStore.getState().sendMessage("Write a long story");
+    await vi.waitFor(() => {
+      expect(pushA).not.toBeNull();
+    });
+
+    // Switch to Session B while Session A is streaming
+    await useStore.getState().selectSession("web:soul:b", "soul");
+    expect(useStore.getState().activePlace).toBe("web:soul:b");
+    expect(useStore.getState().isStreaming).toBe(false);
+
+    // Push SSE chunks, reasoning, and tool steps for Session A
+    pushA!({ type: "reasoning", text: "Plotting Session A chapters." });
+    pushA!({ type: "tool_call", tool_call: { id: "tc-vision", name: "workspace.read_binary", status: "done", result: "ok" } });
+    pushA!({ type: "delta", text: "Once upon a time in Session A..." });
+    pushA!({ type: "done" });
+    finishA!();
+    await sendPromise;
+
+    // Session B's view and messages must remain 100% isolated from Session A
+    const stateB = useStore.getState();
+    expect(stateB.activePlace).toBe("web:soul:b");
+    expect(stateB.messages).toHaveLength(1);
+    expect(stateB.messages[0].text).toBe("Hello B");
+    expect(JSON.stringify(stateB.messages)).not.toContain("Session A");
+    expect(JSON.stringify(stateB.messages)).not.toContain("read_binary");
+
+    // Session A's messagesByPlace received the full stream & tool step
+    const msgsA = stateB.messagesByPlace["web:soul:a"] ?? [];
+    const asstA = msgsA.find((m) => m.role === "assistant");
+    expect(asstA?.text).toContain("Once upon a time in Session A...");
+    expect(asstA?.tool_calls?.[0]?.name).toBe("workspace.read_binary");
+    expect(asstA?.reasoning).toContain("Plotting Session A chapters.");
+  });
+
+  it("resets draft preamble on retry phase and dedupes near-identical stacked preambles", async () => {
+    streamImpl = () =>
+      eventsOf([
+        { type: "delta", text: "Baik, sebentar ya, sedang kubuatkan." },
+        { type: "phase", phase: "retry", attempt: 2 },
+        { type: "delta", text: "Baik, sebentar ya, sedang kubuatkan." },
+        { type: "delta", text: "\n\nIni hasil akhirnya." },
+        { type: "done" },
+      ]);
+    installFakeClient();
+    await useStore.getState().sendMessage("Simpan.");
+    const assistant = useStore.getState().messages.find((m) => m.role === "assistant");
+    expect(assistant?.text).toBe("Baik, sebentar ya, sedang kubuatkan.\n\nIni hasil akhirnya.");
+
+    const deduped = dedupePreambleParagraphs(
+      [
+        "Baik, kusimpan esai itu sebagai artifact sekarang.",
+        "Baik, saya simpan esai itu sebagai artifact sekarang.",
+        "Baik, sedang kusimpan esai itu sebagai artifact sekarang.",
+        "Artifact disimpan: esai.md",
+      ].join("\n\n"),
+    );
+    expect(deduped).toBe(
+      "Baik, kusimpan esai itu sebagai artifact sekarang.\n\nArtifact disimpan: esai.md",
+    );
+  });
 });

@@ -461,7 +461,11 @@ impl CoreState {
 
     /// Returns `true` when dispatching `fp` in `place` would violate the anti-loop detector:
     /// identical fingerprint repeated `>= 3` times OR `A -> B -> A -> B` ping-pong (`len >= 4`).
+    ///
+    /// Retained for snapshot compatibility and diagnostics only: Wave 5 removed the
+    /// successful-call brake from the turn pipeline, so this no longer gates dispatch.
     #[must_use]
+    #[allow(dead_code)]
     pub(crate) fn would_trip_tool_loop(&self, place: &PlaceId, fp: &ToolCallFingerprint) -> bool {
         let Some(window) = self.recent_tool_fingerprints.get(place) else {
             return false;
@@ -506,8 +510,9 @@ impl CoreState {
         }
     }
 
-    /// Returns the repeated `reason_code` if `(capability_id, target)` failed/refused `>= 3`
+    /// Returns the repeated `reason_code` if `(capability_id, target)` failed/refused `>= 5`
     /// times consecutively with the same error code (OpenCode-style `ERR_EDIT_FAILED` doom-loop guard).
+    /// Successful calls never trip this guard (Wave 5): only identical failing receipts count.
     #[must_use]
     pub(crate) fn would_trip_error_doom_loop(
         &self,
@@ -518,7 +523,7 @@ impl CoreState {
         self.recent_tool_errors.get(place).and_then(|entries| {
             entries
                 .iter()
-                .find(|e| e.capability_id == *capability_id && e.target == target && e.count >= 3)
+                .find(|e| e.capability_id == *capability_id && e.target == target && e.count >= 5)
                 .map(|e| e.reason_code.as_str())
         })
     }

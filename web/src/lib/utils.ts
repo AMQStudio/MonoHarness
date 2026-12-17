@@ -33,8 +33,13 @@ export function modShiftHintCombo(platform?: string): string {
   return /Mac|iPhone|iPad/.test(p) ? "⌘⇧," : "Ctrl+Shift+,";
 }
 
-const FULL_EFFORT_SCALE = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+export const FULL_EFFORT_SCALE = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const LEGACY_EFFORT_SCALE = ["low", "medium", "high"];
+
+/** True for a canonical effort value on the full ladder (preserved even when a model omits it). */
+export function isKnownEffort(value: string | undefined | null): boolean {
+  return Boolean(value && FULL_EFFORT_SCALE.includes(value.trim().toLowerCase()));
+}
 
 /** Canonical wire value for a provider-reported reasoning effort label. */
 function canonicalEffort(raw: string): string {
@@ -299,4 +304,134 @@ export function normalizeReasoningSpacing(text: string): string {
     lastSlice = i + 1;
   }
   return lastSlice === 0 ? text : out + text.slice(lastSlice);
+}
+
+/** True when an error payload means the rolling usage window is exhausted (N8). */
+export function isUsageWindowExceeded(parts: readonly (string | number | undefined | null)[]): boolean {
+  const joined = parts.filter((p) => p !== undefined && p !== null && String(p).length > 0).join(" ").toLowerCase();
+  return (
+    joined.includes("usage_window_exceeded") ||
+    joined.includes("usage window") ||
+    joined.includes("window_exceeded") ||
+    joined.includes("blockedwindow") ||
+    joined.includes("blocked_window")
+  );
+}
+
+/**
+ * Extracts a human reset label from an error detail string (N8): an ISO
+ * timestamp / clock time after a reset keyword, or a `retry_after` duration.
+ * Returns null when nothing recognisable is present. Linear regexes only.
+ */
+export function extractUsageResetLabel(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  const iso = raw.match(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?/);
+  const clock = raw.match(/\b\d{1,2}:\d{2}(?::\d{2})?\b/);
+  const hasResetKw = /reset|retry[_\s-]*after|window/i.test(raw);
+  if (iso && (hasResetKw || /resets?/i.test(raw.slice(Math.max(0, raw.indexOf(iso[0]) - 24))))) {
+    const ms = Date.parse(iso[0].replace(" ", "T"));
+    if (Number.isFinite(ms)) {
+      return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(ms));
+    }
+    return iso[0];
+  }
+  const retryAfter = raw.match(/retry[_\s-]*after[^0-9]{0,12}(\d{1,6})/i);
+  if (retryAfter) {
+    const secs = Number(retryAfter[1]);
+    if (Number.isFinite(secs) && secs > 0) {
+      if (secs < 90) return `in ${secs}s`;
+      if (secs < 5400) return `in ${Math.round(secs / 60)}m`;
+      return `in ${Math.max(1, Math.round(secs / 3600))}h`;
+    }
+  }
+  if (clock && hasResetKw) return clock[0];
+  return null;
+}
+
+/**
+ * Media presentation mechanisms (owner clarification, Wave 5):
+ * - `inline`: rendered live inside the chat bubble only; never enters the
+ *   Artifacts Auto list.
+ * - `artifact`: durable artifact delivered for the artifact pane.
+ */
+export type MediaPresentation = "inline" | "artifact";
+
+export function normalizeMediaPresentation(raw: string | undefined | null): MediaPresentation | undefined {
+  if (raw === "inline") return "inline";
+  if (raw === "artifact") return "artifact";
+  return undefined;
+}
+
+export function isArtifactPresentation(item: { presentation?: string | null }): boolean {
+  return normalizeMediaPresentation(item.presentation) === "artifact";
+}
+
+export function isInlinePresentation(item: { presentation?: string | null }): boolean {
+  return normalizeMediaPresentation(item.presentation) === "inline";
+}
+
+/** Minimal structural shape of a media delivery item for path/dedup helpers. */
+export interface MediaPathLike {
+  path?: string;
+  filename?: string;
+  title?: string;
+  handle?: string;
+  id?: string;
+  blob_ref?: string;
+  url?: string;
+}
+
+/**
+ * Full workspace path for a media item's Preview action (N4): prefers the
+ * slash-containing candidate (`docs-audit3/anggaran.xlsx`) over a basename,
+ * never resolves at the workspace root when a folder is known.
+ */
+export function mediaPreviewPath(item: MediaPathLike): string | undefined {
+  const candidates = [item.path, item.filename, item.title]
+    .map((v) => (typeof v === "string" ? v.trim() : ""))
+    .filter(Boolean);
+  const withDir = candidates.find((v) => v.includes("/"));
+  if (withDir) return withDir;
+  return candidates[0] || undefined;
+}
+
+/**
+ * Actual workspace file path of a media item (vs a bare display filename):
+ * an explicit `path`, or a slash-containing filename/title (N4). Content-only
+ * items return undefined so artifact-content routing applies instead.
+ */
+export function mediaFilePath(item: MediaPathLike): string | undefined {
+  if (item.path) return mediaPreviewPath(item);
+  if (item.filename?.includes("/")) return item.filename;
+  if (item.title?.includes("/")) return item.title;
+  return undefined;
+}
+
+/** Every path/filename identity of a media item (for dedup against inline cards). */
+export function mediaItemKeys(item: MediaPathLike): string[] {
+  const keys: string[] = [];
+  const push = (v: string | undefined) => {
+    const t = v?.trim();
+    if (t && !keys.includes(t)) keys.push(t);
+  };
+  push(item.path);
+  push(item.handle);
+  push(item.blob_ref);
+  if (item.path && !item.path.includes("/")) push(item.filename);
+  const base = mediaPreviewPath(item);
+  if (base) push(base);
+  return keys;
+}
+
+/** Deduplicates media items per path/handle/blob/id, keeping the first occurrence. */
+export function dedupeMediaItems<T extends MediaPathLike>(items: readonly T[] | undefined): T[] {
+  const out: T[] = [];
+  const seen = new Set<string>();
+  for (const item of items ?? []) {
+    const keys = [...mediaItemKeys(item), ...(item.id ? [item.id] : [])];
+    if (keys.some((k) => seen.has(k))) continue;
+    for (const k of keys) seen.add(k);
+    out.push(item);
+  }
+  return out;
 }

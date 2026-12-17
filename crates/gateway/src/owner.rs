@@ -128,6 +128,9 @@ impl Drop for ConciergeShutdownGuard {
     }
 }
 
+/// Live-notification hook (web SSE bridge) receiving a JSON payload.
+pub type OwnerLiveHook = Arc<dyn Fn(Value) + Send + Sync>;
+
 /// Typed control surface of the lock-holding gateway process.
 pub struct GatewayOwner {
     handle: GatewayHandle,
@@ -145,6 +148,10 @@ pub struct GatewayOwner {
     approvals_full_replays: Arc<std::sync::atomic::AtomicUsize>,
     interactions: crate::interactions::InteractionManager,
     souls: Arc<Mutex<crate::souls::SoulRegistry>>,
+    /// Optional live-notification hooks wired by the web layer (SSE): soul creation
+    /// and schedule firings, so sidebars/bells update without reload (Wave 5).
+    soul_created_hook: Arc<Mutex<Option<OwnerLiveHook>>>,
+    schedule_fired_hook: Arc<Mutex<Option<OwnerLiveHook>>>,
     concierge_ready: tokio::sync::watch::Receiver<bool>,
     concierge_guard: Option<Arc<ConciergeShutdownGuard>>,
 }
@@ -211,6 +218,8 @@ impl GatewayOwner {
             approvals_full_replays: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             interactions: crate::interactions::InteractionManager::new(),
             souls: Arc::new(Mutex::new(souls_registry)),
+            soul_created_hook: Arc::new(Mutex::new(None)),
+            schedule_fired_hook: Arc::new(Mutex::new(None)),
             concierge_ready: ready_rx,
             concierge_guard: Some(Arc::new(ConciergeShutdownGuard { shutdown_tx })),
         };
@@ -244,6 +253,8 @@ impl GatewayOwner {
             approvals_full_replays: Arc::clone(&self.approvals_full_replays),
             interactions: self.interactions.clone(),
             souls: Arc::clone(&self.souls),
+            soul_created_hook: Arc::clone(&self.soul_created_hook),
+            schedule_fired_hook: Arc::clone(&self.schedule_fired_hook),
             concierge_ready: self.concierge_ready.clone(),
             concierge_guard: None,
         }
@@ -522,11 +533,62 @@ impl GatewayOwner {
             .get_value(soul_id)
     }
 
+    /// Registers the live `soul_created` notification hook (web SSE bridge).
+    pub fn set_soul_created_hook(&self, hook: OwnerLiveHook) {
+        *self.soul_created_hook.lock_unpoisoned("soul created hook lock") = Some(hook);
+    }
+
+    /// Registers the live `schedule_fired` / `promise_alert` notification hook
+    /// (web SSE bridge) invoked by the concierge schedule pump when a job comes due.
+    pub fn set_schedule_fired_hook(&self, hook: OwnerLiveHook) {
+        *self.schedule_fired_hook.lock_unpoisoned("schedule fired hook lock") = Some(hook);
+    }
+
+    /// Emits a live schedule-due notification to the registered web hook, if any.
+    pub fn notify_schedule_fired(&self, payload: Value) {
+        let hook = self
+            .schedule_fired_hook
+            .lock_unpoisoned("schedule fired hook lock")
+            .clone();
+        if let Some(hook) = hook {
+            hook(payload);
+        }
+    }
+
+    /// Returns the environment-provided API key for `provider`, if one is set
+    /// (used to persist env-detected keys at onboarding so the chat runtime,
+    /// which reads the secret store, can use them — Wave 5 N7).
+    #[must_use]
+    pub fn env_api_key_for(&self, provider: &str) -> Option<String> {
+        let entry = Self::catalog_entry(provider).ok()?;
+        entry
+            .api_key_env
+            .iter()
+            .find_map(|name| std::env::var(name).ok())
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    }
+
     pub fn souls_create(&self, params: &Value) -> Result<Value, AdminError> {
         let now_ms = self.handle.clock().now().as_millis();
-        self.souls
+        let created = self
+            .souls
             .lock_unpoisoned("souls registry lock")
-            .create_soul(params, "owner", true, now_ms)
+            .create_soul(params, "owner", true, now_ms)?;
+        // Live sidebar update (BUG-07): notify the web SSE bridge immediately so the
+        // new bot appears without a reload.
+        let hook = self
+            .soul_created_hook
+            .lock_unpoisoned("soul created hook lock")
+            .clone();
+        if let Some(hook) = hook {
+            hook(json!({
+                "type": "soul_created",
+                "soul_id": created.get("soul_id").cloned().unwrap_or(Value::Null),
+                "soul": created.clone(),
+            }));
+        }
+        Ok(created)
     }
 
     pub fn souls_activate(&self, soul_id: &str) -> Result<Value, AdminError> {
@@ -1110,12 +1172,39 @@ impl GatewayOwner {
                 })?;
             let guard = store.lock_unpoisoned("attachment store lock");
             for id in attachment_handle_ids {
-                match guard
-                    .handle_for_scope_id(soul_id, id)
-                    .or_else(|_| guard.handle_for_scope_id(self.owner_actor.as_str(), id))
+                // Deterministic carry-over (Wave 5.1): web uploads live in the
+                // `web` custody scope and every permanent handle embeds its
+                // scope (`att:<scope>:<hex>`), so try soul, owner, `web`, and
+                // the embedded scope regardless of marker-scope resolution.
+                let mut scopes: Vec<String> = vec![
+                    soul_id.to_owned(),
+                    self.owner_actor.as_str().to_owned(),
+                    "web".to_owned(),
+                ];
+                if let Some(embedded) = id
+                    .strip_prefix("att:")
+                    .and_then(|rest| rest.split_once(':'))
+                    .map(|(scope, _)| scope.to_owned())
+                    && !scopes.iter().any(|sc| sc == &embedded)
                 {
-                    Ok(h) => handles.push(h),
-                    Err(_) => {
+                    scopes.push(embedded);
+                }
+                let mut found = None;
+                for scope in &scopes {
+                    if let Ok(h) = guard.handle_for_scope_id(scope, id) {
+                        found = Some(h);
+                        break;
+                    }
+                }
+                match found {
+                    Some(h) => handles.push(h),
+                    None => {
+                        self.runlog.warn(
+                            "attachments",
+                            &format!(
+                                "chat_turn_submit unknown attachment handle '{id}' soul='{soul_id}' tried scopes={scopes:?}"
+                            ),
+                        );
                         return Err(AdminError::invalid_params(format!(
                             "unknown attachment handle '{id}' for soul '{soul_id}'"
                         )));
@@ -1355,6 +1444,29 @@ impl GatewayOwner {
         {
             Ok(skill) => Ok(json!({ "ok": true, "skill": skill })),
             Err(err) => {
+                // Wave 5 N1: the toggle may omit scope/soul_id while the skill lives
+                // in another scope — resolve it anywhere and retry the upsert there.
+                if let Some(enabled) = params.get("enabled").and_then(Value::as_bool)
+                    && let Some(existing) =
+                        crate::skills::find_custom_skill_any_scope(&self.data_dir, slug)
+                {
+                    let mut retry = params.clone();
+                    if let Some(obj) = retry.as_object_mut() {
+                        obj.insert("scope".to_owned(), json!(existing.scope.clone()));
+                        obj.insert("enabled".to_owned(), json!(enabled));
+                        if !obj.contains_key("name") {
+                            obj.insert("name".to_owned(), json!(existing.name.clone()));
+                        }
+                    }
+                    return crate::skills::upsert_custom_skill(
+                        &self.data_dir,
+                        Some(slug),
+                        &retry,
+                        false,
+                        now_ms,
+                    )
+                    .map(|skill| json!({ "ok": true, "skill": skill }));
+                }
                 // If no custom skill matched and only `enabled` toggle was passed, check plugin skills.
                 if let Some(enabled) = params.get("enabled").and_then(Value::as_bool) {
                     let plugin_matches: Vec<_> =
@@ -1386,8 +1498,26 @@ impl GatewayOwner {
         scope: Option<&str>,
         soul_id: Option<&str>,
     ) -> Result<Value, AdminError> {
-        crate::skills::delete_custom_skill(&self.data_dir, slug, scope, soul_id)?;
-        Ok(json!({ "ok": true, "deleted": slug }))
+        match crate::skills::delete_custom_skill(&self.data_dir, slug, scope, soul_id) {
+            Ok(()) => Ok(json!({ "ok": true, "deleted": slug })),
+            Err(err) => {
+                // Wave 5 N1: delete may omit scope/soul_id; resolve the skill in
+                // whichever scope it was created and delete it there.
+                if let Some(existing) =
+                    crate::skills::find_custom_skill_any_scope(&self.data_dir, slug)
+                {
+                    crate::skills::delete_custom_skill(
+                        &self.data_dir,
+                        slug,
+                        Some(&existing.scope),
+                        None,
+                    )?;
+                    Ok(json!({ "ok": true, "deleted": slug }))
+                } else {
+                    Err(err)
+                }
+            }
+        }
     }
 
     /// Promotes a learned `SkillBook` procedure or lesson into a persistent `SKILL.md` SOP.
@@ -1463,6 +1593,12 @@ impl GatewayOwner {
         };
         let label = self.handle.live_model().label_for(ModelPurpose::Classify);
         if label.is_empty() || label.eq_ignore_ascii_case("scripted") {
+            self.runlog.warn(
+                "title",
+                &format!(
+                    "generate_short_title skipped soul={sid}: classify label empty or scripted (label={label:?})"
+                ),
+            );
             return None;
         }
         let user_clip: String = user_text
@@ -1479,6 +1615,10 @@ impl GatewayOwner {
             .take(500)
             .collect();
         if user_clip.trim().is_empty() {
+            self.runlog.warn(
+                "title",
+                &format!("generate_short_title skipped soul={sid}: empty user text after stripping attachment markers"),
+            );
             return None;
         }
         let assistant_clip: String = assistant_text
@@ -1496,24 +1636,67 @@ impl GatewayOwner {
             .handle
             .metered_classify_route_for_soul(Some(sid))
             .unwrap_or_else(|| self.handle.metered_classify_route());
-        if !provider.is_live_remote() {
+        // Wave 5 (#4): auto-titles run on every non-mock provider dialect, including
+        // loopback SaaS relays (127.0.0.1:4319) whose endpoint is local but whose
+        // provider is a live remote dialect. Only scripted/mock replies are skipped
+        // (they are finite test fixtures); effort stays Off and callers remain
+        // non-blocking + manual-title aware.
+        if provider.provider_name().eq_ignore_ascii_case("scripted") {
+            self.runlog.warn(
+                "title",
+                &format!(
+                    "generate_short_title skipped soul={sid} model={model}: scripted provider"
+                ),
+            );
             return None;
         }
         let mut req = monoharness_reason::ModelRequest::text(
             monoharness_protocol::EventId::new(0),
             ModelPurpose::Classify,
-            model,
+            model.clone(),
             "Write a short, descriptive 2-to-5 word topic title for this chat in the same language as the user message. Output ONLY the plain title text with no quotes, markdown, or trailing punctuation.",
             prompt,
         );
         req.response_schema = monoharness_reason::ResponseSchemaMode::None;
         req.reasoning_effort = Some(monoharness_reason::ReasoningEffort::Off);
-        req.max_output_tokens = Some(32);
+        req.max_output_tokens = Some(256);
         req.temperature = Some(0.2);
-        req.timeout_ms = 8_000;
+        req.timeout_ms = 20_000;
 
-        let res = provider.invoke(&req).ok()?;
-        sanitize_generated_short_title(&res.raw_text)
+        let invoke_once = |r: &monoharness_reason::ModelRequest| -> Option<String> {
+            match provider.invoke(r) {
+                Ok(res) => sanitize_generated_short_title(&res.raw_text),
+                Err(err) => {
+                    self.runlog.warn(
+                        "title",
+                        &format!(
+                            "generate_short_title invoke failed soul={sid} model={model} class={:?} error={}",
+                            err.class, err.detail
+                        ),
+                    );
+                    None
+                }
+            }
+        };
+
+        if let Some(title) = invoke_once(&req) {
+            return Some(title);
+        }
+        // Fallback retry without forcing `reasoning_effort = off` and with a
+        // wider token ceiling for thinking/reasoning relays that reject `off`
+        // or spend tokens before emitting the short topic title.
+        req.reasoning_effort = None;
+        req.max_output_tokens = Some(512);
+        let title = invoke_once(&req);
+        if title.is_none() {
+            self.runlog.warn(
+                "title",
+                &format!(
+                    "generate_short_title empty title after retry soul={sid} model={model}"
+                ),
+            );
+        }
+        title
     }
 
     /// Waits until the built-in in-process `builtin-concierge` Waist-2 body has finished
@@ -3979,6 +4162,90 @@ impl GatewayOwner {
         }
     }
 
+    /// Registers a pre-installed/on-disk plugin binary into `[plugins.<id>]`
+    /// without overwriting or evicting any existing configured plugins.
+    pub async fn register_local_plugin_install(
+        &self,
+        target: &str,
+        command_path: &std::path::Path,
+        explicit_enabled: Option<bool>,
+    ) -> Result<Value, AdminError> {
+        let trimmed = target.trim();
+        if trimmed.is_empty() {
+            return Err(AdminError::invalid_params("missing string param 'id'"));
+        }
+        let preset_opt = crate::plugin_presets::find_plugin_preset(trimmed);
+        let (enabled, report) = self
+            .apply_installed_plugin_registration(
+                trimmed,
+                command_path,
+                preset_opt.as_ref(),
+                explicit_enabled,
+            )
+            .await?;
+        Ok(json!({
+            "ok": true,
+            "id": trimmed,
+            "plugin_id": trimmed,
+            "installed": true,
+            "preinstalled": true,
+            "command": command_path.display().to_string(),
+            "enabled": enabled,
+            "reloaded": report,
+        }))
+    }
+
+    async fn apply_installed_plugin_registration(
+        &self,
+        plugin_id: &str,
+        command_path: &std::path::Path,
+        preset_opt: Option<&crate::plugin_presets::PluginPreset>,
+        explicit_enabled: Option<bool>,
+    ) -> Result<(bool, ReloadReport), AdminError> {
+        let kind = preset_opt
+            .map(|p| p.kind.as_str())
+            .unwrap_or("capability");
+        let args = preset_opt
+            .map(|p| p.default_args.clone())
+            .unwrap_or_default();
+        let deps = preset_opt
+            .map(|p| p.dependencies.clone())
+            .unwrap_or_default();
+        let opt_deps = preset_opt
+            .map(|p| p.optional_dependencies.clone())
+            .unwrap_or_default();
+        let needs_setup =
+            preset_opt.is_some_and(|p| p.needs_pairing || !p.secret_hints.is_empty());
+        let existing_enabled = self
+            .config_snapshot()
+            .plugins
+            .into_iter()
+            .find(|p| p.id == plugin_id)
+            .map(|p| p.enabled);
+        let enabled = explicit_enabled
+            .or(existing_enabled)
+            .unwrap_or(!needs_setup);
+
+        let mut plugin_entry = json!({
+            "kind": kind,
+            "transport": "stdio",
+            "command": command_path.display().to_string(),
+            "args": args,
+            "enabled": enabled,
+        });
+        if !deps.is_empty() {
+            plugin_entry["dependencies"] = json!(deps);
+        }
+        if !opt_deps.is_empty() {
+            plugin_entry["optional_dependencies"] = json!(opt_deps);
+        }
+        let mut plugins_patch = serde_json::Map::new();
+        plugins_patch.insert(plugin_id.to_owned(), plugin_entry);
+        let patch = json!({ "plugins": plugins_patch });
+        let report = self.config_apply(&patch).await?;
+        Ok((enabled, report))
+    }
+
     /// `marketplace.install`: downloads/verifies (via `SHA256SUMS.txt` or `--from-source`) an
     /// official preset or explicit GitHub repo plugin and registers it in `monoharness.toml`.
     pub async fn marketplace_install(
@@ -4041,43 +4308,17 @@ impl GatewayOwner {
         .map_err(|e| AdminError::server(format!("install task failed: {e}")))?
         .map_err(AdminError::server)?;
 
-        let kind = preset_opt
-            .as_ref()
-            .map(|p| p.kind.as_str())
-            .unwrap_or("capability");
-        let args = preset_opt
-            .as_ref()
-            .map(|p| p.default_args.clone())
-            .unwrap_or_default();
-        let deps = preset_opt
-            .as_ref()
-            .map(|p| p.dependencies.clone())
-            .unwrap_or_default();
-        let opt_deps = preset_opt
-            .as_ref()
-            .map(|p| p.optional_dependencies.clone())
-            .unwrap_or_default();
         let needs_setup = preset_opt
             .as_ref()
             .is_some_and(|p| p.needs_pairing || !p.secret_hints.is_empty());
-
-        let mut plugin_entry = json!({
-            "kind": kind,
-            "transport": "stdio",
-            "command": outcome.installed_path.display().to_string(),
-            "args": args,
-            "enabled": !needs_setup,
-        });
-        if !deps.is_empty() {
-            plugin_entry["dependencies"] = json!(deps);
-        }
-        if !opt_deps.is_empty() {
-            plugin_entry["optional_dependencies"] = json!(opt_deps);
-        }
-        let mut plugins_patch = serde_json::Map::new();
-        plugins_patch.insert(plugin_id.clone(), plugin_entry);
-        let patch = json!({ "plugins": plugins_patch });
-        let report = self.config_apply(&patch).await?;
+        let (enabled, report) = self
+            .apply_installed_plugin_registration(
+                &plugin_id,
+                &outcome.installed_path,
+                preset_opt.as_ref(),
+                None,
+            )
+            .await?;
 
         Ok(json!({
             "ok": true,
@@ -4087,7 +4328,7 @@ impl GatewayOwner {
             "integrity": outcome.integrity,
             "repo": outcome.repo_slug,
             "version": outcome.resolved_version,
-            "enabled": !needs_setup,
+            "enabled": enabled,
             "needs_setup": needs_setup,
             "reloaded": report,
         }))
@@ -4901,5 +5142,116 @@ fn register_provider_secrets(handle: &GatewayHandle, secrets: &ProviderSecrets) 
     }
     for k in secrets.provider_keys.values() {
         diag.register_secret(k);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sequential_plugin_installs_merge_without_evicting_existing_plugins() {
+        let dir = std::env::temp_dir().join(format!(
+            "monoharness-coinstall-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let data_dir = dir.join("data");
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+        let cfg_path = dir.join("monoharness.toml");
+        let secrets_path = dir.join("secrets.toml");
+        let toml = format!(
+            "version = 1\ndata_dir = {:?}\n\n[model]\nprovider = \"scripted\"\n\n[plugins.workspace]\nenabled = false\nkind = \"capability\"\ntransport = \"stdio\"\ncommand = \"/bin/true\"\n\n[plugins.\"web-search\"]\nenabled = false\nkind = \"capability\"\ntransport = \"stdio\"\ncommand = \"/bin/true\"\n",
+            data_dir.display().to_string()
+        );
+        std::fs::write(&cfg_path, toml).expect("write config");
+        std::fs::write(&secrets_path, "").expect("write secrets");
+
+        let cfg = load_config_file(&cfg_path, &secrets_path).expect("load config");
+        let secrets = ProviderSecrets::default();
+        let rt = crate::runtime::GatewayRuntime::start(
+            cfg.clone(),
+            &secrets,
+            || Ok(monoharness_core::MemStore::new()),
+            monoharness_core::CoreConfig::default(),
+            monoharness_core::NoopDoors,
+            crate::runtime::GatewayOptions {
+                clock: Arc::new(crate::clock::SystemClock::new()),
+                provider: None,
+                diagnostics: crate::DiagnosticSink::new(&secrets),
+                cues: crate::CueRecorder::new(),
+                seams: crate::GatewaySeams::default(),
+                plugin_secrets_path: None,
+                plugin_config_dir: None,
+            },
+        )
+        .await
+        .expect("start gateway");
+        let handle = rt.handle();
+        let log = crate::runlog::RunLog::new(
+            Arc::clone(handle.clock()),
+            handle.diagnostics().clone(),
+            None,
+        );
+        let sup = crate::supervisor::PluginSupervisor::new(
+            handle.clone(),
+            crate::plugins::PluginEnvContext {
+                config_dir: None,
+                data_dir: Some(data_dir.clone()),
+                rbac_enabled: false,
+                plugin_env: Default::default(),
+            },
+            Arc::new(crate::clock::SystemClock::new()),
+            log.clone(),
+            crate::supervisor::RestartPolicy::default(),
+            cfg.effective_plugins(),
+        );
+        let owner = GatewayOwner::new(OwnerParams {
+            handle: handle.clone(),
+            supervisor: sup,
+            runlog: log,
+            mode: crate::OwnerMode::Serve,
+            config: cfg,
+            config_path: cfg_path.clone(),
+            secrets_path,
+            data_dir,
+            owner_actor: ActorId::new("per_owner"),
+        });
+
+        let tg_bin = dir.join("plugin-telegram");
+        let wa_bin = dir.join("plugin-whatsapp");
+        std::fs::write(&tg_bin, "#!/bin/sh\n").expect("tg bin");
+        std::fs::write(&wa_bin, "#!/bin/sh\n").expect("wa bin");
+
+        let r1 = owner
+            .register_local_plugin_install("telegram", &tg_bin, None)
+            .await
+            .expect("install telegram");
+        assert_eq!(r1["enabled"], json!(false));
+
+        let r2 = owner
+            .register_local_plugin_install("whatsapp", &wa_bin, None)
+            .await
+            .expect("install whatsapp");
+        assert_eq!(r2["enabled"], json!(false));
+
+        let listed = owner.plugins_list();
+        let ids: Vec<String> = listed["plugins"]
+            .as_array()
+            .expect("plugins array")
+            .iter()
+            .filter_map(|p| p.get("id").and_then(Value::as_str).map(ToOwned::to_owned))
+            .collect();
+        for expected in ["workspace", "web-search", "telegram", "whatsapp"] {
+            assert!(
+                ids.iter().any(|id| id == expected),
+                "expected '{expected}' to remain after sequential co-install; got {ids:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

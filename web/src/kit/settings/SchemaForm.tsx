@@ -7,7 +7,7 @@ import { useMonoApi } from "../MonoClientProvider";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
-import { cn } from "@/lib/utils";
+import { cn } from "../../lib/utils";
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];

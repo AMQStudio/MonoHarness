@@ -1,6 +1,6 @@
 import { Check, ChevronDown } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import { cn, focusRing } from "@/lib/utils";
+import { cn, focusRing } from "../lib/utils";
 import { BrandSymbol } from "./Brand";
 
 const PROVIDER_NAMES: Record<string, string> = {

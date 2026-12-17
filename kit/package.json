@@ -1,0 +1,103 @@
+{
+  "name": "@monoharness/kit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared Mono UI kit package: single source of truth in web/src, consumed by external apps via file: dependency. Thin re-export shims only; no logic lives here.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.ts",
+      "default": "./index.ts"
+    },
+    "./kit": {
+      "types": "./index.ts",
+      "default": "./index.ts"
+    },
+    "./kit/Brand": {
+      "types": "./kit/Brand.tsx",
+      "default": "./kit/Brand.tsx"
+    },
+    "./kit/client": {
+      "types": "./kit/client.ts",
+      "default": "./kit/client.ts"
+    },
+    "./kit/ScopedSettings": {
+      "types": "./kit/ScopedSettings.tsx",
+      "default": "./kit/ScopedSettings.tsx"
+    },
+    "./kit/PluginsDirectoryPage": {
+      "types": "./kit/PluginsDirectoryPage.tsx",
+      "default": "./kit/PluginsDirectoryPage.tsx"
+    },
+    "./kit/ArtifactSplitPane": {
+      "types": "./kit/ArtifactSplitPane.tsx",
+      "default": "./kit/ArtifactSplitPane.tsx"
+    },
+    "./kit/Drawers": {
+      "types": "./kit/Drawers.tsx",
+      "default": "./kit/Drawers.tsx"
+    },
+    "./kit/SetupWizard": {
+      "types": "./kit/SetupWizard.tsx",
+      "default": "./kit/SetupWizard.tsx"
+    },
+    "./kit/QuickSearch": {
+      "types": "./kit/QuickSearch.tsx",
+      "default": "./kit/QuickSearch.tsx"
+    },
+    "./kit/PluginWebviewHost": {
+      "types": "./kit/PluginWebviewHost.tsx",
+      "default": "./kit/PluginWebviewHost.tsx"
+    },
+    "./store": {
+      "types": "./store.ts",
+      "default": "./store.ts"
+    },
+    "./api/client": {
+      "types": "./api/client.ts",
+      "default": "./api/client.ts"
+    },
+    "./api/types": {
+      "types": "./api/types.ts",
+      "default": "./api/types.ts"
+    },
+    "./api/mock": {
+      "types": "./api/mock.ts",
+      "default": "./api/mock.ts"
+    },
+    "./i18n": {
+      "types": "./i18n/index.ts",
+      "default": "./i18n/index.ts"
+    },
+    "./lib/utils": {
+      "types": "./lib/utils.ts",
+      "default": "./lib/utils.ts"
+    },
+    "./lib/greetings": {
+      "types": "./lib/greetings.ts",
+      "default": "./lib/greetings.ts"
+    },
+    "./lib/useCopyToClipboard": {
+      "types": "./lib/useCopyToClipboard.ts",
+      "default": "./lib/useCopyToClipboard.ts"
+    }
+  },
+  "peerDependencies": {
+    "@assistant-ui/react": "^0.15.40",
+    "class-variance-authority": "^0.7.1",
+    "jszip": "^3.10.2",
+    "lucide-react": ">=0.525.0",
+    "mammoth": "^1.13.1",
+    "mermaid": "^12.4.1",
+    "motion": "^12.23.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-markdown": "^10.1.0",
+    "read-excel-file": "^9.3.28",
+    "remark-gfm": "^4.0.1",
+    "three": "^0.187.0",
+    "zustand": "^5.0.6"
+  }
+}

@@ -275,7 +275,19 @@ pub(super) fn handle_receipt_input<S: Store>(
                     Some(code),
                 );
             }
-            ReceiptOutcome::Held | ReceiptOutcome::Unknown => {}
+            ReceiptOutcome::Held => {
+                // Held attempts count toward the doom-loop streak: a model that
+                // re-emits the same held tool every step (preamble spam) must
+                // trip the >=5 brake like repeated failures do. A later Done
+                // receipt for the same target clears the streak.
+                core.state_mut().record_tool_receipt_outcome(
+                    &conv_place,
+                    &receipt.capability_id,
+                    &target,
+                    Some("awaiting_approval"),
+                );
+            }
+            ReceiptOutcome::Unknown => {}
         }
     }
     let has_actionable_feedback = match receipt.outcome {

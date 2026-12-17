@@ -10,7 +10,7 @@ import { InlineDiagram, SandboxedHtmlPreview } from "./InlineDiagram";
 import { MarkdownErrorBoundary, sharedMarkdownElements } from "./assistant-ui/markdown-text";
 import { Button } from "./ui/button";
 import { DataTableView } from "./viewers/DataTableView";
-import { cn, formatBytes } from "@/lib/utils";
+import { cn, formatBytes } from "../lib/utils";
 
 const SpreadsheetViewer = lazy(() => import("./viewers/SpreadsheetViewer"));
 const DocxViewer = lazy(() => import("./viewers/DocxViewer"));

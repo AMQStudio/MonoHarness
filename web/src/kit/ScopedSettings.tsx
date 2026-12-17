@@ -23,7 +23,7 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Separator } from "./ui/separator";
 import { Textarea } from "./ui/textarea";
-import { cn, effortOptionsForModel } from "@/lib/utils";
+import { cn, effortOptionsForModel } from "../lib/utils";
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];

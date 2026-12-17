@@ -76,7 +76,7 @@ export default function App({
   if (!bootReady) {
     return (
       <div className="flex h-dvh w-full items-center justify-center bg-canvas text-fg" data-testid="boot-splash">
-        <BrandSymbol size={36} className="opacity-50 animate-pulse" />
+        <BrandSymbol size={36} className="opacity-50" />
       </div>
     );
   }

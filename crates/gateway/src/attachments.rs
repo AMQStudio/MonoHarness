@@ -1667,7 +1667,7 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
                     continue;
                 }
                 if marker_id.starts_with("blob://staged/") {
-                    if let Ok(promoted) = guard.promote_staged_blob(
+                    match guard.promote_staged_blob(
                         &marker_id,
                         &scope_id,
                         &percept.actor,
@@ -1675,8 +1675,15 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
                         ModalitySlot::SensorBlob,
                         now,
                     ) {
-                        promoted_pairs.push((marker_id.clone(), promoted.handle_id.clone()));
-                        percept.attachments.push(promoted);
+                        Ok(promoted) => {
+                            promoted_pairs.push((marker_id.clone(), promoted.handle_id.clone()));
+                            percept.attachments.push(promoted);
+                        }
+                        Err(e) => {
+                            eprintln!(
+                                "[attachment] unresolved marker {marker_id} in scope {scope_id}: staged promotion failed: {e}"
+                            );
+                        }
                     }
                     continue;
                 }
@@ -1688,13 +1695,32 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
                     .and_then(|rest| rest.split_once(':'))
                     .map(|(scope, _)| scope)
                 else {
+                    eprintln!(
+                        "[attachment] unresolved marker {marker_id} in scope {scope_id}: handle id does not embed a custody scope"
+                    );
                     continue;
                 };
                 if marker_scope != scope_id && marker_scope != "web" {
+                    eprintln!(
+                        "[attachment] unresolved marker {marker_id} in scope {scope_id}: custody scope mismatch (marker scope {marker_scope})"
+                    );
                     continue;
                 }
-                if let Ok(handle) = guard.handle_for_scope_id(marker_scope, &marker_id)
-                    && now <= handle.expires_at_ms
+                let handle = match guard.handle_for_scope_id(marker_scope, &marker_id) {
+                    Ok(handle) => handle,
+                    Err(e) => {
+                        eprintln!(
+                            "[attachment] unresolved marker {marker_id} in scope {scope_id}: not in custody for marker scope {marker_scope}: {e}"
+                        );
+                        continue;
+                    }
+                };
+                if now > handle.expires_at_ms {
+                    eprintln!(
+                        "[attachment] unresolved marker {marker_id} in scope {scope_id}: expired"
+                    );
+                    continue;
+                }
                 {
                     if marker_scope == scope_id {
                         percept.attachments.push(handle);
@@ -1705,7 +1731,7 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
                         // actor's scope, so re-persist web-uploaded blobs there
                         // (same promotion staged blobs get) and attach the
                         // actor-scoped handle.
-                        if let Ok(promoted) = guard.persist_scoped_blob(
+                        match guard.persist_scoped_blob(
                             &scope_id,
                             &percept.actor,
                             None,
@@ -1716,12 +1742,23 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
                             handle.filename.as_deref(),
                             None,
                         ) {
-                            // Rewrite the literal marker in the text to the
-                            // promoted id so tools resolve the actor-scoped
-                            // handle, not the web-scoped one.
-                            promoted_pairs.push((marker_id.clone(), promoted.handle_id.clone()));
-                            percept.attachments.push(promoted);
+                            Ok(promoted) => {
+                                // Rewrite the literal marker in the text to the
+                                // promoted id so tools resolve the actor-scoped
+                                // handle, not the web-scoped one.
+                                promoted_pairs.push((marker_id.clone(), promoted.handle_id.clone()));
+                                percept.attachments.push(promoted);
+                            }
+                            Err(e) => {
+                                eprintln!(
+                                    "[attachment] unresolved marker {marker_id} in scope {scope_id}: promotion persist failed: {e}"
+                                );
+                            }
                         }
+                    } else {
+                        eprintln!(
+                            "[attachment] unresolved marker {marker_id} in scope {scope_id}: fetch failed for marker scope {marker_scope}"
+                        );
                     }
                 }
             }

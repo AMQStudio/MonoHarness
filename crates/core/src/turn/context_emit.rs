@@ -155,6 +155,7 @@ fn assemble_full_context_plan<S: Store>(
     maybe_disclose_artifact_read(core.state(), &scope, now, &mut selected_tools.dynamic_caps);
     maybe_disclose_attachment_caps(&catalog, trigger, &mut selected_tools.dynamic_caps);
     maybe_disclose_concierge_caps(&catalog, &mut selected_tools.dynamic_caps);
+    maybe_disclose_workspace_and_media_caps(&catalog, &scope, now, &mut selected_tools.dynamic_caps);
 
     // 2. Anchor-check cadence & optional [SELF_GUIDE] CoreSelfSnapshot.
     let interval = ANCHOR_CHECK_INTERVAL_WAKES;
@@ -797,6 +798,32 @@ fn maybe_disclose_concierge_caps(
             && !cap.descriptor.flags.gateway_internal
             && !dynamic_caps.iter().any(|c| c.id == cap.descriptor.id)
         {
+            dynamic_caps.push(cap.descriptor.clone());
+        }
+    }
+}
+
+/// Ensures active, scope-visible `workspace.*`, `artifact.write`, and `chat.send_media`
+/// capabilities remain disclosed in `dynamic_caps` even when `ToolSelectionBudget::k_cap`
+/// (`<= 8`) fills with other tools, so native tool calling always exposes them.
+fn maybe_disclose_workspace_and_media_caps(
+    catalog: &[CapabilityCatalogEntry],
+    scope: &VisibleScope,
+    now: Time,
+    dynamic_caps: &mut Vec<CapabilityDescriptor>,
+) {
+    for cap in catalog {
+        if !cap.active || cap.descriptor.flags.gateway_internal {
+            continue;
+        }
+        if !cap.audience.is_empty() && !scope.allows(&cap.audience, None, now) {
+            continue;
+        }
+        let id = cap.descriptor.id.as_str();
+        let keep = id.starts_with("workspace.")
+            || id == "artifact.write"
+            || id == "chat.send_media";
+        if keep && !dynamic_caps.iter().any(|c| c.id == cap.descriptor.id) {
             dynamic_caps.push(cap.descriptor.clone());
         }
     }

@@ -147,7 +147,7 @@ describe("scoped settings", () => {
 describe("chat streaming + attachments", () => {
   it("streams a reply with collapsible thinking and tool receipt", async () => {
     renderApp();
-    await screen.findByText("Welcome");
+    await within(screen.getByTestId("sidebar")).findByText("Welcome");
     fireEvent.click(screen.getByRole("button", { name: /More actions: Mono/i }));
     fireEvent.click(screen.getByRole("menuitem", { name: /New chat with this assistant: Mono/i }));
     fireEvent.click(await screen.findByText("Create an interactive architecture diagram in Workspace"));
@@ -163,7 +163,7 @@ describe("chat streaming + attachments", () => {
 
   it("adds a pending attachment chip from the file input", async () => {
     const { container } = renderApp();
-    await screen.findByText("Welcome");
+    await within(screen.getByTestId("sidebar")).findByText("Welcome");
     const input = container.querySelector<HTMLInputElement>('input[type="file"]');
     expect(input).not.toBeNull();
     const file = new File(["hello"], "notes.txt", { type: "text/plain" });

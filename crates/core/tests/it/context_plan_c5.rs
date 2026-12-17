@@ -2005,7 +2005,7 @@ fn next_due_with_sleep_floor_defers_overdue_sleep_only() -> Result<(), CoreError
 }
 
 #[test]
-fn mixed_tool_and_communicative_batch_withholds_premature_speak_until_receipt_wake()
+fn mixed_tool_and_communicative_batch_dispatches_preamble_with_tool_until_receipt_wake()
 -> Result<(), CoreError> {
     let mut core = Core::open(MemStore::new(), unit_cfg_low_bar(91))?;
     let mut doors = NoopDoors;
@@ -2054,7 +2054,8 @@ fn mixed_tool_and_communicative_batch_withholds_premature_speak_until_receipt_wa
         })
         .expect("initial wake");
 
-    // Mixed batch [workspace.read, chat.speak]: only workspace.read should dispatch.
+    // Mixed batch [workspace.read, chat.speak]: Wave 5 relaxed the premature-speak
+    // gate, so BOTH the tool act and the friendly preamble dispatch together.
     let batch_eff = core.step(
         Input::ModelResult {
             request_id: wake_id,
@@ -2096,20 +2097,30 @@ fn mixed_tool_and_communicative_batch_withholds_premature_speak_until_receipt_wa
         .collect();
     assert_eq!(
         dispatched.len(),
-        1,
-        "only non-communicative tool act may dispatch"
+        2,
+        "tool act and friendly chat.speak preamble must both dispatch in one batch"
     );
-    assert_eq!(dispatched[0].capability_id.as_str(), "workspace.read");
-    let tool_action_id = dispatched[0].action_id.clone();
+    let mut caps: Vec<&str> = dispatched
+        .iter()
+        .map(|a| a.capability_id.as_str())
+        .collect();
+    caps.sort_unstable();
+    assert_eq!(caps, ["chat.speak", "workspace.read"]);
+    let tool_action_id = dispatched
+        .iter()
+        .find(|a| a.capability_id.as_str() == "workspace.read")
+        .expect("workspace.read act")
+        .action_id
+        .clone();
 
     let events = core.store().read_after_seq(None, 200)?;
     assert!(
-        events.iter().any(|r| matches!(
+        !events.iter().any(|r| matches!(
             &r.detail,
             Some(EventDetail::Withheld { reason, .. })
                 if reason == "premature_speak_with_pending_tool"
         )),
-        "premature chat.speak must be recorded as Withheld(premature_speak_with_pending_tool)"
+        "chat.speak preamble must no longer be withheld as premature_speak_with_pending_tool"
     );
 
     // Receipt for workspace.read triggers follow-up reasoning wake.
@@ -2171,7 +2182,8 @@ fn mixed_tool_and_communicative_batch_withholds_premature_speak_until_receipt_wa
         b"The file says: actual note content"
     );
 
-    // Reversed order [chat.speak, workspace.read] also gates premature chat.speak.
+    // Reversed order [chat.speak, workspace.read]: preamble is deferred after the
+    // tool act for ordering but still dispatches in the same batch (Wave 5).
     let eff2 = core.step(
         Input::Percept(Box::new(basic_percept(
             "owner",
@@ -2233,7 +2245,13 @@ fn mixed_tool_and_communicative_batch_withholds_premature_speak_until_receipt_wa
             _ => None,
         })
         .collect();
-    assert_eq!(rev_dispatched, vec!["workspace.read"]);
+    let mut rev_sorted = rev_dispatched.clone();
+    rev_sorted.sort_unstable();
+    assert_eq!(
+        rev_sorted,
+        vec!["chat.speak", "workspace.read"],
+        "reversed batch must also dispatch the friendly preamble alongside the tool"
+    );
     Ok(())
 }
 

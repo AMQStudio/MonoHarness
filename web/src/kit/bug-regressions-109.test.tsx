@@ -154,8 +154,10 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(screen.queryByTestId("chat-loading-skeleton")).toBeNull();
       expect(screen.getByText("Build a clean summary report")).toBeInTheDocument();
       const pill = screen.getByTestId("thinking-pill-text");
-      expect(pill).toHaveTextContent(/Waiting for model/i);
-      expect(pill).toHaveTextContent(/\b5s\b/);
+      // Wave 5.1: header is always `Thinking · <total>s`; the phase-specific
+      // label lives only in the loop status line under streamed text.
+      expect(pill).toHaveTextContent(/Thinking · 5s/);
+      expect(pill).not.toHaveTextContent(/Waiting for model/i);
     });
 
     it("never shows chat-loading-skeleton when streaming or messages exist even if loadingSessionPlace matches activePlace, and selectSession clears loadingSessionPlace on error", async () => {
@@ -175,7 +177,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(useStore.getState().loadingSessionPlace).toBeNull();
     });
 
-    it("ThinkingTimeline displays live phase label + elapsed seconds while running, long-wait hint >=45s, bg tasks + turn_exit, and collapses to 'Thought for Ns' when finished", async () => {
+    it("ThinkingTimeline displays Thinking + total elapsed seconds while running, long-wait hint >=45s, bg tasks + turn_exit, and collapses to 'Thought for Ns' when finished", async () => {
       const started = new Date(Date.now() - 5200).toISOString();
       const { rerender } = wrap(
         <ThinkingTimeline
@@ -193,9 +195,8 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       expect(screen.getByTestId("continuum-loader")).toBeInTheDocument();
       const pill = screen.getByTestId("thinking-pill-text");
-      expect(pill).toHaveTextContent("Reasoning…");
-      expect(pill).toHaveTextContent(/\b5s\b/);
-      expect(screen.getByRole("status")).toHaveTextContent("Reasoning… 5s");
+      expect(pill).toHaveTextContent("Thinking · 5s");
+      expect(screen.getByRole("status")).toHaveTextContent("Thinking · 5s");
       expect(screen.queryByTestId("thinking-long-hint")).toBeNull();
 
       const longStarted = new Date(Date.now() - 46_200).toISOString();
@@ -323,9 +324,9 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       const preambleEl = screen.getByText("Baik, saya cek dulu.");
       const liveBar = screen.getByTestId("live-turn-activity");
-      expect(liveBar).toHaveTextContent(/Searching the web/i);
+      expect(liveBar).toHaveTextContent(/›\s*Searching the web/i);
       expect(liveBar).toHaveTextContent("bg: fetch-rates");
-      expect(within(liveBar).getByText("5s")).toBeInTheDocument();
+      expect(within(liveBar).getByText(/·\s*5s/)).toBeInTheDocument();
       // live-turn-activity appears directly AFTER the streamed preamble text in DOM order
       expect(preambleEl.compareDocumentPosition(liveBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
@@ -364,7 +365,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(finalAssistant?.text).toBe("Baik, saya cari dulu.\n\nKurs saat ini Rp 16.000/USD.");
     });
 
-    it("ALL-IS-PLUGIN: renders arbitrary third-party plugin icon_svg and localized en/id activity labels in both ThinkingTimeline and live-turn-activity", async () => {
+    it("ALL-IS-PLUGIN: localized en/id activity labels render as plain text in the loop status line and completed label in expanded Thought (Wave 5.1)", async () => {
       const started = new Date(Date.now() - 3200).toISOString();
       const customSvg = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>';
       useStore.setState({
@@ -406,20 +407,20 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       const topBlock = screen.getByTestId("reasoning-block");
       const liveBar = screen.getByTestId("live-turn-activity");
-      expect(topBlock).toHaveTextContent("Querying Oracle…");
-      expect(liveBar).toHaveTextContent("Querying Oracle…");
-      expect(within(topBlock).getByTestId("plugin-icon-img")).toHaveAttribute(
-        "data-icon-src",
-        expect.stringContaining("image/svg+xml"),
-      );
-      expect(within(liveBar).getByTestId("plugin-icon-img")).toBeInTheDocument();
+      // Wave 5.1: header is `Thinking · Ns` with the ContinuumLoader; the
+      // plugin activity label lives only in the plain loop status line.
+      expect(topBlock).toHaveTextContent(/Thinking · 3s/);
+      expect(within(topBlock).getByTestId("continuum-loader")).toBeInTheDocument();
+      expect(within(topBlock).queryByTestId("plugin-icon-img")).toBeNull();
+      expect(liveBar).toHaveTextContent(/›\s*Querying Oracle…/);
+      expect(liveBar.querySelector("svg")).toBeNull();
 
       // Switch locale to Indonesian -> labels switch dynamically via plugin capability_meta
       await act(async () => {
         useStore.setState({ resolvedLocale: "id", localeSetting: "id" });
       });
-      expect(screen.getByTestId("reasoning-block")).toHaveTextContent("Memeriksa Oracle…");
-      expect(screen.getByTestId("live-turn-activity")).toHaveTextContent("Memeriksa Oracle…");
+      expect(screen.getByTestId("reasoning-block")).toHaveTextContent(/Berpikir · 3s/);
+      expect(screen.getByTestId("live-turn-activity")).toHaveTextContent(/›\s*Memeriksa Oracle…/);
 
       // Completed state shows localized completed_label_i18n
       await act(async () => {
@@ -439,10 +440,14 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         });
       });
       expect(screen.queryByTestId("live-turn-activity")).toBeNull();
-      expect(screen.getByTestId("reasoning-block")).toHaveTextContent("Selesai memeriksa Oracle");
+      // Completed: header collapses to the total duration (id locale still
+      // active here); the completed label is a plain `›` line when expanded.
+      expect(screen.getByTestId("reasoning-block")).toHaveTextContent(/Berpikir selama 4 dtk/);
+      fireEvent.click(within(screen.getByTestId("reasoning-block")).getByRole("button"));
+      expect(await screen.findByText(/›\s*Selesai memeriksa Oracle/)).toBeInTheDocument();
     });
 
-    it("parses task_update SSE events, shows in_progress task in LiveTurnActivity, and renders turn-task-list in ThinkingTimeline", async () => {
+    it("parses task_update SSE events into store state; WorkingTask is not rendered on the turn surface (Wave 5.1)", async () => {
       expect(
         toChatEvent({
           type: "task_update",
@@ -507,16 +512,15 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       });
 
       wrap(<Chat />);
-      expect(screen.getByTestId("live-turn-active-task")).toHaveTextContent("Format summary");
+      // Wave 5.1: task state parses into the store (asserted above) but the
+      // WorkingTask checklist/chip is not rendered anywhere on the turn.
+      expect(screen.queryByTestId("live-turn-active-task")).toBeNull();
 
       const block = screen.getByTestId("reasoning-block");
       fireEvent.click(within(block).getByRole("button"));
-      const taskList = await screen.findByTestId("turn-task-list");
-      expect(within(taskList).getByTestId("turn-task-t-1")).toHaveTextContent("Fetch rates");
-      expect(within(taskList).getByTestId("turn-task-t-1")).toHaveTextContent("completed");
-      expect(within(taskList).getByTestId("turn-task-t-1")).toHaveTextContent("16000 IDR");
-      expect(within(taskList).getByTestId("turn-task-t-2")).toHaveTextContent("Format summary");
-      expect(within(taskList).getByTestId("turn-task-t-2")).toHaveTextContent("in_progress");
+      expect(screen.queryByTestId("turn-task-list")).toBeNull();
+      expect(screen.queryByTestId("turn-task-t-1")).toBeNull();
+      expect(screen.queryByTestId("turn-task-t-2")).toBeNull();
     });
 
     it("parses question_asked/question_answered, renders interactive TurnQuestionCard with Waiting-for-answer status, and submits/skips cleanly", async () => {
@@ -599,7 +603,8 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       wrap(<Chat />);
       expect(screen.getByTestId("live-turn-activity")).toHaveTextContent(/Waiting for your answer/i);
-      expect(screen.getByTestId("reasoning-block")).toHaveTextContent(/Waiting for your answer/i);
+      // Wave 5.1: header shows total elapsed; waiting label is only in the status line.
+      expect(screen.getByTestId("reasoning-block")).toHaveTextContent(/Thinking · \d+s/);
 
       const qCard = screen.getByTestId("turn-question-card");
       expect(qCard).toHaveTextContent("Which export format?");
@@ -1110,7 +1115,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(list).not.toHaveTextContent("1797472800000");
     });
 
-    it("3. deduplicates adjacent reasoning chunks, decodes UTF-8 numeric byte arrays in ThinkingTimeline, and preserves trace on Stop", async () => {
+    it("3. deduplicates adjacent reasoning chunks, shows plain step label without payload dump in expanded Thought, and preserves trace on Stop", async () => {
       let reasoning = "";
       for (const chunk of ["Need", "Need", " web", " web", " search"]) {
         reasoning = appendReasoningChunk(reasoning, chunk);
@@ -1135,8 +1140,10 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       const block = screen.getByTestId("reasoning-block");
       fireEvent.click(within(block).getByRole("button"));
-      expect(await screen.findByText(/"command": "ls -la"/)).toBeInTheDocument();
-      expect(block).toHaveTextContent("out.mp4 missing");
+      // Wave 5.1: expanded Thought shows the plain step label only — tool
+      // args/results (byte-array encoded or not) are not dumped as text.
+      expect(await screen.findByText(/›\s*workspace\.run/)).toBeInTheDocument();
+      expect(block).not.toHaveTextContent("out.mp4 missing");
       expect(screen.getByTestId("turn-exit-badge")).toHaveTextContent("Stopped");
       expect(block).not.toHaveTextContent("123,");
 
@@ -1531,7 +1538,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     });
   });
 
-  describe("Wave 3A #56: Turn closure on awaiting_approval, chat.send_media inline/dedicated, and BUG-01..BUG-17", () => {
+  describe("Wave 3A #56: Turn closure on awaiting_approval, chat.send_media inline/artifact, and BUG-01..BUG-17", () => {
     it("closes turn cleanly on turn_exit(awaiting_approval) and reattaches follow-up turn after approval", async () => {
       vi.spyOn(defaultApiClient, "streamChat").mockImplementationOnce(async function* () {
         yield { type: "delta", text: "Please approve running the report script." };
@@ -1626,7 +1633,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
                 filename: "report.pdf",
                 mime_type: "application/pdf",
                 path: "reports/report.pdf",
-                presentation: "dedicated",
+                presentation: "artifact",
               },
             ],
           },
@@ -1648,10 +1655,10 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       expect(container.querySelector("audio")).toHaveAttribute("controls");
       expect(container.querySelector("video")).toHaveAttribute("controls");
-      expect(screen.getByTestId("media-dedicated-card")).toHaveTextContent("report.pdf");
+      expect(screen.getByTestId("media-artifact-card")).toHaveTextContent("report.pdf");
     });
 
-    it("auto-opens dedicated media preview on desktop live turn only, never on historical reload", async () => {
+    it("auto-opens artifact media preview on desktop live turn only, never on historical reload", async () => {
       Object.defineProperty(window, "matchMedia", {
         writable: true,
         value: vi.fn().mockImplementation(() => ({
@@ -1663,7 +1670,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       vi.spyOn(defaultApiClient, "streamChat").mockImplementationOnce(async function* () {
         yield {
           type: "media",
-          items: [{ kind: "document", filename: "deck.pptx", path: "out/deck.pptx", presentation: "dedicated" }],
+          items: [{ kind: "document", filename: "deck.pptx", path: "out/deck.pptx", presentation: "artifact" }],
         };
         yield { type: "done" };
       });
@@ -1681,7 +1688,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           id: "hist-1",
           role: "assistant",
           text: "Old deck",
-          media: [{ kind: "document", filename: "old.pptx", path: "out/old.pptx", presentation: "dedicated" }],
+          media: [{ kind: "document", filename: "old.pptx", path: "out/old.pptx", presentation: "artifact" }],
         },
       ]);
       useStore.setState({ previewWorkspaceFile: null, artifactOpen: false, activePlace: "web:other" });

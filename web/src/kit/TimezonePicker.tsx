@@ -2,7 +2,7 @@ import { Check, ChevronDown, Clock, Search } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
-import { cn, focusRing } from "@/lib/utils";
+import { cn, focusRing } from "../lib/utils";
 
 const FALLBACK_TIMEZONES = [
   "UTC",

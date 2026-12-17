@@ -14,9 +14,9 @@ import {
 } from "react";
 import { DICTS, type Dictionary } from "../i18n";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
-import { cn, displaySessionTitle, effortOptionsForModel, extractDiagramTitle, focusRing, formatBytes, modShiftHintCombo } from "../lib/utils";
+import { cn, dedupeMediaItems, displaySessionTitle, effortOptionsForModel, extractDiagramTitle, extractUsageResetLabel, focusRing, formatBytes, isArtifactPresentation, isKnownEffort, isUsageWindowExceeded, mediaFilePath, mediaItemKeys, mediaPreviewPath, modShiftHintCombo } from "../lib/utils";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
-import { useStore, workspaceSurfaceAvailable } from "../store";
+import { selectIsPlaceStreaming, useStore, workspaceSurfaceAvailable } from "../store";
 import { api, isMockApi } from "../api/client";
 import type { Artifact, AttachmentInfo, MediaDeliveryItem, ToolCallInfo, TurnQuestionItem, UiMessage } from "../api/types";
 import { base64ToUint8Array, classifyPreviewKind } from "./UniversalFilePreview";
@@ -28,7 +28,7 @@ import { Modal } from "./Modal";
 import { InlineDiagram } from "./InlineDiagram";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { SchedulesButton } from "./SchedulesMenu";
-import { LiveTurnActivity, MessageToolbar, SourcePills, ThinkingTimeline, useIsMobileViewport } from "./ThinkingTimeline";
+import { LiveTurnActivity, MessageToolbar, SourcePills, ThinkingTimeline, useElapsedSeconds, useIsMobileViewport } from "./ThinkingTimeline";
 import { ModelSelect, formatProviderName, type ModelGroupOption } from "./ProviderBrand";
 import { useMonoApi } from "./MonoClientProvider";
 import { APPROVAL_PRESETS, detectPreset, type ApprovalPreset } from "./approvalMode";
@@ -65,6 +65,16 @@ function sanitizeManagedReasonTag(raw: UiMessage): string {
   return "provider or policy gate";
 }
 
+/** N8: rolling usage-window exhaustion gets a friendly message + reset time, never generic busy text. */
+export function friendlyUsageWindowMessage(raw: UiMessage, t: Dictionary): string | null {
+  const parts = [raw.error_code, raw.error, raw.error_detail, raw.error_upstream_status];
+  if (!isUsageWindowExceeded(parts)) return null;
+  const reset = extractUsageResetLabel(parts.map((p) => String(p ?? "")).join(" "));
+  return reset
+    ? t.usageWindowExceeded.replace("{reset}", reset)
+    : t.usageWindowExceededNoReset;
+}
+
 function friendlyManagedError(raw: UiMessage, t: Dictionary): string {
   const msg = raw.error ?? "";
   const lower = msg.toLowerCase();
@@ -73,6 +83,8 @@ function friendlyManagedError(raw: UiMessage, t: Dictionary): string {
   if (code === "provider_timeout" || /timed?\s?out/i.test(msg)) {
     return t.errorTimedOut;
   }
+  const usageFriendly = friendlyUsageWindowMessage(raw, t);
+  if (usageFriendly) return usageFriendly;
   if (
     code === "daily_token_budget_exhausted" ||
     detail.includes("daily_token_budget") ||
@@ -643,12 +655,33 @@ export function extractReferencedWorkspaceAssets(
   _text: string,
   toolCalls?: readonly ToolCallInfo[],
   attachments?: readonly AttachmentInfo[],
+  media?: readonly MediaDeliveryItem[],
 ): WorkspaceAssetRef[] {
+  // Files already delivered via `chat.send_media` render once, in the media
+  // list — never again as inline asset cards (#18).
+  const mediaKeys = new Set<string>();
+  for (const item of media ?? []) {
+    for (const k of mediaItemKeys(item)) {
+      mediaKeys.add(k);
+      const norm = normalizeWorkspaceAssetPath(k);
+      if (norm) mediaKeys.add(norm);
+    }
+    const preview = mediaPreviewPath(item);
+    if (preview) {
+      mediaKeys.add(preview);
+      const norm = normalizeWorkspaceAssetPath(preview);
+      if (norm) mediaKeys.add(norm);
+    }
+  }
   const byPath = new Map<string, WorkspaceAssetRef>();
   const add = (rawPath: unknown, mime?: unknown, sizeBytes?: unknown, inlineContent?: unknown) => {
     if (typeof rawPath !== "string") return;
     const norm = normalizeWorkspaceAssetPath(rawPath);
     if (!norm) return;
+    if (mediaKeys.has(norm) || mediaKeys.has(rawPath)) return;
+    const baseName = norm.includes("/") ? norm.slice(norm.lastIndexOf("/") + 1) : norm;
+    if (mediaKeys.has(baseName)) return;
+    if ([...mediaKeys].some((k) => (k.includes("/") ? k.slice(k.lastIndexOf("/") + 1) : k) === baseName)) return;
     const name = norm.includes("/") ? norm.slice(norm.lastIndexOf("/") + 1) : norm;
     const ext = name.slice(name.lastIndexOf(".") + 1).toUpperCase();
     const existing = byPath.get(norm);
@@ -697,6 +730,8 @@ export function extractReferencedWorkspaceAssets(
     if (tc.is_error) continue;
     const lowerName = tc.name.toLowerCase();
     if (
+      lowerName === "chat.send_media" ||
+      lowerName.includes("send_media") ||
       lowerName.includes("delete") ||
       lowerName.includes("remove") ||
       lowerName.includes("rmdir") ||
@@ -757,12 +792,15 @@ function AssistantMediaList({
     [plugins],
   );
 
-  if (items.length === 0) return null;
+  const dedupedItems = dedupeMediaItems(items);
+  if (dedupedItems.length === 0) return null;
 
   return (
     <div className="mt-2.5 space-y-2.5" data-testid="assistant-media-list">
-      {items.map((item, idx) => {
-        const label = item.filename || item.title || (item.path ? item.path.split("/").pop() : "") || `media-${idx + 1}`;
+      {dedupedItems.map((item, idx) => {
+        const previewPath = mediaPreviewPath(item);
+        const rawLabel = item.filename || item.title || item.path || "";
+        const label = (rawLabel.includes("/") ? rawLabel.split("/").pop() : rawLabel) || `media-${idx + 1}`;
         const lowerLabel = label.toLowerCase();
         const mime = (item.mime_type ?? "").toLowerCase();
         const resolvedHandle = item.handle || item.id;
@@ -781,7 +819,7 @@ function AssistantMediaList({
 
         const isMermaid =
           (item.kind === "mermaid" || lowerLabel.endsWith(".mmd") || lowerLabel.endsWith(".mermaid")) &&
-          item.presentation !== "dedicated" &&
+          isArtifactPresentation(item) === false &&
           Boolean(item.content);
         if (isMermaid) {
           return (
@@ -798,7 +836,7 @@ function AssistantMediaList({
             lowerLabel.endsWith(".html") ||
             lowerLabel.endsWith(".htm") ||
             lowerLabel.endsWith(".svg")) &&
-          item.presentation !== "dedicated" &&
+          isArtifactPresentation(item) === false &&
           Boolean(item.content);
         if (isInlineInteractive) {
           const inlineCode =
@@ -814,12 +852,12 @@ function AssistantMediaList({
                 deferred={!isInlineHtmlActive(htmlKey)}
               />
               <div className="flex flex-wrap items-center gap-1.5">
-                {item.path ? (
+                {previewPath ? (
                   <Button
                     type="button"
                     size="xs"
                     variant="outline"
-                    onClick={() => openWorkspaceFilePreview({ path: item.path!, name: label, mime: item.mime_type })}
+                    onClick={() => openWorkspaceFilePreview({ path: previewPath, name: label, mime: item.mime_type })}
                   >
                     <Eye className="size-3" aria-hidden="true" />
                     {t.expandPreview}
@@ -878,12 +916,12 @@ function AssistantMediaList({
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="truncate font-medium text-fg">{item.caption || label}</span>
                 <div className="flex items-center gap-1.5">
-                  {item.path ? (
+                  {previewPath ? (
                     <Button
                       type="button"
                       size="xs"
                       variant="outline"
-                      onClick={() => openWorkspaceFilePreview({ path: item.path!, name: label, mime: item.mime_type })}
+                      onClick={() => openWorkspaceFilePreview({ path: previewPath, name: label, mime: item.mime_type })}
                     >
                       <Eye className="size-3" aria-hidden="true" />
                       {t.expandPreview}
@@ -932,30 +970,43 @@ function AssistantMediaList({
           );
         }
 
+        // Artifact presentation routes to the artifact pane; a workspace
+        // path always wins (full path, N4) over inline content previews.
         const saveArtifact = () => {
-          if (item.content) {
+          const filePath = mediaFilePath(item);
+          if (filePath) {
+            openWorkspaceFilePreview({ path: filePath, name: label, mime: item.mime_type });
+          } else if (item.content) {
             const kind =
               item.kind === "mermaid" ? "mermaid"
                 : item.kind === "svg" ? "svg"
                   : lowerLabel.endsWith(".html") || lowerLabel.endsWith(".htm") || item.kind === "interactive_html" ? "html"
                     : "markdown";
             void createArtifactFromCode(item.content, kind, label, { open: true, origin: "manual" });
-          } else if (item.path) {
-            openWorkspaceFilePreview({ path: item.path, name: label, mime: item.mime_type });
           }
+        };
+        const saveToArtifactsAction = () => {
+          if (!item.content) return;
+          const kind =
+            item.kind === "mermaid" ? "mermaid"
+              : item.kind === "svg" ? "svg"
+                : lowerLabel.endsWith(".html") || lowerLabel.endsWith(".htm") || item.kind === "interactive_html" ? "html"
+                  : "markdown";
+          void createArtifactFromCode(item.content, kind, label, { open: true, origin: "manual" });
         };
 
         return (
           <div
             key={key}
-            data-testid="media-dedicated-card"
+            data-testid="media-artifact-card"
+            data-presentation="artifact"
             className="flex flex-wrap items-center gap-2.5 rounded-xl border border-border bg-surface2/60 px-3 py-2.5"
           >
             <AttachmentTypeBadge filename={label} mimeType={item.mime_type} />
             <div className="min-w-0 flex-1">
               <p className="truncate text-xs font-semibold text-fg">{item.title || label}</p>
               <p className="truncate text-[11px] text-mutedfg">
-                {item.caption || item.path || label}
+                {item.caption || previewPath || label}
                 {item.size_bytes != null ? ` · ${formatBytes(item.size_bytes)}` : ""}
               </p>
             </div>
@@ -967,7 +1018,7 @@ function AssistantMediaList({
                 </Button>
               ) : null}
               {item.content ? (
-                <Button type="button" size="xs" variant="outline" onClick={saveArtifact}>
+                <Button type="button" size="xs" variant="outline" onClick={saveToArtifactsAction}>
                   <FolderOpen className="size-3" aria-hidden="true" />
                   {t.saveToArtifacts}
                 </Button>
@@ -1057,14 +1108,14 @@ function InlineAssetCards({ assets }: { assets: WorkspaceAssetRef[] }) {
           <div
             key={asset.path}
             data-testid="inline-asset-card"
-            className="flex min-w-[240px] max-w-full flex-1 items-center gap-2.5 rounded-xl border border-border bg-surface2/60 px-3 py-2 sm:max-w-sm"
+            className="flex w-full min-w-0 max-w-full items-center gap-2.5 rounded-xl border border-border bg-surface2/60 px-3 py-2 sm:w-auto sm:min-w-[280px] sm:flex-1 sm:max-w-sm"
           >
             <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-surface">
               <AssetIcon name={asset.name} mime={asset.mime} />
             </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate text-xs font-semibold text-fg" title={asset.path}>
+            <div className="min-w-0 flex-1 basis-0">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="min-w-0 flex-1 truncate text-xs font-semibold text-fg" title={asset.path}>
                   {asset.name}
                 </span>
                 <span className="shrink-0 rounded bg-surface px-1.5 py-px font-mono text-[10px] font-medium text-mutedfg">
@@ -1563,9 +1614,8 @@ const MessageItem: FC = memo(function MessageItem() {
   const raw = actions.messageById[String(message.id)];
   const isLast = actions.isLastAssistant(String(message.id));
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
-  const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
   const assets = useMemo(
-    () => (workspaceAvailable && raw && !raw.pending ? extractReferencedWorkspaceAssets(text, raw.tool_calls, raw.attachments) : []),
+    () => (workspaceAvailable && raw ? extractReferencedWorkspaceAssets(text, raw.tool_calls, raw.attachments, raw.media) : []),
     [workspaceAvailable, raw, text],
   );
   const previewBlocks = useMemo(
@@ -1576,20 +1626,10 @@ const MessageItem: FC = memo(function MessageItem() {
     [workspaceAvailable, blocks],
   );
   const hasRenderedText = Boolean(text.trim());
-  const autoArchivedRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    if (!workspaceAvailable || !raw || raw.pending || blocks.length === 0) return;
-    for (const b of blocks) {
-      const lang = b.lang.toLowerCase();
-      if (lang !== "mermaid" && lang !== "html" && lang !== "htm") continue;
-      const sig = `${raw.id}:${lang}:${b.code.slice(0, 64)}:${b.code.length}`;
-      if (autoArchivedRef.current.has(sig)) continue;
-      autoArchivedRef.current.add(sig);
-      const kind = lang === "mermaid" ? "mermaid" : "html";
-      const title = extractDiagramTitle(b.code, kind, kind === "mermaid" ? "Diagram" : "HTML Preview");
-      void createArtifactFromCode(b.code, kind, title, { open: false, origin: "auto" });
-    }
-  }, [workspaceAvailable, raw, blocks, createArtifactFromCode]);
+  // INLINE fenced blocks render in-chat only. They are NOT auto-archived
+  // into the Artifacts Auto list — only content explicitly delivered as an
+  // artifact (presentation artifact / artifact records) enters Auto, and
+  // the explicit "Open as artifact" action below creates a manual record.
   return (
     <div className="w-full px-4 py-2">
       {raw ? <ThinkingTimeline message={raw} running={raw.pending ?? false} /> : null}
@@ -1625,7 +1665,7 @@ const MessageItem: FC = memo(function MessageItem() {
                 </p>
               ) : null}
               <p className="leading-relaxed text-fg">
-                {isManagedMode ? friendlyManagedError(raw, t) : raw.error}
+                {friendlyUsageWindowMessage(raw, t) ?? (isManagedMode ? friendlyManagedError(raw, t) : raw.error)}
               </p>
               <div className="flex flex-wrap gap-2">
                 <Button size="xs" variant="outline" onClick={() => actions.onRegenerate()}>
@@ -2578,7 +2618,9 @@ function EmptyStarterPrompts() {
 export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<ShareResult> } = {}) {
   const t = useT();
   const messages = useStore((s) => s.messages);
-  const isStreaming = useStore((s) => s.isStreaming);
+  const isStreaming = useStore((s) => selectIsPlaceStreaming(s, s.activePlace));
+  const streamingStartedAt = [...messages].reverse().find((m) => m.pending)?.started_at;
+  const streamingElapsedSec = useElapsedSeconds(streamingStartedAt, undefined, isStreaming);
   const sendMessage = useStore((s) => s.sendMessage);
   const cancelStream = useStore((s) => s.cancelStream);
   const regenerate = useStore((s) => s.regenerate);
@@ -2748,7 +2790,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
               lower.endsWith(".html") ||
               lower.endsWith(".htm") ||
               lower.endsWith(".svg")) &&
-            item.presentation !== "dedicated" &&
+            isArtifactPresentation(item) === false &&
             Boolean(item.content);
           if (isHtmlLike) {
             const k = item.id || item.path || item.handle || item.id || item.blob_ref || `${j}-${item.filename || item.title || ""}`;
@@ -2757,7 +2799,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
         }
       }
       if (keys.length < 4 && !m.pending) {
-        const refs = extractReferencedWorkspaceAssets(m.text, m.tool_calls, m.attachments);
+        const refs = extractReferencedWorkspaceAssets(m.text, m.tool_calls, m.attachments, m.media);
         for (let j = refs.length - 1; j >= 0 && keys.length < 4; j -= 1) {
           const a = refs[j];
           if (a.inlineContent && (a.ext === "HTML" || a.ext === "HTM" || a.ext === "SVG")) {
@@ -2961,6 +3003,9 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
     if (!selectedModelEntry || selectedModelEntry.supports_reasoning === false) return;
     if (selectedModelEntry.supports_reasoning !== true && !selectedModelEntry.supported_efforts?.length) return;
     const supported = effortOptionsForModel(selectedModelEntry, "");
+    // Preserve a hydrated ladder value (e.g. Max) even when this model's
+    // advertised list omits it — never silently downgrade to Medium (#7).
+    if (composerEffort && isKnownEffort(composerEffort)) return;
     if (composerEffort && supported.length > 0 && !supported.includes(composerEffort)) {
       const firstReal = supported.find((v) => v !== "off") ?? supported[0];
       syncComposerEffort(supported.includes("medium") ? "medium" : (firstReal ?? "medium"));
@@ -3014,7 +3059,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
             <Button variant="ghost" size="icon" className="min-h-11 min-w-11 sm:hidden" aria-label="Menu" onClick={() => setMobileSidebarOpen(true)}>
               <Menu className="size-5" />
             </Button>
-            <BrandSymbol size={24} className={cn("sm:hidden", isStreaming && "animate-pulse")} />
+            <BrandSymbol size={24} className="sm:hidden" />
             {activeSoul ? <span className="hidden shrink-0 sm:block"><BotAvatar soul={activeSoul} size={24} /></span> : null}
             <span className="min-w-0 truncate text-sm font-semibold text-fg" title={activeSessionTitle ?? activeSoul?.name}>
               {activeSessionTitle ?? activeSoul?.name ?? "Mono"}
@@ -3214,7 +3259,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     <EmptyStarterPrompts />
                   </div>
                 ) : (
-                  <div className="mx-auto w-full max-w-3xl py-[21px]">
+                  <div key={activePlace ?? "draft"} className="mx-auto w-full max-w-3xl py-[21px]">
                     <ThreadPrimitive.Messages components={{ Message: MessageItem }} />
                   </div>
                 )}
@@ -3477,8 +3522,8 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     </div>
                   </ComposerPrimitive.Root>
                   {isStreaming ? (
-                    <p className="mt-1.5 flex items-center gap-1 px-2 text-[11px] text-mutedfg" aria-live="polite">
-                      <Check className="size-3 animate-pulse" /> {t.streaming}
+                    <p className="mt-1.5 px-2 text-[11px] text-mutedfg" aria-live="polite">
+                      {t.thinkingLabel} · {streamingElapsedSec ?? 0}s
                     </p>
                   ) : null}
                 </div>

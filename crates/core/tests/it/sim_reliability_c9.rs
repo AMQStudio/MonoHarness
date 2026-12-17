@@ -7,7 +7,7 @@ use monoharness_core::{
     SimModelCondition, SkillBook, Store,
 };
 use monoharness_protocol::{
-    ActionId, ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
+    ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
     CapabilitySchemaHash, DomainId, EmbeddingTag, EventId, OpaquePayload, Percept, PlaceId,
     Receipt, ReceiptOutcome, TaggedEmbedding, Taint, TerminationReason, ThoughtAct, Time,
     VisibleScope,
@@ -716,9 +716,10 @@ fn tool_loop_brake_trips_on_identical_and_ping_pong_loops_and_resets_on_human_pe
         .trigger_event_id
         .unwrap();
 
-    // 1. Identical tool call: 1st & 2nd succeed, 3rd trips tool_loop_brake.
+    // 1. Identical FAILING tool call: Wave 5 guard trips only after >= 5 identical
+    // failing receipts — attempts 1..=5 dispatch, the 6th attempt is refused.
     let mut last_req = req1;
-    for attempt in 1..=3_u64 {
+    for attempt in 1..=6_u64 {
         let eff = core.step(
             Input::ModelResult {
                 request_id: last_req,
@@ -738,7 +739,7 @@ fn tool_loop_brake_trips_on_identical_and_ping_pong_loops_and_resets_on_human_pe
             &mut doors,
         )?;
         let dispatched = extract_dispatched(&eff);
-        if attempt < 3 {
+        if attempt < 6 {
             assert_eq!(dispatched.len(), 1, "attempt {attempt} should dispatch");
             let act = &dispatched[0];
             let rec_eff = core.step(
@@ -764,7 +765,7 @@ fn tool_loop_brake_trips_on_identical_and_ping_pong_loops_and_resets_on_human_pe
         } else {
             assert!(
                 dispatched.is_empty(),
-                "3rd identical call must trip tool_loop_brake and skip Effect::Dispatch"
+                "6th identical failing call must trip tool_loop_brake and skip Effect::Dispatch"
             );
             assert!(
                 core.state()
@@ -802,7 +803,8 @@ fn tool_loop_brake_trips_on_identical_and_ping_pong_loops_and_resets_on_human_pe
         .trigger_event_id
         .unwrap();
 
-    // 3. Alternating A -> B -> A -> B ping-pong: first 3 calls dispatch, 4th trips tool_loop_brake!
+    // 3. Alternating A -> B -> A -> B ping-pong with Done receipts: Wave 5 removed
+    // the successful-call brake, so ALL FOUR calls dispatch (no trip on success).
     let mut seq_req = req_reset;
     for (idx, (cap, arg)) in [
         ("shell.exec", "cargo test"),
@@ -832,7 +834,7 @@ fn tool_loop_brake_trips_on_identical_and_ping_pong_loops_and_resets_on_human_pe
             &mut doors,
         )?;
         let dispatched = extract_dispatched(&eff);
-        if idx < 3 {
+        {
             assert_eq!(dispatched.len(), 1, "ping-pong step {idx} should dispatch");
             let act = &dispatched[0];
             let rec_eff = core.step(
@@ -855,12 +857,6 @@ fn tool_loop_brake_trips_on_identical_and_ping_pong_loops_and_resets_on_human_pe
                 .unwrap()
                 .trigger_event_id
                 .unwrap();
-        } else {
-            assert!(
-                dispatched.is_empty(),
-                "4th ping-pong call (A -> B -> A -> B) must trip tool_loop_brake"
-            );
-            let _ = ActionId::new("checked");
         }
     }
 
@@ -868,7 +864,7 @@ fn tool_loop_brake_trips_on_identical_and_ping_pong_loops_and_resets_on_human_pe
 }
 
 #[test]
-fn error_doom_loop_trips_after_three_same_target_failures_and_evicted_pinned_tools_survive()
+fn error_doom_loop_trips_after_five_same_target_failures_and_evicted_pinned_tools_survive()
 -> Result<(), CoreError> {
     use monoharness_core::{CapabilityCatalogEntry, ToolSelectionBudget, select_tools_for_context};
     use monoharness_protocol::VisibleScope;
@@ -928,7 +924,7 @@ fn error_doom_loop_trips_after_three_same_target_failures_and_evicted_pinned_too
         .unwrap();
 
     // 3 different edit payloads targeting the SAME path, all failing with ERR_EDIT_FAILED:
-    for idx in 0..4 {
+    for idx in 0..6 {
         let payload = format!(r#"{{"path":"app.rs","old":"bad_{idx}","new":"good"}}"#);
         let eff = core.step(
             Input::ModelResult {
@@ -949,7 +945,7 @@ fn error_doom_loop_trips_after_three_same_target_failures_and_evicted_pinned_too
             &mut doors,
         )?;
         let dispatched = extract_dispatched(&eff);
-        if idx < 3 {
+        if idx < 5 {
             assert_eq!(dispatched.len(), 1, "attempt {idx} should dispatch");
             let rec_eff = core.step(
                 Input::Receipt(Receipt {
@@ -974,7 +970,88 @@ fn error_doom_loop_trips_after_three_same_target_failures_and_evicted_pinned_too
         } else {
             assert!(
                 dispatched.is_empty(),
-                "4th edit after 3 ERR_EDIT_FAILED on same target must trip error doom loop"
+                "6th edit after 5 ERR_EDIT_FAILED on same target must trip error doom loop"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn held_doom_loop_trips_after_five_same_target_holds() -> Result<(), CoreError> {
+    // A tool repeatedly held for approval (valve withholding) must count
+    // toward the doom-loop streak exactly like repeated failures: after 5
+    // identical held attempts on the same target, the 6th dispatch is
+    // refused by the tool_loop_brake instead of dispatching again. This is
+    // the repeated-preamble spam loop seen live (speak + held tool, every
+    // step, never braking because Held recorded nothing).
+    let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
+    let mut doors = NoopDoors;
+
+    for (cap_id, comm, pin) in [
+        ("chat.speak", true, true),
+        ("workspace.read", false, true),
+        ("workspace.edit", false, false),
+    ] {
+        core.register_capability_item(cap_entry(cap_id, comm, pin));
+    }
+
+    let req0_eff = core.step(
+        Input::Percept(Box::new(owner_percept("edit app.rs", 200))),
+        t(200),
+        &mut doors,
+    )?;
+    let mut seq_req = extract_reason_plan(&req0_eff)
+        .unwrap()
+        .trigger_event_id
+        .unwrap();
+
+    for idx in 0..6 {
+        let payload = format!(r#"{{"path":"app.rs","old":"bad_{idx}","new":"good"}}"#);
+        let eff = core.step(
+            Input::ModelResult {
+                request_id: seq_req,
+                acts: vec![ThoughtAct::Act {
+                    capability_id: CapabilityId::new("workspace.edit"),
+                    places: vec![PlaceId::new("cli:terminal")],
+                    people: vec![ActorId::new("owner")],
+                    payload: OpaquePayload::from_bytes(payload.as_bytes()),
+                    motivation: 5,
+                    confidence_0_20: 18,
+                    used_ids: vec![seq_req],
+                    expected: None,
+                    domain: None,
+                }],
+            },
+            t(300 + idx * 100),
+            &mut doors,
+        )?;
+        let dispatched = extract_dispatched(&eff);
+        if idx < 5 {
+            assert_eq!(dispatched.len(), 1, "attempt {idx} should dispatch");
+            let rec_eff = core.step(
+                Input::Receipt(Receipt {
+                    action_id: dispatched[0].action_id.clone(),
+                    capability_id: CapabilityId::new("workspace.edit"),
+                    outcome: ReceiptOutcome::Held,
+                    reason_code: Some("awaiting_approval".to_owned()),
+                    detail: Some("held for approval".to_owned()),
+                    termination_reason: Some(TerminationReason::Normal),
+                    progress: Some(0.0),
+                    delivered_units: Some(0),
+                    h_act: None,
+                    timestamp_ms: t(320 + idx * 100),
+                }),
+                t(320 + idx * 100),
+                &mut doors,
+            )?;
+            if let Some(plan) = extract_reason_plan(&rec_eff) {
+                seq_req = plan.trigger_event_id.unwrap();
+            }
+        } else {
+            assert!(
+                dispatched.is_empty(),
+                "6th edit after 5 held attempts on same target must trip the doom-loop brake"
             );
         }
     }

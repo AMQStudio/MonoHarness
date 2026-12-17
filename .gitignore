@@ -11,9 +11,9 @@ souls/
 secrets.toml
 .env
 
-# Lab run records, except published reference results
-lab/runs/*
-!lab/runs/reference/
+# Lab run records (already-tracked reference summaries remain tracked)
+lab/runs/
+lab/adapters/venv-freeze.txt
 key.txt
 
 # External benchmark datasets (fetched outside git)
@@ -34,10 +34,14 @@ training/artifacts/*.safetensors
 training/artifacts/*.pt
 training/artifacts/*.ckpt
 
-# CodeGraph & Desloppify local state
+# CodeGraph, Serena & Desloppify local state
 .codegraph/
 .codegraph-*/
 .desloppify/
+.serena/
+
+# Local deep-research scratch dumps
+docs/deep-research-report*.md
 
 # Windows WSL alternate data stream metadata
 *:Zone.Identifier

@@ -1069,6 +1069,26 @@ async fn handle_config_set(
         }
     };
 
+    // Wave 5 (#25): belt-and-braces meta strip + quiet-hours alias normalization.
+    // `human_prompt` must never reach validation/persistence, and agents commonly
+    // send bare `quiet_hours_start`/`quiet_hours_end`/`quiet_hours` keys — map them
+    // onto their canonical valve.* settings so the values actually persist.
+    let mut flattened = flattened;
+    flattened.retain(|key, _| {
+        !key.rsplit('.')
+            .next()
+            .is_some_and(|last| last.eq_ignore_ascii_case("human_prompt"))
+    });
+    for (bare, canonical) in [
+        ("quiet_hours", "valve.quiet_hours"),
+        ("quiet_hours_start", "valve.quiet_hours_start"),
+        ("quiet_hours_end", "valve.quiet_hours_end"),
+    ] {
+        if let Some(v) = flattened.remove(bare) {
+            flattened.entry(canonical.to_owned()).or_insert(v);
+        }
+    }
+
     if flattened.is_empty() {
         return refuse(
             "EMPTY_PATCH",
@@ -3988,6 +4008,27 @@ async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watch::Receiver
                 sched.label.as_deref().unwrap_or(&sched.id),
                 sched.prompt
             );
+            // Live bell (BUG-06): notify the web SSE bridge immediately so the
+            // session bell lights up in every open chat without reload.
+            owner.notify_schedule_fired(json!({
+                "type": "schedule_fired",
+                "kind": "schedule_fired",
+                "soul_id": sched.soul_id,
+                "place": sched.place,
+                "schedule_id": sched.id,
+                "label": sched.label,
+                "prompt": sched.prompt,
+                "next_due_ms": sched.next_due_ms,
+                "fired_at_ms": now_ms,
+            }));
+            owner.notify_schedule_fired(json!({
+                "type": "promise_alert",
+                "soul_id": sched.soul_id,
+                "place": sched.place,
+                "schedule_id": sched.id,
+                "label": sched.label,
+                "fired_at_ms": now_ms,
+            }));
             let _ = owner
                 .turn_submit_to_soul(&msg, None, Some(&sched.place), None, &sched.soul_id)
                 .await;
@@ -4106,12 +4147,12 @@ async fn handle_schedule_manage(
             } else if let Some(ms) = args.get("run_at_ms").and_then(Value::as_u64) {
                 ms
             } else if let Some(iso) = req_non_empty_str(&args, "run_at") {
-                match iso.parse::<jiff::Timestamp>() {
-                    Ok(ts) => u64::try_from(ts.as_millisecond()).unwrap_or(now_ms),
-                    Err(e) => {
+                match parse_schedule_run_at_ms(iso, &tz) {
+                    Ok(ms) => ms,
+                    Err(msg) => {
                         return refuse(
                             "INVALID_RUN_AT",
-                            json!({ "code": "INVALID_RUN_AT", "message": format!("invalid run_at ISO timestamp: {e}") }),
+                            json!({ "code": "INVALID_RUN_AT", "message": msg }),
                         );
                     }
                 }
@@ -4267,4 +4308,41 @@ async fn handle_subscription_info(owner: &GatewayOwner) -> (ReceiptOutcome, Opti
         "usage": usage,
         "guidance": "Subscription, plan, quota, and billing settings are strictly read-only here. Please open Account / Usage in App Mono to view billing details, change plans, or manage top-ups.",
     }))
+}
+
+/// Parses either a zoned/UTC RFC-3339 `Timestamp` (`2026-12-17T09:18:00+07:00` /
+/// `...Z`) or a naive local ISO-8601 `DateTime` (`2026-12-17T09:18:00`) in `tz`.
+fn parse_schedule_run_at_ms(iso: &str, tz: &str) -> Result<u64, String> {
+    let trimmed = iso.trim();
+    if let Ok(ts) = trimmed.parse::<jiff::Timestamp>() {
+        return u64::try_from(ts.as_millisecond())
+            .map_err(|_| format!("run_at timestamp before epoch: {trimmed}"));
+    }
+    let civil = trimmed
+        .parse::<jiff::civil::DateTime>()
+        .map_err(|e| format!("invalid run_at ISO timestamp: {e}"))?;
+    let zone = jiff::tz::TimeZone::get(tz)
+        .map_err(|e| format!("invalid timezone '{tz}' for run_at: {e}"))?;
+    let zoned = civil
+        .to_zoned(zone)
+        .map_err(|e| format!("failed to resolve local run_at '{trimmed}' in '{tz}': {e}"))?;
+    u64::try_from(zoned.timestamp().as_millisecond())
+        .map_err(|_| format!("run_at timestamp before epoch: {trimmed}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_schedule_run_at_ms;
+
+    #[test]
+    fn parse_schedule_run_at_ms_interprets_naive_local_datetime_in_soul_timezone() {
+        let with_offset =
+            parse_schedule_run_at_ms("2026-12-17T09:18:00+07:00", "Asia/Jakarta").expect("offset");
+        let naive_local =
+            parse_schedule_run_at_ms("2026-12-17T09:18:00", "Asia/Jakarta").expect("naive local");
+        let utc_equiv =
+            parse_schedule_run_at_ms("2026-12-17T02:18:00Z", "UTC").expect("utc equiv");
+        assert_eq!(with_offset, utc_equiv);
+        assert_eq!(naive_local, utc_equiv);
+    }
 }
