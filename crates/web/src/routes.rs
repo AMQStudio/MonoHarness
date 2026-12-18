@@ -5317,6 +5317,10 @@ pub async fn config_get_handler(State(s): State<AppState>, Query(q): Query<Value
             let valve = valve_projection(&s.owner, soul_config.as_ref());
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("valve".to_owned(), valve);
+                obj.insert(
+                    "web".to_owned(),
+                    json!({ "dictation": s.owner.config_snapshot().web.dictation }),
+                );
                 if let Some(stats) = stats_map.as_ref().and_then(|m| m.get(queried_soul)) {
                     inject_memory_stats(obj, stats);
                 }

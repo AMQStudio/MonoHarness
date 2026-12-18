@@ -53,3 +53,7 @@ Per-turn metrics (`turn.metrics`):
   resort (level 3), so streamed calls keep reporting usage after an HTTP 400 downgrade.
 - New operator route `GET /api/turns/metrics?since=<ms>[&soul_id=][&place=]` (NDJSON, owner auth,
   not proxied by MonoSaaS). New `PreviewEvent::ModelCall` on the preview hub.
+
+### Added
+
+- **`[web] dictation`** (default `true`): admins can hide the composer microphone (browser speech recognition, no server cost). Exposed to the web as `web.dictation` in `GET /api/config`; the mic stays visible while loading or when unknown.

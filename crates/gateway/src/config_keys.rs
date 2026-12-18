@@ -93,6 +93,7 @@ pub const CONFIG_KEYS: &[&str] = &[
     "identity.link_max_attempts",
     "identity.retroactive_merge",
     "identity.owner_escalation_guard",
+    "web.dictation",
     "plugins.<id>.display_name",
     "plugins.<id>.enabled",
     "plugins.<id>.kind",
