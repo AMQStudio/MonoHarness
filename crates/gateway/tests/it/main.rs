@@ -1,5 +1,6 @@
 mod attachment_tests;
 mod concierge_tests;
+mod fixtures;
 mod gateway_tests;
 mod governance_tests;
 mod guest_tests;

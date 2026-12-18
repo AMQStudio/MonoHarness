@@ -22,6 +22,8 @@ use monoharness_reason::{ProviderSecrets, SecretString};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::fixtures;
+
 type Seen = Arc<Mutex<Vec<(String, Vec<(String, String)>, String)>>>;
 
 const CHAT_REPLY: &str = r#"{"model":"m","choices":[{"message":{"content":"{\"acts\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":50,"total_tokens":150}}"#;
@@ -89,22 +91,29 @@ fn serve(chat: (u16, &'static str)) -> (String, Seen) {
 /// `models.toml` with one keyless provider per fake server (`base` first, optional `second`)
 /// and the aliases the tests select. Upstream ids differ from aliases on purpose.
 fn registry_text(base: &str, second: Option<&str>) -> String {
-    let provider = |id: &str, base: &str| {
-        format!(
-            "[providers.{id}]\ndialect = \"openai_chat\"\nbase_url = \"{base}/v1\"\nkeyless = true\nnested_reasoning = false\nresponse_format = true\nnamed_tool_choice = false\nparallel_tool_calls = false\nretry = {{ max_retries = 0, backoff_base_ms = 0, honor_x_should_retry = true, honor_retry_after = true }}\n"
-        )
+    let caps = "[models.CAP.capabilities]\nreasoning = true\n";
+    let model = |alias: &str, routes: &[(&str, &str)]| {
+        fixtures::model_toml(alias, routes, &caps.replace("CAP", alias))
     };
     let mut out = String::from("schema = 1\n");
-    out.push_str(&provider("one", base));
+    out.push_str(&fixtures::provider_toml(
+        "one",
+        "openai_chat",
+        &format!("{base}/v1"),
+        None,
+        "",
+        0,
+    ));
     if let Some(second) = second {
-        out.push_str(&provider("two", second));
+        out.push_str(&fixtures::provider_toml(
+            "two",
+            "openai_chat",
+            &format!("{second}/v1"),
+            None,
+            "",
+            0,
+        ));
     }
-    let model = |alias: &str, routes: &str| {
-        format!(
-            "[models.{alias}]\ndisplay_name = \"Name {alias}\"\nfamily = \"{alias}\"\nroutes = [{routes}]\n[models.{alias}.capabilities]\nreasoning = true\n"
-        )
-    };
-    let one = |upstream: &str| format!("{{ provider = \"one\", model = \"{upstream}\" }}");
     for (alias, upstream) in [
         ("alpha", "up-alpha"),
         ("beta", "up-beta"),
@@ -113,16 +122,10 @@ fn registry_text(base: &str, second: Option<&str>) -> String {
         ("model-one", "up-one"),
         ("model-two", "up-two"),
     ] {
-        out.push_str(&model(alias, &one(upstream)));
+        out.push_str(&model(alias, &[("one", upstream)]));
     }
     if second.is_some() {
-        out.push_str(&model(
-            "twin",
-            &format!(
-                "{}, {{ provider = \"two\", model = \"up-twin-b\" }}",
-                one("up-twin")
-            ),
-        ));
+        out.push_str(&model("twin", &[("one", "up-twin"), ("two", "up-twin-b")]));
     }
     out.push_str(
         "[models.old-model]\ndisplay_name = \"Old\"\nfamily = \"old\"\nretired = true\nretired_message = \"use alpha\"\nroutes = [{ provider = \"one\", model = \"up-old\" }]\n",
@@ -131,9 +134,7 @@ fn registry_text(base: &str, second: Option<&str>) -> String {
 }
 
 fn config_text(model: &str, extra: &str) -> String {
-    format!(
-        "version = 1\n[registry]\npath = \"models.toml\"\n[model]\nalias = \"{model}\"\n{extra}"
-    )
+    fixtures::config_text(model, extra)
 }
 
 fn parse_in(dir: &Path, text: &str) -> GatewayConfig {
