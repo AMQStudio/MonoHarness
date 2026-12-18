@@ -124,12 +124,16 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
 describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () => {
   describe("Appendix C #1 & #2: Streaming skeleton suppression & turn status line", () => {
     it("renders user prompt immediately without chat-loading-skeleton when streaming with loadingSessionPlace=null", () => {
+      // Freeze only Date so the elapsed counter is deterministic (5.2s -> "5s").
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-16T10:00:00.000Z"));
       const started = new Date(Date.now() - 5200).toISOString();
       useStore.setState({
         isStreaming: true,

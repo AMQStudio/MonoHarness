@@ -310,12 +310,19 @@ export async function expectLiveEqualsReload(page: Page, backend: TapeBackend): 
   const liveParts = await snapshotParts(page);
   await page.reload();
   await expect(page.getByTestId("ordered-turn-parts").first()).toBeVisible();
-  await expect.poll(() => threadOutline(page).then((o) => o.length)).toBeGreaterThanOrEqual(Math.min(live.length, 1));
-  const reloaded = await threadOutline(page);
+  // Wait on state, not a single early sample: poll until the rebuilt DOM stops changing
+  // (or matches live); a mismatch still fails on the explicit assertions below.
+  let reloaded: string[] = [];
+  let reloadedParts: string[] = [];
+  await expect.poll(async () => {
+    reloaded = await threadOutline(page);
+    reloadedParts = await snapshotParts(page);
+    return JSON.stringify([reloaded, reloadedParts]) === JSON.stringify([live, liveParts]);
+  }, { timeout: 10_000 }).toBe(true).catch(() => undefined);
   const outlinePath = test.info().outputPath("thread-outline.json");
   writeFileSync(outlinePath, JSON.stringify({ live, reloaded }, null, 2));
   await test.info().attach("thread-outline.json", { path: outlinePath, contentType: "application/json" });
-  expect(await snapshotParts(page), "part ids/kinds/statuses differ after reload (live != reload)").toEqual(liveParts);
+  expect(reloadedParts, "part ids/kinds/statuses differ after reload (live != reload)").toEqual(liveParts);
   expect(reloaded, "live DOM differs from DOM after reload (live != reload)").toEqual(live);
 }
 
@@ -348,7 +355,37 @@ export async function checkA11y(page: Page, testInfo: TestInfo): Promise<void> {
 }
 
 /** Visual baseline of the viewport; only live-clock text (wait timer, timestamps) is masked. */
+/**
+ * Resolves once webfonts are loaded and the layout signature (iframe heights,
+ * thread scroll offset/height) has been unchanged for a quiet window. Sandboxed
+ * auto-resize iframes post their height from load + 60ms + 250ms timers and
+ * ResizeObserver, so a shot taken earlier can catch a mid-resize frame.
+ */
+export async function waitForLayoutSettled(page: Page, quietMs = 400): Promise<void> {
+  await page.evaluate(async (quiet) => {
+    await document.fonts.ready;
+    const signature = () => {
+      const frames = Array.from(document.querySelectorAll("iframe")).map((f) => Math.round(f.getBoundingClientRect().height));
+      const thread = document.querySelector<HTMLElement>("[data-testid=chat-thread]");
+      const scroller = thread?.closest<HTMLElement>("[data-testid=chat-scroll], [data-scroll-container]") ?? thread;
+      return JSON.stringify([frames, scroller?.scrollTop ?? 0, scroller?.scrollHeight ?? 0, document.documentElement.scrollHeight]);
+    };
+    let last = signature();
+    let since = performance.now();
+    await new Promise<void>((resolve) => {
+      const tick = () => {
+        const now = signature();
+        if (now !== last) { last = now; since = performance.now(); }
+        if (performance.now() - since >= quiet) resolve();
+        else requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+  }, quietMs);
+}
+
 export async function expectScreenshot(page: Page, name: string): Promise<void> {
+  await waitForLayoutSettled(page);
   await expect(page).toHaveScreenshot(`${name}.png`, {
     mask: [
       page.getByTestId("waiting-elapsed"),
