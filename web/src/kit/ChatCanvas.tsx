@@ -29,8 +29,8 @@ import { InlineDiagram, SandboxedHtmlPreview } from "./InlineDiagram";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { SchedulesButton } from "./SchedulesMenu";
 import { MessageToolbar, OrderedTurnThought, SourcePills, useElapsedSeconds, useIsMobileViewport } from "./ThinkingTimeline";
-import { activeTurnTasks, isTurnActive, isTurnHalted, headerMode, isVisibleSpeech, segments, questionOf } from "../lib/turnParts";
-import { LinkedArtifactCard, TurnTaskCard, ActivityGroup } from "./TurnActivity";
+import { activeTurnTasks, changedFiles, isTurnActive, isTurnHalted, headerMode, isVisibleSpeech, segments, questionOf } from "../lib/turnParts";
+import { LinkedArtifactCard, TurnTaskCard, ActivityGroup, TurnChangesCard } from "./TurnActivity";
 import { ModelSelect, formatProviderName, type ModelGroupOption } from "./ProviderBrand";
 import { useMonoApi } from "./MonoClientProvider";
 import { APPROVAL_PRESETS, detectPreset, type ApprovalPreset } from "./approvalMode";
@@ -704,7 +704,7 @@ function DeliveredHtml({ src, title }: { src: string; title: string }) {
       .catch(() => undefined);
     return () => controller.abort();
   }, [src]);
-  return code ? <SandboxedHtmlPreview title={title} code={code} autoResize /> : null;
+  return code ? <SandboxedHtmlPreview title={title} code={code} autoResize fitContent /> : null;
 }
 
 function AssistantMediaList({
@@ -878,15 +878,15 @@ function AssistantMediaList({
           : saveToArtifactsAction;
 
         return (
-          <div key={key} className="space-y-2">
-          {mermaid && item.content && <InlineDiagram kind="mermaid" code={item.content} compactHeader />}
+          <div key={key} className="overflow-hidden rounded-xl border border-border">
+          {mermaid && item.content && <div className="px-3"><InlineDiagram kind="mermaid" code={item.content} compactHeader /></div>}
           {isHtml && (item.content
-            ? <SandboxedHtmlPreview autoResize title={label} code={item.content} />
+            ? <SandboxedHtmlPreview autoResize fitContent title={label} code={item.content} />
             : previewSrc && <DeliveredHtml key={previewSrc} src={previewSrc} title={label} />)}
           <div
             data-testid="media-artifact-card"
             data-presentation="artifact"
-            className="flex flex-wrap items-center gap-2.5 rounded-xl border border-border bg-surface2/60 px-3 py-2.5"
+            className="flex flex-wrap items-center gap-2.5 border-t border-border bg-surface2/60 px-3 py-2.5 first:border-t-0"
           >
             <AttachmentTypeBadge filename={label} mimeType={item.mime_type} />
             <div className="min-w-0 flex-1">
@@ -1507,7 +1507,7 @@ function OrderedAssistantParts({
           <span data-testid="streaming-caret" aria-hidden="true" className="mono-streaming-caret" />
         </div>
       ) : null}
-      {showStatus ? <OrderedTurnThought message={message} /> : null}
+      {showStatus ? <OrderedTurnThought message={message} /> : <TurnChangesCard paths={changedFiles(parts)} />}
     </div>
   );
 }

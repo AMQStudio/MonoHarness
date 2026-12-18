@@ -96,16 +96,20 @@ export const SandboxedHtmlPreview = memo(function SandboxedHtmlPreview({
   title,
   code,
   autoResize = false,
+  fitContent = false,
   testId = "inline-html-iframe",
   className,
 }: {
   title: string;
   code: string;
   autoResize?: boolean;
+  /** Hug short content (framed artifact cards) instead of the 160px diagram floor. */
+  fitContent?: boolean;
   testId?: string;
   className?: string;
 }) {
   const dark = useIsDark();
+  const floor = fitContent ? 48 : 160;
   const [frameHeight, setFrameHeight] = useState(240);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const reactId = useId();
@@ -118,12 +122,12 @@ export const SandboxedHtmlPreview = memo(function SandboxedHtmlPreview({
       if (!iframeRef.current?.contentWindow || ev.source !== iframeRef.current.contentWindow) return;
       const d = ev.data as { type?: string; id?: string; height?: number } | null;
       if (d?.type === "mono:diagram_height" && d.id === frameId && typeof d.height === "number" && Number.isFinite(d.height)) {
-        setFrameHeight(Math.min(560, Math.max(160, Math.ceil(d.height) + 8)));
+        setFrameHeight(Math.min(560, Math.max(floor, Math.ceil(d.height) + 8)));
       }
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
-  }, [autoResize, frameId]);
+  }, [autoResize, frameId, floor]);
 
   const srcDoc = useMemo(
     () => buildSandboxedHtmlDoc(code, frameId, dark, autoResize),
@@ -139,7 +143,7 @@ export const SandboxedHtmlPreview = memo(function SandboxedHtmlPreview({
       loading="lazy"
       referrerPolicy="no-referrer"
       srcDoc={srcDoc}
-      style={autoResize ? { height: frameHeight, minHeight: 160 } : undefined}
+      style={autoResize ? { height: frameHeight, minHeight: floor } : undefined}
       className={cn("block w-full border-0 bg-canvas", className)}
     />
   );

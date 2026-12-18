@@ -382,3 +382,26 @@ export function headerMode(segs: readonly TurnSegment[]): "single" | "per-segmen
 export function mediaOf(parts: readonly TurnPart[]): MediaDeliveryItem[] {
   return parts.flatMap((p) => (p.kind === "media" ? p.items : []));
 }
+
+// --------------------------------------------------------------------------- changed files
+
+const WRITE_VERBS = new Set(["write", "edit", "patch", "create", "save", "append", "replace", "update"]);
+
+function pathField(value: unknown): string | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { path, file_path: filePath } = value as { path?: unknown; file_path?: unknown };
+  const candidate = typeof path === "string" ? path : filePath;
+  return typeof candidate === "string" && candidate.trim() && !candidate.endsWith("/") ? candidate.trim() : undefined;
+}
+
+/** Files a turn created or modified: successful write-like tool calls that carry a path, first-seen order. */
+export function changedFiles(parts: readonly TurnPart[]): string[] {
+  const out = new Set<string>();
+  for (const p of parts) {
+    if (p.kind !== "tool" || p.state !== "completed" || p.is_error) continue;
+    if (!p.name.toLowerCase().split(/[._-]/).some((verb) => WRITE_VERBS.has(verb))) continue;
+    const path = pathField(p.args) ?? pathField(p.result);
+    if (path) out.add(path);
+  }
+  return [...out];
+}

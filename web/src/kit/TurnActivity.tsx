@@ -482,11 +482,11 @@ export function LinkedArtifactCard({ artifact }: { artifact: Extract<TurnPart, {
   const binary = mime.startsWith("video/") || (mime.startsWith("image/") && mime !== "image/svg+xml");
   const url = content && (binary ? `data:${mime};base64,${content}` : `data:text/plain;charset=utf-8,${encodeURIComponent(content)}`);
   const t = DICTS[useStore((s) => s.resolvedLocale)];
-  return <>
+  return <div className="overflow-hidden rounded-xl border border-border">
     {inline?.eligible && content && url && (binary
       ? mime.startsWith("video/") ? <video controls preload="metadata" className="max-h-80" src={url} /> : <img loading="lazy" className="max-h-80" alt={title} src={url} />
-      : <SandboxedHtmlPreview autoResize title={title} code={content} />)}
-    <div data-testid="linked-artifact-card" data-artifact-id={id} className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface2/40 px-3 py-2 text-xs">
+      : <SandboxedHtmlPreview autoResize fitContent title={title} code={content} />)}
+    <div data-testid="linked-artifact-card" data-artifact-id={id} className="flex flex-wrap items-center gap-2 border-t border-border bg-surface2/40 px-3 py-2 text-xs first:border-t-0">
       <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />
       <span className="min-w-0 flex-1 break-words font-semibold text-fg">{artifact.title || t.artifacts}</span>
       <Button type="button" size="xs" variant="outline" disabled={!content} onClick={() => {
@@ -496,5 +496,27 @@ export function LinkedArtifactCard({ artifact }: { artifact: Extract<TurnPart, {
       </Button>
       {url && <a href={url} download={revision?.entry_file || loaded?.entry_file || title}>{t.download}</a>}
     </div>
-  </>;
+  </div>;
+}
+
+/** Compact per-turn summary of files the agent wrote; each name opens the existing file preview. */
+export function TurnChangesCard({ paths }: { paths: readonly string[] }) {
+  const t = DICTS[useStore((s) => s.resolvedLocale)];
+  const openPreview = useStore((s) => s.openWorkspaceFilePreview);
+  if (paths.length === 0) return null;
+  return (
+    <div role="group" aria-label={t.changedFilesTitle} data-testid="turn-changes-card" className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-surface2/40 px-3 py-1.5 text-xs leading-4">
+      <span className="font-semibold text-fg">{t.changedFilesTitle}</span>
+      <span className="tabular-nums text-mutedfg">{paths.length}</span>
+      {paths.map((path) => {
+        const name = path.slice(path.lastIndexOf("/") + 1);
+        return (
+          <button key={path} type="button" title={path} data-testid="turn-changes-file" onClick={() => openPreview({ path, name })} className="inline-flex h-5 min-w-0 items-center gap-1 rounded-md px-1.5 leading-4 text-fg2 hover:bg-surface2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <FileText className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="block truncate">{name}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
 }
