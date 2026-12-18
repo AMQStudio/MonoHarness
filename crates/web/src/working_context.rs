@@ -26,6 +26,7 @@ const MAX_PRUNE_PASSES_PER_TURN: usize = 64;
 pub enum WorkingTaskStatus {
     Pending,
     InProgress,
+    Blocked,
     Completed,
     Failed,
 }
@@ -166,6 +167,20 @@ impl PendingQuestionRegistry {
         (item, rx)
     }
 
+    pub fn register_card(&self, soul: &str, place: &str, turn_id: &str, item: TurnQuestionItem) {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries.retain(|_, entry| !entry.item.answered && !entry.item.dismissed);
+        entries
+            .entry(item.id.clone())
+            .or_insert_with(|| PendingQuestionEntry {
+                soul_id: soul.to_owned(),
+                place: place.to_owned(),
+                turn_id: turn_id.to_owned(),
+                item,
+                waiter: None,
+            });
+    }
+
     pub fn reply(&self, id: &str, answers: Vec<String>) -> Option<ResolvedQuestionRecord> {
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let entry = guard.get_mut(id)?;
@@ -223,6 +238,24 @@ impl PendingQuestionRegistry {
             continuation_text,
             had_waiter,
         })
+    }
+
+    /// Marks every open question belonging to `turn_id` dismissed (user Stop).
+    /// Returns the affected items so the caller can publish their resolved parts.
+    pub fn cancel_for_turn(&self, turn_id: &str) -> Vec<TurnQuestionItem> {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        for entry in guard.values_mut() {
+            if entry.turn_id == turn_id && !entry.item.answered && !entry.item.dismissed {
+                entry.item.dismissed = true;
+                entry.item.answers = Some(Vec::new());
+                if let Some(tx) = entry.waiter.take() {
+                    let _ = tx.send(QuestionOutcome::Dismissed);
+                }
+                out.push(entry.item.clone());
+            }
+        }
+        out
     }
 
     #[must_use]
@@ -309,7 +342,8 @@ impl WorkingContext {
         }
         self.prune_passes += 1;
         self.spilled_action_ids.insert(action_id.to_owned());
-        let res = truncate_with_spillover(data_dir, turn_id, action_id, cap_id, raw_output, max_bytes);
+        let res =
+            truncate_with_spillover(data_dir, turn_id, action_id, cap_id, raw_output, max_bytes);
         if let Some(ref handle) = res.spill_ref {
             self.spilled_handles.push(handle.clone());
         }
@@ -553,13 +587,27 @@ mod tests {
         let mut wc = WorkingContext::default();
         let raw = "x".repeat(4096);
 
-        let first = wc.spill_tool_output(dir.path(), "turn-g", "act-1", "workspace.run", &raw, Some(512));
+        let first = wc.spill_tool_output(
+            dir.path(),
+            "turn-g",
+            "act-1",
+            "workspace.run",
+            &raw,
+            Some(512),
+        );
         assert!(first.truncated);
         assert!(first.spill_ref.is_some());
         assert_eq!(wc.prune_passes, 1);
 
         // Same action_id is never re-spilled or counted as another pruning pass.
-        let second = wc.spill_tool_output(dir.path(), "turn-g", "act-1", "workspace.run", &raw, Some(512));
+        let second = wc.spill_tool_output(
+            dir.path(),
+            "turn-g",
+            "act-1",
+            "workspace.run",
+            &raw,
+            Some(512),
+        );
         assert!(second.truncated);
         assert!(second.spill_ref.is_none());
         assert!(second.text.contains("OUTPUT PRUNE GUARD"));
@@ -568,7 +616,8 @@ mod tests {
         // Exceeding MAX_PRUNE_PASSES_PER_TURN stays bounded without disk loops.
         for idx in 2..=(MAX_PRUNE_PASSES_PER_TURN + 5) {
             let aid = format!("act-{idx}");
-            let r = wc.spill_tool_output(dir.path(), "turn-g", &aid, "workspace.run", &raw, Some(512));
+            let r =
+                wc.spill_tool_output(dir.path(), "turn-g", &aid, "workspace.run", &raw, Some(512));
             assert!(r.truncated);
         }
         assert_eq!(wc.prune_passes, MAX_PRUNE_PASSES_PER_TURN);

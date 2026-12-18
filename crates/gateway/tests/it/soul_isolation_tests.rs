@@ -28,6 +28,8 @@ use monoharness_valve::{default_test_approval_mac_key, sign_approval_resolution}
 use serde_json::json;
 use tempfile::TempDir;
 
+use crate::fake_plugin_bin;
+
 fn soul_store_events(dir: &std::path::Path, sid: &str) -> Vec<EventRecord> {
     let store = SegmentedStore::open(StoreConfig::new(dir.join("souls").join(sid)))
         .expect("open soul store");
@@ -994,19 +996,6 @@ impl ModelProvider for ActOnMarkerProvider {
         }])
         .invoke(request)
     }
-}
-
-fn fake_plugin_bin() -> std::path::PathBuf {
-    let target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .parent()
-        .expect("target dir");
-    for profile in ["debug", "release"] {
-        let bin = target.join(profile).join("examples").join("fake_plugin");
-        if bin.exists() {
-            return bin;
-        }
-    }
-    panic!("fake_plugin example not built under {}", target.display());
 }
 
 /// §13.4: a soul's plugin config spawns its own instance (bound body id,

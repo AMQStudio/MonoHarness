@@ -399,14 +399,21 @@ pub enum PreviewEvent {
 struct HubInner {
     place: String,
     next: AtomicU64,
-    subs: Mutex<Vec<(u64, mpsc::Sender<PreviewEvent>)>>,
-    eligible: Mutex<HashMap<u64, String>>,
+    subs: Mutex<Vec<Subscriber>>,
+    eligible: Mutex<HashMap<(u64, Option<String>), String>>,
+}
+
+struct Subscriber {
+    id: u64,
+    place: Option<String>,
+    sender: mpsc::Sender<PreviewEvent>,
 }
 
 /// Subscriptions and eligibility of draft previews (cheap to clone, shared).
 #[derive(Clone)]
 pub struct PreviewHub {
     inner: Arc<HubInner>,
+    publication_place: Option<String>,
 }
 
 impl std::fmt::Debug for PreviewHub {
@@ -462,6 +469,7 @@ impl PreviewHub {
                 subs: Mutex::new(Vec::new()),
                 eligible: Mutex::new(HashMap::new()),
             }),
+            publication_place: None,
         }
     }
 
@@ -486,12 +494,33 @@ impl PreviewHub {
     /// Adds a subscriber.
     #[must_use]
     pub fn subscribe(&self) -> PreviewSubscription {
+        self.subscribe_inner(None)
+    }
+
+    /// Listen only to preview activity for this conversation place.
+    #[must_use]
+    pub fn subscribe_for_place(&self, place: &str) -> PreviewSubscription {
+        self.subscribe_inner(Some(place.to_owned()))
+    }
+
+    pub(crate) fn publisher_for_place(&self, place: &str) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            publication_place: Some(place.to_owned()),
+        }
+    }
+
+    fn subscribe_inner(&self, place: Option<String>) -> PreviewSubscription {
         let id = self.inner.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(DEFAULT_BOUNDED_QUEUE_CAP);
         self.inner
             .subs
             .lock_unpoisoned("preview subs lock")
-            .push((id, tx));
+            .push(Subscriber {
+                id,
+                place,
+                sender: tx,
+            });
         PreviewSubscription {
             id,
             hub: self.clone(),
@@ -504,34 +533,54 @@ impl PreviewHub {
         self.inner
             .subs
             .lock_unpoisoned("preview subs lock")
-            .retain(|(sid, _)| *sid != id);
+            .retain(|subscriber| subscriber.id != id);
     }
 
     /// Marks a model request as allowed to stream at `place` (called when it is prepared
     /// for the preview hub place or a `web:` place).
     pub fn mark_eligible(&self, request_id: u64, place: &str) {
+        self.mark_eligible_for(request_id, None, place);
+    }
+
+    pub(crate) fn mark_eligible_for(
+        &self,
+        request_id: u64,
+        conversation: Option<String>,
+        place: &str,
+    ) {
         let mut map = self.inner.eligible.lock_unpoisoned("preview eligible lock");
         if map.len() > 256 {
             map.clear();
         }
-        map.insert(request_id, place.to_owned());
+        map.insert((request_id, conversation), place.to_owned());
     }
 
     /// Consumes the eligibility of `request_id`, returning its stored place.
     #[must_use]
     pub fn take_eligible(&self, request_id: u64) -> Option<String> {
+        self.take_eligible_for(request_id, None)
+    }
+
+    pub(crate) fn take_eligible_for(
+        &self,
+        request_id: u64,
+        conversation: Option<String>,
+    ) -> Option<String> {
         self.inner
             .eligible
             .lock_unpoisoned("preview eligible lock")
-            .remove(&request_id)
+            .remove(&(request_id, conversation))
     }
 
     /// Sends a notification to every subscriber.
     pub fn publish(&self, event: &PreviewEvent) {
         let mut subs = self.inner.subs.lock_unpoisoned("preview subs lock");
-        subs.retain(|(_, tx)| {
+        subs.retain(|subscriber| {
+            if subscriber.place.is_some() && subscriber.place != self.publication_place {
+                return !subscriber.sender.is_closed();
+            }
             !matches!(
-                try_send_bounded(tx, event.clone(), "gateway.preview"),
+                try_send_bounded(&subscriber.sender, event.clone(), "gateway.preview"),
                 BoundedSendOutcome::Closed
             )
         });

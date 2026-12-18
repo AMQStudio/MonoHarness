@@ -1529,10 +1529,26 @@ mod tests {
 
         let telegram = catalog.find_entry("telegram").expect("telegram entry");
         assert_eq!(telegram.publisher, "MonoHarness");
-        assert!(telegram.icon_svg.as_deref().is_some_and(|s| s.contains("<svg")));
+        assert!(
+            telegram
+                .icon_svg
+                .as_deref()
+                .is_some_and(|s| s.contains("<svg"))
+        );
         let whatsapp = catalog.find_entry("whatsapp").expect("whatsapp entry");
-        assert!(whatsapp.icon_svg.as_deref().is_some_and(|s| s.contains("<svg")));
-        for id in ["telegram", "whatsapp", "web-search", "workspace", "mcp-bridge"] {
+        assert!(
+            whatsapp
+                .icon_svg
+                .as_deref()
+                .is_some_and(|s| s.contains("<svg"))
+        );
+        for id in [
+            "telegram",
+            "whatsapp",
+            "web-search",
+            "workspace",
+            "mcp-bridge",
+        ] {
             let svg = official_plugin_icon_svg(id).expect("synced official icon_svg");
             assert!(crate::plugins::validate_icon_svg(svg).is_ok());
         }

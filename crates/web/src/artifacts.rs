@@ -506,7 +506,11 @@ pub fn derive_session_title(raw_text: &str) -> Option<String> {
         .collect();
     let first_raw = cleaned_lines.first()?.trim();
     let topic = strip_title_noise(first_raw);
-    let first = if topic.is_empty() { first_raw } else { topic.as_str() };
+    let first = if topic.is_empty() {
+        first_raw
+    } else {
+        topic.as_str()
+    };
     if first.is_empty() {
         return None;
     }

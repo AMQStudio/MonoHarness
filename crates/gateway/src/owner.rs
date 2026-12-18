@@ -535,13 +535,17 @@ impl GatewayOwner {
 
     /// Registers the live `soul_created` notification hook (web SSE bridge).
     pub fn set_soul_created_hook(&self, hook: OwnerLiveHook) {
-        *self.soul_created_hook.lock_unpoisoned("soul created hook lock") = Some(hook);
+        *self
+            .soul_created_hook
+            .lock_unpoisoned("soul created hook lock") = Some(hook);
     }
 
     /// Registers the live `schedule_fired` / `promise_alert` notification hook
     /// (web SSE bridge) invoked by the concierge schedule pump when a job comes due.
     pub fn set_schedule_fired_hook(&self, hook: OwnerLiveHook) {
-        *self.schedule_fired_hook.lock_unpoisoned("schedule fired hook lock") = Some(hook);
+        *self
+            .schedule_fired_hook
+            .lock_unpoisoned("schedule fired hook lock") = Some(hook);
     }
 
     /// Emits a live schedule-due notification to the registered web hook, if any.
@@ -1158,6 +1162,39 @@ impl GatewayOwner {
         text: &str,
         attachment_handle_ids: &[String],
     ) -> Result<Value, AdminError> {
+        self.chat_turn_submit_inner(soul_id, place, text, attachment_handle_ids, None)
+            .await
+    }
+
+    /// Submits or resumes a client-correlated conversation turn.
+    pub async fn chat_turn_submit_with_id(
+        &self,
+        soul_id: &str,
+        place: &str,
+        text: &str,
+        attachment_handle_ids: &[String],
+        turn_id: &str,
+    ) -> Result<Value, AdminError> {
+        if !turn_id.starts_with("turn-")
+            || turn_id.len() > 128
+            || !turn_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(AdminError::invalid_params("invalid turn identifier"));
+        }
+        self.chat_turn_submit_inner(soul_id, place, text, attachment_handle_ids, Some(turn_id))
+            .await
+    }
+
+    async fn chat_turn_submit_inner(
+        &self,
+        soul_id: &str,
+        place: &str,
+        text: &str,
+        attachment_handle_ids: &[String],
+        turn_id: Option<&str>,
+    ) -> Result<Value, AdminError> {
         self.require_soul_known(Some(soul_id))?;
         if !valid_chat_place_id(place) {
             return Err(AdminError::invalid_params(format!(
@@ -1226,6 +1263,7 @@ impl GatewayOwner {
         percept.addressees = vec![target];
         percept.length = Some(text.len() as u64);
         percept.attachments = handles;
+        percept.correlation_id = turn_id.map(monoharness_protocol::CorrelationId::new);
         self.turn_submit_percept_to_soul(percept, soul_id).await
     }
 
@@ -1406,8 +1444,7 @@ impl GatewayOwner {
     /// Creates a new `<data_dir>/[souls/<id>/]skills/<slug>/SKILL.md` entry.
     pub fn skills_create(&self, params: &Value) -> Result<Value, AdminError> {
         let now_ms = self.handle.clock().now().as_millis();
-        let skill =
-            crate::skills::upsert_custom_skill(&self.data_dir, None, params, true, now_ms)?;
+        let skill = crate::skills::upsert_custom_skill(&self.data_dir, None, params, true, now_ms)?;
         Ok(json!({ "ok": true, "skill": skill }))
     }
 
@@ -1436,7 +1473,9 @@ impl GatewayOwner {
                     s.slug == slug
                         && plugin_id.is_none_or(|pid| s.plugin_id.as_deref() == Some(pid))
                 })
-                .ok_or_else(|| AdminError::invalid_params(format!("plugin skill '{slug}' not found")))?;
+                .ok_or_else(|| {
+                    AdminError::invalid_params(format!("plugin skill '{slug}' not found"))
+                })?;
             return Ok(json!({ "ok": true, "skill": updated }));
         }
         let now_ms = self.handle.clock().now().as_millis();
@@ -1691,9 +1730,7 @@ impl GatewayOwner {
         if title.is_none() {
             self.runlog.warn(
                 "title",
-                &format!(
-                    "generate_short_title empty title after retry soul={sid} model={model}"
-                ),
+                &format!("generate_short_title empty title after retry soul={sid} model={model}"),
             );
         }
         title
@@ -4075,7 +4112,9 @@ impl GatewayOwner {
                 let icon_svg = self
                     .plugin_visual_metadata(&p.id, &[])
                     .icon_svg
-                    .or_else(|| crate::marketplace::official_plugin_icon_svg(&p.id).map(ToOwned::to_owned));
+                    .or_else(|| {
+                        crate::marketplace::official_plugin_icon_svg(&p.id).map(ToOwned::to_owned)
+                    });
                 Some(json!({
                     "id": p.id,
                     "display_name": p.display_name,
@@ -4202,9 +4241,7 @@ impl GatewayOwner {
         preset_opt: Option<&crate::plugin_presets::PluginPreset>,
         explicit_enabled: Option<bool>,
     ) -> Result<(bool, ReloadReport), AdminError> {
-        let kind = preset_opt
-            .map(|p| p.kind.as_str())
-            .unwrap_or("capability");
+        let kind = preset_opt.map(|p| p.kind.as_str()).unwrap_or("capability");
         let args = preset_opt
             .map(|p| p.default_args.clone())
             .unwrap_or_default();
@@ -4214,8 +4251,7 @@ impl GatewayOwner {
         let opt_deps = preset_opt
             .map(|p| p.optional_dependencies.clone())
             .unwrap_or_default();
-        let needs_setup =
-            preset_opt.is_some_and(|p| p.needs_pairing || !p.secret_hints.is_empty());
+        let needs_setup = preset_opt.is_some_and(|p| p.needs_pairing || !p.secret_hints.is_empty());
         let existing_enabled = self
             .config_snapshot()
             .plugins
@@ -4552,6 +4588,26 @@ impl GatewayOwner {
             self.runlog.info("turn", "turn cancelled by owner");
         }
         Ok(json!({ "cancelled": n > 0 }))
+    }
+
+    /// Marks the logical turn `turn_id` terminal in Core (user Stop / regenerate),
+    /// so parked approvals/questions/background jobs cannot wake it later.
+    pub async fn turn_cancel_by_id(
+        &self,
+        soul_id: &str,
+        turn_id: &str,
+    ) -> Result<Value, AdminError> {
+        self.require_soul_known(Some(soul_id))?;
+        if !turn_id.starts_with("turn-") {
+            return Err(AdminError::invalid_params("invalid turn identifier"));
+        }
+        let correlation_id = monoharness_protocol::CorrelationId::new(turn_id);
+        let outcome = self
+            .handle
+            .submit_and_wait_to_soul(soul_id, Input::CancelTurn { correlation_id })
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))?;
+        Ok(json!({ "ok": true, "effects_spawned": outcome.effects_spawned }))
     }
 
     /// `turn.cancel`: `{"cancelled": true|false}`.

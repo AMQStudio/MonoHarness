@@ -3,6 +3,7 @@
 pub(crate) mod actions;
 pub(crate) mod context_emit;
 pub(crate) mod inbound;
+pub(crate) mod logical;
 pub(crate) mod open;
 pub(crate) mod receipts;
 pub(crate) mod sleep_and_beliefs;

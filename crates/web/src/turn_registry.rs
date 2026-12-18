@@ -25,15 +25,14 @@ const GLOBAL_CHANNEL_CAPACITY: usize = 256;
 const TRACES_FILENAME: &str = "web_turn_traces.json";
 
 const KNOWN_DOT_EXTENSIONS_OR_TLDS: &[&str] = &[
-    "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts",
-    "rs", "py", "go", "rb", "java", "c", "cpp", "h", "hpp", "cs", "php", "swift", "kt",
-    "md", "mdx", "txt", "json", "jsonc", "toml", "yaml", "yml", "xml", "csv", "tsv", "sql", "sh", "bash", "zsh",
-    "html", "htm", "css", "scss", "sass", "less", "svg", "vue", "svelte", "astro",
-    "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico",
-    "mp4", "webm", "mov", "m4v", "mp3", "wav", "ogg", "m4a", "flac", "aac",
-    "pdf", "doc", "docx", "xls", "xlsx", "ods", "ppt", "pptx",
-    "obj", "stl", "gltf", "glb", "zip", "tar", "gz", "wasm", "lock", "log", "env", "ini", "conf",
-    "com", "net", "org", "io", "dev", "ai", "app", "edu", "gov", "co", "uk", "de", "id", "xyz",
+    "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "rs", "py", "go", "rb", "java", "c",
+    "cpp", "h", "hpp", "cs", "php", "swift", "kt", "md", "mdx", "txt", "json", "jsonc", "toml",
+    "yaml", "yml", "xml", "csv", "tsv", "sql", "sh", "bash", "zsh", "html", "htm", "css", "scss",
+    "sass", "less", "svg", "vue", "svelte", "astro", "png", "jpg", "jpeg", "gif", "webp", "avif",
+    "bmp", "ico", "mp4", "webm", "mov", "m4v", "mp3", "wav", "ogg", "m4a", "flac", "aac", "pdf",
+    "doc", "docx", "xls", "xlsx", "ods", "ppt", "pptx", "obj", "stl", "gltf", "glb", "zip", "tar",
+    "gz", "wasm", "lock", "log", "env", "ini", "conf", "com", "net", "org", "io", "dev", "ai",
+    "app", "edu", "gov", "co", "uk", "de", "id", "xyz",
 ];
 
 fn trailing_non_ws_token(text: &str) -> &str {
@@ -118,7 +117,10 @@ pub fn build_turn_steps(
     let mut reasoning_by_mark: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for (i, chunk) in chunks.iter().enumerate() {
         let mark = marks.get(i).copied().unwrap_or(0).min(tool_calls.len());
-        reasoning_by_mark.entry(mark).or_default().push(chunk.clone());
+        reasoning_by_mark
+            .entry(mark)
+            .or_default()
+            .push(chunk.clone());
     }
     let mut steps = Vec::new();
     // Step boundaries are the distinct marks in arrival order, plus a trailing step
@@ -130,7 +132,11 @@ pub fn build_turn_steps(
     boundaries.sort_unstable();
     boundaries.dedup();
     for (step_idx, mark) in boundaries.iter().enumerate() {
-        let prev = if step_idx == 0 { 0 } else { boundaries[step_idx - 1] };
+        let prev = if step_idx == 0 {
+            0
+        } else {
+            boundaries[step_idx - 1]
+        };
         let ids: Vec<String> = tool_calls[prev.min(*mark)..*mark.min(&tool_calls.len())]
             .iter()
             .map(|tc| tc.id.clone())
@@ -209,6 +215,8 @@ pub struct TurnStep {
 /// stored atomically in `<data_dir>/web_turn_traces.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TurnTrace {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Value>,
     pub turn_id: String,
     pub user_text: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -259,6 +267,13 @@ pub struct TurnPhase {
 
 #[derive(Debug, Clone)]
 pub enum TurnEvent {
+    Started {
+        turn_id: String,
+    },
+    Part {
+        turn_id: String,
+        part: Value,
+    },
     SessionTitle {
         place: String,
         title: String,
@@ -333,6 +348,14 @@ pub enum TurnEvent {
 impl TurnEvent {
     pub fn to_sse_event(&self) -> Event {
         match self {
+            Self::Started { turn_id } => sse_event(
+                "turn_started",
+                &json!({"type":"turn_started", "turn_id":turn_id}),
+            ),
+            Self::Part { turn_id, part } => sse_event(
+                "turn_part",
+                &json!({"type":"turn_part", "turn_id":turn_id,"part":part}),
+            ),
             Self::SessionTitle { place, title } => sse_event(
                 "session_title",
                 &json!({ "type": "session_title", "place": place, "title": title }),
@@ -504,6 +527,8 @@ pub struct TurnSnapshot {
 }
 
 struct TurnRecord {
+    ordered: bool,
+    parts: Vec<Value>,
     turn_id: String,
     soul_id: String,
     place: String,
@@ -527,7 +552,125 @@ struct TurnRecord {
     tx: broadcast::Sender<TurnEvent>,
 }
 
+fn part_is_pending_for(part: &Value, key: &str) -> bool {
+    if part["id"] != key {
+        return false;
+    }
+    if part["status"] == "pending" {
+        return true;
+    }
+    part["kind"] == "question"
+        && part["question"]["answered"] != true
+        && part["question"]["dismissed"] != true
+}
+
+fn parked_reason_for_phase(phase: &str) -> Option<&'static str> {
+    match phase {
+        "approval_wait" | "waiting_approval" => Some("awaiting_approval"),
+        "waiting_for_question" | "waiting_question" => Some("waiting_for_question"),
+        "waiting_background" => Some("waiting_background"),
+        _ => None,
+    }
+}
+
 impl TurnRecord {
+    /// Exit reason to send when the turn is parked waiting for an external event.
+    /// Derived from the phase and from pending approval/question parts so a late
+    /// phase update cannot hide a parked turn.
+    fn parked_exit_reason(&self) -> Option<&'static str> {
+        if let Some(reason) = self
+            .phase
+            .as_ref()
+            .and_then(|p| parked_reason_for_phase(&p.phase))
+        {
+            return Some(reason);
+        }
+        if self.parts.iter().any(|p| {
+            p["kind"] == "approval"
+                && matches!(p["status"].as_str(), Some("pending" | "awaiting_approval"))
+        }) {
+            return Some("awaiting_approval");
+        }
+        if self.parts.iter().any(|p| {
+            p["kind"] == "question"
+                && p["question"]["answered"] != true
+                && p["question"]["dismissed"] != true
+        }) {
+            return Some("waiting_for_question");
+        }
+        None
+    }
+
+    // Existing cards keep their original position when a result or resolution arrives.
+    fn upsert_part(&mut self, mut part: Value) -> Option<TurnEvent> {
+        let id = part.get("id")?.as_str()?;
+        let seq = self
+            .parts
+            .iter()
+            .position(|p| p["id"] == id)
+            .unwrap_or(self.parts.len());
+        part["seq"] = json!(seq);
+        if let Some(old) = self.parts.get_mut(seq) {
+            if *old == part {
+                return None;
+            }
+            *old = part.clone();
+        } else {
+            self.parts.push(part.clone());
+        }
+        Some(TurnEvent::Part {
+            turn_id: self.turn_id.clone(),
+            part,
+        })
+    }
+
+    fn project(&mut self, event: &TurnEvent) -> Option<TurnEvent> {
+        if !self.ordered {
+            return None;
+        }
+        let part = match event {
+            TurnEvent::Part { part, .. } => part.clone(),
+            TurnEvent::ToolCall { tool_call } | TurnEvent::ToolResult { tool_call } => {
+                json!({"kind":"tool","id":format!("tool:{}", tool_call.id),"tool_call":tool_call})
+            }
+            TurnEvent::TaskUpdate { tasks } => json!({"kind":"tasks","id":"tasks","tasks":tasks}),
+            TurnEvent::BgStarted { job_id, .. }
+            | TurnEvent::BgUpdate { job_id, .. }
+            | TurnEvent::BgExited { job_id, .. } => {
+                json!({"kind":"job","id":format!("job:{job_id}"),"job":self.bg_tasks.get(job_id)?})
+            }
+            TurnEvent::QuestionAsked { question } => {
+                json!({"kind":"question","id":format!("question:{}",question.id),"question":question})
+            }
+            TurnEvent::QuestionAnswered {
+                id,
+                dismissed,
+                answers,
+            } => {
+                let mut p = self
+                    .parts
+                    .iter()
+                    .find(|p| p["kind"] == "question" && p["question"]["id"] == *id)?
+                    .clone();
+                p["question"]["answered"] = json!(!dismissed);
+                p["question"]["dismissed"] = json!(dismissed);
+                p["question"]["answers"] = json!(answers);
+                p
+            }
+            TurnEvent::ApprovalRequested {
+                action_id: Some(id),
+                ..
+            } => {
+                json!({"kind":"approval","id":format!("approval:{id}"),"action_id":id,"status":"pending"})
+            }
+            TurnEvent::Media { attachments, .. } => {
+                json!({"kind":"media","id":format!("media:{}",self.media.len()),"items":attachments})
+            }
+            _ => return None,
+        };
+        self.upsert_part(part)
+    }
+
     fn snapshot(&self) -> TurnSnapshot {
         TurnSnapshot {
             turn_id: self.turn_id.clone(),
@@ -571,12 +714,26 @@ impl TurnRecord {
             None => (None, None, None, None),
         };
         TurnTrace {
+            parts: self.parts.clone(),
             turn_id: self.turn_id.clone(),
             user_text: self.user_text.clone(),
-            assistant_text: self.draft_text.clone(),
+            assistant_text: if self.ordered {
+                self.parts
+                    .iter()
+                    .filter(|p| p["kind"] == "speech")
+                    .filter_map(|p| p["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            } else {
+                self.draft_text.clone()
+            },
             reasoning: join_reasoning_chunks(&self.thinking_chunks),
             tool_calls: self.tool_calls.clone(),
-            steps: build_turn_steps(&self.thinking_chunks, &self.thinking_marks, &self.tool_calls),
+            steps: build_turn_steps(
+                &self.thinking_chunks,
+                &self.thinking_marks,
+                &self.tool_calls,
+            ),
             bg_tasks: self.bg_tasks.values().cloned().collect(),
             tasks: self.tasks.clone(),
             exit_reason: self.exit_reason.clone(),
@@ -758,6 +915,8 @@ impl ActiveTurnRegistry {
         }
 
         let record = TurnRecord {
+            ordered: false,
+            parts: Vec::new(),
             turn_id: turn_id.clone(),
             soul_id: soul_id.clone(),
             place: place.clone(),
@@ -858,7 +1017,11 @@ impl ActiveTurnRegistry {
     /// so the UI immediately transitions from `approval_wait` to `tool_call` / `waiting_model`.
     pub fn notify_approval_resolved(&self, soul_id: &str, place: &str, approved: bool) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let phase_str = if approved { "tool_call" } else { "waiting_model" };
+        let phase_str = if approved {
+            "tool_call"
+        } else {
+            "waiting_model"
+        };
         let phase = TurnPhase {
             phase: phase_str.to_owned(),
             tool_name: None,
@@ -869,24 +1032,8 @@ impl ActiveTurnRegistry {
                 "Approval denied; resuming reply".to_owned()
             }),
         };
-        let exact_match = inner.turns.iter().any(|((sid, p), rec)| {
-            rec.status == TurnStatus::Running && sid == soul_id && p == place
-        });
         for ((sid, p), rec) in &mut inner.turns {
-            if rec.status != TurnStatus::Running {
-                continue;
-            }
-            let matches = if exact_match {
-                sid == soul_id && p == place
-            } else {
-                p == place
-                    || (sid == soul_id
-                        && rec
-                            .phase
-                            .as_ref()
-                            .is_some_and(|ph| ph.phase == "approval_wait"))
-            };
-            if matches {
+            if rec.status == TurnStatus::Running && sid == soul_id && p == place {
                 rec.phase = Some(phase.clone());
                 let _ = rec.tx.send(TurnEvent::Phase {
                     phase: phase.phase.clone(),
@@ -896,6 +1043,68 @@ impl ActiveTurnRegistry {
                 });
             }
         }
+    }
+
+    /// Locate an interaction by the server-issued id. Never trust an answer's supplied place.
+    pub fn pending_origin(
+        &self,
+        soul_id: &str,
+        field: &str,
+        id: &str,
+    ) -> Option<(String, String, String)> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let key = format!("{field}:{id}");
+        let rec = inner.turns.values().find(|rec| {
+            rec.status == TurnStatus::Running
+                && rec.soul_id == soul_id
+                && rec.parts.iter().any(|p| part_is_pending_for(p, &key))
+        })?;
+        Some((rec.soul_id.clone(), rec.place.clone(), rec.turn_id.clone()))
+    }
+
+    /// Like [`Self::pending_origin`] but searches every soul (interaction sessions may
+    /// not carry a soul id after a restart).
+    pub fn pending_origin_any_soul(
+        &self,
+        field: &str,
+        id: &str,
+    ) -> Option<(String, String, String)> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let key = format!("{field}:{id}");
+        let rec = inner.turns.values().find(|rec| {
+            rec.status == TurnStatus::Running
+                && rec.parts.iter().any(|p| part_is_pending_for(p, &key))
+        })?;
+        Some((rec.soul_id.clone(), rec.place.clone(), rec.turn_id.clone()))
+    }
+
+    pub fn is_parked(&self, turn_id: &str) -> bool {
+        self.parked_exit_reason(turn_id).is_some()
+    }
+
+    /// Returns the `turn_exit` reason when `turn_id` is parked waiting for an
+    /// approval, a question answer, or background work.
+    #[must_use]
+    pub fn parked_exit_reason(&self, turn_id: &str) -> Option<String> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .by_id
+            .get(turn_id)
+            .and_then(|key| inner.turns.get(key))
+            .filter(|r| r.status == TurnStatus::Running)
+            .and_then(TurnRecord::parked_exit_reason)
+            .map(str::to_owned)
+    }
+
+    /// Returns the running turn id for `(soul_id, place)`, if any.
+    #[must_use]
+    pub fn active_turn_id_for_place(&self, soul_id: &str, place: &str) -> Option<String> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .turns
+            .get(&(soul_id.to_owned(), place.to_owned()))
+            .filter(|r| r.status == TurnStatus::Running)
+            .map(|r| r.turn_id.clone())
     }
 
     pub fn cancel_active_for_place(&self, soul_id: &str, place: &str) -> bool {
@@ -958,6 +1167,8 @@ impl ActiveTurnRegistry {
                     return;
                 };
                 match &event {
+                    TurnEvent::Started { .. } => rec.ordered = true,
+                    TurnEvent::Part { .. } => {}
                     TurnEvent::SessionTitle { title, .. } => {
                         rec.session_title = Some(title.clone());
                     }
@@ -1030,15 +1241,16 @@ impl ActiveTurnRegistry {
                         status,
                         output_preview,
                     } => {
-                        let entry = rec.bg_tasks.entry(job_id.clone()).or_insert_with(|| {
-                            BgTaskSummary {
-                                job_id: job_id.clone(),
-                                command: None,
-                                status: "running".to_owned(),
-                                exit_code: None,
-                                output_preview: None,
-                            }
-                        });
+                        let entry =
+                            rec.bg_tasks
+                                .entry(job_id.clone())
+                                .or_insert_with(|| BgTaskSummary {
+                                    job_id: job_id.clone(),
+                                    command: None,
+                                    status: "running".to_owned(),
+                                    exit_code: None,
+                                    output_preview: None,
+                                });
                         if let Some(st) = status {
                             entry.status = st.clone();
                         }
@@ -1052,15 +1264,16 @@ impl ActiveTurnRegistry {
                         exit_code,
                         output_preview,
                     } => {
-                        let entry = rec.bg_tasks.entry(job_id.clone()).or_insert_with(|| {
-                            BgTaskSummary {
-                                job_id: job_id.clone(),
-                                command: None,
-                                status: "exited".to_owned(),
-                                exit_code: *exit_code,
-                                output_preview: None,
-                            }
-                        });
+                        let entry =
+                            rec.bg_tasks
+                                .entry(job_id.clone())
+                                .or_insert_with(|| BgTaskSummary {
+                                    job_id: job_id.clone(),
+                                    command: None,
+                                    status: "exited".to_owned(),
+                                    exit_code: *exit_code,
+                                    output_preview: None,
+                                });
                         entry.status = status.clone().unwrap_or_else(|| "exited".to_owned());
                         if exit_code.is_some() {
                             entry.exit_code = *exit_code;
@@ -1098,7 +1311,13 @@ impl ActiveTurnRegistry {
                         }));
                     }
                 }
-                let _ = rec.tx.send(event);
+                let projected = rec.project(&event);
+                if !matches!(event, TurnEvent::Part { .. }) {
+                    let _ = rec.tx.send(event);
+                }
+                if let Some(part) = projected {
+                    let _ = rec.tx.send(part);
+                }
             }
             if let Some((trace_place, trace)) = done_trace {
                 let list = inner.traces.entry(trace_place).or_default();
@@ -1182,6 +1401,11 @@ impl ActiveTurnRegistry {
         let rec = inner.turns.get(&key)?;
 
         let mut replay = Vec::new();
+        if rec.ordered {
+            replay.push(TurnEvent::Started {
+                turn_id: rec.turn_id.clone(),
+            });
+        }
         if let Some(ref title) = rec.session_title {
             replay.push(TurnEvent::SessionTitle {
                 place: rec.place.clone(),
@@ -1205,12 +1429,7 @@ impl ActiveTurnRegistry {
             replay.push(TurnEvent::ToolCall {
                 tool_call: tc.clone(),
             });
-            if tc.result.is_some()
-                || tc
-                    .status
-                    .as_deref()
-                    .is_some_and(|s| s != "running")
-            {
+            if tc.result.is_some() || tc.status.as_deref().is_some_and(|s| s != "running") {
                 replay.push(TurnEvent::ToolResult {
                     tool_call: tc.clone(),
                 });
@@ -1221,7 +1440,7 @@ impl ActiveTurnRegistry {
                 tasks: rec.tasks.clone(),
             });
         }
-        if !rec.draft_text.is_empty() {
+        if !rec.ordered && !rec.draft_text.is_empty() {
             replay.push(TurnEvent::Delta {
                 text: rec.draft_text.clone(),
             });
@@ -1233,7 +1452,41 @@ impl ActiveTurnRegistry {
             });
         }
 
+        if rec.ordered {
+            replay.extend(rec.parts.iter().map(|part| TurnEvent::Part {
+                turn_id: rec.turn_id.clone(),
+                part: part.clone(),
+            }));
+            // Replay only the uncommitted streaming draft after the committed
+            // speech parts so reconnect never duplicates or drops in-flight text.
+            let committed = rec
+                .parts
+                .iter()
+                .filter(|p| p["kind"] == "speech")
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let pending_draft = rec
+                .draft_text
+                .strip_prefix(committed.as_str())
+                .unwrap_or("")
+                .trim_start_matches('\n');
+            if !pending_draft.is_empty() {
+                replay.push(TurnEvent::Delta {
+                    text: pending_draft.to_owned(),
+                });
+            }
+        }
+
         let live_rx = if rec.status == TurnStatus::Running {
+            // A parked turn's stream closes with its waiting exit reason; clients
+            // reattach on the same turn when it resumes (approval/question/background).
+            if let Some(reason) = rec.parked_exit_reason() {
+                replay.push(TurnEvent::TurnExit {
+                    exit_reason: reason.to_owned(),
+                    detail: None,
+                });
+            }
             Some(rec.tx.subscribe())
         } else {
             if let Some(ref payload) = rec.error {
@@ -1260,6 +1513,7 @@ impl ActiveTurnRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::working_context::WorkingTaskStatus;
 
     #[test]
     fn turn_registry_replays_snapshot_and_expires_tombstone() {
@@ -1429,5 +1683,135 @@ mod tests {
 
         let spaced = vec!["Already spaced. ".to_owned(), "Next".to_owned()];
         assert_eq!(join_reasoning_chunks(&spaced), "Already spaced. Next");
+    }
+
+    #[test]
+    fn ordered_parts_upsert_in_place_and_replay_chronologically() {
+        let reg = ActiveTurnRegistry::with_tombstone_ttl(Duration::from_secs(60));
+        let (tid, _rx) = reg.start_turn_with_prompt(
+            "soul".to_owned(),
+            "web:soul".to_owned(),
+            1000,
+            None,
+            "buat laporan".to_owned(),
+        );
+        reg.publish(
+            &tid,
+            TurnEvent::Started {
+                turn_id: tid.clone(),
+            },
+            1001,
+        );
+        reg.publish(
+            &tid,
+            TurnEvent::Part {
+                turn_id: tid.clone(),
+                part: json!({"kind":"speech","id":"speech:act-1","role":"opening","text":"Saya buat dulu."}),
+            },
+            1002,
+        );
+        let tc = reg
+            .record_tool_call(
+                &tid,
+                TurnToolCall {
+                    id: "act-2".to_owned(),
+                    name: "workspace.run".to_owned(),
+                    status: Some("running".to_owned()),
+                    ..TurnToolCall::default()
+                },
+            )
+            .expect("recorded tool call");
+        reg.publish(&tid, TurnEvent::ToolCall { tool_call: tc }, 1002);
+        if let Some(updated) =
+            reg.update_tool_receipt(&tid, Some("act-2"), "done", Some(json!({"exit_code":0})))
+        {
+            reg.publish(&tid, TurnEvent::ToolResult { tool_call: updated }, 1003);
+        }
+        reg.publish(
+            &tid,
+            TurnEvent::Part {
+                turn_id: tid.clone(),
+                part: json!({"kind":"approval","id":"approval:act-2","action_id":"act-2","status":"pending"}),
+            },
+            1003,
+        );
+        reg.publish(
+            &tid,
+            TurnEvent::Part {
+                turn_id: tid.clone(),
+                part: json!({"kind":"approval","id":"approval:act-2","action_id":"act-2","status":"approved"}),
+            },
+            1004,
+        );
+        reg.publish(
+            &tid,
+            TurnEvent::TaskUpdate {
+                tasks: vec![WorkingTask {
+                    id: "step-1".to_owned(),
+                    title: "Tulis laporan".to_owned(),
+                    status: WorkingTaskStatus::InProgress,
+                    detail: None,
+                    bg_job_id: None,
+                }],
+            },
+            1004,
+        );
+        reg.publish(
+            &tid,
+            TurnEvent::Part {
+                turn_id: tid.clone(),
+                part: json!({"kind":"speech","id":"speech:act-3","role":"final","text":"Selesai."}),
+            },
+            1005,
+        );
+        reg.publish(
+            &tid,
+            TurnEvent::Phase {
+                phase: "waiting_background".to_owned(),
+                tool_name: None,
+                attempt: None,
+                detail: None,
+            },
+            1006,
+        );
+        assert!(
+            reg.is_parked(&tid),
+            "waiting_background must keep the turn parked"
+        );
+
+        let (replay, live) = reg.reattach(&tid).expect("reattach");
+        assert!(live.is_some());
+        assert!(matches!(replay.first(), Some(TurnEvent::Started { .. })));
+        let parts: Vec<Value> = replay
+            .iter()
+            .filter_map(|ev| match ev {
+                TurnEvent::Part { part, .. } => Some(part.clone()),
+                _ => None,
+            })
+            .collect();
+        let ids: Vec<&str> = parts.iter().filter_map(|p| p["id"].as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "speech:act-1",
+                "tool:act-2",
+                "approval:act-2",
+                "tasks",
+                "speech:act-3"
+            ],
+            "parts keep first-seen order with no duplicates: {parts:?}"
+        );
+        let seqs: Vec<u64> = parts.iter().filter_map(|p| p["seq"].as_u64()).collect();
+        assert_eq!(seqs, vec![0, 1, 2, 3, 4]);
+        assert_eq!(parts[1]["tool_call"]["status"], "done");
+        assert_eq!(parts[2]["status"], "approved");
+        assert_eq!(parts[3]["tasks"][0]["title"], "Tulis laporan");
+        assert_eq!(parts[3]["tasks"][0]["status"], "in_progress");
+        // No raw Delta duplicates the committed speech on ordered replay.
+        assert!(
+            !replay.iter().any(
+                |ev| matches!(ev, TurnEvent::Delta { text } if text.contains("Saya buat dulu."))
+            )
+        );
     }
 }

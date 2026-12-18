@@ -227,6 +227,11 @@ pub struct CoreState {
     /// Per-place bounded list of consecutive identical tool errors (`>= 3` trips doom loop).
     #[serde(skip)]
     pub recent_tool_errors: BTreeMap<PlaceId, Vec<ToolErrorStreak>>,
+    /// Per-place consecutive non-logical model steps that emitted only a
+    /// `working_memory.update` (bounded follow-up wake so scheduled/adapter wakes
+    /// continue to a visible reply instead of stopping silently).
+    #[serde(default)]
+    pub working_memory_wake_streak: BTreeMap<PlaceId, u32>,
 }
 
 impl Default for CoreState {
@@ -311,6 +316,7 @@ impl CoreState {
             receipt_artifacts: BTreeMap::new(),
             recent_tool_fingerprints: BTreeMap::new(),
             recent_tool_errors: BTreeMap::new(),
+            working_memory_wake_streak: BTreeMap::new(),
         }
     }
 
@@ -485,6 +491,20 @@ impl CoreState {
         false
     }
 
+    /// Number of identical prior fingerprints for `fp` in `place`'s recent ring.
+    #[must_use]
+    pub(crate) fn identical_tool_fingerprint_count(
+        &self,
+        place: &PlaceId,
+        fp: &ToolCallFingerprint,
+    ) -> usize {
+        self.recent_tool_fingerprints
+            .get(place)
+            .map_or(0, |window| {
+                window.iter().filter(|existing| *existing == fp).count()
+            })
+    }
+
     /// Appends a tool call fingerprint to `place`'s bounded ring of 16.
     pub(crate) fn record_tool_fingerprint(&mut self, place: &PlaceId, fp: ToolCallFingerprint) {
         let ring = self
@@ -523,7 +543,16 @@ impl CoreState {
         self.recent_tool_errors.get(place).and_then(|entries| {
             entries
                 .iter()
-                .find(|e| e.capability_id == *capability_id && e.target == target && e.count >= 5)
+                .find(|e| {
+                    e.capability_id == *capability_id
+                        && e.target == target
+                        && e.count
+                            >= if e.reason_code == "ERR_INVALID_PAYLOAD" {
+                                2
+                            } else {
+                                5
+                            }
+                })
                 .map(|e| e.reason_code.as_str())
         })
     }
@@ -762,6 +791,12 @@ impl CoreState {
                 .map_or(record.timestamp_ms, |prev| prev.max(record.timestamp_ms)),
         );
 
+        if matches!(&record.detail, Some(EventDetail::Verdict { label, .. })
+            if record.kind == EventKind::Verdict && label.starts_with("turn."))
+        {
+            return;
+        }
+
         match record.kind {
             EventKind::Percept
             | EventKind::Receipt
@@ -923,7 +958,7 @@ pub(crate) fn build_receipt_spillover(full_text: &str) -> ReceiptSpilloverResult
         let tail = &stored_content[tail_start..];
         let truncated = total_bytes.saturating_sub(head.len() + tail.len());
         let pointer = format!(
-            "[artifact:blake3:{short_hash} bytes={total_bytes} lines={total_lines} truncated={truncated} — call artifact.read(hash=\"{short_hash}\", offset_line=1, limit_lines=120) to inspect]"
+            "[artifact:blake3:{short_hash} bytes={total_bytes} lines={total_lines} truncated={truncated} — call artifact.read(hash=\"{short_hash}\", offset_bytes=0, limit_bytes=4000) or artifact.read(hash=\"{short_hash}\", offset_line=1, limit_lines=120) to inspect; use query to grep]"
         );
         summary = format!("{head}\n...\n{pointer}\n...\n{tail}");
         if summary.len() <= RECEIPT_SPILLOVER_THRESHOLD_BYTES {

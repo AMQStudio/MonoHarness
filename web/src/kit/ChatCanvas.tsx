@@ -5,12 +5,12 @@ import {
 } from "@assistant-ui/react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Box, Check, ChevronDown, ChevronRight, Cpu, Download, Eye, FileArchive, FileCode, FileText, Film, Flame, FolderOpen,
-  Copy, Gauge, GitBranch, HelpCircle, Image as ImageIcon, Link2, Loader2, Lock, Menu, MessageCircle, MoreHorizontal, Music, PanelRight, Paperclip, Pencil, Plus, Puzzle, RotateCcw, Send, Settings,
+  AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Box, Check, ChevronRight, Cpu, Download, Eye, FileArchive, FileCode, FileText, Film, Flame, FolderOpen,
+  Copy, Gauge, GitBranch, HelpCircle, Image as ImageIcon, Link2, Loader2, Lock, Menu, MessageCircle, Mic, MoreHorizontal, Music, PanelRight, Paperclip, Pencil, Plus, Puzzle, RotateCcw, Send, Settings,
   Share2, ShieldAlert, Sparkles, Square, Table2, Terminal, Trash2, X,
 } from "lucide-react";
 import {
-  createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type FC,
+  createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type FC, type ReactNode,
 } from "react";
 import { DICTS, type Dictionary } from "../i18n";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
@@ -28,11 +28,14 @@ import { Modal } from "./Modal";
 import { InlineDiagram } from "./InlineDiagram";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { SchedulesButton } from "./SchedulesMenu";
-import { LiveTurnActivity, MessageToolbar, SourcePills, ThinkingTimeline, useElapsedSeconds, useIsMobileViewport } from "./ThinkingTimeline";
+import { LiveTurnActivity, MessageToolbar, OrderedTurnThought, SourcePills, ThinkingTimeline, useElapsedSeconds, useIsMobileViewport } from "./ThinkingTimeline";
+import { activeTurnTasks, isTurnHalted, isToolRowVisible, isTurnWaiting } from "../lib/turnParts";
+import { LinkedArtifactCard, TurnJobCard, TurnTaskCard, TurnToolGroup } from "./TurnActivity";
 import { ModelSelect, formatProviderName, type ModelGroupOption } from "./ProviderBrand";
 import { useMonoApi } from "./MonoClientProvider";
 import { APPROVAL_PRESETS, detectPreset, type ApprovalPreset } from "./approvalMode";
 import { useConfig } from "./useConfig";
+import { useDictation } from "./useDictation";
 import { Button } from "./ui/button";
 import { Skeleton } from "./ui/skeleton";
 
@@ -40,7 +43,7 @@ function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
 }
 
-type ComposerPopoverKind = null | "add" | "model" | "effort" | "approval" | "connectors";
+type ComposerPopoverKind = null | "add" | "model" | "effort" | "approval";
 
 function sanitizeManagedReasonTag(raw: UiMessage): string {
   const code = (raw.error_code ?? "").toLowerCase();
@@ -75,7 +78,7 @@ export function friendlyUsageWindowMessage(raw: UiMessage, t: Dictionary): strin
     : t.usageWindowExceededNoReset;
 }
 
-function friendlyManagedError(raw: UiMessage, t: Dictionary): string {
+export function friendlyManagedError(raw: UiMessage, t: Dictionary): string {
   const msg = raw.error ?? "";
   const lower = msg.toLowerCase();
   const code = (raw.error_code ?? "").toLowerCase();
@@ -85,6 +88,14 @@ function friendlyManagedError(raw: UiMessage, t: Dictionary): string {
   }
   const usageFriendly = friendlyUsageWindowMessage(raw, t);
   if (usageFriendly) return usageFriendly;
+  // Output-format / empty-reply failures are not "model unavailable": show the
+  // actual reason (the provider answered, just not with a usable reply).
+  if (code === "invalid_model_output" || code === "empty_reply") {
+    return msg || t.errorGeneric;
+  }
+  if (code === "provider_connection_failed") {
+    return msg || t.managedConnectionInterrupted;
+  }
   if (
     code === "daily_token_budget_exhausted" ||
     detail.includes("daily_token_budget") ||
@@ -105,11 +116,8 @@ function friendlyManagedError(raw: UiMessage, t: Dictionary): string {
   }
   if (
     code === "model_not_found" ||
-    lower.includes("ai providers") ||
     lower.includes("not found at the provider") ||
     lower.includes("configured model") ||
-    lower.includes("upstream") ||
-    lower.includes("provider") ||
     lower.includes("http://") ||
     lower.includes("https://") ||
     msg.includes("{")
@@ -168,6 +176,9 @@ function classifyChatDrag(dt: DataTransfer | null | undefined): "artifact" | "fi
   return null;
 }
 
+/** Quiet text trigger shared by the composer meta row (model · effort · approval). */
+const COMPOSER_META_BUTTON = "inline-flex h-7 items-center text-[12px] text-fg2 transition-colors hover:bg-surface2 hover:text-fg";
+
 /** Composer approval-mode dropdown: the three non-strict presets with distinct icons + short descriptions. */
 function ApprovalModeSelect({
   soulId,
@@ -215,25 +226,24 @@ function ApprovalModeSelect({
   }
 
   return (
-    <div className="relative inline-flex items-center gap-1.5 text-[11px] text-mutedfg">
-      <span className="hidden lg:inline">{t.approvalModeTitle}</span>
+    <div className="relative inline-flex items-center">
       <button
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={t.approvalModeTitle}
+        aria-label={`${t.approvalModeTitle}: ${labels[activePreset]}`}
+        title={t.approvalModeTitle}
         onClick={() => onOpenChange(!open)}
-        className={cn(focusRing, "inline-flex h-6 items-center gap-1 rounded-full border border-border bg-surface2 px-2 text-[11px] text-fg")}
+        className={cn(focusRing, COMPOSER_META_BUTTON, "gap-1 rounded-full border border-border px-2.5")}
       >
         {icons[activePreset]}
         <span>{labels[activePreset]}</span>
-        <ChevronDown className={cn("size-3 shrink-0 text-mutedfg transition-transform duration-150", open && "rotate-180")} aria-hidden="true" />
       </button>
       {open ? (
         <div
           role="menu"
           aria-label={t.approvalModeTitle}
-          className="mono-pop-in absolute bottom-full left-0 z-50 mb-1 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-1 shadow-xl"
+          className="mono-pop-in absolute bottom-full right-0 z-50 mb-1 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-1 shadow-xl"
         >
           {visible.map((id) => (
             <button
@@ -297,24 +307,23 @@ function EffortSelect({
   const currentLabel = labels[value] ?? value;
 
   return (
-    <div className="relative inline-flex items-center gap-1.5 text-[11px] text-mutedfg">
-      <span>{t.effort}</span>
+    <div className="relative inline-flex items-center">
       <button
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={t.effort}
+        aria-label={`${t.effort}: ${currentLabel}`}
+        title={t.effort}
         onClick={() => onOpenChange(!open)}
-        className={cn(focusRing, "inline-flex h-6 items-center gap-1 rounded-full border border-border bg-surface2 px-2 text-[11px] text-fg")}
+        className={cn(focusRing, COMPOSER_META_BUTTON, "rounded-md px-1.5 text-mutedfg")}
       >
-        <span>{currentLabel}</span>
-        <ChevronDown className={cn("size-3 shrink-0 text-mutedfg transition-transform duration-150", open && "rotate-180")} aria-hidden="true" />
+        {currentLabel}
       </button>
       {open ? (
         <div
           role="menu"
           aria-label={t.effort}
-          className="mono-pop-in thin-scroll absolute bottom-full left-0 z-50 mb-1 max-h-72 w-64 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl"
+          className="mono-pop-in thin-scroll absolute bottom-full right-0 z-50 mb-1 max-h-72 w-64 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl"
         >
           {values.map((v) => {
             const selected = v === value;
@@ -343,98 +352,6 @@ function EffortSelect({
               </button>
             );
           })}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-/** Quick-toggle Connectors popover in the composer for managed mode. */
-function ConnectorsSelect({
-  open,
-  onOpenChange,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
-  const t = useT();
-  const api = useMonoApi();
-  const plugins = useStore((s) => s.plugins);
-  const loadPlugins = useStore((s) => s.loadPlugins);
-  const activeSoulId = useStore((s) => s.activeSoulId);
-  const setSettings = useStore((s) => s.setSettings);
-  const toast = useStore((s) => s.toast);
-  const enabledCount = plugins.filter((p) => p.enabled).length;
-
-  return (
-    <div className="relative inline-flex items-center gap-1.5 text-[11px] text-mutedfg">
-      <button
-        type="button"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={t.connectors}
-        data-testid="composer-connectors-button"
-        onClick={() => onOpenChange(!open)}
-        className={cn(focusRing, "inline-flex h-6 items-center gap-1.5 rounded-full border border-border bg-surface2 px-2 text-[11px] text-fg")}
-      >
-        <Puzzle className="size-3 shrink-0 text-fg2" aria-hidden="true" />
-        <span>{t.connectors}</span>
-        {plugins.length > 0 ? (
-          <span className="rounded-full bg-surface px-1.5 py-px font-mono text-[10px] text-mutedfg">
-            {enabledCount}/{plugins.length}
-          </span>
-        ) : null}
-        <ChevronDown className={cn("size-3 shrink-0 text-mutedfg transition-transform duration-150", open && "rotate-180")} aria-hidden="true" />
-      </button>
-      {open ? (
-        <div
-          role="menu"
-          aria-label={t.connectors}
-          data-testid="composer-connectors-popover"
-          className="mono-pop-in thin-scroll absolute bottom-full left-0 z-50 mb-1 max-h-72 w-64 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl"
-        >
-          {plugins.length === 0 ? (
-            <p className="px-2.5 py-2 text-xs text-mutedfg">{t.noConnectors}</p>
-          ) : (
-            plugins.map((p) => {
-              const displayName = getPluginDisplayName(p);
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={p.enabled}
-                  aria-label={displayName}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg2 transition-colors hover:bg-surface2 hover:text-fg"
-                  onClick={() => {
-                    void api.pluginAction(p.id, p.enabled ? "disable" : "enable").then(() => loadPlugins()).catch((e) => {
-                      toast("err", e instanceof Error ? e.message : t.errorGeneric);
-                    });
-                  }}
-                >
-                  <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={15} />
-                  <span className="min-w-0 flex-1 truncate font-medium text-fg">{displayName}</span>
-                  <span className="shrink-0 text-[10px] text-mutedfg">
-                    {p.enabled ? t.activeStatus : t.inactiveStatus}
-                  </span>
-                  {p.enabled ? <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" /> : null}
-                </button>
-              );
-            })
-          )}
-          <div className="my-1 border-t border-border" role="separator" />
-          <button
-            type="button"
-            role="menuitem"
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-fg2 hover:bg-surface2 hover:text-fg"
-            onClick={() => {
-              onOpenChange(false);
-              setSettings(true, activeSoulId ?? "global", "plugins");
-            }}
-          >
-            <Settings className="size-3.5 shrink-0" aria-hidden="true" />
-            <span>{t.manageConnectors}</span>
-          </button>
         </div>
       ) : null}
     </div>
@@ -526,7 +443,7 @@ function UserMessageActions({
   const btn = "inline-flex size-7 items-center justify-center rounded-full text-mutedfg transition-colors hover:bg-surface2 hover:text-fg";
   const hasSecondary = Boolean(onShare || onFork);
   return (
-    <div className="mt-1 flex justify-end gap-0.5" data-testid="user-message-actions">
+    <div className="mono-hover-actions mt-1 flex justify-end gap-0.5" data-testid="user-message-actions">
       {text.trim() ? (
         <button type="button" className={btn} aria-label={isCopied ? t.copied : t.copyMessage} title={t.copyMessage} onClick={() => copyToClipboard(text)}>
           {isCopied ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
@@ -1377,7 +1294,7 @@ function UserEditBox({ initial, onCancel, onSend }: { initial: string; onCancel:
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); }
           else if (e.key === "Escape") { e.preventDefault(); onCancel(); }
         }}
-        className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-fg outline-none"
+        className="w-full resize-none rounded-lg bg-transparent text-[15px] leading-relaxed text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
       <div className="mt-2 flex justify-end gap-2">
         <Button type="button" size="sm" variant="outline" onClick={onCancel}>{t.cancel}</Button>
@@ -1525,11 +1442,134 @@ function UserAttachmentView({ att }: { att: AttachmentInfo }) {
   );
 }
 
+/** Concise error-card title: what happened and whether the turn's progress is kept (U16). */
+function errorCardTitle(raw: UiMessage, hasRenderedText: boolean, t: Dictionary): string {
+  if (raw.error_code === "delivery_refused" || raw.error_code === "final_delivery_failed") return t.deliveryNoticeTitle;
+  if (friendlyUsageWindowMessage(raw, t)) return t.replyInterruptedTitle;
+  return hasRenderedText || (raw.parts?.length ?? 0) > 0 ? t.providerErrorSaved : t.providerErrorTitle;
+}
+
 function getText(message: { content: readonly { type: string }[] }): string {
   return message.content
     .filter((p) => p.type === "text")
     .map((p) => (p as unknown as { text: string }).text)
     .join("");
+}
+
+function OrderedAssistantParts({
+  message,
+  contentLength,
+  isInlineHtmlActive,
+}: {
+  message: UiMessage;
+  contentLength: number;
+  isInlineHtmlActive: (key: string) => boolean;
+}) {
+  const t = useT();
+  const parts = message.parts ?? [];
+  const hasSummary = parts.some((part) => part.kind === "summary");
+  // Pending or parked on approval/question/background: show the live status row.
+  const showStatus = Boolean(message.pending) || isTurnWaiting(message.phase);
+  // Delivery cards (artifact + send_media) render at the bottom of the message,
+  // after the chronological activity and final speech, like attachments.
+  const bodyParts = parts.filter((part) => part.kind !== "artifact" && part.kind !== "media");
+  const deliveryParts = parts.filter((part) => part.kind === "artifact" || part.kind === "media");
+  // An artifact written with `artifact.write` and then delivered via
+  // `chat.send_media` produces both an artifact part and a media part for the
+  // same deliverable. Keep the richer media card (Preview + Download) and drop
+  // the duplicate linked-artifact card.
+  const deliveredTitles = new Set(
+    deliveryParts
+      .filter((part) => part.kind === "media")
+      .flatMap((part) => part.items)
+      .map((item) => (item.title ?? "").trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const visibleDeliveryParts = deliveryParts.filter((part) => {
+    if (part.kind !== "artifact") return true;
+    const title = (part.artifact.title ?? "").trim().toLowerCase();
+    return !title || !deliveredTitles.has(title);
+  });
+  let textIndex = 0;
+  const bodyNodes: ReactNode[] = [];
+  // One tool-activity group per turn, anchored at the first visible tool part.
+  // Card-backed tools (the Ask card) do not get a duplicate row (U5).
+  const allTools = bodyParts.flatMap((part) => (part.kind === "tool" && isToolRowVisible(part.tool_call.name) ? [part.tool_call] : []));
+  const halted = isTurnHalted(message);
+  for (const part of bodyParts) {
+    if (part.kind === "tool") {
+      if (part.tool_call === allTools[0]) {
+        bodyNodes.push(<TurnToolGroup key={`tool-group:${part.id}`} tools={allTools} />);
+      }
+      continue;
+    }
+    switch (part.kind) {
+      case "speech": {
+        // The external-store runtime can lag one commit behind raw parts;
+        // never index past the message content it currently exposes.
+        const index = textIndex++;
+        bodyNodes.push(
+          <div key={part.id} data-speech-role={part.role} className="mono-committed-speech text-[15px] leading-relaxed text-fg">
+            {index < contentLength ? (
+              <MessagePrimitive.PartByIndex index={index} components={{ Text: MarkdownText }} />
+            ) : (
+              <p className="whitespace-pre-wrap">{part.text}</p>
+            )}
+          </div>,
+        );
+        break;
+      }
+      case "summary":
+        bodyNodes.push(<OrderedTurnThought key={part.id} message={message} summary={part.text} />);
+        break;
+      case "tasks":
+        // While the turn is active the task list is pinned above the composer;
+        // once it ends it stays here, in the turn's history position.
+        if (!showStatus) bodyNodes.push(<TurnTaskCard key={part.id} tasks={part.tasks} halted={halted} />);
+        break;
+      case "job":
+        bodyNodes.push(<TurnJobCard key={part.id} job={part.job} />);
+        break;
+      case "question":
+        bodyNodes.push(<TurnQuestionCard key={part.id} messageId={message.id} item={part.question} />);
+        break;
+      case "approval":
+        bodyNodes.push(
+          <p key={part.id} className="px-1 text-xs text-mutedfg" data-testid="turn-exit-badge">
+            {part.status === "approved" ? t.approvedBadge : part.status === "denied" ? t.deniedBadge : t.awaitingApprovalTrace}
+          </p>,
+        );
+        break;
+      default:
+        break;
+    }
+  }
+  return (
+    <div className="min-w-0 space-y-2" data-testid="ordered-turn-parts">
+      {!showStatus && !hasSummary ? <OrderedTurnThought message={message} /> : null}
+      {bodyNodes}
+      {message.pending && message.preview_text ? (
+        <div className="text-[15px] leading-relaxed text-fg" data-streaming="true">
+          {textIndex < contentLength ? (
+            <MessagePrimitive.PartByIndex index={textIndex} components={{ Text: MarkdownText }} />
+          ) : (
+            <p className="whitespace-pre-wrap">{message.preview_text}</p>
+          )}
+          <span data-testid="streaming-caret" aria-hidden="true" className="mono-streaming-caret" />
+        </div>
+      ) : null}
+      {visibleDeliveryParts.map((part) => {
+        if (part.kind === "artifact") {
+          return <LinkedArtifactCard key={part.id} artifact={part.artifact} />;
+        }
+        if (part.kind === "media") {
+          return <AssistantMediaList key={part.id} messageId={`${message.id}:${part.id}`} items={part.items} isInlineHtmlActive={isInlineHtmlActive} />;
+        }
+        return null;
+      })}
+      {showStatus ? <OrderedTurnThought message={message} /> : null}
+    </div>
+  );
 }
 
 const MessageItem: FC = memo(function MessageItem() {
@@ -1542,7 +1582,8 @@ const MessageItem: FC = memo(function MessageItem() {
   );
   const isUser = message.role === "user";
   const [editing, setEditing] = useState(false);
-  const text = getText(message);
+  const raw = actions.messageById[String(message.id)];
+  const text = raw?.parts ? raw.text : getText(message);
   const markers = useMemo(() => (isUser ? extractAttachmentMarkers(text) : { text, handles: [] as string[] }), [isUser, text]);
   const atts = useMemo(() => {
     const known = actions.attachmentsByMessage[String(message.id)] ?? [];
@@ -1567,7 +1608,7 @@ const MessageItem: FC = memo(function MessageItem() {
     const rawUser = actions.messageById[String(message.id)];
     const artifactIds = rawUser?.artifact_ids ?? [];
     return (
-      <div className="flex w-full justify-end px-4 py-2">
+      <div className="mono-msg flex w-full justify-end px-4 py-2">
         <div className="max-w-[85%] sm:max-w-[75%]">
           {atts.length > 0 ? (
             <div className="mb-1.5 flex flex-wrap justify-end gap-1.5" data-testid="user-attachments">
@@ -1611,11 +1652,10 @@ const MessageItem: FC = memo(function MessageItem() {
     );
   }
 
-  const raw = actions.messageById[String(message.id)];
   const isLast = actions.isLastAssistant(String(message.id));
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
   const assets = useMemo(
-    () => (workspaceAvailable && raw ? extractReferencedWorkspaceAssets(text, raw.tool_calls, raw.attachments, raw.media) : []),
+    () => (workspaceAvailable && raw && !raw.parts ? extractReferencedWorkspaceAssets(text, raw.tool_calls, raw.attachments, raw.media) : []),
     [workspaceAvailable, raw, text],
   );
   const previewBlocks = useMemo(
@@ -1631,15 +1671,31 @@ const MessageItem: FC = memo(function MessageItem() {
   // artifact (presentation artifact / artifact records) enters Auto, and
   // the explicit "Open as artifact" action below creates a manual record.
   return (
-    <div className="w-full px-4 py-2">
-      {raw ? <ThinkingTimeline message={raw} running={raw.pending ?? false} /> : null}
-      {text ? (
-        <div className="text-[15px] leading-relaxed text-fg">
+    <div className="mono-msg w-full px-4 py-2">
+      {raw?.parts ? (
+        <OrderedAssistantParts
+          message={raw}
+          contentLength={Array.isArray(message.content) ? message.content.length : 0}
+          isInlineHtmlActive={actions.isInlineHtmlActive}
+        />
+      ) : null}
+      {raw && !raw.parts ? <ThinkingTimeline message={raw} running={raw.pending ?? false} /> : null}
+      {!raw?.parts && text ? (
+        <div
+          className="text-[15px] leading-relaxed text-fg"
+          data-streaming={raw?.pending ? "true" : undefined}
+        >
           <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+          {raw?.pending ? (
+            <span data-testid="streaming-caret" aria-hidden="true" className="mono-streaming-caret" />
+          ) : null}
         </div>
       ) : null}
-      {raw?.pending && hasRenderedText ? <LiveTurnActivity message={raw} /> : null}
-      {raw?.questions?.map((q) => (
+      {raw ? <SourcePills message={raw.parts ? {
+        ...raw, tool_calls: raw.parts.flatMap((part) => part.kind === "tool" ? [part.tool_call] : []),
+      } : raw} /> : null}
+      {!raw?.parts && raw?.pending && hasRenderedText ? <LiveTurnActivity message={raw} /> : null}
+      {!raw?.parts && raw?.questions?.map((q) => (
         <TurnQuestionCard key={q.id} messageId={raw.id} item={q} />
       ))}
       {raw?.error ? (
@@ -1659,12 +1715,8 @@ const MessageItem: FC = memo(function MessageItem() {
           <div className="flex items-start gap-2">
             <AlertCircle className={cn("mt-0.5 size-4 shrink-0", hasRenderedText ? "text-warn" : "text-err")} aria-hidden="true" />
             <div className="min-w-0 flex-1 space-y-2">
-              {hasRenderedText ? (
-                <p className="text-xs font-semibold uppercase tracking-wide text-fg2">
-                  {t.deliveryNoticeTitle}
-                </p>
-              ) : null}
-              <p className="leading-relaxed text-fg">
+              <p className="font-medium text-fg">{errorCardTitle(raw, hasRenderedText, t)}</p>
+              <p className="text-[13px] leading-relaxed text-fg2">
                 {friendlyUsageWindowMessage(raw, t) ?? (isManagedMode ? friendlyManagedError(raw, t) : raw.error)}
               </p>
               <div className="flex flex-wrap gap-2">
@@ -1672,19 +1724,14 @@ const MessageItem: FC = memo(function MessageItem() {
                   <RotateCcw className="size-3" aria-hidden="true" />
                   {t.retry}
                 </Button>
-                {isManagedMode ? (
+                <Button size="xs" variant="outline" onClick={() => actions.onSwitchModel()}>
+                  <Cpu className="size-3" aria-hidden="true" />
+                  {t.switchModel}
+                </Button>
+                {isManagedMode ? null : (
                   <Button
                     size="xs"
-                    variant="outline"
-                    onClick={() => actions.onSwitchModel()}
-                  >
-                    <Cpu className="size-3" aria-hidden="true" />
-                    {t.switchModel}
-                  </Button>
-                ) : (
-                  <Button
-                    size="xs"
-                    variant="outline"
+                    variant="ghost"
                     onClick={() => useStore.getState().setSettings(true, "global", "providers")}
                   >
                     <Settings className="size-3" aria-hidden="true" />
@@ -1694,7 +1741,7 @@ const MessageItem: FC = memo(function MessageItem() {
               </div>
               {!isManagedMode && (raw.error_detail || raw.error_code || raw.error_upstream_status !== undefined) ? (
                 <details className="mt-1">
-                  <summary className="cursor-pointer text-xs font-medium text-mutedfg hover:text-fg">{t.technicalDetails}</summary>
+                  <summary className="cursor-pointer text-xs font-medium text-fg2 hover:text-fg">{t.technicalDetails}</summary>
                   <div className="mt-1.5 space-y-0.5 font-mono text-[11px] leading-relaxed text-fg2">
                     {raw.error_code ? <p className="break-words">code: {raw.error_code}</p> : null}
                     {raw.error_upstream_status !== undefined ? <p>upstream_status: {raw.error_upstream_status}</p> : null}
@@ -1706,8 +1753,7 @@ const MessageItem: FC = memo(function MessageItem() {
           </div>
         </div>
       ) : null}
-      {raw ? <SourcePills message={raw} /> : null}
-      {raw?.media?.length ? (
+      {!raw?.parts && raw?.media?.length ? (
         <AssistantMediaList
           messageId={raw.id}
           items={raw.media}
@@ -1740,7 +1786,7 @@ const MessageItem: FC = memo(function MessageItem() {
           ))}
         </div>
       ) : null}
-      {raw && text && !raw.pending ? (
+      {raw && (text || raw.parts) && !raw.pending ? (
         <MessageToolbar
           text={text}
           createdAt={raw.created_at ?? raw.finished_at}
@@ -1749,6 +1795,7 @@ const MessageItem: FC = memo(function MessageItem() {
           onShare={actions.onShareMessage ? () => actions.onShareMessage?.(raw.id) : undefined}
           onFork={actions.onForkMessage ? () => actions.onForkMessage?.(raw.id) : undefined}
           onRegenerate={isLast ? () => actions.onRegenerate() : undefined}
+          revealOnHover={!isLast}
         />
       ) : null}
     </div>
@@ -1756,6 +1803,11 @@ const MessageItem: FC = memo(function MessageItem() {
 });
 
 function toThreadParts(m: UiMessage) {
+  if (m.parts) {
+    const parts = m.parts.flatMap((part) => part.kind === "speech" ? [{ type: "text", text: part.text }] : []);
+    if (m.pending && m.preview_text) parts.push({ type: "text", text: m.preview_text });
+    return parts;
+  }
   // Reasoning/tool calls render through ThinkingTimeline (raw message via
   // ActionsCtx), so the thread parts carry text only.
   return [{ type: "text", text: m.text }];
@@ -2086,10 +2138,20 @@ function ComposerInputArea({
     }
   }
 
+  const locale = useStore((s) => s.resolvedLocale);
+  const dictationBase = useRef("");
+  const dictation = useDictation({
+    lang: locale,
+    onText: (transcript) => {
+      const base = dictationBase.current;
+      const sep = base && !/\s$/.test(base) ? " " : "";
+      aui.composer.setText(transcript ? `${base}${sep}${transcript}` : base, { origin: "user" });
+    },
+    onError: () => toast("err", t.dictationFailed),
+  });
+
   return (
-    <div
-      className="relative flex items-end gap-1"
-    >
+    <div className="relative flex flex-col">
       <AnimatePresence initial={false}>
         {open && (isArtifactsSubmenu || visibleItems.length > 0) ? (
           <motion.div
@@ -2153,7 +2215,7 @@ function ComposerInputArea({
                     placeholder={t.searchArtifacts}
                     aria-label={t.searchArtifacts}
                     data-testid="mention-artifacts-search"
-                    className="ml-auto h-7 w-44 max-w-[50%] rounded-lg border border-border bg-surface2 px-2 text-xs text-fg placeholder:text-mutedfg outline-none focus-visible:border-ring"
+                    className="ml-auto h-7 w-44 max-w-[50%] rounded-lg border border-border bg-surface2 px-2 text-xs text-fg placeholder:text-mutedfg outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring"
                   />
                 </div>
                 {visibleItems.length === 0 ? (
@@ -2207,80 +2269,12 @@ function ComposerInputArea({
         ) : null}
       </AnimatePresence>
 
-      <div className="relative shrink-0">
-        <Button
-          variant="ghost"
-          size="icon"
-          className="btn-press"
-          aria-label={t.addMenu}
-          title={t.addMenu}
-          aria-haspopup="menu"
-          aria-expanded={plusOpen}
-          onClick={() => setOpenPopover(plusOpen ? null : "add")}
-        >
-          <Plus className={cn("size-4 transition-transform duration-150", plusOpen && "rotate-45")} />
-        </Button>
-        {plusOpen ? (
-          <div role="menu" data-testid="composer-plus-menu" className="absolute bottom-full left-0 z-30 mb-2 w-64 rounded-2xl border border-border bg-surface p-1.5 shadow-2xl">
-            <button
-              type="button"
-              role="menuitem"
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
-              onClick={() => { setOpenPopover(null); fileInputRef.current?.click(); }}
-            >
-              <FileText className="size-4" aria-hidden="true" />
-              <span className="flex-1">{t.upload}</span>
-              <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">Ctrl+U</kbd>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
-              onClick={() => { setOpenPopover(null); setArtifactOpen(true); }}
-            >
-              <PanelRight className="size-4" aria-hidden="true" />
-              <span className="flex-1">{t.yourArtifacts}</span>
-              <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">@</kbd>
-            </button>
-            <div className="mx-2.5 my-1.5 border-t border-border" role="separator" />
-            <p className="flex items-center gap-2 px-2.5 pb-1 pt-1.5 text-xs font-semibold uppercase tracking-wide text-mutedfg">
-              {isManagedMode ? t.connectors : t.pluginsMenu}
-              {pluginsNeedAttention ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-warn/40 bg-warn/10 px-1.5 py-px text-[10px] font-medium normal-case tracking-normal text-warn" aria-label={t.needsAttention}>
-                  <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
-                  {t.needsAttention}
-                </span>
-              ) : null}
-            </p>
-            {plugins.map((p) => {
-              const displayName = getPluginDisplayName(p);
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={p.enabled}
-                  aria-label={displayName}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
-                  onClick={() => {
-                    void api.pluginAction(p.id, p.enabled ? "disable" : "enable").then(() => loadPlugins()).catch((e) => {
-                      toast("err", e instanceof Error ? e.message : t.errorGeneric);
-                    });
-                  }}
-                >
-                  <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={16} />
-                  <span className="flex-1 truncate">{displayName}</span>
-                  {p.enabled ? <Check className="size-4 text-ok" aria-hidden="true" /> : null}
-                </button>
-              );
-            })}
-          </div>
-        ) : null}
-      </div>
       <ComposerPrimitive.Input
         ref={inputRef}
+        data-testid="chat-composer-input"
         placeholder={t.placeholder}
         aria-label={t.placeholder}
+        unstable_insertNewlineOnTouchEnter
         onFocus={() => { if (plusOpen) setOpenPopover(null); }}
         onMouseDown={() => { if (plusOpen) setOpenPopover(null); }}
         onChange={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
@@ -2337,21 +2331,126 @@ function ComposerInputArea({
             selectItem(visibleItems[safeIdx]);
           }
         }}
-        className="max-h-40 min-w-0 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] text-fg placeholder:text-mutedfg outline-none"
+        className="no-scrollbar max-h-60 min-h-11 w-full resize-none overflow-y-auto bg-transparent px-1.5 pt-1 pb-2 text-[15px] text-fg placeholder:text-mutedfg outline-none"
       />
-      {isStreaming ? (
-        <ComposerPrimitive.Cancel asChild>
-          <Button type="button" variant="secondary" size="icon" aria-label={t.stop} title={t.stop}>
-            <Square className="size-4" />
+      <div className="flex items-center gap-1">
+        <div className="relative shrink-0">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="btn-press"
+            aria-label={t.addMenu}
+            title={t.addMenu}
+            aria-haspopup="menu"
+            aria-expanded={plusOpen}
+            onClick={() => setOpenPopover(plusOpen ? null : "add")}
+          >
+            <Plus className={cn("size-4 transition-transform duration-150", plusOpen && "rotate-45")} />
           </Button>
-        </ComposerPrimitive.Cancel>
-      ) : (
-        <ComposerPrimitive.Send asChild>
-          <Button type="submit" size="icon" disabled={attachmentsBlocked} aria-label={t.send} title={t.send} className="rounded-full transition-transform active:scale-90">
-            <ArrowUp className="size-4" />
+          {plusOpen ? (
+            <div role="menu" data-testid="composer-plus-menu" className="absolute bottom-full left-0 z-30 mb-2 w-64 rounded-2xl border border-border bg-surface p-1.5 shadow-2xl">
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                onClick={() => { setOpenPopover(null); fileInputRef.current?.click(); }}
+              >
+                <FileText className="size-4" aria-hidden="true" />
+                <span className="flex-1">{t.upload}</span>
+                <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">Ctrl+U</kbd>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                onClick={() => { setOpenPopover(null); setArtifactOpen(true); }}
+              >
+                <PanelRight className="size-4" aria-hidden="true" />
+                <span className="flex-1">{t.yourArtifacts}</span>
+                <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">@</kbd>
+              </button>
+              <div className="mx-2.5 my-1.5 border-t border-border" role="separator" />
+              <p className="flex items-center gap-2 px-2.5 pb-1 pt-1.5 text-xs font-semibold uppercase tracking-wide text-mutedfg">
+                {isManagedMode ? t.connectors : t.pluginsMenu}
+                {pluginsNeedAttention ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-warn/40 bg-warn/10 px-1.5 py-px text-[10px] font-medium normal-case tracking-normal text-warn" aria-label={t.needsAttention}>
+                    <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
+                    {t.needsAttention}
+                  </span>
+                ) : null}
+              </p>
+              {plugins.map((p) => {
+                const displayName = getPluginDisplayName(p);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={p.enabled}
+                    aria-label={displayName}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                    onClick={() => {
+                      void api.pluginAction(p.id, p.enabled ? "disable" : "enable").then(() => loadPlugins()).catch((e) => {
+                        toast("err", e instanceof Error ? e.message : t.errorGeneric);
+                      });
+                    }}
+                  >
+                    <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={16} />
+                    <span className="flex-1 truncate">{displayName}</span>
+                    {p.enabled ? <Check className="size-4 text-ok" aria-hidden="true" /> : null}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="composer-manage-plugins"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                onClick={() => { setOpenPopover(null); setSettings(true, activeSoulId ?? "global", "plugins"); }}
+              >
+                <Settings className="size-4" aria-hidden="true" />
+                <span className="flex-1">{isManagedMode ? t.manageConnectors : t.managePlugins}</span>
+              </button>
+            </div>
+          ) : null}
+        </div>
+        <div className="flex-1" />
+        {dictation.supported && !isStreaming ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={cn("btn-press rounded-full", dictation.listening && "bg-surface2 text-err")}
+            aria-label={dictation.listening ? t.stopDictation : t.dictate}
+            title={dictation.listening ? t.stopDictation : t.dictate}
+            aria-pressed={dictation.listening}
+            data-testid="composer-dictate"
+            onClick={() => {
+              if (dictation.listening) {
+                dictation.stop();
+                return;
+              }
+              dictationBase.current = composerText;
+              dictation.start();
+            }}
+          >
+            <Mic className="size-4" aria-hidden="true" />
           </Button>
-        </ComposerPrimitive.Send>
-      )}
+        ) : null}
+        {isStreaming ? (
+          <ComposerPrimitive.Cancel asChild>
+            <Button type="button" variant="secondary" size="icon" className="rounded-full" aria-label={t.stop} title={t.stop}>
+              <Square className="size-3.5 fill-current" />
+            </Button>
+          </ComposerPrimitive.Cancel>
+        ) : (
+          <ComposerPrimitive.Send asChild>
+            <Button type="submit" size="icon" disabled={attachmentsBlocked} aria-label={t.send} title={t.send} className="rounded-full transition-transform active:scale-90">
+              <ArrowUp className="size-4" />
+            </Button>
+          </ComposerPrimitive.Send>
+        )}
+      </div>
     </div>
   );
 }
@@ -2596,7 +2695,7 @@ function EmptyStarterPrompts() {
       data-testid="empty-starter-prompts"
       aria-label={t.starterUsePrompt}
     >
-      {[t.starterWorkspace, t.starterSchedule].map((prompt) => (
+      {[t.starterWorkspace, t.starterSchedule, t.suggestionPlan, t.suggestionCode].map((prompt) => (
         <button
           key={prompt}
           type="button"
@@ -2605,7 +2704,7 @@ function EmptyStarterPrompts() {
             const textarea = document.querySelector<HTMLTextAreaElement>("textarea");
             textarea?.focus();
           }}
-          className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-surface/80 px-3.5 py-2 text-left text-xs text-fg2 transition-colors hover:border-borderstrong hover:bg-surface2 hover:text-fg"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-surface/80 px-3.5 py-2 text-left text-xs text-fg2 transition-colors hover:border-borderstrong hover:bg-surface2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Sparkles className="size-3.5 shrink-0 text-mutedfg" aria-hidden="true" />
           <span className="truncate">{prompt}</span>
@@ -2619,8 +2718,21 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   const t = useT();
   const messages = useStore((s) => s.messages);
   const isStreaming = useStore((s) => selectIsPlaceStreaming(s, s.activePlace));
+  // Task list of the open place's active turn, docked above the composer.
+  const pinnedTasks = useMemo(() => activeTurnTasks(messages), [messages]);
   const streamingStartedAt = [...messages].reverse().find((m) => m.pending)?.started_at;
   const streamingElapsedSec = useElapsedSeconds(streamingStartedAt, undefined, isStreaming);
+  const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
+  let committedAnnouncement = "";
+  if (lastAssistant) {
+    const speechParts = (lastAssistant.parts ?? []).filter((p) => p.kind === "speech");
+    const lastSpeech = speechParts[speechParts.length - 1];
+    if (lastSpeech && lastSpeech.kind === "speech") committedAnnouncement = lastSpeech.text;
+  }
+  const assistantDone = Boolean(lastAssistant && !lastAssistant.pending && !isStreaming);
+  const liveAnnouncement = committedAnnouncement.trim()
+    ? `${committedAnnouncement.trim().slice(0, 600)}${assistantDone ? ` ${t.responseComplete}` : ""}`
+    : (assistantDone ? t.responseComplete : "");
   const sendMessage = useStore((s) => s.sendMessage);
   const cancelStream = useStore((s) => s.cancelStream);
   const regenerate = useStore((s) => s.regenerate);
@@ -2736,7 +2848,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   const activeSessionTitle = useMemo(() => {
     if (!activeSoulId || !activePlace) return null;
     const session = (sessionsBySoul[activeSoulId] ?? []).find((s) => s.place === activePlace);
-    return session ? displaySessionTitle(session, t.newChat) : null;
+    return session ? displaySessionTitle(session, t.untitledChat) : null;
   }, [activeSoulId, activePlace, sessionsBySoul, t.newChat]);
 
   const pluginsNeedAttention = plugins.some((p) => p.status === "error" || !p.enabled);
@@ -3054,7 +3166,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ActionsCtx.Provider value={actions}>
-        <main className="flex min-w-0 sm:min-w-[320px] flex-1 flex-col bg-canvas" aria-label={activeSoul?.name ?? "Mono"}>
+        <main className="flex min-w-0 sm:min-w-[320px] flex-1 flex-col bg-canvas" aria-label={activeSoul?.name ?? "Mono"} aria-busy={isStreaming}>
           <div className="flex items-center gap-2 border-b border-border bg-canvas px-3 py-2.5">
             <Button variant="ghost" size="icon" className="min-h-11 min-w-11 sm:hidden" aria-label="Menu" onClick={() => setMobileSidebarOpen(true)}>
               <Menu className="size-5" />
@@ -3104,10 +3216,13 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
               ) : null}
             </div>
             <span className="ml-auto flex shrink-0 items-center gap-2">
-              <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-mutedfg" title={gatewayOnline ? t.gatewayOnline : t.gatewayOffline}>
-                <span className={cn("size-1.5 rounded-full", gatewayOnline ? "bg-ok" : "bg-silver")} />
-                <span className="hidden sm:inline">{gatewayOnline ? t.gatewayOnline : t.gatewayOffline}</span>
-              </span>
+              {/* Online state lives once, in the sidebar footer; the header only speaks up when degraded (U14). */}
+              {gatewayOnline === false ? (
+                <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-fg2" title={t.gatewayOffline}>
+                  <span className="size-1.5 rounded-full bg-err" />
+                  <span className="hidden sm:inline">{t.gatewayOffline}</span>
+                </span>
+              ) : null}
             </span>
             <SchedulesButton
               place={activePlace}
@@ -3246,20 +3361,20 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     </motion.div>
                     <motion.h2
                       initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.08, duration: 0.25 }}
-                      className="mt-5 text-2xl font-semibold tracking-tight text-fg"
+                      className="mt-5 text-balance text-2xl font-semibold tracking-tight text-fg"
                     >
                       {greeting}
                     </motion.h2>
                     <motion.p
                       initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.16 }}
-                      className="mt-1.5 text-sm text-mutedfg"
+                      className="mt-1.5 text-pretty text-sm text-mutedfg"
                     >
                       {activeSoul ? `${activeSoul.name} · ` : ""}{t.emptySubtitle}
                     </motion.p>
                     <EmptyStarterPrompts />
                   </div>
                 ) : (
-                  <div key={activePlace ?? "draft"} className="mx-auto w-full max-w-3xl py-[21px]">
+                  <div key={activePlace ?? "draft"} data-testid="chat-thread" className="mx-auto w-full max-w-3xl py-[21px]">
                     <ThreadPrimitive.Messages components={{ Message: MessageItem }} />
                   </div>
                 )}
@@ -3324,6 +3439,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     if (files.length) handleFiles(e.clipboardData.files);
                   }}
                 >
+                  {pinnedTasks ? <TurnTaskCard tasks={pinnedTasks} pinned /> : null}
                   {activeApproval ? (
                     <div
                       role="region"
@@ -3461,7 +3577,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     <p className="mb-1.5 px-2 text-xs text-err" role="status">{t.uploadBlockedHint}</p>
                   ) : null}
 
-                  <ComposerPrimitive.Root className="relative flex flex-col gap-1 rounded-[28px] border border-border bg-surface p-2 shadow-[0_2px_16px_rgba(17,17,17,0.06)] dark:shadow-none focus-within:border-borderstrong">
+                  <ComposerPrimitive.Root className="relative flex flex-col rounded-[24px] border border-border bg-surface px-2.5 pt-2.5 pb-2 shadow-[0_2px_16px_rgba(17,17,17,0.06)] transition-colors dark:shadow-none focus-within:border-borderstrong">
                     <input
                       ref={fileInputRef}
                       type="file"
@@ -3478,57 +3594,51 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                       pluginsNeedAttention={pluginsNeedAttention}
                       attachmentsBlocked={attachmentsBlocked}
                     />
-                    <div className="flex flex-wrap items-center gap-2 px-2 pb-0.5">
-                      <div className="inline-flex items-center gap-1.5 text-[11px] text-mutedfg">
-                        <span>{t.model}</span>
-                        <ModelSelect
-                          compact
-                          models={modelOptions.map((m) => ({ id: m.id, name: m.label }))}
-                          groups={modelGroups}
-                          value={effectiveComposerModel}
-                          onChange={handleSelectComposerModel}
-                          ariaLabel={t.model}
-                          emptyLabel={t.auto}
-                          emptyHint={isManagedMode ? undefined : t.noEnabledModelsHint}
-                          inheritedModel={effectiveInheritedModel}
-                          className="w-auto"
-                          open={openPopover === "model"}
-                          onOpenChange={(o) => setOpenPopover(o ? "model" : null)}
-                        />
-                      </div>
-                      {effortValues.length > 0 ? (
-                        <EffortSelect
-                          values={effortValues}
-                          value={composerEffort}
-                          onChange={setComposerEffort}
-                          open={openPopover === "effort"}
-                          onOpenChange={(o) => setOpenPopover(o ? "effort" : null)}
-                        />
-                      ) : null}
-                      <ApprovalModeSelect
-                        soulId={activeSoulId ?? undefined}
-                        open={openPopover === "approval"}
-                        onOpenChange={(o) => setOpenPopover(o ? "approval" : null)}
-                      />
-                      {isManagedMode ? (
-                        <ConnectorsSelect
-                          open={openPopover === "connectors"}
-                          onOpenChange={(o) => setOpenPopover(o ? "connectors" : null)}
-                        />
-                      ) : null}
-                      {pendingAttachments.length > 0 ? (
-                        <span className="text-[11px] text-mutedfg">{t.attachNote}</span>
-                      ) : null}
-                    </div>
                   </ComposerPrimitive.Root>
+                  <div className="mt-1.5 flex flex-wrap items-center justify-end gap-x-1 gap-y-1 px-1" data-testid="composer-meta">
+                    {pendingAttachments.length > 0 ? (
+                      <span className="mr-auto text-[11px] text-mutedfg">{t.attachNote}</span>
+                    ) : null}
+                    <ModelSelect
+                      compact
+                      models={modelOptions.map((m) => ({ id: m.id, name: m.label }))}
+                      groups={modelGroups}
+                      value={effectiveComposerModel}
+                      onChange={handleSelectComposerModel}
+                      ariaLabel={t.model}
+                      emptyLabel={t.auto}
+                      emptyHint={isManagedMode ? undefined : t.noEnabledModelsHint}
+                      inheritedModel={effectiveInheritedModel}
+                      className="w-auto min-w-0"
+                      open={openPopover === "model"}
+                      onOpenChange={(o) => setOpenPopover(o ? "model" : null)}
+                    />
+                    {effortValues.length > 0 ? (
+                      <EffortSelect
+                        values={effortValues}
+                        value={composerEffort}
+                        onChange={setComposerEffort}
+                        open={openPopover === "effort"}
+                        onOpenChange={(o) => setOpenPopover(o ? "effort" : null)}
+                      />
+                    ) : null}
+                    <ApprovalModeSelect
+                      soulId={activeSoulId ?? undefined}
+                      open={openPopover === "approval"}
+                      onOpenChange={(o) => setOpenPopover(o ? "approval" : null)}
+                    />
+                  </div>
                   {isStreaming ? (
-                    <p className="mt-1.5 px-2 text-[11px] text-mutedfg" aria-live="polite">
+                    <p className="mt-1.5 px-2 text-[11px] tabular-nums text-mutedfg" aria-live="polite">
                       {t.thinkingLabel} · {streamingElapsedSec ?? 0}s
                     </p>
                   ) : null}
                 </div>
               </div>
             </ThreadPrimitive.Root>
+          </div>
+          <div className="sr-only" aria-live="polite" aria-atomic="true" data-testid="assistant-live-region">
+            {liveAnnouncement}
           </div>
           <DeleteChatModal
             open={deleteChatModalOpen}
@@ -3550,7 +3660,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
               (shareTarget?.place
                 ? (() => {
                     const hit = Object.values(sessionsBySoul).flat().find((s) => s.place === shareTarget.place);
-                    return hit ? displaySessionTitle(hit, t.newChat) : null;
+                    return hit ? displaySessionTitle(hit, t.untitledChat) : null;
                   })()
                 : null) ??
               activeSessionTitle ??

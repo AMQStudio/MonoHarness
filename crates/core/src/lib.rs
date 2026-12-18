@@ -9,9 +9,9 @@ use core::fmt;
 
 use monoharness_protocol::{
     Action, ActionId, ActorFacts, ActorId, Audience, BodyState, ClassificationVerdict,
-    DeclassToken, DomainId, EventId, OpaquePayload, OriginActor, OwnerSigned, Percept, PlaceId,
-    PromiseMeta, ProtocolError, Receipt, TaggedEmbedding, Taint, TerminationReason, ThoughtAct,
-    Time,
+    CorrelationId, DeclassToken, DomainId, EventId, OpaquePayload, OriginActor, OwnerSigned,
+    Percept, PlaceId, PromiseMeta, ProtocolError, Receipt, TaggedEmbedding, Taint,
+    TerminationReason, ThoughtAct, Time,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,7 @@ pub mod ports;
 pub mod privacy;
 pub mod recall;
 pub use recall as memory;
+pub(crate) mod mini_json;
 pub mod replay;
 pub mod rng;
 pub mod state;
@@ -139,6 +140,10 @@ pub enum Input {
         reason_code: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+    },
+    /// Marks the logical turn identified by `correlation_id` terminal (user Stop).
+    CancelTurn {
+        correlation_id: CorrelationId,
     },
     ModelResult {
         request_id: EventId,

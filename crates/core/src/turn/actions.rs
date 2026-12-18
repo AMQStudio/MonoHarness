@@ -48,6 +48,15 @@ pub(super) fn handle_model_result_input<S: Store>(
         act.validate()?;
     }
     let causing = core.store().get(request_id)?;
+    let logical_turn = match &causing {
+        Some(cause) => super::logical::for_event(core, cause)?,
+        None => None,
+    };
+    if let Some(turn) = &logical_turn
+        && turn.read(core)?.terminal
+    {
+        return Ok(Vec::new());
+    }
     let wake_snapshot = core.state().active_wake_snapshots.get(&request_id).cloned();
     let turn_allocated = wake_snapshot
         .as_ref()
@@ -151,7 +160,31 @@ pub(super) fn handle_model_result_input<S: Store>(
     // When a batch mixes non-communicative tool acts with communicative acts, run tool acts
     // first so communicative acts are withheld ONLY if a tool act was actually dispatched
     // (avoiding silent hangs when every tool act in the batch is Held or Refused by Valve).
-    let acts = if batch_has_tool_act {
+    let batch_has_required_action = acts.iter().any(|act| {
+        matches!(act,
+            ThoughtAct::Act { capability_id, .. }
+            if !matches!(capability_id.as_str(), "chat.speak" | "working_memory.update")
+        )
+    });
+    // A batch that updates the task plan to a pending/in-progress state still has
+    // work to do even when it carries no tool act yet: a `chat.speak` in the same
+    // batch is an opening/progress line, never the final answer.
+    let batch_plan_pending = acts.iter().any(|act| match act {
+        ThoughtAct::Act {
+            capability_id,
+            payload,
+            ..
+        } if capability_id.as_str() == "working_memory.update" => {
+            let raw = String::from_utf8_lossy(payload.as_bytes());
+            crate::mini_json::parse(&raw)
+                .as_ref()
+                .and_then(super::logical::plan_pending_from_payload)
+                .unwrap_or(false)
+        }
+        _ => false,
+    });
+    let batch_has_work = batch_has_required_action || batch_plan_pending;
+    let acts = if batch_has_tool_act && logical_turn.is_none() {
         let mut ordered = Vec::with_capacity(acts.len());
         let mut deferred_comm = Vec::new();
         for act in acts {
@@ -172,6 +205,18 @@ pub(super) fn handle_model_result_input<S: Store>(
         acts
     };
 
+    let batch_had_working_memory_update = acts.iter().any(|act| {
+        matches!(
+            act,
+            ThoughtAct::Act { capability_id, .. }
+                if capability_id.as_str() == "working_memory.update"
+        )
+    });
+    let batch_had_other_act = acts.iter().any(|act| match act {
+        ThoughtAct::Act { capability_id, .. } => capability_id.as_str() != "working_memory.update",
+        _ => false,
+    });
+    let before_acts_seq = core.state().last_seq;
     let mut effects = Vec::new();
     for act in acts {
         match act {
@@ -961,6 +1006,22 @@ pub(super) fn handle_model_result_input<S: Store>(
                 expected,
                 domain,
             } => {
+                let mut payload = payload;
+                let mut speech_role = None;
+                let mut question = None;
+                if capability_id.as_str() == "chat.speak"
+                    && let Some(turn) = &logical_turn
+                {
+                    let state = turn.read(core)?;
+                    let Some(speech) =
+                        super::logical::classify_speech(&payload, &state, batch_has_work)
+                    else {
+                        continue;
+                    };
+                    speech_role = Some(speech.role);
+                    question = speech.question;
+                    payload = OpaquePayload::from_bytes(speech.text.as_bytes());
+                }
                 if let Some(snap) = wake_snapshot.as_ref() {
                     places = redirect_communicative_places(
                         core.state(),
@@ -987,7 +1048,9 @@ pub(super) fn handle_model_result_input<S: Store>(
                     origin_actor: stored_thought.origin_actor.clone(),
                     taint: act_taint,
                     payload: payload.clone(),
-                    correlation_id: None,
+                    correlation_id: logical_turn
+                        .as_ref()
+                        .map(|turn| monoharness_protocol::CorrelationId::new(&turn.id)),
                     expected_effect: expected,
                     h_act: None,
                     timestamp_ms: now,
@@ -1378,6 +1441,31 @@ pub(super) fn handle_model_result_input<S: Store>(
                     continue;
                 }
 
+                if let (Some(turn), Some(mut question)) = (&logical_turn, question) {
+                    if matches!(
+                        doors.action(&mut action.clone()),
+                        crate::ports::DoorDecision::Allow
+                            | crate::ports::DoorDecision::Strip { .. }
+                    ) {
+                        question.set(
+                            "question_id",
+                            crate::mini_json::Value::Str(format!(
+                                "{}-question-{}",
+                                turn.id,
+                                stored_thought.id.as_u64(),
+                            )),
+                        );
+                        turn.record(
+                            core,
+                            &stored_thought,
+                            super::logical::WAIT_QUESTION,
+                            question,
+                            now,
+                        )?;
+                    }
+                    continue;
+                }
+
                 let is_non_comm_tool = !is_communicative_capability(core.state(), &capability_id)
                     && capability_id.as_str() != "working_memory.update";
                 let loop_place = wake_snapshot
@@ -1423,6 +1511,52 @@ pub(super) fn handle_model_result_input<S: Store>(
                     continue;
                 }
 
+                // Successful-call loop brake for `artifact.read`: identical reads (same
+                // hash + same args) repeated >= 3 times are refused with a recovery cue
+                // telling the model to advance the cursor or change the query. Different
+                // args (e.g. the next offset_bytes) have a different fingerprint and pass.
+                if capability_id.as_str() == "artifact.read"
+                    && tool_fp.as_ref().is_some_and(|fp| {
+                        core.state()
+                            .identical_tool_fingerprint_count(&loop_place, fp)
+                            >= 3
+                    })
+                {
+                    let recovery_cue = format!(
+                        "tool_loop_brake: [artifact_read_loop] stopped identical artifact.read for target '{}' after 3 repeats; use the next_cursor (offset_bytes/offset_line) from the previous slice, a different query, or answer with what you already read.",
+                        tool_target
+                    );
+                    let before_refusal = core.state().last_seq;
+                    record_act_refused_with_reason(
+                        core,
+                        &stored_thought,
+                        &action,
+                        "tool_loop_brake",
+                        recovery_cue.clone(),
+                        Some("tool_loop_brake".to_owned()),
+                        Some(recovery_cue),
+                        now,
+                    )?;
+                    if let Some(refused_ev) = core
+                        .store()
+                        .read_after_seq(Some(before_refusal), 16)?
+                        .into_iter()
+                        .rev()
+                        .find(|e| matches!(e.kind, EventKind::Receipt))
+                    {
+                        let mut wake = wake_reasoning_for_event_with_extra(
+                            core,
+                            &refused_ev,
+                            &[stored_thought.id],
+                            now,
+                            doors,
+                        )?;
+                        effects.append(&mut wake);
+                    }
+                    continue;
+                }
+
+                let before_action = core.state().last_seq;
                 let mut dispatched = dispatch_action_and_open_predictions(
                     core,
                     &stored_thought,
@@ -1441,6 +1575,18 @@ pub(super) fn handle_model_result_input<S: Store>(
                     && !is_held_pending_approval
                 {
                     core.state_mut().record_tool_fingerprint(&loop_place, fp);
+                }
+                if let Some(turn) = &logical_turn {
+                    super::logical::record_step_action(
+                        turn,
+                        core,
+                        &stored_thought,
+                        before_action,
+                        &action_id,
+                        capability_id.as_str(),
+                        speech_role,
+                        now,
+                    )?;
                 }
                 effects.append(&mut dispatched);
             }
@@ -1470,6 +1616,47 @@ pub(super) fn handle_model_result_input<S: Store>(
         }),
     );
     append_and_apply(core, dec)?;
+    if let Some(turn) = &logical_turn
+        && effects.is_empty()
+    {
+        effects.extend(turn.recover(core, &stored_thought, now, doors)?);
+    } else if effects.is_empty() && batch_had_working_memory_update && !batch_had_other_act {
+        // Non-logical wakes (scheduled reminders, adapter wakes) have no logical-turn
+        // recovery. A model step that only updates working memory must wake again with
+        // its receipt so it can produce the visible reply; bounded to avoid a loop.
+        let place = stored_thought.place.clone();
+        let streak = core
+            .state()
+            .working_memory_wake_streak
+            .get(&place)
+            .copied()
+            .unwrap_or(0);
+        if streak < 2
+            && let Some(receipt_ev) = core
+                .store()
+                .read_after_seq(Some(before_acts_seq), 64)?
+                .into_iter()
+                .rev()
+                .find(|e| e.kind == EventKind::Receipt)
+        {
+            core.state_mut()
+                .working_memory_wake_streak
+                .insert(place, streak + 1);
+            let mut wake = wake_reasoning_for_event_with_extra(
+                core,
+                &receipt_ev,
+                &[stored_thought.id],
+                now,
+                doors,
+            )?;
+            effects.append(&mut wake);
+        }
+    }
+    if !effects.is_empty() || batch_had_other_act {
+        core.state_mut()
+            .working_memory_wake_streak
+            .remove(&stored_thought.place);
+    }
     Ok(effects)
 }
 

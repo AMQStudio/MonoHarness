@@ -173,7 +173,7 @@ describe("composer popovers and mentions (audit #6, #8)", () => {
     wrap(<Chat />);
     fireEvent.click(await screen.findByRole("button", { name: /^Add$/i }));
     expect(await screen.findByTestId("composer-plus-menu")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /^Model$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Model:/i }));
     await waitFor(() => expect(screen.queryByTestId("composer-plus-menu")).not.toBeInTheDocument());
     expect(await screen.findByRole("listbox", { name: /^Model$/i })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });

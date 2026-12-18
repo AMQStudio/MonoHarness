@@ -355,9 +355,7 @@ pub(crate) fn json_value_is_act_like(value: &Value) -> bool {
         Value::Object(obj) => {
             obj.contains_key("act") || obj.contains_key("capability_id") || obj.contains_key("acts")
         }
-        Value::Array(items) => {
-            !items.is_empty() && items.iter().all(json_value_is_act_like)
-        }
+        Value::Array(items) => !items.is_empty() && items.iter().all(json_value_is_act_like),
         _ => false,
     }
 }
@@ -527,7 +525,10 @@ fn normalize_salvaged_value(
         return ok;
     }
     let act_kind = obj.get("act").and_then(Value::as_str);
-    if matches!(act_kind, Some("think" | "expect" | "resolve" | "revise" | "consolidate")) {
+    if matches!(
+        act_kind,
+        Some("think" | "expect" | "resolve" | "revise" | "consolidate")
+    ) {
         out.push(Value::Object(obj));
         return true;
     }
@@ -558,13 +559,11 @@ fn finalize_salvaged_acts(
         return None;
     }
     let preamble = preamble.trim();
-    let has_speak = acts.iter().any(|a| {
-        a.get("capability_id").and_then(Value::as_str) == Some("chat.speak")
-    });
+    let has_speak = acts
+        .iter()
+        .any(|a| a.get("capability_id").and_then(Value::as_str) == Some("chat.speak"));
     if !preamble.is_empty() && !has_speak {
-        let mut speak_places = cap_places
-            .map(|f| f("chat.speak"))
-            .unwrap_or_default();
+        let mut speak_places = cap_places.map(|f| f("chat.speak")).unwrap_or_default();
         if speak_places.is_empty()
             && let Some(dp) = default_place.map(str::trim).filter(|s| !s.is_empty())
         {
@@ -816,9 +815,7 @@ fn try_salvage_bracket_acts(
                 _ => return Some(SalvageAttempt::Unparseable),
             }
         } else if cap_id == "chat.speak" {
-            let cleaned = rest
-                .strip_prefix("payload=")
-                .map_or(rest, str::trim);
+            let cleaned = rest.strip_prefix("payload=").map_or(rest, str::trim);
             serde_json::json!({ "payload": unquote_bracket_text(cleaned) })
         } else if rest.is_empty() {
             serde_json::json!({})
@@ -846,8 +843,10 @@ fn try_salvage_bracket_acts(
     }
     let preamble = preamble_parts.join("\n\n");
     Some(
-        finalize_salvaged_acts(&preamble, acts, default_place, cap_places)
-            .map_or(SalvageAttempt::Unparseable, SalvageAttempt::SalvagedEnvelope),
+        finalize_salvaged_acts(&preamble, acts, default_place, cap_places).map_or(
+            SalvageAttempt::Unparseable,
+            SalvageAttempt::SalvagedEnvelope,
+        ),
     )
 }
 
@@ -878,7 +877,11 @@ pub(crate) fn salvage_embedded_acts(
     }
 
     let unfenced = strip_json_code_fence(trimmed);
-    let candidate_root = if unfenced != trimmed { unfenced } else { trimmed };
+    let candidate_root = if unfenced != trimmed {
+        unfenced
+    } else {
+        trimmed
+    };
 
     for (idx, _) in candidate_root.match_indices('{') {
         let tail = candidate_root[idx..].trim_end();
@@ -902,7 +905,9 @@ pub(crate) fn salvage_embedded_acts(
             let preamble = strip_trailing_fence_opener(&candidate_root[..idx]);
             if preamble.is_empty()
                 && parsed.len() == 1
-                && parsed[0].as_object().is_some_and(|o| o.contains_key("acts"))
+                && parsed[0]
+                    .as_object()
+                    .is_some_and(|o| o.contains_key("acts"))
             {
                 return SalvageAttempt::NotActLike;
             }
@@ -912,8 +917,10 @@ pub(crate) fn salvage_embedded_acts(
                     return SalvageAttempt::Unparseable;
                 }
             }
-            return finalize_salvaged_acts(preamble, normalized, default_place, cap_places)
-                .map_or(SalvageAttempt::Unparseable, SalvageAttempt::SalvagedEnvelope);
+            return finalize_salvaged_acts(preamble, normalized, default_place, cap_places).map_or(
+                SalvageAttempt::Unparseable,
+                SalvageAttempt::SalvagedEnvelope,
+            );
         }
     }
 
@@ -1000,11 +1007,10 @@ pub fn parse_thought_output_with_options(
         Err(err) => {
             // Concatenated top-level act objects (burst) salvage into acts;
             // anything else stays a strict InvalidOutput for the repair path.
-            let burst: Vec<Value> =
-                serde_json::Deserializer::from_str(effective)
-                    .into_iter::<Value>()
-                    .collect::<Result<Vec<_>, _>>()
-                    .unwrap_or_default();
+            let burst: Vec<Value> = serde_json::Deserializer::from_str(effective)
+                .into_iter::<Value>()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap_or_default();
             if burst.len() > 1 && burst.iter().all(json_value_is_act_like) {
                 return parse_act_array(&burst, CURRENT_PROTOCOL_VERSION, false, opts);
             }

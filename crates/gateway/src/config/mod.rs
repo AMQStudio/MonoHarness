@@ -555,14 +555,18 @@ pub(crate) fn parse_quiet_hour_str(raw: &str) -> Result<u8, String> {
         .parse()
         .map_err(|_| format!("invalid hour '{trimmed}' (expected HH:MM or 0..=23)"))?;
     if hour > 23 {
-        return Err(format!("hour out of range in '{trimmed}' (expected 0..=23)"));
+        return Err(format!(
+            "hour out of range in '{trimmed}' (expected 0..=23)"
+        ));
     }
     if let Some(m) = m_str {
         let min: u8 = m
             .parse()
             .map_err(|_| format!("invalid minute in '{trimmed}' (expected HH:MM)"))?;
         if min > 59 {
-            return Err(format!("minute out of range in '{trimmed}' (expected 00..=59)"));
+            return Err(format!(
+                "minute out of range in '{trimmed}' (expected 00..=59)"
+            ));
         }
     }
     Ok(hour)

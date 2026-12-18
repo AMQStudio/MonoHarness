@@ -48,7 +48,7 @@ function DrawerCard({
         role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
         initial={{ opacity: 0, scale: 0.98, x: 24 }} animate={{ opacity: 1, scale: 1, x: 0 }} exit={{ opacity: 0, scale: 0.98, x: 24 }}
         transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
-        className="absolute inset-y-0 right-0 flex w-full max-w-sm flex-col border-l border-border bg-surface shadow-2xl outline-none"
+        className="absolute inset-y-0 right-0 flex w-full max-w-sm flex-col border-l border-border bg-surface shadow-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <h2 className="text-[15px] font-semibold text-fg">{title}</h2>

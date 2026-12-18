@@ -122,6 +122,12 @@ fn assemble_full_context_plan<S: Store>(
     now: Time,
 ) -> Result<ContextPlan, CoreError> {
     let soul_id = core.state().soul_actor_id.clone();
+    let logical_turn = super::logical::for_event(core, trigger)?;
+    let receipt_cues = if logical_turn.is_some() {
+        Vec::new()
+    } else {
+        core.state().recent_receipt_cues.clone()
+    };
 
     // 1. Progressive Tool RAG disclosure (Slot 2 & 3).
     let mut query_terms: Vec<String> =
@@ -155,7 +161,12 @@ fn assemble_full_context_plan<S: Store>(
     maybe_disclose_artifact_read(core.state(), &scope, now, &mut selected_tools.dynamic_caps);
     maybe_disclose_attachment_caps(&catalog, trigger, &mut selected_tools.dynamic_caps);
     maybe_disclose_concierge_caps(&catalog, &mut selected_tools.dynamic_caps);
-    maybe_disclose_workspace_and_media_caps(&catalog, &scope, now, &mut selected_tools.dynamic_caps);
+    maybe_disclose_workspace_and_media_caps(
+        &catalog,
+        &scope,
+        now,
+        &mut selected_tools.dynamic_caps,
+    );
 
     // 2. Anchor-check cadence & optional [SELF_GUIDE] CoreSelfSnapshot.
     let interval = ANCHOR_CHECK_INTERVAL_WAKES;
@@ -193,7 +204,7 @@ fn assemble_full_context_plan<S: Store>(
             CURRENT_PROTOCOL_VERSION,
             &scope,
             auto_recall_state,
-            core.state().recent_receipt_cues.clone(),
+            receipt_cues.clone(),
         ))
     } else {
         None
@@ -265,7 +276,21 @@ fn assemble_full_context_plan<S: Store>(
             || extra_items.contains(&rec.id);
         let is_soul_step =
             rec.actor == soul_id && matches!(rec.kind, EventKind::Thought | EventKind::Action);
-        if (in_chain || (is_soul_step && &rec.place == place))
+        let is_continuation_item = logical_turn.is_some() && extra_items.contains(&rec.id);
+        if is_continuation_item
+            && matches!(rec.kind, EventKind::Receipt | EventKind::ActionFeedback)
+        {
+            chain_thoughts_actions.push(segment_from_event(
+                ContextSlotKind::WorkingSet,
+                rec,
+                &soul_id,
+                Some(MemoryBasis::Observed),
+                false,
+                "turn_result",
+            ));
+        } else if ((logical_turn.is_none() && in_chain)
+            || is_continuation_item
+            || (is_soul_step && &rec.place == place))
             && matches!(rec.kind, EventKind::Thought | EventKind::Action)
         {
             chain_thoughts_actions.push(segment_from_event(
@@ -276,7 +301,9 @@ fn assemble_full_context_plan<S: Store>(
                 false,
                 "working_set_soul",
             ));
-        } else if in_chain && rec.kind == EventKind::Percept {
+        } else if (is_continuation_item || (logical_turn.is_none() && in_chain))
+            && rec.kind == EventKind::Percept
+        {
             obs_candidates.push(rec);
         }
 
@@ -397,7 +424,7 @@ fn assemble_full_context_plan<S: Store>(
         commitments,
         working_memory,
         working_set,
-        working_set_cues: core.state().recent_receipt_cues.clone(),
+        working_set_cues: receipt_cues,
         recalled,
         place_tail,
         now_ms: now,
@@ -768,7 +795,7 @@ fn maybe_disclose_artifact_read(
     }
     dynamic_caps.push(CapabilityDescriptor {
         id: CapabilityId::new("artifact.read"),
-        description: "Read a line slice from a spilled tool receipt artifact using JSON {\"hash\":\"<16-hex>\",\"offset_line\":1,\"limit_lines\":120} and places=[trigger place].".to_owned(),
+        description: "Read a spilled tool receipt artifact like cat/grep using JSON {\"hash\":\"<16-hex>\"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains. Use places=[trigger place].".to_owned(),
         places: Vec::new(),
         flags: CapabilityFlags {
             communicative: false,
@@ -820,9 +847,8 @@ fn maybe_disclose_workspace_and_media_caps(
             continue;
         }
         let id = cap.descriptor.id.as_str();
-        let keep = id.starts_with("workspace.")
-            || id == "artifact.write"
-            || id == "chat.send_media";
+        let keep =
+            id.starts_with("workspace.") || id == "artifact.write" || id == "chat.send_media";
         if keep && !dynamic_caps.iter().any(|c| c.id == cap.descriptor.id) {
             dynamic_caps.push(cap.descriptor.clone());
         }
@@ -2055,6 +2081,11 @@ struct ParsedArtifactReadPayload {
     hash: Option<String>,
     offset_line: Option<usize>,
     limit_lines: Option<usize>,
+    offset_bytes: Option<usize>,
+    limit_bytes: Option<usize>,
+    query: Option<String>,
+    head: Option<usize>,
+    tail: Option<usize>,
 }
 
 fn parse_artifact_read_payload(payload: &[u8]) -> ParsedArtifactReadPayload {
@@ -2066,60 +2097,186 @@ fn parse_artifact_read_payload(payload: &[u8]) -> ParsedArtifactReadPayload {
         return ParsedArtifactReadPayload::default();
     }
     if trimmed.starts_with('{') && trimmed.ends_with('}') {
-        let hash = extract_json_str_field(trimmed, "hash")
-            .or_else(|| extract_json_str_field(trimmed, "artifact"));
-        let offset_line =
-            extract_json_u64_field(trimmed, "offset_line").and_then(|v| usize::try_from(v).ok());
-        let limit_lines =
-            extract_json_u64_field(trimmed, "limit_lines").and_then(|v| usize::try_from(v).ok());
+        let Some(value) = crate::mini_json::parse(trimmed) else {
+            return ParsedArtifactReadPayload::default();
+        };
+        let Some(obj) = value.as_object() else {
+            return ParsedArtifactReadPayload::default();
+        };
+        let get_str = |keys: &[&str]| {
+            crate::mini_json::get_key(obj, keys)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        };
+        let get_usize = |keys: &[&str]| {
+            crate::mini_json::get_key(obj, keys)
+                .and_then(|v| v.as_u64())
+                .and_then(|n| usize::try_from(n).ok())
+        };
         return ParsedArtifactReadPayload {
-            hash,
-            offset_line,
-            limit_lines,
+            hash: get_str(&["hash", "artifact", "id"]),
+            offset_line: get_usize(&["offset_line", "start_line"]),
+            limit_lines: get_usize(&["limit_lines", "lines"]),
+            offset_bytes: get_usize(&["offset_bytes", "start_bytes"]),
+            limit_bytes: get_usize(&["limit_bytes", "bytes"]),
+            query: get_str(&["query", "pattern", "grep", "search"]),
+            head: get_usize(&["head"]),
+            tail: get_usize(&["tail"]),
         };
     }
     ParsedArtifactReadPayload {
         hash: Some(trimmed.to_owned()),
-        offset_line: None,
-        limit_lines: None,
+        ..Default::default()
     }
 }
 
-fn slice_artifact_lines(
-    artifact: &crate::state::ReceiptArtifact,
-    offset_line: usize,
-    limit_lines: usize,
-) -> (String, u64) {
-    let offset = offset_line.max(1);
-    let limit = limit_lines.clamp(1, 500);
-    let short_hash = &artifact.hash_hex[..16.min(artifact.hash_hex.len())];
-    let header_reserve = 96_usize;
-    let max_body_bytes = crate::state::ARTIFACT_READ_MAX_BYTES.saturating_sub(header_reserve);
+fn artifact_floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
 
+/// Slices a spilled receipt artifact like cat/grep: supports line ranges, byte ranges,
+/// grep queries, head/tail, and emits a next cursor whenever more content remains.
+fn slice_artifact(
+    artifact: &crate::state::ReceiptArtifact,
+    parsed: &ParsedArtifactReadPayload,
+) -> (String, u64) {
+    let max_bytes = crate::state::ARTIFACT_READ_MAX_BYTES;
+    let header_reserve = 260_usize;
+    let body_budget = max_bytes.saturating_sub(header_reserve).max(256);
+    let short_hash = &artifact.hash_hex[..16.min(artifact.hash_hex.len())];
+    let content = artifact.content.as_str();
+    let finish = |header: String, body: &str, next: Option<String>| -> String {
+        let mut out = format!("{header}\n{body}");
+        if let Some(next) = next {
+            out.push_str(&format!("\n[next_cursor: {next}]"));
+        }
+        if out.len() > max_bytes {
+            let end = artifact_floor_char_boundary(&out, max_bytes);
+            out.truncate(end);
+        }
+        out
+    };
+
+    // Grep mode: case-insensitive substring match with line numbers.
+    if let Some(query) = parsed.query.as_deref() {
+        let needle = query.to_lowercase();
+        let start_line = parsed.offset_line.unwrap_or(1).max(1);
+        let limit = parsed.limit_lines.unwrap_or(40).clamp(1, 200);
+        let mut body = String::new();
+        let mut shown = 0usize;
+        let mut last_line = start_line.saturating_sub(1);
+        let mut next_line: Option<usize> = None;
+        for (idx, line) in content.lines().enumerate() {
+            let line_no = idx + 1;
+            if line_no < start_line || !line.to_lowercase().contains(&needle) {
+                continue;
+            }
+            if shown >= limit {
+                next_line = Some(line_no);
+                break;
+            }
+            let formatted = format!("{line_no}: {line}\n");
+            if body.len() + formatted.len() > body_budget {
+                if body.is_empty() {
+                    let end = artifact_floor_char_boundary(&formatted, body_budget);
+                    body.push_str(&formatted[..end]);
+                    shown += 1;
+                    last_line = line_no;
+                }
+                next_line = Some(line_no);
+                break;
+            }
+            body.push_str(&formatted);
+            shown += 1;
+            last_line = line_no;
+        }
+        let safe_query = query.replace('"', "'");
+        let header = format!(
+            "[artifact_grep hash={short_hash} query=\"{safe_query}\" shown={shown} total_lines={} lines={}..={}]",
+            artifact.total_lines, start_line, last_line
+        );
+        let next = next_line.map(|n| format!("{{\"offset_line\":{n}}}"));
+        return (finish(header, &body, next), shown.max(1) as u64);
+    }
+
+    // Byte-range mode (cat-style): essential for single-line JSON artifacts.
+    if parsed.offset_bytes.is_some() || parsed.limit_bytes.is_some() {
+        let total_bytes = content.len();
+        let offset = artifact_floor_char_boundary(
+            content,
+            parsed.offset_bytes.unwrap_or(0).min(total_bytes),
+        );
+        let limit = parsed
+            .limit_bytes
+            .unwrap_or(body_budget)
+            .clamp(1, body_budget);
+        let end =
+            artifact_floor_char_boundary(content, offset.saturating_add(limit).min(total_bytes));
+        let body = &content[offset..end];
+        let next = (end < total_bytes).then(|| format!("{{\"offset_bytes\":{end}}}"));
+        let header = format!(
+            "[artifact_slice hash={short_hash} bytes={offset}..={end} total_bytes={total_bytes} total_lines={}]",
+            artifact.total_lines
+        );
+        let units = body.lines().count().max(1) as u64;
+        return (finish(header, body, next), units);
+    }
+
+    // Line-range mode (default, head, tail).
+    let (offset_line, limit_lines) = if let Some(head) = parsed.head {
+        (1usize, head.clamp(1, 500))
+    } else if let Some(tail) = parsed.tail {
+        let n = tail.clamp(1, 500);
+        (artifact.total_lines.saturating_sub(n) + 1, n)
+    } else {
+        (
+            parsed.offset_line.unwrap_or(1).max(1),
+            parsed.limit_lines.unwrap_or(120).clamp(1, 500),
+        )
+    };
     let mut body = String::new();
     let mut first_line: Option<usize> = None;
     let mut last_line: Option<usize> = None;
     let mut count: u64 = 0;
-
-    for (idx, line) in artifact.content.lines().enumerate() {
-        let line_no = idx + 1;
-        if line_no < offset {
+    let mut next_cursor: Option<String> = None;
+    let mut line_start = 0usize;
+    let mut line_no = 0usize;
+    for raw_line in content.split_inclusive('\n') {
+        line_no += 1;
+        let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
+        let line_len = raw_line.len();
+        if line_no < offset_line {
+            line_start += line_len;
             continue;
         }
-        if count as usize >= limit {
+        if (count as usize) >= limit_lines {
+            next_cursor = Some(format!("{{\"offset_line\":{line_no}}}"));
             break;
         }
         let formatted = format!("{line_no}: {line}\n");
-        if body.len() + formatted.len() > max_body_bytes {
+        if body.len() + formatted.len() > body_budget {
             if body.is_empty() {
-                let mut end = max_body_bytes;
-                while end > 0 && !formatted.is_char_boundary(end) {
-                    end -= 1;
-                }
-                body.push_str(&formatted[..end]);
+                // Single long line: slice by bytes and advance with a byte cursor.
+                let prefix = format!("{line_no}: ");
+                let available = body_budget.saturating_sub(prefix.len()).max(1);
+                let content_end = artifact_floor_char_boundary(line, available.min(line.len()));
+                body.push_str(&prefix);
+                body.push_str(&line[..content_end]);
                 first_line = Some(line_no);
                 last_line = Some(line_no);
                 count = 1;
+                let next_byte = line_start + content_end;
+                if next_byte < content.len() {
+                    next_cursor = Some(format!("{{\"offset_bytes\":{next_byte}}}"));
+                }
+            } else {
+                next_cursor = Some(format!("{{\"offset_line\":{line_no}}}"));
             }
             break;
         }
@@ -2129,24 +2286,18 @@ fn slice_artifact_lines(
         }
         last_line = Some(line_no);
         count += 1;
+        line_start += line_len;
     }
-
     let range_str = match (first_line, last_line) {
         (Some(s), Some(e)) => format!("{s}..={e}"),
         _ => "empty".to_owned(),
     };
-    let mut out = format!(
-        "[artifact_slice hash={short_hash} lines={range_str} total_lines={}]\n{body}",
-        artifact.total_lines
+    let header = format!(
+        "[artifact_slice hash={short_hash} lines={range_str} total_lines={} total_bytes={}]",
+        artifact.total_lines,
+        content.len()
     );
-    if out.len() > crate::state::ARTIFACT_READ_MAX_BYTES {
-        let mut end = crate::state::ARTIFACT_READ_MAX_BYTES;
-        while end > 0 && !out.is_char_boundary(end) {
-            end -= 1;
-        }
-        out.truncate(end);
-    }
-    (out, count)
+    (finish(header, &body, next_cursor), count)
 }
 
 fn execute_artifact_read_act<S: Store>(
@@ -2168,11 +2319,7 @@ fn execute_artifact_read_act<S: Store>(
 
     let receipt_rec = match found {
         Some(artifact) => {
-            let (slice_text, lines_count) = slice_artifact_lines(
-                artifact,
-                parsed.offset_line.unwrap_or(1),
-                parsed.limit_lines.unwrap_or(120),
-            );
+            let (slice_text, lines_count) = slice_artifact(artifact, &parsed);
             EventRecord::derived_from(
                 action_rec,
                 EventKind::Receipt,

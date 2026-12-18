@@ -342,7 +342,10 @@ fn identical_plan_renders_byte_identical_and_preserves_structural_slot_order() {
 fn reason_prompt_is_tool_oriented_with_single_preamble_and_inline_first_skill_rule() {
     let rendered = render_context_plan(&sample_plan(false, None));
     let prompt = &rendered.full_prompt;
-    assert!(prompt.contains("call tools as tools"), "output_contract must be tool-oriented");
+    assert!(
+        prompt.contains("call tools as tools"),
+        "output_contract must be tool-oriented"
+    );
     assert!(
         prompt.contains("never write tool-call/act JSON into reply text"),
         "output_contract must forbid act JSON in reply text"
@@ -352,12 +355,38 @@ fn reason_prompt_is_tool_oriented_with_single_preamble_and_inline_first_skill_ru
         "communication must allow exactly one opening preamble per turn"
     );
     assert!(
-        prompt.contains("ride along in the SAME step as the next tool batch"),
-        "mid-turn spoken updates must ride along with the next tool batch in the same step"
+        prompt.contains("emit ONLY the next tool acts"),
+        "later tool steps must not repeat the opening preamble"
     );
     assert!(
-        prompt.contains("NEVER send a spoken update as the only content of a step"),
-        "spoken updates must never be speak-only steps (a speak-only step closes the turn)"
+        prompt.contains("task_planning (MANDATORY)"),
+        "task card planning must be a mandatory instruction"
+    );
+    assert!(
+        prompt.contains("BEFORE your first work tool call"),
+        "the task plan must be created before starting work"
+    );
+    assert!(
+        prompt.contains("working_memory.update with plan_steps"),
+        "complex tasks must maintain a visible task plan for the task card"
+    );
+    assert!(
+        prompt.contains("task card is the user's source of truth"),
+        "the task card must be named as the progress source of truth"
+    );
+    assert!(
+        prompt.contains("Persist until every requested deliverable"),
+        "prompt must require persistence until deliverables are verified and delivered"
+    );
+    assert!(
+        prompt.contains("keep the task open"),
+        "background jobs must keep the turn open until completion"
+    );
+    assert!(
+        prompt.contains(
+            "never end the turn with a final answer while required work is still pending"
+        ),
+        "prompt must forbid premature final answers while work is pending"
     );
     assert!(
         prompt.contains("no skill.read and no workspace exploration as a turn opener"),
@@ -369,11 +398,11 @@ fn reason_prompt_is_tool_oriented_with_single_preamble_and_inline_first_skill_ru
     );
     assert!(
         !prompt.contains("maintain a live task checklist"),
-        "task checklist mandate must be removed"
+        "legacy live-task-checklist mandate must stay removed"
     );
     assert!(
         !prompt.contains("During long work, send brief progress updates"),
-        "per-step progress mandate must be removed"
+        "per-step progress mandate must stay removed"
     );
     assert!(
         prompt.contains("run independent tool calls in parallel in the same step"),

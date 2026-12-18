@@ -1179,6 +1179,22 @@ pub fn config_schema() -> ConfigSchema {
             "attestation_key",
             "Generated signing key; rotating it invalidates pending approvals (set MONOHARNESS_APPROVAL_ATTESTATION_KEY).",
         ),
+        excl(
+            "providers.custom.<name>.send_reasoning_body",
+            "Technical wire-shape flag for custom OpenAI-chat reasoning providers; set in monoharness.toml.",
+        ),
+        excl(
+            "providers.custom.<name>.omit_output_limit_for_reasoning",
+            "Technical output-budget flag for custom reasoning providers; set in monoharness.toml.",
+        ),
+        excl(
+            "providers.custom.<name>.omit_response_format",
+            "Technical flag for custom providers that reject response_format; set in monoharness.toml.",
+        ),
+        excl(
+            "providers.custom.<name>.output_limit_param",
+            "Technical output-limit parameter name for custom providers; set in monoharness.toml.",
+        ),
     ];
 
     ConfigSchema {

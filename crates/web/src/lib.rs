@@ -99,10 +99,8 @@ impl AppState {
         web_body::register_web_body_with_attachments(Arc::clone(&owner), Some(Arc::clone(&store)));
         let hosted = hosted::load_hosted_auth(&data_dir)
             .expect("hosted auth configuration invalid; refusing to downgrade to standalone");
-        let tenant_policy = TenantPolicyState::new(
-            &data_dir,
-            hosted.as_ref().map_or("", |h| h.tenant_id()),
-        );
+        let tenant_policy =
+            TenantPolicyState::new(&data_dir, hosted.as_ref().map_or("", |h| h.tenant_id()));
         if hosted.is_some() {
             tenant_policy.spawn_watcher();
         }

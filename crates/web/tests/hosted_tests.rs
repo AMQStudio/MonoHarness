@@ -70,8 +70,12 @@ fn mint(kid: &str, priv_pem: &str, mutate: impl Fn(&mut Claims)) -> String {
     mutate(&mut claims);
     let mut header = Header::new(Algorithm::EdDSA);
     header.kid = Some(kid.to_string());
-    encode(&header, &claims, &EncodingKey::from_ed_pem(priv_pem.as_bytes()).expect("test key"))
-        .expect("mint token")
+    encode(
+        &header,
+        &claims,
+        &EncodingKey::from_ed_pem(priv_pem.as_bytes()).expect("test key"),
+    )
+    .expect("mint token")
 }
 
 fn trust_json(keys: &[(&str, &str)]) -> Value {
@@ -124,8 +128,8 @@ async fn boot_hosted(policy: Option<Value>, keys: &[(&str, &str)]) -> Env {
         )
         .unwrap();
     }
-    let cfg: GatewayConfig =
-        parse_config_str(&text, Path::new("monoharness.toml"), Path::new(".")).expect("parse config");
+    let cfg: GatewayConfig = parse_config_str(&text, Path::new("monoharness.toml"), Path::new("."))
+        .expect("parse config");
     let (rt, state, app) = boot_on_dir(dir.path(), cfg, 4173, None).await;
     let cookie = format!("mono_session={}", state.auth.session_id());
     let csrf = state.auth.csrf_token().to_owned();
@@ -139,7 +143,12 @@ async fn boot_hosted(policy: Option<Value>, keys: &[(&str, &str)]) -> Env {
     }
 }
 
-fn bearer_req(method: &str, uri: &str, body: Option<&Value>, token: Option<&str>) -> axum::http::Request<Body> {
+fn bearer_req(
+    method: &str,
+    uri: &str,
+    body: Option<&Value>,
+    token: Option<&str>,
+) -> axum::http::Request<Body> {
     let mut b = axum::http::Request::builder()
         .method(method)
         .uri(uri)
@@ -166,7 +175,8 @@ async fn call_json(env: &Env, req: axum::http::Request<Body>) -> (StatusCode, Va
 async fn valid_token_accepted_and_status_handshake() {
     let env = boot_hosted(Some(policy_json(1, &["alpha"])), &[("k1", K1_PUB)]).await;
     let token = mint("k1", K1_PRIV, |_| {});
-    let (status, body) = call_json(&env, bearer_req("GET", "/api/status", None, Some(&token))).await;
+    let (status, body) =
+        call_json(&env, bearer_req("GET", "/api/status", None, Some(&token))).await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["auth_mode"], "hosted");
     assert_eq!(body["tenant_id"], TENANT);
@@ -185,14 +195,19 @@ async fn expired_and_excessive_ttl_tokens_rejected() {
         c.iat = now - 70;
         c.exp = now - 10;
     });
-    let (status, body) = call_json(&env, bearer_req("GET", "/api/status", None, Some(&expired))).await;
+    let (status, body) =
+        call_json(&env, bearer_req("GET", "/api/status", None, Some(&expired))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "token_expired");
 
     let long_lived = mint("k1", K1_PRIV, |c| {
         c.exp = c.iat + 3600;
     });
-    let (status, body) = call_json(&env, bearer_req("GET", "/api/status", None, Some(&long_lived))).await;
+    let (status, body) = call_json(
+        &env,
+        bearer_req("GET", "/api/status", None, Some(&long_lived)),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "token_ttl_exceeded");
 }
@@ -201,14 +216,35 @@ async fn expired_and_excessive_ttl_tokens_rejected() {
 async fn audience_issuer_tenant_kid_signature_and_algorithm_rejected() {
     let env = boot_hosted(Some(policy_json(1, &["alpha"])), &[("k1", K1_PUB)]).await;
     let cases: Vec<(String, &str, StatusCode)> = vec![
-        (mint("k1", K1_PRIV, |c| c.aud = "runtime-instance-2".into()), "token_bad_aud", StatusCode::UNAUTHORIZED),
-        (mint("k1", K1_PRIV, |c| c.iss = "evil-issuer".into()), "token_bad_iss", StatusCode::UNAUTHORIZED),
-        (mint("k1", K1_PRIV, |c| c.tenant_id = "tenant_002".into()), "tenant_mismatch", StatusCode::FORBIDDEN),
-        (mint("unknown-kid", K1_PRIV, |_| {}), "token_bad_kid", StatusCode::UNAUTHORIZED),
-        (mint("k1", K2_PRIV, |_| {}), "token_invalid_signature", StatusCode::UNAUTHORIZED),
+        (
+            mint("k1", K1_PRIV, |c| c.aud = "runtime-instance-2".into()),
+            "token_bad_aud",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            mint("k1", K1_PRIV, |c| c.iss = "evil-issuer".into()),
+            "token_bad_iss",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            mint("k1", K1_PRIV, |c| c.tenant_id = "tenant_002".into()),
+            "tenant_mismatch",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            mint("unknown-kid", K1_PRIV, |_| {}),
+            "token_bad_kid",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            mint("k1", K2_PRIV, |_| {}),
+            "token_invalid_signature",
+            StatusCode::UNAUTHORIZED,
+        ),
     ];
     for (token, code, expected_status) in cases {
-        let (status, body) = call_json(&env, bearer_req("GET", "/api/status", None, Some(&token))).await;
+        let (status, body) =
+            call_json(&env, bearer_req("GET", "/api/status", None, Some(&token))).await;
         assert_eq!(status, expected_status, "{code}: {body}");
         assert_eq!(body["error"], code, "body: {body}");
     }
@@ -222,7 +258,11 @@ async fn audience_issuer_tenant_kid_signature_and_algorithm_rejected() {
         &EncodingKey::from_secret(K1_PUB.as_bytes()),
     )
     .expect("mint hs256");
-    let (status, body) = call_json(&env, bearer_req("GET", "/api/status", None, Some(&hs_token))).await;
+    let (status, body) = call_json(
+        &env,
+        bearer_req("GET", "/api/status", None, Some(&hs_token)),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "token_bad_algorithm", "body: {body}");
 }
@@ -233,7 +273,12 @@ async fn insufficient_scope_and_cookie_fallback_rejected() {
     let read_only = mint("k1", K1_PRIV, |c| c.scope = "sessions:read".to_string());
     let (status, body) = call_json(
         &env,
-        bearer_req("POST", "/api/sessions/web%3Amono/chat", Some(&json!({"text": "hi"})), Some(&read_only)),
+        bearer_req(
+            "POST",
+            "/api/sessions/web%3Amono/chat",
+            Some(&json!({"text": "hi"})),
+            Some(&read_only),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "body: {body}");
@@ -262,7 +307,8 @@ async fn key_rotation_window_accepts_old_and_new_kid() {
     .await;
     for (kid, priv_pem) in [("k1", K1_PRIV), ("k2", K2_PRIV)] {
         let token = mint(kid, priv_pem, |_| {});
-        let (status, body) = call_json(&env, bearer_req("GET", "/api/status", None, Some(&token))).await;
+        let (status, body) =
+            call_json(&env, bearer_req("GET", "/api/status", None, Some(&token))).await;
         assert_eq!(status, StatusCode::OK, "{kid}: {body}");
     }
 }
@@ -271,7 +317,11 @@ async fn key_rotation_window_accepts_old_and_new_kid() {
 async fn auth_state_native_and_browser_auth_endpoints_closed_in_hosted() {
     let env = boot_hosted(Some(policy_json(1, &["alpha"])), &[("k1", K1_PUB)]).await;
     let token = mint("k1", K1_PRIV, |_| {});
-    let (status, body) = call_json(&env, bearer_req("GET", "/api/auth/state", None, Some(&token))).await;
+    let (status, body) = call_json(
+        &env,
+        bearer_req("GET", "/api/auth/state", None, Some(&token)),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["authenticated"], true);
     assert_eq!(body["username"], "user:7");
@@ -345,7 +395,8 @@ async fn policy_enforcement_hot_reload_and_high_water_mark() {
     write_atomic(dir, "tenant_policy.json", &policy_json(2, &["gamma"]));
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let token3 = mint("k1", K1_PRIV, |_| {});
-    let (status, body) = call_json(&env, bearer_req("GET", "/api/status", None, Some(&token3))).await;
+    let (status, body) =
+        call_json(&env, bearer_req("GET", "/api/status", None, Some(&token3))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["policy_active_version"], 2);
     assert_eq!(body["policy_state"], "degraded");
@@ -360,7 +411,8 @@ async fn poll_status(env: &Env, field: &str, expected: &Value) {
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
     loop {
         let token = mint("k1", K1_PRIV, |_| {});
-        let (status, body) = call_json(env, bearer_req("GET", "/api/status", None, Some(&token))).await;
+        let (status, body) =
+            call_json(env, bearer_req("GET", "/api/status", None, Some(&token))).await;
         if status == StatusCode::OK && &body[field] == expected {
             return;
         }
@@ -376,12 +428,17 @@ async fn poll_status(env: &Env, field: &str, expected: &Value) {
 async fn missing_policy_denies_model_writes_by_default() {
     let env = boot_hosted(None, &[("k1", K1_PUB)]).await;
     let token = mint("k1", K1_PRIV, |_| {});
-    let (status, body) = call_json(&env, bearer_req("GET", "/api/status", None, Some(&token))).await;
+    let (status, body) =
+        call_json(&env, bearer_req("GET", "/api/status", None, Some(&token))).await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["policy_state"], "missing");
 
     let patch = json!({"model": {"provider": "ollama", "model": "alpha"}});
-    let (status, body) = call_json(&env, bearer_req("PATCH", "/api/config", Some(&patch), Some(&token))).await;
+    let (status, body) = call_json(
+        &env,
+        bearer_req("PATCH", "/api/config", Some(&patch), Some(&token)),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "body: {body}");
     assert_eq!(body["code"], "policy_missing");
 }
@@ -390,7 +447,11 @@ async fn missing_policy_denies_model_writes_by_default() {
 async fn providers_list_filtered_to_entitlement() {
     let env = boot_hosted(Some(policy_json(1, &["alpha"])), &[("k1", K1_PUB)]).await;
     let token = mint("k1", K1_PRIV, |c| c.scope = "providers:read".to_string());
-    let (status, body) = call_json(&env, bearer_req("GET", "/api/providers", None, Some(&token))).await;
+    let (status, body) = call_json(
+        &env,
+        bearer_req("GET", "/api/providers", None, Some(&token)),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     let ids: Vec<String> = body["providers"]
         .as_array()
@@ -407,7 +468,10 @@ async fn providers_list_filtered_to_entitlement() {
                 .collect::<Vec<_>>()
         })
         .collect();
-    assert!(ids.iter().all(|id| id == "alpha"), "non-entitled models leaked: {ids:?}");
+    assert!(
+        ids.iter().all(|id| id == "alpha"),
+        "non-entitled models leaked: {ids:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -419,11 +483,18 @@ async fn error_responses_never_echo_token_material() {
         c.exp = now - 10;
     });
     let sig = expired.rsplit('.').next().unwrap_or("").to_string();
-    let (status, body) = call_json(&env, bearer_req("GET", "/api/status", None, Some(&expired))).await;
+    let (status, body) =
+        call_json(&env, bearer_req("GET", "/api/status", None, Some(&expired))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let rendered = body.to_string();
-    assert!(!rendered.contains(&expired), "token echoed in error: {rendered}");
-    assert!(!rendered.contains(&sig), "signature echoed in error: {rendered}");
+    assert!(
+        !rendered.contains(&expired),
+        "token echoed in error: {rendered}"
+    );
+    assert!(
+        !rendered.contains(&sig),
+        "signature echoed in error: {rendered}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -517,8 +588,20 @@ async fn feedback_ab_recorded_and_telemetry_emitted() {
     // Telemetry captured the whole story without token material.
     let telemetry = std::fs::read_to_string(env.dir.path().join("web_telemetry.jsonl"))
         .expect("telemetry file exists");
-    assert!(telemetry.contains("\"event\":\"feedback_recorded\""), "telemetry: {telemetry}");
-    assert!(telemetry.contains("\"event\":\"auth_rejected\""), "telemetry: {telemetry}");
-    assert!(telemetry.contains("\"event\":\"policy_accepted\""), "telemetry: {telemetry}");
-    assert!(!telemetry.contains("eyJ"), "token material leaked to telemetry: {telemetry}");
+    assert!(
+        telemetry.contains("\"event\":\"feedback_recorded\""),
+        "telemetry: {telemetry}"
+    );
+    assert!(
+        telemetry.contains("\"event\":\"auth_rejected\""),
+        "telemetry: {telemetry}"
+    );
+    assert!(
+        telemetry.contains("\"event\":\"policy_accepted\""),
+        "telemetry: {telemetry}"
+    );
+    assert!(
+        !telemetry.contains("eyJ"),
+        "token material leaked to telemetry: {telemetry}"
+    );
 }

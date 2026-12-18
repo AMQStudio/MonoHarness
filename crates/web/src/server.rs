@@ -80,13 +80,17 @@ pub fn build_app(state: AppState) -> Router {
     // sidebars and session bells update instantly without reload.
     {
         let turns = std::sync::Arc::clone(&state.turns);
-        state.owner.set_soul_created_hook(std::sync::Arc::new(move |payload| {
-            turns.emit_global(payload);
-        }));
+        state
+            .owner
+            .set_soul_created_hook(std::sync::Arc::new(move |payload| {
+                turns.emit_global(payload);
+            }));
         let turns = std::sync::Arc::clone(&state.turns);
-        state.owner.set_schedule_fired_hook(std::sync::Arc::new(move |payload| {
-            turns.emit_global(payload);
-        }));
+        state
+            .owner
+            .set_schedule_fired_hook(std::sync::Arc::new(move |payload| {
+                turns.emit_global(payload);
+            }));
     }
     if let Err(e) = state.auth.bind_data_dir(&state.data_dir) {
         eprintln!("web auth: failed to bind session store: {e}");

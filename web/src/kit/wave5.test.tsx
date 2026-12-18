@@ -803,4 +803,32 @@ describe("Wave 5.2: Thought expand body & Mono brand lockup", () => {
     const harnessImgs = Array.from(container.querySelectorAll("img")).map((img) => img.getAttribute("src") ?? "");
     expect(harnessImgs.some((s) => s.includes("harness-lockup-gradient-on-"))).toBe(true);
   });
+
+  it("renders streaming caret while assistant turn is pending and removes it cleanly on completion", async () => {
+    resetStoreForRender([
+      { id: "u-stream", role: "user", text: "Stream check" },
+      { id: "a-stream", role: "assistant", text: "Streaming live response", pending: true, started_at: new Date().toISOString() },
+    ]);
+    useStore.setState({ isStreaming: true });
+    const { container } = wrap(<Chat />);
+    const caret = screen.getByTestId("streaming-caret");
+    expect(caret).toBeInTheDocument();
+    expect(caret).toHaveClass("mono-streaming-caret");
+    expect(caret).not.toHaveClass("sr-only");
+    const mdRunning = container.querySelector('.aui-md[data-status="running"]');
+    expect(mdRunning).not.toBeNull();
+
+    await act(async () => {
+      useStore.setState({
+        isStreaming: false,
+        messages: [
+          { id: "u-stream", role: "user", text: "Stream check" },
+          { id: "a-stream", role: "assistant", text: "Streaming live response complete.", pending: false, duration_ms: 1000 },
+        ],
+      });
+    });
+    expect(screen.queryByTestId("streaming-caret")).toBeNull();
+    expect(container.querySelector('.aui-md[data-status="running"]')).toBeNull();
+    expect(container.querySelector('.aui-md[data-status="complete"]')).not.toBeNull();
+  });
 });

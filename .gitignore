@@ -45,3 +45,7 @@ docs/deep-research-report*.md
 
 # Windows WSL alternate data stream metadata
 *:Zone.Identifier
+
+# Local MCP client config (machine-specific paths)
+.mcp.json
+..mcp.json.lock

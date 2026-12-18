@@ -319,6 +319,216 @@ async fn web_soul_chat_streams_scripted_reply() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn web_chat_ordered_turn_parts_and_history_identity() {
+    let provider = Arc::new(ScriptedModelProvider::new());
+    provider.push(speak_reply("web:soul", "hello ordered"));
+    let env = boot_scripted(provider).await;
+
+    let r = json_req(
+        "POST",
+        "/api/sessions/web:soul/chat",
+        &json!({ "text": "say hello ordered" }),
+        &env,
+        true,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("event: turn_started"), "{body}");
+    assert!(body.contains("\"type\":\"turn_part\""), "{body}");
+    assert!(body.contains("\"kind\":\"speech\""), "{body}");
+    assert!(body.contains("\"role\":\"final\""), "{body}");
+    assert!(body.contains("\"exit_reason\":\"stop\""), "{body}");
+    assert_eq!(
+        body.matches("event: done").count(),
+        1,
+        "exactly one terminal done event: {body}"
+    );
+    assert!(!body.contains("event: error"), "{body}");
+
+    let r = json_req(
+        "GET",
+        "/api/sessions/web:soul/messages",
+        &json!({}),
+        &env,
+        false,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    let msgs = v["messages"].as_array().expect("messages");
+    let assistants: Vec<&Value> = msgs.iter().filter(|m| m["role"] == "assistant").collect();
+    assert_eq!(
+        assistants.len(),
+        1,
+        "one assistant message per prompt: {body}"
+    );
+    assert!(
+        assistants[0]["turn_id"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("turn-")),
+        "assistant message must carry the turn id: {body}"
+    );
+    let parts = assistants[0]["parts"].as_array().expect("parts");
+    assert_eq!(parts.len(), 1, "{body}");
+    assert_eq!(parts[0]["kind"], "speech");
+    assert_eq!(parts[0]["role"], "final");
+    assert_eq!(parts[0]["text"], "hello ordered");
+    assert_eq!(assistants[0]["text"], "hello ordered");
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn web_chat_working_memory_update_emits_task_card_part() {
+    let provider = Arc::new(ScriptedModelProvider::new());
+    provider.push(ScriptedReply::text(
+        json!({
+            "acts": [
+                {
+                    "act": "act",
+                    "capability_id": "working_memory.update",
+                    "places": ["web:soul"],
+                    "people": [],
+                    "payload": "{\"plan_steps\":[{\"step\":\"Tulis laporan\",\"status\":\"completed\"},{\"step\":\"Verifikasi\",\"status\":\"completed\"}]}",
+                    "motivation": 4,
+                    "confidence_0_20": 16,
+                    "used_ids": []
+                },
+                {
+                    "act": "act",
+                    "capability_id": "chat.speak",
+                    "places": ["web:soul"],
+                    "people": [],
+                    "payload": "Selesai dan terverifikasi.",
+                    "motivation": 4,
+                    "confidence_0_20": 16,
+                    "used_ids": []
+                }
+            ]
+        })
+        .to_string(),
+    ));
+    let env = boot_scripted(provider).await;
+    let r = json_req(
+        "POST",
+        "/api/sessions/web:soul/chat",
+        &json!({ "text": "kerjakan tugas panjang" }),
+        &env,
+        true,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("\"type\":\"turn_part\""), "{body}");
+    assert!(body.contains("\"kind\":\"tasks\""), "{body}");
+    assert!(body.contains("Tulis laporan"), "{body}");
+    assert!(body.contains("\"kind\":\"speech\""), "{body}");
+    assert!(body.contains("\"role\":\"final\""), "{body}");
+    assert!(body.contains("\"exit_reason\":\"stop\""), "{body}");
+    assert!(!body.contains("event: error"), "{body}");
+
+    let r = json_req(
+        "GET",
+        "/api/sessions/web:soul/messages",
+        &json!({}),
+        &env,
+        false,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    let assistants: Vec<&Value> = v["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter(|m| m["role"] == "assistant")
+        .collect();
+    assert_eq!(assistants.len(), 1, "{body}");
+    let parts = assistants[0]["parts"].as_array().expect("parts");
+    assert!(
+        parts.iter().any(|p| p["kind"] == "tasks"
+            && p["tasks"][0]["title"] == "Tulis laporan"
+            && p["tasks"][0]["status"] == "completed"),
+        "task card part must persist in history: {body}"
+    );
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn web_chat_speak_with_pending_plan_update_is_not_empty_reply() {
+    let provider = Arc::new(ScriptedModelProvider::new());
+    provider.push(ScriptedReply::text(
+        json!({
+            "acts": [
+                {
+                    "act": "act",
+                    "capability_id": "chat.speak",
+                    "places": ["web:soul"],
+                    "people": [],
+                    "payload": "Siap, saya mulai riset.",
+                    "motivation": 4,
+                    "confidence_0_20": 16,
+                    "used_ids": []
+                },
+                {
+                    "act": "act",
+                    "capability_id": "working_memory.update",
+                    "places": ["web:soul"],
+                    "people": [],
+                    "payload": "{\"plan_steps\":[{\"step\":\"Cari berita\",\"status\":\"in_progress\"},{\"step\":\"Rangkum\",\"status\":\"pending\"}]}",
+                    "motivation": 4,
+                    "confidence_0_20": 16,
+                    "used_ids": []
+                }
+            ]
+        })
+        .to_string(),
+    ));
+    provider.push(ScriptedReply::text(
+        json!({
+            "acts": [
+                {
+                    "act": "act",
+                    "capability_id": "working_memory.update",
+                    "places": ["web:soul"],
+                    "people": [],
+                    "payload": "{\"plan_steps\":[{\"step\":\"Cari berita\",\"status\":\"completed\"},{\"step\":\"Rangkum\",\"status\":\"completed\"}]}",
+                    "motivation": 4,
+                    "confidence_0_20": 16,
+                    "used_ids": []
+                },
+                {
+                    "act": "act",
+                    "capability_id": "chat.speak",
+                    "places": ["web:soul"],
+                    "people": [],
+                    "payload": "Riset selesai.",
+                    "motivation": 4,
+                    "confidence_0_20": 16,
+                    "used_ids": []
+                }
+            ]
+        })
+        .to_string(),
+    ));
+    let env = boot_scripted(provider).await;
+    let r = json_req(
+        "POST",
+        "/api/sessions/web:soul/chat",
+        &json!({ "text": "riset berita" }),
+        &env,
+        true,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains("empty_reply"), "{body}");
+    assert!(!body.contains("event: error"), "{body}");
+    assert!(body.contains("\"exit_reason\":\"stop\""), "{body}");
+    assert!(body.contains("Riset selesai."), "{body}");
+    let final_speeches = body.matches("\"role\":\"final\"").count();
+    assert_eq!(final_speeches, 1, "exactly one final speech: {body}");
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn web_chat_failure_emits_structured_error_and_runlog() {
     let provider = Arc::new(ScriptedModelProvider::new());
     provider.push(ScriptedReply::failure(
@@ -1002,5 +1212,208 @@ async fn system_and_status_endpoints_return_expected_shapes() {
             "{uri} missing '{expected_key}': {body}"
         );
     }
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn web_chat_interaction_question_card_parks_and_resumes_same_turn() {
+    let provider = Arc::new(ScriptedModelProvider::new());
+    provider.push(ScriptedReply::text(
+        json!({
+            "acts": [{
+                "act": "act",
+                "capability_id": "system.interaction_request",
+                "places": ["system:gateway"],
+                "people": [],
+                "payload": "{\"kind\":\"form\",\"title\":\"Pilih format\",\"prompt\":\"Mau dibuatkan apa?\",\"fields\":[{\"key\":\"format\",\"label\":\"Format\",\"options\":[\"laporan\",\"ringkasan\",\"ide\"],\"required\":true}]}",
+                "motivation": 4,
+                "confidence_0_20": 16,
+                "used_ids": []
+            }]
+        })
+        .to_string(),
+    ));
+    provider.push(ScriptedReply::text(
+        json!({
+            "acts": [{
+                "act": "act",
+                "capability_id": "chat.speak",
+                "places": ["web:soul"],
+                "people": [],
+                "payload": "Baik, saya buat laporan.",
+                "motivation": 4,
+                "confidence_0_20": 16,
+                "used_ids": []
+            }]
+        })
+        .to_string(),
+    ));
+    let env = boot_scripted(provider).await;
+    let r = json_req(
+        "POST",
+        "/api/sessions/web:soul/chat",
+        &json!({ "text": "Aku bingung mau dibuatkan apa, tanyakan dulu." }),
+        &env,
+        true,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("\"exit_reason\":\"waiting_for_question\""),
+        "stream must close with waiting_for_question: {body}"
+    );
+    assert!(!body.contains("event: done"), "{body}");
+    assert!(body.contains("Mau dibuatkan apa?"), "{body}");
+    assert!(body.contains("laporan"), "{body}");
+    let turn_id = body
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("data: ")
+                .and_then(|d| serde_json::from_str::<Value>(d).ok())
+                .and_then(|v| {
+                    v.get("turn_id")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                })
+        })
+        .expect("turn_id in stream");
+
+    let (st, qbody) = call(
+        &env.app,
+        json_req(
+            "GET",
+            "/api/questions?place=web%3Asoul",
+            &json!({}),
+            &env,
+            false,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{qbody}");
+    let qv: Value = serde_json::from_str(&qbody).expect("questions json");
+    let qid = qv["questions"]
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|q| q["id"].as_str())
+        .expect("open question card")
+        .to_owned();
+
+    let (st, rbody) = call(
+        &env.app,
+        json_req(
+            "POST",
+            &format!("/api/questions/{qid}/reply"),
+            &json!({ "answers": ["laporan"] }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{rbody}");
+    let rv: Value = serde_json::from_str(&rbody).expect("reply json");
+    assert_eq!(rv["turn_id"], turn_id.as_str(), "{rbody}");
+    let stream_url = rv["stream_url"].as_str().expect("stream_url").to_owned();
+
+    // Answered interaction cards must not remain open/pending in the questions API.
+    let (st, qafter) = call(
+        &env.app,
+        json_req(
+            "GET",
+            "/api/questions?place=web%3Asoul",
+            &json!({}),
+            &env,
+            false,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{qafter}");
+    let qav: Value = serde_json::from_str(&qafter).expect("questions json");
+    assert!(
+        qav["questions"]
+            .as_array()
+            .is_some_and(|items| !items.iter().any(|q| q["id"] == qid.as_str())),
+        "answered interaction must not remain open: {qafter}"
+    );
+
+    let (st, sbody) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        call(
+            &env.app,
+            json_req("GET", &stream_url, &json!({}), &env, false),
+        ),
+    )
+    .await
+    .expect("resumed stream finishes");
+    assert_eq!(st, StatusCode::OK, "{sbody}");
+    assert!(sbody.contains("Baik, saya buat laporan."), "{sbody}");
+    assert!(sbody.contains("event: done"), "{sbody}");
+
+    let (st, mbody) = call(
+        &env.app,
+        json_req(
+            "GET",
+            "/api/sessions/web:soul/messages",
+            &json!({}),
+            &env,
+            false,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{mbody}");
+    let mv: Value = serde_json::from_str(&mbody).expect("messages json");
+    let assistants: Vec<&Value> = mv["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter(|m| m["role"] == "assistant")
+        .collect();
+    assert_eq!(assistants.len(), 1, "same turn/message: {mbody}");
+    assert_eq!(assistants[0]["turn_id"], turn_id.as_str(), "{mbody}");
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn sessions_create_uses_unique_places_and_hides_empty_duplicates() {
+    let provider = Arc::new(ScriptedModelProvider::new());
+    let env = boot_scripted(provider).await;
+    let first = call(
+        &env.app,
+        json_req("POST", "/api/souls/soul/sessions", &json!({}), &env, true),
+    )
+    .await;
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+    let first_v: Value = serde_json::from_str(&first.1).expect("json");
+    let first_place = first_v["place"].as_str().expect("place").to_owned();
+
+    // Parallel tabs creating a chat at the same time must get distinct places.
+    let second = call(
+        &env.app,
+        json_req("POST", "/api/souls/soul/sessions", &json!({}), &env, true),
+    )
+    .await;
+    assert_eq!(second.0, StatusCode::OK, "{}", second.1);
+    let second_v: Value = serde_json::from_str(&second.1).expect("json");
+    let second_place = second_v["place"].as_str().expect("place").to_owned();
+    assert_ne!(second_place, first_place, "{}", second.1);
+
+    let (status, body) = call(
+        &env.app,
+        json_req("GET", "/api/souls/soul/sessions", &json!({}), &env, false),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    let places: Vec<&str> = v["sessions"]
+        .as_array()
+        .expect("sessions")
+        .iter()
+        .filter_map(|s| s["place"].as_str())
+        .collect();
+    assert!(places.contains(&"web:soul"), "{body}");
+    assert_eq!(
+        places.iter().filter(|p| p.starts_with("web:soul:")).count(),
+        0,
+        "empty untitled sessions must not appear as duplicate New chat rows: {body}"
+    );
     drop(env.rt);
 }

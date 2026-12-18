@@ -117,11 +117,14 @@ impl HostedAuth {
     /// embed token material. Validation happens only at request start —
     /// a token expiring mid-stream does not abort a running turn.
     pub fn verify(&self, token: &str) -> Result<HostedIdentity, (StatusCode, &'static str)> {
-        let header = decode_header(token).map_err(|_| err(StatusCode::UNAUTHORIZED, "token_invalid"))?;
+        let header =
+            decode_header(token).map_err(|_| err(StatusCode::UNAUTHORIZED, "token_invalid"))?;
         if header.alg != Algorithm::EdDSA {
             return Err(err(StatusCode::UNAUTHORIZED, "token_bad_algorithm"));
         }
-        let kid = header.kid.ok_or_else(|| err(StatusCode::UNAUTHORIZED, "token_missing_kid"))?;
+        let kid = header
+            .kid
+            .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "token_missing_kid"))?;
         let Some(key) = self.keys.get(&kid) else {
             return Err(err(StatusCode::UNAUTHORIZED, "token_bad_kid"));
         };
@@ -131,7 +134,16 @@ impl HostedAuth {
         validation.leeway = CLOCK_SKEW_SECS;
         validation.validate_exp = true;
         validation.required_spec_claims.clear();
-        for claim in ["exp", "iat", "sub", "aud", "iss", "tenant_id", "scope", "jti"] {
+        for claim in [
+            "exp",
+            "iat",
+            "sub",
+            "aud",
+            "iss",
+            "tenant_id",
+            "scope",
+            "jti",
+        ] {
             validation.required_spec_claims.insert(claim.to_string());
         }
         let decoded = decode::<ServiceTokenClaims>(token, key, &validation).map_err(|e| {
@@ -164,7 +176,11 @@ impl HostedAuth {
         Ok(HostedIdentity {
             subject: claims.sub,
             tenant_id: claims.tenant_id,
-            scopes: claims.scope.split_whitespace().map(ToOwned::to_owned).collect(),
+            scopes: claims
+                .scope
+                .split_whitespace()
+                .map(ToOwned::to_owned)
+                .collect(),
         })
     }
 }
@@ -188,8 +204,8 @@ pub fn load_hosted_auth(data_dir: &Path) -> Result<Option<Arc<HostedAuth>>, Stri
     if !path.exists() {
         return Ok(None);
     }
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("hosted auth file unreadable: {e}"))?;
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| format!("hosted auth file unreadable: {e}"))?;
     let file: HostedAuthFile =
         serde_json::from_str(&text).map_err(|e| format!("hosted auth file invalid: {e}"))?;
     if file.mode != "hosted" {
@@ -236,7 +252,10 @@ pub fn load_hosted_auth(data_dir: &Path) -> Result<Option<Arc<HostedAuth>>, Stri
 /// identity channel.
 #[must_use]
 pub fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
-    let value = headers.get(axum::http::header::AUTHORIZATION)?.to_str().ok()?;
+    let value = headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?;
     let rest = value
         .strip_prefix("Bearer ")
         .or_else(|| value.strip_prefix("bearer "))?;
@@ -254,7 +273,11 @@ fn append_jsonl(path: &Path, line: &str) {
         let rotated = path.with_extension("jsonl.1");
         let _ = std::fs::rename(path, rotated);
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
         let _ = writeln!(f, "{line}");
     }
 }
@@ -493,10 +516,11 @@ impl PolicySnapshot {
         let Some(policy) = &self.active else {
             return false;
         };
-        policy.models.allowed.iter().any(|a| {
-            a == model
-                || provider.is_some_and(|p| a == &format!("{p}/{model}"))
-        })
+        policy
+            .models
+            .allowed
+            .iter()
+            .any(|a| a == model || provider.is_some_and(|p| a == &format!("{p}/{model}")))
     }
 }
 
@@ -529,7 +553,10 @@ impl TenantPolicyState {
 
     #[must_use]
     pub fn snapshot(&self) -> PolicySnapshot {
-        self.snapshot.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.snapshot
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn load_high_water(&self) {
@@ -551,7 +578,9 @@ impl TenantPolicyState {
 
     fn persist_high_water(&self, hwm: &HighWaterMark) {
         let path = self.dir.join(HWM_FILE);
-        let tmp = self.dir.join(format!("{HWM_FILE}.tmp-{}", std::process::id()));
+        let tmp = self
+            .dir
+            .join(format!("{HWM_FILE}.tmp-{}", std::process::id()));
         let write = (|| -> std::io::Result<()> {
             let mut f = std::fs::File::create(&tmp)?;
             f.write_all(serde_json::to_string(hwm).unwrap_or_default().as_bytes())?;
@@ -560,11 +589,10 @@ impl TenantPolicyState {
             std::fs::rename(&tmp, &path)
         })();
         if write.is_ok() {
-            *self.high_water.write().unwrap_or_else(|e| e.into_inner()) =
-                Some(HighWaterMark {
-                    policy_version: hwm.policy_version,
-                    digest: hwm.digest.clone(),
-                });
+            *self.high_water.write().unwrap_or_else(|e| e.into_inner()) = Some(HighWaterMark {
+                policy_version: hwm.policy_version,
+                digest: hwm.digest.clone(),
+            });
         }
     }
 
@@ -606,7 +634,12 @@ impl TenantPolicyState {
         if let Err(reason) = self.validate_shape(&policy) {
             return reject(self, reason);
         }
-        if let Some(hwm) = self.high_water.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if let Some(hwm) = self
+            .high_water
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
             if policy.policy_version < hwm.policy_version {
                 return reject(
                     self,
@@ -657,7 +690,10 @@ impl TenantPolicyState {
 
     fn validate_shape(&self, policy: &TenantPolicyFile) -> Result<(), String> {
         if policy.schema_version != POLICY_SCHEMA_VERSION {
-            return Err(format!("unsupported policy schema_version {}", policy.schema_version));
+            return Err(format!(
+                "unsupported policy schema_version {}",
+                policy.schema_version
+            ));
         }
         if policy.tenant_id != self.tenant_id {
             return Err("policy tenant_id does not match runtime tenant binding".to_string());
@@ -689,9 +725,11 @@ impl TenantPolicyState {
     /// visible even behind container mounts.
     pub fn spawn_watcher(self: &Arc<Self>) {
         let state = Arc::clone(self);
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(1));
-            state.reload_once();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                state.reload_once();
+            }
         });
     }
 }
@@ -829,7 +867,9 @@ mod tests {
         assert!(load_hosted_auth(dir.path()).is_err());
         // Valid config loads.
         write_trust(dir.path(), &valid_trust());
-        let loaded = load_hosted_auth(dir.path()).expect("valid loads").expect("hosted");
+        let loaded = load_hosted_auth(dir.path())
+            .expect("valid loads")
+            .expect("hosted");
         assert_eq!(loaded.tenant_id(), "tenant_001");
     }
 
@@ -863,4 +903,3 @@ mod tests {
         );
     }
 }
-

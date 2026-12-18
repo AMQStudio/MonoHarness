@@ -99,6 +99,31 @@ fn parse_providers_section(root: &Table, cfg: &mut GatewayConfig) -> Result<(), 
                 };
                 let keyless =
                     get_opt_bool(tbl, "keyless", &format!("{key}.keyless"))?.unwrap_or(false);
+                let send_reasoning_body = get_opt_bool(
+                    tbl,
+                    "send_reasoning_body",
+                    &format!("{key}.send_reasoning_body"),
+                )?
+                .unwrap_or(false);
+                let omit_output_limit_for_reasoning = get_opt_bool(
+                    tbl,
+                    "omit_output_limit_for_reasoning",
+                    &format!("{key}.omit_output_limit_for_reasoning"),
+                )?
+                .unwrap_or(false);
+                let omit_response_format = get_opt_bool(
+                    tbl,
+                    "omit_response_format",
+                    &format!("{key}.omit_response_format"),
+                )?
+                .unwrap_or(false);
+                let output_limit_param = get_opt_str(
+                    tbl,
+                    "output_limit_param",
+                    &format!("{key}.output_limit_param"),
+                )?
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
                 let entry_cfg = parse_provider_entry_fields(tbl, &key)?;
                 let mut entry = monoharness_reason::model::catalog::custom_entry(
                     cname, &base_url, dialect, keyless,
@@ -106,6 +131,10 @@ fn parse_providers_section(root: &Table, cfg: &mut GatewayConfig) -> Result<(), 
                 entry.enabled = entry_cfg.enabled;
                 entry.managed = entry_cfg.managed;
                 entry.display_name.clone_from(&entry_cfg.display_name);
+                entry.send_reasoning_body = send_reasoning_body;
+                entry.omit_output_limit_for_reasoning = omit_output_limit_for_reasoning;
+                entry.omit_response_format = omit_response_format;
+                entry.output_limit_param = output_limit_param;
                 monoharness_reason::model::catalog::register_custom(entry.clone());
                 cfg.custom_providers.push(entry);
                 let existing = cfg.provider_configs.entry(cname.to_owned()).or_default();

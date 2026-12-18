@@ -33,6 +33,14 @@ pub(super) fn handle_percept_input<S: Store>(
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
     percept.validate(CURRENT_PROTOCOL_VERSION)?;
+    if percept
+        .channel
+        .as_ref()
+        .is_some_and(|channel| channel.as_str() == "core:background")
+    {
+        return super::logical::background(core, &percept, now, doors);
+    }
+
     let origin = percept
         .origin_actor
         .clone()
@@ -156,6 +164,34 @@ pub(super) fn handle_percept_input<S: Store>(
             true
         }
     };
+
+    use super::logical;
+    if let Some(turn) = logical::find_requested(core, &stored)? {
+        let progress = turn.read(core)?;
+        if progress.terminal {
+            return Ok(Vec::new());
+        }
+        if !blocked && let Some(question_id) = progress.question {
+            let marker = turn.record(
+                core,
+                &stored,
+                logical::QUESTION_RESOLVED,
+                crate::mini_json::obj(vec![
+                    (
+                        "question_id".into(),
+                        crate::mini_json::Value::Str(question_id),
+                    ),
+                    (
+                        "answer_event_id".into(),
+                        crate::mini_json::u(stored.id.as_u64()),
+                    ),
+                ]),
+                now,
+            )?;
+            return turn.wake(core, &marker, now, doors);
+        }
+        return Ok(Vec::new());
+    }
 
     // Cancel any matching open patience `wait`s if a third party answered first (A-08),
     // and check agency (`self_caused`), response predictions, judged silence, and free-text conditions.
@@ -676,6 +712,10 @@ pub(super) fn handle_percept_input<S: Store>(
             core.state_mut()
                 .turn_allocated_by_trigger
                 .insert(stored.id, turn_allocated);
+
+            if logical::requested_id(&stored).is_some() {
+                logical::start(core, &stored, now)?;
+            }
 
             let mut wake_effects = wake_reasoning_for_event_with_extra(
                 core,

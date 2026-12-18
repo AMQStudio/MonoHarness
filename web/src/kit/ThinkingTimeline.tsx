@@ -6,7 +6,8 @@ import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { api } from "../api/client";
 import type { PluginInfo, ToolCallInfo, TurnStepInfo, UiMessage } from "../api/types";
 import { seedTurnSteps, useStore } from "../store";
-import { appendReasoningChunk, cn, normalizeReasoningSpacing } from "../lib/utils";
+import { appendReasoningChunk, cn, formatElapsedShort, normalizeReasoningSpacing } from "../lib/utils";
+import { isTurnWaiting } from "../lib/turnParts";
 export { appendReasoningChunk };
 import { Button } from "./ui/button";
 
@@ -14,13 +15,16 @@ function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "[::1]", "0.0.0.0"]);
+
 /** Domains backing an answer: explicit `sources` + URLs in tool results. */
 export function sourceDomains(message: Pick<UiMessage, "sources" | "tool_calls" | "text">): string[] {
   const out = new Set<string>();
   const add = (raw: string) => {
     try {
       const host = new URL(raw.startsWith("http") ? raw : `https://${raw}`).hostname;
-      if (host) out.add(host);
+      // Loopback services are tool plumbing, not sources (U15).
+      if (host && !LOOPBACK_HOSTS.has(host) && !host.startsWith("127.")) out.add(host);
     } catch { /* not a URL */ }
   };
   for (const s of message.sources ?? []) add(s);
@@ -227,15 +231,64 @@ export function isQuestionSettledStuck(message: UiMessage): boolean {
 
 /** Plain step label for one tool call: localized completed/activity label
  * from the call or its plugin capability meta, falling back to the raw name. */
-function toolStepLabel(tc: ToolCallInfo, plugins: readonly PluginInfo[], locale: string): string {
+export function toolStepLabel(tc: ToolCallInfo, plugins: readonly PluginInfo[], locale: string, fallback = tc.name): string {
   const plugin = resolveToolPlugin(tc.name, tc.plugin_id, plugins);
-  const isDone = !tc.is_error && tc.result != null && tc.result !== "";
+  const isDone = !tc.is_error && (tc.status === "done" || tc.status === "ok" || (tc.result != null && tc.result !== ""));
   const label = isDone
     ? pickLocalizedLabel(tc.completed_label_i18n, locale) ??
       pickLocalizedLabel(plugin?.capability_meta?.[tc.name]?.completed_label_i18n, locale)
     : pickLocalizedLabel(tc.activity_label_i18n, locale) ??
       pickLocalizedLabel(plugin?.capability_meta?.[tc.name]?.activity_label_i18n, locale);
-  return label ?? tc.name;
+  return label ?? fallback;
+}
+
+export function OrderedTurnThought({ message, summary }: { message: UiMessage; summary?: string }) {
+  const t = useT();
+  const reducedMotion = useReducedMotion();
+  const waiting = isTurnWaiting(message.phase);
+  const running = Boolean(message.pending && !waiting);
+  // A parked turn (approval/question/background) is `pending: false` but still
+  // alive: keep a status row with its own ticking wait timer.
+  const showStatus = !summary && (message.pending || waiting);
+  const elapsed = useElapsedSeconds(message.started_at, message.duration_ms, running, message.finished_at);
+  const waitElapsed = useElapsedSeconds(message.waiting_since ?? message.started_at, undefined, waiting, undefined);
+  const tools = (message.parts ?? []).flatMap((part) => part.kind === "tool" ? [part.tool_call] : []);
+  const toolCount = tools.length;
+  const summaryLine = summary || (toolCount > 0 ? t.toolActivitySummary.replace("{n}", String(toolCount)) : "");
+  const reasoning = message.reasoning?.trim() ?? "";
+  const label = elapsed == null ? t.thought : t.thoughtFor.replace("{n}", String(elapsed));
+  const status = message.phase === "waiting_background" ? t.waitingLabel
+    : message.phase === "waiting_for_question" || message.phase === "waiting_question" ? t.phaseWaitingQuestion
+    : waiting ? t.awaitingApprovalTrace
+    : t.thinkingLabel;
+
+  if (showStatus) {
+    return (
+      <div role="status" data-testid="ordered-turn-status" className="flex items-center gap-2 text-[13px] text-mutedfg">
+        {running ? <ContinuumLoader /> : <ContinuumStaticEmblem />}
+        <span className={cn(running && !reducedMotion && "mono-thinking-shimmer")}>{status}</span>
+        {running ? <span className="tabular-nums">· {elapsed ?? 0}s</span> : null}
+        {waiting ? <span data-testid="waiting-elapsed" className="tabular-nums">· {formatElapsedShort(waitElapsed ?? 0)}</span> : null}
+      </div>
+    );
+  }
+  if (!summaryLine && !reasoning) return null;
+  return (
+    <details data-testid="reasoning-block" className="group text-[13px] text-mutedfg">
+      <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md px-1 py-0.5 hover:bg-surface2/50 hover:text-fg [&::-webkit-details-marker]:hidden">
+        <ContinuumStaticEmblem />
+        <span>{message.pending ? t.thought : label}</span>
+        <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />
+      </summary>
+      <div data-testid="thought-trace" className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words border-l border-border/60 pl-3 text-xs">
+        {reasoning ? (
+          <p data-testid="thought-reasoning">{normalizeReasoningSpacing(reasoning)}</p>
+        ) : summaryLine ? (
+          <p>{summaryLine}</p>
+        ) : null}
+      </div>
+    </details>
+  );
 }
 
 /** One tool call as a plain one-line step label inside expanded Thought:
@@ -451,10 +504,7 @@ export const ThinkingTimeline = memo(function ThinkingTimeline({
         {effectiveRunning ? (
           <ContinuumLoader />
         ) : (
-          <>
-            <ContinuumStaticEmblem />
-            <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
-          </>
+          <ContinuumStaticEmblem />
         )}
         {effectiveRunning ? (
           <>
@@ -564,10 +614,15 @@ export function useIsMobileViewport(): boolean {
   return mobile;
 }
 
-/** Quiet bottom-of-message toolbar: Copy, feedback, Share/Fork/Regenerate (collapsed on < 640px), relative time. */
+/**
+ * Quiet bottom-of-message toolbar: icon-only Copy, feedback, Share/Fork/Regenerate
+ * (collapsed on < 640px), relative time. `revealOnHover` hides it until the
+ * message is hovered/focused on pointer desktops (always shown on touch/mobile).
+ */
 export function MessageToolbar({
-  text, createdAt, onRegenerate, onShare, onFork, running, messageId,
+  text, createdAt, onRegenerate, onShare, onFork, running, messageId, revealOnHover = false,
 }: {
+  revealOnHover?: boolean;
   text: string;
   createdAt?: string;
   onRegenerate?: () => void;
@@ -605,24 +660,24 @@ export function MessageToolbar({
   };
   const hasSecondary = Boolean(onShare || onFork || onRegenerate);
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-1 text-mutedfg" data-testid="message-toolbar">
+    <div className={cn("mt-1 flex flex-wrap items-center gap-0.5 text-mutedfg", revealOnHover && "mono-hover-actions")} data-testid="message-toolbar">
       <Button
         type="button"
         variant="ghost"
-        size="xs"
+        size="icon-sm"
         aria-label={isCopied ? t.copied : t.copy}
         title={t.copy}
         onClick={() => copyToClipboard(text)}
       >
         {isCopied ? <Check className="size-3.5 text-ok" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
-        <span aria-live="polite">{isCopied ? t.copied : t.copy}</span>
+        <span className="sr-only" aria-live="polite">{isCopied ? t.copied : ""}</span>
       </Button>
       {messageId ? (
         <>
           <Button
             type="button"
             variant="ghost"
-            size="xs"
+            size="icon-sm"
             data-testid="feedback-a"
             aria-label={t.feedbackHelpful}
             title={t.feedbackHelpful}
@@ -635,7 +690,7 @@ export function MessageToolbar({
           <Button
             type="button"
             variant="ghost"
-            size="xs"
+            size="icon-sm"
             data-testid="feedback-b"
             aria-label={t.feedbackNotHelpful}
             title={t.feedbackNotHelpful}
@@ -654,7 +709,7 @@ export function MessageToolbar({
             <Button
               type="button"
               variant="ghost"
-              size="xs"
+              size="icon-sm"
               data-testid="message-share-btn"
               aria-label={t.shareChat}
               title={t.shareChat}
@@ -667,7 +722,7 @@ export function MessageToolbar({
             <Button
               type="button"
               variant="ghost"
-              size="xs"
+              size="icon-sm"
               data-testid="message-fork-btn"
               aria-label={t.forkFromHere}
               title={t.forkFromHere}
@@ -681,13 +736,13 @@ export function MessageToolbar({
             <Button
               type="button"
               variant="ghost"
-              size="xs"
+              size="icon-sm"
               aria-label={t.regenerate}
               title={t.regenerate}
               disabled={running}
               onClick={onRegenerate}
             >
-              <RotateCcw className="size-3.5" aria-hidden="true" /> {t.regenerate}
+              <RotateCcw className="size-3.5" aria-hidden="true" />
             </Button>
           ) : null}
         </>
@@ -696,7 +751,7 @@ export function MessageToolbar({
           <Button
             type="button"
             variant="ghost"
-            size="xs"
+            size="icon-sm"
             data-testid="message-toolbar-overflow"
             aria-haspopup="menu"
             aria-expanded={menuOpen}

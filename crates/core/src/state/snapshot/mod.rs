@@ -133,6 +133,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoreState, EventFormatError> {
         receipt_artifacts: tail.receipt_artifacts,
         recent_tool_fingerprints: tail.recent_tool_fingerprints,
         recent_tool_errors: std::collections::BTreeMap::new(),
+        working_memory_wake_streak: std::collections::BTreeMap::new(),
     })
 }
 

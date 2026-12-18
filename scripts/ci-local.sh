@@ -199,7 +199,7 @@ run_quality() {
 }
 
 run_web() {
-  step_banner "Web SPA (typecheck, lint, TZ=UTC test & build)"
+  step_banner "Web SPA (typecheck, lint, TZ=UTC test, build & Playwright UI harness)"
   require_cmd npm
 
   run_sonar_static_guard
@@ -212,6 +212,13 @@ run_web() {
     npm run lint
     TZ=UTC npm run test
     npm run build
+    # Deterministic real-browser UI harness (tape-replayed backend, no LLM).
+    # Reuses the dist/ just built; skipped when the pinned Chromium is absent.
+    if node -e "const {chromium}=require('@playwright/test');process.exit(require('fs').existsSync(chromium.executablePath())?0:1)" 2>/dev/null; then
+      E2E_SKIP_BUILD=1 E2E_OUT_DIR=dist E2E_PORT=4318 TZ=UTC npm run test:e2e -- --reporter=line
+    else
+      echo "SKIP web e2e: Playwright Chromium not installed (run: npx playwright install chromium)"
+    fi
   )
 }
 

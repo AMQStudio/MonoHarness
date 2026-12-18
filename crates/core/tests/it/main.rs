@@ -6,6 +6,7 @@ mod expectations_c4;
 mod gate_c2;
 mod gate_recall_c3;
 mod learning_tck_c7;
+mod logical_turn;
 mod prior_loaded;
 mod sim_reliability_c9;
 mod working_memory_c8;

@@ -7,10 +7,9 @@ use monoharness_core::{
     SimModelCondition, SkillBook, Store,
 };
 use monoharness_protocol::{
-    ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
-    CapabilitySchemaHash, DomainId, EmbeddingTag, EventId, OpaquePayload, Percept, PlaceId,
-    Receipt, ReceiptOutcome, TaggedEmbedding, Taint, TerminationReason, ThoughtAct, Time,
-    VisibleScope,
+    ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash,
+    DomainId, EmbeddingTag, EventId, OpaquePayload, Percept, PlaceId, Receipt, ReceiptOutcome,
+    TaggedEmbedding, Taint, TerminationReason, ThoughtAct, Time, VisibleScope,
 };
 
 fn t(ms: u64) -> Time {
@@ -885,12 +884,8 @@ fn error_doom_loop_trips_after_five_same_target_failures_and_evicted_pinned_tool
     }
 
     // Verify Tool RAG retains evicted static_core tools (workspace.run, workspace.write) in dynamic_caps
-    let entries: Vec<CapabilityCatalogEntry> = core
-        .state()
-        .capability_catalog
-        .values()
-        .cloned()
-        .collect();
+    let entries: Vec<CapabilityCatalogEntry> =
+        core.state().capability_catalog.values().cloned().collect();
     let scope = VisibleScope::new(
         Audience::new([ActorId::new("owner"), ActorId::new("soul")]),
         None,
@@ -1052,6 +1047,217 @@ fn held_doom_loop_trips_after_five_same_target_holds() -> Result<(), CoreError> 
             assert!(
                 dispatched.is_empty(),
                 "6th edit after 5 held attempts on same target must trip the doom-loop brake"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn artifact_read_supports_cat_grep_cursors_and_brakes_identical_loops() -> Result<(), CoreError> {
+    let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
+    let mut doors = NoopDoors;
+    core.register_capability_item(cap_entry("chat.speak", true, true));
+    core.register_capability_item(cap_entry("shell.exec", false, false));
+
+    let eff1 = core.step(
+        Input::Percept(Box::new(owner_percept("Inspect single-line JSON", 1_000))),
+        t(1_000),
+        &mut doors,
+    )?;
+    let req1 = extract_reason_plan(&eff1)
+        .expect("wake1")
+        .trigger_event_id
+        .expect("req1");
+    let eff_act = core.step(
+        Input::ModelResult {
+            request_id: req1,
+            acts: vec![ThoughtAct::Act {
+                capability_id: CapabilityId::new("shell.exec"),
+                places: vec![PlaceId::new("cli:terminal")],
+                people: Vec::new(),
+                payload: OpaquePayload::from_bytes(b"cat data.json"),
+                motivation: 4,
+                confidence_0_20: 16,
+                used_ids: Vec::new(),
+                expected: None,
+                domain: None,
+            }],
+        },
+        t(1_100),
+        &mut doors,
+    )?;
+    let dispatched = extract_dispatched(&eff_act)
+        .pop()
+        .expect("dispatched shell.exec");
+
+    // One giant JSON line > 4 KiB (the exact shape that used to loop forever).
+    let mut json_line = String::from("{\"items\":[");
+    for i in 0..200 {
+        if i > 0 {
+            json_line.push(',');
+        }
+        let _ = write!(
+            json_line,
+            "{{\"id\":{i},\"name\":\"item-{i}\",\"note\":\"NEEDLE_{i:03}\"}}"
+        );
+    }
+    json_line.push_str("]}");
+    assert!(json_line.len() > RECEIPT_SPILLOVER_THRESHOLD_BYTES);
+    assert_eq!(json_line.lines().count(), 1);
+
+    let eff_rec = core.step(
+        Input::Receipt(Receipt {
+            action_id: dispatched.action_id,
+            capability_id: CapabilityId::new("shell.exec"),
+            outcome: ReceiptOutcome::Done,
+            reason_code: None,
+            detail: Some(json_line.clone()),
+            termination_reason: Some(TerminationReason::Normal),
+            progress: Some(1.0),
+            delivered_units: Some(1),
+            h_act: None,
+            timestamp_ms: t(1_200),
+        }),
+        t(1_200),
+        &mut doors,
+    )?;
+    let full_hash = core
+        .state()
+        .receipt_artifacts
+        .keys()
+        .next()
+        .expect("artifact")
+        .clone();
+    let short = &full_hash[..16];
+    let mut req = extract_reason_plan(&eff_rec)
+        .expect("follow-up wake")
+        .trigger_event_id
+        .expect("req");
+
+    let read_act = |payload: String| ThoughtAct::Act {
+        capability_id: CapabilityId::new("artifact.read"),
+        places: vec![PlaceId::new("cli:terminal")],
+        people: Vec::new(),
+        payload: OpaquePayload::from_bytes(payload.as_bytes()),
+        motivation: 4,
+        confidence_0_20: 18,
+        used_ids: Vec::new(),
+        expected: None,
+        domain: None,
+    };
+    let read_receipt_text = |core: &Core<MemStore>, req: EventId| -> Result<String, CoreError> {
+        let rec = core.store().get(req)?.expect("receipt event");
+        Ok(String::from_utf8_lossy(rec.payload.as_bytes()).to_string())
+    };
+
+    // 1. Byte slice advances with a next cursor (single-line JSON).
+    let eff = core.step(
+        Input::ModelResult {
+            request_id: req,
+            acts: vec![read_act(format!(
+                "{{\"hash\":\"{short}\",\"offset_bytes\":0,\"limit_bytes\":1000}}"
+            ))],
+        },
+        t(1_300),
+        &mut doors,
+    )?;
+    req = extract_reason_plan(&eff)
+        .expect("wake after byte slice")
+        .trigger_event_id
+        .expect("req");
+    let text = read_receipt_text(&core, req)?;
+    assert!(text.contains("bytes=0..=1000"), "{text}");
+    assert!(text.contains("\"offset_bytes\":1000"), "{text}");
+    assert!(text.len() <= 4_096);
+
+    // 2. Following the cursor reads the next chunk.
+    let eff = core.step(
+        Input::ModelResult {
+            request_id: req,
+            acts: vec![read_act(format!(
+                "{{\"hash\":\"{short}\",\"offset_bytes\":1000,\"limit_bytes\":1000}}"
+            ))],
+        },
+        t(1_400),
+        &mut doors,
+    )?;
+    req = extract_reason_plan(&eff)
+        .expect("wake after second byte slice")
+        .trigger_event_id
+        .expect("req");
+    let text = read_receipt_text(&core, req)?;
+    assert!(text.contains("bytes=1000..=2000"), "{text}");
+
+    // 3. Grep query returns matching line(s).
+    let eff = core.step(
+        Input::ModelResult {
+            request_id: req,
+            acts: vec![read_act(format!(
+                "{{\"hash\":\"{short}\",\"query\":\"NEEDLE_150\"}}"
+            ))],
+        },
+        t(1_500),
+        &mut doors,
+    )?;
+    req = extract_reason_plan(&eff)
+        .expect("wake after grep")
+        .trigger_event_id
+        .expect("req");
+    let text = read_receipt_text(&core, req)?;
+    assert!(text.contains("artifact_grep"), "{text}");
+    assert!(text.contains("NEEDLE_150"), "{text}");
+
+    // 4. head on the single long line still yields a next cursor.
+    let eff = core.step(
+        Input::ModelResult {
+            request_id: req,
+            acts: vec![read_act(format!("{{\"hash\":\"{short}\",\"head\":1}}"))],
+        },
+        t(1_600),
+        &mut doors,
+    )?;
+    req = extract_reason_plan(&eff)
+        .expect("wake after head")
+        .trigger_event_id
+        .expect("req");
+    let text = read_receipt_text(&core, req)?;
+    assert!(text.contains("next_cursor"), "{text}");
+    assert!(text.contains("offset_bytes"), "{text}");
+
+    // 5. Identical successful artifact.read repeated 4 times: the 4th is refused
+    //    with a recovery cue, while a different cursor still passes.
+    let same = format!("{{\"hash\":\"{short}\",\"offset_bytes\":0,\"limit_bytes\":500}}");
+    for round in 0..4u64 {
+        let before = core.state().last_seq;
+        let eff = core.step(
+            Input::ModelResult {
+                request_id: req,
+                acts: vec![read_act(same.clone())],
+            },
+            t(2_000 + round * 100),
+            &mut doors,
+        )?;
+        let new_events = core.store().read_after_seq(Some(before), 32)?;
+        let receipt = new_events
+            .iter()
+            .rev()
+            .find(|e| e.kind == monoharness_core::EventKind::Receipt)
+            .expect("receipt for artifact.read");
+        let receipt_text = String::from_utf8_lossy(receipt.payload.as_bytes()).to_string();
+        if round < 3 {
+            req = extract_reason_plan(&eff)
+                .expect("wake after read")
+                .trigger_event_id
+                .expect("req");
+        } else {
+            assert!(
+                receipt_text.contains("artifact_read_loop"),
+                "4th identical read must be braked: {receipt_text}"
+            );
+            assert!(
+                extract_reason_plan(&eff).is_some(),
+                "brake refusal must wake the model with the recovery cue"
             );
         }
     }

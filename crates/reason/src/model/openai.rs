@@ -13,10 +13,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::model::{
-    CallOutcome, MessagePart, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelProvider,
-    ModelRequest, NativeToolDef, ProviderFailureClass, ResponseSchemaMode, RetryBudget, TokenUsage,
-    classify_http_status, decode_model_response, is_retryable_http_status,
-    is_retryable_transport_error, parse_retry_after_ms,
+    ActLikeContent, CallOutcome, MessagePart, ModelCallFailure, ModelCallRecord, ModelCallSuccess,
+    ModelProvider, ModelRequest, NativeToolCallInput, ProviderFailureClass, ResponseSchemaMode,
+    RetryBudget, TokenUsage, classify_act_like_content, classify_http_status,
+    decode_model_response, is_retryable_http_status, is_retryable_transport_error,
+    parse_retry_after_ms, prompt_schema_hint, strip_markdown_json_fence,
+    synthesize_acts_from_native_tool_calls, synthesize_single_speak_acts,
+    tool_call_arguments_valid,
 };
 use crate::parse::{strict_classification_verdict_schema, strict_thought_batch_schema};
 use crate::secrets::{SecretString, redact_secrets};
@@ -630,6 +633,10 @@ impl ModelProvider for OpenAiModelProvider {
         true
     }
 
+    fn supports_native_tools(&self) -> bool {
+        true
+    }
+
     fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
         self.invoke_inner(request, None, None)
     }
@@ -1226,6 +1233,32 @@ impl OpenAiModelProvider {
             .unwrap_or_default();
         let has_native_tool_calls = native_tools_active && !native_tool_calls.is_empty();
         let visible_empty = content_text.as_deref().is_none_or(|s| s.trim().is_empty());
+        if native_tools_active && request.purpose == monoharness_core::ModelPurpose::Reason {
+            if at_limit && has_native_tool_calls {
+                return Err(self.make_failure(
+                    request,
+                    ProviderFailureClass::InvalidOutput,
+                    Some(status.as_u16()),
+                    latency_ms,
+                    "model output truncated while emitting tool calls; tool arguments are incomplete",
+                ));
+            }
+            if let Some(call) = native_tool_calls
+                .iter()
+                .find(|c| c.arguments().is_some_and(|a| !tool_call_arguments_valid(a)))
+            {
+                return Err(self.make_failure(
+                    request,
+                    ProviderFailureClass::InvalidOutput,
+                    Some(status.as_u16()),
+                    latency_ms,
+                    &format!(
+                        "model emitted invalid or truncated arguments for tool '{}'; refusing to dispatch malformed payload",
+                        call.name().unwrap_or("unknown")
+                    ),
+                ));
+            }
+        }
         if at_limit && visible_empty && !has_native_tool_calls {
             let setting = OutputLimitProfile::setting_name(request.purpose);
             let profile = self
@@ -1265,12 +1298,21 @@ impl OpenAiModelProvider {
         // with zero tool calls and plain text becomes one final `chat.speak` act, so
         // the loop exits cleanly with exactly one complete assistant reply.
         if native_tools_active && request.purpose == monoharness_core::ModelPurpose::Reason {
+            let call_inputs: Vec<NativeToolCallInput<'_>> = native_tool_calls
+                .iter()
+                .filter_map(|c| {
+                    c.name().map(|name| NativeToolCallInput {
+                        name,
+                        arguments: c.arguments(),
+                    })
+                })
+                .collect();
             match classify_act_like_content(&content_text, request) {
                 ActLikeContent::Plain => {
                     if has_native_tool_calls {
                         content_text = synthesize_acts_from_native_tool_calls(
                             &content_text,
-                            &native_tool_calls,
+                            &call_inputs,
                             &request.native_tools,
                         );
                     } else if !content_text.trim().is_empty() {
@@ -1284,7 +1326,7 @@ impl OpenAiModelProvider {
                         // as a preamble speak alongside them.
                         content_text = synthesize_acts_from_native_tool_calls(
                             "",
-                            &native_tool_calls,
+                            &call_inputs,
                             &request.native_tools,
                         );
                     }
@@ -1295,7 +1337,7 @@ impl OpenAiModelProvider {
                     if has_native_tool_calls {
                         content_text = synthesize_acts_from_native_tool_calls(
                             "",
-                            &native_tool_calls,
+                            &call_inputs,
                             &request.native_tools,
                         );
                     } else {
@@ -1338,255 +1380,6 @@ impl OpenAiModelProvider {
     }
 }
 
-/// Argument keys consumed as act routing/meta fields rather than tool payload.
-const NATIVE_ACT_META_KEYS: &[&str] = &[
-    "places",
-    "people",
-    "human_prompt",
-    "motivation",
-    "confidence_0_20",
-    "used_ids",
-    "expected",
-    "domain",
-];
-
-fn native_act_places(
-    args: &Value,
-    def: Option<&NativeToolDef>,
-    communicative_fallback: bool,
-) -> Vec<String> {
-    let from_args: Vec<String> = args
-        .get("places")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    if !from_args.is_empty() {
-        return from_args;
-    }
-    let Some(def) = def else {
-        return Vec::new();
-    };
-    if communicative_fallback
-        && let Some(place) = def.default_place.as_ref().filter(|s| !s.is_empty())
-    {
-        return vec![place.clone()];
-    }
-    if let Some(first) = def.places.first() {
-        return vec![first.clone()];
-    }
-    def.default_place
-        .as_ref()
-        .filter(|s| !s.is_empty())
-        .cloned()
-        .into_iter()
-        .collect()
-}
-
-fn native_act_payload(args: &Value) -> String {
-    if let Some(payload) = args.get("payload") {
-        return match payload {
-            Value::String(s) => s.clone(),
-            Value::Null => String::new(),
-            other => other.to_string(),
-        };
-    }
-    // Model put tool arguments directly on the call (e.g. {"command": "ls"}):
-    // everything except act meta keys becomes the capability payload object.
-    let remaining: serde_json::Map<String, Value> = args
-        .as_object()
-        .map(|obj| {
-            obj.iter()
-                .filter(|(k, _)| !NATIVE_ACT_META_KEYS.contains(&k.as_str()))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
-    if remaining.is_empty() {
-        String::new()
-    } else {
-        Value::Object(remaining).to_string()
-    }
-}
-
-fn native_act_json(
-    capability_id: &str,
-    args: &Value,
-    def: Option<&NativeToolDef>,
-    communicative_fallback: bool,
-) -> Value {
-    let places = native_act_places(args, def, communicative_fallback);
-    let people: Vec<String> = args
-        .get("people")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && !places.iter().any(|p| p == s))
-                .map(ToOwned::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    let motivation = args
-        .get("motivation")
-        .and_then(Value::as_i64)
-        .unwrap_or(4)
-        .clamp(1, 5);
-    let confidence = args
-        .get("confidence_0_20")
-        .and_then(Value::as_i64)
-        .unwrap_or(16)
-        .clamp(0, 20);
-    let used_ids: Vec<Value> = args
-        .get("used_ids")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_u64().map(Value::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut act = json!({
-        "act": "act",
-        "capability_id": capability_id,
-        "places": places,
-        "people": people,
-        "payload": native_act_payload(args),
-        "motivation": motivation,
-        "confidence_0_20": confidence,
-        "used_ids": used_ids,
-    });
-    if let Some(hp) = args.get("human_prompt") {
-        match hp {
-            Value::String(s) => act["human_prompt"] = json!(s),
-            Value::Null => act["human_prompt"] = Value::Null,
-            _ => {}
-        }
-    }
-    for key in ["expected", "domain"] {
-        if matches!(args.get(key), Some(Value::String(_)) | Some(Value::Null)) {
-            act[key] = args[key].clone();
-        }
-    }
-    act
-}
-
-/// Classification of native-mode reply text for the anti-leak guard (Wave 5.1).
-enum ActLikeContent {
-    /// Ordinary prose (including mermaid fences and non-act JSON answers):
-    /// may become a final `chat.speak`.
-    Plain,
-    /// A single `{"acts":[...]}` envelope: pass through to strict decoding.
-    ActsEnvelope,
-    /// A burst of top-level act JSON objects salvaged into `{"acts":[...]}`.
-    SalvagedBurst(String),
-    /// Starts like act JSON but cannot be parsed: fail, never speak.
-    Unparseable,
-}
-
-/// Detects act-like reply text on the native path: single `{"acts":[...]}`
-/// envelopes, concatenated bursts, preamble + trailing act JSON, or legacy
-/// `[ACT: ...]` syntax. Salvaged payloads become a `{"acts":[...]}` envelope;
-/// unparseable act-like text is `Unparseable` so the caller fails InvalidOutput
-/// instead of synthesizing a speak act that would leak raw JSON/acts.
-fn classify_act_like_content(content: &str, request: &ModelRequest) -> ActLikeContent {
-    let trimmed = crate::parse::strip_json_code_fence(content);
-    if trimmed.starts_with('{')
-        && let Ok(value) = serde_json::from_str::<Value>(trimmed)
-        && value.get("acts").is_some()
-    {
-        return ActLikeContent::ActsEnvelope;
-    }
-    let default_place = crate::model::infer_default_place_from_request(request);
-    let cap_lookup =
-        |cap_id: &str| crate::model::lookup_cap_places_from_request(request, cap_id);
-    match crate::parse::salvage_embedded_acts(
-        content,
-        default_place.as_deref(),
-        Some(&cap_lookup),
-    ) {
-        crate::parse::SalvageAttempt::NotActLike => ActLikeContent::Plain,
-        crate::parse::SalvageAttempt::SalvagedEnvelope(env) => ActLikeContent::SalvagedBurst(env),
-        crate::parse::SalvageAttempt::Unparseable => ActLikeContent::Unparseable,
-    }
-}
-
-/// Converts one native step (`content` preamble + `tool_calls`) into a ThoughtBatch
-/// JSON document. The preamble (when non-empty and the batch has no `chat.speak`
-/// call of its own) becomes the first act so it streams to the user immediately;
-/// every tool call becomes one act, preserving call order within the step.
-fn synthesize_acts_from_native_tool_calls(
-    content: &str,
-    tool_calls: &[&RawToolCallResp],
-    defs: &[NativeToolDef],
-) -> String {
-    let mut acts: Vec<Value> = Vec::new();
-    let mut has_speak_call = false;
-    let mut converted: Vec<Value> = Vec::new();
-    for call in tool_calls {
-        let Some(wire_name) = call.name() else {
-            continue;
-        };
-        let def = defs.iter().find(|d| d.name == wire_name);
-        let capability_id = def
-            .map(|d| d.capability_id.clone())
-            .unwrap_or_else(|| wire_name.to_owned());
-        if capability_id == "chat.speak" {
-            has_speak_call = true;
-        }
-        let args_owned: Value = match call.arguments() {
-            Some(Value::String(s)) => {
-                serde_json::from_str(s).unwrap_or_else(|_| json!({ "payload": s }))
-            }
-            Some(other) => other.clone(),
-            None => json!({}),
-        };
-        let args_value: Value = if args_owned.is_object() {
-            args_owned
-        } else {
-            json!({ "payload": args_owned })
-        };
-        let communicative = capability_id == "chat.speak" || capability_id == "chat.send_media";
-        converted.push(native_act_json(
-            &capability_id,
-            &args_value,
-            def,
-            communicative,
-        ));
-    }
-    if !has_speak_call
-        && !content.trim().is_empty()
-        && let Some(speak_def) = defs.iter().find(|d| d.capability_id == "chat.speak")
-    {
-        let preamble_args = json!({ "payload": content });
-        acts.push(native_act_json(
-            "chat.speak",
-            &preamble_args,
-            Some(speak_def),
-            true,
-        ));
-    }
-    acts.extend(converted);
-    json!({ "acts": acts }).to_string()
-}
-
-/// Wraps a plain-text final answer (zero tool calls) as one `chat.speak` act.
-fn synthesize_single_speak_acts(content: &str, defs: &[NativeToolDef]) -> String {
-    let Some(speak_def) = defs.iter().find(|d| d.capability_id == "chat.speak") else {
-        return content.to_owned();
-    };
-    let args = json!({ "payload": content });
-    let act = native_act_json("chat.speak", &args, Some(speak_def), true);
-    json!({ "acts": [act] }).to_string()
-}
-
 fn extract_message_text(content: Option<&Value>) -> Option<String> {
     match content? {
         Value::String(s) => Some(s.clone()),
@@ -1605,48 +1398,13 @@ fn extract_message_text(content: Option<&Value>) -> Option<String> {
 
 const MAX_COMPAT_LEVEL: u8 = 3;
 
-const THOUGHT_BATCH_PROMPT_SCHEMA: &str = "\n\n[OUTPUT_SCHEMA]\n\
-Return ONLY a single raw JSON object (no markdown fences, no commentary) with ONLY the top-level key \"acts\" (array). \
-Do NOT add any other top-level keys (never put \"motivation\", \"thought\", or \"reasoning\" at the top level).\n\
-Every item in \"acts\" must be one of these exact objects with NO extra or unknown keys:\n\
-1) Reply or invoke a capability:\n\
-{\"act\":\"act\",\"capability_id\":\"chat.speak\",\"places\":[\"<trigger_place_id>\"],\"people\":[],\"payload\":\"<reply text>\",\"motivation\":4,\"confidence_0_20\":16,\"used_ids\":[]}\n\
-Allowed keys ONLY for \"act\":\"act\": act, capability_id, places (non-empty string array), people (actor id array, never place ids), payload (string), motivation (int 1..5), confidence_0_20 (int 0..20), used_ids (int array), optional: expected, domain, human_prompt (string or null).\n\
-Whenever you emit an \"act\" action, ALWAYS include \"human_prompt\": ONE short, polite permission question written naturally in the same language as the user's conversation (e.g. \"May I save these notes to notes.md?\") describing what you are about to do; never put capability IDs, hashes, or other technical identifiers in it. Set it null only when there is genuinely nothing to ask permission for.\n\
-2) Internal thought / stay silent:\n\
-{\"act\":\"think\",\"thought\":\"<text>\",\"motivation\":2,\"confidence_0_20\":14,\"used_ids\":[]}\n\
-Allowed keys ONLY for \"act\":\"think\": act, thought, motivation (int 1..5), confidence_0_20 (int 0..20), used_ids (int array), optional: importance, basis, value, cost, domain.\n\
-3) Other valid act kinds (strict keys only, no extra fields): \"expect\", \"resolve\", \"revise\", \"consolidate\".\n\
-Before any long-running work or approval request, include a short friendly chat.speak preamble act first so the user is never left to silence or a bare approval bar; run independent tool acts together in the same batch. Commands still running after about 10 seconds move to the background automatically - acknowledge via chat.speak and never poll. Choose visuals yourself (inline Mermaid/SVG/interactive HTML for read-once explanations; chat.send_media presentation=artifact for durable deliverables).\n\
-[/OUTPUT_SCHEMA]";
-
-const CLASSIFY_PROMPT_SCHEMA: &str = "\n\n[OUTPUT_SCHEMA]\n\
-Return ONLY a single raw JSON object (no markdown fences, no commentary) with required key \"label\" (non-empty string) \
-and optional keys \"score\" (number or null) and \"rationale\" (string or null). Do NOT add any other keys.\n\
-Example: {\"label\":\"Short Topic Title\"}\n\
-[/OUTPUT_SCHEMA]";
-
-const CONSOLIDATE_PROMPT_SCHEMA: &str = "\n\n[OUTPUT_SCHEMA]\n\
-Return ONLY a single raw JSON object (no markdown fences, no commentary) with ONLY the top-level key \"acts\" (array).\n\
-Emit one \"consolidate\" act with NO \"motivation\" or \"confidence_0_20\" fields:\n\
-{\"acts\":[{\"act\":\"consolidate\",\"output\":{\"consolidate_kind\":\"gist\",\"summary\":\"<lossless summary preserving exact ISO dates, entities, preferences/updates, file paths, line ranges, symbols, command outputs, errors, decisions, and remaining subtasks>\",\"about_ids\":[1,2],\"places\":[\"<place_id>\"],\"people\":[\"<actor_id>\"],\"domain\":null}}]}\n\
-[/OUTPUT_SCHEMA]";
-
 fn inject_prompt_schema_if_needed(
     payload: &mut Value,
     mode: ResponseSchemaMode,
     purpose: monoharness_core::ModelPurpose,
 ) -> bool {
-    let hint = match mode {
-        ResponseSchemaMode::None => return false,
-        ResponseSchemaMode::ThoughtBatchStrict => {
-            if purpose == monoharness_core::ModelPurpose::Consolidate {
-                CONSOLIDATE_PROMPT_SCHEMA
-            } else {
-                THOUGHT_BATCH_PROMPT_SCHEMA
-            }
-        }
-        ResponseSchemaMode::ClassificationVerdictStrict => CLASSIFY_PROMPT_SCHEMA,
+    let Some(hint) = prompt_schema_hint(mode, purpose) else {
+        return false;
     };
     let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) else {
         return false;
@@ -1676,23 +1434,6 @@ fn inject_prompt_schema_if_needed(
         }),
     );
     true
-}
-
-fn strip_markdown_json_fence(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let Some(rest) = trimmed.strip_prefix("```") else {
-        return raw.to_owned();
-    };
-    let after_lang = rest.find('\n').map_or(rest, |idx| &rest[idx + 1..]);
-    let Some(inner) = after_lang.trim_end().strip_suffix("```") else {
-        return raw.to_owned();
-    };
-    let inner = inner.trim();
-    if inner.starts_with('{') || inner.starts_with('[') {
-        inner.to_owned()
-    } else {
-        raw.to_owned()
-    }
 }
 
 /// Applies progressive OpenAI-compatible payload simplification for third-party relays
@@ -1769,6 +1510,7 @@ mod tests {
     use monoharness_protocol::EventId;
 
     use super::*;
+    use crate::NativeToolDef;
 
     fn spawn_single_capture_server(captured: Arc<Mutex<String>>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
@@ -2387,7 +2129,8 @@ mod tests {
         })
         .to_string();
         let url = spawn_capture_server_responses(vec![resp_body], Arc::clone(&captured));
-        let provider = OpenAiModelProvider::new(OpenAiModelConfig::new(url, None)).expect("provider");
+        let provider =
+            OpenAiModelProvider::new(OpenAiModelConfig::new(url, None)).expect("provider");
         let mut req = ModelRequest::text(
             EventId::new(11),
             ModelPurpose::Reason,
@@ -2401,19 +2144,31 @@ mod tests {
         let sent: Value = serde_json::from_str(&bodies[0]).expect("request json");
         assert_eq!(sent["tools"][0]["function"]["name"], "chat_speak");
         assert_eq!(sent["tools"][1]["function"]["name"], "workspace_run");
-        assert!(sent.get("response_format").is_none(), "native mode must not send strict response_format: {sent}");
+        assert!(
+            sent.get("response_format").is_none(),
+            "native mode must not send strict response_format: {sent}"
+        );
         match res.output {
             crate::model::ModelOutput::ThoughtActs(parsed) => {
                 assert_eq!(parsed.acts.len(), 2, "preamble + one tool act expected");
                 match &parsed.acts[0] {
-                    monoharness_protocol::ThoughtAct::Act { capability_id, payload, .. } => {
+                    monoharness_protocol::ThoughtAct::Act {
+                        capability_id,
+                        payload,
+                        ..
+                    } => {
                         assert_eq!(capability_id.as_str(), "chat.speak");
                         assert_eq!(payload.as_bytes(), b"Let me check the workspace.");
                     }
                     other => panic!("first act must be preamble chat.speak, got {other:?}"),
                 }
                 match &parsed.acts[1] {
-                    monoharness_protocol::ThoughtAct::Act { capability_id, payload, places, .. } => {
+                    monoharness_protocol::ThoughtAct::Act {
+                        capability_id,
+                        payload,
+                        places,
+                        ..
+                    } => {
                         assert_eq!(capability_id.as_str(), "workspace.run");
                         assert!(String::from_utf8_lossy(payload.as_bytes()).contains("ls"));
                         assert_eq!(places.first().map(|p| p.as_str()), Some("cap:workspace"));
@@ -2434,7 +2189,8 @@ mod tests {
         })
         .to_string();
         let url = spawn_capture_server_responses(vec![resp_body], Arc::clone(&captured));
-        let provider = OpenAiModelProvider::new(OpenAiModelConfig::new(url, None)).expect("provider");
+        let provider =
+            OpenAiModelProvider::new(OpenAiModelConfig::new(url, None)).expect("provider");
         let mut req = ModelRequest::text(
             EventId::new(12),
             ModelPurpose::Reason,
@@ -2448,7 +2204,11 @@ mod tests {
             crate::model::ModelOutput::ThoughtActs(parsed) => {
                 assert_eq!(parsed.acts.len(), 1);
                 match &parsed.acts[0] {
-                    monoharness_protocol::ThoughtAct::Act { capability_id, payload, .. } => {
+                    monoharness_protocol::ThoughtAct::Act {
+                        capability_id,
+                        payload,
+                        ..
+                    } => {
                         assert_eq!(capability_id.as_str(), "chat.speak");
                         assert_eq!(payload.as_bytes(), b"The sky is blue.");
                     }
@@ -2469,8 +2229,15 @@ mod tests {
         })
         .to_string();
         let url = spawn_capture_server_responses(vec![resp_body], Arc::clone(&captured));
-        let provider = OpenAiModelProvider::new(OpenAiModelConfig::new(url, None)).expect("provider");
-        let mut req = ModelRequest::text(EventId::new(21), ModelPurpose::Reason, "test-model", "sys", "list files");
+        let provider =
+            OpenAiModelProvider::new(OpenAiModelConfig::new(url, None)).expect("provider");
+        let mut req = ModelRequest::text(
+            EventId::new(21),
+            ModelPurpose::Reason,
+            "test-model",
+            "sys",
+            "list files",
+        );
         req.native_tools = native_test_defs();
         let res = provider.invoke(&req).expect("burst salvage invoke");
         match res.output {
@@ -2478,9 +2245,20 @@ mod tests {
                 assert_eq!(parsed.acts.len(), 2, "burst must salvage into two acts");
                 for act in &parsed.acts {
                     match act {
-                        monoharness_protocol::ThoughtAct::Act { capability_id, payload, .. } => {
-                            assert_ne!(capability_id.as_str(), "chat.speak", "burst JSON must never leak as speak");
-                            assert!(!String::from_utf8_lossy(payload.as_bytes()).contains("capability_id"));
+                        monoharness_protocol::ThoughtAct::Act {
+                            capability_id,
+                            payload,
+                            ..
+                        } => {
+                            assert_ne!(
+                                capability_id.as_str(),
+                                "chat.speak",
+                                "burst JSON must never leak as speak"
+                            );
+                            assert!(
+                                !String::from_utf8_lossy(payload.as_bytes())
+                                    .contains("capability_id")
+                            );
                         }
                         other => panic!("expected salvaged tool act, got {other:?}"),
                     }
@@ -2492,7 +2270,8 @@ mod tests {
 
     #[test]
     fn native_unparseable_act_like_json_fails_invalid_output_instead_of_speaking() {
-        let broken = "{\"act\":\"act\",\"think\":\"stalled\",\"capability_id\":\"skill.read\",\"payload\":";
+        let broken =
+            "{\"act\":\"act\",\"think\":\"stalled\",\"capability_id\":\"skill.read\",\"payload\":";
         let captured = Arc::new(Mutex::new(Vec::new()));
         let resp_body = json!({
             "model": "test-model",
@@ -2500,12 +2279,24 @@ mod tests {
         })
         .to_string();
         let url = spawn_capture_server_responses(vec![resp_body], Arc::clone(&captured));
-        let provider = OpenAiModelProvider::new(OpenAiModelConfig::new(url, None)).expect("provider");
-        let mut req = ModelRequest::text(EventId::new(22), ModelPurpose::Reason, "test-model", "sys", "read the skill");
+        let provider =
+            OpenAiModelProvider::new(OpenAiModelConfig::new(url, None)).expect("provider");
+        let mut req = ModelRequest::text(
+            EventId::new(22),
+            ModelPurpose::Reason,
+            "test-model",
+            "sys",
+            "read the skill",
+        );
         req.native_tools = native_test_defs();
-        let err = provider.invoke(&req).expect_err("unparseable act-like JSON must fail, not speak");
+        let err = provider
+            .invoke(&req)
+            .expect_err("unparseable act-like JSON must fail, not speak");
         assert_eq!(err.class, crate::model::ProviderFailureClass::InvalidOutput);
-        assert!(err.failed_wake.is_some(), "InvalidOutput must carry failed_wake so gateway repair-retry triggers");
+        assert!(
+            err.failed_wake.is_some(),
+            "InvalidOutput must carry failed_wake so gateway repair-retry triggers"
+        );
     }
 
     #[test]
@@ -2518,15 +2309,26 @@ mod tests {
         })
         .to_string();
         let url = spawn_capture_server_responses(vec![resp_body], Arc::clone(&captured));
-        let provider = OpenAiModelProvider::new(OpenAiModelConfig::new(url, None)).expect("provider");
-        let mut req = ModelRequest::text(EventId::new(23), ModelPurpose::Reason, "test-model", "sys", "draw the flow");
+        let provider =
+            OpenAiModelProvider::new(OpenAiModelConfig::new(url, None)).expect("provider");
+        let mut req = ModelRequest::text(
+            EventId::new(23),
+            ModelPurpose::Reason,
+            "test-model",
+            "sys",
+            "draw the flow",
+        );
         req.native_tools = native_test_defs();
         let res = provider.invoke(&req).expect("mermaid invoke");
         match res.output {
             crate::model::ModelOutput::ThoughtActs(parsed) => {
                 assert_eq!(parsed.acts.len(), 1);
                 match &parsed.acts[0] {
-                    monoharness_protocol::ThoughtAct::Act { capability_id, payload, .. } => {
+                    monoharness_protocol::ThoughtAct::Act {
+                        capability_id,
+                        payload,
+                        ..
+                    } => {
                         assert_eq!(capability_id.as_str(), "chat.speak");
                         assert_eq!(payload.as_bytes(), content.as_bytes());
                     }
@@ -2552,42 +2354,76 @@ mod tests {
         let addr = listener.local_addr().expect("local addr");
         let cap2 = Arc::clone(&captured);
         thread::spawn(move || {
-            for resp in [bad.to_owned(), format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", ok_body.len(), ok_body)] {
-                let Ok((mut stream, _)) = listener.accept() else { return };
+            for resp in [
+                bad.to_owned(),
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    ok_body.len(),
+                    ok_body
+                ),
+            ] {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
                 let mut buf = Vec::new();
                 let mut tmp = [0_u8; 4096];
                 let mut expected: Option<usize> = None;
                 let mut header_end: Option<usize> = None;
                 loop {
                     let n = stream.read(&mut tmp).unwrap_or(0);
-                    if n == 0 { break; }
+                    if n == 0 {
+                        break;
+                    }
                     buf.extend_from_slice(&tmp[..n]);
-                    if header_end.is_none() && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    if header_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
                         header_end = Some(pos + 4);
                         let hdr = String::from_utf8_lossy(&buf[..pos]);
                         for line in hdr.lines() {
-                            if let Some((k, v)) = line.split_once(':') && k.trim().eq_ignore_ascii_case("content-length") {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
                                 expected = v.trim().parse::<usize>().ok();
                             }
                         }
                     }
-                    if let (Some(he), Some(bl)) = (header_end, expected) && buf.len() >= he + bl { break; }
+                    if let (Some(he), Some(bl)) = (header_end, expected)
+                        && buf.len() >= he + bl
+                    {
+                        break;
+                    }
                 }
-                let body = header_end.map_or_else(String::new, |he| String::from_utf8_lossy(&buf[he..]).into_owned());
+                let body = header_end.map_or_else(String::new, |he| {
+                    String::from_utf8_lossy(&buf[he..]).into_owned()
+                });
                 cap2.lock().expect("lock").push(body);
                 let _ = stream.write_all(resp.as_bytes());
             }
         });
         let url = format!("http://{addr}/v1/chat/completions");
-        let provider = OpenAiModelProvider::new(OpenAiModelConfig::new(url, None)).expect("provider");
-        let mut req = ModelRequest::text(EventId::new(13), ModelPurpose::Reason, "test-model", "sys", "hi");
+        let provider =
+            OpenAiModelProvider::new(OpenAiModelConfig::new(url, None)).expect("provider");
+        let mut req = ModelRequest::text(
+            EventId::new(13),
+            ModelPurpose::Reason,
+            "test-model",
+            "sys",
+            "hi",
+        );
         req.native_tools = native_test_defs();
         let res = provider.invoke(&req).expect("legacy fallback invoke");
         let bodies = captured.lock().unwrap();
         assert_eq!(bodies.len(), 2, "expected tools attempt + legacy retry");
         let second: Value = serde_json::from_str(&bodies[1]).expect("second request json");
-        assert!(second.get("tools").is_none(), "retry must strip tools: {second}");
-        assert!(second.get("response_format").is_some(), "retry must restore strict response_format");
+        assert!(
+            second.get("tools").is_none(),
+            "retry must strip tools: {second}"
+        );
+        assert!(
+            second.get("response_format").is_some(),
+            "retry must restore strict response_format"
+        );
         match res.output {
             crate::model::ModelOutput::ThoughtActs(parsed) => assert_eq!(parsed.acts.len(), 1),
             other => panic!("expected ThoughtActs, got {other:?}"),
@@ -2626,8 +2462,15 @@ mod tests {
         .expect("image resolves");
         let captured = Arc::new(Mutex::new(String::new()));
         let url = spawn_single_capture_server(Arc::clone(&captured));
-        let provider = OpenAiModelProvider::new(OpenAiModelConfig::new(url, None)).expect("provider");
-        let mut req = ModelRequest::text(EventId::new(42), ModelPurpose::Reason, "test-model", "sys", "first");
+        let provider =
+            OpenAiModelProvider::new(OpenAiModelConfig::new(url, None)).expect("provider");
+        let mut req = ModelRequest::text(
+            EventId::new(42),
+            ModelPurpose::Reason,
+            "test-model",
+            "sys",
+            "first",
+        );
         req.messages = vec![
             crate::model::ModelMessage::text(crate::model::MessageRole::System, "sys"),
             crate::model::ModelMessage::with_attachments(
@@ -2636,12 +2479,21 @@ mod tests {
                 vec![resolved],
             ),
             crate::model::ModelMessage::text(crate::model::MessageRole::Assistant, "A red square."),
-            crate::model::ModelMessage::text(crate::model::MessageRole::User, "And what color was it spelled out?"),
+            crate::model::ModelMessage::text(
+                crate::model::MessageRole::User,
+                "And what color was it spelled out?",
+            ),
         ];
         let _ = provider.invoke(&req).expect("invoke with follow-up image");
         let body = captured.lock().unwrap().clone();
-        assert!(body.contains("\"image_url\""), "follow-up request must carry native image_url: {body}");
-        assert!(body.contains("data:image/png;base64,"), "image_url must be a data URI: {body}");
+        assert!(
+            body.contains("\"image_url\""),
+            "follow-up request must carry native image_url: {body}"
+        );
+        assert!(
+            body.contains("data:image/png;base64,"),
+            "image_url must be a data URI: {body}"
+        );
     }
 
     #[test]
@@ -2660,27 +2512,42 @@ mod tests {
         })
         .to_string();
         let url = spawn_capture_server_responses(vec![resp_body], Arc::clone(&captured));
-        let provider = OpenAiModelProvider::new(OpenAiModelConfig::new(url, None)).expect("provider");
-        let mut req = ModelRequest::text(EventId::new(24), ModelPurpose::Reason, "test-model", "sys", "ingat saya suka jawaban singkat");
+        let provider =
+            OpenAiModelProvider::new(OpenAiModelConfig::new(url, None)).expect("provider");
+        let mut req = ModelRequest::text(
+            EventId::new(24),
+            ModelPurpose::Reason,
+            "test-model",
+            "sys",
+            "ingat saya suka jawaban singkat",
+        );
         req.native_tools = native_test_defs();
         let mut texts = Vec::new();
         let mut reasonings = Vec::new();
         let res = provider
-            .invoke_streaming_with_reasoning(
-                &req,
-                &mut |t| texts.push(t.to_owned()),
-                &mut |r| reasonings.push(r.to_owned()),
-            )
+            .invoke_streaming_with_reasoning(&req, &mut |t| texts.push(t.to_owned()), &mut |r| {
+                reasonings.push(r.to_owned())
+            })
             .expect("preamble + trailing act JSON must salvage");
-        assert_eq!(reasonings, vec!["Checked user preference and called soul_manage."]);
+        assert_eq!(
+            reasonings,
+            vec!["Checked user preference and called soul_manage."]
+        );
         match res.output {
             crate::model::ModelOutput::ThoughtActs(parsed) => {
                 assert_eq!(parsed.acts.len(), 2);
                 match &parsed.acts[0] {
-                    monoharness_protocol::ThoughtAct::Act { capability_id, payload, .. } => {
+                    monoharness_protocol::ThoughtAct::Act {
+                        capability_id,
+                        payload,
+                        ..
+                    } => {
                         assert_eq!(capability_id.as_str(), "chat.speak");
                         let s = String::from_utf8_lossy(payload.as_bytes());
-                        assert!(!s.contains("capability_id"), "chat.speak must not leak raw JSON: {s}");
+                        assert!(
+                            !s.contains("capability_id"),
+                            "chat.speak must not leak raw JSON: {s}"
+                        );
                     }
                     other => panic!("expected speak act, got {other:?}"),
                 }

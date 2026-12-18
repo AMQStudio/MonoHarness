@@ -165,7 +165,7 @@ export function NewBotModal({
             <select
               value={model}
               onChange={(e) => setModel(e.target.value)}
-              className="h-8 w-full rounded-lg border border-border bg-surface px-2 text-sm outline-none focus-visible:border-ring"
+              className="h-8 w-full rounded-lg border border-border bg-surface px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring"
               aria-label={t.modelOverride}
               data-testid="bot-model"
             >
@@ -176,7 +176,7 @@ export function NewBotModal({
           </label>
           <label className="block space-y-1.5">
             <span className="text-sm font-medium">{t.effortOverride}</span>
-            <select value={effort} onChange={(e) => setEffort(e.target.value)} className="h-8 w-full rounded-lg border border-border bg-surface px-2 text-sm outline-none focus-visible:border-ring">
+            <select value={effort} onChange={(e) => setEffort(e.target.value)} className="h-8 w-full rounded-lg border border-border bg-surface px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring">
               <option value="">{t.auto}</option>
               {effortOptions.map((opt) => (
                 <option key={opt} value={opt}>
@@ -565,7 +565,7 @@ export function Sidebar({
                 session.active_schedule_count ??
                 jobs.filter((j) => j.place === session.place && j.status !== "completed" && j.status !== "cancelled").length;
               const unreadCount = unreadPlaces[session.place] ?? (session.unread_count ?? 0);
-              const sessionTitle = displaySessionTitle(session, t.newChat);
+              const sessionTitle = displaySessionTitle(session, t.untitledChat);
               if (renamingKey === `${soul.id}:${session.place}`) {
                 return (
                   <form
@@ -678,19 +678,6 @@ export function Sidebar({
                             <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[11px] text-fg2">{t.soulDefaultBadge}</span>
                           ) : null}
                         </button>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          className="shrink-0"
-                          onClick={() => {
-                            startDraftSession(soul.id);
-                            setExpanded((prev) => (prev.has(soul.id) ? prev : new Set(prev).add(soul.id)));
-                          }}
-                          aria-label={`${t.newChatForBot}: ${soul.name}`}
-                          title={`${t.newChatForBot}: ${soul.name}`}
-                        >
-                          <Plus className="size-3.5 text-mutedfg hover:text-fg" />
-                        </Button>
                         <Button variant="ghost" size="icon-sm" className="shrink-0" onClick={() => toggleExpanded(soul.id)} aria-expanded={open} aria-label={`${t.toggleSessions}: ${soul.name}`} title={t.toggleSessions}>
                           <ChevronDown className={cn("size-4 text-mutedfg transition-transform", !open && "-rotate-90")} />
                         </Button>
@@ -713,14 +700,21 @@ export function Sidebar({
 
                       <SoulSessionList open={open}>
                             <div className="ml-[23px] border-l border-border pl-[26px] py-1 space-y-0.5">
+                              {/* The single New chat action, above the list (U13). */}
+                              <button
+                                type="button"
+                                onClick={() => { startDraftSession(soul.id); setMobileOpen(false); }}
+                                aria-label={`${t.newChatForBot}: ${soul.name}`}
+                                title={`${t.newChatForBot}: ${soul.name}`}
+                                className="flex w-full items-center gap-1.5 rounded-md px-2 py-2 text-left text-[13px] font-medium text-fg2 hover:bg-surface2 hover:text-fg"
+                              >
+                                <Plus className="size-3.5" aria-hidden="true" /> {t.newChat}
+                              </button>
                               {sessions.length === 0 ? (
                                 <p className="px-2 py-1 text-xs text-fg2">{t.noSessions}</p>
                               ) : (
                                 sessions.map((session) => renderSessionRow(session, soul))
                               )}
-                              <button type="button" onClick={() => startDraftSession(soul.id)} className="flex items-center gap-1.5 rounded-md px-2 py-2.5 text-[13px] text-fg2 hover:bg-surface2 hover:text-fg w-full text-left">
-                                <Plus className="size-3.5" /> {t.newChat}
-                              </button>
                             </div>
                       </SoulSessionList>
                     </div>
@@ -733,9 +727,9 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => { setEditingSoul(null); setNewBotOpen(true); }}
-            className="mt-[21px] flex w-full items-center gap-2 rounded-lg border border-dashed border-borderstrong px-3 py-3 text-sm text-fg2 transition-colors hover:bg-surface2 hover:text-fg"
+            className="mt-[13px] flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] text-fg2 transition-colors hover:bg-surface2 hover:text-fg"
           >
-            <Plus className="size-4" /> {t.newBot}
+            <Plus className="size-3.5" aria-hidden="true" /> {t.newBot}
           </button>
         </nav>
       ) : (
@@ -765,7 +759,6 @@ export function Sidebar({
               type="button"
               aria-haspopup="menu"
               aria-expanded={ownerOpen}
-              aria-label={t.profileMenu}
               title={t.profileMenu}
               onClick={() => setOwnerOpen((v) => !v)}
               className="btn-press flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-colors hover:bg-surface2"
@@ -774,6 +767,8 @@ export function Sidebar({
                 {(authUsername ?? t.owner).slice(0, 1).toUpperCase()}
               </span>
               <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg">{authUsername ?? t.owner}</span>
+              {/* Named by its visible text plus a hidden role hint (no aria-label, WCAG 2.5.3). */}
+              <span className="sr-only">{t.profileMenu}</span>
               <ChevronDown className={cn("size-3.5 shrink-0 text-mutedfg transition-transform", ownerOpen && "rotate-180")} aria-hidden="true" />
             </button>
             {ownerOpen ? (
@@ -1039,7 +1034,8 @@ function FooterButton({
     <button
       type="button"
       onClick={onClick}
-      aria-label={label}
+      // Expanded rows are named by their visible text (WCAG 2.5.3); the icon rail needs an explicit label.
+      aria-label={collapsed ? label : undefined}
       title={label}
       className={cn(
         "relative flex items-center gap-2 rounded-lg px-2.5 py-2.5 text-sm text-fg2 transition-colors hover:bg-surface2 hover:text-fg",

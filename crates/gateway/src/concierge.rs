@@ -2500,6 +2500,127 @@ async fn handle_skill_read(
     }
 }
 
+fn interaction_option_strings(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| match item {
+                    Value::String(s) => Some(s.trim().to_owned()).filter(|s| !s.is_empty()),
+                    Value::Object(obj) => obj
+                        .get("label")
+                        .or_else(|| obj.get("value"))
+                        .or_else(|| obj.get("title"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Parses form fields tolerantly: accepts `fields` with aliases (`key`/`id`/`name`,
+/// `label`/`title`/`question`, `options`/`choices`/`enum`) and falls back to a single
+/// question field built from top-level `options`/`choices`.
+fn parse_interaction_fields(
+    args: &serde_json::Map<String, Value>,
+) -> Vec<crate::interactions::InteractionField> {
+    let mut fields = Vec::new();
+    if let Some(arr) = args.get("fields").and_then(Value::as_array) {
+        for (idx, item) in arr.iter().enumerate() {
+            let Some(obj) = item.as_object() else {
+                if let Some(text) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    fields.push(crate::interactions::InteractionField {
+                        key: format!("field_{}", idx + 1),
+                        label: text.to_owned(),
+                        description: String::new(),
+                        options: Vec::new(),
+                        default_value: None,
+                        required: false,
+                    });
+                }
+                continue;
+            };
+            let key = obj
+                .get("key")
+                .or_else(|| obj.get("id"))
+                .or_else(|| obj.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("field_{}", idx + 1));
+            let label = obj
+                .get("label")
+                .or_else(|| obj.get("title"))
+                .or_else(|| obj.get("question"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| key.clone());
+            let description = obj
+                .get("description")
+                .or_else(|| obj.get("help"))
+                .or_else(|| obj.get("hint"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_owned();
+            let options = interaction_option_strings(
+                obj.get("options")
+                    .or_else(|| obj.get("choices"))
+                    .or_else(|| obj.get("enum")),
+            );
+            let default_value = obj
+                .get("default_value")
+                .or_else(|| obj.get("default"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let required = obj
+                .get("required")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            fields.push(crate::interactions::InteractionField {
+                key,
+                label,
+                description,
+                options,
+                default_value,
+                required,
+            });
+        }
+    }
+    if fields.is_empty() {
+        let options = interaction_option_strings(
+            args.get("options")
+                .or_else(|| args.get("choices"))
+                .or_else(|| args.get("enum")),
+        );
+        if !options.is_empty() {
+            let label = args
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Answer")
+                .to_owned();
+            fields.push(crate::interactions::InteractionField {
+                key: "answer".to_owned(),
+                label,
+                description: String::new(),
+                options,
+                default_value: None,
+                required: true,
+            });
+        }
+    }
+    fields
+}
+
 fn handle_interaction_request(
     owner: &GatewayOwner,
     payload: &[u8],
@@ -2513,11 +2634,23 @@ fn handle_interaction_request(
             );
         }
     };
-    let kind_str = args
+    let raw_kind = args
         .get("kind")
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
+    // `question`/`choice`/`select` are accepted aliases for `form`; a missing kind with
+    // fields/options present is also treated as a form question card.
+    let kind_str = match raw_kind {
+        "" if args.contains_key("fields")
+            || args.contains_key("options")
+            || args.contains_key("choices") =>
+        {
+            "form"
+        }
+        "question" | "choice" | "select" | "clarification" => "form",
+        other => other,
+    };
     let title = args
         .get("title")
         .and_then(Value::as_str)
@@ -2527,6 +2660,8 @@ fn handle_interaction_request(
         .to_owned();
     let prompt = args
         .get("prompt")
+        .or_else(|| args.get("question"))
+        .or_else(|| args.get("message"))
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("")
@@ -2599,15 +2734,26 @@ fn handle_interaction_request(
             }
         }
         "form" => {
-            let fields: Vec<crate::interactions::InteractionField> = args
-                .get("fields")
-                .cloned()
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default();
+            let fields = parse_interaction_fields(&args);
             if fields.is_empty() {
                 return refuse(
-                    "EMPTY_FORM",
-                    json!({ "code": "EMPTY_FORM", "message": "form requires non-empty 'fields'" }),
+                    "INVALID_FORM_FIELDS",
+                    json!({
+                        "code": "INVALID_FORM_FIELDS",
+                        "message": "form requires a non-empty 'fields' array (or top-level 'options'/'choices'). Example: {\"kind\":\"form\",\"title\":\"Pilih format\",\"prompt\":\"Mau dibuatkan apa?\",\"fields\":[{\"key\":\"format\",\"label\":\"Format\",\"options\":[\"laporan\",\"ringkasan\",\"ide\"],\"required\":true}]}",
+                        "example": {
+                            "kind": "form",
+                            "title": "Pilih format",
+                            "prompt": "Mau dibuatkan apa?",
+                            "fields": [{
+                                "key": "format",
+                                "label": "Format",
+                                "options": ["laporan", "ringkasan", "ide"],
+                                "required": true
+                            }]
+                        },
+                        "hint": "Pass fields as an array of objects with key, label, and optional options/choices. For a single choice question you may also pass top-level options: [\"a\",\"b\"]."
+                    }),
                 );
             }
             crate::interactions::InteractionKind::Form { fields }
@@ -2633,8 +2779,24 @@ fn handle_interaction_request(
                 json!({
                     "code": "INVALID_INTERACTION_KIND",
                     "kind": other,
-                    "allowed": ["secret_input", "qr_or_code", "oauth_link", "form", "live_status"],
-                    "message": format!("unsupported interaction kind '{other}'"),
+                    "allowed": ["form", "secret_input", "qr_or_code", "oauth_link", "live_status"],
+                    "aliases": { "question": "form", "choice": "form", "select": "form" },
+                    "message": if other.is_empty() {
+                        "missing 'kind' (use kind='form' with a non-empty 'fields' array for a question card)".to_owned()
+                    } else {
+                        format!("unsupported interaction kind '{other}'; use kind='form' (or alias 'question') with a non-empty 'fields' array")
+                    },
+                    "example": {
+                        "kind": "form",
+                        "title": "Pilih format",
+                        "prompt": "Mau dibuatkan apa?",
+                        "fields": [{
+                            "key": "format",
+                            "label": "Format",
+                            "options": ["laporan", "ringkasan", "ide"],
+                            "required": true
+                        }]
+                    }
                 }),
             );
         }
@@ -4340,8 +4502,7 @@ mod tests {
             parse_schedule_run_at_ms("2026-12-17T09:18:00+07:00", "Asia/Jakarta").expect("offset");
         let naive_local =
             parse_schedule_run_at_ms("2026-12-17T09:18:00", "Asia/Jakarta").expect("naive local");
-        let utc_equiv =
-            parse_schedule_run_at_ms("2026-12-17T02:18:00Z", "UTC").expect("utc equiv");
+        let utc_equiv = parse_schedule_run_at_ms("2026-12-17T02:18:00Z", "UTC").expect("utc equiv");
         assert_eq!(with_offset, utc_equiv);
         assert_eq!(naive_local, utc_equiv);
     }

@@ -13,11 +13,10 @@ use monoharness_protocol::{ActorId, AttachmentHandle, BodyId, EventId, PlaceId, 
 use monoharness_reason::model::catalog::{self, Dialect};
 use monoharness_reason::model::{MessagePart, MessageRole};
 use monoharness_reason::{
-    ActorRenderMeta, AttachmentAccessContext, AttachmentBlobStore, CallOutcome,
-    GenerateContentModelConfig, GenerateContentModelProvider, MessagesModelConfig,
-    MessagesModelProvider, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelOutput,
-    ModelProvider, OpenAiModelConfig, OpenAiModelProvider, ProviderFailureClass, ProviderSecrets,
-    RenderExtras, RuntimePluginStatus, RuntimeRenderSnapshot, ScriptedModelProvider,
+    ActorRenderMeta, AttachmentAccessContext, AttachmentBlobStore, CallOutcome, GenAiDialect,
+    GenAiModelConfig, GenAiModelProvider, ModelCallFailure, ModelCallRecord, ModelCallSuccess,
+    ModelOutput, ModelProvider, ProviderFailureClass, ProviderSecrets, RenderExtras,
+    RuntimePluginStatus, RuntimeRenderSnapshot, ScriptedModelProvider,
     build_model_request_from_plan,
 };
 
@@ -235,31 +234,9 @@ const fn utc_day_of(time: Time) -> u64 {
     time.as_millis() / 86_400_000
 }
 
-/// Shared `openai_chat` config from `[model]` settings.
-fn openai_config(
-    config: &GatewayConfig,
-    endpoint: String,
-    key: Option<monoharness_reason::SecretString>,
-) -> OpenAiModelConfig {
-    let mut oa_cfg = OpenAiModelConfig::new(endpoint, key);
-    oa_cfg.compat_fallback_on_400 = true;
-    oa_cfg.default_timeout_ms = config.runtime.model_timeout_ms.max(1);
-    oa_cfg.max_retries = config.runtime.model_max_retries;
-    oa_cfg.output_limits = config.model.output_limits.clone();
-    oa_cfg.output_limit_param = config.model.output_limit_param.clone();
-    oa_cfg.usage_paths = config.model.usage_paths.clone();
-    oa_cfg.profile_name = Some(config.model.model.clone());
-    oa_cfg.extra_headers = config
-        .model
-        .extra_headers
-        .iter()
-        .map(|(k, v)| (k.clone(), monoharness_reason::ExtraHeaderValue::parse(v)))
-        .collect();
-    oa_cfg
-}
-
-/// Builds a provider for catalog entry `id`: dialect, endpoint (catalog base URL or
-/// `[model.provider_options] base_url`) and key (secrets, then env names; never another provider's key).
+/// Builds a unified [`GenAiModelProvider`] for catalog entry `id`: dialect, base URL
+/// (catalog default or `[model.provider_options] base_url`), and key (secrets, then env names;
+/// never another provider's key).
 fn build_catalog_provider(
     config: &GatewayConfig,
     secrets: &ProviderSecrets,
@@ -269,62 +246,58 @@ fn build_catalog_provider(
         detail: format!("unknown catalog provider '{id}'"),
     })?;
     let base = config.model.provider_base_url.as_deref();
-    if entry.effective_base_url(base).is_empty() {
+    let effective_base = entry.effective_base_url(base);
+    if effective_base.is_empty() {
         return Err(ProviderInitError {
             detail: format!(
                 "provider '{id}' needs [model.provider_options] base_url (no catalog default)"
             ),
         });
     }
-    let endpoint = entry.chat_endpoint(base);
     let key = secrets.api_key_for(entry, |n| std::env::var(n).ok());
-    match entry.dialect {
-        Dialect::OpenAiChat => {
-            let mut oa_cfg = openai_config(config, endpoint, key);
-            // Catalog entry's limit parameter applies unless the user set one explicitly.
-            if let Some(param) = &entry.output_limit_param
-                && config.model.output_limit_param == monoharness_reason::DEFAULT_OUTPUT_LIMIT_PARAM
-            {
-                oa_cfg.output_limit_param = param.clone();
-            }
-            let provider =
-                OpenAiModelProvider::new(oa_cfg).map_err(|detail| ProviderInitError { detail })?;
-            Ok(Arc::new(provider))
-        }
-        Dialect::MessagesApi => {
-            let mut a_cfg = MessagesModelConfig::new(endpoint, key);
-            if let Some(h) = &entry.key_header {
-                a_cfg.key_header = h.clone();
-            }
-            a_cfg.extra_headers = entry
-                .extra_headers
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            a_cfg.default_timeout_ms = config.runtime.model_timeout_ms.max(1);
-            a_cfg.max_retries = config.runtime.model_max_retries;
-            a_cfg.output_limits = config.model.output_limits.clone();
-            a_cfg.profile_name = Some(config.model.model.clone());
-            let provider =
-                MessagesModelProvider::new(a_cfg).map_err(|detail| ProviderInitError { detail })?;
-            Ok(Arc::new(provider))
-        }
-        Dialect::GenerateContentApi => {
-            let mut gc_cfg = GenerateContentModelConfig::new(entry.effective_base_url(base), key);
-            gc_cfg.extra_headers = entry
-                .extra_headers
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            gc_cfg.default_timeout_ms = config.runtime.model_timeout_ms.max(1);
-            gc_cfg.max_retries = config.runtime.model_max_retries;
-            gc_cfg.output_limits = config.model.output_limits.clone();
-            gc_cfg.profile_name = Some(config.model.model.clone());
-            let provider = GenerateContentModelProvider::new(gc_cfg)
-                .map_err(|detail| ProviderInitError { detail })?;
-            Ok(Arc::new(provider))
+    let dialect = match entry.dialect {
+        Dialect::OpenAiChat => GenAiDialect::OpenAiChat,
+        Dialect::MessagesApi => GenAiDialect::MessagesApi,
+        Dialect::GenerateContentApi => GenAiDialect::GenerateContentApi,
+    };
+
+    let mut cfg = GenAiModelConfig::new(dialect, effective_base, key);
+    cfg.key_header = entry.key_header.clone();
+    cfg.send_reasoning_body = entry.send_reasoning_body;
+    cfg.omit_output_limit_for_reasoning = entry.omit_output_limit_for_reasoning;
+    cfg.omit_response_format = entry.omit_response_format;
+    cfg.default_timeout_ms = config.runtime.model_timeout_ms.max(1);
+    cfg.max_retries = config.runtime.model_max_retries;
+    cfg.output_limits = config.model.output_limits.clone();
+    cfg.output_limit_param = config.model.output_limit_param.clone();
+    if entry.dialect == Dialect::OpenAiChat
+        && let Some(param) = &entry.output_limit_param
+        && config.model.output_limit_param == monoharness_reason::DEFAULT_OUTPUT_LIMIT_PARAM
+    {
+        cfg.output_limit_param = param.clone();
+    }
+    cfg.profile_name = Some(config.model.model.clone());
+    cfg.compat_fallback_on_400 = entry.dialect == Dialect::OpenAiChat;
+
+    let mut headers: Vec<(String, monoharness_reason::ExtraHeaderValue)> = entry
+        .extra_headers
+        .iter()
+        .map(|(k, v)| (k.clone(), monoharness_reason::ExtraHeaderValue::parse(v)))
+        .collect();
+    for (k, v) in &config.model.extra_headers {
+        if let Some(existing) = headers
+            .iter_mut()
+            .find(|(ek, _)| ek.eq_ignore_ascii_case(k))
+        {
+            *existing = (k.clone(), monoharness_reason::ExtraHeaderValue::parse(v));
+        } else {
+            headers.push((k.clone(), monoharness_reason::ExtraHeaderValue::parse(v)));
         }
     }
+    cfg.extra_headers = headers;
+
+    let provider = GenAiModelProvider::new(cfg).map_err(|detail| ProviderInitError { detail })?;
+    Ok(Arc::new(provider))
 }
 
 /// Builds the configured [`ModelProvider`] (`scripted` or stateless `OpenAiModelProvider`).
@@ -973,6 +946,10 @@ impl ModelProvider for MeteredModelProvider {
         self.inner.is_live_remote()
     }
 
+    fn supports_native_tools(&self) -> bool {
+        self.inner.supports_native_tools()
+    }
+
     fn invoke(
         &self,
         request: &monoharness_reason::ModelRequest,
@@ -1001,6 +978,20 @@ impl ModelProvider for MeteredModelProvider {
         let res = self
             .inner
             .invoke_streaming_with_reasoning(request, on_delta, on_reasoning);
+        self.record_outcome(request, &res);
+        res
+    }
+
+    fn invoke_streaming_with_activity(
+        &self,
+        request: &monoharness_reason::ModelRequest,
+        on_delta: &mut dyn FnMut(&str),
+        on_reasoning: &mut dyn FnMut(&str),
+        on_activity: &mut dyn FnMut(),
+    ) -> Result<ModelCallSuccess, ModelCallFailure> {
+        let res =
+            self.inner
+                .invoke_streaming_with_activity(request, on_delta, on_reasoning, on_activity);
         self.record_outcome(request, &res);
         res
     }
@@ -1394,6 +1385,9 @@ fn encode_hex_bytes(bytes: &[u8]) -> String {
     out
 }
 
+type WaitPlaces =
+    Arc<Mutex<std::collections::HashMap<(u64, Option<String>), monoharness_protocol::PlaceId>>>;
+
 /// Executes `Effect::Model` requests on `spawn_blocking` under `model_timeout_ms`, records
 /// every call (model, purpose, tokens incl. cached, latency, outcome) and updates daily budget.
 #[derive(Clone)]
@@ -1413,7 +1407,7 @@ pub struct GatewayModelExecutor {
     preview: crate::preview::PreviewHub,
     /// Conversation place of each prepared request, so model-wait cues (`working_cue` ->
     /// adapter `chat.typing`) know where the user is waiting.
-    wait_places: Arc<Mutex<std::collections::HashMap<u64, monoharness_protocol::PlaceId>>>,
+    wait_places: WaitPlaces,
     render_cfg: Arc<RwLock<RenderRuntimeConfig>>,
     soul_render_cfgs: Arc<RwLock<BTreeMap<String, RenderRuntimeConfig>>>,
     router: Option<crate::waist2::BodyRouter>,
@@ -2292,13 +2286,13 @@ impl GatewayModelExecutor {
         }
 
         let native_tools = if purpose == ModelPurpose::Reason {
-            let provider_is_openai_compatible = route
+            let provider_supports_native_tools = route
                 .provider
                 .0
                 .0
                 .as_ref()
-                .is_some_and(|p| p.provider_name() == "openai_compatible");
-            if provider_is_openai_compatible {
+                .is_some_and(|p| p.supports_native_tools());
+            if provider_supports_native_tools {
                 build_native_tool_defs(plan)
             } else {
                 Vec::new()
@@ -2326,11 +2320,8 @@ impl GatewayModelExecutor {
                 insert_at += 1;
             }
             if let Some(data_dir) = rcfg.data_dir.as_deref()
-                && let Some(skills_prompt) = crate::skills::load_active_skills_index_prompt(
-                    data_dir,
-                    &rcfg.plugins,
-                    soul_id,
-                )
+                && let Some(skills_prompt) =
+                    crate::skills::load_active_skills_index_prompt(data_dir, &rcfg.plugins, soul_id)
             {
                 req.messages.insert(
                     insert_at,
@@ -2355,11 +2346,15 @@ impl GatewayModelExecutor {
         let is_messaging_channel = place_str.is_some_and(|p| {
             p.starts_with("telegram:") || p.starts_with("wa:") || p.starts_with("whatsapp:")
         });
-        let default_limit = if purpose == ModelPurpose::Reason && is_messaging_channel {
-            rcfg.output_limits.for_purpose(purpose).min(4_096)
-        } else {
-            rcfg.output_limits.for_purpose(purpose)
-        };
+        // Cap messaging replies to 4k tokens only when reasoning is explicitly off;
+        // with reasoning active that cap would be consumed entirely by reasoning.
+        let reasoning_off = rcfg.reasoning_effort == Some(monoharness_reason::ReasoningEffort::Off);
+        let default_limit =
+            if purpose == ModelPurpose::Reason && is_messaging_channel && reasoning_off {
+                rcfg.output_limits.for_purpose(purpose).min(4_096)
+            } else {
+                rcfg.output_limits.for_purpose(purpose)
+            };
         req.max_output_tokens = Some(
             rcfg.max_output_tokens
                 .or(self.max_output_tokens)
@@ -2384,7 +2379,10 @@ impl GatewayModelExecutor {
             if map.len() > 1024 {
                 map.clear();
             }
-            map.insert(request_id.as_u64(), place.clone());
+            map.insert(
+                (request_id.as_u64(), req.conversation_id.clone()),
+                place.clone(),
+            );
         }
         // A draft preview is offered for a reasoning call triggered at the preview hub's own
         // place or a `web:` place while a listener is present, when cached discovery says the
@@ -2403,8 +2401,11 @@ impl GatewayModelExecutor {
                 .is_some_and(|e| e != monoharness_reason::ReasoningEffort::Off))
             && let Some(place) = plan.place.as_ref()
         {
-            self.preview
-                .mark_eligible(request_id.as_u64(), place.as_str());
+            self.preview.mark_eligible_for(
+                request_id.as_u64(),
+                req.conversation_id.clone(),
+                place.as_str(),
+            );
         }
         req
     }
@@ -2509,11 +2510,10 @@ impl GatewayModelExecutor {
         let provider_name = provider_ref.provider_name().to_owned();
         let started_at = self.clock.now();
 
-        let wait_place = self
-            .wait_places
-            .lock()
-            .ok()
-            .and_then(|mut map| map.remove(&request_id.as_u64()));
+        let wait_place =
+            self.wait_places.lock().ok().and_then(|mut map| {
+                map.remove(&(request_id.as_u64(), req.conversation_id.clone()))
+            });
         let _cue_guard = spawn_wait_cue_monitor(
             Arc::clone(&self.clock),
             self.cues.clone(),
@@ -2534,19 +2534,24 @@ impl GatewayModelExecutor {
         // The blocking HTTP call cannot be interrupted; on cancel/timeout it is abandoned and
         // finishes on its own thread, where losing the claim means its result is dropped.
         let preview_place = if purpose == ModelPurpose::Reason {
-            self.preview.take_eligible(request_id.as_u64())
+            self.preview
+                .take_eligible_for(request_id.as_u64(), req.conversation_id.clone())
         } else {
             None
         };
-        let preview =
-            (preview_place.is_some() && self.preview.is_active()).then(|| self.preview.clone());
-        let phase_hub = (purpose == ModelPurpose::Reason
-            && self.preview.is_active()
-            && (preview_place.is_some()
-                || wait_place.as_ref().is_some_and(|p| {
-                    p.as_str() == self.preview.place() || p.as_str().starts_with("web:")
-                })))
-        .then(|| self.preview.clone());
+        let preview = preview_place
+            .as_deref()
+            .filter(|_| self.preview.is_active())
+            .map(|place| self.preview.publisher_for_place(place));
+        let phase_hub = wait_place
+            .as_ref()
+            .filter(|place| {
+                purpose == ModelPurpose::Reason
+                    && self.preview.is_active()
+                    && (place.as_str() == self.preview.place()
+                        || place.as_str().starts_with("web:"))
+            })
+            .map(|place| self.preview.publisher_for_place(place.as_str()));
         if let Some(hub) = &phase_hub {
             hub.publish(&crate::preview::PreviewEvent::Phase {
                 request_id: request_id.as_u64(),
@@ -2561,6 +2566,13 @@ impl GatewayModelExecutor {
         let stream_activity = Arc::new(tokio::sync::Notify::new());
         let preview_streaming = preview.is_some();
         let stream_activity_worker = preview_streaming.then(|| Arc::clone(&stream_activity));
+        // Reasoning calls can think for minutes between visible chunks; the 45s
+        // preview idle deadline must not kill them while the provider is still alive.
+        let reasoning_active = purpose == ModelPurpose::Reason
+            && req
+                .reasoning_effort
+                .or_else(|| self.configured_reasoning_effort())
+                != Some(monoharness_reason::ReasoningEffort::Off);
         let _detached = tokio::task::spawn_blocking(move || {
             let wall_start = std::time::Instant::now();
             let meter = AttemptMeterCtx {
@@ -2693,7 +2705,7 @@ impl GatewayModelExecutor {
 
         let waited = if preview_streaming {
             let total_cap_ms = timeout_ms.saturating_mul(3).clamp(timeout_ms, 600_000);
-            let idle_ms = 45_000_u64.min(total_cap_ms);
+            let idle_ms = preview_idle_timeout_ms(timeout_ms, total_cap_ms, reasoning_active);
             let hard_deadline = started_at.saturating_add_ms(total_cap_ms);
             let mut deadline = started_at.saturating_add_ms(timeout_ms).min(hard_deadline);
             loop {
@@ -2708,26 +2720,35 @@ impl GatewayModelExecutor {
                             .saturating_add_ms(idle_ms)
                             .min(hard_deadline);
                     }
-                    () = self.clock.sleep_until(deadline) => break Err(()),
+                    () = self.clock.sleep_until(deadline) => {
+                        let reason = if deadline >= hard_deadline {
+                            TimeoutReason::Hard { cap_ms: total_cap_ms }
+                        } else {
+                            TimeoutReason::Idle { idle_ms }
+                        };
+                        break Err(reason);
+                    }
                 }
             }
         } else {
             tokio::select! {
                 biased;
                 () = call.cancelled.notified() => return None,
-                res = run_with_clock_timeout(self.clock.as_ref(), timeout_ms, &mut res_rx) => res.map_err(|_| ()),
+                res = run_with_clock_timeout(self.clock.as_ref(), timeout_ms, &mut res_rx) => {
+                    res.map_err(|_| TimeoutReason::Deadline { timeout_ms })
+                }
             }
         };
 
         let waited = match waited {
-            Err(_timed_out) => {
+            Err(reason) => {
                 if call.try_claim() {
                     return Some(self.timeout_failure(
                         request_id,
                         purpose,
                         provider_name,
                         model,
-                        timeout_ms,
+                        reason,
                         started_at,
                     ));
                 }
@@ -2869,7 +2890,7 @@ impl GatewayModelExecutor {
         purpose: ModelPurpose,
         provider_name: String,
         model: String,
-        timeout_ms: u64,
+        reason: TimeoutReason,
         started_at: Time,
     ) -> Input {
         let elapsed = self.clock.now().saturating_sub_ms(started_at);
@@ -2884,9 +2905,7 @@ impl GatewayModelExecutor {
             strict_schema: true,
         };
         self.diagnostics.record_model_call(record);
-        let msg = format!(
-            "model call timed out after {timeout_ms}ms (model '{model}', purpose {purpose:?})"
-        );
+        let msg = format_timeout_message(reason, elapsed, &model, purpose);
         self.diagnostics
             .log(self.clock.now(), LogLevel::Warn, "gateway.model", &msg);
         Input::ModelFailure {
@@ -2907,6 +2926,47 @@ struct WorkerOutcome {
     used_model: String,
     first_failure_reason: Option<String>,
     result: Result<ModelCallSuccess, ModelCallFailure>,
+}
+
+/// Which deadline actually fired for a model call, so the failure reason is accurate.
+#[derive(Debug, Clone, Copy)]
+enum TimeoutReason {
+    /// No stream activity within `idle_ms` after the last activity.
+    Idle { idle_ms: u64 },
+    /// The total streaming cap (`timeout_ms * 3`) was reached.
+    Hard { cap_ms: u64 },
+    /// Non-preview call hit the single model timeout deadline.
+    Deadline { timeout_ms: u64 },
+}
+
+/// Idle deadline for a preview-streaming call. Reasoning calls may think for minutes
+/// between visible chunks, so they get at least the model timeout (>= 120s) instead of
+/// the 45s non-reasoning idle window.
+fn preview_idle_timeout_ms(timeout_ms: u64, total_cap_ms: u64, reasoning_active: bool) -> u64 {
+    if reasoning_active {
+        timeout_ms.max(120_000).min(total_cap_ms)
+    } else {
+        45_000_u64.min(total_cap_ms)
+    }
+}
+
+fn format_timeout_message(
+    reason: TimeoutReason,
+    elapsed_ms: u64,
+    model: &str,
+    purpose: ModelPurpose,
+) -> String {
+    match reason {
+        TimeoutReason::Idle { idle_ms } => format!(
+            "model call timed out after {elapsed_ms}ms (idle timeout {idle_ms}ms without stream activity; model '{model}', purpose {purpose:?})"
+        ),
+        TimeoutReason::Hard { cap_ms } => format!(
+            "model call timed out after {elapsed_ms}ms (hard deadline {cap_ms}ms; model '{model}', purpose {purpose:?})"
+        ),
+        TimeoutReason::Deadline { timeout_ms } => format!(
+            "model call timed out after {timeout_ms}ms (model '{model}', purpose {purpose:?})"
+        ),
+    }
 }
 
 struct AttemptMeterCtx<'a> {
@@ -2973,18 +3033,28 @@ fn output_is_speak_only(output: &ModelOutput) -> bool {
     saw_speak
 }
 
-/// Untouched-work signals visible in the model request: native attachment
-/// parts, unresolved `[attachment:` markers, or staged `.uploads/` file
-/// references the model has not read yet in this step.
+/// Untouched-work signals visible in the current user turn: unresolved
+/// `[attachment:` markers or staged `.uploads/` file references in the active
+/// `[TRIGGER]` (ignoring system instructions and older conversation history).
 fn request_has_untouched_work(req: &monoharness_reason::ModelRequest) -> bool {
-    req.messages.iter().flat_map(|m| &m.parts).any(|part| match part {
-        MessagePart::Attachment(_) => true,
-        MessagePart::Text(t) => {
-            t.contains("[staged_workspace_file:")
-                || t.contains(".uploads/")
-                || t.contains("[attachment:")
-        }
-    })
+    req.messages
+        .iter()
+        .filter(|m| m.role == monoharness_reason::MessageRole::User)
+        .flat_map(|m| &m.parts)
+        .any(|part| match part {
+            // Native multimodal bytes are already inline in the model's context;
+            // only staged/unresolved file pointers require a tool read.
+            MessagePart::Attachment(_) => false,
+            MessagePart::Text(t) => {
+                let scope = match t.find("[TRIGGER]") {
+                    Some(idx) => &t[idx..],
+                    None => t.as_str(),
+                };
+                scope.contains("[staged_workspace_file:")
+                    || scope.contains(".uploads/")
+                    || scope.contains("[attachment:")
+            }
+        })
 }
 
 /// Returns true when the wake offers at least one executable non-chat tool
@@ -3081,8 +3151,8 @@ fn speak_only_requires_action_continuation(
         "saved as an artifact",
         "successfully scheduled",
     ];
-    let looks_holding =
-        trimmed.len() <= 320 && (ends_ellipsis || holding_markers.iter().any(|m| lower.contains(m)));
+    let looks_holding = trimmed.len() <= 320
+        && (ends_ellipsis || holding_markers.iter().any(|m| lower.contains(m)));
     let looks_unbacked_claim =
         trimmed.len() <= 480 && unbacked_claim_markers.iter().any(|m| lower.contains(m));
     looks_holding || looks_unbacked_claim
@@ -3098,7 +3168,9 @@ fn output_speak_texts(output: &ModelOutput) -> Vec<String> {
         .iter()
         .filter_map(|act| match act {
             monoharness_protocol::ThoughtAct::Act {
-                capability_id, payload, ..
+                capability_id,
+                payload,
+                ..
             } if capability_id.as_str() == "chat.speak" => {
                 Some(String::from_utf8_lossy(payload.as_bytes()).into_owned())
             }
@@ -3126,10 +3198,12 @@ fn build_speak_only_continuation_request(
     } else {
         truncate_utf8(&speak_text, 4096).to_owned()
     };
-    continuation.messages.push(monoharness_reason::ModelMessage::text(
-        monoharness_reason::MessageRole::Assistant,
-        assistant_text,
-    ));
+    continuation
+        .messages
+        .push(monoharness_reason::ModelMessage::text(
+            monoharness_reason::MessageRole::Assistant,
+            assistant_text,
+        ));
     continuation.messages.push(monoharness_reason::ModelMessage::text(
         monoharness_reason::MessageRole::User,
         "Your previous reply only spoke to the user and called no tools, but this turn still has untouched work: the task you just promised has not been started with any tool call yet (this includes attached or staged files no tool has read). Do not end the turn on a preamble. Call tools as tools NOW to start that work, then continue the turn until the work is actually done.",
@@ -3201,7 +3275,22 @@ fn invoke_once_with_preview(
                     text: chunk.to_owned(),
                 });
             };
-            provider.invoke_streaming_with_reasoning(req, &mut sink, &mut reasoning_sink)
+            let activity_call = Arc::clone(call_for_worker);
+            let activity_notify = stream_activity.cloned();
+            let mut activity_sink = || {
+                if activity_call.is_claimed() {
+                    return;
+                }
+                if let Some(n) = &activity_notify {
+                    n.notify_one();
+                }
+            };
+            provider.invoke_streaming_with_activity(
+                req,
+                &mut sink,
+                &mut reasoning_sink,
+                &mut activity_sink,
+            )
         }
         None => provider.invoke(req),
     }
@@ -3704,16 +3793,109 @@ fn build_repair_request(
 /// Stable provider-visible conversation id for `key` (a place, or a TUI chat id): the value
 /// that fills `{conversation_id}` in `[model.extra_headers]` for every model request.
 #[must_use]
+/// Explicit JSON Schema for built-in tools whose payload shape the generic
+/// `{payload: string}` schema does not describe well enough for the model.
+fn native_tool_parameters_for(capability_id: &str) -> serde_json::Value {
+    match capability_id {
+        "system.interaction_request" => serde_json::json!({
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": ["form", "secret_input", "qr_or_code", "oauth_link", "live_status"],
+                    "description": "Interaction kind. Use 'form' for a question card with choices or free text ('question' is accepted as an alias for 'form')."
+                },
+                "title": { "type": "string", "description": "Short card title." },
+                "prompt": { "type": "string", "description": "The question shown to the user." },
+                "fields": {
+                    "type": "array",
+                    "description": "Required for kind='form': one or more fields. Each field has key, label, optional description, optional options (choices), optional default_value, optional required.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "key": { "type": "string" },
+                            "label": { "type": "string" },
+                            "description": { "type": "string" },
+                            "options": { "type": "array", "items": { "type": "string" } },
+                            "default_value": { "type": "string" },
+                            "required": { "type": "boolean" }
+                        },
+                        "required": ["key", "label"]
+                    }
+                },
+                "options": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Shorthand for a single choice field when kind='form' (alias: choices)."
+                },
+                "payload": {
+                    "type": "string",
+                    "description": "Optional JSON-encoded arguments string (alternative to top-level args)."
+                },
+                "places": { "type": "array", "items": { "type": "string" } },
+                "people": { "type": "array", "items": { "type": "string" } },
+                "human_prompt": { "type": ["string", "null"] },
+                "motivation": { "type": "integer", "minimum": 1, "maximum": 5 },
+                "confidence_0_20": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "used_ids": { "type": "array", "items": { "type": "integer" } }
+            },
+            "required": ["kind"]
+        }),
+        "artifact.read" => serde_json::json!({
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+                "hash": { "type": "string", "description": "Artifact hash id from a spilled tool result." },
+                "offset_bytes": { "type": "integer", "minimum": 0, "description": "Byte offset to start reading from (cat-style)." },
+                "limit_bytes": { "type": "integer", "minimum": 1, "description": "Maximum bytes to return." },
+                "offset_line": { "type": "integer", "minimum": 1, "description": "1-based line offset to start reading from." },
+                "limit_lines": { "type": "integer", "minimum": 1, "description": "Maximum lines to return." },
+                "query": { "type": "string", "description": "Case-insensitive substring/pattern grep; returns matching lines with line numbers." },
+                "pattern": { "type": "string", "description": "Alias of query." },
+                "head": { "type": "integer", "minimum": 1, "description": "Return the first N lines." },
+                "tail": { "type": "integer", "minimum": 1, "description": "Return the last N lines." },
+                "payload": {
+                    "type": "string",
+                    "description": "Optional JSON-encoded arguments string (alternative to top-level args)."
+                },
+                "places": { "type": "array", "items": { "type": "string" } },
+                "people": { "type": "array", "items": { "type": "string" } },
+                "human_prompt": { "type": ["string", "null"] },
+                "motivation": { "type": "integer", "minimum": 1, "maximum": 5 },
+                "confidence_0_20": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "used_ids": { "type": "array", "items": { "type": "integer" } }
+            },
+            "required": ["hash"]
+        }),
+        _ => monoharness_reason::native_tool_parameters(),
+    }
+}
+
+fn native_tool_description_for(capability_id: &str, fallback: &str) -> String {
+    match capability_id {
+        "system.interaction_request" => format!(
+            "{fallback} Ask the user a structured question and wait for their answer. Use kind='form' with a non-empty fields array for a question card with options. Example arguments: {{\"kind\":\"form\",\"title\":\"Pilih format\",\"prompt\":\"Mau dibuatkan apa?\",\"fields\":[{{\"key\":\"format\",\"label\":\"Format\",\"options\":[\"laporan\",\"ringkasan\",\"ide\"],\"required\":true}}]}}. The turn pauses until the user answers or dismisses."
+        ),
+        "artifact.read" => format!(
+            "{fallback} Read a spilled artifact like cat/grep: pass hash plus offset_bytes/limit_bytes or offset_line/limit_lines to page through a slice, query/pattern to grep matching lines, or head/tail for the first/last lines. The result includes a next cursor when more content remains."
+        ),
+        _ => fallback.to_owned(),
+    }
+}
+
 /// Builds native function-tool definitions from this wake's selected capabilities
 /// (Wave 5). Gateway-internal capabilities the model must never see are excluded;
 /// duplicates across static/dynamic selections collapse by capability id.
-fn build_native_tool_defs(
-    plan: &ContextPlan,
-) -> Vec<monoharness_reason::NativeToolDef> {
+fn build_native_tool_defs(plan: &ContextPlan) -> Vec<monoharness_reason::NativeToolDef> {
     let default_place = plan
         .place
         .as_ref()
-        .or_else(|| plan.visible_scope.as_ref().and_then(|s| s.target_place.as_ref()))
+        .or_else(|| {
+            plan.visible_scope
+                .as_ref()
+                .and_then(|s| s.target_place.as_ref())
+        })
         .map(|p| p.as_str().to_owned());
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut defs = Vec::new();
@@ -3732,9 +3914,9 @@ fn build_native_tool_defs(
         }
         defs.push(monoharness_reason::NativeToolDef {
             name: monoharness_reason::native_tool_name(&capability_id),
+            description: native_tool_description_for(&capability_id, &desc.description),
+            parameters: native_tool_parameters_for(&capability_id),
             capability_id,
-            description: desc.description.clone(),
-            parameters: monoharness_reason::native_tool_parameters(),
             places: desc.places.iter().map(|p| p.as_str().to_owned()).collect(),
             default_place: default_place.clone(),
         });
@@ -3749,6 +3931,72 @@ pub fn conversation_id_for(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_idle_timeout_is_longer_for_reasoning_calls() {
+        assert_eq!(preview_idle_timeout_ms(120_000, 360_000, false), 45_000);
+        assert_eq!(preview_idle_timeout_ms(120_000, 360_000, true), 120_000);
+        assert_eq!(preview_idle_timeout_ms(30_000, 90_000, true), 90_000);
+        assert_eq!(preview_idle_timeout_ms(300_000, 600_000, true), 300_000);
+    }
+
+    #[test]
+    fn native_tool_defs_have_explicit_schemas_for_interaction_and_artifact_read() {
+        let params = native_tool_parameters_for("system.interaction_request");
+        assert_eq!(params["properties"]["kind"]["enum"][0], "form");
+        assert_eq!(params["properties"]["fields"]["type"], "array");
+        assert_eq!(params["required"][0], "kind");
+        let desc = native_tool_description_for("system.interaction_request", "base");
+        assert!(desc.contains("kind='form'"), "{desc}");
+        assert!(desc.contains("fields"), "{desc}");
+
+        let read = native_tool_parameters_for("artifact.read");
+        for key in [
+            "hash",
+            "offset_bytes",
+            "limit_bytes",
+            "offset_line",
+            "limit_lines",
+            "query",
+            "head",
+            "tail",
+        ] {
+            assert!(
+                read["properties"].get(key).is_some(),
+                "artifact.read schema missing {key}: {read}"
+            );
+        }
+        let read_desc = native_tool_description_for("artifact.read", "base");
+        assert!(read_desc.contains("cat/grep"), "{read_desc}");
+    }
+
+    #[test]
+    fn timeout_message_reports_actual_deadline_reason() {
+        let idle = format_timeout_message(
+            TimeoutReason::Idle { idle_ms: 45_000 },
+            51_800,
+            "test/model",
+            ModelPurpose::Reason,
+        );
+        assert!(idle.contains("after 51800ms"), "{idle}");
+        assert!(idle.contains("idle timeout 45000ms"), "{idle}");
+        let hard = format_timeout_message(
+            TimeoutReason::Hard { cap_ms: 360_000 },
+            360_100,
+            "m",
+            ModelPurpose::Reason,
+        );
+        assert!(hard.contains("hard deadline 360000ms"), "{hard}");
+        let deadline = format_timeout_message(
+            TimeoutReason::Deadline {
+                timeout_ms: 120_000,
+            },
+            120_000,
+            "m",
+            ModelPurpose::Reason,
+        );
+        assert!(deadline.contains("after 120000ms"), "{deadline}");
+    }
 
     fn test_routes(model: &str) -> ModelRoutes {
         let mut cfg = GatewayConfig::default();
@@ -4058,14 +4306,33 @@ mod tests {
     async fn speak_only_step_with_staged_work_continues_once_to_tool_act() {
         // Direct predicate evidence.
         let speak_only = act_outcome("openai", "gpt-4o", "chat.speak", "Siap, saya cek dulu.");
-        assert!(output_is_speak_only(&speak_only.as_ref().expect("ok").output));
-        let mut staged_req = sample_request(90, "gpt-4o");
-        staged_req.messages.push(monoharness_reason::ModelMessage::text(
-            monoharness_reason::MessageRole::User,
-            "[staged_workspace_file: path=\".uploads/catatan.txt\" filename=\"catatan.txt\"]",
+        assert!(output_is_speak_only(
+            &speak_only.as_ref().expect("ok").output
         ));
+        let mut staged_req = sample_request(90, "gpt-4o");
+        staged_req
+            .messages
+            .push(monoharness_reason::ModelMessage::text(
+                monoharness_reason::MessageRole::User,
+                "[staged_workspace_file: path=\".uploads/catatan.txt\" filename=\"catatan.txt\"]",
+            ));
         assert!(request_has_untouched_work(&staged_req));
         assert!(!request_has_untouched_work(&sample_request(91, "gpt-4o")));
+        // System instructions mentioning `.uploads/` and older conversation history
+        // before `[TRIGGER]` must NOT falsely flag untouched work.
+        let mut sys_only = sample_request(92, "gpt-4o");
+        sys_only.messages.insert(
+            0,
+            monoharness_reason::ModelMessage::text(
+                monoharness_reason::MessageRole::System,
+                "workspace_discipline: read staged files under .uploads/ before answering.",
+            ),
+        );
+        sys_only.messages.push(monoharness_reason::ModelMessage::text(
+            monoharness_reason::MessageRole::User,
+            "[RECENT_CONVERSATION]\nuser: uploaded .uploads/old.txt\n[TRIGGER]\nuser: halo apa kabar?",
+        ));
+        assert!(!request_has_untouched_work(&sys_only));
 
         let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(10_000)));
         let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
@@ -4098,13 +4365,21 @@ mod tests {
             .execute_prepared_cancellable(staged_req)
             .await
             .expect("continuation result");
-        assert_eq!(provider.call_models().len(), 2, "speak-only step must continue once, not close the turn");
+        assert_eq!(
+            provider.call_models().len(),
+            2,
+            "speak-only step must continue once, not close the turn"
+        );
         match out {
             Input::ModelResult { acts, .. } => {
                 assert_eq!(acts.len(), 1);
                 match &acts[0] {
                     monoharness_protocol::ThoughtAct::Act { capability_id, .. } => {
-                        assert_eq!(capability_id.as_str(), "workspace.run", "continuation must reach the tool act");
+                        assert_eq!(
+                            capability_id.as_str(),
+                            "workspace.run",
+                            "continuation must reach the tool act"
+                        );
                     }
                     other => panic!("expected tool act after continuation, got {other:?}"),
                 }
@@ -4115,7 +4390,12 @@ mod tests {
         // Negative control: speak-only with no untouched work closes in one call.
         let provider2 = Arc::new(CountingTestProvider::new(
             "openai",
-            [act_outcome("openai", "gpt-4o", "chat.speak", "Jawaban final.")],
+            [act_outcome(
+                "openai",
+                "gpt-4o",
+                "chat.speak",
+                "Jawaban final.",
+            )],
         ));
         let routes2 = ModelRoutes::single(Arc::clone(&provider2) as Arc<dyn ModelProvider>, &cfg);
         let exec2 = GatewayModelExecutor::with_routes(
@@ -4130,7 +4410,11 @@ mod tests {
             .execute_prepared_cancellable(sample_request(92, "gpt-4o"))
             .await
             .expect("plain speak result");
-        assert_eq!(provider2.call_models().len(), 1, "no work signal must not trigger continuation");
+        assert_eq!(
+            provider2.call_models().len(),
+            1,
+            "no work signal must not trigger continuation"
+        );
         assert!(matches!(out2, Input::ModelResult { .. }));
 
         // Bounded second continuation: speak-only twice, then a tool act.
@@ -4138,7 +4422,12 @@ mod tests {
             "openai",
             [
                 act_outcome("openai", "gpt-4o", "chat.speak", "Siap, saya cek dulu ya."),
-                act_outcome("openai", "gpt-4o", "chat.speak", "Saya periksa sekarang ya."),
+                act_outcome(
+                    "openai",
+                    "gpt-4o",
+                    "chat.speak",
+                    "Saya periksa sekarang ya.",
+                ),
                 act_outcome(
                     "openai",
                     "gpt-4o",
@@ -4157,21 +4446,31 @@ mod tests {
             Arc::clone(&clock) as Arc<dyn Clock>,
         );
         let mut staged_req3 = sample_request(93, "gpt-4o");
-        staged_req3.messages.push(monoharness_reason::ModelMessage::text(
-            monoharness_reason::MessageRole::User,
-            "[staged_workspace_file: path=\".uploads/catatan.txt\" filename=\"catatan.txt\"]",
-        ));
+        staged_req3
+            .messages
+            .push(monoharness_reason::ModelMessage::text(
+                monoharness_reason::MessageRole::User,
+                "[staged_workspace_file: path=\".uploads/catatan.txt\" filename=\"catatan.txt\"]",
+            ));
         let out3 = exec3
             .execute_prepared_cancellable(staged_req3)
             .await
             .expect("second continuation result");
-        assert_eq!(provider3.call_models().len(), 3, "speak-only twice must continue a bounded second time");
+        assert_eq!(
+            provider3.call_models().len(),
+            3,
+            "speak-only twice must continue a bounded second time"
+        );
         match out3 {
             Input::ModelResult { acts, .. } => {
                 assert_eq!(acts.len(), 1);
                 match &acts[0] {
                     monoharness_protocol::ThoughtAct::Act { capability_id, .. } => {
-                        assert_eq!(capability_id.as_str(), "workspace.run", "second continuation must reach the tool act");
+                        assert_eq!(
+                            capability_id.as_str(),
+                            "workspace.run",
+                            "second continuation must reach the tool act"
+                        );
                     }
                     other => panic!("expected tool act after second continuation, got {other:?}"),
                 }
@@ -4189,43 +4488,61 @@ mod tests {
             .iter()
             .find(|d| d.id.as_str() == "skill.read")
             .expect("skill.read descriptor registered");
-        assert!(!skill_desc.flags.gateway_internal, "skill.read must not be gateway_internal");
+        assert!(
+            !skill_desc.flags.gateway_internal,
+            "skill.read must not be gateway_internal"
+        );
 
         let mut plan = ContextPlan::default();
-        plan.sections.dynamic_caps.push(monoharness_protocol::CapabilityDescriptor {
-            id: monoharness_protocol::CapabilityId::new("skill.read"),
-            description: "Read skill".to_owned(),
-            places: vec![monoharness_protocol::PlaceId::new("builtin-concierge")],
-            flags: monoharness_protocol::CapabilityFlags {
-                communicative: false,
-                identity_changing: false,
-                irreversible: false,
-                pin_static_core: false,
-                gateway_internal: false,
-            },
-            typical_latency_ms: 1,
-            capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new("test:skill.read"),
-            sensed_effect: None,
-        });
-        plan.sections.dynamic_caps.push(monoharness_protocol::CapabilityDescriptor {
-            id: monoharness_protocol::CapabilityId::new("system.internal_only"),
-            description: "internal".to_owned(),
-            places: Vec::new(),
-            flags: monoharness_protocol::CapabilityFlags {
-                communicative: false,
-                identity_changing: false,
-                irreversible: false,
-                pin_static_core: false,
-                gateway_internal: true,
-            },
-            typical_latency_ms: 1,
-            capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new("test:internal"),
-            sensed_effect: None,
-        });
+        plan.sections
+            .dynamic_caps
+            .push(monoharness_protocol::CapabilityDescriptor {
+                id: monoharness_protocol::CapabilityId::new("skill.read"),
+                description: "Read skill".to_owned(),
+                places: vec![monoharness_protocol::PlaceId::new("builtin-concierge")],
+                flags: monoharness_protocol::CapabilityFlags {
+                    communicative: false,
+                    identity_changing: false,
+                    irreversible: false,
+                    pin_static_core: false,
+                    gateway_internal: false,
+                },
+                typical_latency_ms: 1,
+                capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new(
+                    "test:skill.read",
+                ),
+                sensed_effect: None,
+            });
+        plan.sections
+            .dynamic_caps
+            .push(monoharness_protocol::CapabilityDescriptor {
+                id: monoharness_protocol::CapabilityId::new("system.internal_only"),
+                description: "internal".to_owned(),
+                places: Vec::new(),
+                flags: monoharness_protocol::CapabilityFlags {
+                    communicative: false,
+                    identity_changing: false,
+                    irreversible: false,
+                    pin_static_core: false,
+                    gateway_internal: true,
+                },
+                typical_latency_ms: 1,
+                capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new(
+                    "test:internal",
+                ),
+                sensed_effect: None,
+            });
         let defs = build_native_tool_defs(&plan);
-        let skill = defs.iter().find(|d| d.capability_id == "skill.read").expect("skill.read must enter NativeToolDef");
+        let skill = defs
+            .iter()
+            .find(|d| d.capability_id == "skill.read")
+            .expect("skill.read must enter NativeToolDef");
         assert_eq!(skill.name, "skill_read");
-        assert!(defs.iter().all(|d| d.capability_id != "system.internal_only"), "gateway_internal caps must be excluded");
+        assert!(
+            defs.iter()
+                .all(|d| d.capability_id != "system.internal_only"),
+            "gateway_internal caps must be excluded"
+        );
     }
 
     #[test]
@@ -4332,7 +4649,10 @@ mod tests {
             .iter()
             .flat_map(|m| &m.parts)
             .any(|part| matches!(part, MessagePart::Attachment(_)));
-        assert!(has_attachment, "follow-up request must carry the image part from the history segment handle");
+        assert!(
+            has_attachment,
+            "follow-up request must carry the image part from the history segment handle"
+        );
     }
 
     #[tokio::test]
@@ -4836,7 +5156,9 @@ max_retries = 3
         };
         let make_cap = |id: &str| monoharness_protocol::CapabilityDescriptor {
             id: CapabilityId::new(id),
-            capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new(format!("h_{id}")),
+            capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new(format!(
+                "h_{id}"
+            )),
             places: vec![PlaceId::new("web:concierge")],
             flags: CapabilityFlags::default(),
             typical_latency_ms: 10,

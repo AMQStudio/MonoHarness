@@ -8,12 +8,13 @@ import {
   mockRegister as mockRegisterAuth,
 } from "./mock";
 import type {
-  ActiveTurn, Approval, Artifact, ArtifactBundleFile, ArtifactPreviewInfo, AttachmentInfo, AuthResult, AuthState, CapabilityUiMeta, ChatEvent, ConfigSchema, CustomSkill,
+  ActiveTurn, Approval, ApprovalResolution, Artifact, ArtifactBundleFile, ArtifactPreviewInfo, AttachmentInfo, AuthResult, AuthState, CapabilityUiMeta, ChatEvent, ConfigSchema, CustomSkill,
   Delegation, GlobalEvent, LearnedSkill, MarketplaceEntry, MediaDeliveryItem, ModelPreference, ModelPreferencesMap, PluginConfigField, PluginContributions, PluginInfo,
   ProviderInfo, ProviderModel, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
-  Soul, StatusResponse, ToolCallInfo, TurnQuestionItem, TurnQuestionOption, TurnTaskInfo, UiMessage, WorkspaceFileEntry,
+  Soul, StatusResponse, ToolCallInfo, TurnPart, TurnQuestionItem, TurnQuestionOption, TurnTaskInfo, UiMessage, WorkspaceFileEntry,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
+import { committedTurnText, upsertTurnPart } from "../lib/turnParts";
 
 export { expandDottedPatch, flattenContributions };
 
@@ -185,6 +186,12 @@ function dedupeToolCallsChronological(calls: ToolCallInfo[]): ToolCallInfo[] {
 }
 
 function normMessage(r: Raw): UiMessage {
+  const parts = Array.isArray(r.parts)
+    ? arr<Raw>(r.parts).reduce<TurnPart[]>((ordered, raw) => {
+        const part = normTurnPart(raw);
+        return part ? upsertTurnPart(ordered, part) : ordered;
+      }, [])
+    : undefined;
   const toolCalls = dedupeToolCallsChronological(arr<Raw>(r.tool_calls ?? r.toolCalls).map(normToolCallInfo));
   const rawSteps = arr<Raw>(r.steps);
   const steps = rawSteps.length > 0
@@ -230,7 +237,10 @@ function normMessage(r: Raw): UiMessage {
   return {
     id: str(r.id ?? crypto.randomUUID?.() ?? "msg"),
     role: r.role === "assistant" ? "assistant" : "user",
-    text: str(r.text ?? r.content ?? r.body),
+    text: parts ? committedTurnText(parts) : str(r.text ?? r.content ?? r.body),
+    ...(r.turn_id ? { turn_id: str(r.turn_id) } : {}),
+    ...(parts ? { parts } : {}),
+    ...(r.pending === true || r.status === "running" || str(r.status).startsWith("waiting_") ? { pending: true } : {}),
     reasoning: reasoningText,
     ...(steps && steps.length > 0 ? { steps } : {}),
     ...(mergedToolCalls.length ? { tool_calls: mergedToolCalls } : {}),
@@ -306,7 +316,74 @@ function normQuestionItem(r: Raw): TurnQuestionItem | null {
     ...(q.custom === false || r.custom === false ? { custom: false } : {}),
     ...(q.answered === true || r.answered === true ? { answered: true } : {}),
     ...(q.dismissed === true || r.dismissed === true ? { dismissed: true } : {}),
+    ...(Array.isArray(q.answers) ? { answers: q.answers.map((answer: unknown) => str(answer)).filter(Boolean) } : {}),
   };
+}
+
+function normTurnTask(raw: unknown): TurnTaskInfo | null {
+  const r = rec(raw);
+  const id = str(r.id ?? r.task_id);
+  const title = str(r.title ?? r.label ?? id);
+  if (!id && !title) return null;
+  return {
+    id: id || title,
+    title: title || id,
+    status: str(r.status || "pending"),
+    ...(r.detail ? { detail: str(r.detail) } : {}),
+  };
+}
+
+function normTurnPart(r: Raw): TurnPart | null {
+  const id = str(r.id);
+  if (!id || typeof r.seq !== "number" || !Number.isSafeInteger(r.seq)) return null;
+  const identity = { id, seq: r.seq };
+  switch (r.kind) {
+    case "speech": {
+      const role = r.role;
+      return (role === "opening" || role === "progress" || role === "final") && typeof r.text === "string"
+        ? { ...identity, kind: "speech", role, text: r.text }
+        : null;
+    }
+    case "summary":
+      return typeof r.text === "string" && r.text.trim() ? { ...identity, kind: "summary", text: r.text } : null;
+    case "tool":
+      return { ...identity, kind: "tool", tool_call: normToolCallInfo(rec(r.tool_call)) };
+    case "tasks":
+      return {
+        ...identity, kind: "tasks",
+        tasks: arr<Raw>(r.tasks).map(normTurnTask).filter((task): task is TurnTaskInfo => task !== null),
+      };
+    case "job": {
+      const job = rec(r.job);
+      return {
+        ...identity, kind: "job",
+        job: {
+          id: str(job.job_id ?? job.id ?? id),
+          status: str(job.status || "running"),
+          ...(job.command ? { command: str(job.command) } : {}),
+          ...(typeof job.exit_code === "number" ? { exit_code: job.exit_code } : {}),
+          ...(job.output_preview ? { output_preview: str(job.output_preview) } : {}),
+        },
+      };
+    }
+    case "question": {
+      const question = normQuestionItem(rec(r.question));
+      return question ? { ...identity, kind: "question", question } : null;
+    }
+    case "approval":
+      return r.action_id ? { ...identity, kind: "approval", action_id: str(r.action_id), status: str(r.status, "awaiting_approval") } : null;
+    case "artifact": {
+      const artifact = rec(r.artifact);
+      return artifact.id ? {
+        ...identity, kind: "artifact",
+        artifact: { id: str(artifact.id), title: str(artifact.title), kind: str(artifact.kind) },
+      } : null;
+    }
+    case "media":
+      return { ...identity, kind: "media", items: dedupeMediaItems(arr<Raw>(r.items).map(normMediaItem)) };
+    default:
+      return null;
+  }
 }
 function normAttachment(r: Raw): AttachmentInfo {
   const mime = str(r.mime_type || r.mime);
@@ -663,8 +740,21 @@ export async function readSseStream(
 
 export function toChatEvent(r: Raw): ChatEvent | null {
   const type = str(r.type);
-  if (type === "delta" || type === "draft") return { type: "delta", text: str(r.text ?? r.delta) };
-  if (type === "reasoning") return { type: "reasoning", text: str(r.text) };
+  if (type === "turn_started" && r.turn_id) {
+    return { type, turn_id: str(r.turn_id) };
+  }
+  if (type === "turn_part" && r.turn_id) {
+    const part = normTurnPart(rec(r.part));
+    return part ? { type, turn_id: str(r.turn_id), part } : null;
+  }
+  if (type === "delta" || type === "text_delta" || type === "draft") {
+    const deltaObj = r.delta && typeof r.delta === "object" ? (r.delta as Raw) : null;
+    return { type: "delta", text: str(r.text ?? deltaObj?.text ?? r.delta) };
+  }
+  if (type === "reasoning" || type === "reasoning_delta") {
+    const deltaObj = r.delta && typeof r.delta === "object" ? (r.delta as Raw) : null;
+    return { type: "reasoning", text: str(r.text ?? deltaObj?.text ?? r.delta) };
+  }
   if (type === "phase") {
     const phase = str(r.phase ?? r.stage ?? "reasoning");
     const toolName = r.tool_name ?? r.toolName ?? r.tool;
@@ -1805,7 +1895,7 @@ export const api = {
     const r = await request<Raw | Raw[]>("/api/approvals");
     return arr<Raw>(Array.isArray(r) ? r : r.approvals).map(normApproval);
   },
-  async resolveApproval(id: string, decision: "approved" | "denied" | "approve" | "deny"): Promise<void> {
+  async resolveApproval(id: string, decision: "approved" | "denied" | "approve" | "deny"): Promise<ApprovalResolution | void> {
     const isApprove = decision === "approve" || decision === "approved";
     const wireDecision = isApprove ? "approve" : "deny";
     const normalized = isApprove ? "approved" : "denied";
@@ -1814,10 +1904,15 @@ export const api = {
       if (a) a.status = normalized;
       return;
     }
-    await request(
+    const result = rec(await request(
       `/api/approvals/${encodeURIComponent(id)}/resolve`,
       post({ approved: isApprove, decision: wireDecision, status: normalized }),
-    );
+    ));
+    return {
+      ...(result.turn_id ? { turn_id: str(result.turn_id) } : {}),
+      ...(result.place ? { place: str(result.place) } : {}),
+      ...(result.stream_url ? { stream_url: str(result.stream_url) } : {}),
+    };
   },
   async listSkills(soulId?: string): Promise<SkillsState> {
     if (isMockApi()) {
@@ -1951,13 +2046,26 @@ export const api = {
       return [];
     }
   },
-  async replyQuestion(id: string, answers: string[]): Promise<void> {
+  async replyQuestion(id: string, answers: string[]): Promise<ApprovalResolution | void> {
     if (isMockApi()) return;
-    await request(`/api/questions/${encodeURIComponent(id)}/reply`, post({ answers }));
+    const result = rec(await request(
+      `/api/questions/${encodeURIComponent(id)}/reply`,
+      post({ answers }),
+    ));
+    return {
+      ...(result.turn_id ? { turn_id: str(result.turn_id) } : {}),
+      ...(result.place ? { place: str(result.place) } : {}),
+      ...(result.stream_url ? { stream_url: str(result.stream_url) } : {}),
+    };
   },
-  async dismissQuestion(id: string): Promise<void> {
+  async dismissQuestion(id: string): Promise<ApprovalResolution | void> {
     if (isMockApi()) return;
-    await request(`/api/questions/${encodeURIComponent(id)}/dismiss`, post({}));
+    const result = rec(await request(`/api/questions/${encodeURIComponent(id)}/dismiss`, post({})));
+    return {
+      ...(result.turn_id ? { turn_id: str(result.turn_id) } : {}),
+      ...(result.place ? { place: str(result.place) } : {}),
+      ...(result.stream_url ? { stream_url: str(result.stream_url) } : {}),
+    };
   },
 
   async listDelegations(): Promise<Delegation[]> {

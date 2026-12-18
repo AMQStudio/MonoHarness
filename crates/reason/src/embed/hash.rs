@@ -233,7 +233,9 @@ mod tests {
             .unwrap()
             .unwrap();
         let d_unrelated = emb
-            .embed(&EmbedInput::document("quantum thermodynamics orbital equation"))
+            .embed(&EmbedInput::document(
+                "quantum thermodynamics orbital equation",
+            ))
             .unwrap()
             .unwrap();
         let sim_match = dot(&q.values, &d_match.values);
