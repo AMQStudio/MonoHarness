@@ -17,6 +17,7 @@ This in-repo `docs/` directory holds only the **normative technical contracts** 
 | [`waist2.md`](waist2.md) | Waist-2 (`monoharness.body.v1`) JSON-RPC 2.0 NDJSON protocol, 12 methods, dynamic place ownership, attachments (`<= 256 KiB` inline + `blob/put\|get`), error codes, and Rust/TS/Python SDK examples. |
 | [`messaging-bodies.md`](messaging-bodies.md) | Practical integration guide for WhatsApp, Telegram, and external chat bridges (`PlaceId`/`ActorId` conventions, `VisibleScope` audience rules, dynamic place routing, UX hygiene, `monoharness.toml`, and `monoharness serve`). |
 | [`valve.md`](valve.md) | Cedar + `cedar-policy-symcc` (`cvc5`) policy Valve, Absolute Lines 1 & 2, Four Doors & First-and-Last ordering, `R_0..R_3` `PendingApproval`, `H_act`, taint quarantine, and DST quiet hours. |
+| [`model-registry.md`](model-registry.md) | Single `models.toml` provider/model registry: provider behavior flags, immutable model aliases with ordered routes, `models.lock` identity guard (`monoharness registry check`), validation codes, and no-rewrite 400/422 policy. |
 | [`conformance.md`](conformance.md) | Black-box `monoharness-conformance` runner (`B-MUST/SHOULD/MAY`, `C-MUST/SHOULD/MAY`), `CompatibilityReport` schema, negative fixtures, and clean-room adapter proof (`181` LOC). |
 | [`lab-datasets.md`](lab-datasets.md) | Provenance-pinned, license-gated external dataset workflow (`datasets init/list/pin/fetch/verify`), `--live` cost preflight, and report generation. |
 

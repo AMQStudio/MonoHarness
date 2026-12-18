@@ -5,24 +5,27 @@
 
 use core::fmt;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::StreamExt;
 use genai::adapter::AdapterKind;
 use genai::chat::{
-    ChatMessage, ChatOptions, ChatRequest, ChatResponse, ChatResponseFormat, ChatRole,
-    ChatStreamEvent, ContentPart, JsonSpec, ReasoningEffort as GenAiReasoningEffort, StopReason,
-    Tool, ToolCall, ToolChoice, Usage,
+    ChatMessage, ChatOptions, ChatRequest, ChatResponse, ChatRole, ChatStreamEvent, ContentPart,
+    JsonSpec, ReasoningEffort as GenAiReasoningEffort, StopReason, Tool, ToolCall, ToolChoice,
+    Usage,
 };
-use genai::resolver::{AuthData, Endpoint};
+use genai::resolver::{AuthData, Endpoint, ServiceTargetResolver};
 use genai::webc::{Error as WebcError, StreamTimeout};
-use genai::{Client, Error as GenaiError, Headers, ModelIden, ServiceTarget, WebConfig};
+use genai::{Client, Error as GenaiError, Headers, ModelIden, ModelSpec, ServiceTarget, WebConfig};
 use serde_json::{Value, json};
 
 use crate::model::catalog::{self, Dialect};
-use crate::model::openai::{
+use crate::model::common::{
     DEFAULT_OUTPUT_LIMIT_PARAM, DEFAULT_STREAM_IDLE_TIMEOUT_MS, MAX_STREAM_TOTAL_CAP_MS,
+};
+use crate::model::registry::{
+    RegistryError, RegistryHandle, ResolvedRoute, parse_route_model_name,
 };
 use crate::model::{
     ActLikeContent, CallOutcome, ExtraHeaderValue, MessagePart, MessageRole, ModelCallFailure,
@@ -37,8 +40,6 @@ use crate::parse::{
     anyof_response_schema, strict_classification_verdict_schema, strict_thought_batch_schema,
 };
 use crate::secrets::{SecretString, redact_secrets};
-
-const MAX_COMPAT_LEVEL: u8 = 3;
 
 /// Wire dialect routed through [`GenAiModelProvider`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -59,6 +60,14 @@ impl GenAiDialect {
             Self::OpenAiChat => "openai_compatible",
             Self::MessagesApi => "messages_api",
             Self::GenerateContentApi => "generate_content_api",
+        }
+    }
+
+    const fn from_catalog(dialect: Dialect) -> Self {
+        match dialect {
+            Dialect::OpenAiChat => Self::OpenAiChat,
+            Dialect::MessagesApi => Self::MessagesApi,
+            Dialect::GenerateContentApi => Self::GenerateContentApi,
         }
     }
 
@@ -93,7 +102,11 @@ pub struct GenAiModelConfig {
     pub profile_name: Option<String>,
     pub user_agent: Option<String>,
     pub max_retries: u32,
-    pub compat_fallback_on_400: bool,
+    /// When `true`, `X-Should-Retry: false` stops retries on the same route and
+    /// `X-Should-Retry: true` forces a retry within the budget.
+    pub honor_x_should_retry: bool,
+    /// When `true`, `Retry-After` / `retry-after-ms` set the retry delay.
+    pub honor_retry_after: bool,
     /// When `true`, sends nested `{"reasoning": {"effort": ...}}` in `extra_body`
     /// instead of the flat `reasoning_effort` field (some gateways accept the unified
     /// nested form; sending both is redundant and can conflict).
@@ -103,6 +116,8 @@ pub struct GenAiModelConfig {
     /// When `true`, reasoning-active requests omit the output-token limit so the
     /// provider's default output budget applies instead of a small fixed cap.
     pub omit_output_limit_for_reasoning: bool,
+    /// When `true`, native tool requests carry `parallel_tool_calls: true`.
+    pub parallel_tool_calls: bool,
 }
 
 impl fmt::Debug for GenAiModelConfig {
@@ -122,7 +137,8 @@ impl fmt::Debug for GenAiModelConfig {
             .field("profile_name", &self.profile_name)
             .field("user_agent", &self.user_agent)
             .field("max_retries", &self.max_retries)
-            .field("compat_fallback_on_400", &self.compat_fallback_on_400)
+            .field("honor_x_should_retry", &self.honor_x_should_retry)
+            .field("honor_retry_after", &self.honor_retry_after)
             .field("send_reasoning_body", &self.send_reasoning_body)
             .field(
                 "omit_output_limit_for_reasoning",
@@ -154,10 +170,12 @@ impl GenAiModelConfig {
             profile_name: None,
             user_agent: None,
             max_retries: 0,
-            compat_fallback_on_400: false,
+            honor_x_should_retry: true,
+            honor_retry_after: true,
             send_reasoning_body: false,
             omit_response_format: false,
             omit_output_limit_for_reasoning: false,
+            parallel_tool_calls: false,
         }
     }
 }
@@ -180,22 +198,39 @@ fn genai_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
         .map_err(Clone::clone)
 }
 
+/// Source of provider keys for registry routes: `(provider_id, env_name) -> key`.
+pub type KeyLookup = std::sync::Arc<dyn Fn(&str, &str) -> Option<SecretString> + Send + Sync>;
+
+/// Live registry plus key source of a registry-driven provider.
+#[derive(Clone)]
+struct RegistryBinding {
+    handle: std::sync::Arc<RegistryHandle>,
+    keys: KeyLookup,
+}
+
 #[derive(Clone)]
 struct ResolvedStaticHeader {
     name: String,
     value: SecretString,
 }
 
+/// Serializable retry / rate-limit counters of one [`GenAiModelProvider`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct GenAiTelemetrySnapshot {
+    pub retries_total: u64,
+    pub rate_limit_hits: u64,
+}
+
 /// Unified [`ModelProvider`] backed by `rust-genai` (`genai 0.7`) with Pi AI
 /// cross-provider interoperability guarantees.
 pub struct GenAiModelProvider {
+    registry: Option<RegistryBinding>,
     config: GenAiModelConfig,
     base_no_slash: String,
     client: Client,
     static_headers: Vec<ResolvedStaticHeader>,
     conversation_headers: Vec<String>,
     header_secrets: Vec<SecretString>,
-    compat_level: AtomicU8,
     retries_total: AtomicU64,
     rate_limit_hits: AtomicU64,
 }
@@ -205,7 +240,6 @@ impl fmt::Debug for GenAiModelProvider {
         f.debug_struct("GenAiModelProvider")
             .field("config", &self.config)
             .field("base_no_slash", &self.base_no_slash)
-            .field("compat_level", &self.compat_level.load(Ordering::Relaxed))
             .field("retries_total", &self.retries_total.load(Ordering::Relaxed))
             .field(
                 "rate_limit_hits",
@@ -218,6 +252,26 @@ impl fmt::Debug for GenAiModelProvider {
 impl GenAiModelProvider {
     /// Constructs a new [`GenAiModelProvider`] validating headers, endpoint, and HTTP client config.
     pub fn new(config: GenAiModelConfig) -> Result<Self, String> {
+        Self::build(config, None)
+    }
+
+    /// Registry-driven provider: `request.model` carries a route name (`alias` or
+    /// `alias#N`, see [`crate::model::registry::route_model_name`]) and endpoint, key, upstream
+    /// model and wire flags are resolved from the live registry on every call. Settings that
+    /// are not registry-owned (timeouts, output limits, headers) come from `config`;
+    /// its `dialect`, `base_url` and `api_key` are ignored.
+    pub fn with_registry(
+        mut config: GenAiModelConfig,
+        handle: std::sync::Arc<RegistryHandle>,
+        keys: KeyLookup,
+    ) -> Result<Self, String> {
+        if config.base_url.trim().is_empty() {
+            "registry://routes".clone_into(&mut config.base_url);
+        }
+        Self::build(config, Some(RegistryBinding { handle, keys }))
+    }
+
+    fn build(config: GenAiModelConfig, registry: Option<RegistryBinding>) -> Result<Self, String> {
         let base_no_slash = normalize_base_url(config.dialect, &config.base_url);
         if base_no_slash.is_empty() {
             return Err(format!(
@@ -273,19 +327,22 @@ impl GenAiModelProvider {
             web_config = web_config.with_default_headers(defaults);
         }
 
-        let client = Client::builder()
-            .with_web_config(web_config)
+        let mut builder = Client::builder().with_web_config(web_config);
+        if let Some(binding) = registry.clone() {
+            builder = builder.with_service_target_resolver(registry_target_resolver(binding));
+        }
+        let client = builder
             .build()
             .map_err(|err| format!("failed to build genai client: {err}"))?;
 
         Ok(Self {
+            registry,
             config,
             base_no_slash,
             client,
             static_headers,
             conversation_headers,
             header_secrets,
-            compat_level: AtomicU8::new(0),
             retries_total: AtomicU64::new(0),
             rate_limit_hits: AtomicU64::new(0),
         })
@@ -295,6 +352,15 @@ impl GenAiModelProvider {
     #[must_use]
     pub fn retries_total(&self) -> u64 {
         self.retries_total.load(Ordering::Relaxed)
+    }
+
+    /// Retry and rate-limit counters for run telemetry.
+    #[must_use]
+    pub fn telemetry_snapshot(&self) -> GenAiTelemetrySnapshot {
+        GenAiTelemetrySnapshot {
+            retries_total: self.retries_total(),
+            rate_limit_hits: self.rate_limit_hits(),
+        }
     }
 
     /// Total HTTP 429 rate-limit responses observed on this provider instance.
@@ -403,8 +469,45 @@ struct ExecutionContext {
     default_timeout_ms: u64,
     stream_idle_timeout_ms: u64,
     max_retries: u32,
-    compat_fallback_on_400: bool,
-    initial_compat_level: u8,
+    honor_x_should_retry: bool,
+    honor_retry_after: bool,
+    parallel_tool_calls: bool,
+    backoff_base_ms: Option<u64>,
+    /// Set when the request model is a registry route name resolved by the client's resolver.
+    registry_route: Option<ResolvedRoute>,
+}
+
+impl ExecutionContext {
+    /// Applies a registry route: endpoint, key and every declared wire flag come from it.
+    fn apply_route(&mut self, route: ResolvedRoute, keys: &KeyLookup) {
+        self.dialect = GenAiDialect::from_catalog(route.dialect);
+        self.provider_name = self.dialect.provider_name();
+        self.base_no_slash = normalize_base_url(self.dialect, &route.base_url);
+        self.api_key = route
+            .api_key_env
+            .as_deref()
+            .and_then(|env| keys(&route.provider, env));
+        self.key_header = None;
+        self.send_reasoning_body = route.flags.nested_reasoning;
+        self.omit_response_format = !route.flags.response_format;
+        self.parallel_tool_calls = route.flags.parallel_tool_calls;
+        self.omit_output_limit_for_reasoning = route.omit_output_limit_for_reasoning;
+        self.output_limit_param = route
+            .output_limit_param
+            .clone()
+            .unwrap_or_else(|| DEFAULT_OUTPUT_LIMIT_PARAM.to_owned());
+        self.max_retries = route.retry.max_retries;
+        self.backoff_base_ms = Some(route.retry.backoff_base_ms);
+        self.honor_x_should_retry = route.retry.honor_x_should_retry;
+        self.honor_retry_after = route.retry.honor_retry_after;
+        if let Some(cap) = route.max_output {
+            let limits = &mut self.output_limits;
+            limits.reason = limits.reason.min(cap);
+            limits.classify = limits.classify.min(cap);
+            limits.consolidate = limits.consolidate.min(cap);
+        }
+        self.registry_route = Some(route);
+    }
 }
 
 struct ExtractedCompletion {
@@ -451,7 +554,7 @@ impl GenAiModelProvider {
         })?;
 
         let resolved_headers = self.collect_request_headers(request);
-        let ctx = ExecutionContext {
+        let mut ctx = ExecutionContext {
             provider_name: self.config.dialect.provider_name(),
             dialect: self.config.dialect,
             base_no_slash: self.base_no_slash.clone(),
@@ -470,13 +573,19 @@ impl GenAiModelProvider {
             default_timeout_ms: self.config.default_timeout_ms,
             stream_idle_timeout_ms: self.config.stream_idle_timeout_ms,
             max_retries: self.config.max_retries,
-            compat_fallback_on_400: self.config.compat_fallback_on_400,
-            initial_compat_level: if self.config.compat_fallback_on_400 {
-                self.compat_level.load(Ordering::Relaxed)
-            } else {
-                0
-            },
+            honor_x_should_retry: self.config.honor_x_should_retry,
+            honor_retry_after: self.config.honor_retry_after,
+            parallel_tool_calls: self.config.parallel_tool_calls,
+            backoff_base_ms: None,
+            registry_route: None,
         };
+        if let Some(binding) = &self.registry {
+            let (alias, idx) = parse_route_model_name(&request.model);
+            match binding.handle.snapshot().resolve_route(alias, idx) {
+                Ok(route) => ctx.apply_route(route, &binding.keys),
+                Err(err) => return Err(self.registry_failure(request, &err)),
+            }
+        }
 
         let request_owned = request.clone();
         let wants_streaming = on_text.is_some();
@@ -488,10 +597,8 @@ impl GenAiModelProvider {
         // a tiny counter pair or return them. Wait: let's update provider counters cleanly!
         let retries_delta = std::sync::Arc::new(AtomicU64::new(0));
         let rate_limits_delta = std::sync::Arc::new(AtomicU64::new(0));
-        let latched_compat = std::sync::Arc::new(AtomicU8::new(ctx.initial_compat_level));
         let retries_ref = std::sync::Arc::clone(&retries_delta);
         let rate_limits_ref = std::sync::Arc::clone(&rate_limits_delta);
-        let latched_ref = std::sync::Arc::clone(&latched_compat);
 
         rt.handle().spawn(async move {
             let result = execute_request_async(
@@ -503,7 +610,6 @@ impl GenAiModelProvider {
                 &tx,
                 &retries_ref,
                 &rate_limits_ref,
-                &latched_ref,
             )
             .await;
             let _ = tx.send(StreamBridgeMsg::Done(result));
@@ -542,10 +648,6 @@ impl GenAiModelProvider {
         if rl_delta > 0 {
             self.rate_limit_hits.fetch_add(rl_delta, Ordering::Relaxed);
         }
-        let final_compat = latched_compat.load(Ordering::Relaxed);
-        if final_compat > 0 && self.config.compat_fallback_on_400 {
-            self.compat_level.fetch_max(final_compat, Ordering::Relaxed);
-        }
 
         outcome.unwrap_or_else(|| {
             Err(self.make_failure(
@@ -556,6 +658,16 @@ impl GenAiModelProvider {
                 "genai async task terminated unexpectedly",
             ))
         })
+    }
+
+    fn registry_failure(&self, request: &ModelRequest, err: &RegistryError) -> ModelCallFailure {
+        self.make_failure(
+            request,
+            ProviderFailureClass::InvalidRequest,
+            None,
+            0,
+            &err.to_string(),
+        )
     }
 
     fn collect_request_headers(&self, request: &ModelRequest) -> Vec<(String, String)> {
@@ -601,7 +713,6 @@ async fn execute_request_async(
     tx: &std::sync::mpsc::Sender<StreamBridgeMsg>,
     retries_delta: &AtomicU64,
     rate_limits_delta: &AtomicU64,
-    latched_compat: &AtomicU8,
 ) -> Result<ModelCallSuccess, ModelCallFailure> {
     let start = Instant::now();
     let use_idle_stream_budget =
@@ -614,13 +725,14 @@ async fn execute_request_async(
         timeout_ms
     };
     let mut retry = RetryBudget::new(start, budget_ms, ctx.max_retries);
+    if let Some(base) = ctx.backoff_base_ms {
+        retry = retry.with_backoff_base_ms(base);
+    }
 
     let use_native_tools = !request.native_tools.is_empty()
         && request.response_schema == ResponseSchemaMode::ThoughtBatchStrict;
-    let mut native_tools_active = use_native_tools;
-    let mut active_compat_level = ctx.initial_compat_level;
-    let mut inject_prompt_schema =
-        active_compat_level >= 2 || (ctx.omit_response_format && !native_tools_active);
+    let native_tools_active = use_native_tools;
+    let inject_prompt_schema = ctx.omit_response_format && !native_tools_active;
     let mut streaming = wants_streaming;
     let activity_tx =
         wants_activity.then(|| std::sync::Arc::new(std::sync::Mutex::new(tx.clone())));
@@ -655,7 +767,7 @@ async fn execute_request_async(
             ));
         }
 
-        let target = build_service_target(&ctx, &request, streaming);
+        let (spec, model_label) = call_spec(&ctx, &request, streaming);
         let chat_req = build_genai_chat_request(
             &request,
             ctx.dialect.to_adapter_kind(),
@@ -666,7 +778,6 @@ async fn execute_request_async(
             &ctx,
             &request,
             native_tools_active,
-            active_compat_level,
             remaining,
             streaming,
             limit_omitted,
@@ -675,20 +786,22 @@ async fn execute_request_async(
         );
 
         let attempt = if streaming {
-            run_streaming_attempt(&ctx.client, target, chat_req, chat_opts, remaining, tx).await
+            run_streaming_attempt(
+                &ctx.client,
+                spec,
+                model_label,
+                chat_req,
+                chat_opts,
+                remaining,
+                tx,
+            )
+            .await
         } else {
-            run_blocking_attempt(&ctx.client, target, chat_req, chat_opts, remaining).await
+            run_blocking_attempt(&ctx.client, spec, chat_req, chat_opts, remaining).await
         };
 
         match attempt {
             AttemptResult::Success(done) => {
-                // Only the main reasoning loop may latch a provider-wide compat downgrade:
-                // a 400 on a classify/title call must never strip tools/reasoning for it.
-                if active_compat_level > 0
-                    && request.purpose == monoharness_core::ModelPurpose::Reason
-                {
-                    latched_compat.fetch_max(active_compat_level, Ordering::Relaxed);
-                }
                 let at_limit = done
                     .stop_reason
                     .as_ref()
@@ -767,40 +880,26 @@ async fn execute_request_async(
                 return Err(fail(ProviderFailureClass::Timeout, None, &detail));
             }
             AttemptResult::Error { emitted_text, err } => {
-                let norm = normalize_genai_error(&err);
+                let norm = normalize_genai_error(&err, ctx.honor_x_should_retry);
                 if norm.status_code == Some(429) {
                     rate_limits_delta.fetch_add(1, Ordering::Relaxed);
                 }
 
-                // Native tools rejected by server (400/422): strip tools once and retry
-                // with strict ThoughtBatch schema + prompt schema guidance.
-                if !emitted_text
-                    && native_tools_active
-                    && matches!(norm.status_code, Some(400 | 422))
-                {
-                    native_tools_active = false;
-                    inject_prompt_schema = true;
-                    continue;
-                }
-
-                // Progressive OpenAI-compatible 400/422 compat downgrade.
-                if !emitted_text
-                    && ctx.compat_fallback_on_400
-                    && ctx.dialect == GenAiDialect::OpenAiChat
-                    && matches!(norm.status_code, Some(400 | 422))
-                    && active_compat_level < MAX_COMPAT_LEVEL
-                {
-                    active_compat_level += 1;
-                    if active_compat_level >= 2 {
-                        inject_prompt_schema = true;
-                    }
-                    continue;
+                // A 400/422 is never answered by rewriting the payload: the failure names the
+                // provider, the rejected field and the registry flag to set.
+                if matches!(norm.status_code, Some(400 | 422)) {
+                    return Err(fail(
+                        ProviderFailureClass::InvalidRequest,
+                        norm.status_code,
+                        &actionable_rejection_detail(&ctx, &norm.detail),
+                    ));
                 }
 
                 // Transient error retry with full-jitter backoff + Retry-After honoring.
                 if !emitted_text
                     && norm.retryable
-                    && let Some(delay) = retry.plan_retry_delay(norm.retry_after_ms)
+                    && let Some(delay) = retry
+                        .plan_retry_delay(norm.retry_after_ms.filter(|_| ctx.honor_retry_after))
                 {
                     tokio::time::sleep(delay).await;
                     if retry.commit_retry() {
@@ -822,7 +921,6 @@ async fn execute_request_async(
         &request,
         extracted,
         native_tools_active,
-        active_compat_level,
         effective_limit,
         latency_ms,
     )
@@ -837,12 +935,12 @@ fn reasoning_active_for_request(ctx: &ExecutionContext, request: &ModelRequest) 
 
 async fn run_blocking_attempt(
     client: &Client,
-    target: ServiceTarget,
+    spec: ModelSpec,
     chat_req: ChatRequest,
     chat_opts: ChatOptions,
     remaining: Duration,
 ) -> AttemptResult {
-    let fut = client.exec_chat(target, chat_req, Some(&chat_opts));
+    let fut = client.exec_chat(spec, chat_req, Some(&chat_opts));
     match tokio::time::timeout(remaining, fut).await {
         Ok(Ok(resp)) => AttemptResult::Success(extract_from_chat_response(resp)),
         Ok(Err(err)) => AttemptResult::Error {
@@ -858,16 +956,16 @@ async fn run_blocking_attempt(
 
 async fn run_streaming_attempt(
     client: &Client,
-    target: ServiceTarget,
+    spec: ModelSpec,
+    default_model: String,
     chat_req: ChatRequest,
     chat_opts: ChatOptions,
     remaining: Duration,
     tx: &std::sync::mpsc::Sender<StreamBridgeMsg>,
 ) -> AttemptResult {
-    let default_model = target.model.model_name.to_string();
     let stream_fut = async move {
         let mut chat_stream_res = client
-            .exec_chat_stream(target, chat_req, Some(&chat_opts))
+            .exec_chat_stream(spec, chat_req, Some(&chat_opts))
             .await?;
         let mut draft_text = String::new();
         let mut draft_reasoning = String::new();
@@ -996,7 +1094,6 @@ fn finalize_completion(
     request: &ModelRequest,
     extracted: ExtractedCompletion,
     native_tools_active: bool,
-    active_compat_level: u8,
     effective_limit: Option<u32>,
     latency_ms: u64,
 ) -> Result<ModelCallSuccess, ModelCallFailure> {
@@ -1085,7 +1182,7 @@ fn finalize_completion(
     }
 
     let mut content_text = extracted.content_text;
-    if active_compat_level >= 2 || (ctx.omit_response_format && !native_tools_active) {
+    if ctx.omit_response_format && !native_tools_active {
         content_text = strip_markdown_json_fence(&content_text);
     }
 
@@ -1162,36 +1259,66 @@ fn finalize_completion(
     })
 }
 
-fn build_service_target(
+/// Model spec and upstream model label of one attempt. Registry routes go through the
+/// client's resolver by route name; everything else is an explicit, fully built target.
+fn call_spec(
     ctx: &ExecutionContext,
     request: &ModelRequest,
     streaming: bool,
-) -> ServiceTarget {
-    let adapter_kind = ctx.dialect.to_adapter_kind();
-    let model = ModelIden::new(adapter_kind, request.model.clone());
-    let endpoint = Endpoint::from_owned(format!("{}/", ctx.base_no_slash));
+) -> (ModelSpec, String) {
+    if let Some(route) = &ctx.registry_route {
+        let name = crate::model::registry::route_model_name(&route.alias, route.route_index);
+        let iden = ModelIden::new(AdapterKind::OpenAI, name);
+        return (ModelSpec::Iden(iden), route.upstream_model.clone());
+    }
+    let target = service_target(&TargetSpec::from_ctx(ctx), &request.model, streaming);
+    (ModelSpec::Target(target), request.model.clone())
+}
 
-    let trimmed_key = ctx
+/// Everything needed to address one endpoint, independent of where it was configured.
+struct TargetSpec<'a> {
+    dialect: GenAiDialect,
+    base_no_slash: &'a str,
+    api_key: Option<&'a SecretString>,
+    key_header: Option<&'a str>,
+    headers: &'a [(String, String)],
+}
+
+impl<'a> TargetSpec<'a> {
+    fn from_ctx(ctx: &'a ExecutionContext) -> Self {
+        Self {
+            dialect: ctx.dialect,
+            base_no_slash: &ctx.base_no_slash,
+            api_key: ctx.api_key.as_ref(),
+            key_header: ctx.key_header.as_deref(),
+            headers: &ctx.resolved_headers,
+        }
+    }
+}
+
+fn service_target(spec: &TargetSpec<'_>, model: &str, streaming: bool) -> ServiceTarget {
+    let adapter_kind = spec.dialect.to_adapter_kind();
+    let model_iden = ModelIden::new(adapter_kind, model.to_owned());
+    let endpoint = Endpoint::from_owned(format!("{}/", spec.base_no_slash));
+
+    let trimmed_key = spec
         .api_key
-        .as_ref()
         .map(|k| k.expose().trim())
         .filter(|s| !s.is_empty());
 
-    let custom_messages_key_header = ctx.dialect == GenAiDialect::MessagesApi
-        && ctx
+    let custom_messages_key_header = spec.dialect == GenAiDialect::MessagesApi
+        && spec
             .key_header
-            .as_deref()
             .is_some_and(|h| !h.eq_ignore_ascii_case("x-api-key"));
 
     let auth = match trimmed_key {
         Some(key) if !custom_messages_key_header => AuthData::from_single(key),
         maybe_key => {
-            let url =
-                service_override_url(ctx.dialect, &ctx.base_no_slash, &request.model, streaming);
-            let mut hdrs = ctx.resolved_headers.clone();
-            if ctx.dialect == GenAiDialect::MessagesApi
+            let url = service_override_url(spec.dialect, spec.base_no_slash, model, streaming);
+            let mut hdrs = spec.headers.to_vec();
+            if spec.dialect == GenAiDialect::MessagesApi
                 && let Some(key) = maybe_key
-                && let Some(kh) = ctx.key_header.as_deref()
+                && let Some(kh) = spec.key_header
             {
                 hdrs.push((kh.to_owned(), key.to_owned()));
             }
@@ -1205,8 +1332,40 @@ fn build_service_target(
     ServiceTarget {
         endpoint,
         auth,
-        model,
+        model: model_iden,
     }
+}
+
+/// Resolver that maps a route name (`alias` / `alias#N`) to its endpoint, auth and upstream
+/// model using the live registry (genai runs it last, after the model mapper).
+fn registry_target_resolver(binding: RegistryBinding) -> ServiceTargetResolver {
+    ServiceTargetResolver::from_resolver_fn(
+        move |target: ServiceTarget| -> genai::resolver::Result<ServiceTarget> {
+            let (alias, idx) = parse_route_model_name(&target.model.model_name);
+            let route = binding
+                .handle
+                .snapshot()
+                .resolve_route(alias, idx)
+                .map_err(|e| genai::resolver::Error::Custom(e.to_string()))?;
+            let dialect = GenAiDialect::from_catalog(route.dialect);
+            let key = route
+                .api_key_env
+                .as_deref()
+                .and_then(|env| (binding.keys)(&route.provider, env));
+            let base = normalize_base_url(dialect, &route.base_url);
+            Ok(service_target(
+                &TargetSpec {
+                    dialect,
+                    base_no_slash: &base,
+                    api_key: key.as_ref(),
+                    key_header: None,
+                    headers: &[],
+                },
+                &route.upstream_model,
+                false,
+            ))
+        },
+    )
 }
 
 fn service_override_url(
@@ -1355,7 +1514,6 @@ fn build_genai_chat_options(
     ctx: &ExecutionContext,
     request: &ModelRequest,
     native_tools_active: bool,
-    compat_level: u8,
     remaining: Duration,
     streaming: bool,
     limit_omitted: bool,
@@ -1398,68 +1556,52 @@ fn build_genai_chat_options(
 
     if native_tools_active && !request.native_tools.is_empty() {
         opts = opts.with_tool_choice(ToolChoice::Auto);
-    } else if compat_level < 3 && !ctx.omit_response_format {
+    } else if !ctx.omit_response_format {
         match request.response_schema {
             ResponseSchemaMode::None => {}
             ResponseSchemaMode::ThoughtBatchStrict => {
-                if compat_level == 2 && ctx.dialect == GenAiDialect::OpenAiChat {
-                    opts = opts.with_response_format(ChatResponseFormat::JsonMode);
+                let schema = if ctx.dialect == GenAiDialect::GenerateContentApi {
+                    anyof_response_schema(strict_thought_batch_schema())
                 } else {
-                    let schema = if ctx.dialect == GenAiDialect::GenerateContentApi {
-                        anyof_response_schema(strict_thought_batch_schema())
-                    } else {
-                        strict_thought_batch_schema()
-                    };
-                    opts = opts
-                        .with_response_format(JsonSpec::new("monoharness_thought_batch", schema));
-                }
+                    strict_thought_batch_schema()
+                };
+                opts =
+                    opts.with_response_format(JsonSpec::new("monoharness_thought_batch", schema));
             }
             ResponseSchemaMode::ClassificationVerdictStrict => {
-                if compat_level == 2 && ctx.dialect == GenAiDialect::OpenAiChat {
-                    opts = opts.with_response_format(ChatResponseFormat::JsonMode);
+                let schema = if ctx.dialect == GenAiDialect::GenerateContentApi {
+                    anyof_response_schema(strict_classification_verdict_schema())
                 } else {
-                    let schema = if ctx.dialect == GenAiDialect::GenerateContentApi {
-                        anyof_response_schema(strict_classification_verdict_schema())
-                    } else {
-                        strict_classification_verdict_schema()
-                    };
-                    opts = opts.with_response_format(JsonSpec::new(
-                        "monoharness_classification_verdict",
-                        schema,
-                    ));
-                }
+                    strict_classification_verdict_schema()
+                };
+                opts = opts.with_response_format(JsonSpec::new(
+                    "monoharness_classification_verdict",
+                    schema,
+                ));
             }
         }
     }
 
-    let custom_openai_limit_param = ctx.dialect == GenAiDialect::OpenAiChat
-        && compat_level == 0
-        && !ctx.output_limit_param.trim().is_empty();
+    let custom_openai_limit_param =
+        ctx.dialect == GenAiDialect::OpenAiChat && !ctx.output_limit_param.trim().is_empty();
 
-    if compat_level < 3 {
-        if !limit_omitted && !custom_openai_limit_param {
-            opts = opts.with_max_tokens(output_limit);
-        }
-
-        if let Some(temp) = request.temperature {
-            opts = opts.with_temperature(f64::from(temp));
-        }
+    if !limit_omitted && !custom_openai_limit_param {
+        opts = opts.with_max_tokens(output_limit);
+    }
+    if let Some(temp) = request.temperature {
+        opts = opts.with_temperature(f64::from(temp));
     }
 
     let effort = request.reasoning_effort.or(ctx.config_reasoning_effort);
-    let send_nested_reasoning =
-        ctx.dialect == GenAiDialect::OpenAiChat && compat_level == 0 && ctx.send_reasoning_body;
+    let send_nested_reasoning = ctx.dialect == GenAiDialect::OpenAiChat && ctx.send_reasoning_body;
     // Pick one reasoning-effort wire shape: nested `reasoning.effort` for gateways that
     // advertise it, flat `reasoning_effort` otherwise. Sending both is redundant and
     // can conflict when a gateway validates them together.
-    if compat_level == 0
-        && !send_nested_reasoning
-        && let Some(eff) = effort
-    {
+    if !send_nested_reasoning && let Some(eff) = effort {
         opts = opts.with_reasoning_effort(map_reasoning_effort(eff));
     }
 
-    if ctx.dialect == GenAiDialect::OpenAiChat && compat_level == 0 {
+    if ctx.dialect == GenAiDialect::OpenAiChat {
         let mut extra = serde_json::Map::new();
         extra.insert("store".to_owned(), json!(false));
         if custom_openai_limit_param && !limit_omitted {
@@ -1472,6 +1614,9 @@ fn build_genai_chat_options(
             && ctx.send_reasoning_body
         {
             extra.insert("reasoning".to_owned(), json!({ "effort": eff.wire_str() }));
+        }
+        if ctx.parallel_tool_calls && native_tools_active {
+            extra.insert("parallel_tool_calls".to_owned(), json!(true));
         }
         if !extra.is_empty() {
             opts = opts.with_extra_body(Value::Object(extra));
@@ -1566,6 +1711,56 @@ fn extract_status_and_headers(
 
 /// Explicit `X-Should-Retry` verdict from the provider (`false` means never retry:
 /// the interrupted request may already have been billed).
+/// Whether HTTP `code` may be retried on the same route. With `honor_should_retry`,
+/// `X-Should-Retry: false` vetoes a transient status and `true` makes a non-client-error
+/// status retryable; client errors (400/401/403/404/422) always fail closed.
+fn status_retryable(
+    code: u16,
+    headers: Option<&reqwest::header::HeaderMap>,
+    honor_should_retry: bool,
+) -> bool {
+    let hint = if honor_should_retry {
+        extract_should_retry(headers)
+    } else {
+        None
+    };
+    match hint {
+        Some(false) => false,
+        Some(true) => !matches!(code, 400 | 401 | 403 | 404 | 422),
+        None => is_retryable_http_status(code),
+    }
+}
+
+/// Builds the actionable message for an HTTP 400/422 rejection: provider, rejected field
+/// (when the provider names one) and the registry flag that controls it.
+fn actionable_rejection_detail(ctx: &ExecutionContext, raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let (field, flag) = [
+        ("response_format", "response_format = false"),
+        (
+            "reasoning",
+            "nested_reasoning (toggle) or send_reasoning_body",
+        ),
+        ("tool_choice", "named_tool_choice = false"),
+        ("parallel_tool_calls", "parallel_tool_calls = false"),
+        ("tools", "the model's tool capability"),
+        (
+            "max_completion_tokens",
+            "output_limit_param = \"max_tokens\"",
+        ),
+        ("max_tokens", "output_limit_param"),
+        ("store", "provider flags"),
+    ]
+    .into_iter()
+    .find(|(f, _)| lower.contains(f))
+    .map_or(("unknown", "the provider flags"), |(f, g)| (f, g));
+    format!(
+        "provider '{}' rejected the request (HTTP 400/422) on field '{field}'; the payload is never \
+         rewritten automatically. Adjust {flag} in the provider registry. Upstream detail: {raw}",
+        ctx.provider_name
+    )
+}
+
 fn extract_should_retry(headers: Option<&reqwest::header::HeaderMap>) -> Option<bool> {
     let raw = headers?.get("x-should-retry")?.to_str().ok()?.trim();
     if raw.eq_ignore_ascii_case("true") {
@@ -1667,7 +1862,7 @@ fn is_transient_stream_message(msg: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-fn normalize_genai_error(err: &GenaiError) -> NormalizedError {
+fn normalize_genai_error(err: &GenaiError, honor_should_retry: bool) -> NormalizedError {
     let (status_code, headers) = extract_status_and_headers(err);
     let retry_after_ms = extract_retry_after_ms(headers);
 
@@ -1675,8 +1870,7 @@ fn normalize_genai_error(err: &GenaiError) -> NormalizedError {
         return NormalizedError {
             class: classify_http_status(code),
             status_code: Some(code),
-            retryable: is_retryable_http_status(code)
-                && extract_should_retry(headers) != Some(false),
+            retryable: status_retryable(code, headers, honor_should_retry),
             retry_after_ms,
             detail: err.to_string(),
         };
@@ -1724,8 +1918,7 @@ fn normalize_genai_error(err: &GenaiError) -> NormalizedError {
                 NormalizedError {
                     class: classify_http_status(code),
                     status_code: Some(code),
-                    retryable: is_retryable_http_status(code)
-                        && extract_should_retry(headers) != Some(false),
+                    retryable: status_retryable(code, headers, honor_should_retry),
                     retry_after_ms,
                     detail: err.to_string(),
                 }
@@ -1877,11 +2070,11 @@ mod tests {
             "unexpected EOF during chunk",
             "upstream overloaded",
         ] {
-            let norm = normalize_genai_error(&mk(msg));
+            let norm = normalize_genai_error(&mk(msg), true);
             assert!(norm.retryable, "{msg} must be retryable");
             assert_eq!(norm.class, ProviderFailureClass::Server);
         }
-        assert!(!normalize_genai_error(&mk("invalid api key format")).retryable);
+        assert!(!normalize_genai_error(&mk("invalid api key format"), true).retryable);
     }
 
     #[test]

@@ -5,8 +5,9 @@
 use monoharness_core::ModelPurpose;
 use monoharness_protocol::EventId;
 use monoharness_reason::{
-    GenerateContentModelConfig, GenerateContentModelProvider, MessagesModelConfig,
-    MessagesModelProvider, ModelProvider, ModelRequest, OpenAiModelConfig, OpenAiModelProvider,
+    GenAiDialect, GenAiModelConfig, GenAiModelProvider, GenerateContentModelConfig,
+    GenerateContentModelProvider, MessagesModelConfig, MessagesModelProvider, ModelProvider,
+    ModelRequest,
 };
 use serde_json::{Value, json};
 
@@ -94,7 +95,8 @@ fn messages_server() -> FakeServer {
 #[test]
 fn openai_chat_streamed_call_equals_blocking_call() {
     let srv = chat_server();
-    let provider = OpenAiModelProvider::new(OpenAiModelConfig::new(
+    let provider = GenAiModelProvider::new(GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
         format!("{}/v1/chat/completions", srv.url()),
         None,
     ))
@@ -118,9 +120,10 @@ fn openai_chat_streamed_call_equals_blocking_call() {
     assert_eq!(reqs.len(), 2);
     let b0: Value = serde_json::from_str(&reqs[0].body).unwrap();
     let b1: Value = serde_json::from_str(&reqs[1].body).unwrap();
-    assert!(
-        b0.get("stream").is_none(),
-        "blocking request carries no stream flag"
+    assert_ne!(
+        b0.get("stream"),
+        Some(&json!(true)),
+        "blocking request is not a streaming request"
     );
     assert_eq!(b1["stream"], json!(true));
     assert_eq!(b1["stream_options"]["include_usage"], json!(true));
@@ -175,7 +178,8 @@ fn a_server_that_ignores_stream_true_is_read_as_a_plain_body() {
             .to_string(),
         )
     });
-    let provider = OpenAiModelProvider::new(OpenAiModelConfig::new(
+    let provider = GenAiModelProvider::new(GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
         format!("{}/v1/chat/completions", srv.url()),
         None,
     ))
