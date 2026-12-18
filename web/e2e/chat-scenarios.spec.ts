@@ -37,7 +37,7 @@ test.describe("chat turn tapes", () => {
     await expect(first, "T30: first Ask card must show its answer live").toContainText("Answered");
     const second = question(page, "ix-2");
     await expect(second, "T30: second Ask card must appear live without reload").toBeVisible();
-    await expect(page.getByTestId("turn-tool-group"), "T21: one tool group per turn").toHaveCount(1);
+    await expect(page.getByTestId("turn-tool-group"), "One tool segment between questions").toHaveCount(1);
     // Pinned task card: docked above the composer while the turn is active, not inline.
     await expect(page.getByTestId("pinned-task-list"), "tasks pinned above the composer while active").toBeVisible();
     await expect(page.getByTestId("chat-thread").getByTestId("turn-task-list")).toHaveCount(0);
@@ -82,7 +82,7 @@ test.describe("chat turn tapes", () => {
     await waitTurnSettled(page);
 
     const group = page.getByTestId("turn-tool-group");
-    await expect(group, "T21: exactly one tool group per turn").toHaveCount(1);
+    await expect(group, "One contiguous tool segment").toHaveCount(1);
     const header = group.locator("summary").first();
     await expect(header, "T33: header must break statuses down").toContainText("5 ✓");
     await expect(header, "T33: header must break statuses down").toContainText("1 ✕");
@@ -135,6 +135,9 @@ test.describe("chat turn tapes", () => {
     await expect(page.getByTestId("toast")).toHaveCount(0);
 
     await expectScreenshot(page, "provider-error");
+    for (const summary of await page.locator("details:has([data-testid=background-job-card]) > summary").all()) {
+      await summary.click();
+    }
     await checkA11y(page, testInfo);
     await expectLiveEqualsReload(page, backend);
   });
@@ -160,7 +163,11 @@ test.describe("chat turn tapes", () => {
 
     const delivery = page.locator("[data-testid=media-artifact-card], [data-testid=media-inline-interactive], [data-testid=linked-artifact-card]");
     await expect(delivery.first()).toBeVisible();
-    await expect(page.getByTestId("turn-tool-group")).toHaveCount(1);
+    const groups = page.getByTestId("turn-tool-group");
+    await expect(groups, "Opening speech separates the two tool segments").toHaveCount(2);
+    await expect(groups.first().getByTestId("turn-tool-activity")).toHaveCount(1);
+    await expect(groups.last().getByTestId("turn-tool-activity")).toHaveCount(3);
+    await expect(page.locator("[data-testid=turn-tool-group][open]")).toHaveCount(0);
 
     await expectScreenshot(page, "html-artifact");
     await checkA11y(page, testInfo);

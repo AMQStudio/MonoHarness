@@ -1,3 +1,5 @@
+import { segments } from "../lib/turnParts";
+import { ActivityGroup } from "./TurnActivity";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -114,7 +116,7 @@ describe("OrderedTurnThought", () => {
 
   it("completed: collapses to Thought for 7s, expands to the reasoning stream", async () => {
     const msg = asstMsg("a1", [ev.reasoning(1, "deep thought trace", 7000), ev.speech("s", "Done.")]);
-    wrap(<OrderedTurnThought message={msg} />);
+    wrap(<ActivityGroup segment={segments(msg.parts ?? []).find((part) => part.type === "activity")!} mode="single" />);
     const block = screen.getByTestId("reasoning-block");
     expect(block).toHaveTextContent(/Thought for 7s/);
     fireEvent.click(block.querySelector("summary") as HTMLElement);

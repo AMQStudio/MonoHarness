@@ -10,7 +10,7 @@ import {
   Share2, ShieldAlert, Sparkles, Square, Table2, Terminal, Trash2, X,
 } from "lucide-react";
 import {
-  createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type FC, type ReactNode,
+  createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type FC,
 } from "react";
 import { DICTS, type Dictionary } from "../i18n";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
@@ -29,8 +29,8 @@ import { InlineDiagram } from "./InlineDiagram";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { SchedulesButton } from "./SchedulesMenu";
 import { MessageToolbar, OrderedTurnThought, SourcePills, useElapsedSeconds, useIsMobileViewport } from "./ThinkingTimeline";
-import { activeTurnTasks, isTurnActive, isTurnHalted, isToolRowVisible, isVisibleSpeech, jobOf, questionOf, toolCallOf } from "../lib/turnParts";
-import { LinkedArtifactCard, TurnJobCard, TurnTaskCard, TurnToolGroup } from "./TurnActivity";
+import { activeTurnTasks, isTurnActive, isTurnHalted, headerMode, isVisibleSpeech, segments, questionOf } from "../lib/turnParts";
+import { LinkedArtifactCard, TurnTaskCard, ActivityGroup } from "./TurnActivity";
 import { ModelSelect, formatProviderName, type ModelGroupOption } from "./ProviderBrand";
 import { useMonoApi } from "./MonoClientProvider";
 import { APPROVAL_PRESETS, detectPreset, type ApprovalPreset } from "./approvalMode";
@@ -1472,94 +1472,60 @@ function OrderedAssistantParts({
 }) {
   const t = useT();
   const parts = message.parts ?? [];
-  const hasSummary = parts.some((part) => part.kind === "summary");
-  // Active or parked on approval/question/background: tasks are pinned and the live status row shows.
   const showStatus = isTurnActive(message);
-  // Delivery cards (artifact + send_media) render at the bottom of the message,
-  // after the chronological activity and final speech, like attachments.
-  const bodyParts = parts.filter((part) => part.kind !== "artifact" && part.kind !== "media" && part.kind !== "metrics");
-  const deliveryParts = parts.filter((part) => part.kind === "artifact" || part.kind === "media");
-  // An artifact written with `artifact.write` and then delivered via
-  // `chat.send_media` produces both an artifact part and a media part for the
-  // same deliverable. Keep the richer media card (Preview + Download) and drop
-  // the duplicate linked-artifact card.
   const deliveredTitles = new Set(
-    deliveryParts
+    parts
       .filter((part) => part.kind === "media")
       .flatMap((part) => part.items)
       .map((item) => (item.title ?? "").trim().toLowerCase())
       .filter(Boolean),
   );
-  const visibleDeliveryParts = deliveryParts.filter((part) => {
-    if (part.kind !== "artifact") return true;
+  const timeline = segments(parts.filter((part) => {
+    if (part.kind === "tasks") return !showStatus;
+    if (part.kind !== "artifact" || part.inline?.eligible) return true;
     const title = (part.title ?? "").trim().toLowerCase();
     return !title || !deliveredTitles.has(title);
-  });
+  }));
+  const mode = headerMode(timeline);
   let textIndex = 0;
-  const bodyNodes: ReactNode[] = [];
-  // One tool-activity group per turn, anchored at the first visible tool part.
-  // Card-backed tools (the Ask / media cards) do not get a duplicate row (U5).
-  const toolParts = bodyParts.filter((part): part is Extract<TurnPart, { kind: "tool" }> => part.kind === "tool" && isToolRowVisible(part.name));
-  const halted = isTurnHalted(message);
-  for (const part of bodyParts) {
-    if (part.kind === "tool") {
-      if (part === toolParts[0]) {
-        bodyNodes.push(<TurnToolGroup key={`tool-group:${part.id}`} tools={toolParts.map(toolCallOf)} />);
-      }
-      continue;
-    }
+  const bodyNodes = timeline.map((segment) => {
+    if (segment.type === "activity") return <ActivityGroup key={segment.parts[0].id} segment={segment} mode={mode} />;
+    const { part } = segment;
     switch (part.kind) {
       case "speech": {
-        if (!isVisibleSpeech(part)) break;
         // The external-store runtime can lag one commit behind raw parts;
         // never index past the message content it currently exposes.
         const index = textIndex++;
-        bodyNodes.push(
+        return (
           <div key={part.id} {...partAttrs(part)} data-speech-role={part.role} className="mono-committed-speech text-[15px] leading-relaxed text-fg">
             {index < contentLength ? (
               <MessagePrimitive.PartByIndex index={index} components={{ Text: MarkdownText }} />
             ) : (
               <p className="whitespace-pre-wrap">{part.text}</p>
             )}
-          </div>,
+          </div>
         );
-        break;
       }
-      case "summary":
-        bodyNodes.push(<OrderedTurnThought key={part.id} message={message} summary={part.text} />);
-        break;
       case "tasks":
-        // While the turn is active the task list is pinned above the composer;
-        // once it ends it stays here, in the turn's history position.
-        if (!showStatus) bodyNodes.push(<div key={part.id} {...partAttrs(part)}><TurnTaskCard tasks={part.tasks} halted={halted} /></div>);
-        break;
-      case "job":
-        bodyNodes.push(<div key={part.id} {...partAttrs(part)}><TurnJobCard job={jobOf(part)} /></div>);
-        break;
+        return <div key={part.id} {...partAttrs(part)}><TurnTaskCard tasks={part.tasks} halted={isTurnHalted(message)} /></div>;
+      case "artifact":
+        return <div key={part.id} {...partAttrs(part)}><LinkedArtifactCard artifact={{ id: part.artifact_id, title: part.title }} /></div>;
+      case "media":
+        return <div key={part.id} {...partAttrs(part)}><AssistantMediaList messageId={`${message.id}:${part.id}`} items={part.items} isInlineHtmlActive={isInlineHtmlActive} /></div>;
       case "question":
-        bodyNodes.push(<div key={part.id} {...partAttrs(part)}><TurnQuestionCard messageId={message.id} item={questionOf(part)} /></div>);
-        break;
+        return <div key={part.id} {...partAttrs(part)}><TurnQuestionCard messageId={message.id} item={questionOf(part)} /></div>;
       case "approval":
-        bodyNodes.push(
+        return (
           <p key={part.id} {...partAttrs(part)} className="px-1 text-xs text-mutedfg" data-testid="turn-exit-badge">
             {part.decision === "approved" ? t.approvedBadge : part.decision === "denied" ? t.deniedBadge : part.decision === "expired" ? t.deniedBadge : t.awaitingApprovalTrace}
-          </p>,
+          </p>
         );
-        break;
-      case "retry":
-        bodyNodes.push(
-          <p key={part.id} {...partAttrs(part)} className="px-1 text-xs text-mutedfg" data-testid="turn-retry-note">
-            {t.phaseRetry.replace("{n}", String(part.attempt))}
-          </p>,
-        );
-        break;
       default:
-        break;
+        return null;
     }
-  }
+  });
   return (
     <div className="min-w-0 space-y-2" data-testid="ordered-turn-parts">
-      {!showStatus && !hasSummary ? <OrderedTurnThought message={message} /> : null}
       {bodyNodes}
       {message.pending && message.preview_text ? (
         <div className="text-[15px] leading-relaxed text-fg" data-streaming="true">
@@ -1571,15 +1537,6 @@ function OrderedAssistantParts({
           <span data-testid="streaming-caret" aria-hidden="true" className="mono-streaming-caret" />
         </div>
       ) : null}
-      {visibleDeliveryParts.map((part) => {
-        if (part.kind === "artifact") {
-          return <div key={part.id} {...partAttrs(part)}><LinkedArtifactCard artifact={{ id: part.artifact_id, title: part.title }} /></div>;
-        }
-        if (part.kind === "media") {
-          return <div key={part.id} {...partAttrs(part)}><AssistantMediaList messageId={`${message.id}:${part.id}`} items={part.items} isInlineHtmlActive={isInlineHtmlActive} /></div>;
-        }
-        return null;
-      })}
       {showStatus ? <OrderedTurnThought message={message} /> : null}
     </div>
   );

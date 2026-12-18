@@ -116,11 +116,11 @@ describe("ordered assistant turn rendering", () => {
     // Every part node carries its stable identity for the live==reload replay assertion.
     const ids = [...container.querySelectorAll("[data-part-id]")].map((n) => n.getAttribute("data-part-id"));
     expect(ids).toEqual(expect.arrayContaining(["speech:act-1", "tool:act-2", "tasks", "job:bg-1", "approval:act-2", "speech:act-3", "artifact:art-1", "media:1"]));
-    // Delivery cards (artifact + send_media) render at the bottom, after the final speech.
+    // Delivery cards retain their position relative to speech.
     const finalSpeech = container.querySelector('[data-speech-role="final"]') as HTMLElement;
     const artifactCard = screen.getByTestId("linked-artifact-card");
     const mediaList = screen.getByTestId("assistant-media-list");
-    expect(finalSpeech.compareDocumentPosition(artifactCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(mediaList.compareDocumentPosition(finalSpeech) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(artifactCard.compareDocumentPosition(mediaList) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // Completed Thought disclosure has no green success check icon; its duration is the model time.
     const block = screen.getByTestId("reasoning-block");
@@ -203,7 +203,9 @@ describe("ordered thought reasoning, sanitized tool cards and error mapping", ()
       ]),
     ]);
     wrap(<Chat />);
-    const block = screen.getByTestId("reasoning-block");
+    const block = screen.getByTestId("turn-tool-group");
+    expect(block).not.toHaveAttribute("open");
+    expect(block.querySelector("summary")).toHaveTextContent("Worked for 3s");
     expect(within(block).getByTestId("thought-reasoning")).toHaveTextContent(
       "I should check the source first. Then summarize it.",
     );
@@ -300,7 +302,7 @@ describe("round 2 UI fixes", () => {
     ]);
     wrap(<Chat />);
     const group = screen.getByTestId("turn-tool-group");
-    expect(group).toHaveTextContent(/Tool activity/i);
+    expect(group).toHaveTextContent(/Worked for/i);
     expect(group).toHaveTextContent("· 3");
     expect(group).toHaveTextContent("2 ✓ · 1 ✕");
     expect(within(group).getAllByTestId("turn-tool-activity")).toHaveLength(3);
@@ -344,7 +346,7 @@ describe("wave 7 live fixes", () => {
     expect(group).not.toHaveTextContent("6 ✕");
   });
 
-  it("T21 merges non-adjacent tool parts into one group at the first tool position", () => {
+  it("7.1 keeps progress speech between separate collapsed tool segments", () => {
     resetStoreForRender([
       { id: "u1", role: "user", text: "x" },
       asstMsg("a1", [
@@ -356,8 +358,14 @@ describe("wave 7 live fixes", () => {
       ]),
     ]);
     wrap(<Chat />);
-    expect(screen.getAllByTestId("turn-tool-group")).toHaveLength(1);
-    expect(within(screen.getByTestId("turn-tool-group")).getAllByTestId("turn-tool-activity")).toHaveLength(3);
+    const groups = screen.getAllByTestId("turn-tool-group");
+    expect(groups.map((g) => within(g).getAllByTestId("turn-tool-activity").length)).toEqual([1, 2]);
+    expect(groups.every((g) => !g.hasAttribute("open"))).toBe(true);
+    expect(groups[1].querySelector("summary")).toHaveTextContent(/· 2 ✓$/);
+    expect(groups[1].querySelector("summary")).not.toHaveTextContent("· 2 · 2");
+    const speech = screen.getByText("B");
+    expect(groups[0].compareDocumentPosition(speech) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(groups[1].compareDocumentPosition(speech) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
   });
 
   it("T34 keeps a Waiting indicator with elapsed time while parked on a background job", () => {
@@ -458,6 +466,7 @@ describe("UI pass 1 (uiux-audit U4/U5/U8-U10/U15, pinned tasks)", () => {
       { id: "u1", role: "user", text: "go" },
       asstMsg("a1", [
         ev.tool("ix", "system.interaction_request", "completed", { result: "asked" }),
+        ev.question({ id: "ix" }, "answered"),
         ev.tool("a", "workspace.list_dir", "completed"),
         ev.tool("b", "workspace.run", "error", { is_error: true, args: { command: "ls" } }),
       ]),
