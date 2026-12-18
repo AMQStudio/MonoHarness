@@ -1,0 +1,5 @@
+id = "T1"
+prompt = "Build a standalone interactive calculator.html in the workspace root with buttons for digits, arithmetic, clear and equals."
+timeout_s = 180
+max_cost_usd = 0.10
+max_model_calls = 25

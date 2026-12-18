@@ -7,18 +7,18 @@ permintaan eksplisit owner. Nama test di bawah adalah test baru.
 
 ## 1. Tugas produk dan grader (offline)
 
-- [ ] 1.1 Skema `task.toml` + loader `crates/lab/src/product/task.rs`
+- [x] 1.1 Skema `task.toml` + loader `crates/lab/src/product/task.rs`
       (menolak path `sealed`). Verifikasi: `cargo test -p monoharness-lab product_task_toml_parses`.
-- [ ] 1.2 T1 `lab/product-tasks/t1-calculator/` (prompt, fixture kosong,
+- [x] 1.2 T1 `lab/product-tasks/t1-calculator/` (prompt, fixture kosong,
       solusi referensi, grader HTML + Playwright memakai Chromium yang
       di-pin `web/e2e`). Verifikasi: `monoharness-lab product check --tasks T1`
       (lulus pada solusi, gagal pada fixture).
-- [ ] 1.3 T2 `t2-stats-fib/` (fixture `fib.py` naif, pytest tersembunyi,
+- [x] 1.3 T2 `t2-stats-fib/` (fixture `fib.py` naif, pytest tersembunyi,
       pemeriksa test buatan agent). Verifikasi: `product check --tasks T2`.
-- [ ] 1.4 T3 `t3-seeded-bug/` (repo fixture + bug + satu test gagal, test
+- [x] 1.4 T3 `t3-seeded-bug/` (repo fixture + bug + satu test gagal, test
       tersembunyi, pemeriksa "hanya file bug yang berubah"). Verifikasi:
       `product check --tasks T3`.
-- [ ] 1.5 Workspace segar per run (salin fixture, `git init`, state tool
+- [x] 1.5 Workspace segar per run (salin fixture, `git init`, state tool
       di luar workspace). Verifikasi: `cargo test -p monoharness-lab product_workspace_is_fresh_and_isolated`.
 
 ## 2. Pengukuran
@@ -40,10 +40,10 @@ permintaan eksplisit owner. Nama test di bawah adalah test baru.
       `--standalone`, `--auto`, `step_finish.tokens`) dan pi 1.10.0
       (`models.json`, `--thinking`, `--tools`, `message_end.usage`,
       semantik `input` vs `cacheRead`). Catat di header adapter.
-- [ ] 3.2 `lab/adapters/opencode_cli/adapter.py` + test di
+- [x] 3.2 `lab/adapters/opencode_cli/adapter.py` + test di
       `test_adapters_fair.py` (config resmi, isolasi, fail-closed tanpa
       binary atau versi salah, parse usage dari fixture NDJSON).
-- [ ] 3.3 `lab/adapters/pi_cli/adapter.py` + test serupa (fixture
+- [x] 3.3 `lab/adapters/pi_cli/adapter.py` + test serupa (fixture
       `message_end`).
 - [ ] 3.4 `lab/adapters/monoharness_web/adapter.py` (binary + data dir temp,
       provider → proxy, effort medium, web search mati, baca `turn.metrics`
@@ -54,9 +54,9 @@ permintaan eksplisit owner. Nama test di bawah adalah test baru.
 
 ## 4. Registry hipotesis dan runner
 
-- [ ] 4.1 Skema hipotesis + validasi (key override harus terdaftar di
+- [x] 4.1 Skema hipotesis + validasi (key override harus terdaftar di
       config schema). Verifikasi: `cargo test -p monoharness-lab hypothesis_rejects_unknown_config_key`.
-- [ ] 4.2 `lab/hypotheses/H-001-effort-medium-vs-max.toml` (`proposed`) dan
+- [x] 4.2 `lab/hypotheses/H-001-effort-medium-vs-max.toml` (`proposed`) dan
       `H-002-plan-first.toml` (`blocked`, dengan alasan).
 - [ ] 4.3 `monoharness-lab product run` mode hipotesis (pasangan task×seed)
       dan mode sistem. Verifikasi: run dengan adapter tiruan deterministik
@@ -67,7 +67,7 @@ permintaan eksplisit owner. Nama test di bawah adalah test baru.
       Verifikasi: `cargo test -p monoharness-lab product_report_golden`.
 - [ ] 4.5 Entri append-only `lab/hypotheses/DECISIONS.md` (runner tidak
       pernah mengubah `status`). Verifikasi: `cargo test -p monoharness-lab decisions_log_appends_only`.
-- [ ] 4.6 `product check` masuk `scripts/ci-local.sh` (offline).
+- [x] 4.6 `product check` masuk `scripts/ci-local.sh` (offline).
 
 ## 5. Run live (hanya atas permintaan owner)
 

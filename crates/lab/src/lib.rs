@@ -23,6 +23,7 @@ pub mod indonesian_smoke;
 pub mod memory;
 pub mod metrics;
 pub mod pareto;
+pub mod product;
 pub mod record;
 pub mod scenario;
 pub mod sim;

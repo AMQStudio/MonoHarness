@@ -235,6 +235,8 @@ run_rust_tests() {
 
   cargo nextest run --workspace --exclude monoharness-lab
   cargo nextest run -p monoharness-lab --lib
+  cargo run -q -p monoharness-lab -- product check
+  (cd lab/adapters && python3 -m unittest test_adapters_fair.ProductAdapters)
 }
 
 run_conformance() {

@@ -1,0 +1,5 @@
+id = "T2"
+prompt = "Implement stats.py mean, median and mode, raising ValueError for empty input and returning the first encountered mode on ties. Add pytest tests for stats, memoize fib.py fib, and run the tests."
+timeout_s = 180
+max_cost_usd = 0.10
+max_model_calls = 25
