@@ -66,6 +66,7 @@ fn percept(place: &str, text: &str, ts: u64) -> Percept {
 struct Run {
     drafts: Vec<String>,
     ends: Vec<PreviewEnd>,
+    model_calls: Vec<PreviewEvent>,
     tui_speaks: Vec<Vec<u8>>,
     adapter_executed: usize,
     log: Vec<(EventKind, String, Vec<u8>)>,
@@ -161,6 +162,7 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
 
     let mut drafts = Vec::new();
     let mut ends = Vec::new();
+    let mut model_calls = Vec::new();
     if let Some(sub) = sub.as_mut() {
         while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(300), sub.recv()).await
         {
@@ -168,6 +170,7 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
                 PreviewEvent::Draft { text, .. } => drafts.push(text),
                 PreviewEvent::Reasoning { .. } | PreviewEvent::Phase { .. } => {}
                 PreviewEvent::End { outcome, .. } => ends.push(outcome),
+                call @ PreviewEvent::ModelCall { .. } => model_calls.push(call),
             }
         }
     }
@@ -204,6 +207,7 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
     Run {
         drafts,
         ends,
+        model_calls,
         tui_speaks: tui_exec
             .iter()
             .filter(|p| p.capability_id.as_str() == "chat.speak")
@@ -556,4 +560,32 @@ async fn events_trace_and_explain_match_over_socket_and_in_process() {
     st.server.shutdown();
     st.rt.shutdown().await;
     let _ = tokio::time::timeout(Duration::from_secs(10), tui_task).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn metered_call_publishes_place_scoped_usage() {
+    // A listener at the turn's own place receives exactly one `ModelCall` for the call with its
+    // route label and canonical usage; the scripted provider reports tokens, so none is `None`.
+    let run = run_turn(true, TUI_PLACE).await;
+    assert_eq!(run.model_calls.len(), 1, "{:?}", run.model_calls);
+    let PreviewEvent::ModelCall {
+        provider_route,
+        model,
+        ok,
+        usage,
+        ..
+    } = &run.model_calls[0]
+    else {
+        panic!("expected a ModelCall event");
+    };
+    assert!(*ok);
+    assert!(!provider_route.is_empty());
+    assert_eq!(model, "mock");
+    let usage = usage.expect("scripted provider reports usage");
+    assert!(usage.input_tokens > 0 || usage.output_tokens > 0);
+    assert!(usage.cached_tokens.is_none_or(|c| c <= usage.input_tokens));
+
+    // Calls triggered at an adapter place are never published to the TUI listener.
+    let other = run_turn(true, ADAPTER_PLACE).await;
+    assert!(other.model_calls.is_empty());
 }

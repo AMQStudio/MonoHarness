@@ -1,0 +1,55 @@
+# Changelog
+
+## v0.1.0-rc.2 (unreleased)
+
+### Breaking changes
+
+Pre-release policy: no backward compatibility, no migration or adapter code. Chat data from before this
+release is reset on rollout (delete `web_turn_traces.json`; for MonoSaaS run
+`qa/parity/run-parity.sh reset` and recreate tenant data).
+
+Turn event & parts model (`unify-turn-event-parts`):
+
+- **New SSE contract for chat turns.** Every frame of `POST /api/sessions/{place}/chat` and
+  `GET /api/turns/{turn_id}/stream` is a `{v: 2, turn_id, seq, ts, ev}` envelope with
+  `ev.type` in `turn.status`, `part.upsert`, `part.delta`, `turn.activity`, `session.title`,
+  `resync`. `seq` counts durable events only (`turn.status`, `part.upsert`) and is the SSE `id:`;
+  ephemeral frames have no `id:`. The old events (`turn_started`, `turn_part`, `delta`,
+  `reasoning`, `phase`, `tool_call`, `tool_result`, `bg_*`, `task_update`, `question_*`,
+  `media`, `approval_requested`, `turn_exit`, `error`, `done`) are removed.
+- **Cursor resume.** `GET /api/turns/{turn_id}/stream` accepts `?after=<seq>` (or `Last-Event-ID`);
+  an uncovered cursor or a lagged receiver yields one `resync` with the full view. The kit always
+  sends `?after=`.
+- **`GET /api/sessions/{place}/messages`** assistant messages are `{id, role, turn_id, status,
+  parts, meta}`; `reasoning`, `tool_calls`, `steps`, `bg_tasks`, `tasks`, `questions`,
+  `exit_reason`, `duration_ms`, `error*` are no longer sent (timing and the terminal error live in
+  `meta`). A running turn is overlaid from the live registry view, so history during a turn already
+  has its parts.
+- **Closed `Part` union and `ToolState`** (`pending | running | awaiting_approval | completed |
+  error | denied | cancelled`); free-form tool status strings are removed. A terminal status turns
+  every unfinished part into `incomplete` (`cancelled` / `turn_failed`).
+- **HITL no longer closes the stream.** Parking for approval, a question or a background job is
+  `turn.status = requires_action` with a `reason`; the stream stays open until a terminal status
+  (the server may close an idle connection after 10 minutes without changing the turn). The
+  global `turn.resumed` event is removed. Pending question/approval parts settle to
+  `cancelled`/`expired` when the turn is cancelled or terminal.
+- **`GET /api/turns/active`** returns `{turn_id, soul_id, place, started_at_ms, status, reason?,
+  activity?, finished_at_ms?, is_tombstone}`; `phase`, `thinking_chunks` and `draft_text` are removed.
+- **Persistence.** `web_turn_traces.json` stores turn metadata plus the compacted durable log
+  (`TurnTrace { turn_id, soul_id, place, user_text, started_at, finished_at, duration_ms, log }`);
+  the old `parts`, `assistant_text`, `reasoning`, `tool_calls`, `steps`, `bg_tasks`, `tasks`,
+  `error*` fields are removed.
+- **Kit (`web/`)**: one message model `{status, parts}` and one renderer; removed `orderedTurnId`,
+  `retryFallbackText`, `mergeOrderedReasoning`, `ThinkingTimeline`, `LiveTurnActivity`, `toChatEvent`.
+  The embedded kit and the binary must be released together (MonoSaaS bumps the kit pin and
+  `deploy/runtime-manifest.json` in one rollout).
+
+Per-turn metrics (`turn.metrics`):
+
+- **Canonical token definition.** `TokenUsage.input_tokens` includes cached tokens for every
+  dialect (Messages-API: `input + cache_read + cache_creation`); `cached_tokens` is the subset and
+  is `None` (not 0) when the provider does not report it.
+- **OpenAI-compatible compat fallback** keeps `stream_options.include_usage` until the last
+  resort (level 3), so streamed calls keep reporting usage after an HTTP 400 downgrade.
+- New operator route `GET /api/turns/metrics?since=<ms>[&soul_id=][&place=]` (NDJSON, owner auth,
+  not proxied by MonoSaaS). New `PreviewEvent::ModelCall` on the preview hub.

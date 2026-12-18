@@ -2015,6 +2015,21 @@ impl GatewayOwner {
         Some((m.price_in_per_mtok?, m.price_out_per_mtok?))
     }
 
+    /// USD cost of one model call priced from the `[model.prices]` entry or the discovery cache
+    /// (`input_tokens` includes cached tokens). `None` when no price is known: never estimated.
+    #[must_use]
+    pub fn call_cost_usd(
+        &self,
+        provider: &str,
+        model: &str,
+        input_tokens: u64,
+        output_tokens: u64,
+    ) -> Option<f64> {
+        let cfg = self.config.lock_unpoisoned("owner config lock").clone();
+        let (price_in, price_out) = self.price_of(&cfg, provider, model)?;
+        Some(input_tokens as f64 / 1e6 * price_in + output_tokens as f64 / 1e6 * price_out)
+    }
+
     /// Today's cost in USD and the per-row costs, or `None` while any price is unknown
     /// (including the active model's): the status bar then hides the cost.
     fn cost_today(&self) -> (Option<f64>, Vec<Option<f64>>) {

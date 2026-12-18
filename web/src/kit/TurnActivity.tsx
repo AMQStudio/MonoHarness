@@ -1,6 +1,6 @@
 import { Check, ChevronDown, CircleSlash, FileText, Loader2, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import type { BgTaskInfo, ToolCallInfo, TurnPart, TurnTaskInfo } from "../api/types";
+import type { BgTaskInfo, ToolCallInfo, TurnTaskInfo } from "../api/types";
 import { DICTS, type Dictionary } from "../i18n";
 import { cn } from "../lib/utils";
 import { useStore } from "../store";
@@ -16,13 +16,16 @@ function statusTone(status: string | undefined): StatusTone {
     case "completed":
     case "exited": return "done";
     case "error":
+    case "denied":
     case "refused":
     case "failed": return "failed";
     case "cancelled":
     case "killed":
+    case "lost":
     case "stopped": return "stopped";
     case "hold":
     case "held":
+    case "awaiting_approval":
     case "blocked": return "blocked";
     case "pending": return "pending";
     default: return "running";
@@ -274,17 +277,23 @@ export function TurnToolGroup({ tools }: { tools: ToolCallInfo[] }) {
   const locale = useStore((s) => s.resolvedLocale);
   const t = DICTS[locale];
   if (tools.length === 0) return null;
+  // Per-state counts straight from the closed tool state (never the total as "failed", T33).
   const counts = { completed: 0, failed: 0, running: 0 };
   for (const tool of tools) {
-    const status = tool.is_error ? "failed" : tool.status;
-    if (status === "error" || status === "refused" || status === "failed") counts.failed += 1;
-    else if (!status || status === "running" || status === "pending" || status === "hold" || status === "held" || status === "blocked") counts.running += 1;
-    else counts.completed += 1;
+    const tone = statusTone(tool.is_error ? "failed" : tool.status);
+    if (tone === "done") counts.completed += 1;
+    else if (tone === "failed" || tone === "stopped") counts.failed += 1;
+    else counts.running += 1;
   }
   const summaryStatus = [
-    counts.running > 0 ? `${counts.running} ${t.activityRunning}` : "",
+    counts.completed > 0 ? `${counts.completed} ✓` : "",
+    counts.failed > 0 ? `${counts.failed} ✕` : "",
+    counts.running > 0 ? `${counts.running} ⟳` : "",
+  ].filter(Boolean).join(" · ");
+  const summaryLabel = [
     counts.completed > 0 ? `${counts.completed} ${t.activityCompleted}` : "",
     counts.failed > 0 ? `${counts.failed} ${t.activityFailed}` : "",
+    counts.running > 0 ? `${counts.running} ${t.activityRunning}` : "",
   ].filter(Boolean).join(", ");
   return (
     <details data-testid="turn-tool-group" className="group text-xs text-mutedfg">
@@ -292,7 +301,7 @@ export function TurnToolGroup({ tools }: { tools: ToolCallInfo[] }) {
         <ChevronDown className="size-3.5 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
         <span className="font-medium text-fg2">{t.toolActivity}</span>
         <span className="tabular-nums text-mutedfg">· {tools.length}</span>
-        <span aria-live="polite" className="tabular-nums">{summaryStatus}</span>
+        <span aria-live="polite" aria-label={summaryLabel} className="tabular-nums">{summaryStatus}</span>
       </summary>
       <div className="mt-0.5 space-y-0.5 border-l border-border/60 pl-2">
         {tools.map((tool) => (
@@ -314,6 +323,11 @@ function hasPayload(value: unknown): boolean {
   return true;
 }
 
+/** Stable part identity for the live==reload replay assertion. */
+function toolPartAttrs(tool: ToolCallInfo) {
+  return { "data-part-id": `tool:${tool.id}`, "data-part-kind": "tool", "data-part-status": tool.status ?? "running" };
+}
+
 export function TurnToolActivity({ tool }: { tool: ToolCallInfo }) {
   const locale = useStore((s) => s.resolvedLocale);
   const plugins = useStore((s) => s.plugins);
@@ -331,13 +345,13 @@ export function TurnToolActivity({ tool }: { tool: ToolCallInfo }) {
   const rowClass = "flex w-fit max-w-full items-center gap-x-2 gap-y-1 rounded-md px-1 py-1";
   if (!hasDetails) {
     return (
-      <div data-testid="turn-tool-activity" data-tool-id={tool.id} className={cn(rowClass, "text-xs text-mutedfg")}>
+      <div data-testid="turn-tool-activity" data-tool-id={tool.id} {...toolPartAttrs(tool)} className={cn(rowClass, "text-xs text-mutedfg")}>
         {head}
       </div>
     );
   }
   return (
-    <details data-testid="turn-tool-activity" data-tool-id={tool.id} className="group/tool text-xs text-mutedfg">
+    <details data-testid="turn-tool-activity" data-tool-id={tool.id} {...toolPartAttrs(tool)} className="group/tool text-xs text-mutedfg">
       <summary className={cn(rowClass, "cursor-pointer list-none hover:bg-surface2/50 hover:text-fg [&::-webkit-details-marker]:hidden")}>
         {head}
         <ChevronDown className="size-3.5 shrink-0 transition-transform group-open/tool:rotate-180" aria-hidden="true" />
@@ -441,7 +455,7 @@ export function TurnJobCard({ job }: { job: BgTaskInfo }) {
   );
 }
 
-export function LinkedArtifactCard({ artifact }: { artifact: Extract<TurnPart, { kind: "artifact" }>["artifact"] }) {
+export function LinkedArtifactCard({ artifact }: { artifact: { id: string; title: string } }) {
   const t = DICTS[useStore((s) => s.resolvedLocale)];
   const openArtifactById = useStore((s) => s.openArtifactById);
   return (

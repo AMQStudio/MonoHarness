@@ -1,0 +1,195 @@
+{
+  "envelopes": [
+    {
+      "ev": {
+        "status": "running",
+        "type": "turn.status"
+      },
+      "seq": 1,
+      "ts": 1010,
+      "turn_id": "turn-bg-job",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "args": {
+            "bg": true
+          },
+          "call_id": "b1",
+          "id": "tool:b1",
+          "kind": "tool",
+          "name": "shell.run",
+          "seq": 0,
+          "state": "running",
+          "status": "running",
+          "step": 1,
+          "t0": 1010
+        },
+        "type": "part.upsert"
+      },
+      "seq": 2,
+      "ts": 1020,
+      "turn_id": "turn-bg-job",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "command": "sleep 60",
+          "id": "job:j1",
+          "job_id": "j1",
+          "kind": "job",
+          "seq": 0,
+          "state": "running",
+          "status": "running",
+          "step": 1,
+          "t0": 1020
+        },
+        "type": "part.upsert"
+      },
+      "seq": 3,
+      "ts": 1030,
+      "turn_id": "turn-bg-job",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "call_id": "b1",
+          "id": "tool:b1",
+          "kind": "tool",
+          "name": "shell.run",
+          "seq": 0,
+          "state": "completed",
+          "status": "done",
+          "step": 1,
+          "t0": 1030,
+          "t1": 1035
+        },
+        "type": "part.upsert"
+      },
+      "seq": 4,
+      "ts": 1040,
+      "turn_id": "turn-bg-job",
+      "v": 2
+    },
+    {
+      "ev": {
+        "reason": "background_job",
+        "status": "requires_action",
+        "type": "turn.status"
+      },
+      "seq": 5,
+      "ts": 1050,
+      "turn_id": "turn-bg-job",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "command": "sleep 60",
+          "exit_code": 0,
+          "id": "job:j1",
+          "job_id": "j1",
+          "kind": "job",
+          "output_preview": "done",
+          "seq": 0,
+          "state": "exited",
+          "status": "done",
+          "step": 1,
+          "t0": 1050,
+          "t1": 1055
+        },
+        "type": "part.upsert"
+      },
+      "seq": 6,
+      "ts": 1060,
+      "turn_id": "turn-bg-job",
+      "v": 2
+    },
+    {
+      "ev": {
+        "status": "running",
+        "type": "turn.status"
+      },
+      "seq": 7,
+      "ts": 1070,
+      "turn_id": "turn-bg-job",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "id": "speech:b3",
+          "kind": "speech",
+          "role": "final",
+          "seq": 0,
+          "status": "done",
+          "step": 1,
+          "t0": 1070,
+          "t1": 1075,
+          "text": "The job finished."
+        },
+        "type": "part.upsert"
+      },
+      "seq": 8,
+      "ts": 1080,
+      "turn_id": "turn-bg-job",
+      "v": 2
+    },
+    {
+      "ev": {
+        "status": "completed",
+        "type": "turn.status"
+      },
+      "seq": 9,
+      "ts": 1090,
+      "turn_id": "turn-bg-job",
+      "v": 2
+    }
+  ],
+  "expected_view": {
+    "status": "completed",
+    "parts": [
+      {
+        "id": "tool:b1",
+        "seq": 2,
+        "step": 1,
+        "status": "done",
+        "t0": 1030,
+        "t1": 1035,
+        "kind": "tool",
+        "call_id": "b1",
+        "name": "shell.run",
+        "state": "completed"
+      },
+      {
+        "id": "job:j1",
+        "seq": 3,
+        "step": 1,
+        "status": "done",
+        "t0": 1050,
+        "t1": 1055,
+        "kind": "job",
+        "job_id": "j1",
+        "state": "exited",
+        "command": "sleep 60",
+        "exit_code": 0,
+        "output_preview": "done"
+      },
+      {
+        "id": "speech:b3",
+        "seq": 8,
+        "step": 1,
+        "status": "done",
+        "t0": 1070,
+        "t1": 1075,
+        "kind": "speech",
+        "role": "final",
+        "text": "The job finished."
+      }
+    ],
+    "last_seq": 9
+  }
+}

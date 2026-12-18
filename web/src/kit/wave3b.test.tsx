@@ -17,9 +17,9 @@ import { defaultApiClient } from "./client";
 import { RuntimeHub } from "./settings/RuntimeHub";
 import { RbacMatrix } from "./settings/RbacMatrix";
 import { SchemaForm } from "./settings/SchemaForm";
-import { SourcePills, ThinkingTimeline, sourceDomains } from "./ThinkingTimeline";
+import { OrderedTurnThought, SourcePills, sourceDomains } from "./ThinkingTimeline";
+import { asstMsg, ev } from "../test-utils/turnFrames";
 import { displaySessionTitle } from "../lib/utils";
-import type { UiMessage } from "../api/types";
 import { mockConfig } from "../api/mock";
 import { useStore } from "../store";
 
@@ -31,15 +31,6 @@ function wrap(ui: React.ReactNode) {
   );
 }
 
-const baseMsg: UiMessage = {
-  id: "m-test",
-  role: "assistant",
-  text: "Answer.",
-  reasoning: "deep thought trace",
-  tool_calls: [],
-  duration_ms: 7000,
-  created_at: new Date().toISOString(),
-};
 
 beforeEach(() => {
   localStorage.clear();
@@ -108,51 +99,37 @@ describe("AuthGate register → login flow", () => {
   });
 });
 
-describe("ThinkingTimeline", () => {
-  it("live: ticking elapsed + Continuum loader while running", () => {
-    const started = new Date(Date.now() - 10_000).toISOString();
-    wrap(<ThinkingTimeline message={{ ...baseMsg, pending: true, started_at: started, duration_ms: undefined }} running />);
+describe("OrderedTurnThought", () => {
+  it("live: Continuum loader + ticking elapsed while running", () => {
+    const now = Date.now();
+    const msg = asstMsg("a1", [], {
+      status: "running",
+      activity: { kind: "model", label_key: "activity.thinking", since_ms: now - 10_000, last_event_ms: now },
+    });
+    wrap(<OrderedTurnThought message={msg} />);
     expect(screen.getByTestId("continuum-loader")).toBeInTheDocument();
-    expect(screen.getByText(/Thinking · 1\d?s/)).toBeInTheDocument();
-  });
-  it("live: reasoning auto-opens while running without a click", async () => {
-    wrap(<ThinkingTimeline message={{ ...baseMsg, pending: true, reasoning: "live reasoning trace" }} running />);
-    expect(await screen.findByText(/live reasoning trace/)).toBeInTheDocument();
+    expect(screen.getByText(/Thinking/)).toBeInTheDocument();
+    expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/1\ds/);
   });
 
   it("completed: collapses to Thought for 7s, expands to the reasoning stream", async () => {
-    wrap(<ThinkingTimeline message={baseMsg} running={false} />);
+    const msg = asstMsg("a1", [ev.reasoning(1, "deep thought trace", 7000), ev.speech("s", "Done.")]);
+    wrap(<OrderedTurnThought message={msg} />);
     const block = screen.getByTestId("reasoning-block");
     expect(block).toHaveTextContent(/Thought for 7s/);
-    expect(screen.queryByText(/deep thought trace/)).not.toBeInTheDocument();
-    fireEvent.click(block.querySelector("button") as HTMLElement);
+    fireEvent.click(block.querySelector("summary") as HTMLElement);
     expect(await screen.findByText(/deep thought trace/)).toBeInTheDocument();
   });
 
-  it("tools with plugin completed_label_i18n show localized label as expanded step line and surface source domain pills", async () => {
-    const msg: UiMessage = {
-      ...baseMsg,
-      reasoning: undefined,
-      tool_calls: [
-        {
-          id: "tc1",
-          name: "web.search",
-          completed_label_i18n: { en: "Searched the web" },
-          result: { urls: ["https://docs.amqs.net/guide", "https://example.com/x"] },
-        },
-      ],
-    };
+  it("tools with plugin completed_label_i18n surface source domain pills", async () => {
+    const msg = asstMsg("a1", [
+      ev.tool("tc1", "web.search", "completed", {
+        completed_label_i18n: { en: "Searched the web" },
+        result: { urls: ["https://docs.amqs.net/guide", "https://example.com/x"] },
+      }),
+    ]);
     expect(sourceDomains(msg)).toEqual(["docs.amqs.net", "example.com"]);
-    wrap(
-      <>
-        <ThinkingTimeline message={msg} running={false} />
-        <SourcePills message={msg} />
-      </>,
-    );
-    // Wave 5.1: header collapses to total duration; completed label is a plain step line when expanded.
-    expect(screen.getByTestId("reasoning-block")).toHaveTextContent(/Thought for 7s/);
-    fireEvent.click(screen.getByTestId("reasoning-block").querySelector("button") as HTMLElement);
-    expect(await screen.findByText(/›\s*Searched the web/)).toBeInTheDocument();
+    wrap(<SourcePills message={msg} />);
     expect(screen.getByText("docs.amqs.net")).toBeInTheDocument();
   });
 });

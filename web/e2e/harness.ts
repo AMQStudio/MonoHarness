@@ -11,11 +11,12 @@ export interface TapeSegment {
   route: "chat" | "turn";
   /** Optional latency before the segment is delivered. */
   delayMs?: number;
+  /** v2 turn envelopes (`{v, turn_id, seq, ts, ev}`), exactly as the server frames them. */
   events: Json[];
 }
 
 export interface Tape {
-  version: 1;
+  version: 2;
   name: string;
   source?: string;
   soul: { id: string; name: string };
@@ -30,7 +31,6 @@ export interface Tape {
 }
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const PARK_REASONS = new Set(["waiting_for_question", "waiting_background", "awaiting_approval"]);
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -39,37 +39,47 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  */
 export function loadTape(name: string): Tape {
   const tape = JSON.parse(readFileSync(path.join(HERE, "tapes", `${name}.json`), "utf8")) as Tape;
+  const metaOf = (m: Json) => (m.meta ?? {}) as Json;
   const finished = tape.messagesAfter
-    .map((m) => Date.parse(String(m.finished_at ?? "")))
+    .map((m) => Date.parse(String(metaOf(m).finished_at ?? "")))
     .find((ms) => Number.isFinite(ms));
   const offset = finished === undefined ? 0 : Date.now() - finished;
   const shiftIso = (v: unknown) => (typeof v === "string" && Number.isFinite(Date.parse(v)) ? new Date(Date.parse(v) + offset).toISOString() : v);
   tape.startedAtMs += offset;
   tape.messagesAfter = tape.messagesAfter.map((m) => ({
     ...m,
-    ...(m.started_at ? { started_at: shiftIso(m.started_at) } : {}),
-    ...(m.finished_at ? { finished_at: shiftIso(m.finished_at) } : {}),
+    ...(m.meta ? { meta: { ...metaOf(m), ...(metaOf(m).started_at ? { started_at: shiftIso(metaOf(m).started_at) } : {}), ...(metaOf(m).finished_at ? { finished_at: shiftIso(metaOf(m).finished_at) } : {}) } } : {}),
     ...(typeof m.timestamp_ms === "number" ? { timestamp_ms: m.timestamp_ms + offset } : {}),
   }));
   return tape;
 }
 
+const isDurable = (ev: Json) => {
+  const type = (ev.ev as Json | undefined)?.type;
+  return type === "turn.status" || type === "part.upsert";
+};
+
+/** SSE framing identical to the server: `event:` = envelope type, `id:` only on durable frames. */
 function sseBody(events: Json[]): string {
-  return events.map((ev) => `event: ${String(ev.type ?? "message")}\ndata: ${JSON.stringify(ev)}\n\n`).join("");
+  return events
+    .map((env) => `event: ${String((env.ev as Json).type)}\n${isDurable(env) ? `id: ${String(env.seq)}\n` : ""}data: ${JSON.stringify(env)}\n\n`)
+    .join("");
 }
 
+/** Park reason when the segment's last durable event is `turn.status requires_action`. */
 function parkReasonOf(events: Json[]): string | null {
-  const last = [...events].reverse().find((ev) => ev.type === "turn_exit" || ev.type === "done");
-  const reason = last?.type === "turn_exit" ? String(last.exit_reason) : "";
-  return PARK_REASONS.has(reason) ? reason : null;
+  const last = [...events].reverse().find((env) => (env.ev as Json).type === "turn.status");
+  const ev = last?.ev as Json | undefined;
+  return ev?.status === "requires_action" ? String(ev.reason ?? "question") : null;
 }
 
 /**
  * Replaces the MonoHarness backend for one page. REST endpoints answer from
  * the tape (or neutral defaults); SSE endpoints replay tape segments in order.
- * Parked turns (question/background/approval) only advance after a resume —
- * a question reply POST, or `resume()` from the test — exactly like the real
- * turn registry, which replays the parked state on early reattach.
+ * A parked turn (`requires_action`) holds its stream open: the segment ends the
+ * way an idle close would, and the client's cursor reconnect (`?after=`) is held
+ * by the backend until a resume — a question reply POST, or `resume()` from the
+ * test — exactly like a real open stream waiting for the next event.
  */
 export class TapeBackend {
   private cursor = 0;
@@ -78,6 +88,7 @@ export class TapeBackend {
   private finished = false;
   private sent = false;
   private readonly delivered: Json[] = [];
+  private resumeWaiters: (() => void)[] = [];
   private readonly globalQueue: Json[] = [];
   private globalWaiter: (() => void) | null = null;
   private closed = false;
@@ -94,14 +105,19 @@ export class TapeBackend {
     this.page.once("close", () => {
       this.closed = true;
       this.globalWaiter?.();
+      this.releaseResumeWaiters();
     });
     await this.page.route("**/api/**", (route) => this.handle(route));
   }
 
-  /** Resumes a parked turn the way the gateway does: global `turn.resumed`. */
+  /** Resumes a parked turn: releases the held stream so the next segment is delivered. */
   resume(): void {
     this.resumed = true;
-    this.emitGlobal({ type: "turn.resumed", turn_id: this.tape.turnId, soul_id: this.tape.soul.id, place: this.tape.place, previous_exit_reason: this.parked });
+    this.releaseResumeWaiters();
+  }
+
+  private releaseResumeWaiters(): void {
+    for (const release of this.resumeWaiters.splice(0)) release();
   }
 
   emitGlobal(ev: Json): void {
@@ -128,11 +144,14 @@ export class TapeBackend {
       return this.deliver(route);
     }
     if (method === "GET" && p === `/api/turns/${encodeURIComponent(tape.turnId)}/stream`) {
-      if (this.parked && !this.resumed) return this.sse(route, this.parkedReplay());
+      if (this.parked && !this.resumed) {
+        await new Promise<void>((resolve) => { this.resumeWaiters.push(resolve); });
+        if (this.closed) return;
+      }
       return this.deliver(route);
     }
     if (method === "POST" && /^\/api\/questions\/[^/]+\/(reply|dismiss)$/.test(p)) {
-      this.resumed = true;
+      this.resume();
       return json({ ok: true, turn_id: tape.turnId, place: tape.place });
     }
     if (method !== "GET") return json({ ok: true });
@@ -164,35 +183,45 @@ export class TapeBackend {
     const { tape } = this;
     if (this.finished) return tape.messagesAfter;
     if (!this.sent) return tape.messagesBefore;
-    // Mid-turn the event log only holds the user prompt (trace not yet persisted).
-    return [...tape.messagesBefore, ...tape.messagesAfter.filter((m) => m.role === "user")];
+    // Mid-turn the history carries the user prompt plus the running turn folded from the frames so far.
+    return [...tape.messagesBefore, ...tape.messagesAfter.filter((m) => m.role === "user"), ...this.runningAssistant()];
+  }
+
+  /** Assistant row of the active turn: parts upserted so far, in first-seen order (live registry view). */
+  private runningAssistant(): Json[] {
+    const parts: Json[] = [];
+    let status = "running";
+    let reason: string | undefined;
+    for (const env of this.delivered) {
+      const ev = env.ev as Json;
+      if (ev.type === "part.upsert") {
+        const part = ev.part as Json;
+        const at = parts.findIndex((p) => p.id === part.id);
+        if (at >= 0) parts[at] = { ...part, seq: parts[at].seq };
+        else parts.push({ ...part, seq: env.seq });
+      } else if (ev.type === "turn.status") {
+        status = String(ev.status);
+        reason = ev.reason ? String(ev.reason) : undefined;
+      }
+    }
+    if (parts.length === 0) return [];
+    const text = parts.filter((p) => p.kind === "speech").map((p) => String(p.text)).join("\n\n");
+    return [{ id: `turn-${this.tape.turnId}`, role: "assistant", turn_id: this.tape.turnId, text, status, ...(reason ? { park_reason: reason } : {}), parts, meta: {} }];
   }
 
   private activeTurns(): Json[] {
     if (!this.sent || this.finished) return [];
+    const parked = this.parked && !this.resumed;
     return [{
       turn_id: this.tape.turnId, soul_id: this.tape.soul.id, place: this.tape.place,
-      started_at_ms: this.tape.startedAtMs, status: "running",
-      phase: { phase: this.parked && !this.resumed ? this.parked : "waiting_model" },
+      started_at_ms: this.tape.startedAtMs, status: parked ? "requires_action" : "running",
+      ...(parked ? { reason: this.parked } : {}),
     }];
-  }
-
-  private parkedReplay(): Json[] {
-    const parts = new Map<string, Json>();
-    for (const ev of this.delivered) {
-      if (ev.type === "turn_part") parts.set(String((ev.part as Json).id), ev);
-    }
-    return [
-      { type: "turn_started", turn_id: this.tape.turnId },
-      { type: "phase", phase: this.parked },
-      ...parts.values(),
-      { type: "turn_exit", exit_reason: this.parked },
-    ];
   }
 
   private async deliver(route: Route): Promise<void> {
     const seg = this.tape.segments[this.cursor];
-    if (!seg) return this.sse(route, [{ type: "done", ok: true }]);
+    if (!seg) return this.sse(route, []);
     this.cursor += 1;
     if (seg.delayMs) await sleep(seg.delayMs);
     this.delivered.push(...seg.events);
@@ -261,11 +290,21 @@ export async function threadOutline(page: Page): Promise<string[]> {
   return raw.filter((r) => !TRANSIENT.has(r.id)).map((r) => `${r.id} | ${normalizeText(r.text)}`);
 }
 
+/** Ordered `[data-part-id, data-part-kind, data-part-status]` of the assistant message (live == reload invariant). */
+export async function snapshotParts(page: Page): Promise<string[]> {
+  return page.getByTestId("chat-thread").evaluate((root) =>
+    Array.from(root.querySelectorAll<HTMLElement>("[data-part-id]")).map(
+      (el) => `${el.dataset.partId} | ${el.dataset.partKind} | ${el.dataset.partStatus}`,
+    ),
+  );
+}
+
 /** Live DOM must equal the DOM rebuilt from GET /messages after a reload. */
 export async function expectLiveEqualsReload(page: Page, backend: TapeBackend): Promise<void> {
   expect(backend.isFinished, "tape must be fully replayed before the reload comparison").toBe(true);
   await expect(page.getByTestId("ordered-turn-status")).toHaveCount(0);
   const live = await threadOutline(page);
+  const liveParts = await snapshotParts(page);
   await page.reload();
   await expect(page.getByTestId("ordered-turn-parts").first()).toBeVisible();
   await expect.poll(() => threadOutline(page).then((o) => o.length)).toBeGreaterThanOrEqual(Math.min(live.length, 1));
@@ -273,6 +312,7 @@ export async function expectLiveEqualsReload(page: Page, backend: TapeBackend): 
   const outlinePath = test.info().outputPath("thread-outline.json");
   writeFileSync(outlinePath, JSON.stringify({ live, reloaded }, null, 2));
   await test.info().attach("thread-outline.json", { path: outlinePath, contentType: "application/json" });
+  expect(await snapshotParts(page), "part ids/kinds/statuses differ after reload (live != reload)").toEqual(liveParts);
   expect(reloaded, "live DOM differs from DOM after reload (live != reload)").toEqual(live);
 }
 

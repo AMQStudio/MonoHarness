@@ -263,6 +263,7 @@ pub(crate) struct MessagesStreamFolder<'a, 'b> {
     input_tokens: u64,
     output_tokens: u64,
     cache_read: Option<u64>,
+    cache_creation: Option<u64>,
     saw_usage: bool,
     emitted: bool,
     on_text: &'a mut (dyn FnMut(&str) + 'b),
@@ -285,6 +286,7 @@ impl<'a, 'b> MessagesStreamFolder<'a, 'b> {
             input_tokens: 0,
             output_tokens: 0,
             cache_read: None,
+            cache_creation: None,
             saw_usage: false,
             emitted: false,
             on_text,
@@ -347,6 +349,9 @@ impl<'a, 'b> MessagesStreamFolder<'a, 'b> {
         if let Some(n) = u.get("cache_read_input_tokens").and_then(Value::as_u64) {
             self.cache_read = Some(n);
         }
+        if let Some(n) = u.get("cache_creation_input_tokens").and_then(Value::as_u64) {
+            self.cache_creation = Some(n);
+        }
     }
 
     pub(crate) fn finish(self) -> Folded {
@@ -364,6 +369,9 @@ impl<'a, 'b> MessagesStreamFolder<'a, 'b> {
             });
             if let Some(c) = self.cache_read {
                 usage["cache_read_input_tokens"] = json!(c);
+            }
+            if let Some(c) = self.cache_creation {
+                usage["cache_creation_input_tokens"] = json!(c);
             }
             env["usage"] = usage;
         }

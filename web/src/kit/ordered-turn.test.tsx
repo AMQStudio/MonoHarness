@@ -4,10 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "./ChatCanvas";
 import { defaultApiClient, setMonoApiClient } from "./client";
 import { MonoClientProvider } from "./MonoClientProvider";
-import { committedTurnText, isTurnWaiting, upsertTurnPart } from "../lib/turnParts";
+import { applyEnvelope, committedTurnText, emptyView, isTurnWaiting } from "../lib/turnParts";
 import { displaySessionTitle } from "../lib/utils";
 import { useStore } from "../store";
-import type { TurnPart, UiMessage } from "../api/types";
+import type { UiMessage } from "../api/types";
+import { asstMsg, ev, frames } from "../test-utils/turnFrames";
 
 function wrap(ui: React.ReactNode) {
   return render(
@@ -71,27 +72,16 @@ afterEach(() => {
 
 describe("turnParts helpers", () => {
   it("upserts by id without moving position and joins committed speech", () => {
-    const parts: TurnPart[] = [
-      { id: "speech:act-1", seq: 0, kind: "speech", role: "opening", text: "Saya buat dulu." },
-      { id: "tool:act-2", seq: 1, kind: "tool", tool_call: { id: "act-2", name: "workspace.run", status: "running" } },
-    ];
-    const updated = upsertTurnPart(parts, {
-      id: "tool:act-2",
-      seq: 9,
-      kind: "tool",
-      tool_call: { id: "act-2", name: "workspace.run", status: "done", result: { exit_code: 0 } },
-    });
-    expect(updated.map((p) => p.id)).toEqual(["speech:act-1", "tool:act-2"]);
-    expect(updated[1].seq).toBe(1);
-    expect(updated[1].kind === "tool" && updated[1].tool_call.status).toBe("done");
-    const appended = upsertTurnPart(updated, {
-      id: "speech:act-3",
-      seq: 2,
-      kind: "speech",
-      role: "final",
-      text: "Selesai.",
-    });
-    expect(committedTurnText(appended)).toBe("Saya buat dulu.\n\nSelesai.");
+    const view = frames("tt", [
+      ev.status("running"),
+      ev.speech("act-1", "Saya buat dulu.", "opening"),
+      ev.tool("act-2", "workspace.run", "running"),
+      ev.tool("act-2", "workspace.run", "completed", { result: { exit_code: 0 } }),
+      ev.speech("act-3", "Selesai."),
+    ]).reduce(applyEnvelope, emptyView());
+    expect(view.parts.map((p) => p.id)).toEqual(["speech:act-1", "tool:act-2", "speech:act-3"]);
+    expect(view.parts[1]).toMatchObject({ seq: 3, state: "completed" });
+    expect(committedTurnText(view.parts)).toBe("Saya buat dulu.\n\nSelesai.");
     expect(isTurnWaiting("waiting_background")).toBe(true);
     expect(isTurnWaiting("waiting_model")).toBe(false);
   });
@@ -101,57 +91,17 @@ describe("ordered assistant turn rendering", () => {
   it("renders speech, expandable tool, task, job, artifact and approval parts in one message with one toolbar", () => {
     resetStoreForRender([
       { id: "u1", role: "user", text: "buat laporan" },
-      {
-        id: "a1",
-        role: "assistant",
-        turn_id: "turn-1",
-        text: "Saya buat dulu.\n\nSelesai.",
-        duration_ms: 4000,
-        parts: [
-          { id: "speech:act-1", seq: 0, kind: "speech", role: "opening", text: "Saya buat dulu." },
-          {
-            id: "tool:act-2",
-            seq: 1,
-            kind: "tool",
-            tool_call: {
-              id: "act-2",
-              name: "workspace.run",
-              status: "done",
-              args: { command: "echo hi" },
-              result: { exit_code: 0, stdout: "hi" },
-            },
-          },
-          {
-            id: "tasks",
-            seq: 2,
-            kind: "tasks",
-            tasks: [
-              { id: "step-1", title: "Tulis laporan", status: "completed" },
-              { id: "step-2", title: "Verifikasi file", status: "in_progress" },
-            ],
-          },
-          {
-            id: "job:bg-1",
-            seq: 3,
-            kind: "job",
-            job: { id: "bg-1", status: "exited", command: "sleep 15", exit_code: 0, output_preview: "done" },
-          },
-          {
-            id: "artifact:art-1",
-            seq: 4,
-            kind: "artifact",
-            artifact: { id: "art-1", title: "Laporan", kind: "document" },
-          },
-          { id: "approval:act-2", seq: 5, kind: "approval", action_id: "act-2", status: "approved" },
-          {
-            id: "media:1",
-            seq: 6,
-            kind: "media",
-            items: [{ kind: "document", filename: "laporan.docx", path: "laporan.docx", mime_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }],
-          },
-          { id: "speech:act-3", seq: 7, kind: "speech", role: "final", text: "Selesai." },
-        ],
-      },
+      asstMsg("a1", [
+        ev.reasoning(1, "Plan the report.", 4000),
+        ev.speech("act-1", "Saya buat dulu.", "opening"),
+        ev.tool("act-2", "workspace.run", "completed", { args: { command: "echo hi" }, result: { exit_code: 0, stdout: "hi" } }),
+        ev.tasks([{ id: "step-1", title: "Tulis laporan", status: "completed" }, { id: "step-2", title: "Verifikasi file", status: "completed" }], false),
+        ev.job("bg-1", "exited", { command: "sleep 15", exit_code: 0, output_preview: "done" }),
+        ev.artifact("art-1", "Laporan"),
+        ev.approval("act-2", "approved"),
+        ev.media(1, [{ kind: "document", filename: "laporan.docx", path: "laporan.docx", mime_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }]),
+        ev.speech("act-3", "Selesai."),
+      ]),
     ]);
     const { container } = wrap(<Chat />);
     expect(screen.getByTestId("ordered-turn-parts")).toBeInTheDocument();
@@ -163,13 +113,16 @@ describe("ordered assistant turn rendering", () => {
     expect(screen.getByTestId("linked-artifact-card")).toHaveTextContent("Laporan");
     expect(screen.getByTestId("turn-exit-badge")).toHaveTextContent(/Approved/i);
     expect(screen.getAllByTestId("message-toolbar")).toHaveLength(1);
+    // Every part node carries its stable identity for the live==reload replay assertion.
+    const ids = [...container.querySelectorAll("[data-part-id]")].map((n) => n.getAttribute("data-part-id"));
+    expect(ids).toEqual(expect.arrayContaining(["speech:act-1", "tool:act-2", "tasks", "job:bg-1", "approval:act-2", "speech:act-3", "artifact:art-1", "media:1"]));
     // Delivery cards (artifact + send_media) render at the bottom, after the final speech.
     const finalSpeech = container.querySelector('[data-speech-role="final"]') as HTMLElement;
     const artifactCard = screen.getByTestId("linked-artifact-card");
     const mediaList = screen.getByTestId("assistant-media-list");
     expect(finalSpeech.compareDocumentPosition(artifactCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(artifactCard.compareDocumentPosition(mediaList) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // Completed Thought disclosure has no green success check icon.
+    // Completed Thought disclosure has no green success check icon; its duration is the model time.
     const block = screen.getByTestId("reasoning-block");
     expect(block).toHaveTextContent(/Thought for 4s/i);
     expect(block.querySelector(".text-ok")).toBeNull();
@@ -178,19 +131,14 @@ describe("ordered assistant turn rendering", () => {
     expect(screen.getByTestId("turn-tool-activity")).toHaveTextContent("echo hi");
   });
 
-  it("shows active ordered status without toolbar while pending and hides it on completion", async () => {
+  it("shows active ordered status without toolbar while running and hides it on completion", async () => {
     resetStoreForRender([
       { id: "u1", role: "user", text: "stream" },
-      {
-        id: "a1",
-        role: "assistant",
-        turn_id: "turn-2",
-        text: "Saya buat dulu.",
-        pending: true,
-        phase: "tool_call",
-        started_at: new Date().toISOString(),
-        parts: [{ id: "speech:act-1", seq: 0, kind: "speech", role: "opening", text: "Saya buat dulu." }],
-      },
+      asstMsg("a1", [ev.speech("act-1", "Saya buat dulu.", "opening")], {
+        status: "running",
+        activity: { kind: "tool", label_key: "activity.tool", tool_name: "web.search", since_ms: Date.now(), last_event_ms: Date.now() },
+        extra: { started_at: new Date().toISOString() },
+      }),
     ]);
     wrap(<Chat />);
     expect(screen.getByTestId("ordered-turn-status")).toBeInTheDocument();
@@ -199,18 +147,7 @@ describe("ordered assistant turn rendering", () => {
       useStore.setState({
         messages: [
           { id: "u1", role: "user", text: "stream" },
-          {
-            id: "a1",
-            role: "assistant",
-            turn_id: "turn-2",
-            text: "Saya buat dulu.\n\nSelesai.",
-            pending: false,
-            duration_ms: 2000,
-            parts: [
-              { id: "speech:act-1", seq: 0, kind: "speech", role: "opening", text: "Saya buat dulu." },
-              { id: "speech:act-3", seq: 1, kind: "speech", role: "final", text: "Selesai." },
-            ],
-          },
+          asstMsg("a1", [ev.speech("act-1", "Saya buat dulu.", "opening"), ev.speech("act-3", "Selesai.")], { extra: { duration_ms: 2000 } }),
         ],
       });
     });
@@ -218,21 +155,10 @@ describe("ordered assistant turn rendering", () => {
     expect(screen.getAllByTestId("message-toolbar")).toHaveLength(1);
   });
 
-  it("resolveApproval updates the approval part in place", async () => {
+  it("resolveApproval never opens a second stream while this tab's stream is open, and re-attaches by cursor otherwise", async () => {
     resetStoreForRender([
       { id: "u1", role: "user", text: "buat janji" },
-      {
-        id: "a1",
-        role: "assistant",
-        turn_id: "turn-3",
-        text: "Saya perlu izin.",
-        pending: true,
-        phase: "approval_wait",
-        parts: [
-          { id: "speech:act-1", seq: 0, kind: "speech", role: "opening", text: "Saya perlu izin." },
-          { id: "approval:act-9", seq: 1, kind: "approval", action_id: "act-9", status: "pending" },
-        ],
-      },
+      asstMsg("a1", [ev.speech("act-1", "Saya perlu izin."), ev.approval("act-9", "pending")], { turnId: "turn-3", status: "requires_action", reason: "approval" }),
     ]);
     useStore.setState({
       approvals: [{
@@ -245,13 +171,21 @@ describe("ordered assistant turn rendering", () => {
       } as never],
     });
     vi.spyOn(defaultApiClient, "resolveApproval").mockResolvedValue({ turn_id: "turn-3", place: "web:recent" });
-    vi.spyOn(defaultApiClient, "getActiveTurns").mockResolvedValue([]);
+    const active = vi.spyOn(defaultApiClient, "getActiveTurns").mockResolvedValue([
+      { turn_id: "turn-3", soul_id: "soul", place: "web:recent", started_at_ms: 1, status: "running" },
+    ]);
+    const streamTurn = vi.spyOn(defaultApiClient, "streamTurn").mockImplementation(async function* () {
+      yield* frames("turn-3", [ev.approval("act-9", "approved"), ev.speech("act-4", "Dibuat."), ev.status("completed")], 4);
+    });
     await act(async () => {
       await useStore.getState().resolveApproval("act-9", "approved");
     });
+    await vi.waitFor(() => expect(streamTurn).toHaveBeenCalledTimes(1));
+    expect(active).toHaveBeenCalled();
     const msg = useStore.getState().messages.find((m) => m.id === "a1");
+    expect(msg?.status).toBe("completed");
     const approval = msg?.parts?.find((p) => p.kind === "approval");
-    expect(approval && approval.kind === "approval" ? approval.status : undefined).toBe("approved");
+    expect(approval && approval.kind === "approval" ? approval.decision : undefined).toBe("approved");
   });
 });
 
@@ -259,29 +193,14 @@ describe("ordered thought reasoning, sanitized tool cards and error mapping", ()
   it("shows real reasoning in the collapsed Thought and no duplicate tool list", () => {
     resetStoreForRender([
       { id: "u1", role: "user", text: "riset" },
-      {
-        id: "a1",
-        role: "assistant",
-        turn_id: "turn-r1",
-        text: "Selesai.",
-        duration_ms: 3000,
-        reasoning: "I should check the source first. Then summarize it.",
-        parts: [
-          {
-            id: "tool:act-1",
-            seq: 0,
-            kind: "tool",
-            tool_call: {
-              id: "act-1",
-              name: "workspace.run",
-              status: "done",
-              args: { command: "curl http://127.0.0.1:4319/api/relay/chat/completions" },
-              result: { exit_code: 0, stdout: "xmlns http://schemas.openxmlformats.org/spreadsheetml/2006/main" },
-            },
-          },
-          { id: "speech:act-2", seq: 1, kind: "speech", role: "final", text: "Selesai." },
-        ],
-      },
+      asstMsg("a1", [
+        ev.reasoning(1, "I should check the source first. Then summarize it.", 3000),
+        ev.tool("act-1", "workspace.run", "completed", {
+          args: { command: "curl http://127.0.0.1:4319/api/relay/chat/completions" },
+          result: { exit_code: 0, stdout: "xmlns http://schemas.openxmlformats.org/spreadsheetml/2006/main" },
+        }),
+        ev.speech("act-2", "Selesai."),
+      ]),
     ]);
     wrap(<Chat />);
     const block = screen.getByTestId("reasoning-block");
@@ -332,15 +251,10 @@ describe("error notice wording after partial delivery", () => {
   it("uses Provider error — progress saved for connection failures and Delivery notice only for delivery errors", () => {
     resetStoreForRender([
       { id: "u1", role: "user", text: "buat gambar" },
-      {
-        id: "a1",
-        role: "assistant",
-        turn_id: "turn-e1",
-        text: "File sudah dibuat.",
-        error: "The connection to the AI provider was interrupted. Retry to continue.",
-        error_code: "provider_connection_failed",
-        parts: [{ id: "speech:act-1", seq: 0, kind: "speech", role: "final", text: "File sudah dibuat." }],
-      },
+      asstMsg("a1", [ev.speech("act-1", "File sudah dibuat.")], {
+        turnId: "turn-e1", status: "failed",
+        extra: { error: "The connection to the AI provider was interrupted. Retry to continue.", error_code: "provider_connection_failed" },
+      }),
     ]);
     const { unmount } = wrap(<Chat />);
     expect(screen.getByTestId("chat-inline-error")).toHaveTextContent("Provider error — progress saved");
@@ -349,15 +263,10 @@ describe("error notice wording after partial delivery", () => {
 
     resetStoreForRender([
       { id: "u2", role: "user", text: "kirim file" },
-      {
-        id: "a2",
-        role: "assistant",
-        turn_id: "turn-e2",
-        text: "File sudah dibuat.",
-        error: "Delivery refused.",
-        error_code: "delivery_refused",
-        parts: [{ id: "speech:act-2", seq: 0, kind: "speech", role: "final", text: "File sudah dibuat." }],
-      },
+      asstMsg("a2", [ev.speech("act-2", "File sudah dibuat.")], {
+        turnId: "turn-e2", status: "failed",
+        extra: { error: "Delivery refused.", error_code: "delivery_refused" },
+      }),
     ]);
     wrap(<Chat />);
     expect(screen.getByTestId("chat-inline-error")).toHaveTextContent("Delivery notice");
@@ -368,35 +277,11 @@ describe("round 2 UI fixes", () => {
   it("dedupes a linked artifact card when chat.send_media delivers the same title", () => {
     resetStoreForRender([
       { id: "u1", role: "user", text: "simpan esai" },
-      {
-        id: "a1",
-        role: "assistant",
-        turn_id: "turn-t20",
-        text: "Selesai.",
-        duration_ms: 1000,
-        parts: [
-          { id: "speech:act-1", seq: 0, kind: "speech", role: "final", text: "Selesai." },
-          {
-            id: "artifact:essay",
-            seq: 1,
-            kind: "artifact",
-            artifact: { id: "essay", title: "Pendidikan di Indonesia", kind: "document" },
-          },
-          {
-            id: "media:1",
-            seq: 2,
-            kind: "media",
-            items: [{
-              kind: "document",
-              path: "esai.md",
-              filename: "esai.md",
-              mime_type: "text/markdown",
-              title: "Pendidikan di Indonesia",
-              presentation: "artifact",
-            }],
-          },
-        ],
-      },
+      asstMsg("a1", [
+        ev.speech("act-1", "Selesai."),
+        ev.artifact("essay", "Pendidikan di Indonesia"),
+        ev.media(1, [{ kind: "document", path: "esai.md", filename: "esai.md", mime_type: "text/markdown", title: "Pendidikan di Indonesia", presentation: "artifact" }]),
+      ]),
     ]);
     wrap(<Chat />);
     expect(screen.queryByTestId("linked-artifact-card")).toBeNull();
@@ -406,74 +291,33 @@ describe("round 2 UI fixes", () => {
   it("groups consecutive tool rows into one collapsible group", () => {
     resetStoreForRender([
       { id: "u1", role: "user", text: "riset" },
-      {
-        id: "a1",
-        role: "assistant",
-        turn_id: "turn-t21",
-        text: "Selesai.",
-        duration_ms: 1000,
-        parts: [
-          {
-            id: "tool:act-1",
-            seq: 0,
-            kind: "tool",
-            tool_call: { id: "act-1", name: "web.search", status: "done", args: { query: "berita" } },
-          },
-          {
-            id: "tool:act-2",
-            seq: 1,
-            kind: "tool",
-            tool_call: { id: "act-2", name: "workspace.run", status: "done", args: { command: "echo hi" } },
-          },
-          {
-            id: "tool:act-3",
-            seq: 2,
-            kind: "tool",
-            tool_call: { id: "act-3", name: "artifact.read", status: "failed", is_error: true },
-          },
-          { id: "speech:act-4", seq: 3, kind: "speech", role: "final", text: "Selesai." },
-        ],
-      },
+      asstMsg("a1", [
+        ev.tool("act-1", "web.search", "completed", { args: { query: "berita" } }),
+        ev.tool("act-2", "workspace.run", "completed", { args: { command: "echo hi" } }),
+        ev.tool("act-3", "artifact.read", "error", { is_error: true }),
+        ev.speech("act-4", "Selesai."),
+      ]),
     ]);
     wrap(<Chat />);
     const group = screen.getByTestId("turn-tool-group");
     expect(group).toHaveTextContent(/Tool activity/i);
-    expect(group).toHaveTextContent("3");
-    expect(group).toHaveTextContent(/Failed/i);
+    expect(group).toHaveTextContent("· 3");
+    expect(group).toHaveTextContent("2 ✓ · 1 ✕");
     expect(within(group).getAllByTestId("turn-tool-activity")).toHaveLength(3);
   });
 
   it("renders skill.read input and flattened skill content in the expanded card", () => {
     resetStoreForRender([
       { id: "u1", role: "user", text: "buat halaman" },
-      {
-        id: "a1",
-        role: "assistant",
-        turn_id: "turn-t22",
-        text: "Selesai.",
-        duration_ms: 1000,
-        parts: [
-          {
-            id: "tool:act-1",
-            seq: 0,
-            kind: "tool",
-            tool_call: {
-              id: "act-1",
-              name: "skill.read",
-              status: "done",
-              activity_label_i18n: { en: "Reading skill", id: "Membaca skill" },
-              completed_label_i18n: { en: "Read skill", id: "Membaca skill" },
-              args: { slug: "frontend-interactive" },
-              result: {
-                slug: "frontend-interactive",
-                name: "Interactive Frontend & Web Apps",
-                content: "# Interactive Frontend & Web Apps",
-              },
-            },
-          },
-          { id: "speech:act-2", seq: 1, kind: "speech", role: "final", text: "Selesai." },
-        ],
-      },
+      asstMsg("a1", [
+        ev.tool("act-1", "skill.read", "completed", {
+          label_i18n: { en: "Reading skill", id: "Membaca skill" },
+          completed_label_i18n: { en: "Read skill", id: "Membaca skill" },
+          args: { slug: "frontend-interactive" },
+          result: { slug: "frontend-interactive", name: "Interactive Frontend & Web Apps", content: "# Interactive Frontend & Web Apps" },
+        }),
+        ev.speech("act-2", "Selesai."),
+      ]),
     ]);
     wrap(<Chat />);
     const group = screen.getByTestId("turn-tool-group");
@@ -486,32 +330,30 @@ describe("round 2 UI fixes", () => {
 });
 
 describe("wave 7 live fixes", () => {
-  const tool = (n: number, status: string, extra: object = {}): TurnPart => ({
-    id: `tool:t${n}`, seq: n, kind: "tool", tool_call: { id: `t${n}`, name: "web.search", status, ...extra },
-  });
+  const tools = (states: ("completed" | "error")[]) => states.map((state, n) => ev.tool(`t${n}`, "web.search", state, state === "error" ? { is_error: true } : {}));
 
-  it("T33 shows count plus per-status breakdown", () => {
+  it("T33 shows count plus per-state breakdown, never the total as failed", () => {
     resetStoreForRender([
       { id: "u1", role: "user", text: "x" },
-      { id: "a1", role: "assistant", turn_id: "tt", text: "", duration_ms: 1, parts: [
-        tool(0, "done"), tool(1, "done"), tool(2, "done"), tool(3, "done"), tool(4, "done"), tool(5, "failed", { is_error: true }),
-      ] },
+      asstMsg("a1", tools(["completed", "completed", "completed", "completed", "completed", "error"])),
     ]);
     wrap(<Chat />);
     const group = screen.getByTestId("turn-tool-group");
     expect(group).toHaveTextContent("· 6");
-    expect(group).toHaveTextContent("5 Completed, 1 Failed");
+    expect(group).toHaveTextContent("5 ✓ · 1 ✕");
+    expect(group).not.toHaveTextContent("6 ✕");
   });
 
   it("T21 merges non-adjacent tool parts into one group at the first tool position", () => {
     resetStoreForRender([
       { id: "u1", role: "user", text: "x" },
-      { id: "a1", role: "assistant", turn_id: "tt", text: "A\n\nB", duration_ms: 1, parts: [
-        { id: "s0", seq: 0, kind: "speech", role: "opening", text: "A" },
-        tool(1, "done"),
-        { id: "s1", seq: 2, kind: "speech", role: "progress", text: "B" },
-        tool(3, "done"), tool(4, "done"),
-      ] },
+      asstMsg("a1", [
+        ev.speech("s0", "A", "opening"),
+        ev.tool("t1", "web.search", "completed"),
+        ev.speech("s1", "B", "progress"),
+        ev.tool("t3", "web.search", "completed"),
+        ev.tool("t4", "web.search", "completed"),
+      ]),
     ]);
     wrap(<Chat />);
     expect(screen.getAllByTestId("turn-tool-group")).toHaveLength(1);
@@ -519,15 +361,15 @@ describe("wave 7 live fixes", () => {
   });
 
   it("T34 keeps a Waiting indicator with elapsed time while parked on a background job", () => {
+    const now = Date.now();
     resetStoreForRender([
       { id: "u1", role: "user", text: "x" },
-      { id: "a1", role: "assistant", turn_id: "tt", text: "A", pending: false, phase: "waiting_background",
-        started_at: new Date(Date.now() - 200_000).toISOString(),
-        waiting_since: new Date(Date.now() - 72_000).toISOString(),
-        parts: [
-          { id: "s0", seq: 0, kind: "speech", role: "opening", text: "A" },
-          { id: "sum", seq: 1, kind: "summary", text: "did things" },
-        ] },
+      asstMsg("a1", [ev.speech("s0", "A", "opening"), ev.job("j1", "running", { command: "sleep 99" })], {
+        status: "requires_action",
+        reason: "background_job",
+        activity: { kind: "waiting", label_key: "activity.waiting_background", since_ms: now - 72_000, last_event_ms: now - 72_000 },
+        extra: { started_at: new Date(now - 200_000).toISOString() },
+      }),
     ]);
     wrap(<Chat />);
     const status = screen.getByTestId("ordered-turn-status");
@@ -538,11 +380,11 @@ describe("wave 7 live fixes", () => {
   it("T30 two consecutive question parts render with answered state", () => {
     resetStoreForRender([
       { id: "u1", role: "user", text: "x" },
-      { id: "a1", role: "assistant", turn_id: "tt", text: "A", pending: true, phase: "waiting_for_question", parts: [
-        { id: "s0", seq: 0, kind: "speech", role: "opening", text: "A" },
-        { id: "question:ix-1", seq: 1, kind: "question", question: { id: "ix-1", header: "", options: [], question: "Format apa?", answered: true, answers: ["ringkasan"] } },
-        { id: "question:ix-2", seq: 2, kind: "question", question: { id: "ix-2", header: "", options: [], question: "Isi catatan rapat" } },
-      ] },
+      asstMsg("a1", [
+        ev.speech("s0", "A", "opening"),
+        ev.question({ id: "ix-1", header: "", question: "Format apa?", answers: ["ringkasan"] }, "answered"),
+        ev.question({ id: "ix-2", header: "", question: "Isi catatan rapat" }),
+      ], { status: "requires_action", reason: "question" }),
     ]);
     wrap(<Chat />);
     const cards = screen.getAllByTestId("turn-question-card");
@@ -553,18 +395,23 @@ describe("wave 7 live fixes", () => {
 });
 
 describe("T30 store question sync", () => {
-  it("replyQuestion marks the ordered question part answered live", async () => {
-    const q = { id: "ix-1", header: "", options: [], question: "Format?" };
+  it("replyQuestion re-attaches the same turn by cursor only when no stream is open; the part flips via the stream", async () => {
     resetStoreForRender([
-      { id: "a1", role: "assistant", turn_id: "tt", text: "", pending: false, phase: "waiting_for_question",
-        parts: [{ id: "question:ix-1", seq: 0, kind: "question", question: q }], questions: [q] },
+      asstMsg("a1", [ev.question({ id: "ix-1", header: "", question: "Format?" })], { status: "requires_action", reason: "question" }),
     ]);
     const { api } = await import("../api/client");
-    vi.spyOn(api, "replyQuestion").mockResolvedValue(undefined);
+    vi.spyOn(api, "replyQuestion").mockResolvedValue({ turn_id: "tt", place: "web:recent" });
+    vi.spyOn(api, "getActiveTurns").mockResolvedValue([{ turn_id: "tt", soul_id: "soul", place: "web:recent", started_at_ms: 1, status: "running" }]);
+    const streamTurn = vi.spyOn(api, "streamTurn").mockImplementation(async function* () {
+      yield* frames("tt", [ev.question({ id: "ix-1", header: "", question: "Format?", answers: ["ringkasan"] }, "answered"), ev.status("running"), ev.speech("s", "ok"), ev.status("completed")], 4);
+    });
     await useStore.getState().replyQuestion("a1", "ix-1", ["ringkasan"]);
-    const part = useStore.getState().messages[0].parts?.[0];
-    expect(part?.kind === "question" && part.question.answered).toBe(true);
-    expect(useStore.getState().messages[0].phase).toBe("waiting_model");
+    await vi.waitFor(() => expect(streamTurn).toHaveBeenCalledTimes(1));
+    const part = useStore.getState().messages[0].parts?.find((p) => p.kind === "question");
+    await vi.waitFor(() => expect(useStore.getState().messages[0].status).toBe("completed"));
+    expect(part?.kind).toBe("question");
+    const settled = useStore.getState().messages[0].parts?.find((p) => p.kind === "question");
+    expect(settled?.kind === "question" && settled.state).toBe("answered");
   });
 });
 
@@ -578,9 +425,7 @@ describe("UI pass 1 (uiux-audit U4/U5/U8-U10/U15, pinned tasks)", () => {
   it("pins the active turn's task list above the composer and collapses it to one line", () => {
     resetStoreForRender([
       { id: "u1", role: "user", text: "go" },
-      { id: "a1", role: "assistant", turn_id: "tt", text: "", pending: true, parts: [
-        { id: "tasks", seq: 0, kind: "tasks", tasks },
-      ] },
+      asstMsg("a1", [ev.tasks(tasks)], { status: "running" }),
     ]);
     wrap(<Chat />);
     expect(screen.queryByTestId("turn-task-list")).not.toBeInTheDocument();
@@ -599,9 +444,7 @@ describe("UI pass 1 (uiux-audit U4/U5/U8-U10/U15, pinned tasks)", () => {
   it("keeps the task list in history after the turn and marks unfinished tasks Stopped on failure (U4)", () => {
     resetStoreForRender([
       { id: "u1", role: "user", text: "go" },
-      { id: "a1", role: "assistant", turn_id: "tt", text: "", exit_reason: "error", error: "Provider failed", parts: [
-        { id: "tasks", seq: 0, kind: "tasks", tasks },
-      ] },
+      asstMsg("a1", [ev.tasks(tasks)], { status: "failed", extra: { error: "Provider failed" } }),
     ]);
     wrap(<Chat />);
     expect(screen.queryByTestId("pinned-task-list")).not.toBeInTheDocument();
@@ -613,11 +456,11 @@ describe("UI pass 1 (uiux-audit U4/U5/U8-U10/U15, pinned tasks)", () => {
   it("hides the Ask tool row, shows status icons instead of Completed text and expands only rows with details (U5/U8/U9)", () => {
     resetStoreForRender([
       { id: "u1", role: "user", text: "go" },
-      { id: "a1", role: "assistant", turn_id: "tt", text: "", exit_reason: "stop", parts: [
-        { id: "tool:ix", seq: 0, kind: "tool", tool_call: { id: "ix", name: "system.interaction_request", status: "done", result: "asked" } },
-        { id: "tool:a", seq: 1, kind: "tool", tool_call: { id: "a", name: "workspace.list_dir", status: "done" } },
-        { id: "tool:b", seq: 2, kind: "tool", tool_call: { id: "b", name: "workspace.run", is_error: true, args: { command: "ls" } } },
-      ] },
+      asstMsg("a1", [
+        ev.tool("ix", "system.interaction_request", "completed", { result: "asked" }),
+        ev.tool("a", "workspace.list_dir", "completed"),
+        ev.tool("b", "workspace.run", "error", { is_error: true, args: { command: "ls" } }),
+      ]),
     ]);
     wrap(<Chat />);
     const group = screen.getByTestId("turn-tool-group");
@@ -633,9 +476,7 @@ describe("UI pass 1 (uiux-audit U4/U5/U8-U10/U15, pinned tasks)", () => {
     const long = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n");
     resetStoreForRender([
       { id: "u1", role: "user", text: "go" },
-      { id: "a1", role: "assistant", turn_id: "tt", text: "", exit_reason: "stop", parts: [
-        { id: "tool:s", seq: 0, kind: "tool", tool_call: { id: "s", name: "skill.read", status: "done", result: long } },
-      ] },
+      asstMsg("a1", [ev.tool("s", "skill.read", "completed", { result: long })]),
     ]);
     wrap(<Chat />);
     const row = screen.getByTestId("turn-tool-activity");
@@ -649,8 +490,7 @@ describe("UI pass 1 (uiux-audit U4/U5/U8-U10/U15, pinned tasks)", () => {
   it("groups source chips with the answer, before the error card (U15)", () => {
     resetStoreForRender([
       { id: "u1", role: "user", text: "go" },
-      { id: "a1", role: "assistant", turn_id: "tt", text: "Answer", sources: ["github.com"], exit_reason: "error", error: "Provider failed",
-        parts: [{ id: "speech:1", seq: 0, kind: "speech", role: "final", text: "Answer" }] },
+      asstMsg("a1", [ev.speech("1", "Answer")], { status: "failed", extra: { sources: ["github.com"], error: "Provider failed" } }),
     ]);
     wrap(<Chat />);
     const pills = screen.getByTestId("source-pills");

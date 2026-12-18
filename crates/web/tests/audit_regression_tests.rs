@@ -17,9 +17,9 @@ use monoharness_reason::{ProviderFailureClass, ScriptedModelProvider, ScriptedRe
 use serde_json::{Value, json};
 
 use common::{
-    Env, boot_from_toml, boot_on_dir_with, call_with_headers, json_req,
+    Env, LiveSse, boot_from_toml, boot_on_dir_with, call_with_headers, json_req,
     ollama_config as base_ollama_config, register_fake_workspace_body,
-    serve_fake as common_serve_fake,
+    serve_fake as common_serve_fake, terminal_status,
 };
 
 const CHAT_REPLY: &str = r#"{"model":"m","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
@@ -285,8 +285,12 @@ async fn web_soul_chat_streams_scripted_reply() {
     let (status, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("hello from web"), "{body}");
-    assert!(body.contains("event: done"), "{body}");
-    assert!(!body.contains("event: error"), "{body}");
+    assert_eq!(
+        terminal_status(&body).as_deref(),
+        Some("completed"),
+        "{body}"
+    );
+    assert!(!body.contains("\"level\":\"error\""), "{body}");
 
     // Mis-addressed reply (model echoes cli:terminal from prompt examples):
     // still delivered to the originating web:soul turn.
@@ -300,8 +304,12 @@ async fn web_soul_chat_streams_scripted_reply() {
     let (status, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("misaddressed hello"), "{body}");
-    assert!(body.contains("event: done"), "{body}");
-    assert!(!body.contains("event: error"), "{body}");
+    assert_eq!(
+        terminal_status(&body).as_deref(),
+        Some("completed"),
+        "{body}"
+    );
+    assert!(!body.contains("\"level\":\"error\""), "{body}");
 
     // History resolves the mis-addressed act to the web:soul conversation.
     let r = json_req(
@@ -333,17 +341,21 @@ async fn web_chat_ordered_turn_parts_and_history_identity() {
     );
     let (status, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains("event: turn_started"), "{body}");
-    assert!(body.contains("\"type\":\"turn_part\""), "{body}");
+    assert!(body.contains("event: turn.status"), "{body}");
+    assert!(body.contains("\"type\":\"part.upsert\""), "{body}");
     assert!(body.contains("\"kind\":\"speech\""), "{body}");
     assert!(body.contains("\"role\":\"final\""), "{body}");
-    assert!(body.contains("\"exit_reason\":\"stop\""), "{body}");
     assert_eq!(
-        body.matches("event: done").count(),
-        1,
-        "exactly one terminal done event: {body}"
+        terminal_status(&body).as_deref(),
+        Some("completed"),
+        "{body}"
     );
-    assert!(!body.contains("event: error"), "{body}");
+    assert_eq!(
+        body.matches("\"status\":\"completed\"").count(),
+        1,
+        "exactly one terminal status event: {body}"
+    );
+    assert!(!body.contains("\"level\":\"error\""), "{body}");
 
     let r = json_req(
         "GET",
@@ -368,8 +380,14 @@ async fn web_chat_ordered_turn_parts_and_history_identity() {
             .is_some_and(|t| t.starts_with("turn-")),
         "assistant message must carry the turn id: {body}"
     );
-    let parts = assistants[0]["parts"].as_array().expect("parts");
+    let parts: Vec<&Value> = assistants[0]["parts"]
+        .as_array()
+        .expect("parts")
+        .iter()
+        .filter(|p| p["kind"] != "metrics")
+        .collect();
     assert_eq!(parts.len(), 1, "{body}");
+    assert_eq!(assistants[0]["status"], "completed", "{body}");
     assert_eq!(parts[0]["kind"], "speech");
     assert_eq!(parts[0]["role"], "final");
     assert_eq!(parts[0]["text"], "hello ordered");
@@ -417,13 +435,17 @@ async fn web_chat_working_memory_update_emits_task_card_part() {
     );
     let (status, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains("\"type\":\"turn_part\""), "{body}");
+    assert!(body.contains("\"type\":\"part.upsert\""), "{body}");
     assert!(body.contains("\"kind\":\"tasks\""), "{body}");
     assert!(body.contains("Tulis laporan"), "{body}");
     assert!(body.contains("\"kind\":\"speech\""), "{body}");
     assert!(body.contains("\"role\":\"final\""), "{body}");
-    assert!(body.contains("\"exit_reason\":\"stop\""), "{body}");
-    assert!(!body.contains("event: error"), "{body}");
+    assert_eq!(
+        terminal_status(&body).as_deref(),
+        Some("completed"),
+        "{body}"
+    );
+    assert!(!body.contains("\"level\":\"error\""), "{body}");
 
     let r = json_req(
         "GET",
@@ -520,8 +542,12 @@ async fn web_chat_speak_with_pending_plan_update_is_not_empty_reply() {
     let (status, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(!body.contains("empty_reply"), "{body}");
-    assert!(!body.contains("event: error"), "{body}");
-    assert!(body.contains("\"exit_reason\":\"stop\""), "{body}");
+    assert!(!body.contains("\"level\":\"error\""), "{body}");
+    assert_eq!(
+        terminal_status(&body).as_deref(),
+        Some("completed"),
+        "{body}"
+    );
     assert!(body.contains("Riset selesai."), "{body}");
     let final_speeches = body.matches("\"role\":\"final\"").count();
     assert_eq!(final_speeches, 1, "exactly one final speech: {body}");
@@ -546,13 +572,13 @@ async fn web_chat_failure_emits_structured_error_and_runlog() {
     );
     let (status, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains("event: error"), "{body}");
+    assert!(body.contains("\"level\":\"error\""), "{body}");
     assert!(body.contains("\"code\":\"rate_limited\""), "{body}");
     assert!(body.contains("\"upstream_status\":429"), "{body}");
-    assert!(body.contains("\"user_message\""), "{body}");
-    assert!(body.contains("\"technical_detail\""), "{body}");
+    assert!(body.contains("\"message\""), "{body}");
+    assert!(body.contains("\"detail\""), "{body}");
     assert!(body.contains("429"), "{body}");
-    assert!(body.contains("event: done"), "{body}");
+    assert_eq!(terminal_status(&body).as_deref(), Some("failed"), "{body}");
 
     // The failure is recorded in the runlog backing System & Status.
     let entries = env.state.owner.runlog().snapshot();
@@ -604,8 +630,12 @@ async fn web_chat_slow_model_reply_streams_on_same_turn_without_leak() {
     );
     assert!(body.contains("slow answer one"), "{body}");
     assert!(!body.contains("slow answer two"), "{body}");
-    assert!(!body.contains("event: error"), "{body}");
-    assert!(body.contains("event: done"), "{body}");
+    assert!(!body.contains("\"level\":\"error\""), "{body}");
+    assert_eq!(
+        terminal_status(&body).as_deref(),
+        Some("completed"),
+        "{body}"
+    );
 
     // Second turn gets its own reply only — no cross-turn misattribution.
     let r = json_req(
@@ -618,8 +648,12 @@ async fn web_chat_slow_model_reply_streams_on_same_turn_without_leak() {
     let (status, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("slow answer two"), "{body}");
-    assert!(!body.contains("event: error"), "{body}");
-    assert!(body.contains("event: done"), "{body}");
+    assert!(!body.contains("\"level\":\"error\""), "{body}");
+    assert_eq!(
+        terminal_status(&body).as_deref(),
+        Some("completed"),
+        "{body}"
+    );
     drop(env.rt);
 }
 
@@ -851,7 +885,6 @@ async fn active_turns_and_reattach_stream_replay_running_and_tombstone() {
     assert_eq!(turns.len(), 1, "{body}");
     assert_eq!(turns[0]["turn_id"], json!(turn_id));
     assert_eq!(turns[0]["status"], json!("running"));
-    assert_eq!(turns[0]["draft_text"], json!("Partial reply"));
 
     // Finish turn (keeps 60s tombstone so re-attach replays snapshot + done).
     env.state.turns.publish(
@@ -871,7 +904,7 @@ async fn active_turns_and_reattach_stream_replay_running_and_tombstone() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("Partial reply"), "{body}");
     assert!(body.contains("Checking steps"), "{body}");
-    assert!(body.contains("event: done"), "{body}");
+    assert!(body.contains("\"status\":\"completed\""), "{body}");
     drop(env.rt);
 }
 
@@ -1256,14 +1289,16 @@ async fn web_chat_interaction_question_card_parks_and_resumes_same_turn() {
         &env,
         true,
     );
-    let (status, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        body.contains("\"exit_reason\":\"waiting_for_question\""),
-        "stream must close with waiting_for_question: {body}"
-    );
-    assert!(!body.contains("event: done"), "{body}");
-    assert!(body.contains("Mau dibuatkan apa?"), "{body}");
+    let live = LiveSse::open(&env.app, r).await;
+    assert_eq!(live.status, StatusCode::OK);
+    let body = live
+        .wait_for("parked question", |b| {
+            b.contains("\"status\":\"requires_action\"") && b.contains("Mau dibuatkan apa?")
+        })
+        .await;
+    assert!(body.contains("\"reason\":\"question\""), "{body}");
+    assert!(!live.finished(), "a parked turn keeps its stream open");
+    assert_eq!(terminal_status(&body), Some("requires_action".to_owned()));
     assert!(body.contains("laporan"), "{body}");
     let turn_id = body
         .lines()
@@ -1335,18 +1370,16 @@ async fn web_chat_interaction_question_card_parks_and_resumes_same_turn() {
         "answered interaction must not remain open: {qafter}"
     );
 
-    let (st, sbody) = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        call(
-            &env.app,
-            json_req("GET", &stream_url, &json!({}), &env, false),
-        ),
-    )
-    .await
-    .expect("resumed stream finishes");
-    assert_eq!(st, StatusCode::OK, "{sbody}");
+    // The same open stream resumes and finishes; no second stream is needed.
+    assert!(stream_url.contains(&turn_id));
+    let sbody = live
+        .wait_for("resumed completion", |b| {
+            terminal_status(b).as_deref() == Some("completed")
+        })
+        .await;
     assert!(sbody.contains("Baik, saya buat laporan."), "{sbody}");
-    assert!(sbody.contains("event: done"), "{sbody}");
+    assert!(sbody.contains("\"state\":\"answered\""), "{sbody}");
+    assert!(sbody.matches("\"turn.status\"").count() >= 3, "{sbody}");
 
     let (st, mbody) = call(
         &env.app,
@@ -1415,5 +1448,258 @@ async fn sessions_create_uses_unique_places_and_hides_empty_duplicates() {
         0,
         "empty untitled sessions must not appear as duplicate New chat rows: {body}"
     );
+    drop(env.rt);
+}
+
+fn frames_of(body: &str) -> Vec<(Vec<String>, Value)> {
+    body.split("\n\n")
+        .filter_map(|block| {
+            let lines: Vec<String> = block.lines().map(ToOwned::to_owned).collect();
+            let data = lines.iter().find_map(|l| l.strip_prefix("data: "))?;
+            Some((lines.clone(), serde_json::from_str::<Value>(data).ok()?))
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn sse_event_sets_id_for_durable_only_and_reattach_folds_to_the_same_view() {
+    let provider = Arc::new(ScriptedModelProvider::new());
+    provider.push(speak_reply("web:soul", "hello cursor"));
+    let env = boot_scripted(provider).await;
+    let (status, _, body) = call_with_headers(
+        &env.app,
+        json_req(
+            "POST",
+            "/api/sessions/web:soul/chat",
+            &json!({ "text": "say hello" }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let frames = frames_of(&body);
+    assert!(!frames.is_empty(), "{body}");
+    let mut last_seq = 0;
+    for (lines, data) in &frames {
+        let ty = data["ev"]["type"].as_str().expect("type");
+        assert_eq!(data["v"], json!(2));
+        let has_id = lines.iter().any(|l| l.starts_with("id: "));
+        let durable = ty == "turn.status" || ty == "part.upsert";
+        assert_eq!(has_id, durable, "id: only on durable frames ({ty})");
+        if durable {
+            let seq = data["seq"].as_u64().expect("seq");
+            assert_eq!(seq, last_seq + 1, "durable seq is dense and monotonic");
+            last_seq = seq;
+        }
+    }
+    let turn_id = frames[0].1["turn_id"].as_str().expect("turn_id").to_owned();
+    // Positions are fixed by each id's first upsert; later upserts replace in place.
+    let mut live_ids: Vec<String> = Vec::new();
+    for (_, d) in frames
+        .iter()
+        .filter(|(_, d)| d["ev"]["type"] == "part.upsert")
+    {
+        let id = d["ev"]["part"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if !live_ids.contains(&id) {
+            live_ids.push(id);
+        }
+    }
+
+    // Reattach with a cursor inside the buffer replays exactly the durable tail.
+    let (_, _, tail) = call_with_headers(
+        &env.app,
+        json_req(
+            "GET",
+            &format!("/api/turns/{turn_id}/stream?after=1"),
+            &json!({}),
+            &env,
+            false,
+        ),
+    )
+    .await;
+    let tail_seqs: Vec<u64> = frames_of(&tail)
+        .iter()
+        .filter_map(|(_, d)| d["seq"].as_u64())
+        .collect();
+    assert_eq!(tail_seqs, (2..=last_seq).collect::<Vec<_>>(), "{tail}");
+
+    // Reattach without a cursor sends one resync that folds to the same parts as the live stream.
+    let (_, _, resync) = call_with_headers(
+        &env.app,
+        json_req(
+            "GET",
+            &format!("/api/turns/{turn_id}/stream"),
+            &json!({}),
+            &env,
+            false,
+        ),
+    )
+    .await;
+    let frames = frames_of(&resync);
+    assert_eq!(frames.len(), 1, "{resync}");
+    assert_eq!(frames[0].1["ev"]["type"], json!("resync"));
+    assert_eq!(frames[0].1["ev"]["status"], json!("completed"));
+    let resynced: Vec<String> = frames[0].1["ev"]["parts"]
+        .as_array()
+        .expect("parts")
+        .iter()
+        .map(|p| p["id"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(resynced, live_ids);
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn messages_include_parts_for_running_turn() {
+    use monoharness_web::turn_fold::{PartBody, PartStatus, QuestionState};
+    use monoharness_web::turn_registry::TurnEvent;
+    use monoharness_web::working_context::TurnQuestionItem;
+    let env = boot().await;
+    let (turn_id, _rx) = env.state.turns.start_turn_with_prompt(
+        "soul".to_owned(),
+        "web:soul:running".to_owned(),
+        1_700_000_000_000,
+        None,
+        "ask me twice".to_owned(),
+    );
+    let question = |id: &str| {
+        TurnEvent::Part(monoharness_web::turn_fold::Part::new(
+            format!("question:{id}"),
+            PartStatus::Running,
+            PartBody::Question {
+                question: TurnQuestionItem {
+                    id: id.to_owned(),
+                    header: "h".to_owned(),
+                    question: format!("{id}?"),
+                    options: Vec::new(),
+                    multiple: false,
+                    custom: true,
+                    answered: false,
+                    dismissed: false,
+                    answers: None,
+                },
+                state: QuestionState::Pending,
+            },
+        ))
+    };
+    env.state
+        .turns
+        .publish(&turn_id, question("q1"), 1_700_000_000_100);
+    env.state.turns.publish(
+        &turn_id,
+        TurnEvent::QuestionResolved {
+            id: "q1".into(),
+            dismissed: false,
+            answers: Some(vec!["a".into()]),
+        },
+        1_700_000_000_200,
+    );
+    env.state
+        .turns
+        .publish(&turn_id, question("q2"), 1_700_000_000_300);
+    let (status, _, body) = call_with_headers(
+        &env.app,
+        json_req(
+            "GET",
+            "/api/sessions/web:soul:running/messages",
+            &json!({}),
+            &env,
+            false,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    let assistant = v["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .expect("assistant message for the running turn");
+    assert_eq!(assistant["status"], json!("requires_action"));
+    assert_eq!(assistant["turn_id"], json!(turn_id));
+    let questions: Vec<&Value> = assistant["parts"]
+        .as_array()
+        .expect("parts")
+        .iter()
+        .filter(|p| p["kind"] == "question")
+        .collect();
+    assert_eq!(questions.len(), 2, "both Ask cards: {body}");
+    assert_eq!(questions[0]["state"], json!("answered"));
+    assert_eq!(questions[1]["state"], json!("pending"));
+    drop(env.rt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn turn_metrics_export_ndjson_since() {
+    use monoharness_web::turn_registry::{ModelCallSample, TurnEvent};
+    let env = boot().await;
+    for (i, place) in ["web:soul:m1", "web:soul:m2"].iter().enumerate() {
+        let t0 = 1_700_000_000_000 + (i as u64) * 10_000;
+        let (turn_id, _rx) = env.state.turns.start_turn_with_prompt(
+            "soul".to_owned(),
+            (*place).to_owned(),
+            t0,
+            None,
+            "p".to_owned(),
+        );
+        env.state.turns.publish(
+            &turn_id,
+            TurnEvent::ModelCall(ModelCallSample {
+                input_tokens: Some(100),
+                cached_tokens: Some(60),
+                output_tokens: Some(10),
+                latency_ms: 50,
+                model_alias: "alpha".to_owned(),
+                provider_route: "custom".to_owned(),
+                ..ModelCallSample::default()
+            }),
+            t0 + 100,
+        );
+        env.state
+            .turns
+            .publish(&turn_id, TurnEvent::Done { ok: true }, t0 + 500);
+    }
+    let get = |q: &str| {
+        json_req(
+            "GET",
+            &format!("/api/turns/metrics{q}"),
+            &json!({}),
+            &env,
+            false,
+        )
+    };
+    let (status, headers, body) = call_with_headers(&env.app, get("?since=1700000000000")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(headers["content-type"], "application/x-ndjson");
+    let lines: Vec<Value> = body
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid json line"))
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert!(
+        lines[0]["finished_at"].as_u64() < lines[1]["finished_at"].as_u64(),
+        "ordered by finish"
+    );
+    assert_eq!(lines[0]["metrics"]["model_calls"], json!(1));
+    assert_eq!(lines[0]["metrics"]["cached_input_tokens"], json!(60));
+    assert_eq!(lines[0]["metrics"]["cost_usd"], Value::Null);
+    assert_eq!(lines[0]["status"], json!("completed"));
+    // `since` after the first finish keeps only the second turn.
+    let (_, _, later) = call_with_headers(&env.app, get("?since=1700000010000")).await;
+    assert_eq!(later.lines().count(), 1);
+    // Anonymous callers get nothing: the export is owner-only like the rest of /api.
+    let anon = axum::http::Request::builder()
+        .method("GET")
+        .uri("/api/turns/metrics?since=0")
+        .header("host", "127.0.0.1:4173")
+        .body(Body::empty())
+        .expect("request");
+    let (anon_status, _, _) = call_with_headers(&env.app, anon).await;
+    assert_eq!(anon_status, StatusCode::UNAUTHORIZED);
     drop(env.rt);
 }

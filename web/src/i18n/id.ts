@@ -407,6 +407,8 @@ export const id: Dictionary = {
   loadingChats: "Memuat chat…",
   phaseReasoning: "Menalar…",
   phaseToolCall: "Menjalankan {tool}…",
+  statusStalled: "Masih bekerja, menunggu model…",
+  phaseRetryOf: "Mencoba ulang ({n}/{max})…",
   phaseRetry: "Mencoba ulang (#{n})…",
   phaseWaitingModel: "Menunggu model…",
   deleteChatTitle: "Hapus chat?",

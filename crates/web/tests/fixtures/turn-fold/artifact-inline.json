@@ -1,0 +1,183 @@
+{
+  "envelopes": [
+    {
+      "ev": {
+        "status": "running",
+        "type": "turn.status"
+      },
+      "seq": 1,
+      "ts": 1010,
+      "turn_id": "turn-artifact-inline",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "call_id": "w1",
+          "id": "tool:w1",
+          "kind": "tool",
+          "name": "artifact.write",
+          "seq": 0,
+          "state": "running",
+          "status": "running",
+          "step": 1,
+          "t0": 1010
+        },
+        "type": "part.upsert"
+      },
+      "seq": 2,
+      "ts": 1020,
+      "turn_id": "turn-artifact-inline",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "artifact_id": "art-1",
+          "artifact_kind": "html",
+          "id": "artifact:art-1",
+          "inline": {
+            "eligible": true,
+            "mime": "text/html"
+          },
+          "kind": "artifact",
+          "seq": 0,
+          "status": "done",
+          "step": 1,
+          "t0": 1020,
+          "t1": 1025,
+          "title": "Dashboard",
+          "version": 1
+        },
+        "type": "part.upsert"
+      },
+      "seq": 3,
+      "ts": 1030,
+      "turn_id": "turn-artifact-inline",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "call_id": "w1",
+          "id": "tool:w1",
+          "kind": "tool",
+          "name": "artifact.write",
+          "seq": 0,
+          "state": "completed",
+          "status": "done",
+          "step": 1,
+          "t0": 1030,
+          "t1": 1035
+        },
+        "type": "part.upsert"
+      },
+      "seq": 4,
+      "ts": 1040,
+      "turn_id": "turn-artifact-inline",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "artifact_id": "art-1",
+          "artifact_kind": "html",
+          "id": "artifact:art-1",
+          "inline": {
+            "eligible": true,
+            "mime": "text/html"
+          },
+          "kind": "artifact",
+          "seq": 0,
+          "status": "done",
+          "step": 1,
+          "t0": 1040,
+          "t1": 1045,
+          "title": "Dashboard",
+          "version": 2
+        },
+        "type": "part.upsert"
+      },
+      "seq": 5,
+      "ts": 1050,
+      "turn_id": "turn-artifact-inline",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "id": "speech:w4",
+          "kind": "speech",
+          "role": "final",
+          "seq": 0,
+          "status": "done",
+          "step": 1,
+          "t0": 1050,
+          "t1": 1055,
+          "text": "Dashboard ready."
+        },
+        "type": "part.upsert"
+      },
+      "seq": 6,
+      "ts": 1060,
+      "turn_id": "turn-artifact-inline",
+      "v": 2
+    },
+    {
+      "ev": {
+        "status": "completed",
+        "type": "turn.status"
+      },
+      "seq": 7,
+      "ts": 1070,
+      "turn_id": "turn-artifact-inline",
+      "v": 2
+    }
+  ],
+  "expected_view": {
+    "status": "completed",
+    "parts": [
+      {
+        "id": "tool:w1",
+        "seq": 2,
+        "step": 1,
+        "status": "done",
+        "t0": 1030,
+        "t1": 1035,
+        "kind": "tool",
+        "call_id": "w1",
+        "name": "artifact.write",
+        "state": "completed"
+      },
+      {
+        "id": "artifact:art-1",
+        "seq": 3,
+        "step": 1,
+        "status": "done",
+        "t0": 1040,
+        "t1": 1045,
+        "kind": "artifact",
+        "artifact_id": "art-1",
+        "title": "Dashboard",
+        "artifact_kind": "html",
+        "version": 2,
+        "inline": {
+          "mime": "text/html",
+          "eligible": true
+        }
+      },
+      {
+        "id": "speech:w4",
+        "seq": 6,
+        "step": 1,
+        "status": "done",
+        "t0": 1050,
+        "t1": 1055,
+        "kind": "speech",
+        "role": "final",
+        "text": "Dashboard ready."
+      }
+    ],
+    "last_seq": 7
+  }
+}

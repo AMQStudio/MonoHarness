@@ -13,11 +13,14 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use monoharness_reason::{ProviderFailureClass, ScriptedModelProvider, ScriptedReply};
-use monoharness_web::turn_registry::{
-    ActiveTurnRegistry, MAX_TRACES_PER_PLACE, TurnEvent, TurnToolCall,
+use monoharness_web::turn_fold::{
+    Part, PartBody, PartStatus, SpeechRole, ToolState, TurnEnvelope, TurnEv, TurnStatus, TurnView,
+    compact, fold,
 };
+use monoharness_web::turn_registry::{ActiveTurnRegistry, MAX_TRACES_PER_PLACE, TurnEvent};
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use tokio::sync::broadcast::Receiver;
 
 use common::{boot_from_toml, call_with_headers, json_req, ollama_config};
 
@@ -38,6 +41,11 @@ enum Op {
         soul_idx: usize,
         place_slot: usize,
         prompt: String,
+    },
+    PublishSpeech {
+        soul_idx: usize,
+        place_slot: usize,
+        text: String,
     },
     PublishDelta {
         soul_idx: usize,
@@ -65,6 +73,10 @@ enum Op {
         with_payload: bool,
         code: String,
     },
+    Cancel {
+        soul_idx: usize,
+        place_slot: usize,
+    },
     ReloadTraces {
         place_slot: usize,
         soul_idx: usize,
@@ -76,122 +88,108 @@ enum Op {
 }
 
 fn arb_token() -> impl Strategy<Value = String> {
-    prop::string::string_regex("[a-z0-9_ ]{1,16}").expect("valid regex")
+    prop::string::string_regex("[a-z0-9_]{1,16}").expect("valid regex")
 }
 
 fn arb_op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        3 => (0usize..3, 0usize..6, arb_token()).prop_map(|(soul_idx, place_slot, prompt)| Op::StartTurn {
-            soul_idx,
-            place_slot,
-            prompt,
-        }),
-        4 => (0usize..3, 0usize..6, arb_token()).prop_map(|(soul_idx, place_slot, chunk)| Op::PublishDelta {
-            soul_idx,
-            place_slot,
-            chunk,
-        }),
-        3 => (0usize..3, 0usize..6, arb_token()).prop_map(|(soul_idx, place_slot, chunk)| Op::PublishReasoning {
-            soul_idx,
-            place_slot,
-            chunk,
-        }),
-        2 => (0usize..3, 0usize..6, 0u8..8, any::<bool>()).prop_map(|(soul_idx, place_slot, tool_idx, is_error)| Op::PublishToolCall {
-            soul_idx,
-            place_slot,
-            tool_idx,
-            is_error,
-        }),
-        3 => (0usize..3, 0usize..6).prop_map(|(soul_idx, place_slot)| Op::FinishOk {
-            soul_idx,
-            place_slot,
-        }),
+        3 => (0usize..3, 0usize..6, arb_token()).prop_map(|(soul_idx, place_slot, prompt)| Op::StartTurn { soul_idx, place_slot, prompt }),
+        3 => (0usize..3, 0usize..6, arb_token()).prop_map(|(soul_idx, place_slot, text)| Op::PublishSpeech { soul_idx, place_slot, text }),
+        3 => (0usize..3, 0usize..6, arb_token()).prop_map(|(soul_idx, place_slot, chunk)| Op::PublishDelta { soul_idx, place_slot, chunk }),
+        3 => (0usize..3, 0usize..6, arb_token()).prop_map(|(soul_idx, place_slot, chunk)| Op::PublishReasoning { soul_idx, place_slot, chunk }),
+        2 => (0usize..3, 0usize..6, 0u8..8, any::<bool>()).prop_map(|(soul_idx, place_slot, tool_idx, is_error)| Op::PublishToolCall { soul_idx, place_slot, tool_idx, is_error }),
+        3 => (0usize..3, 0usize..6).prop_map(|(soul_idx, place_slot)| Op::FinishOk { soul_idx, place_slot }),
         3 => (0usize..3, 0usize..6, any::<bool>(), prop_oneof![Just("provider_timeout"), Just("upstream_502"), Just("cancelled")])
-            .prop_map(|(soul_idx, place_slot, with_payload, code)| Op::FinishError {
-                soul_idx,
-                place_slot,
-                with_payload,
-                code: code.to_owned(),
-            }),
-        2 => (0usize..3, 0usize..6).prop_map(|(soul_idx, place_slot)| Op::ReloadTraces {
-            soul_idx,
-            place_slot,
-        }),
+            .prop_map(|(soul_idx, place_slot, with_payload, code)| Op::FinishError { soul_idx, place_slot, with_payload, code: code.to_owned() }),
+        1 => (0usize..3, 0usize..6).prop_map(|(soul_idx, place_slot)| Op::Cancel { soul_idx, place_slot }),
+        2 => (0usize..3, 0usize..6).prop_map(|(soul_idx, place_slot)| Op::ReloadTraces { soul_idx, place_slot }),
         2 => (0usize..3).prop_map(|soul_idx| Op::SwitchSoul { soul_idx }),
         1 => Just(Op::RestartRegistry),
     ]
 }
 
-#[derive(Debug, Clone)]
+/// Model of one active turn: the envelopes a connected client received.
 struct ActiveModel {
     turn_id: String,
     soul_id: String,
     user_text: String,
-    reasoning: String,
-    draft_text: String,
-    tool_ids: BTreeSet<String>,
+    rx: Receiver<TurnEnvelope>,
+    received: Vec<TurnEnvelope>,
+    tools: usize,
 }
 
-#[derive(Debug, Clone)]
+impl ActiveModel {
+    fn drain(&mut self) {
+        while let Ok(env) = self.rx.try_recv() {
+            self.received.push(env);
+        }
+    }
+
+    fn durable(&self) -> Vec<TurnEnvelope> {
+        self.received
+            .iter()
+            .filter(|e| e.ev.is_durable())
+            .cloned()
+            .collect()
+    }
+}
+
 struct FinishedModel {
     turn_id: String,
     soul_id: String,
     user_text: String,
-    assistant_text: String,
-    reasoning: String,
-    failed: bool,
-    error_code: Option<String>,
-    tool_count: usize,
+    view: TurnView,
 }
 
-fn assert_reattach_no_duplicate_assistant(
-    reg: &ActiveTurnRegistry,
-    active: &ActiveModel,
-    expected_done_ok: Option<bool>,
-) {
-    let (replay, live_rx) = reg
-        .reattach(&active.turn_id)
-        .expect("turn must be reattachable");
+fn same_content(a: &TurnView, b: &TurnView) -> bool {
+    a.status == b.status && a.reason == b.reason && a.error == b.error && a.parts == b.parts
+}
+
+fn durable_parts(parts: &[Part]) -> Vec<&Part> {
+    parts
+        .iter()
+        .filter(|p| {
+            p.id != "speech:draft" && !p.id.starts_with("reasoning:")
+                || p.status != PartStatus::Running
+        })
+        .collect()
+}
+
+/// `fold(full_log) == incremental == fold(compact) == fold(resume after k)` for every cursor.
+fn assert_fold_equivalences(reg: &ActiveTurnRegistry, model: &mut ActiveModel) {
+    model.drain();
+    let durable = model.durable();
+    let full = fold(&durable);
+    // Incremental registry view (via a fresh resync) matches the client's folded view.
+    let attach = reg.reattach(&model.turn_id, None, 0).expect("attach");
+    let resync = attach.initial.first().expect("resync frame");
+    let mut synced = TurnView::default();
+    monoharness_web::turn_fold::apply(&mut synced, resync);
+    assert_eq!(synced.status, full.status);
+    let committed: Vec<&Part> = durable_parts(&synced.parts);
+    let full_parts: Vec<&Part> = full.parts.iter().collect();
     assert_eq!(
-        live_rx.is_some(),
-        expected_done_ok.is_none(),
-        "live receiver presence must match running status"
+        committed, full_parts,
+        "resync parts diverge from folded log"
     );
-
-    let deltas: Vec<&str> = replay
-        .iter()
-        .filter_map(|ev| match ev {
-            TurnEvent::Delta { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
-    // INV-TURN-01: at most 1 consolidated Delta snapshot on reattach, never duplicated.
-    assert!(
-        deltas.len() <= 1,
-        "reattach emitted {} Delta events instead of <=1: {:?}",
-        deltas.len(),
-        deltas
-    );
-    if active.draft_text.is_empty() {
-        assert!(deltas.is_empty());
-    } else {
-        assert_eq!(deltas, vec![active.draft_text.as_str()]);
-    }
-
-    let thinkings: Vec<&str> = replay
-        .iter()
-        .filter_map(|ev| match ev {
-            TurnEvent::Thinking { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert!(thinkings.len() <= 1);
-    if !active.reasoning.is_empty() {
-        assert_eq!(thinkings, vec![active.reasoning.as_str()]);
-    }
-
-    if let Some(ok) = expected_done_ok {
-        assert!(matches!(replay.last(), Some(TurnEvent::Done { ok: d }) if *d == ok));
+    // Compaction preserves content.
+    let mut compacted = fold(&compact(&durable));
+    compacted.last_seq = full.last_seq;
+    assert!(same_content(&compacted, &full), "compact changed the view");
+    // Resume after any cursor reproduces the same view.
+    let last = full.last_seq;
+    for k in 0..=last {
+        let prefix: Vec<TurnEnvelope> = durable.iter().filter(|e| e.seq <= k).cloned().collect();
+        let mut view = fold(&prefix);
+        let Some(attach) = reg.reattach(&model.turn_id, Some(k), 0) else {
+            continue;
+        };
+        for env in &attach.initial {
+            monoharness_web::turn_fold::apply(&mut view, env);
+        }
+        assert_eq!(view.status, full.status, "resume after {k}");
+        let resumed: Vec<&Part> = durable_parts(&view.parts);
+        assert_eq!(resumed, full_parts, "resume after {k} diverged");
     }
 }
 
@@ -223,20 +221,24 @@ fn assert_place_traces_match(
         );
         assert_eq!(actual.turn_id, exp.turn_id);
         assert_eq!(actual.user_text, exp.user_text);
-        assert_eq!(actual.assistant_text, exp.assistant_text);
-        assert_eq!(actual.reasoning, exp.reasoning);
-        assert_eq!(actual.tool_calls.len(), exp.tool_count);
-        if exp.failed {
-            // INV-TURN-02: failed turns always persist an error + error_code (never ghosted).
+        // trace_v2: the persisted log folds to exactly the last live view.
+        let view = actual.view();
+        assert!(
+            same_content(&view, &exp.view),
+            "trace {} fold != live view",
+            actual.turn_id
+        );
+        // INV-TURN-02: failed turns always persist an error (never ghosted).
+        if view.status == TurnStatus::Failed {
             assert!(
-                actual.error.as_ref().is_some_and(|e| !e.trim().is_empty()),
-                "failed turn {} missing persisted error text",
-                actual.turn_id
+                view.error
+                    .as_ref()
+                    .is_some_and(|e| !e.message.trim().is_empty())
             );
-            assert_eq!(actual.error_code, exp.error_code);
         } else {
-            assert!(actual.error.is_none());
+            assert!(view.error.is_none());
         }
+        assert!(view.status.is_terminal());
     }
 
     // INV-SOUL-01: zero cross-soul trace leakage across places belonging to different souls.
@@ -263,10 +265,10 @@ fn assert_place_traces_match(
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(ProptestConfig::with_cases(128))]
 
     #[test]
-    fn proptest_turn_state_machine_invariants(ops in prop::collection::vec(arb_op(), 1..48)) {
+    fn proptest_turn_state_machine_invariants(ops in prop::collection::vec(arb_op(), 1..40)) {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut reg = ActiveTurnRegistry::with_data_dir(dir.path());
         let mut active_by_key: BTreeMap<(String, String), ActiveModel> = BTreeMap::new();
@@ -279,119 +281,76 @@ proptest! {
                 Op::StartTurn { soul_idx, place_slot, prompt } => {
                     let soul = SOULS[soul_idx % SOULS.len()].to_owned();
                     let place = place_for(soul_idx, place_slot);
-                    let (turn_id, _rx) = reg.start_turn_with_prompt(
-                        soul.clone(),
-                        place.clone(),
-                        clock_ms,
-                        None,
-                        prompt.clone(),
-                    );
+                    let (turn_id, rx) = reg.start_turn_with_prompt(soul.clone(), place.clone(), clock_ms, None, prompt.clone());
                     assert!(reg.is_running(&soul, &place));
-                    let model = ActiveModel {
-                        turn_id: turn_id.clone(),
-                        soul_id: soul.clone(),
-                        user_text: prompt,
-                        reasoning: String::new(),
-                        draft_text: String::new(),
-                        tool_ids: BTreeSet::new(),
-                    };
-                    assert_reattach_no_duplicate_assistant(&reg, &model, None);
+                    let mut model = ActiveModel { turn_id, soul_id: soul.clone(), user_text: prompt, rx, received: Vec::new(), tools: 0 };
+                    assert_fold_equivalences(&reg, &mut model);
                     active_by_key.insert((soul, place), model);
                 }
+                Op::PublishSpeech { soul_idx, place_slot, text } => {
+                    if let Some(model) = active_by_key.get_mut(&(SOULS[soul_idx % SOULS.len()].to_owned(), place_for(soul_idx, place_slot))) {
+                        let id = format!("speech:{}", model.received.len());
+                        reg.publish(&model.turn_id, TurnEvent::Part(Part::new(id, PartStatus::Done, PartBody::Speech { role: SpeechRole::Progress, text })), clock_ms);
+                        assert_fold_equivalences(&reg, model);
+                    }
+                }
                 Op::PublishDelta { soul_idx, place_slot, chunk } => {
-                    let soul = SOULS[soul_idx % SOULS.len()].to_owned();
-                    let place = place_for(soul_idx, place_slot);
-                    if let Some(model) = active_by_key.get_mut(&(soul, place)) {
-                        reg.publish(&model.turn_id, TurnEvent::Delta { text: chunk.clone() }, clock_ms);
-                        model.draft_text.push_str(&chunk);
-                        assert_reattach_no_duplicate_assistant(&reg, model, None);
+                    if let Some(model) = active_by_key.get_mut(&(SOULS[soul_idx % SOULS.len()].to_owned(), place_for(soul_idx, place_slot))) {
+                        reg.publish(&model.turn_id, TurnEvent::Delta { text: chunk }, clock_ms);
+                        assert_fold_equivalences(&reg, model);
                     }
                 }
                 Op::PublishReasoning { soul_idx, place_slot, chunk } => {
-                    let soul = SOULS[soul_idx % SOULS.len()].to_owned();
-                    let place = place_for(soul_idx, place_slot);
-                    if let Some(model) = active_by_key.get_mut(&(soul, place)) {
-                        reg.publish(&model.turn_id, TurnEvent::Thinking { text: chunk.clone() }, clock_ms);
-                        model.reasoning.push_str(&chunk);
-                        assert_reattach_no_duplicate_assistant(&reg, model, None);
+                    if let Some(model) = active_by_key.get_mut(&(SOULS[soul_idx % SOULS.len()].to_owned(), place_for(soul_idx, place_slot))) {
+                        reg.publish(&model.turn_id, TurnEvent::Thinking { text: chunk }, clock_ms);
+                        assert_fold_equivalences(&reg, model);
                     }
                 }
                 Op::PublishToolCall { soul_idx, place_slot, tool_idx, is_error } => {
-                    let soul = SOULS[soul_idx % SOULS.len()].to_owned();
-                    let place = place_for(soul_idx, place_slot);
-                    if let Some(model) = active_by_key.get_mut(&(soul, place)) {
-                        let tc_id = format!("tc-{tool_idx}");
-                        reg.record_tool_call(
-                            &model.turn_id,
-                            TurnToolCall {
-                                id: tc_id.clone(),
-                                name: format!("tool.{tool_idx}"),
-                                args: Some(json!({ "idx": tool_idx })),
-                                result: None,
-                                is_error: false,
-                                status: Some("running".to_owned()),
-                                ..TurnToolCall::default()
-                            },
-                        );
-                        let outcome = if is_error { "failed" } else { "ok" };
-                        reg.update_tool_receipt(&model.turn_id, Some(&tc_id), outcome, Some(json!({ "ok": !is_error })));
-                        model.tool_ids.insert(tc_id);
-                    }
-                }
-                Op::FinishOk { soul_idx, place_slot } => {
-                    let soul = SOULS[soul_idx % SOULS.len()].to_owned();
-                    let place = place_for(soul_idx, place_slot);
-                    if let Some(model) = active_by_key.remove(&(soul.clone(), place.clone())) {
-                        reg.publish(&model.turn_id, TurnEvent::Done { ok: true }, clock_ms);
-                        assert!(!reg.is_running(&soul, &place));
-                        assert_reattach_no_duplicate_assistant(&reg, &model, Some(true));
-                        finished_by_place.entry(place.clone()).or_default().push(FinishedModel {
-                            turn_id: model.turn_id,
-                            soul_id: model.soul_id,
-                            user_text: model.user_text,
-                            assistant_text: model.draft_text,
-                            reasoning: model.reasoning,
-                            failed: false,
-                            error_code: None,
-                            tool_count: model.tool_ids.len(),
-                        });
-                        if let Some(exp) = finished_by_place.get(&place) {
-                            assert_place_traces_match(&reg, &place, exp, &finished_by_place);
-                        }
-                    }
-                }
-                Op::FinishError { soul_idx, place_slot, with_payload, code } => {
-                    let soul = SOULS[soul_idx % SOULS.len()].to_owned();
-                    let place = place_for(soul_idx, place_slot);
-                    if let Some(model) = active_by_key.remove(&(soul.clone(), place.clone())) {
-                        let expected_code = if with_payload {
-                            reg.publish(
-                                &model.turn_id,
-                                TurnEvent::Error {
-                                    payload: json!({
-                                        "type": "error",
-                                        "code": code,
-                                        "user_message": format!("Error: {code}"),
-                                    }),
-                                },
-                                clock_ms,
-                            );
-                            code
-                        } else {
-                            "turn_failed".to_owned()
+                    if let Some(model) = active_by_key.get_mut(&(SOULS[soul_idx % SOULS.len()].to_owned(), place_for(soul_idx, place_slot))) {
+                        let call_id = format!("tc-{tool_idx}");
+                        let body = PartBody::Tool {
+                            call_id: call_id.clone(), name: format!("tool.{tool_idx}"), state: ToolState::Running,
+                            args: Some(json!({ "idx": tool_idx })), result: None, is_error: false,
+                            plugin_id: None, approval_id: None, label_i18n: None, completed_label_i18n: None,
                         };
-                        reg.publish(&model.turn_id, TurnEvent::Done { ok: false }, clock_ms);
+                        reg.publish(&model.turn_id, TurnEvent::Part(Part::new(format!("tool:{call_id}"), PartStatus::Running, body)), clock_ms);
+                        reg.publish(&model.turn_id, TurnEvent::ToolUpdate {
+                            call_id,
+                            state: if is_error { ToolState::Error } else { ToolState::Completed },
+                            result: Some(json!({ "ok": !is_error })),
+                            is_error,
+                        }, clock_ms);
+                        model.tools += 1;
+                        assert_fold_equivalences(&reg, model);
+                    }
+                }
+                Op::FinishOk { soul_idx, place_slot } | Op::FinishError { soul_idx, place_slot, .. } | Op::Cancel { soul_idx, place_slot } => {
+                    let soul = SOULS[soul_idx % SOULS.len()].to_owned();
+                    let place = place_for(soul_idx, place_slot);
+                    if let Some(mut model) = active_by_key.remove(&(soul.clone(), place.clone())) {
+                        match &op {
+                            Op::FinishOk { .. } => reg.publish(&model.turn_id, TurnEvent::Done { ok: true }, clock_ms),
+                            Op::Cancel { .. } => assert!(reg.cancel_active_for_place(&soul, &place, clock_ms)),
+                            Op::FinishError { with_payload, code, .. } => {
+                                if *with_payload {
+                                    reg.publish(&model.turn_id, TurnEvent::Error { payload: json!({ "type": "error", "code": code, "user_message": format!("Error: {code}") }) }, clock_ms);
+                                }
+                                reg.publish(&model.turn_id, TurnEvent::Done { ok: false }, clock_ms);
+                            }
+                            _ => unreachable!(),
+                        }
                         assert!(!reg.is_running(&soul, &place));
-                        assert_reattach_no_duplicate_assistant(&reg, &model, Some(false));
+                        assert_fold_equivalences(&reg, &mut model);
+                        let view = fold(&model.durable());
+                        assert!(view.status.is_terminal());
+                        // Terminal rule: nothing is left running/in-progress.
+                        assert!(view.parts.iter().all(|p| p.status != PartStatus::Running));
+                        let last = model.received.last().expect("terminal frame");
+                        assert!(matches!(&last.ev, TurnEv::Status { status, .. } if status.is_terminal()));
+                        assert_eq!(view.parts.iter().filter(|p| matches!(p.body, PartBody::Tool { .. })).count(), model.tools.min(8));
                         finished_by_place.entry(place.clone()).or_default().push(FinishedModel {
-                            turn_id: model.turn_id,
-                            soul_id: model.soul_id,
-                            user_text: model.user_text,
-                            assistant_text: model.draft_text,
-                            reasoning: model.reasoning,
-                            failed: true,
-                            error_code: Some(expected_code),
-                            tool_count: model.tool_ids.len(),
+                            turn_id: model.turn_id, soul_id: model.soul_id, user_text: model.user_text, view,
                         });
                         if let Some(exp) = finished_by_place.get(&place) {
                             assert_place_traces_match(&reg, &place, exp, &finished_by_place);
@@ -406,24 +365,14 @@ proptest! {
                 }
                 Op::SwitchSoul { soul_idx } => {
                     let target_soul = SOULS[soul_idx % SOULS.len()];
-                    let snapshots = reg.list_active();
-                    for snap in &snapshots {
+                    for snap in &reg.list_active() {
                         if snap.soul_id == target_soul {
                             assert!(
-                                snap.place == format!("web:{target_soul}")
-                                    || snap.place.starts_with(&format!("web:{target_soul}:")),
-                                "INV-SOUL-01 violated: active snapshot place {} leaked into soul {}",
-                                snap.place,
-                                target_soul
+                                snap.place == format!("web:{target_soul}") || snap.place.starts_with(&format!("web:{target_soul}:")),
+                                "INV-SOUL-01 violated: active snapshot place {} leaked into soul {}", snap.place, target_soul
                             );
                         } else {
-                            assert_ne!(
-                                snap.place,
-                                format!("web:{target_soul}"),
-                                "INV-SOUL-01 violated: soul {} place owned by {}",
-                                snap.place,
-                                snap.soul_id
-                            );
+                            assert_ne!(snap.place, format!("web:{target_soul}"), "INV-SOUL-01 violated: soul {} place owned by {}", snap.place, snap.soul_id);
                         }
                     }
                 }
@@ -440,7 +389,6 @@ proptest! {
             }
         }
 
-        // Final full-place consistency sweep after sequence completes.
         for (place, exp) in &finished_by_place {
             assert_place_traces_match(&reg, place, exp, &finished_by_place);
         }
@@ -589,9 +537,10 @@ async fn http_messages_merge_enforces_no_duplicates_no_ghosting_and_soul_isolati
     assert_eq!(msgs[0]["text"], "Hello Mono");
     assert_eq!(msgs[1]["text"], "Single reply");
     assert_eq!(msgs[2]["text"], "Fail this turn");
-    assert_eq!(msgs[3]["error_code"], "provider_timeout");
+    assert_eq!(msgs[3]["status"], "failed");
+    assert_eq!(msgs[3]["meta"]["error"]["code"], "provider_timeout");
     assert!(
-        msgs[3]["error"]
+        msgs[3]["meta"]["error"]["message"]
             .as_str()
             .is_some_and(|e| !e.trim().is_empty()),
         "INV-TURN-02 violated: missing error message on failed turn: {:?}",

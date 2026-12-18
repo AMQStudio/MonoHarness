@@ -20,6 +20,7 @@ pub mod plugin_ui;
 pub mod routes;
 pub mod server;
 pub mod sse;
+pub mod turn_fold;
 pub mod turn_registry;
 pub mod web_body;
 pub mod working_context;

@@ -155,10 +155,10 @@ describe("chat streaming + attachments", () => {
     expect((input as HTMLTextAreaElement).value).toBe("Create an interactive architecture diagram in Workspace");
     fireEvent.click(screen.getByRole("button", { name: /Send message/i }));
     expect(await screen.findByText(/You said: Create an interactive architecture diagram/i, undefined, { timeout: 5000 })).toBeInTheDocument();
-    const thinking = screen.getByTestId("reasoning-block");
+    const thinking = await screen.findByTestId("reasoning-block", undefined, { timeout: 5000 });
     expect(thinking).toBeInTheDocument();
-    fireEvent.click(thinking.querySelector("button") as HTMLElement);
-    expect(await screen.findByText(/Thinking through the request/i)).toBeVisible();
+    fireEvent.click(thinking.querySelector("summary") as HTMLElement);
+    expect(await screen.findByText(/Thinking through the request/i)).toBeInTheDocument();
   }, 15000);
 
   it("adds a pending attachment chip from the file input", async () => {

@@ -1,0 +1,198 @@
+{
+  "envelopes": [
+    {
+      "ev": {
+        "status": "running",
+        "type": "turn.status"
+      },
+      "seq": 1,
+      "ts": 1010,
+      "turn_id": "turn-metrics",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "call_id": "m1",
+          "id": "tool:m1",
+          "kind": "tool",
+          "name": "a.b",
+          "seq": 0,
+          "state": "completed",
+          "status": "done",
+          "step": 1,
+          "t0": 1010,
+          "t1": 1015
+        },
+        "type": "part.upsert"
+      },
+      "seq": 2,
+      "ts": 1020,
+      "turn_id": "turn-metrics",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "id": "turn.metrics",
+          "kind": "metrics",
+          "metrics": {
+            "cached_input_tokens": 2400,
+            "cost_source": null,
+            "cost_usd": null,
+            "effort": null,
+            "input_tokens": 3000,
+            "model_alias": "alpha",
+            "model_calls": 1,
+            "model_ms": 12000,
+            "output_tokens": 210,
+            "provider_route": "custom",
+            "reasoning_tokens": null,
+            "retries": 1,
+            "tool_calls_failed": 1,
+            "tool_calls_ok": 2,
+            "usage_unknown_calls": 0,
+            "waiting_background_ms": 0,
+            "waiting_user_ms": 40000,
+            "wall_ms": 90000
+          },
+          "seq": 0,
+          "status": "running",
+          "step": 1,
+          "t0": 1020
+        },
+        "type": "part.upsert"
+      },
+      "seq": 3,
+      "ts": 1030,
+      "turn_id": "turn-metrics",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "id": "speech:m2",
+          "kind": "speech",
+          "role": "final",
+          "seq": 0,
+          "status": "done",
+          "step": 1,
+          "t0": 1030,
+          "t1": 1035,
+          "text": "Done."
+        },
+        "type": "part.upsert"
+      },
+      "seq": 4,
+      "ts": 1040,
+      "turn_id": "turn-metrics",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "id": "turn.metrics",
+          "kind": "metrics",
+          "metrics": {
+            "cached_input_tokens": 2400,
+            "cost_source": null,
+            "cost_usd": null,
+            "effort": null,
+            "input_tokens": 3000,
+            "model_alias": "alpha",
+            "model_calls": 3,
+            "model_ms": 12000,
+            "output_tokens": 210,
+            "provider_route": "custom",
+            "reasoning_tokens": null,
+            "retries": 1,
+            "tool_calls_failed": 1,
+            "tool_calls_ok": 2,
+            "usage_unknown_calls": 0,
+            "waiting_background_ms": 0,
+            "waiting_user_ms": 40000,
+            "wall_ms": 90000
+          },
+          "seq": 0,
+          "status": "done",
+          "step": 1,
+          "t0": 1040,
+          "t1": 1045
+        },
+        "type": "part.upsert"
+      },
+      "seq": 5,
+      "ts": 1050,
+      "turn_id": "turn-metrics",
+      "v": 2
+    },
+    {
+      "ev": {
+        "status": "completed",
+        "type": "turn.status"
+      },
+      "seq": 6,
+      "ts": 1060,
+      "turn_id": "turn-metrics",
+      "v": 2
+    }
+  ],
+  "expected_view": {
+    "status": "completed",
+    "parts": [
+      {
+        "id": "tool:m1",
+        "seq": 2,
+        "step": 1,
+        "status": "done",
+        "t0": 1010,
+        "t1": 1015,
+        "kind": "tool",
+        "call_id": "m1",
+        "name": "a.b",
+        "state": "completed"
+      },
+      {
+        "id": "turn.metrics",
+        "seq": 3,
+        "step": 1,
+        "status": "done",
+        "t0": 1040,
+        "t1": 1045,
+        "kind": "metrics",
+        "metrics": {
+          "input_tokens": 3000,
+          "cached_input_tokens": 2400,
+          "output_tokens": 210,
+          "reasoning_tokens": null,
+          "usage_unknown_calls": 0,
+          "model_calls": 3,
+          "retries": 1,
+          "tool_calls_ok": 2,
+          "tool_calls_failed": 1,
+          "wall_ms": 90000,
+          "model_ms": 12000,
+          "waiting_user_ms": 40000,
+          "waiting_background_ms": 0,
+          "cost_usd": null,
+          "cost_source": null,
+          "model_alias": "alpha",
+          "provider_route": "custom",
+          "effort": null
+        }
+      },
+      {
+        "id": "speech:m2",
+        "seq": 4,
+        "step": 1,
+        "status": "done",
+        "t0": 1030,
+        "t1": 1035,
+        "kind": "speech",
+        "role": "final",
+        "text": "Done."
+      }
+    ],
+    "last_seq": 6
+  }
+}

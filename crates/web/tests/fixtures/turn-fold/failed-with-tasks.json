@@ -1,0 +1,155 @@
+{
+  "envelopes": [
+    {
+      "ev": {
+        "status": "running",
+        "type": "turn.status"
+      },
+      "seq": 1,
+      "ts": 1010,
+      "turn_id": "turn-failed-with-tasks",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "id": "tasks",
+          "kind": "tasks",
+          "seq": 0,
+          "status": "running",
+          "step": 1,
+          "t0": 1010,
+          "tasks": [
+            {
+              "id": "t1",
+              "status": "completed",
+              "title": "Plan"
+            },
+            {
+              "id": "t2",
+              "status": "in_progress",
+              "title": "Build"
+            }
+          ]
+        },
+        "type": "part.upsert"
+      },
+      "seq": 2,
+      "ts": 1020,
+      "turn_id": "turn-failed-with-tasks",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "call_id": "f1",
+          "id": "tool:f1",
+          "kind": "tool",
+          "name": "shell.run",
+          "seq": 0,
+          "state": "running",
+          "status": "running",
+          "step": 1,
+          "t0": 1020
+        },
+        "type": "part.upsert"
+      },
+      "seq": 3,
+      "ts": 1030,
+      "turn_id": "turn-failed-with-tasks",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "code": "provider_timeout",
+          "id": "notice:error",
+          "kind": "notice",
+          "level": "error",
+          "seq": 0,
+          "status": "error",
+          "step": 1,
+          "t0": 1030,
+          "t1": 1035,
+          "text": "The AI provider timed out."
+        },
+        "type": "part.upsert"
+      },
+      "seq": 4,
+      "ts": 1040,
+      "turn_id": "turn-failed-with-tasks",
+      "v": 2
+    },
+    {
+      "ev": {
+        "error": {
+          "code": "provider_timeout",
+          "message": "The AI provider timed out.",
+          "upstream_status": 504
+        },
+        "status": "failed",
+        "type": "turn.status"
+      },
+      "seq": 5,
+      "ts": 1050,
+      "turn_id": "turn-failed-with-tasks",
+      "v": 2
+    }
+  ],
+  "expected_view": {
+    "status": "failed",
+    "error": {
+      "code": "provider_timeout",
+      "message": "The AI provider timed out.",
+      "upstream_status": 504
+    },
+    "parts": [
+      {
+        "id": "tasks",
+        "seq": 2,
+        "step": 1,
+        "status": "incomplete",
+        "incomplete_reason": "turn_failed",
+        "t0": 1010,
+        "kind": "tasks",
+        "tasks": [
+          {
+            "id": "t1",
+            "title": "Plan",
+            "status": "completed"
+          },
+          {
+            "id": "t2",
+            "title": "Build",
+            "status": "in_progress"
+          }
+        ]
+      },
+      {
+        "id": "tool:f1",
+        "seq": 3,
+        "step": 1,
+        "status": "incomplete",
+        "incomplete_reason": "turn_failed",
+        "t0": 1020,
+        "kind": "tool",
+        "call_id": "f1",
+        "name": "shell.run",
+        "state": "cancelled"
+      },
+      {
+        "id": "notice:error",
+        "seq": 4,
+        "step": 1,
+        "status": "error",
+        "t0": 1030,
+        "t1": 1035,
+        "kind": "notice",
+        "level": "error",
+        "code": "provider_timeout",
+        "text": "The AI provider timed out."
+      }
+    ],
+    "last_seq": 5
+  }
+}

@@ -26,7 +26,7 @@ export { ApprovalsDrawer, DelegationsDrawer } from "./Drawers";
 export { SetupWizard } from "./SetupWizard";
 export { QuickSearch } from "./QuickSearch";
 export { AuthGate } from "./AuthGate";
-export { ThinkingTimeline, MessageToolbar, SourcePills, ContinuumLoader, sourceDomains, relativeTimeLabel, LiveTurnActivity, buildTimelineSteps, isQuestionSettledStuck, useElapsedSeconds } from "./ThinkingTimeline";
+export { MessageToolbar, SourcePills, ContinuumLoader, sourceDomains, relativeTimeLabel, useElapsedSeconds } from "./ThinkingTimeline";
 export { PluginWebviewHost } from "./PluginWebviewHost";
 export { PluginIcon, humanizePluginName, getPluginDisplayName, type PluginIconProps } from "./PluginIcon";
 export { BotAvatar, BotIdenticon, resizeAvatar } from "./BotAvatar";

@@ -561,3 +561,74 @@ fn execute_workspace_cap(
         ),
     }
 }
+
+/// Parsed `data:` JSON frames of an SSE body (turn envelopes).
+#[allow(dead_code)]
+pub fn sse_envelopes(body: &str) -> Vec<Value> {
+    body.lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .filter_map(|d| serde_json::from_str::<Value>(d).ok())
+        .collect()
+}
+
+/// Last `turn.status` value in a turn stream body (e.g. `completed`, `failed`).
+#[allow(dead_code)]
+pub fn terminal_status(body: &str) -> Option<String> {
+    sse_envelopes(body)
+        .iter()
+        .rev()
+        .find(|e| e["ev"]["type"] == "turn.status")
+        .and_then(|e| e["ev"]["status"].as_str().map(ToOwned::to_owned))
+}
+
+/// A streaming SSE response read incrementally in the background, so a test can act on a
+/// turn that is parked (`requires_action`) while its stream stays open.
+#[allow(dead_code)]
+pub struct LiveSse {
+    pub status: StatusCode,
+    buf: Arc<std::sync::Mutex<String>>,
+    done: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[allow(dead_code)]
+impl LiveSse {
+    pub async fn open(app: &Router, r: axum::http::Request<Body>) -> Self {
+        use futures_util::StreamExt;
+        let resp = app.clone().oneshot(r).await.expect("oneshot");
+        let status = resp.status();
+        let buf = Arc::new(std::sync::Mutex::new(String::new()));
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (buf_t, done_t) = (Arc::clone(&buf), Arc::clone(&done));
+        tokio::spawn(async move {
+            let mut stream = resp.into_body().into_data_stream();
+            while let Some(Ok(chunk)) = stream.next().await {
+                buf_t
+                    .lock()
+                    .expect("sse buffer")
+                    .push_str(&String::from_utf8_lossy(&chunk));
+            }
+            done_t.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        Self { status, buf, done }
+    }
+
+    pub fn body(&self) -> String {
+        self.buf.lock().expect("sse buffer").clone()
+    }
+
+    pub fn finished(&self) -> bool {
+        self.done.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Polls until `pred(body)` holds; panics with the body on timeout.
+    pub async fn wait_for(&self, what: &str, pred: impl Fn(&str) -> bool) -> String {
+        for _ in 0..500 {
+            let body = self.body();
+            if pred(&body) {
+                return body;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("timed out waiting for {what}: {}", self.body());
+    }
+}

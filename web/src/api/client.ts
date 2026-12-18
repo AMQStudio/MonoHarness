@@ -11,10 +11,10 @@ import type {
   ActiveTurn, Approval, ApprovalResolution, Artifact, ArtifactBundleFile, ArtifactPreviewInfo, AttachmentInfo, AuthResult, AuthState, CapabilityUiMeta, ChatEvent, ConfigSchema, CustomSkill,
   Delegation, GlobalEvent, LearnedSkill, MarketplaceEntry, MediaDeliveryItem, ModelPreference, ModelPreferencesMap, PluginConfigField, PluginContributions, PluginInfo,
   ProviderInfo, ProviderModel, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
-  Soul, StatusResponse, ToolCallInfo, TurnPart, TurnQuestionItem, TurnQuestionOption, TurnTaskInfo, UiMessage, WorkspaceFileEntry,
+  ParkReason, Soul, StatusResponse, TurnActivity, TurnEnvelope, TurnPart, TurnStatus, TurnQuestionItem, TurnQuestionOption, UiMessage, WorkspaceFileEntry,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
-import { committedTurnText, upsertTurnPart } from "../lib/turnParts";
+import { deriveMessageFields } from "../lib/turnParts";
 
 export { expandDottedPatch, flattenContributions };
 
@@ -154,71 +154,13 @@ function normScheduleJob(r: Raw): ScheduleJob {
     ...(r.due_at ? { due_at: str(r.due_at) } : {}),
   };
 }
-function normToolCallInfo(t: Raw): ToolCallInfo {
-  const activity = normI18nMap(t.activity_label_i18n);
-  const completed = normI18nMap(t.completed_label_i18n);
-  const pluginId = t.plugin_id ? str(t.plugin_id) : undefined;
-  return {
-    id: str(t.id ?? t.toolCallId ?? t.call_id ?? "tool"),
-    name: str(t.name ?? t.toolName ?? t.tool_name ?? "tool"),
-    args: t.args,
-    result: t.result,
-    is_error: Boolean(t.is_error ?? t.isError),
-    status: t.status ? str(t.status) : undefined,
-    ...(pluginId ? { plugin_id: pluginId } : {}),
-    ...(activity ? { activity_label_i18n: activity } : {}),
-    ...(completed ? { completed_label_i18n: completed } : {}),
-  };
-}
-
-function dedupeToolCallsChronological(calls: ToolCallInfo[]): ToolCallInfo[] {
-  const out: ToolCallInfo[] = [];
-  const idxById = new Map<string, number>();
-  for (const tc of calls) {
-    const at = tc.id ? idxById.get(tc.id) : undefined;
-    if (at !== undefined) out[at] = { ...out[at], ...tc };
-    else {
-      if (tc.id) idxById.set(tc.id, out.length);
-      out.push(tc);
-    }
-  }
-  return out;
-}
-
 function normMessage(r: Raw): UiMessage {
   const parts = Array.isArray(r.parts)
-    ? arr<Raw>(r.parts).reduce<TurnPart[]>((ordered, raw) => {
-        const part = normTurnPart(raw);
-        return part ? upsertTurnPart(ordered, part) : ordered;
-      }, [])
+    ? arr<Raw>(r.parts).map(normTurnPart).filter((part): part is TurnPart => part !== null)
     : undefined;
-  const toolCalls = dedupeToolCallsChronological(arr<Raw>(r.tool_calls ?? r.toolCalls).map(normToolCallInfo));
-  const rawSteps = arr<Raw>(r.steps);
-  const steps = rawSteps.length > 0
-    ? rawSteps.map((st, i) => ({
-        id: str(st.id ?? `step-${i + 1}`),
-        index: typeof st.index === "number" ? st.index : i + 1,
-        reasoning: st.reasoning ? str(st.reasoning) : undefined,
-        text: st.text ? str(st.text) : undefined,
-        tool_calls: dedupeToolCallsChronological(arr<Raw>(st.tool_calls ?? st.toolCalls).map(normToolCallInfo)),
-      })).filter((st) => st.reasoning || st.tool_calls.length > 0 || st.text)
-    : undefined;
-  const stepToolCalls = steps?.flatMap((st) => st.tool_calls) ?? [];
-  const mergedToolCalls = dedupeToolCallsChronological([...toolCalls, ...stepToolCalls]);
-  const bgTasks = arr<Raw>(r.bg_tasks ?? r.bgTasks).map((b) => ({
-    id: str(b.id ?? b.job_id ?? "bg"),
-    command: b.command ? str(b.command) : undefined,
-    status: str(b.status || "exited"),
-    ...(b.exit_code != null && Number.isFinite(Number(b.exit_code)) ? { exit_code: Number(b.exit_code) } : {}),
-    ...(b.output_preview != null ? { output_preview: str(b.output_preview) } : {}),
-  }));
-  const tasks = arr<Raw>(r.tasks).map((t) => ({
-    id: str(t.id ?? t.task_id ?? t.title ?? "task"),
-    title: str(t.title ?? t.label ?? t.id ?? "task"),
-    status: str(t.status || "pending"),
-    ...(t.detail ? { detail: str(t.detail) } : {}),
-  }));
-  const questions = arr<Raw>(r.questions).map((q) => normQuestionItem(q)).filter((q): q is TurnQuestionItem => q !== null);
+  const meta = rec(r.meta);
+  const metaError = meta.error && typeof meta.error === "object" ? (meta.error as Raw) : undefined;
+  const status = TURN_STATUSES.has(str(r.status)) ? (str(r.status) as TurnStatus) : undefined;
   const tsMs = parseTimestampMs(r.timestamp_ms);
   const createdAt = r.created_at
     ? str(r.created_at)
@@ -226,46 +168,37 @@ function normMessage(r: Raw): UiMessage {
       ? new Date(tsMs).toISOString()
       : undefined;
   const mediaItems = dedupeMediaItems(arr<Raw>(r.media).map(normMediaItem));
-  const exitReason = r.exit_reason ? str(r.exit_reason) : undefined;
-  const approvalState = r.approval_state ? str(r.approval_state) : exitReason === "awaiting_approval" ? "awaiting_approval" : undefined;
-  const thinkingChunksText = arr<unknown>(r.thinking_chunks).map((c) => str(c).trim()).filter(Boolean).join("\n\n");
-  const reasoningText =
-    (r.reasoning ? str(r.reasoning) : "") ||
-    steps?.map((s) => s.reasoning ?? "").filter(Boolean).join("\n\n") ||
-    thinkingChunksText ||
-    undefined;
+  const derived = parts && status
+    ? deriveMessageFields({
+        status,
+        ...(r.park_reason ? { reason: str(r.park_reason) as ParkReason } : {}),
+        parts,
+        last_seq: parts.reduce((m, p) => Math.max(m, p.seq), 0),
+      })
+    : undefined;
   return {
     id: str(r.id ?? crypto.randomUUID?.() ?? "msg"),
     role: r.role === "assistant" ? "assistant" : "user",
-    text: parts ? committedTurnText(parts) : str(r.text ?? r.content ?? r.body),
+    text: str(r.text ?? r.content ?? r.body),
     ...(r.turn_id ? { turn_id: str(r.turn_id) } : {}),
-    ...(parts ? { parts } : {}),
-    ...(r.pending === true || r.status === "running" || str(r.status).startsWith("waiting_") ? { pending: true } : {}),
-    reasoning: reasoningText,
-    ...(steps && steps.length > 0 ? { steps } : {}),
-    ...(mergedToolCalls.length ? { tool_calls: mergedToolCalls } : {}),
-    ...(bgTasks.length ? { bg_tasks: bgTasks } : {}),
-    ...(tasks.length ? { tasks } : {}),
-    ...(questions.length ? { questions } : {}),
-    ...(exitReason ? { exit_reason: exitReason } : {}),
-    ...(approvalState ? { approval_state: approvalState } : {}),
-    ...(r.phase ? { phase: str(r.phase) } : {}),
-    ...(r.phase_tool ? { phase_tool: str(r.phase_tool) } : {}),
-    ...(typeof r.phase_attempt === "number" ? { phase_attempt: r.phase_attempt } : {}),
+    ...derived,
     attachments: arr<Raw>(r.attachments).map((a) => normAttachment(a)),
     ...(mediaItems.length ? { media: mediaItems } : {}),
     created_at: createdAt,
-    ...(r.started_at ? { started_at: str(r.started_at) } : {}),
-    ...(r.finished_at ? { finished_at: str(r.finished_at) } : {}),
-    ...(typeof r.duration_ms === "number" && Number.isFinite(r.duration_ms) ? { duration_ms: r.duration_ms } : {}),
-    ...(r.error ? { error: str(r.error) } : {}),
-    ...(r.error_code ? { error_code: str(r.error_code) } : {}),
-    ...(typeof r.error_upstream_status === "number" && Number.isFinite(r.error_upstream_status)
-      ? { error_upstream_status: r.error_upstream_status }
+    ...(meta.started_at ? { started_at: str(meta.started_at) } : {}),
+    ...(meta.finished_at ? { finished_at: str(meta.finished_at) } : {}),
+    ...(typeof meta.duration_ms === "number" && Number.isFinite(meta.duration_ms) ? { duration_ms: meta.duration_ms } : {}),
+    ...(metaError
+      ? {
+          error: str(metaError.message),
+          error_code: str(metaError.code),
+          ...(typeof metaError.upstream_status === "number" ? { error_upstream_status: metaError.upstream_status } : {}),
+          ...(metaError.detail ? { error_detail: str(metaError.detail) } : {}),
+        }
       : {}),
-    ...(r.error_detail ? { error_detail: str(r.error_detail) } : {}),
   };
 }
+const TURN_STATUSES = new Set<string>(["queued", "running", "requires_action", "completed", "failed", "interrupted"]);
 function normMediaItem(r: Raw): MediaDeliveryItem {
   const mime = str(r.mime_type || r.mime);
   const pres = normalizeMediaPresentation(r.presentation ? str(r.presentation) : undefined);
@@ -320,70 +253,19 @@ function normQuestionItem(r: Raw): TurnQuestionItem | null {
   };
 }
 
-function normTurnTask(raw: unknown): TurnTaskInfo | null {
-  const r = rec(raw);
-  const id = str(r.id ?? r.task_id);
-  const title = str(r.title ?? r.label ?? id);
-  if (!id && !title) return null;
-  return {
-    id: id || title,
-    title: title || id,
-    status: str(r.status || "pending"),
-    ...(r.detail ? { detail: str(r.detail) } : {}),
-  };
-}
+const PART_KINDS = new Set<string>([
+  "speech", "reasoning", "summary", "tool", "tasks", "job", "question", "approval", "artifact", "media", "retry", "notice", "metrics",
+]);
 
+/** Validates the closed wire part shape; deep content is trusted from the typed server. */
 function normTurnPart(r: Raw): TurnPart | null {
-  const id = str(r.id);
-  if (!id || typeof r.seq !== "number" || !Number.isSafeInteger(r.seq)) return null;
-  const identity = { id, seq: r.seq };
-  switch (r.kind) {
-    case "speech": {
-      const role = r.role;
-      return (role === "opening" || role === "progress" || role === "final") && typeof r.text === "string"
-        ? { ...identity, kind: "speech", role, text: r.text }
-        : null;
-    }
-    case "summary":
-      return typeof r.text === "string" && r.text.trim() ? { ...identity, kind: "summary", text: r.text } : null;
-    case "tool":
-      return { ...identity, kind: "tool", tool_call: normToolCallInfo(rec(r.tool_call)) };
-    case "tasks":
-      return {
-        ...identity, kind: "tasks",
-        tasks: arr<Raw>(r.tasks).map(normTurnTask).filter((task): task is TurnTaskInfo => task !== null),
-      };
-    case "job": {
-      const job = rec(r.job);
-      return {
-        ...identity, kind: "job",
-        job: {
-          id: str(job.job_id ?? job.id ?? id),
-          status: str(job.status || "running"),
-          ...(job.command ? { command: str(job.command) } : {}),
-          ...(typeof job.exit_code === "number" ? { exit_code: job.exit_code } : {}),
-          ...(job.output_preview ? { output_preview: str(job.output_preview) } : {}),
-        },
-      };
-    }
-    case "question": {
-      const question = normQuestionItem(rec(r.question));
-      return question ? { ...identity, kind: "question", question } : null;
-    }
-    case "approval":
-      return r.action_id ? { ...identity, kind: "approval", action_id: str(r.action_id), status: str(r.status, "awaiting_approval") } : null;
-    case "artifact": {
-      const artifact = rec(r.artifact);
-      return artifact.id ? {
-        ...identity, kind: "artifact",
-        artifact: { id: str(artifact.id), title: str(artifact.title), kind: str(artifact.kind) },
-      } : null;
-    }
-    case "media":
-      return { ...identity, kind: "media", items: dedupeMediaItems(arr<Raw>(r.items).map(normMediaItem)) };
-    default:
-      return null;
+  if (!str(r.id) || typeof r.seq !== "number" || !PART_KINDS.has(str(r.kind))) return null;
+  if (r.kind === "media") return { ...(r as unknown as TurnPart & { kind: "media" }), items: dedupeMediaItems(arr<Raw>(r.items).map(normMediaItem)) };
+  if (r.kind === "question") {
+    const question = normQuestionItem(rec(r.question));
+    return question ? { ...(r as unknown as TurnPart & { kind: "question" }), question } : null;
   }
+  return r as unknown as TurnPart;
 }
 function normAttachment(r: Raw): AttachmentInfo {
   const mime = str(r.mime_type || r.mime);
@@ -738,207 +620,20 @@ export async function readSseStream(
   }
 }
 
-export function toChatEvent(r: Raw): ChatEvent | null {
-  const type = str(r.type);
-  if (type === "turn_started" && r.turn_id) {
-    return { type, turn_id: str(r.turn_id) };
+/** Accepts only v2 turn envelopes; anything else on a turn stream is ignored. */
+export function parseEnvelope(r: Raw): ChatEvent | null {
+  if (r.v !== 2 || typeof r.seq !== "number" || !r.ev || typeof r.ev !== "object") return null;
+  const ev = r.ev as Raw;
+  if (typeof ev.type !== "string") return null;
+  if (ev.type === "part.upsert") {
+    const part = normTurnPart(rec(ev.part));
+    return part ? ({ ...(r as unknown as TurnEnvelope), ev: { type: "part.upsert", part } }) : null;
   }
-  if (type === "turn_part" && r.turn_id) {
-    const part = normTurnPart(rec(r.part));
-    return part ? { type, turn_id: str(r.turn_id), part } : null;
+  if (ev.type === "resync") {
+    const parts = arr<Raw>(ev.parts).map(normTurnPart).filter((p): p is TurnPart => p !== null);
+    return { ...(r as unknown as TurnEnvelope), ev: { ...(ev as unknown as Extract<TurnEnvelope["ev"], { type: "resync" }>), parts } };
   }
-  if (type === "delta" || type === "text_delta" || type === "draft") {
-    const deltaObj = r.delta && typeof r.delta === "object" ? (r.delta as Raw) : null;
-    return { type: "delta", text: str(r.text ?? deltaObj?.text ?? r.delta) };
-  }
-  if (type === "reasoning" || type === "reasoning_delta") {
-    const deltaObj = r.delta && typeof r.delta === "object" ? (r.delta as Raw) : null;
-    return { type: "reasoning", text: str(r.text ?? deltaObj?.text ?? r.delta) };
-  }
-  if (type === "phase") {
-    const phase = str(r.phase ?? r.stage ?? "reasoning");
-    const toolName = r.tool_name ?? r.toolName ?? r.tool;
-    const attempt = r.attempt != null && Number.isFinite(Number(r.attempt)) ? Number(r.attempt) : undefined;
-    const detail = r.detail != null && str(r.detail) ? str(r.detail) : undefined;
-    return {
-      type: "phase",
-      phase,
-      ...(toolName ? { tool_name: str(toolName) } : {}),
-      ...(attempt !== undefined ? { attempt } : {}),
-      ...(detail ? { detail } : {}),
-    };
-  }
-  if (type === "session_title" && r.title) {
-    return { type: "session_title", place: r.place ? str(r.place) : undefined, title: str(r.title) };
-  }
-  if (type === "approval_requested") {
-    return {
-      type: "approval_requested",
-      action_id: r.action_id ? str(r.action_id) : undefined,
-      soul_id: r.soul_id ? str(r.soul_id) : undefined,
-      place: r.place ? str(r.place) : undefined,
-      verdict: r.verdict ? str(r.verdict) : undefined,
-    };
-  }
-  if (type === "soul_created" || type === "agent_created") {
-    return {
-      type: "soul_created",
-      ...(r.soul_id ? { soul_id: str(r.soul_id) } : r.id ? { soul_id: str(r.id) } : {}),
-      ...(r.place ? { place: str(r.place) } : {}),
-    };
-  }
-  if (type === "schedule_fired" || type === "promise_alert" || type === "schedule_due") {
-    return {
-      type: type === "promise_alert" ? "promise_alert" : "schedule_fired",
-      ...(r.place ? { place: str(r.place) } : {}),
-      ...(r.text || r.label || r.title ? { text: str(r.text || r.label || r.title), label: str(r.label || r.title) } : {}),
-    };
-  }
-  if (type === "tool_call" || type === "tool_start" || type === "tool_started") {
-    const t = rec(r.tool_call ?? r.toolCall ?? r);
-    const activity = normI18nMap(t.activity_label_i18n ?? r.activity_label_i18n);
-    const completed = normI18nMap(t.completed_label_i18n ?? r.completed_label_i18n);
-    const pluginId = t.plugin_id ?? r.plugin_id;
-    const toolCall: ToolCallInfo = {
-      id: str(t.id ?? "tool"),
-      name: str(t.name ?? t.tool_name ?? "tool"),
-      args: t.args,
-      result: t.result,
-      ...(pluginId ? { plugin_id: str(pluginId) } : {}),
-      ...(activity ? { activity_label_i18n: activity } : {}),
-      ...(completed ? { completed_label_i18n: completed } : {}),
-    };
-    return { type: "tool_call", tool_call: toolCall };
-  }
-  if (type === "tool_result") {
-    const t = rec(r.tool_call ?? r.toolCall ?? r);
-    const activity = normI18nMap(t.activity_label_i18n ?? r.activity_label_i18n);
-    const completed = normI18nMap(t.completed_label_i18n ?? r.completed_label_i18n);
-    const pluginId = t.plugin_id ?? r.plugin_id;
-    const toolCall: ToolCallInfo = {
-      id: str(t.id ?? "tool"),
-      name: str(t.name ?? t.tool_name ?? "tool"),
-      args: t.args,
-      result: t.result,
-      status: t.status ? str(t.status) : "ok",
-      is_error: Boolean(t.is_error),
-      ...(pluginId ? { plugin_id: str(pluginId) } : {}),
-      ...(activity ? { activity_label_i18n: activity } : {}),
-      ...(completed ? { completed_label_i18n: completed } : {}),
-    };
-    return { type: "tool_result", tool_call: toolCall };
-  }
-  if (type === "bg_started") {
-    return {
-      type: "bg_started",
-      job_id: str(r.job_id ?? r.id ?? "bg"),
-      command: r.command ? str(r.command) : undefined,
-      status: r.status ? str(r.status) : "running",
-    };
-  }
-  if (type === "bg_wait" || type === "bg_running") {
-    return {
-      type: "bg_update",
-      job_id: str(r.job_id ?? r.id ?? "bg"),
-      status: r.status ? str(r.status) : "running",
-      output_preview: r.output_preview != null ? str(r.output_preview) : undefined,
-    };
-  }
-  if (type === "bg_update") {
-    return {
-      type: "bg_update",
-      job_id: str(r.job_id ?? r.id ?? "bg"),
-      status: r.status ? str(r.status) : undefined,
-      output_preview: r.output_preview != null ? str(r.output_preview) : undefined,
-    };
-  }
-  if (type === "bg_exited") {
-    const exitCode = r.exit_code != null && Number.isFinite(Number(r.exit_code)) ? Number(r.exit_code) : undefined;
-    return {
-      type: "bg_exited",
-      job_id: str(r.job_id ?? r.id ?? "bg"),
-      status: r.status ? str(r.status) : "exited",
-      ...(exitCode !== undefined ? { exit_code: exitCode } : {}),
-      output_preview: r.output_preview != null ? str(r.output_preview) : undefined,
-    };
-  }
-  if (type === "task_update") {
-    const normTask = (raw: unknown): TurnTaskInfo | null => {
-      if (!raw || typeof raw !== "object") return null;
-      const obj = raw as Raw;
-      const id = str(obj.id ?? obj.task_id);
-      const title = str(obj.title ?? obj.label ?? id);
-      if (!id && !title) return null;
-      const detail = obj.detail != null && str(obj.detail) ? str(obj.detail) : undefined;
-      return {
-        id: id || title,
-        title: title || id,
-        status: str(obj.status || "pending"),
-        ...(detail ? { detail } : {}),
-      };
-    };
-    const tasks = Array.isArray(r.tasks)
-      ? r.tasks.map(normTask).filter((t): t is TurnTaskInfo => t !== null)
-      : undefined;
-    const task = normTask(r.task ?? (r.id || r.title ? r : null));
-    if (!task && !tasks) return null;
-    return {
-      type: "task_update",
-      ...(task ? { task } : {}),
-      ...(tasks ? { tasks } : {}),
-    };
-  }
-  if (type === "question_asked" || type === "interaction_request") {
-    const item = normQuestionItem(r);
-    if (!item) return null;
-    return { type: "question_asked", question: item };
-  }
-  if (type === "question_answered" || type === "interaction_resolved") {
-    const questionId = str(r.question_id || r.interaction_id || r.id);
-    if (!questionId) return null;
-    const answers = Array.isArray(r.answers) ? r.answers.map((a) => str(a)).filter(Boolean) : undefined;
-    return {
-      type: "question_answered",
-      question_id: questionId,
-      ...(answers ? { answers } : {}),
-      ...(r.dismissed ? { dismissed: true } : {}),
-    };
-  }
-  if (type === "media") {
-    const rawList = Array.isArray(r.items)
-      ? r.items
-      : Array.isArray(r.attachments)
-        ? r.attachments
-        : r.kind || r.path || r.url || r.content || r.blob_ref || r.handle
-          ? [r]
-          : [];
-    const items = arr<Raw>(rawList).map(normMediaItem);
-    if (items.length === 0) return null;
-    return { type: "media", items };
-  }
-  if (type === "turn_exit") {
-    return {
-      type: "turn_exit",
-      exit_reason: str(r.exit_reason ?? r.reason ?? "stop"),
-      detail: r.detail != null && str(r.detail) ? str(r.detail) : undefined,
-    };
-  }
-  if (type === "artifact") return { type: "artifact", artifact: normArtifact(rec(r.artifact ?? r)) };
-  if (type === "error") {
-    const code = r.code != null && str(r.code) ? str(r.code) : undefined;
-    const upstream = r.upstream_status != null && Number.isFinite(Number(r.upstream_status)) ? Number(r.upstream_status) : undefined;
-    const rawDetail = r.technical_detail ?? r.detail;
-    const detail = rawDetail != null && str(rawDetail) ? str(rawDetail) : undefined;
-    return {
-      type: "error",
-      message: str(r.user_message ?? r.message ?? (typeof r.error === "string" ? r.error : undefined) ?? "Stream error"),
-      ...(code ? { code } : {}),
-      ...(upstream !== undefined ? { upstream_status: upstream } : {}),
-      ...(detail ? { detail } : {}),
-    };
-  }
-  if (type === "done") return { type: "done" };
-  return null;
+  return r as unknown as TurnEnvelope;
 }
 
 async function* consumeChatSse(res: Response, signal?: AbortSignal): AsyncGenerator<ChatEvent> {
@@ -946,7 +641,7 @@ async function* consumeChatSse(res: Response, signal?: AbortSignal): AsyncGenera
   let failure: Error | null = null;
   let finished = false;
   void readSseStream(res, (r) => {
-    const ev = toChatEvent(r);
+    const ev = parseEnvelope(r);
     if (ev) queue.push(ev);
   }).then(() => { finished = true; }, (e: unknown) => { failure = e instanceof Error ? e : new Error(String(e)); finished = true; });
   for (;;) {
@@ -1175,36 +870,27 @@ export const api = {
   async getActiveTurns(): Promise<ActiveTurn[]> {
     if (isMockApi()) return [];
     const r = rec(await request<Raw>("/api/turns/active"));
-    return arr<Raw>(r.turns).map((t) => {
-      const ph = t.phase && typeof t.phase === "object" ? (t.phase as Raw) : null;
-      return {
-        turn_id: str(t.turn_id),
-        soul_id: str(t.soul_id),
-        place: str(t.place),
-        started_at_ms: Number(t.started_at_ms ?? 0),
-        phase: ph
-          ? {
-              phase: str(ph.phase, "waiting_model"),
-              ...(ph.tool_name ? { tool_name: str(ph.tool_name) } : {}),
-              ...(ph.attempt != null ? { attempt: Number(ph.attempt) } : {}),
-              ...(ph.detail ? { detail: str(ph.detail) } : {}),
-            }
-          : null,
-        thinking_chunks: arr<unknown>(t.thinking_chunks).map((c) => str(c)),
-        draft_text: str(t.draft_text),
-        status: str(t.status, "running"),
-        finished_at_ms: typeof t.finished_at_ms === "number" ? t.finished_at_ms : undefined,
-        is_tombstone: Boolean(t.is_tombstone),
-      };
-    });
+    return arr<Raw>(r.turns).map((t) => ({
+      turn_id: str(t.turn_id),
+      soul_id: str(t.soul_id),
+      place: str(t.place),
+      started_at_ms: Number(t.started_at_ms ?? 0),
+      status: TURN_STATUSES.has(str(t.status)) ? (str(t.status) as TurnStatus) : "running",
+      ...(t.reason ? { reason: str(t.reason) as ParkReason } : {}),
+      ...(t.activity && typeof t.activity === "object" ? { activity: t.activity as TurnActivity } : {}),
+      ...(typeof t.finished_at_ms === "number" ? { finished_at_ms: t.finished_at_ms } : {}),
+      is_tombstone: Boolean(t.is_tombstone),
+    }));
   },
 
-  async *streamTurn(turnId: string, signal?: AbortSignal): AsyncGenerator<ChatEvent> {
+  /** Attaches to a turn; `after` is the last durable `seq` the client holds (cursor resume). */
+  async *streamTurn(turnId: string, signal?: AbortSignal, after?: number): AsyncGenerator<ChatEvent> {
     if (isMockApi()) return;
     const headers = new Headers();
     const csrf = readCsrf();
     if (csrf) headers.set("X-Mono-CSRF", csrf);
-    const res = await fetch(prefixApiUrl(`/api/turns/${encodeURIComponent(turnId)}/stream`), {
+    const cursor = after && after > 0 ? `?after=${after}` : "";
+    const res = await fetch(prefixApiUrl(`/api/turns/${encodeURIComponent(turnId)}/stream${cursor}`), {
       headers, credentials: "same-origin", signal,
     });
     if (!res.ok) throw new Error(`Turn stream failed (${res.status})`);

@@ -10,14 +10,14 @@ const api: MonoApiClient = new Proxy({} as MonoApiClient, {
   get: (_target, prop) => Reflect.get(getMonoApiClient(), prop),
 });
 import type {
-  ActiveTurn, Approval, Artifact, AttachmentInfo, AuthState, BgTaskInfo, ChatEvent, Delegation, LocaleSetting,
+  ActiveTurn, Approval, Artifact, AttachmentInfo, AuthState, ChatEvent, Delegation, LocaleSetting,
   MarketplaceEntry, MediaDeliveryItem, ModelPreference, ModelPreferencesMap, PluginContributions, PluginContribution, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul,
-  StatusResponse, ThemeSetting, ToolCallInfo, TurnQuestionItem, TurnStepInfo, TurnTaskInfo, UiMessage,
+  StatusResponse, ThemeSetting, TurnActivity, TurnError, TurnView, UiMessage,
 } from "./api/types";
 import { contributionVisibilityKey, type ContributionSurface } from "./api/types";
 import { detectLocale, DICTS } from "./i18n";
-import { MAX_ATTACHMENT_BYTES, appendReasoningChunk, dedupeMediaItems, extractUsageResetLabel, isUsageWindowExceeded, isArtifactPresentation, mediaFilePath, normalizeMediaPresentation, sortArtifactsPinnedFirst, sortSessionsRecentFirst } from "./lib/utils";
-import { committedTurnText, isTurnWaiting, upsertTurnPart } from "./lib/turnParts";
+import { MAX_ATTACHMENT_BYTES, dedupeMediaItems, extractUsageResetLabel, isUsageWindowExceeded, sortArtifactsPinnedFirst, sortSessionsRecentFirst } from "./lib/utils";
+import { applyFrame, deriveMessageFields, emptyView, isTerminalStatus } from "./lib/turnParts";
 
 /** All contribution surfaces (hide/show toggler + client-side filter). */
 export const CONTRIBUTION_SURFACES: ContributionSurface[] = [
@@ -306,97 +306,6 @@ function streamingPatchFor(s: State, place: string, streaming: boolean): Partial
   };
 }
 
-/** Chronologically merges tool calls by id: updates keep their original
- * position, new calls append — early steps are never overwritten (#15). */
-export function mergeToolCallsChronological(
-  existing: readonly ToolCallInfo[] | undefined,
-  incoming: readonly ToolCallInfo[] | ToolCallInfo,
-): ToolCallInfo[] {
-  const out = [...(existing ?? [])];
-  const list = Array.isArray(incoming) ? incoming : [incoming];
-  for (const tc of list) {
-    const at = tc.id ? out.findIndex((t) => t.id === tc.id) : -1;
-    if (at >= 0) out[at] = { ...out[at], ...tc };
-    else out.push(tc);
-  }
-  return out;
-}
-
-type StepSeedSource = Pick<UiMessage, "steps" | "reasoning" | "tool_calls" | "text">;
-
-/** Steps for a message, seeding one legacy step from flat reasoning/tool_calls when needed. */
-export function seedTurnSteps(m: StepSeedSource): TurnStepInfo[] {
-  if (m.steps && m.steps.length > 0) {
-    return m.steps.map((st) => ({ ...st, tool_calls: st.tool_calls ? [...st.tool_calls] : st.tool_calls }));
-  }
-  if (m.reasoning || (m.tool_calls && m.tool_calls.length > 0)) {
-    return [{
-      id: "step-1",
-      index: 1,
-      reasoning: m.reasoning || undefined,
-      tool_calls: m.tool_calls ? [...m.tool_calls] : [],
-    }];
-  }
-  return [];
-}
-
-function nextStepId(steps: readonly TurnStepInfo[]): string {
-  return `step-${steps.length + 1}`;
-}
-
-/** Appends a reasoning chunk to the current step, starting a new step when
- * the previous step already produced tool results or visible text (#21). */
-export function appendReasoningToSteps(m: StepSeedSource, chunk: string): TurnStepInfo[] {
-  const steps = seedTurnSteps(m);
-  const last = steps.at(-1);
-  const needsNewStep = Boolean(
-    last && (
-      (last.tool_calls ?? []).some((tc) => tc.result != null && tc.result !== "" || tc.status === "ok" || tc.status === "done" || tc.status === "completed") ||
-      (last.text && last.text.trim().length > 0)
-    ),
-  );
-  if (!last || needsNewStep) {
-    steps.push({ id: nextStepId(steps), index: steps.length + 1, reasoning: chunk, tool_calls: [] });
-    return steps;
-  }
-  steps[steps.length - 1] = {
-    ...last,
-    reasoning: appendReasoningChunk(last.reasoning ?? "", chunk),
-  };
-  return steps;
-}
-
-/** Upserts a tool call into the current (last) chronological step. */
-export function appendToolCallToSteps(m: StepSeedSource, tc: ToolCallInfo): TurnStepInfo[] {
-  const steps = seedTurnSteps(m);
-  const last = steps.at(-1);
-  if (!last) {
-    return [{ id: "step-1", index: 1, tool_calls: [tc] }];
-  }
-  steps[steps.length - 1] = { ...last, tool_calls: mergeToolCallsChronological(last.tool_calls, tc) };
-  return steps;
-}
-
-function appendTextToSteps(m: StepSeedSource, text: string): TurnStepInfo[] | undefined {
-  if (!m.steps && !m.reasoning && !(m.tool_calls && m.tool_calls.length > 0)) return m.steps;
-  const steps = seedTurnSteps(m);
-  const last = steps.at(-1);
-  if (!last) return m.steps;
-  steps[steps.length - 1] = { ...last, text: `${last.text ?? ""}${text}` };
-  return steps;
-}
-
-/** Merges ordered-turn reasoning safely: replay sends the full text, live sends chunks. */
-export function mergeOrderedReasoning(existing: string | undefined, incoming: string): string {
-  const prev = existing ?? "";
-  if (!incoming) return prev;
-  if (!prev) return incoming;
-  if (incoming === prev) return prev;
-  if (incoming.startsWith(prev)) return incoming;
-  if (prev.endsWith(incoming)) return prev;
-  return appendReasoningChunk(prev, incoming);
-}
-
 function usageWindowFriendlyMessage(locale: "en" | "id", parts: readonly (string | number | undefined | null)[]): string | null {
   if (!isUsageWindowExceeded(parts)) return null;
   const dict = DICTS[locale];
@@ -444,78 +353,44 @@ function maybeNotifyBrowser(opts: {
   } catch { /* ignore notification errors in restricted contexts */ }
 }
 
-function normalizePreambleKey(p: string): string {
-  return p
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+function getParkedStatus(get: () => State, place: string, assistantId: string): boolean {
+  const msg = messagesForPlace(get(), place).find((m) => m.id === assistantId) ?? placeAssistantCache.get(place);
+  return msg?.status === "requires_action";
 }
 
-function isProtectedMarkdownBlock(p: string): boolean {
-  const t = p.trim();
-  if (!t) return true;
-  return (
-    t.startsWith("```") ||
-    t.startsWith("#") ||
-    t.startsWith(">") ||
-    /^([-*+]|\d+[.)])\s/.test(t) ||
-    t.includes("\n")
-  );
+/** Live fold state per turn (durable parts plus in-flight drafts); the message is derived from it. */
+const turnViews = new Map<string, TurnView>();
+/** Turn ids that currently have an open stream in this tab (a second one is never opened). */
+const openTurnStreams = new Set<string>();
+const RECONNECT_DELAY_MS = 400;
+
+type StreamFactory = (signal: AbortSignal, after?: number) => AsyncGenerator<ChatEvent>;
+
+function friendlyTurnError(get: () => State, err: TurnError): Pick<UiMessage, "error" | "error_code" | "error_upstream_status" | "error_detail"> {
+  const dict = DICTS[get().resolvedLocale];
+  const isTimeout = err.code === "provider_timeout" || /timed? ?out/i.test(err.message);
+  const usageFriendly = usageWindowFriendlyMessage(get().resolvedLocale, [err.code, err.message, err.detail, err.upstream_status]);
+  return {
+    error: usageFriendly ?? (isTimeout ? dict.errorTimedOut : (err.message || dict.errorGeneric)),
+    error_code: err.code || (usageFriendly ? "usage_window_exceeded" : undefined),
+    ...(err.upstream_status !== undefined ? { error_upstream_status: err.upstream_status } : {}),
+    ...(err.detail ? { error_detail: err.detail } : {}),
+  };
 }
 
-function tokenJaccard(a: string, b: string): number {
-  const ta = new Set(a.split(" ").filter((w) => w.length > 1));
-  const tb = new Set(b.split(" ").filter((w) => w.length > 1));
-  if (ta.size === 0 || tb.size === 0) return 0;
-  let inter = 0;
-  for (const w of ta) if (tb.has(w)) inter += 1;
-  return inter / (ta.size + tb.size - inter);
-}
-
-/** Deduplicate identical or near-identical short preamble paragraphs without
- * touching lists, headings, code blocks, or long substantive prose. */
-export function dedupePreambleParagraphs(text: string): string {
-  if (!text.includes("\n\n")) return text;
-  const parts = text.split(/\n\n+/);
-  if (parts.length <= 1) return text;
-  const kept: string[] = [];
-  const seenKeys: string[] = [];
-  for (const raw of parts) {
-    const trimmed = raw.trim();
-    if (!trimmed) continue;
-    if (trimmed.length <= 240 && !isProtectedMarkdownBlock(trimmed)) {
-      const key = normalizePreambleKey(trimmed);
-      if (key.length >= 10) {
-        const isDup = seenKeys.some((prev) => prev === key || tokenJaccard(prev, key) >= 0.6);
-        if (isDup) continue;
-        seenKeys.push(key);
-      }
-    }
-    kept.push(raw);
-  }
-  return kept.join("\n\n");
-}
-
-function appendTurnText(prev: string, next: string, separate: boolean): string {
-  if (!prev) return next;
-  if (!next) return prev;
-  // Draft-then-final double-generate guard (#8): a full re-emit of the
-  // segment (`next` starts with everything streamed so far) replaces it.
-  if (!separate && prev.length >= 20 && next.startsWith(prev)) return next;
-  if (!separate) return prev + next;
-  const joined = prev.endsWith("\n\n") || next.startsWith("\n")
-    ? prev + next
-    : prev.endsWith("\n")
-      ? `${prev}\n${next}`
-      : `${prev}\n\n${next}`;
-  return dedupePreambleParagraphs(joined);
+/** Side effects of a tool finishing (soul/workspace/schedule mutations); idempotent per call id. */
+function toolSettledEffects(get: () => State, set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void, name: string, isError: boolean) {
+  if (isError) return;
+  const lower = name.toLowerCase();
+  if (lower.includes("soul_manage") || lower.includes("soul.") || lower.includes("agent.create")) void get().loadSoulsAndSessions();
+  if (lower.includes("workspace.") || lower === "chat.send_media") set((s) => ({ workspaceMutationSeq: s.workspaceMutationSeq + 1 }));
+  if (lower.includes("schedule") || lower.includes("promise") || lower.includes("reminder")) void get().loadJobs();
 }
 
 async function consumeChatStream(
   place: string,
   assistantId: string,
-  streamFactory: (signal: AbortSignal) => AsyncGenerator<ChatEvent>,
+  streamFactory: StreamFactory,
   set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
   get: () => State,
   startedMs = Date.now(),
@@ -526,595 +401,151 @@ async function consumeChatStream(
   abortControllersByPlace.set(place, controller);
   userCancelledStream = false;
   cancelledPlaces.delete(place);
-  set((s) => streamingPatchFor(s, place, true));
+  // A parked turn (waiting on a card/job) keeps its stream open without locking the composer.
+  const startsParked = getParkedStatus(get, place, assistantId);
+  set((s) => streamingPatchFor(s, place, !startsParked));
   const patchAssistant = (patch: Partial<UiMessage> | ((m: UiMessage) => Partial<UiMessage>)) =>
     set((s) => {
-      const applyPatch = (m: UiMessage): UiMessage => ({ ...m, ...(typeof patch === "function" ? patch(m) : patch) });
       const placeMsgs = messagesForPlace(s, place);
       const existingIdx = placeMsgs.findIndex((m) => m.id === assistantId);
-      const cached = placeAssistantCache.get(place);
-      const base = existingIdx >= 0 ? placeMsgs[existingIdx] : cached;
+      const base = existingIdx >= 0 ? placeMsgs[existingIdx] : placeAssistantCache.get(place);
       if (!base) return {};
-      const updated = applyPatch(base);
+      const updated: UiMessage = { ...base, ...(typeof patch === "function" ? patch(base) : patch) };
       placeAssistantCache.set(place, updated);
       const nextForPlace = existingIdx >= 0
         ? placeMsgs.map((m) => (m.id === assistantId ? updated : m))
         : [...placeMsgs, updated];
-      const nextByPlace = { ...s.messagesByPlace, [place]: nextForPlace };
       return {
-        messagesByPlace: nextByPlace,
+        messagesByPlace: { ...s.messagesByPlace, [place]: nextForPlace },
         ...(s.activePlace === place ? { messages: nextForPlace } : {}),
       };
     });
   const getAssistantMsg = (): UiMessage | undefined =>
     messagesForPlace(get(), place).find((m) => m.id === assistantId) ?? placeAssistantCache.get(place);
+
+  const startMsg = getAssistantMsg();
+  let turnId = startMsg?.turn_id;
+  if (turnId) openTurnStreams.add(turnId);
+  let view: TurnView = (turnId && turnViews.get(turnId)) || (startMsg?.parts && startMsg.status
+    ? { status: startMsg.status, reason: startMsg.park_reason, parts: startMsg.parts, last_seq: startMsg.parts.reduce((m, p) => Math.max(m, p.seq), 0) }
+    : emptyView());
+  let activity: TurnActivity | undefined;
+  let sawContent = view.parts.length > 0;
   let receivedError: string | null = null;
   let receivedErrorCode = "";
-  let sawContent = false;
-  let sawText = false;
-  let committedText = getAssistantMsg()?.text ?? "";
-  let retryFallbackText = "";
-  let needsSegmentSeparator = false;
   let sawSoulMutation = false;
-  let orderedTurnId = getAssistantMsg()?.parts ? getAssistantMsg()?.turn_id : undefined;
-  let terminal = false;
-  let parkedExit = false;
-  // Token pacer: coalesce bursty SSE delta/reasoning chunks and reveal them on
-  // requestAnimationFrame boundaries (16ms timer fallback) with progressive
-  // slicing so large bursts flow smoothly rather than popping in chunks.
-  let bufferedText = "";
-  let bufferedReasoning = "";
-  let flushTimer: ReturnType<typeof setTimeout> | null = null;
-  let flushRafId: number | null = null;
-  const cancelScheduledFlush = () => {
-    if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-    if (flushRafId !== null && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(flushRafId);
-      flushRafId = null;
-    }
+  let terminal = isTerminalStatus(view.status) && view.status !== "queued";
+  let madeProgress = false;
+  const seenTools = new Set<string>();
+  const seenArtifacts = new Set<string>();
+
+  // Token pacer: durable frames render at once; bursty deltas coalesce onto the next frame.
+  let renderRaf: number | null = null;
+  let renderTimer: ReturnType<typeof setTimeout> | null = null;
+  const cancelScheduledRender = () => {
+    if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
+    if (renderRaf !== null && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(renderRaf); renderRaf = null; }
   };
-  const takeStreamSlice = (buf: string): [string, string] => {
-    if (buf.length <= 24) return [buf, ""];
-    let cut = Math.min(buf.length, Math.max(12, Math.ceil(buf.length / 4)));
-    // Snap forward slightly to whitespace so words stay intact during reveal.
-    const nextSpace = buf.indexOf(" ", cut);
-    if (nextSpace > cut && nextSpace - cut <= 8) {
-      cut = nextSpace + 1;
-    }
-    return [buf.slice(0, cut), buf.slice(cut)];
-  };
-  const commitBufferParts = (textPart: string, reasoningPart: string) => {
-    if (!textPart && !reasoningPart) return;
-    const shouldSeparate = needsSegmentSeparator && Boolean(textPart);
-    if (textPart) {
-      sawText = true;
-      needsSegmentSeparator = false;
-    }
-    patchAssistant((m) => {
-      if (m.parts) {
-        return textPart ? { preview_text: (m.preview_text ?? "") + textPart } : {};
-      }
-      const withReasoningSteps = reasoningPart ? appendReasoningToSteps(m, reasoningPart) : undefined;
-      const stepSource: StepSeedSource = withReasoningSteps
-        ? { ...m, steps: withReasoningSteps }
-        : m;
-      const withTextSteps = textPart ? appendTextToSteps(stepSource, textPart) : undefined;
-      return {
-        ...(textPart ? { text: appendTurnText(m.text, textPart, shouldSeparate) } : {}),
-        ...(reasoningPart ? { reasoning: appendReasoningChunk(m.reasoning ?? "", reasoningPart) } : {}),
-        ...(withTextSteps ?? withReasoningSteps ? { steps: withTextSteps ?? withReasoningSteps } : {}),
-      };
+  const render = () => {
+    cancelScheduledRender();
+    const fields = deriveMessageFields(view, activity);
+    patchAssistant({
+      ...fields,
+      ...(turnId ? { turn_id: turnId } : {}),
+      ...(view.error ? friendlyTurnError(get, view.error) : {}),
     });
   };
-  const flushText = () => {
-    cancelScheduledFlush();
-    if (!bufferedText && !bufferedReasoning) return;
-    const textPart = bufferedText;
-    const reasoningPart = bufferedReasoning;
-    bufferedText = "";
-    bufferedReasoning = "";
-    commitBufferParts(textPart, reasoningPart);
+  const scheduleRender = () => {
+    if (renderTimer !== null || renderRaf !== null) return;
+    const run = () => { renderTimer = null; renderRaf = null; render(); };
+    const canUseRaf = typeof requestAnimationFrame === "function" && (typeof document === "undefined" || !document.hidden);
+    if (canUseRaf) renderRaf = requestAnimationFrame(run);
+    else renderTimer = setTimeout(run, 16);
   };
-  const scheduleFrameFlush = () => {
-    if (flushTimer !== null || flushRafId !== null) return;
-    const runSlice = () => {
-      flushTimer = null;
-      flushRafId = null;
-      if (!bufferedText && !bufferedReasoning) return;
-      const [textPart, restText] = takeStreamSlice(bufferedText);
-      const [reasoningPart, restReasoning] = takeStreamSlice(bufferedReasoning);
-      bufferedText = restText;
-      bufferedReasoning = restReasoning;
-      commitBufferParts(textPart, reasoningPart);
-      if (bufferedText || bufferedReasoning) {
-        scheduleFrameFlush();
+
+  const onDurable = (env: ChatEvent) => {
+    if (env.ev.type === "part.upsert") {
+      const part = env.ev.part;
+      if (part.kind === "approval" && part.decision === "pending") void get().loadApprovals();
+      if (part.kind === "artifact") {
+        const key = `${part.artifact_id}:${part.version}`;
+        if (!seenArtifacts.has(key)) {
+          seenArtifacts.add(key);
+          artifactsMutationSeq += 1;
+          void get().loadArtifacts();
+        }
       }
-    };
-    const canUseRaf =
-      typeof requestAnimationFrame === "function" &&
-      (typeof document === "undefined" || !document.hidden);
-    if (canUseRaf) {
-      flushRafId = requestAnimationFrame(runSlice);
-    } else {
-      flushTimer = setTimeout(runSlice, 16);
+      if (part.kind === "tool" && (part.state === "completed" || part.state === "error") && !seenTools.has(part.call_id)) {
+        seenTools.add(part.call_id);
+        if (part.name.toLowerCase().includes("soul")) sawSoulMutation = true;
+        toolSettledEffects(get, set, part.name, part.state === "error" || Boolean(part.is_error));
+      }
     }
   };
-  const bufferText = (kind: "text" | "reasoning", value: string) => {
-    if (!value) return;
-    if (kind === "text") bufferedText += value;
-    else bufferedReasoning = appendReasoningChunk(bufferedReasoning, value);
-    scheduleFrameFlush();
-  };
-  const restoreRetryFallbackIfNeeded = () => {
-    if (orderedTurnId || receivedError || !retryFallbackText) return;
-    const cur = getAssistantMsg();
-    if (!cur || cur.error) return;
-    const isMissingDraft =
-      !cur.text.trim() ||
-      (cur.text.length <= committedText.length && retryFallbackText.length > committedText.length);
-    if (isMissingDraft) {
-      const restored = dedupePreambleParagraphs(retryFallbackText);
-      const deltaRemainder = restored.slice(committedText.length);
-      sawText = Boolean(restored);
-      patchAssistant((m) => ({
-        text: restored,
-        ...(deltaRemainder ? { steps: appendTextToSteps(m, deltaRemainder) } : {}),
-      }));
-    }
-    retryFallbackText = "";
-  };
+
   try {
-    for await (const ev of streamFactory(controller.signal)) {
-      // Defensive aliases: backend/stable event names may vary slightly
-      // (`tool_start`, `bg_wait`, `soul_created`, `schedule_fired`, ...).
-      const rawEv = ev as ChatEvent & Record<string, unknown>;
-      const rawType: string = typeof rawEv.type === "string" ? rawEv.type : "";
-      if (rawType === "tool_start" || rawType === "tool_started") {
-        sawContent = true;
-        flushText();
-        committedText = getAssistantMsg()?.text ?? committedText;
-        retryFallbackText = "";
-        if (sawText) needsSegmentSeparator = true;
-        const rawTc = (rawEv.tool_call && typeof rawEv.tool_call === "object" ? rawEv.tool_call : rawEv) as Record<string, unknown>;
-        const tc: ToolCallInfo = {
-          id: String(rawTc.id ?? rawTc.tool_call_id ?? rawTc.call_id ?? `tool-${Date.now()}`),
-          name: String(rawTc.name ?? rawTc.tool_name ?? rawTc.tool ?? "tool"),
-          args: rawTc.args,
-          result: rawTc.result,
-          status: rawTc.status ? String(rawTc.status) : "running",
-        };
-        patchAssistant((m) => ({
-          phase: "tool_call",
-          phase_tool: tc.name,
-          tool_calls: mergeToolCallsChronological(m.tool_calls, tc),
-          steps: appendToolCallToSteps(m, tc),
-        }));
-        continue;
-      }
-      if (rawType === "bg_wait" || rawType === "bg_running") {
-        sawContent = true;
-        flushText();
-        if (sawText) needsSegmentSeparator = true;
-        const jobId = String(rawEv.job_id ?? rawEv.id ?? "bg");
-        const command = typeof rawEv.command === "string" ? rawEv.command : undefined;
-        patchAssistant((m) => {
-          const existing = m.bg_tasks ?? [];
-          const nextTask: BgTaskInfo = { id: jobId, command, status: "running" };
-          return {
-            phase: "tool_call",
-            bg_tasks: existing.some((b) => b.id === jobId)
-              ? existing.map((b) => (b.id === jobId ? { ...b, ...nextTask } : b))
-              : [...existing, nextTask],
-          };
-        });
-        continue;
-      }
-      if (rawType === "soul_created" || rawType === "agent_created") {
-        sawSoulMutation = true;
-        void get().loadSoulsAndSessions();
-        continue;
-      }
-      if (rawType === "schedule_fired" || rawType === "promise_alert" || rawType === "schedule_due") {
-        void get().loadJobs();
-        const alertText = String(rawEv.text ?? rawEv.label ?? rawEv.title ?? "").trim();
-        const alertPlace = typeof rawEv.place === "string" && rawEv.place ? rawEv.place : place;
-        set((s) => ({ promiseAlertsByPlace: { ...s.promiseAlertsByPlace, [alertPlace]: true } }));
-        if (alertText) get().toast("info", alertText.slice(0, 120));
-        continue;
-      }
-      if (ev.type === "turn_started" || ev.type === "turn_part") {
-        if (orderedTurnId && orderedTurnId !== ev.turn_id) continue;
-        orderedTurnId = ev.turn_id;
-        if (ev.type === "turn_started") {
-          patchAssistant((m) => ({ turn_id: ev.turn_id, parts: m.parts ?? [] }));
-          continue;
-        }
-        sawContent = true;
-        const part = ev.part;
-        if (part.kind === "speech") {
-          cancelScheduledFlush();
-          bufferedText = "";
-        } else {
-          flushText();
-        }
-        patchAssistant((m) => {
-          const parts = upsertTurnPart(m.parts ?? [], part);
-          return {
-            turn_id: ev.turn_id,
-            parts,
-            text: committedTurnText(parts),
-            ...(part.kind === "speech" ? { preview_text: undefined } : {}),
-          };
-        });
-        if (part.kind === "approval" && (part.status === "pending" || part.status === "awaiting_approval")) {
-          void get().loadApprovals();
-        }
-        if (part.kind === "artifact") void get().loadArtifacts();
-      }
-      else if (ev.type === "delta") {
-        sawContent = true;
-        if (ev.text) retryFallbackText = "";
-        bufferText("text", ev.text);
-      }
-      else if (ev.type === "reasoning") {
-        if (orderedTurnId) {
-          if (ev.text) {
-            sawContent = true;
-            patchAssistant((m) => ({ reasoning: mergeOrderedReasoning(m.reasoning, ev.text) }));
-          }
-        } else {
-          sawContent = true;
-          bufferText("reasoning", ev.text);
-        }
-      }
-      else if (ev.type === "phase") {
-        if (orderedTurnId) {
-          if (ev.phase === "retry") {
-            cancelScheduledFlush();
-            bufferedText = "";
-            patchAssistant({ preview_text: undefined });
-          } else {
-            flushText();
-          }
-          patchAssistant((m) => ({
-            phase: ev.phase,
-            phase_tool: ev.tool_name,
-            phase_attempt: ev.attempt,
-            waiting_since: isTurnWaiting(ev.phase) ? (m.waiting_since ?? new Date().toISOString()) : undefined,
-          }));
-          continue;
-        }
-        if (ev.phase === "retry") {
-          // Discard un-committed preamble/draft text from a failed attempt so
-          // repair-retries never stack duplicate preambles in the bubble, while
-          // keeping a fallback copy in case a continuation retry falls back to
-          // attempt 1 without re-emitting deltas.
-          const currentDraftText = appendTurnText(
-            getAssistantMsg()?.text ?? "",
-            bufferedText,
-            needsSegmentSeparator && Boolean(bufferedText),
-          );
-          if (!retryFallbackText && currentDraftText.length > committedText.length) {
-            retryFallbackText = currentDraftText;
-          }
-          cancelScheduledFlush();
-          bufferedText = "";
-          bufferedReasoning = "";
-          sawText = Boolean(committedText);
-          needsSegmentSeparator = Boolean(committedText);
-          patchAssistant((m) => ({
-            text: committedText,
-            steps: m.steps?.map((st, idx) =>
-              idx === (m.steps?.length ?? 0) - 1 && !(st.tool_calls?.length)
-                ? { ...st, text: undefined }
-                : st,
-            ),
-            phase: ev.phase,
-            phase_tool: ev.tool_name,
-            phase_attempt: ev.attempt,
-            phase_detail: ev.detail,
-          }));
-        } else {
-          flushText();
-          if (sawText) needsSegmentSeparator = true;
-          patchAssistant({
-            phase: ev.phase,
-            phase_tool: ev.tool_name,
-            phase_attempt: ev.attempt,
-            phase_detail: ev.detail,
-          });
-        }
-      }
-      else if (ev.type === "approval_requested") {
-        flushText();
-        patchAssistant({ approval_state: "awaiting_approval" });
-        void get().loadApprovals();
-      }
-      else if (ev.type === "session_title") {
-        const targetPlace = ev.place || place;
+    for await (const env of streamFactory(controller.signal, view.last_seq || undefined)) {
+      madeProgress = true;
+      if (env.ev.type === "session.title") {
+        const { place: titlePlace, title } = env.ev;
+        const targetPlace = titlePlace || place;
         set((s) => {
           const sessionsBySoul = { ...s.sessionsBySoul };
           for (const k of Object.keys(sessionsBySoul)) {
-            sessionsBySoul[k] = sessionsBySoul[k].map((x) =>
-              x.place === targetPlace && !x.manual_title ? { ...x, title: ev.title } : x,
-            );
+            sessionsBySoul[k] = sessionsBySoul[k].map((x) => (x.place === targetPlace && !x.manual_title ? { ...x, title } : x));
           }
           return { sessionsBySoul };
         });
+        continue;
       }
-      else if (ev.type === "tool_call") {
-        sawContent = true;
-        flushText();
-        committedText = getAssistantMsg()?.text ?? committedText;
-        retryFallbackText = "";
-        if (sawText) needsSegmentSeparator = true;
-        patchAssistant((m) => ({
-          phase: "tool_call",
-          phase_tool: ev.tool_call.name,
-          tool_calls: mergeToolCallsChronological(m.tool_calls, ev.tool_call),
-          steps: appendToolCallToSteps(m, ev.tool_call),
-        }));
-      }
-      else if (ev.type === "tool_result") {
-        sawContent = true;
-        flushText();
-        committedText = getAssistantMsg()?.text ?? committedText;
-        retryFallbackText = "";
-        if (sawText) needsSegmentSeparator = true;
-        const lowerName = ev.tool_call.name.toLowerCase();
-        if (!ev.tool_call.is_error) {
-          if (lowerName.includes("soul_manage") || lowerName.includes("soul.") || lowerName.includes("agent.create")) {
-            sawSoulMutation = true;
-            void get().loadSoulsAndSessions();
-          }
-          if (lowerName.includes("workspace.") || lowerName === "chat.send_media") {
-            set((s) => ({ workspaceMutationSeq: s.workspaceMutationSeq + 1 }));
-          }
-          if (lowerName.includes("schedule") || lowerName.includes("promise") || lowerName.includes("reminder")) {
-            void get().loadJobs();
-          }
-        }
-        const sentMedia = !ev.tool_call.is_error && lowerName === "chat.send_media"
-          ? extractMediaFromToolPayload(ev.tool_call.result ?? ev.tool_call.args)
-          : [];
-        patchAssistant((m) => ({
-          ...(sentMedia.length > 0 ? { media: mergeMediaItems(m.media, sentMedia) } : {}),
-          tool_calls: mergeToolCallsChronological(m.tool_calls, ev.tool_call),
-          steps: appendToolCallToSteps(m, ev.tool_call),
-        }));
-      }
-      else if (ev.type === "bg_started") {
-        sawContent = true;
-        flushText();
-        if (sawText) needsSegmentSeparator = true;
-        patchAssistant((m) => {
-          const existing = m.bg_tasks ?? [];
-          const nextTask: BgTaskInfo = {
-            id: ev.job_id,
-            command: ev.command,
-            status: ev.status ?? "running",
-          };
-          return {
-            bg_tasks: existing.some((b) => b.id === ev.job_id)
-              ? existing.map((b) => (b.id === ev.job_id ? { ...b, ...nextTask } : b))
-              : [...existing, nextTask],
-          };
-        });
-      }
-      else if (ev.type === "bg_update") {
-        sawContent = true;
-        flushText();
-        if (sawText) needsSegmentSeparator = true;
-        patchAssistant((m) => {
-          const existing = m.bg_tasks ?? [];
-          const patch: Partial<BgTaskInfo> = {
-            ...(ev.status ? { status: ev.status } : {}),
-            ...(ev.output_preview !== undefined ? { output_preview: ev.output_preview } : {}),
-          };
-          return {
-            bg_tasks: existing.some((b) => b.id === ev.job_id)
-              ? existing.map((b) => (b.id === ev.job_id ? { ...b, ...patch } : b))
-              : [...existing, { id: ev.job_id, status: ev.status ?? "running", ...patch }],
-          };
-        });
-      }
-      else if (ev.type === "bg_exited") {
-        sawContent = true;
-        flushText();
-        if (sawText) needsSegmentSeparator = true;
-        patchAssistant((m) => {
-          const existing = m.bg_tasks ?? [];
-          const patch = {
-            status: ev.status ?? "exited",
-            ...(ev.exit_code !== undefined ? { exit_code: ev.exit_code } : {}),
-            ...(ev.output_preview !== undefined ? { output_preview: ev.output_preview } : {}),
-          };
-          return {
-            bg_tasks: existing.some((b) => b.id === ev.job_id)
-              ? existing.map((b) => (b.id === ev.job_id ? { ...b, ...patch } : b))
-              : [...existing, { id: ev.job_id, ...patch }],
-          };
-        });
-      }
-      else if (ev.type === "task_update") {
-        sawContent = true;
-        flushText();
-        if (sawText) needsSegmentSeparator = true;
-        patchAssistant((m) => {
-          if (ev.tasks) {
-            return { tasks: ev.tasks };
-          }
-          if (!ev.task) return {};
-          const existing: TurnTaskInfo[] = m.tasks ?? [];
-          const nextTask = ev.task;
-          return {
-            tasks: existing.some((t) => t.id === nextTask.id)
-              ? existing.map((t) => (t.id === nextTask.id ? { ...t, ...nextTask } : t))
-              : [...existing, nextTask],
-          };
-        });
-      }
-      else if (ev.type === "question_asked") {
-        sawContent = true;
-        flushText();
-        if (sawText) needsSegmentSeparator = true;
-        patchAssistant((m) => {
-          const existing: TurnQuestionItem[] = m.questions ?? [];
-          const nextQ = ev.question;
-          return {
-            phase: "waiting_for_question",
-            ...(m.parts ? {} : { questions: existing.some((q) => q.id === nextQ.id)
-              ? existing.map((q) => (q.id === nextQ.id ? { ...q, ...nextQ } : q))
-              : [...existing, nextQ] }),
-            ...(m.parts ? patchQuestionEverywhere(m, nextQ.id, nextQ) : {}),
-          };
-        });
-      }
-      else if (ev.type === "question_answered") {
-        flushText();
-        // Escape any stuck live `Reasoning…` label the moment the answer lands (#6).
-        patchAssistant((m) => ({
-          phase: undefined,
-          phase_tool: undefined,
-          phase_attempt: undefined,
-          phase_detail: undefined,
-          waiting_since: undefined,
-          ...patchQuestionEverywhere(m, ev.question_id, {
-            answered: !ev.dismissed,
-            dismissed: Boolean(ev.dismissed),
-            ...(ev.answers ? { answers: ev.answers } : {}),
-          }),
-        }));
-      }
-      else if (ev.type === "media") {
-        if (orderedTurnId) continue;
-        sawContent = true;
-        flushText();
-        if (sawText) needsSegmentSeparator = true;
-        patchAssistant((m) => ({ media: mergeMediaItems(m.media, ev.items) }));
-        set((s) => ({ workspaceMutationSeq: s.workspaceMutationSeq + 1 }));
-        if (typeof window !== "undefined" && !window.matchMedia?.("(max-width: 1023px)").matches) {
-          const artifactItem = ev.items.find((it) => isArtifactPresentation(it) && (mediaFilePath(it) || it.content));
-          if (artifactItem) {
-            const artifactPath = mediaFilePath(artifactItem);
-            if (artifactPath) {
-              get().openWorkspaceFilePreview({
-                path: artifactPath,
-                name: artifactItem.filename || artifactItem.title || artifactPath.split("/").pop(),
-                mime: artifactItem.mime_type,
-              });
-            } else if (artifactItem.content) {
-              const kind =
-                artifactItem.kind === "mermaid"
-                  ? "mermaid"
-                  : artifactItem.kind === "svg"
-                    ? "svg"
-                    : "html";
-              void get().createArtifactFromCode(
-                artifactItem.content,
-                kind,
-                artifactItem.title || artifactItem.filename || "Deliverable",
-                { open: true, origin: "auto" },
-              );
-            }
-          }
+      if (env.turn_id) {
+        if (turnId && turnId !== env.turn_id) continue;
+        if (!turnId) {
+          turnId = env.turn_id;
+          openTurnStreams.add(turnId);
         }
       }
-      else if (ev.type === "turn_exit") {
-        flushText();
-        restoreRetryFallbackIfNeeded();
-        if (orderedTurnId && (isTurnWaiting(ev.exit_reason) || ev.exit_reason.startsWith("awaiting_"))) {
-          const phase = ev.exit_reason === "awaiting_approval" ? "approval_wait" : ev.exit_reason;
-          parkedExit = true;
-          patchAssistant({
-            phase,
-            waiting_since: new Date().toISOString(),
-            pending: false,
-            preview_text: undefined,
-            exit_reason: ev.exit_reason,
-            ...(ev.exit_reason === "awaiting_approval" ? { approval_state: "awaiting_approval" as const } : {}),
-          });
-          set((s) => {
-            const nextProc = { ...s.processingPlaces };
-            delete nextProc[place];
-            return { ...streamingPatchFor(s, place, false), processingPlaces: nextProc };
-          });
-          if (ev.exit_reason === "awaiting_approval") {
-            void get().loadApprovals();
-          }
-          continue;
-        }
-        terminal = true;
-        patchAssistant((m) => ({
-          text: m.parts ? committedTurnText(m.parts) : dedupePreambleParagraphs(m.text),
-          preview_text: undefined,
-          exit_reason: ev.exit_reason,
-          pending: false,
-          phase: undefined,
-          phase_tool: undefined,
-          phase_attempt: undefined,
-          phase_detail: undefined,
-          ...(ev.exit_reason === "awaiting_approval" ? { approval_state: "awaiting_approval" as const } : {}),
-          ...(ev.exit_reason === "approved" || ev.exit_reason === "denied" ? { approval_state: ev.exit_reason } : {}),
-        }));
-        set((s) => streamingPatchFor(s, place, false));
-        if (ev.exit_reason === "awaiting_approval") {
-          void get().loadApprovals();
-        }
+      if (env.ev.type === "turn.activity") {
+        activity = env.ev.activity;
+        scheduleRender();
+        continue;
       }
-      else if (ev.type === "artifact") {
-        sawContent = true;
-        flushText();
-        artifactsMutationSeq += 1;
+      view = applyFrame(view, env);
+      if (env.ev.type === "resync" && env.ev.activity) activity = env.ev.activity;
+      if (turnId) turnViews.set(turnId, view);
+      if (env.ev.type === "part.delta" || env.ev.type === "resync" ||
+        (env.ev.type === "part.upsert" && env.ev.part.kind !== "notice" && env.ev.part.kind !== "metrics")) sawContent = true;
+      if (env.ev.type === "part.delta") {
+        scheduleRender();
+        continue;
+      }
+      onDurable(env);
+      render();
+      if (view.status === "requires_action") {
+        // Parked: the stream stays open; only the composer unlocks.
         set((s) => {
-          const deduped = s.artifacts.filter(
-            (a) => a.id !== ev.artifact.id && !(a.origin === "auto" && a.kind === ev.artifact.kind && a.content === ev.artifact.content),
-          );
-          const next = sortArtifactsPinnedFirst([ev.artifact, ...deduped]);
-          return {
-            artifacts: next,
-            ...(ev.artifact.origin === "manual"
-              ? { selectedArtifact: ev.artifact, artifactOpen: true, drawer: null }
-              : {}),
-          };
+          const nextProc = { ...s.processingPlaces };
+          delete nextProc[place];
+          return { ...streamingPatchFor(s, place, false), processingPlaces: nextProc };
         });
-      } else if (ev.type === "error") {
-        flushText();
-        const isTimeout = ev.code === "provider_timeout" || /timed? ?out/i.test(ev.message);
-        const usageFriendly = usageWindowFriendlyMessage(get().resolvedLocale, [ev.code, ev.message, ev.detail, ev.upstream_status]);
-        const friendly = usageFriendly ?? (isTimeout ? DICTS[get().resolvedLocale].errorTimedOut : (ev.message || DICTS[get().resolvedLocale].errorGeneric));
-        receivedError = friendly;
-        receivedErrorCode = [ev.code ?? "", ev.upstream_status !== undefined ? String(ev.upstream_status) : ""].join(" ");
-        patchAssistant({
-          error: friendly,
-          phase: undefined,
-          phase_tool: undefined,
-          phase_attempt: undefined,
-          phase_detail: undefined,
-          ...(ev.code ? { error_code: ev.code } : usageFriendly ? { error_code: "usage_window_exceeded" } : {}),
-          ...(ev.upstream_status !== undefined ? { error_upstream_status: ev.upstream_status } : {}),
-          ...(ev.detail ? { error_detail: ev.detail } : {}),
-        });
-        notifyTurnError(get, place, friendly);
-      } else if (ev.type === "done") {
+        if (view.reason === "approval") void get().loadApprovals();
+      } else if (view.status === "running" || view.status === "queued") {
+        set((s) => (selectIsPlaceStreaming(s, place) ? {} : { ...streamingPatchFor(s, place, true), processingPlaces: { ...s.processingPlaces, [place]: true } }));
+      }
+      if (isTerminalStatus(view.status)) {
         terminal = true;
-        flushText();
-        restoreRetryFallbackIfNeeded();
-        patchAssistant((m) => ({
-          text: m.parts ? committedTurnText(m.parts) : dedupePreambleParagraphs(m.text),
-          preview_text: undefined,
-          pending: false,
-          phase: undefined,
-          phase_tool: undefined,
-          phase_attempt: undefined,
-          phase_detail: undefined,
-        }));
-        set((s) => streamingPatchFor(s, place, false));
+        if (view.error) {
+          const friendly = friendlyTurnError(get, view.error);
+          receivedError = friendly.error ?? null;
+          receivedErrorCode = [view.error.code, view.error.upstream_status !== undefined ? String(view.error.upstream_status) : ""].join(" ");
+          if (receivedError) notifyTurnError(get, place, receivedError);
+        }
         break;
       }
     }
   } catch (e) {
-    if (!orderedTurnId && (!controller.signal.aborted || !(userCancelledStream || cancelledPlaces.has(place)))) {
+    const aborted = controller.signal.aborted && (userCancelledStream || cancelledPlaces.has(place));
+    if (!aborted && !turnId) {
       const raw = e instanceof Error ? e.message : "Stream failed";
       const usageFriendly = usageWindowFriendlyMessage(get().resolvedLocale, [raw]);
       const friendly = usageFriendly ?? DICTS[get().resolvedLocale].errorGeneric;
@@ -1122,65 +553,43 @@ async function consumeChatStream(
       receivedErrorCode = raw;
       patchAssistant({
         error: friendly,
-        phase: undefined,
-        phase_tool: undefined,
-        phase_attempt: undefined,
-        phase_detail: undefined,
+        pending: false,
         ...(usageFriendly ? { error_code: "usage_window_exceeded" } : {}),
         error_detail: raw,
       });
       notifyTurnError(get, place, friendly);
     }
   } finally {
-    cancelScheduledFlush();
+    cancelScheduledRender();
     const cancelledByUser = controller.signal.aborted && (userCancelledStream || cancelledPlaces.has(place));
-    flushText();
-    if (!cancelledByUser) restoreRetryFallbackIfNeeded();
+    const parked = view.status === "requires_action";
+    // A stream that ends without a terminal status (network drop, idle close) resumes from the cursor.
+    const reconnecting = Boolean(turnId && !terminal && !cancelledByUser && !receivedError);
+    render();
     const msg = getAssistantMsg();
-    const reconnecting = Boolean(orderedTurnId && !terminal && !cancelledByUser && !receivedError && !parkedExit);
-    if (
-      !cancelledByUser &&
-      !receivedError && !orderedTurnId &&
-      msg &&
-      !msg.text.trim() &&
-      !(msg.tool_calls?.length) &&
-      !(msg.media?.length) &&
-      !(msg.attachments?.length) &&
-      msg.exit_reason !== "awaiting_approval" &&
-      !msg.error
-    ) {
+    if (!cancelledByUser && !receivedError && !turnId && !sawContent && msg && !msg.error) {
       const fallback = DICTS[get().resolvedLocale].errorGeneric;
-      patchAssistant({ error: fallback, error_code: "empty_reply", error_detail: "No response was received from the provider or tool loop." });
+      patchAssistant({ error: fallback, error_code: "empty_reply", error_detail: "No response was received from the provider or tool loop.", pending: false });
       notifyTurnError(get, place, fallback);
     } else if (cancelledByUser && msg) {
-      const hasAnyProgress = Boolean(
-        msg.text.trim() || msg.reasoning?.trim() || msg.tool_calls?.length || msg.bg_tasks?.length || msg.tasks?.length,
-      );
+      const hasAnyProgress = Boolean(msg.text.trim() || msg.reasoning?.trim() || msg.tool_calls?.length || msg.bg_tasks?.length || msg.tasks?.length);
       patchAssistant({
+        pending: false,
+        status: msg.status && !isTerminalStatus(msg.status) ? "interrupted" : msg.status,
         exit_reason: msg.exit_reason ?? "stopped",
         ...(!hasAnyProgress && !receivedError && !msg.error
           ? { error: DICTS[get().resolvedLocale].errorGeneric, error_code: "cancelled", error_detail: "Request was cancelled before a reply arrived." }
           : {}),
       });
     }
-    const finished = new Date();
-    const finishedMs = finished.getTime();
-    if (!reconnecting && !parkedExit) recentlyFinishedStreamAt.set(place, finishedMs);
-    if (!parkedExit) {
-      patchAssistant((m) => reconnecting ? { preview_text: undefined } : ({
-        text: m.parts ? committedTurnText(m.parts) : dedupePreambleParagraphs(m.text),
-        preview_text: undefined,
-        pending: false,
-        phase: undefined,
-        phase_tool: undefined,
-        phase_attempt: undefined,
-        phase_detail: undefined,
-        finished_at: finished.toISOString(),
-        duration_ms: Math.max(0, finishedMs - startedMs),
-        ...(!m.steps?.length && (m.reasoning || m.tool_calls?.length)
-          ? { steps: seedTurnSteps(m) }
-          : {}),
-      }));
+    const finishedMs = Date.now();
+    if (!reconnecting && !parked) recentlyFinishedStreamAt.set(place, finishedMs);
+    if (!reconnecting && !parked) {
+      patchAssistant({ finished_at: new Date(finishedMs).toISOString(), duration_ms: Math.max(0, finishedMs - startedMs) });
+    }
+    if (turnId) {
+      openTurnStreams.delete(turnId);
+      if (terminal || cancelledByUser) turnViews.delete(turnId);
     }
     set((s) => {
       const sessionsBySoul = { ...s.sessionsBySoul };
@@ -1202,43 +611,41 @@ async function consumeChatStream(
         isStreaming: Boolean(s.activePlace && nextStreaming[s.activePlace]),
         processingPlaces: nextProcessing,
         sessionsBySoul,
-        ...(s.activePlace !== place && !cancelledByUser && !reconnecting && !parkedExit
+        ...(s.activePlace !== place && !cancelledByUser && !reconnecting && !parked
           ? { unreadPlaces: { ...s.unreadPlaces, [place]: (s.unreadPlaces[place] ?? 0) + 1 } }
           : {}),
       };
     });
-    if (abortControllersByPlace.get(place) === controller) {
-      abortControllersByPlace.delete(place);
-    }
+    if (abortControllersByPlace.get(place) === controller) abortControllersByPlace.delete(place);
     cancelledPlaces.delete(place);
     if (activeAbortController === controller) {
       activeAbortController = null;
       userCancelledStream = false;
     }
-    if (reconnecting && orderedTurnId && reattachAttempts > 0) {
-      const turnId = orderedTurnId;
-      window.setTimeout(() => {
-        if (get().activePlace !== place || selectIsPlaceStreaming(get(), place)) return;
-        void api.getActiveTurns().then((turns) => {
-          const turn = turns.find((candidate) => candidate.turn_id === turnId && candidate.place === place);
-          if (turn) {
-            void reattachActiveTurn(turn, set, get, reattachAttempts - 1);
-          } else {
-            void get().selectSession(place);
-          }
-        }).catch(() => undefined);
-      }, 500);
+    if (reconnecting && turnId) {
+      const resumeId = turnId;
+      const cursor = view.last_seq;
+      // Fresh budget while the stream made progress; otherwise give up after the attempts run out.
+      const attemptsLeft = madeProgress ? 2 : reattachAttempts - 1;
+      if (attemptsLeft >= 0) {
+        window.setTimeout(() => {
+          if (get().activePlace !== place || openTurnStreams.has(resumeId)) return;
+          void consumeChatStream(
+            place,
+            assistantId,
+            (signal, after) => api.streamTurn(resumeId, signal, after ?? cursor),
+            set,
+            get,
+            startedMs,
+            attemptsLeft,
+          );
+        }, RECONNECT_DELAY_MS);
+      } else {
+        void get().selectSession(place);
+      }
     }
-    if (!cancelledByUser && sawSoulMutation) {
-      void get().loadSoulsAndSessions();
-    }
-    if (
-      !cancelledByUser &&
-      !receivedError && !reconnecting &&
-      msg?.text.trim() &&
-      typeof document !== "undefined" &&
-      document.hidden
-    ) {
+    if (!cancelledByUser && sawSoulMutation) void get().loadSoulsAndSessions();
+    if (!cancelledByUser && !receivedError && !reconnecting && !parked && msg?.text.trim() && typeof document !== "undefined" && document.hidden) {
       const ownerSoul = get().souls.find((s) => placeBelongsToSoul(place, s.id));
       maybeNotifyBrowser({
         title: ownerSoul?.name ?? "Mono",
@@ -1310,52 +717,35 @@ export function mergeMediaItems(existing: readonly MediaDeliveryItem[] | undefin
   return dedupeMediaItems([...(existing ?? []), ...incoming]);
 }
 
-function extractMediaFromToolPayload(payload: unknown): MediaDeliveryItem[] {
-  if (!payload || typeof payload !== "object") return [];
-  const obj = payload as Record<string, unknown>;
-  const rawList = Array.isArray(obj.attachments) ? obj.attachments : Array.isArray(obj.media) ? obj.media : [];
-  return rawList
-    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
-    .map((x) => ({
-      ...(typeof x.id === "string" ? { id: x.id } : {}),
-      kind: typeof x.kind === "string" ? x.kind : "document",
-      ...(typeof x.path === "string" ? { path: x.path } : typeof x.file_path === "string" ? { path: x.file_path } : typeof x.staged_path === "string" ? { path: x.staged_path } : typeof x.output_path === "string" ? { path: x.output_path } : {}),
-      ...(typeof x.blob_ref === "string" ? { blob_ref: x.blob_ref } : {}),
-      ...(typeof x.handle === "string" ? { handle: x.handle } : {}),
-      ...(typeof x.url === "string" ? { url: x.url } : {}),
-      ...(typeof x.content === "string" ? { content: x.content } : {}),
-      ...(typeof x.filename === "string" ? { filename: x.filename } : {}),
-      ...(typeof x.mime_type === "string" ? { mime_type: x.mime_type } : typeof x.mime === "string" ? { mime_type: x.mime } : {}),
-      ...(typeof x.size_bytes === "number" ? { size_bytes: x.size_bytes } : {}),
-      ...(typeof x.caption === "string" ? { caption: x.caption } : {}),
-      ...(typeof x.title === "string" ? { title: x.title } : {}),
-      ...(() => { const pres = normalizeMediaPresentation(typeof x.presentation === "string" ? x.presentation : undefined); return pres ? { presentation: pres } : {}; })(),
-    }));
-}
-
-/** Applies a patch to a question in both legacy `questions` and ordered `question` parts. */
-function patchQuestionEverywhere(m: UiMessage, questionId: string, patch: Partial<TurnQuestionItem>): Partial<UiMessage> {
-  return {
-    questions: (m.questions ?? []).map((q) => (q.id === questionId ? { ...q, ...patch } : q)),
-    ...(m.parts
-      ? { parts: m.parts.map((p) => (p.kind === "question" && p.question.id === questionId ? { ...p, question: { ...p.question, ...patch } } : p)) }
-      : {}),
-  };
-}
-
 /** Turn errors render inline on the assistant message; only toast when that chat is not on screen. */
 function notifyTurnError(get: () => State, place: string, text: string) {
   if (get().activePlace !== place) get().toast("err", text);
 }
 
+/** Place that owns message `messageId` (active place first). */
+function placeOfMessage(s: Pick<State, "messagesByPlace" | "activePlace" | "messages">, messageId: string): string | null {
+  if (s.activePlace && messagesForPlace(s, s.activePlace).some((m) => m.id === messageId)) return s.activePlace;
+  return Object.keys(s.messagesByPlace).find((p) => s.messagesByPlace[p].some((m) => m.id === messageId)) ?? null;
+}
+
+/** Whether this tab already holds an open stream for the turn shown last at `place`. */
+function placeHasOpenStream(get: () => State, place: string): boolean {
+  const last = messagesForPlace(get(), place).findLast((m) => m.role === "assistant");
+  return Boolean(last?.turn_id && openTurnStreams.has(last.turn_id));
+}
+
+/**
+ * Attaches the open place to `turn` (cursor resume with `?after=`), or does nothing when a stream
+ * for that turn is already open here. The placeholder bubble is created from the message history
+ * when it is missing.
+ */
 async function reattachActiveTurn(
   turn: ActiveTurn,
   set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
   get: () => State,
   reattachAttempts = 2,
-  forceResume = false,
 ) {
-  if (typeof api.streamTurn !== "function" || selectIsPlaceStreaming(get(), turn.place)) return;
+  if (typeof api.streamTurn !== "function" || openTurnStreams.has(turn.turn_id) || selectIsPlaceStreaming(get(), turn.place)) return;
   let skipped = false;
   let assistantId = `turn-${turn.turn_id}`;
   set((s) => {
@@ -1367,82 +757,31 @@ async function reattachActiveTurn(
     const original = placeMsgs.find((m) => m.role === "assistant" && m.turn_id === turn.turn_id);
     if (original) {
       assistantId = original.id;
-      const resumed = {
-        ...original,
-        pending: true,
-        waiting_since: isTurnWaiting(turn.phase?.phase) ? original.waiting_since : undefined,
-        phase: turn.phase?.phase ?? original.phase ?? "waiting_model",
-        phase_tool: turn.phase?.tool_name,
-        phase_attempt: turn.phase?.attempt,
-        exit_reason: undefined,
-        approval_state: undefined,
-      };
-      placeAssistantCache.set(turn.place, resumed);
-      return {
-        ...patchPlaceMessagesState(s, turn.place, (messages) => messages.map((m) => m.id === assistantId ? resumed : m)),
-        ...streamingPatchFor(s, turn.place, true),
-      };
+      placeAssistantCache.set(turn.place, original);
+      return streamingPatchFor(s, turn.place, turn.status !== "requires_action");
     }
-    let lastUserIdx = -1;
-    let lastAssistantIdx = -1;
-    for (let i = 0; i < placeMsgs.length; i += 1) {
-      if (placeMsgs[i].role === "user") lastUserIdx = i;
-      else if (placeMsgs[i].role === "assistant") lastAssistantIdx = i;
-    }
-    const tailAssistant = lastAssistantIdx > lastUserIdx ? placeMsgs[lastAssistantIdx] : null;
-    // A resumed (post-answer/approval) turn is known to be running: a hydrated
-    // text-only tail must be replaced by the live ordered bubble, not skip it.
-    if (
-      !forceResume &&
-      tailAssistant &&
-      !tailAssistant.pending &&
-      tailAssistant.exit_reason !== "awaiting_approval" &&
-      (tailAssistant.text.trim() || tailAssistant.error)
-    ) {
-      skipped = true;
-      return {};
-    }
-    // Reuse a live pending bubble (preserving its trace/steps) instead of
-    // discarding it and minting a second assistant bubble (#8/#15).
-    const pendingTail = tailAssistant?.pending && !tailAssistant.turn_id ? tailAssistant : null;
-    if (pendingTail) assistantId = pendingTail.id;
-    else if (forceResume && tailAssistant && !tailAssistant.turn_id) assistantId = tailAssistant.id;
-    const filtered = placeMsgs.filter((m) => m.id !== assistantId);
-    const nextAssistant: UiMessage = pendingTail
-      ? {
-          ...pendingTail,
-          pending: true,
-          phase: turn.phase?.phase ?? pendingTail.phase ?? "waiting_model",
-          phase_tool: turn.phase?.tool_name ?? pendingTail.phase_tool,
-          phase_attempt: turn.phase?.attempt ?? pendingTail.phase_attempt,
-          phase_detail: turn.phase?.detail ?? pendingTail.phase_detail,
-        }
-      : {
-          id: assistantId,
-          role: "assistant" as const,
-          text: "",
-          reasoning: "",
-          tool_calls: [],
-          pending: true,
-          phase: turn.phase?.phase ?? "waiting_model",
-          phase_tool: turn.phase?.tool_name,
-          phase_attempt: turn.phase?.attempt,
-          phase_detail: turn.phase?.detail,
-          started_at: new Date(turn.started_at_ms || Date.now()).toISOString(),
-        };
+    const nextAssistant: UiMessage = {
+      id: assistantId,
+      role: "assistant",
+      text: "",
+      turn_id: turn.turn_id,
+      status: turn.status,
+      pending: true,
+      started_at: new Date(turn.started_at_ms || Date.now()).toISOString(),
+    };
     placeAssistantCache.set(turn.place, nextAssistant);
     return {
-      ...patchPlaceMessagesState(s, turn.place, () => [...filtered, nextAssistant]),
-      streamingByPlace: { ...s.streamingByPlace, [turn.place]: true },
-      isStreaming: true,
-      processingPlaces: { ...s.processingPlaces, [turn.place]: true },
+      ...patchPlaceMessagesState(s, turn.place, (messages) => [...messages, nextAssistant]),
+      ...(turn.status === "requires_action"
+        ? {}
+        : { streamingByPlace: { ...s.streamingByPlace, [turn.place]: true }, isStreaming: true, processingPlaces: { ...s.processingPlaces, [turn.place]: true } }),
     };
   });
   if (skipped) return;
   await consumeChatStream(
     turn.place,
     assistantId,
-    (signal) => api.streamTurn(turn.turn_id, signal),
+    (signal, after) => api.streamTurn(turn.turn_id, signal, after),
     set,
     get,
     turn.started_at_ms || Date.now(),
@@ -1451,10 +790,13 @@ async function reattachActiveTurn(
 }
 
 function isActiveTurn(turn: ActiveTurn): boolean {
-  return turn.status === "running" || isTurnWaiting(turn.status);
+  return !isTerminalStatus(turn.status);
 }
 
-/** Reattaches the same turn after a parked approval/question/background resumes. */
+/**
+ * After an approval/answer resolves: the open stream already carries the continuation. Only when
+ * this tab lost its stream (idle close, other tab) is the same turn re-attached with a cursor.
+ */
 function attachFollowUpToTurn(
   turnId: string | undefined,
   place: string | undefined,
@@ -1462,21 +804,13 @@ function attachFollowUpToTurn(
   get: () => State,
 ) {
   if (!place || get().activePlace !== place || typeof api.getActiveTurns !== "function") return;
-  const attach = async (): Promise<boolean> => {
-    if (selectIsPlaceStreaming(get(), place) || get().activePlace !== place) return false;
-    const turns = await api.getActiveTurns().catch(() => [] as ActiveTurn[]);
+  if ((turnId && openTurnStreams.has(turnId)) || placeHasOpenStream(get, place)) return;
+  void api.getActiveTurns().then((turns) => {
     const running = turns.find((t) => t.place === place && (turnId ? t.turn_id === turnId : isActiveTurn(t)));
-    if (running && !selectIsPlaceStreaming(get(), place) && get().activePlace === place) {
-      void reattachActiveTurn(running, set, get, 2, true);
-      return true;
+    if (running && get().activePlace === place && !openTurnStreams.has(running.turn_id)) {
+      void reattachActiveTurn(running, set, get);
     }
-    return false;
-  };
-  void attach().then((attached) => {
-    if (!attached) {
-      window.setTimeout(() => { void attach().then((retry) => { if (!retry) window.setTimeout(() => { void attach(); }, 300); }); }, 150);
-    }
-  });
+  }).catch(() => undefined);
 }
 let toastCounter = 0;
 
@@ -1869,18 +1203,7 @@ export const useStore = create<State>((set, get) => ({
         const isTurnStart = evType === "turn.started" || evType === "turn_started" || evType === "chat.started";
         const isTurnDone = evType === "turn.completed" || evType === "chat.completed" || evType === "reply" || evType === "action";
         const isPromise = evType.includes("promise") || evType.includes("schedule") || evType.includes("reminder");
-        if (evType === "turn.resumed") {
-          const resumedTurnId = typeof ev.turn_id === "string" ? ev.turn_id : undefined;
-          if (get().activePlace === evPlace && !selectIsPlaceStreaming(get(), evPlace) && typeof api.getActiveTurns === "function") {
-            void api.getActiveTurns().then((turns) => {
-              const running = turns.find((t) => isActiveTurn(t) && t.place === evPlace &&
-                (!resumedTurnId || t.turn_id === resumedTurnId));
-              if (running && get().activePlace === evPlace && !selectIsPlaceStreaming(get(), evPlace)) {
-                void reattachActiveTurn(running, set, get, 2, true);
-              }
-            }).catch(() => undefined);
-          }
-        } else if (isTurnStart) {
+        if (isTurnStart) {
           const lastFinished = recentlyFinishedStreamAt.get(evPlace) ?? 0;
           if (Date.now() - lastFinished > 2000) {
             set((s) => ({ processingPlaces: { ...s.processingPlaces, [evPlace]: true } }));
@@ -2115,24 +1438,8 @@ export const useStore = create<State>((set, get) => ({
       };
     });
     try {
-      const [messages, pendingQuestions] = await Promise.all([
-        api.listMessages(place),
-        typeof api.listQuestions === "function" ? api.listQuestions(place).catch(() => [] as TurnQuestionItem[]) : Promise.resolve([] as TurnQuestionItem[]),
-      ]);
-      let hydrated = messages;
-      const openQuestions = pendingQuestions.filter((q) => !q.answered && !q.dismissed);
-      if (openQuestions.length > 0 && hydrated.length > 0) {
-        const lastAsstIdx = [...hydrated].reverse().findIndex((m) => m.role === "assistant");
-        if (lastAsstIdx >= 0) {
-          const pos = hydrated.length - 1 - lastAsstIdx;
-          hydrated = hydrated.map((m, idx) => {
-            if (idx !== pos || m.parts) return m;
-            const existing = m.questions ?? [];
-            const missing = openQuestions.filter((oq) => !existing.some((eq) => eq.id === oq.id));
-            return missing.length > 0 ? { ...m, questions: [...existing, ...missing] } : m;
-          });
-        }
-      }
+      const messages = await api.listMessages(place);
+      const hydrated = messages;
       // A stream still running for THIS place keeps its live bubble (#7):
       // server history wins, the live pending turn for `place` re-attaches once.
       const livePlaceMsgs = messagesForPlace(get(), place);
@@ -2512,7 +1819,7 @@ export const useStore = create<State>((set, get) => ({
         ...patchPlaceMessagesState(s, place, (msgs) =>
           msgs.map((m) =>
             m.id === assistantId
-              ? { ...m, text: "", reasoning: "", steps: undefined, tool_calls: [], phase: undefined, error: undefined, error_code: undefined, error_upstream_status: undefined, error_detail: undefined, pending: true }
+              ? { id: m.id, role: m.role, text: "", pending: true, started_at: m.started_at }
               : m,
           ),
         ),
@@ -2545,7 +1852,7 @@ export const useStore = create<State>((set, get) => ({
       }
       const markStopped = (msgs: UiMessage[]) =>
         msgs.map((m) =>
-          m.pending ? { ...m, pending: false, phase: undefined, phase_tool: undefined, phase_attempt: undefined, phase_detail: undefined, exit_reason: m.exit_reason ?? "stopped" } : m,
+          m.pending ? { ...m, pending: false, status: "interrupted" as const, phase: undefined, phase_tool: undefined, phase_attempt: undefined, exit_reason: m.exit_reason ?? "stopped" } : m,
         );
       return {
         streamingByPlace: nextStreaming,
@@ -2601,27 +1908,8 @@ export const useStore = create<State>((set, get) => ({
     try {
       const resolution = await api.resolveApproval(id, decision);
       const targetPlace = resolution?.place ?? approvalPlace ?? undefined;
-      set((s) => {
-        const updateApproval = (msgs: UiMessage[]) =>
-          msgs.map((m) => {
-            if (m.parts) {
-              return {
-                ...m,
-                parts: m.parts.map((part) => part.kind === "approval" && part.action_id === id ? { ...part, status: decision } : part),
-              };
-            }
-            return m.role === "assistant" && (m.approval_state === "awaiting_approval" || m.exit_reason === "awaiting_approval")
-              ? { ...m, approval_state: decision }
-              : m;
-          });
-        return {
-          approvals: s.approvals.map((a) => (a.id === id ? { ...a, status: decision } : a)),
-          // Resolved trace badge flips Awaiting → Approved/Denied in place (#25b).
-          ...(targetPlace
-            ? patchPlaceMessagesState(s, targetPlace, updateApproval)
-            : { messages: updateApproval(s.messages) }),
-        };
-      });
+      // The part flips to approved/denied through the turn stream (single source of truth).
+      set((s) => ({ approvals: s.approvals.map((a) => (a.id === id ? { ...a, status: decision } : a)) }));
       void get().loadApprovals();
       void api.getStatus().then((s) => set({ status: s })).catch(() => undefined);
       if (resolution?.turn_id || decision === "approved") {
@@ -2648,28 +1936,8 @@ export const useStore = create<State>((set, get) => ({
   replyQuestion: async (messageId, questionId, answers) => {
     try {
       const resolution = await api.replyQuestion(questionId, answers);
-      let ownerPlace: string | null = null;
-      set((s) => {
-        const updateQ = (msgs: UiMessage[]) =>
-          msgs.map((m) =>
-            m.id !== messageId
-              ? m
-              : {
-                  ...m,
-                  ...(m.phase === "waiting_for_question" ? { phase: "waiting_model" } : {}),
-                  ...patchQuestionEverywhere(m, questionId, { answered: true, dismissed: false, answers }),
-                },
-          );
-        ownerPlace =
-          (s.activePlace && messagesForPlace(s, s.activePlace).some((m) => m.id === messageId) ? s.activePlace : null) ??
-          Object.keys(s.messagesByPlace).find((p) => s.messagesByPlace[p].some((m) => m.id === messageId)) ??
-          null;
-        return ownerPlace ? patchPlaceMessagesState(s, ownerPlace, updateQ) : { messages: updateQ(s.messages) };
-      });
-      const place = resolution?.place ?? ownerPlace ?? undefined;
-      if (resolution?.turn_id || place) {
-        attachFollowUpToTurn(resolution?.turn_id, place, set, get);
-      }
+      const place = resolution?.place ?? placeOfMessage(get(), messageId) ?? undefined;
+      if (resolution?.turn_id || place) attachFollowUpToTurn(resolution?.turn_id, place, set, get);
     } catch (e) {
       get().toast("err", e instanceof Error ? e.message : "Failed to submit answer");
     }
@@ -2677,28 +1945,8 @@ export const useStore = create<State>((set, get) => ({
   dismissQuestion: async (messageId, questionId) => {
     try {
       const resolution = await api.dismissQuestion(questionId);
-      let ownerPlace: string | null = null;
-      set((s) => {
-        const updateQ = (msgs: UiMessage[]) =>
-          msgs.map((m) =>
-            m.id !== messageId
-              ? m
-              : {
-                  ...m,
-                  ...(m.phase === "waiting_for_question" ? { phase: "waiting_model" } : {}),
-                  ...patchQuestionEverywhere(m, questionId, { answered: false, dismissed: true }),
-                },
-          );
-        ownerPlace =
-          (s.activePlace && messagesForPlace(s, s.activePlace).some((m) => m.id === messageId) ? s.activePlace : null) ??
-          Object.keys(s.messagesByPlace).find((p) => s.messagesByPlace[p].some((m) => m.id === messageId)) ??
-          null;
-        return ownerPlace ? patchPlaceMessagesState(s, ownerPlace, updateQ) : { messages: updateQ(s.messages) };
-      });
-      const place = resolution?.place ?? ownerPlace ?? undefined;
-      if (resolution?.turn_id || place) {
-        attachFollowUpToTurn(resolution?.turn_id, place, set, get);
-      }
+      const place = resolution?.place ?? placeOfMessage(get(), messageId) ?? undefined;
+      if (resolution?.turn_id || place) attachFollowUpToTurn(resolution?.turn_id, place, set, get);
     } catch (e) {
       get().toast("err", e instanceof Error ? e.message : "Failed to skip question");
     }

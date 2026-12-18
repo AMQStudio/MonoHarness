@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { MotionConfig } from "motion/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, normArtifact, normProvider, toChatEvent } from "../api/client";
+import { api, normArtifact, normProvider, parseEnvelope } from "../api/client";
 import { ArtifactSplitPane } from "./ArtifactSplitPane";
 import { Chat } from "./ChatCanvas";
 import { Modal } from "./Modal";
@@ -123,9 +123,11 @@ describe("artifact normalization (audit #5)", () => {
 });
 
 describe("structured SSE errors (audit #4)", () => {
-  it("parses code, upstream_status and detail", () => {
-    const ev = toChatEvent({ type: "error", message: "Upstream failed", code: "upstream_502", upstream_status: 502, detail: "bad gateway from provider" });
-    expect(ev).toEqual({ type: "error", message: "Upstream failed", code: "upstream_502", upstream_status: 502, detail: "bad gateway from provider" });
+  it("keeps code, upstream_status and detail on the terminal status envelope and rejects non-v2 frames", () => {
+    const error = { code: "upstream_502", message: "Upstream failed", upstream_status: 502, detail: "bad gateway from provider" };
+    const env = { v: 2, turn_id: "t", seq: 3, ts: 1, ev: { type: "turn.status", status: "failed", error } };
+    expect(parseEnvelope(env)).toEqual(env);
+    expect(parseEnvelope({ type: "error", message: "legacy" })).toBeNull();
   });
 
   it("renders a Technical details disclosure in the inline error card", async () => {

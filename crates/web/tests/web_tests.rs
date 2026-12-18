@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use common::{
     Env, boot_from_toml, boot_on_dir, call_with_headers as call, json_req, ollama_config,
     register_fake_workspace_body as common_register_fake_workspace_body,
-    serve_fake as common_serve_fake,
+    serve_fake as common_serve_fake, terminal_status,
 };
 
 const CHAT_REPLY: &str = r#"{"model":"m","choices":[{"message":{"content":"{\"acts\":[{\"act\":\"act\",\"capability_id\":\"chat.speak\",\"places\":[\"cli:terminal\"],\"people\":[],\"motivation\":4,\"confidence_0_20\":10,\"used_ids\":[],\"payload\":\"hello from web\"}]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}"#;
@@ -1019,17 +1019,17 @@ async fn chat_without_provider_emits_explicit_sse_error_event() {
     let (status, _, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let idx_title = body
-        .find("event: session_title")
-        .expect("no-provider path must still emit session_title");
-    let idx_err = body.find("event: error").expect("error event");
+        .find("event: session.title")
+        .expect("no-provider path must still emit session.title");
+    let idx_err = body.find("event: part.upsert").expect("error notice part");
     assert!(
         idx_title < idx_err,
         "session_title must precede error event: {body}"
     );
     assert!(body.contains("Quarterly budget planning review"), "{body}");
-    assert!(body.contains("\"type\":\"error\""), "{body}");
+    assert!(body.contains("\"level\":\"error\""), "{body}");
     assert!(body.contains("No AI provider is configured yet"), "{body}");
-    assert!(body.contains("event: done"), "{body}");
+    assert_eq!(terminal_status(&body).as_deref(), Some("failed"), "{body}");
     drop(env.rt);
 }
 
@@ -1567,9 +1567,9 @@ async fn large_non_pdf_upload_workspace_staging_and_artifact_patch_delete_roundt
     );
     let (status, _, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains("event: session_title"), "{body}");
+    assert!(body.contains("event: session.title"), "{body}");
     assert!(body.contains("Analyze this deck"), "{body}");
-    assert!(body.contains("event: done"), "{body}");
+    assert!(terminal_status(&body).is_some(), "{body}");
 
     assert!(!legacy_path.exists());
     drop(env.rt);
@@ -2192,8 +2192,9 @@ enabled = true
     let mv: Value = serde_json::from_str(&msgs_body).expect("messages json");
     let msgs = mv["messages"].as_array().expect("messages array");
     assert!(
-        msgs.iter()
-            .any(|m| m["role"] == "assistant" && m["error_code"] == "provider_timeout"),
+        msgs.iter().any(|m| m["role"] == "assistant"
+            && m["status"] == "failed"
+            && m["meta"]["error"]["code"] == "provider_timeout"),
         "reloaded messages must restore failed turn error card: {msgs_body}"
     );
 
@@ -2559,7 +2560,7 @@ async fn pending_input_queue_serializes_same_place_turns_in_fifo_order() {
     assert!(b1.contains("first reply"), "turn 1 missing reply: {b1}");
     assert!(!b1.contains("second reply"), "turn 1 leaked turn 2: {b1}");
     assert!(
-        b2.contains("\"phase\":\"queued\""),
+        b2.contains("\"label_key\":\"activity.queued\""),
         "turn 2 should queue behind active turn: {b2}"
     );
     assert!(b2.contains("second reply"), "turn 2 missing reply: {b2}");
@@ -2704,8 +2705,7 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
         &env,
         true,
     );
-    let app = env.app.clone();
-    let original = tokio::spawn(async move { call(&app, chat_req).await });
+    let live = common::LiveSse::open(&env.app, chat_req).await;
     let tid = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             if let Some(turn) = env
@@ -2722,24 +2722,16 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
     })
     .await
     .expect("turn must park for approval");
-    // T5: the SSE stream closes at the parked state with a waiting turn_exit
-    // (no terminal done), while the turn stays Running for same-turn reattach.
-    let (chat_st, _, body) = tokio::time::timeout(std::time::Duration::from_secs(10), original)
-        .await
-        .expect("parked stream must close")
-        .unwrap();
-    assert_eq!(chat_st, StatusCode::OK);
-    assert!(
-        body.contains("\"exit_reason\":\"awaiting_approval\""),
-        "parked stream must emit awaiting_approval exit: {body}"
-    );
-    assert!(
-        !body.contains("event: done"),
-        "parked stream must close without terminal done: {body}"
-    );
+    // The parked turn reports `requires_action` on the same open stream (no close, no done).
+    let body = live
+        .wait_for("requires_action approval", |b| {
+            b.contains("\"status\":\"requires_action\"") && b.contains("\"reason\":\"approval\"")
+        })
+        .await;
+    assert!(!live.finished(), "parked stream must stay open: {body}");
     assert!(
         env.state.turns.contains_running(&tid),
-        "parked turn must stay Running for reattach"
+        "parked turn must stay running for the same stream"
     );
     // Find the pending approval.
     let (st, _, abody) = call(
@@ -2777,26 +2769,40 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
         .expect("resolve must return follow-up stream_url")
         .to_owned();
 
-    // Reattach to the same turn and wait for the final reply (same message/turn).
-    let (sse_st, _, sse_body) = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        call(
-            &env.app,
-            json_req("GET", &stream_url, &json!({}), &env, false),
-        ),
-    )
-    .await
-    .expect("follow-up turn stream must finish within 10s");
-    assert_eq!(sse_st, StatusCode::OK, "{sse_body}");
+    // The original stream resumes and delivers the final reply (same message/turn).
+    assert!(stream_url.contains(&tid));
+    let sse_body = live
+        .wait_for("post-approval completion", |b| {
+            terminal_status(b).as_deref() == Some("completed")
+        })
+        .await;
     assert!(
         sse_body.contains("Saya memerlukan persetujuan Anda"),
-        "reattached stream must replay the same turn speech: {sse_body}"
+        "stream must carry the same turn speech: {sse_body}"
     );
     assert!(
         sse_body.contains("Schedule created after approval."),
         "expected post-approval follow-up reply: {sse_body}"
     );
-    assert_eq!(sse_body.matches("event: done").count(), 1, "{sse_body}");
+    assert_eq!(
+        sse_body.matches("\"status\":\"completed\"").count(),
+        1,
+        "{sse_body}"
+    );
+    // A late reattach with the last seen cursor replays nothing new and ends cleanly.
+    let (late_st, _, late) = call(
+        &env.app,
+        json_req(
+            "GET",
+            &format!("{stream_url}?after=999999"),
+            &json!({}),
+            &env,
+            false,
+        ),
+    )
+    .await;
+    assert_eq!(late_st, StatusCode::OK, "{late}");
+    assert!(late.contains("\"type\":\"resync\""), "{late}");
 
     let (p_st, _, p_body) = call(
         &env.app,

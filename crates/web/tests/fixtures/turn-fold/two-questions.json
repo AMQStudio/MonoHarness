@@ -1,0 +1,354 @@
+{
+  "envelopes": [
+    {
+      "ev": {
+        "status": "running",
+        "type": "turn.status"
+      },
+      "seq": 1,
+      "ts": 1010,
+      "turn_id": "turn-two-questions",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "id": "reasoning:1",
+          "kind": "reasoning",
+          "model_ms": 300,
+          "seq": 0,
+          "status": "done",
+          "step": 1,
+          "t0": 1010,
+          "t1": 1015,
+          "text": "Need two clarifications."
+        },
+        "type": "part.upsert"
+      },
+      "seq": 2,
+      "ts": 1020,
+      "turn_id": "turn-two-questions",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "id": "question:q1",
+          "kind": "question",
+          "question": {
+            "answered": false,
+            "custom": true,
+            "dismissed": false,
+            "header": "Format",
+            "id": "q1",
+            "multiple": false,
+            "options": [
+              {
+                "description": "",
+                "label": "report"
+              },
+              {
+                "description": "",
+                "label": "summary"
+              }
+            ],
+            "question": "Which format?"
+          },
+          "seq": 0,
+          "state": "pending",
+          "status": "running",
+          "step": 1,
+          "t0": 1020
+        },
+        "type": "part.upsert"
+      },
+      "seq": 3,
+      "ts": 1030,
+      "turn_id": "turn-two-questions",
+      "v": 2
+    },
+    {
+      "ev": {
+        "reason": "question",
+        "status": "requires_action",
+        "type": "turn.status"
+      },
+      "seq": 4,
+      "ts": 1040,
+      "turn_id": "turn-two-questions",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "id": "question:q1",
+          "kind": "question",
+          "question": {
+            "answered": true,
+            "answers": [
+              "report"
+            ],
+            "custom": true,
+            "dismissed": false,
+            "header": "Format",
+            "id": "q1",
+            "multiple": false,
+            "options": [
+              {
+                "description": "",
+                "label": "report"
+              },
+              {
+                "description": "",
+                "label": "summary"
+              }
+            ],
+            "question": "Which format?"
+          },
+          "seq": 0,
+          "state": "answered",
+          "status": "done",
+          "step": 1,
+          "t0": 1040,
+          "t1": 1045
+        },
+        "type": "part.upsert"
+      },
+      "seq": 5,
+      "ts": 1050,
+      "turn_id": "turn-two-questions",
+      "v": 2
+    },
+    {
+      "ev": {
+        "status": "running",
+        "type": "turn.status"
+      },
+      "seq": 6,
+      "ts": 1060,
+      "turn_id": "turn-two-questions",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "id": "question:q2",
+          "kind": "question",
+          "question": {
+            "answered": false,
+            "custom": true,
+            "dismissed": false,
+            "header": "Length",
+            "id": "q2",
+            "multiple": false,
+            "options": [
+              {
+                "description": "",
+                "label": "short"
+              },
+              {
+                "description": "",
+                "label": "long"
+              }
+            ],
+            "question": "How long?"
+          },
+          "seq": 0,
+          "state": "pending",
+          "status": "running",
+          "step": 2,
+          "t0": 1060
+        },
+        "type": "part.upsert"
+      },
+      "seq": 7,
+      "ts": 1070,
+      "turn_id": "turn-two-questions",
+      "v": 2
+    },
+    {
+      "ev": {
+        "reason": "question",
+        "status": "requires_action",
+        "type": "turn.status"
+      },
+      "seq": 8,
+      "ts": 1080,
+      "turn_id": "turn-two-questions",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "id": "question:q2",
+          "kind": "question",
+          "question": {
+            "answered": true,
+            "answers": [
+              "short"
+            ],
+            "custom": true,
+            "dismissed": false,
+            "header": "Length",
+            "id": "q2",
+            "multiple": false,
+            "options": [
+              {
+                "description": "",
+                "label": "short"
+              },
+              {
+                "description": "",
+                "label": "long"
+              }
+            ],
+            "question": "How long?"
+          },
+          "seq": 0,
+          "state": "answered",
+          "status": "done",
+          "step": 2,
+          "t0": 1080,
+          "t1": 1085
+        },
+        "type": "part.upsert"
+      },
+      "seq": 9,
+      "ts": 1090,
+      "turn_id": "turn-two-questions",
+      "v": 2
+    },
+    {
+      "ev": {
+        "status": "running",
+        "type": "turn.status"
+      },
+      "seq": 10,
+      "ts": 1100,
+      "turn_id": "turn-two-questions",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "id": "speech:a3",
+          "kind": "speech",
+          "role": "final",
+          "seq": 0,
+          "status": "done",
+          "step": 3,
+          "t0": 1100,
+          "t1": 1105,
+          "text": "Here is the short report."
+        },
+        "type": "part.upsert"
+      },
+      "seq": 11,
+      "ts": 1110,
+      "turn_id": "turn-two-questions",
+      "v": 2
+    },
+    {
+      "ev": {
+        "status": "completed",
+        "type": "turn.status"
+      },
+      "seq": 12,
+      "ts": 1120,
+      "turn_id": "turn-two-questions",
+      "v": 2
+    }
+  ],
+  "expected_view": {
+    "status": "completed",
+    "parts": [
+      {
+        "id": "reasoning:1",
+        "seq": 2,
+        "step": 1,
+        "status": "done",
+        "t0": 1010,
+        "t1": 1015,
+        "kind": "reasoning",
+        "text": "Need two clarifications.",
+        "model_ms": 300
+      },
+      {
+        "id": "question:q1",
+        "seq": 3,
+        "step": 1,
+        "status": "done",
+        "t0": 1040,
+        "t1": 1045,
+        "kind": "question",
+        "question": {
+          "id": "q1",
+          "header": "Format",
+          "question": "Which format?",
+          "options": [
+            {
+              "label": "report",
+              "description": ""
+            },
+            {
+              "label": "summary",
+              "description": ""
+            }
+          ],
+          "multiple": false,
+          "custom": true,
+          "answered": true,
+          "dismissed": false,
+          "answers": [
+            "report"
+          ]
+        },
+        "state": "answered"
+      },
+      {
+        "id": "question:q2",
+        "seq": 7,
+        "step": 2,
+        "status": "done",
+        "t0": 1080,
+        "t1": 1085,
+        "kind": "question",
+        "question": {
+          "id": "q2",
+          "header": "Length",
+          "question": "How long?",
+          "options": [
+            {
+              "label": "short",
+              "description": ""
+            },
+            {
+              "label": "long",
+              "description": ""
+            }
+          ],
+          "multiple": false,
+          "custom": true,
+          "answered": true,
+          "dismissed": false,
+          "answers": [
+            "short"
+          ]
+        },
+        "state": "answered"
+      },
+      {
+        "id": "speech:a3",
+        "seq": 11,
+        "step": 3,
+        "status": "done",
+        "t0": 1100,
+        "t1": 1105,
+        "kind": "speech",
+        "role": "final",
+        "text": "Here is the short report."
+      }
+    ],
+    "last_seq": 12
+  }
+}

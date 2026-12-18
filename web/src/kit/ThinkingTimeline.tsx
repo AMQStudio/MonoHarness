@@ -1,13 +1,13 @@
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { useReducedMotion } from "motion/react";
 import { Check, ChevronDown, Copy, GitBranch, Globe, MoreHorizontal, RotateCcw, Share2, ThumbsDown, ThumbsUp } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DICTS, type Dictionary } from "../i18n";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { api } from "../api/client";
-import type { PluginInfo, ToolCallInfo, TurnStepInfo, UiMessage } from "../api/types";
-import { seedTurnSteps, useStore } from "../store";
+import type { PluginInfo, ToolCallInfo, TurnView, UiMessage } from "../api/types";
+import { useStore } from "../store";
 import { appendReasoningChunk, cn, formatElapsedShort, normalizeReasoningSpacing } from "../lib/utils";
-import { isTurnWaiting } from "../lib/turnParts";
+import { isTurnActive, statusLine, thoughtDurationMs, toolCallOf, type StatusLine } from "../lib/turnParts";
 export { appendReasoningChunk };
 import { Button } from "./ui/button";
 
@@ -181,54 +181,6 @@ export function useElapsedSeconds(
   return null;
 }
 
-/** Chronological steps to render interleaved (#21): stored `steps[]` when
- * present, otherwise one legacy step seeded from flat reasoning/tool_calls. */
-export function buildTimelineSteps(message: UiMessage): TurnStepInfo[] {
-  const stored = (message.steps ?? []).filter(
-    (st) =>
-      Boolean(st.reasoning && st.reasoning.trim().length > 0) ||
-      Boolean(st.tool_calls && st.tool_calls.length > 0),
-  );
-  if (stored.length > 0) {
-    const stepToolIds = new Set(stored.flatMap((st) => (st.tool_calls ?? []).map((tc) => tc.id)));
-    const orphanTools = (message.tool_calls ?? []).filter((tc) => !stepToolIds.has(tc.id));
-    const hasStepReasoning = stored.some((st) => Boolean(st.reasoning && st.reasoning.trim().length > 0));
-    const result = stored.map((st) => ({ ...st, tool_calls: st.tool_calls ? [...st.tool_calls] : [] }));
-    if (!hasStepReasoning && message.reasoning?.trim()) {
-      result[0] = { ...result[0], reasoning: message.reasoning };
-    }
-    if (orphanTools.length > 0) {
-      const last = result[result.length - 1];
-      result[result.length - 1] = {
-        ...last,
-        tool_calls: [...(last.tool_calls ?? []), ...orphanTools],
-      };
-    }
-    return result;
-  }
-  return seedTurnSteps({
-    steps: undefined,
-    reasoning: message.reasoning?.trim() ? message.reasoning : undefined,
-    tool_calls: message.tool_calls,
-    text: message.text,
-  });
-}
-
-/** True when every question is answered/dismissed, visible text exists, and
- * the phase is still a live reasoning/retry label — the stuck case (#6). */
-export function isQuestionSettledStuck(message: UiMessage): boolean {
-  const questions = message.questions ?? [];
-  if (questions.length === 0) return false;
-  if (!questions.every((q) => q.answered || q.dismissed)) return false;
-  if (!message.text?.trim()) return false;
-  return (
-    message.phase === "reasoning" ||
-    message.phase === "retry" ||
-    message.phase === "waiting_for_question" ||
-    message.phase === "waiting_model"
-  );
-}
-
 /** Plain step label for one tool call: localized completed/activity label
  * from the call or its plugin capability meta, falling back to the raw name. */
 export function toolStepLabel(tc: ToolCallInfo, plugins: readonly PluginInfo[], locale: string, fallback = tc.name): string {
@@ -242,36 +194,78 @@ export function toolStepLabel(tc: ToolCallInfo, plugins: readonly PluginInfo[], 
   return label ?? fallback;
 }
 
+/** Localized label for one `statusLine()` result. */
+function statusLabel(line: StatusLine, t: Dictionary, toolLabel: string | undefined): string {
+  switch (line.label_key) {
+    case "status.waiting_background": return t.waitingLabel;
+    case "status.waiting_question": return t.phaseWaitingQuestion;
+    case "status.waiting_approval": return t.awaitingApprovalTrace;
+    case "status.retrying":
+      return (line.args.max ? t.phaseRetryOf.replace("{max}", String(line.args.max)) : t.phaseRetry).replace("{n}", String(line.args.attempt ?? 1));
+    case "status.stalled": return t.statusStalled;
+    case "status.tool": return toolLabel ?? t.thinkingLabel;
+    default: return t.thinkingLabel;
+  }
+}
+
+/** Ticks `Date.now()` while `active` so the status line timer stays live. */
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(id);
+  }, [active]);
+  return now;
+}
+
+/**
+ * The turn's one status line (active turns) or its "Thought for" disclosure (finished turns).
+ * Both are pure functions of the message's `(status, parts, activity)`.
+ */
 export function OrderedTurnThought({ message, summary }: { message: UiMessage; summary?: string }) {
   const t = useT();
+  const locale = useStore((s) => s.resolvedLocale);
+  const plugins = useStore((s) => s.plugins);
   const reducedMotion = useReducedMotion();
-  const waiting = isTurnWaiting(message.phase);
-  const running = Boolean(message.pending && !waiting);
-  // A parked turn (approval/question/background) is `pending: false` but still
-  // alive: keep a status row with its own ticking wait timer.
-  const showStatus = !summary && (message.pending || waiting);
-  const elapsed = useElapsedSeconds(message.started_at, message.duration_ms, running, message.finished_at);
-  const waitElapsed = useElapsedSeconds(message.waiting_since ?? message.started_at, undefined, waiting, undefined);
-  const tools = (message.parts ?? []).flatMap((part) => part.kind === "tool" ? [part.tool_call] : []);
+  const active = isTurnActive(message);
+  const now = useNow(active && !summary);
+  const view: TurnView = {
+    status: message.status ?? (message.pending ? "running" : "completed"),
+    reason: message.park_reason,
+    parts: message.parts ?? [],
+    last_seq: 0,
+  };
+  // Before the first `turn.activity` frame the line counts from the message start.
+  const startedMs = message.started_at ? Date.parse(message.started_at) : Number.NaN;
+  const activity = message.activity ?? (Number.isFinite(startedMs)
+    ? { kind: "model" as const, label_key: "activity.thinking", since_ms: startedMs, last_event_ms: now }
+    : undefined);
+  const line = !summary && active ? statusLine(view, activity, now) : null;
+  const tools = (message.parts ?? []).flatMap((part) => part.kind === "tool" ? [toolCallOf(part)] : []);
   const toolCount = tools.length;
   const summaryLine = summary || (toolCount > 0 ? t.toolActivitySummary.replace("{n}", String(toolCount)) : "");
   const reasoning = message.reasoning?.trim() ?? "";
-  const label = elapsed == null ? t.thought : t.thoughtFor.replace("{n}", String(elapsed));
-  const status = message.phase === "waiting_background" ? t.waitingLabel
-    : message.phase === "waiting_for_question" || message.phase === "waiting_question" ? t.phaseWaitingQuestion
-    : waiting ? t.awaitingApprovalTrace
-    : t.thinkingLabel;
+  // "Thought for" sums model time only: waiting on the user never counts (U6).
+  const thoughtMs = thoughtDurationMs(message.parts ?? []);
+  const label = thoughtMs <= 0 ? t.thought : t.thoughtFor.replace("{n}", String(Math.max(1, Math.round(thoughtMs / 1000))));
 
-  if (showStatus) {
+  if (line) {
+    const activeTool = line.args.tool ? tools.findLast((tool) => tool.name === line.args.tool) : undefined;
+    const toolLabel = activeTool ? toolStepLabel(activeTool, plugins, locale) : undefined;
+    const waiting = line.icon === "wait";
     return (
-      <div role="status" data-testid="ordered-turn-status" className="flex items-center gap-2 text-[13px] text-mutedfg">
-        {running ? <ContinuumLoader /> : <ContinuumStaticEmblem />}
-        <span className={cn(running && !reducedMotion && "mono-thinking-shimmer")}>{status}</span>
-        {running ? <span className="tabular-nums">· {elapsed ?? 0}s</span> : null}
-        {waiting ? <span data-testid="waiting-elapsed" className="tabular-nums">· {formatElapsedShort(waitElapsed ?? 0)}</span> : null}
+      <div role="status" data-testid="ordered-turn-status" data-status-line={line.label_key} className="flex items-center gap-2 text-[13px] text-mutedfg">
+        {waiting ? <ContinuumStaticEmblem /> : <ContinuumLoader />}
+        <span className={cn(!waiting && !reducedMotion && "mono-thinking-shimmer")}>{statusLabel(line, t, toolLabel)}</span>
+        {waiting
+          ? <span data-testid="waiting-elapsed" className="tabular-nums">· {formatElapsedShort(Math.floor(line.elapsed_ms / 1000))}</span>
+          : <span className="tabular-nums">· {Math.floor(line.elapsed_ms / 1000)}s</span>}
       </div>
     );
   }
+  if (active && !summary) return null;
   if (!summaryLine && !reasoning) return null;
   return (
     <details data-testid="reasoning-block" className="group text-[13px] text-mutedfg">
@@ -293,307 +287,6 @@ export function OrderedTurnThought({ message, summary }: { message: UiMessage; s
 
 /** One tool call as a plain one-line step label inside expanded Thought:
  * `› <localized label>` — no icon, border, chip, or payload dump. */
-function ToolCallRow({ tc, plugins, locale }: { tc: ToolCallInfo; plugins: readonly PluginInfo[]; locale: string }) {
-  const statusSuffix = tc.status ? ` · ${tc.status}` : "";
-  return (
-    <p data-testid="tool-call-row">
-      › {toolStepLabel(tc, plugins, locale)}
-      {statusSuffix}
-    </p>
-  );
-}
-
-function resolveTurnPhase(
-  message: UiMessage,
-  plugins: readonly PluginInfo[],
-  locale: string,
-  t: Dictionary,
-): {
-  isToolStep: boolean;
-  activePlugin: PluginInfo | undefined;
-  activeBg: NonNullable<UiMessage["bg_tasks"]>[number] | undefined;
-  runningPhaseBase: string;
-  completedLabel: string | null;
-} {
-  const flatTools = message.tool_calls ?? [];
-  const tools = flatTools.length > 0
-    ? flatTools
-    : (message.steps ?? []).flatMap((s) => s.tool_calls ?? []);
-  const bgTasks = message.bg_tasks ?? [];
-  const hasPendingQuestion = (message.questions ?? []).some((q) => !q.answered && !q.dismissed);
-  const lastTool = tools.at(-1);
-  const activeBg = bgTasks.find((b) => b.status === "running");
-  const activeToolName = message.phase === "tool_call" ? (message.phase_tool ?? lastTool?.name) : lastTool?.name;
-  let activeTool = lastTool;
-  if (activeToolName) {
-    for (let i = tools.length - 1; i >= 0; i -= 1) {
-      if (tools[i].name === activeToolName) {
-        activeTool = tools[i];
-        break;
-      }
-    }
-  }
-  const activePlugin = activeToolName ? resolveToolPlugin(activeToolName, activeTool?.plugin_id, plugins) : undefined;
-  const waitingForQuestion = message.phase === "waiting_for_question" || hasPendingQuestion;
-  const isToolStep =
-    !waitingForQuestion &&
-    (message.phase === "tool_call" ||
-      Boolean(activeToolName && message.phase !== "reasoning" && message.phase !== "waiting_model" && message.phase !== "retry"));
-
-  const activityLabel = activeToolName
-    ? pickLocalizedLabel(activeTool?.activity_label_i18n, locale) ??
-      pickLocalizedLabel(activePlugin?.capability_meta?.[activeToolName]?.activity_label_i18n, locale)
-    : null;
-  const completedLabel = lastTool
-    ? pickLocalizedLabel(lastTool.completed_label_i18n, locale) ??
-      pickLocalizedLabel(
-        resolveToolPlugin(lastTool.name, lastTool.plugin_id, plugins)?.capability_meta?.[lastTool.name]?.completed_label_i18n,
-        locale,
-      )
-    : null;
-
-  let runningPhaseBase: string;
-  if (waitingForQuestion) {
-    runningPhaseBase = t.phaseWaitingQuestion;
-  } else if (message.phase === "retry") {
-    runningPhaseBase = t.phaseRetry.replace("{n}", String(message.phase_attempt ?? 1));
-  } else if (message.phase === "tool_call") {
-    // Never surface a raw capability id: generic phase status when the
-    // plugin provides no localized activity label.
-    runningPhaseBase = activityLabel ?? t.thinkingLabel;
-  } else if (message.phase === "waiting_model") {
-    runningPhaseBase = t.phaseWaitingModel;
-  } else if (message.phase === "reasoning") {
-    runningPhaseBase = t.phaseReasoning;
-  } else if (activeToolName) {
-    runningPhaseBase = activityLabel ?? t.thinkingLabel;
-  } else {
-    runningPhaseBase = t.thinkingLabel;
-  }
-  return { isToolStep, activePlugin, activeBg, runningPhaseBase, completedLabel };
-}
-
-/**
- * Loop status line (Wave 5.1): exactly one muted plain-text line directly
- * below the opening text while the turn runs — `› <step label> · Ns` with
- * the total-turn elapsed. No card, border, background, or icon; the label
- * updates in place per step and the line disappears on completion.
- */
-export const LiveTurnActivity = memo(function LiveTurnActivity({
-  message,
-}: {
-  message: UiMessage;
-}) {
-  const t = useT();
-  const locale = useStore((s) => s.resolvedLocale);
-  const plugins = useStore((s) => s.plugins);
-  const reduce = useReducedMotion();
-  const elapsedSec = useElapsedSeconds(message.started_at, message.duration_ms, true, message.finished_at);
-  const { activeBg, runningPhaseBase } = resolveTurnPhase(message, plugins, locale, t);
-
-  // A settled question must not keep a stuck live label alive (#6).
-  if (isQuestionSettledStuck(message)) return null;
-
-  return (
-    <div
-      role="status"
-      data-testid="live-turn-activity"
-      className="mt-1 flex max-w-full flex-wrap items-center gap-1.5 text-[13px] text-mutedfg"
-    >
-      <span aria-hidden="true">›</span>{" "}
-      <span className={cn("min-w-0 truncate", !reduce && "mono-thinking-shimmer")}>
-        {runningPhaseBase}
-      </span>
-      {activeBg ? (
-        <> <span className="truncate">bg: {activeBg.command || activeBg.id}</span></>
-      ) : null}{" "}
-      <span className="shrink-0 tabular-nums">· {elapsedSec ?? 0}s</span>
-    </div>
-  );
-});
-
-/**
- * Claude.ai-style live thinking & action timeline: single-line live status
- * with ticking elapsed while streaming; collapses to a quiet 1-line
- * disclosure ("Thought for 7s ›") above the answer when done.
- */
-export const ThinkingTimeline = memo(function ThinkingTimeline({
-  message, running,
-}: {
-  message: UiMessage;
-  running: boolean;
-}) {
-  const t = useT();
-  const locale = useStore((s) => s.resolvedLocale);
-  const plugins = useStore((s) => s.plugins);
-  const reduce = useReducedMotion();
-  const [open, setOpen] = useState(false);
-  const userToggled = useRef(false);
-  const elapsedSec = useElapsedSeconds(message.started_at, message.duration_ms, running, message.finished_at);
-
-  useEffect(() => {
-    userToggled.current = false;
-    if (!running) setOpen(false);
-  }, [message.id]);
-
-  // Auto-collapse on completion unless the reader expanded it themselves.
-  useEffect(() => {
-    if (!running && !userToggled.current) setOpen(false);
-  }, [running]);
-
-  // Live reasoning on the existing channel opens while running so the
-  // process is visible; a reader toggle is respected for the rest of the turn.
-  useEffect(() => {
-    if (running && message.reasoning?.trim() && !userToggled.current) setOpen(true);
-  }, [running, message.reasoning]);
-
-  const tools = message.tool_calls ?? [];
-  const bgTasks = message.bg_tasks ?? [];
-  const exitReason = message.exit_reason;
-  const timelineSteps = buildTimelineSteps(message);
-  // A settled question escapes the stuck live label even if `pending` lingers (#6).
-  const effectiveRunning = running && !isQuestionSettledStuck(message);
-  // Header timer is always the total turn elapsed (never a per-step slice).
-  const headline = effectiveRunning
-    ? `${t.thinkingLabel} · ${elapsedSec ?? 0}s`
-    : elapsedSec != null
-      ? t.thoughtFor.replace("{n}", String(elapsedSec))
-      : t.thought;
-
-  const approvalBadgeLabel =
-    message.approval_state === "approved" || exitReason === "approved"
-      ? t.approvedBadge
-      : message.approval_state === "denied" || exitReason === "denied"
-        ? t.deniedBadge
-        : message.approval_state === "awaiting_approval" || exitReason === "awaiting_approval"
-          ? t.awaitingApprovalTrace
-          : null;
-
-  const { runningPhaseBase } = resolveTurnPhase(message, plugins, locale, t);
-  const hasReasoning =
-    Boolean(message.reasoning?.trim()) ||
-    timelineSteps.some((st) => Boolean(st.reasoning?.trim()));
-  const hasTools =
-    timelineSteps.some((st) => (st.tool_calls?.length ?? 0) > 0) ||
-    tools.length > 0;
-  const hasExitNote =
-    Boolean(approvalBadgeLabel) ||
-    Boolean(exitReason && exitReason !== "stop");
-  const hasTraceContent =
-    hasReasoning ||
-    hasTools ||
-    bgTasks.length > 0 ||
-    hasExitNote;
-  const canShowCompleted = hasTraceContent || elapsedSec != null;
-  if (!effectiveRunning && !canShowCompleted) return null;
-
-  return (
-    <div data-testid="reasoning-block" className="mb-1">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => {
-          userToggled.current = true;
-          setOpen((v) => !v);
-        }}
-        className={cn(
-          "inline-flex max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[13px] transition-colors duration-150",
-          effectiveRunning ? "text-fg hover:bg-surface2/50" : "text-mutedfg hover:bg-surface2/50 hover:text-fg",
-        )}
-      >
-        {effectiveRunning ? (
-          <ContinuumLoader />
-        ) : (
-          <ContinuumStaticEmblem />
-        )}
-        {effectiveRunning ? (
-          <>
-            <span className="sr-only" role="status">{headline}</span>
-            <span aria-hidden="true" className="inline-flex min-w-0 items-center gap-1.5" data-testid="thinking-pill-text">
-              <span className={cn("truncate font-medium", !reduce && "mono-thinking-shimmer")}>
-                {t.thinkingLabel}
-              </span>{" "}
-              <span className="shrink-0 tabular-nums">· {elapsedSec ?? 0}s</span>
-            </span>
-          </>
-        ) : (
-          <span className="font-medium">{headline}</span>
-        )}
-        <ChevronDown
-          className={cn(
-            "size-3.5 shrink-0 text-mutedfg transition-transform duration-200 ease-out",
-            open && "rotate-180",
-          )}
-          aria-hidden="true"
-        />
-      </button>
-      {effectiveRunning && elapsedSec != null && elapsedSec >= 45 ? (
-        <p data-testid="thinking-long-hint" className="mt-0.5 px-1 text-[11px] text-mutedfg">
-          {t.waitingLongHint}
-        </p>
-      ) : null}
-      <AnimatePresence initial={false}>
-        {open ? (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: reduce ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
-            className="overflow-hidden"
-          >
-            <div data-testid="thought-trace" className="mt-1 max-h-80 space-y-1 overflow-y-auto pr-1 text-xs leading-relaxed text-mutedfg">
-              <div className="space-y-1 border-l border-border/60 pl-3">
-                {timelineSteps.map((step, stepIdx) => (
-                  <div key={step.id || `step-${stepIdx + 1}`} data-testid="turn-step" data-step-index={stepIdx + 1} className="space-y-1">
-                    {step.reasoning?.trim() ? (
-                      <p className="whitespace-pre-wrap">{normalizeReasoningSpacing(step.reasoning)}</p>
-                    ) : null}
-                    {(step.tool_calls ?? []).map((tc) => (
-                      <ToolCallRow key={tc.id} tc={tc} plugins={plugins} locale={locale} />
-                    ))}
-                  </div>
-                ))}
-                {timelineSteps.length === 0 && message.reasoning?.trim() ? (
-                  <p className="whitespace-pre-wrap">{normalizeReasoningSpacing(message.reasoning)}</p>
-                ) : null}
-                {timelineSteps.length === 0 && tools.map((tc) => (
-                  <ToolCallRow key={tc.id} tc={tc} plugins={plugins} locale={locale} />
-                ))}
-                {bgTasks.map((bg) => (
-                  <div key={bg.id} data-testid={`bg-task-${bg.id}`} className="space-y-0.5">
-                    <p>
-                      › {bg.command || bg.id} · {bg.exit_code !== undefined ? `${bg.status} (${bg.exit_code})` : bg.status}
-                    </p>
-                    {bg.output_preview ? (
-                      <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px] text-mutedfg">{bg.output_preview}</pre>
-                    ) : null}
-                  </div>
-                ))}
-                {approvalBadgeLabel ? (
-                  <p data-testid="turn-exit-badge">
-                    › {approvalBadgeLabel}
-                  </p>
-                ) : exitReason && exitReason !== "stop" ? (
-                  <p data-testid="turn-exit-badge">
-                    › {exitReason === "stopped" || exitReason === "cancelled"
-                      ? t.turnStopped
-                      : `exit: ${exitReason}`}
-                  </p>
-                ) : null}
-                {!hasTraceContent ? (
-                  <p data-testid="thought-summary-fallback">
-                    {effectiveRunning ? runningPhaseBase : t.thoughtNoDetails}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
-    </div>
-  );
-});
-
 export function useIsMobileViewport(): boolean {
   const [mobile, setMobile] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
