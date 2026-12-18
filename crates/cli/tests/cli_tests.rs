@@ -18,22 +18,8 @@ use monoharness_valve::{canonical_json_bytes, compute_h_act};
 use serde_json::Value;
 use tempfile::TempDir;
 
-/// Registry with one keyless provider so `serve` passes its startup readiness check.
-const KEYLESS_REGISTRY: &str = r#"schema = 1
-[providers.local]
-dialect = "openai_chat"
-base_url = "http://127.0.0.1:9/v1"
-keyless = true
-nested_reasoning = false
-response_format = true
-named_tool_choice = false
-parallel_tool_calls = false
-retry = { max_retries = 0, backoff_base_ms = 0, honor_x_should_retry = true, honor_retry_after = true }
-[models.scripted-test]
-display_name = "Scripted test"
-routes = [{ provider = "local", model = "scripted-test" }]
-"#;
-
+mod common;
+use common::MODEL_SECTIONS;
 fn monoharness_bin() -> &'static str {
     env!("CARGO_BIN_EXE_monoharness")
 }
@@ -80,11 +66,11 @@ fn write_scripted_config(home: &std::path::Path) -> PathBuf {
     let data_dir = home.join("data");
     fs::create_dir_all(&data_dir).expect("mkdir data");
     let toml = format!(
-        "version = 1\ndata_dir = \"{}\"\n\n[soul]\nname = \"MonoTest\"\nseed = 1\n\n[registry]\npath = \"models.toml\"\n\n[model]\nalias = \"scripted-test\"\ndaily_token_budget = 10000\n\n[valve]\nmode = \"enforcing\"\nmax_chain_wakes = 8\n",
+        "version = 1\ndata_dir = \"{}\"\n\n[soul]\nname = \"MonoTest\"\nseed = 1\n\n{MODEL_SECTIONS}\ndaily_token_budget = 10000\n\n[valve]\nmode = \"enforcing\"\nmax_chain_wakes = 8\n",
         data_dir.display()
     );
     fs::write(&cfg_path, toml).expect("write config");
-    fs::write(cfg_path.with_file_name("models.toml"), KEYLESS_REGISTRY).unwrap();
+    common::write_registry(&cfg_path);
     cfg_path
 }
 
@@ -941,12 +927,12 @@ fn cli_two_serve_sessions_record_config_loaded_and_offline_replay_succeeds() {
     )
     .unwrap();
     let cfg_toml = format!(
-        "version = 1\ndata_dir = \"{}\"\n\n[soul]\nname = \"MonoTest\"\nseed = 1\ncore_config = \"{}\"\n\n[registry]\npath = \"models.toml\"\n\n[model]\nalias = \"scripted-test\"\ndaily_token_budget = 10000\n\n[valve]\nmode = \"enforcing\"\nmax_chain_wakes = 8\n",
+        "version = 1\ndata_dir = \"{}\"\n\n[soul]\nname = \"MonoTest\"\nseed = 1\ncore_config = \"{}\"\n\n{MODEL_SECTIONS}\ndaily_token_budget = 10000\n\n[valve]\nmode = \"enforcing\"\nmax_chain_wakes = 8\n",
         data_dir.display(),
         edited_cfg_path.display()
     );
     fs::write(&cfg_path, cfg_toml).expect("update config with edited core_config");
-    fs::write(cfg_path.with_file_name("models.toml"), KEYLESS_REGISTRY).unwrap();
+    common::write_registry(&cfg_path);
 
     // Session 2 under edited config.
     let serve2 = Command::new(monoharness_bin())
@@ -1018,12 +1004,12 @@ fn cli_serve_fails_startup_when_soul_core_config_is_missing_or_invalid() {
     let missing_cfg = tmp.path().join("nonexistent_core_config.json");
 
     let cfg_toml = format!(
-        "version = 1\ndata_dir = \"{}\"\n\n[soul]\nname = \"MonoTest\"\nseed = 1\ncore_config = \"{}\"\n\n[registry]\npath = \"models.toml\"\n\n[model]\nalias = \"scripted-test\"\ndaily_token_budget = 10000\n",
+        "version = 1\ndata_dir = \"{}\"\n\n[soul]\nname = \"MonoTest\"\nseed = 1\ncore_config = \"{}\"\n\n{MODEL_SECTIONS}\ndaily_token_budget = 10000\n",
         data_dir.display(),
         missing_cfg.display()
     );
     fs::write(&cfg_path, cfg_toml).unwrap();
-    fs::write(cfg_path.with_file_name("models.toml"), KEYLESS_REGISTRY).unwrap();
+    common::write_registry(&cfg_path);
 
     let out = Command::new(monoharness_bin())
         .args([

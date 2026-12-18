@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use crate::fixtures;
 use monoharness_core::{
     ContextPlan, CoreConfig, DoorDecision, Doors, EventDetail, EventKind, Input, MemStore,
     ModelPurpose, NoopDoors, QueueClass,
@@ -1208,7 +1209,16 @@ async fn mock_http_provider_sends_store_false_tracks_usage_and_redacts_canary_on
     std::fs::write(
         tmp.path().join("models.toml"),
         format!(
-            "schema = 1\n[providers.mock]\ndialect = \"openai_chat\"\nbase_url = \"{endpoint}/v1\"\napi_key_env = \"MONO_TEST_MOCK_KEY\"\nnested_reasoning = false\nresponse_format = true\nnamed_tool_choice = false\nparallel_tool_calls = false\nretry = {{ max_retries = 0, backoff_base_ms = 0, honor_x_should_retry = true, honor_retry_after = true }}\n[models.mock-gpt]\ndisplay_name = \"Mock\"\nroutes = [{{ provider = \"mock\", model = \"mock-gpt\" }}]\n"
+            "schema = 1\n{}{}",
+            fixtures::provider_toml(
+                "mock",
+                "openai_chat",
+                &format!("{endpoint}/v1"),
+                Some("MONO_TEST_MOCK_KEY"),
+                "",
+                0
+            ),
+            fixtures::model_toml("mock-gpt", &[("mock", "mock-gpt")], "")
         ),
     )
     .unwrap();
@@ -1927,7 +1937,16 @@ x-static-hdr = "secret-gw-hdr-val"
     std::fs::write(
         reg_dir.path().join("models.toml"),
         format!(
-            "schema = 1\n[providers.mock-gw]\ndialect = \"openai_chat\"\nbase_url = \"http://{addr}/v1\"\nkeyless = true\nnested_reasoning = false\nresponse_format = true\nnamed_tool_choice = false\nparallel_tool_calls = false\noutput_limit_param = \"max_output_tokens\"\nretry = {{ max_retries = 0, backoff_base_ms = 0, honor_x_should_retry = true, honor_retry_after = true }}\n[models.neutral-model]\ndisplay_name = \"Neutral\"\nroutes = [{{ provider = \"mock-gw\", model = \"neutral-model\" }}]\n"
+            "schema = 1\n{}{}",
+            fixtures::provider_toml(
+                "mock-gw",
+                "openai_chat",
+                &format!("http://{addr}/v1"),
+                None,
+                "output_limit_param = \"max_output_tokens\"",
+                0
+            ),
+            fixtures::model_toml("neutral-model", &[("mock-gw", "neutral-model")], "")
         ),
     )
     .unwrap();
@@ -2868,12 +2887,14 @@ fn runtime_model_max_retries_defaults_to_two_and_wires_to_both_dialects() {
         std::fs::write(
             reg_dir.path().join("models.toml"),
             format!(
-                "schema = 1\n[providers.{id}]\ndialect = \"{dialect}\"\nbase_url = \"{base}\"\nkeyless = true\nnested_reasoning = false\nresponse_format = true\nnamed_tool_choice = false\nparallel_tool_calls = false\nretry = {{ max_retries = 2, backoff_base_ms = 0, honor_x_should_retry = true, honor_retry_after = true }}\n[models.m]\ndisplay_name = \"M\"\nroutes = [{{ provider = \"{id}\", model = \"m\" }}]\n"
+                "schema = 1\n{}{}",
+                fixtures::provider_toml(id, dialect, base, None, "", 2),
+                fixtures::model_toml("m", &[(id, "m")], "")
             ),
         )
         .unwrap();
         parse_config_str(
-            "version = 1\n[registry]\npath = \"models.toml\"\n[model]\nalias = \"m\"\n",
+            &fixtures::config_text("m", ""),
             &reg_dir.path().join("monoharness.toml"),
             Path::new("s.toml"),
         )

@@ -14,22 +14,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 
-/// Registry with one keyless provider so `serve` passes its startup readiness check.
-const KEYLESS_REGISTRY: &str = r#"schema = 1
-[providers.local]
-dialect = "openai_chat"
-base_url = "http://127.0.0.1:9/v1"
-keyless = true
-nested_reasoning = false
-response_format = true
-named_tool_choice = false
-parallel_tool_calls = false
-retry = { max_retries = 0, backoff_base_ms = 0, honor_x_should_retry = true, honor_retry_after = true }
-[models.scripted-test]
-display_name = "Scripted test"
-routes = [{ provider = "local", model = "scripted-test" }]
-"#;
-
+mod common;
+use common::MODEL_SECTIONS;
 fn monoharness_bin() -> &'static str {
     env!("CARGO_BIN_EXE_monoharness")
 }
@@ -216,11 +202,11 @@ fn write_serve_config(dir: &Path, bodies_toml: &str, extra_toml: &str) -> (PathB
     let data_dir = dir.join("data");
     fs::create_dir_all(&data_dir).expect("mkdir data");
     let toml = format!(
-        "version = 1\ndata_dir = \"{}\"\n\n[soul]\nname = \"MonoServeTest\"\nseed = 1\n\n[registry]\npath = \"models.toml\"\n\n[model]\nalias = \"scripted-test\"\ndaily_token_budget = 10000\n\n[valve]\nmode = \"enforcing\"\nmax_chain_wakes = 8\n\n{extra_toml}\n{bodies_toml}\n",
+        "version = 1\ndata_dir = \"{}\"\n\n[soul]\nname = \"MonoServeTest\"\nseed = 1\n\n{MODEL_SECTIONS}\ndaily_token_budget = 10000\n\n[valve]\nmode = \"enforcing\"\nmax_chain_wakes = 8\n\n{extra_toml}\n{bodies_toml}\n",
         data_dir.display()
     );
     fs::write(&cfg_path, toml).expect("write config");
-    fs::write(cfg_path.with_file_name("models.toml"), KEYLESS_REGISTRY).unwrap();
+    common::write_registry(&cfg_path);
     (cfg_path, data_dir)
 }
 
