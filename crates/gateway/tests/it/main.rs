@@ -6,6 +6,7 @@ mod gateway_tests;
 mod governance_tests;
 mod guest_tests;
 mod identity_tests;
+mod model_registry_tests;
 mod multi_body_tests;
 mod ownership_tests;
 mod plugins_and_commands_tests;

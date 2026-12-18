@@ -1329,3 +1329,168 @@ fn genai_x_should_retry_false_blocks_retry_on_503() {
     assert!(res.is_err());
     assert_eq!(seen.lock().expect("seen").len(), 1, "must not retry");
 }
+
+fn ok_reply() -> MockReply {
+    MockReply::json(
+        "200 OK",
+        r#"{"model":"m","choices":[{"message":{"content":"{\"label\":\"x\"}"},"finish_reason":"stop"}]}"#,
+    )
+}
+
+#[test]
+fn bad_request_never_drops_tools() {
+    let reject = MockReply::json(
+        "400 Bad Request",
+        r#"{"error":{"message":"unsupported field: reasoning"}}"#,
+    );
+    let (url, seen) = spawn_mock_server(vec![reject.clone(), reject, ok_reply()]);
+    let mut cfg = GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
+        format!("{url}/v1"),
+        Some(SecretString::new("k")),
+    );
+    cfg.max_retries = 3;
+    cfg.send_reasoning_body = true;
+    let provider = GenAiModelProvider::new(cfg).expect("provider");
+    let mut req = reason_request("m");
+    req.reasoning_effort = Some(ReasoningEffort::High);
+    req.response_schema = ResponseSchemaMode::ThoughtBatchStrict;
+    let err = provider.invoke(&req).expect_err("400 is final");
+    assert_eq!(err.class, ProviderFailureClass::InvalidRequest);
+    assert_eq!(err.status_code, Some(400));
+    assert!(err.detail.contains("openai_compatible"), "{}", err.detail);
+    assert!(err.detail.contains("'reasoning'"), "{}", err.detail);
+    assert!(err.detail.contains("registry"), "{}", err.detail);
+
+    let captured = seen.lock().expect("seen");
+    assert_eq!(captured.len(), 1, "no payload-rewriting retry");
+    let body: Value = serde_json::from_str(&captured[0].body).expect("json");
+    assert!(
+        body["tools"].as_array().is_some_and(|t| !t.is_empty()),
+        "{body}"
+    );
+    assert_eq!(body["reasoning"]["effort"], json!("high"), "{body}");
+}
+
+#[test]
+fn should_retry_header_honored() {
+    let mut busy = MockReply::json("503 Service Unavailable", r#"{"error":"busy"}"#);
+    busy.headers
+        .push(("X-Should-Retry".to_owned(), "false".to_owned()));
+    busy.headers
+        .push(("Retry-After".to_owned(), "120".to_owned()));
+    let cfg = |url: &str, honor: bool| {
+        let mut cfg = GenAiModelConfig::new(
+            GenAiDialect::OpenAiChat,
+            format!("{url}/v1"),
+            Some(SecretString::new("k")),
+        );
+        cfg.max_retries = 2;
+        cfg.honor_x_should_retry = honor;
+        cfg.honor_retry_after = honor;
+        cfg
+    };
+
+    // Honored: X-Should-Retry false stops retrying on this route.
+    let (url, seen) = spawn_mock_server(vec![busy.clone(), ok_reply()]);
+    let provider = GenAiModelProvider::new(cfg(&url, true)).expect("provider");
+    assert!(
+        provider
+            .invoke(&plain_classify_request(ReasoningEffort::Low))
+            .is_err()
+    );
+    assert_eq!(seen.lock().expect("seen").len(), 1);
+
+    // Not honored: both headers are ignored, so the transient 503 is retried and succeeds.
+    let (url, seen) = spawn_mock_server(vec![busy, ok_reply()]);
+    let provider = GenAiModelProvider::new(cfg(&url, false)).expect("provider");
+    provider
+        .invoke(&plain_classify_request(ReasoningEffort::Low))
+        .expect("retried after transient 503");
+    assert_eq!(seen.lock().expect("seen").len(), 2);
+
+    // X-Should-Retry true forces a retry on a status that is not transient by default.
+    let mut conflict = MockReply::json("409 Conflict", r#"{"error":"try again"}"#);
+    conflict
+        .headers
+        .push(("X-Should-Retry".to_owned(), "true".to_owned()));
+    conflict
+        .headers
+        .push(("Retry-After".to_owned(), "0".to_owned()));
+    let (url, seen) = spawn_mock_server(vec![conflict, ok_reply()]);
+    let provider = GenAiModelProvider::new(cfg(&url, true)).expect("provider");
+    provider
+        .invoke(&plain_classify_request(ReasoningEffort::Low))
+        .expect("forced retry");
+    assert_eq!(seen.lock().expect("seen").len(), 2);
+}
+
+#[test]
+fn resolver_maps_alias_to_target() {
+    use monoharness_reason::model::registry::{Registry, RegistryHandle, route_model_name};
+    let (url_a, seen_a) = spawn_mock_server(vec![ok_reply()]);
+    let (url_b, seen_b) = spawn_mock_server(vec![ok_reply()]);
+    let toml = format!(
+        r#"
+        [providers.alpha]
+        dialect = "openai_chat"
+        base_url = "{url_a}/v1"
+        api_key_env = "ALPHA_KEY"
+        nested_reasoning = false
+        response_format = false
+        named_tool_choice = false
+        parallel_tool_calls = false
+        retry = {{ max_retries = 0, backoff_base_ms = 1, honor_x_should_retry = true, honor_retry_after = true }}
+        [providers.beta]
+        dialect = "openai_chat"
+        base_url = "{url_b}/v1"
+        api_key_env = "BETA_KEY"
+        nested_reasoning = true
+        response_format = true
+        named_tool_choice = true
+        parallel_tool_calls = false
+        retry = {{ max_retries = 0, backoff_base_ms = 1, honor_x_should_retry = true, honor_retry_after = true }}
+        [models."my-alias"]
+        routes = [
+          {{ provider = "alpha", model = "up-alpha" }},
+          {{ provider = "beta", model = "up/beta" }},
+        ]
+        "#
+    );
+    let handle = Arc::new(RegistryHandle::new(
+        Registry::parse(&toml).expect("registry"),
+    ));
+    let keys: monoharness_reason::KeyLookup =
+        Arc::new(|_, env| Some(SecretString::new(format!("secret-of-{env}"))));
+    let provider = GenAiModelProvider::with_registry(
+        GenAiModelConfig::new(GenAiDialect::OpenAiChat, "", None),
+        handle,
+        keys,
+    )
+    .expect("provider");
+
+    for (idx, seen, upstream, key, nested) in [
+        (0, &seen_a, "up-alpha", "ALPHA_KEY", false),
+        (1, &seen_b, "up/beta", "BETA_KEY", true),
+    ] {
+        let mut req = plain_classify_request(ReasoningEffort::Medium);
+        req.model = route_model_name("my-alias", idx);
+        provider.invoke(&req).expect("route call");
+        let captured = seen.lock().expect("seen");
+        let hit = &captured[0];
+        assert_eq!(
+            hit.header("authorization"),
+            Some(format!("Bearer secret-of-{key}").as_str())
+        );
+        let body: Value = serde_json::from_str(&hit.body).expect("json");
+        assert_eq!(body["model"], json!(upstream), "{body}");
+        assert_eq!(body.get("reasoning").is_some(), nested, "{body}");
+        assert_eq!(body.get("response_format").is_some(), idx == 1, "{body}");
+    }
+
+    let mut retired_req = plain_classify_request(ReasoningEffort::Low);
+    retired_req.model = "ghost".to_owned();
+    let err = provider.invoke(&retired_req).expect_err("unknown alias");
+    assert_eq!(err.class, ProviderFailureClass::InvalidRequest);
+    assert!(err.detail.contains("unknown_alias"), "{}", err.detail);
+}

@@ -7,9 +7,10 @@ use monoharness_reason::model::discovery::{
     DiscoveryError, list_models, list_models_cached, read_cache,
 };
 use monoharness_reason::{
-    GenerateContentModelConfig, GenerateContentModelProvider, MessagesModelConfig,
-    MessagesModelProvider, ModelProvider, ModelRequest, OpenAiModelConfig, OpenAiModelProvider,
-    ProviderFailureClass, SecretString, anyof_response_schema, strict_thought_batch_schema,
+    GenAiDialect, GenAiModelConfig, GenAiModelProvider, GenerateContentModelConfig,
+    GenerateContentModelProvider, MessagesModelConfig, MessagesModelProvider, ModelProvider,
+    ModelRequest, ProviderFailureClass, SecretString, anyof_response_schema,
+    strict_thought_batch_schema,
 };
 use serde_json::{Value, json};
 
@@ -89,7 +90,8 @@ fn anthropic_and_openai_share_decode_and_usage_mapping() {
     let a = anthropic_provider(&a_srv, "k")
         .invoke(&request())
         .expect("anthropic");
-    let o = OpenAiModelProvider::new(OpenAiModelConfig::new(
+    let o = GenAiModelProvider::new(GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
         format!("{}/v1/chat/completions", o_srv.url()),
         None,
     ))
@@ -128,7 +130,8 @@ fn openai_error_classification_records_current_behaviour() {
         (504, ProviderFailureClass::Timeout),
     ] {
         let srv = FakeServer::start(move |_| Reply::json(status, r#"{"error":"nope"}"#));
-        let p = OpenAiModelProvider::new(OpenAiModelConfig::new(
+        let p = GenAiModelProvider::new(GenAiModelConfig::new(
+            GenAiDialect::OpenAiChat,
             format!("{}/v1/chat/completions", srv.url()),
             None,
         ))
@@ -162,7 +165,8 @@ fn rate_limit_429_is_classified_for_both_dialects() {
     assert!(a.detail.contains("slow down"));
 
     let srv = mk();
-    let o = OpenAiModelProvider::new(OpenAiModelConfig::new(
+    let o = GenAiModelProvider::new(GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
         format!("{}/v1/chat/completions", srv.url()),
         None,
     ))
@@ -190,7 +194,8 @@ fn timeout_is_classified_for_both_dialects() {
         .expect_err("timeout");
     assert_eq!(a.class, ProviderFailureClass::Timeout);
     let srv = slow();
-    let o = OpenAiModelProvider::new(OpenAiModelConfig::new(
+    let o = GenAiModelProvider::new(GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
         format!("{}/v1/chat/completions", srv.url()),
         None,
     ))

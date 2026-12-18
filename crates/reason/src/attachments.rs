@@ -170,11 +170,6 @@ impl ResolvedAttachment {
     pub(crate) fn encode_base64(&self) -> String {
         STANDARD.encode(&self.bytes)
     }
-
-    /// Encodes payload as a `data:<mime>;base64,...` URI solely for outbound multimodal provider transport.
-    pub(crate) fn to_data_uri(&self) -> String {
-        format!("data:{};base64,{}", self.mime_type, self.encode_base64())
-    }
 }
 
 impl fmt::Debug for ResolvedAttachment {

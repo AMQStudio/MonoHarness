@@ -16,9 +16,9 @@ use monoharness_protocol::{
     ThoughtAct, Time, VisibleScope,
 };
 use monoharness_reason::{
-    CapabilityCatalogItem, ModelOutput, ModelProvider, OpenAiModelConfig, OpenAiModelProvider,
-    ProcedureCatalogItem, RenderExtras, SELF_GUIDE_MAX_TOKENS, ScriptedModelProvider,
-    ScriptedReply, SecretString, ToolSelectionBudget, apply_selected_tools,
+    CapabilityCatalogItem, GenAiDialect, GenAiModelConfig, GenAiModelProvider, ModelOutput,
+    ModelProvider, ProcedureCatalogItem, RenderExtras, SELF_GUIDE_MAX_TOKENS,
+    ScriptedModelProvider, ScriptedReply, SecretString, ToolSelectionBudget, apply_selected_tools,
     build_model_request_from_plan, format_absolute_utc, render_context_plan,
     render_context_plan_with, render_segment, render_self_guide, select_tools,
     self_guide_section_line, spotlight_delimiters,
@@ -1232,7 +1232,8 @@ fn scripted_and_mock_openai_providers_consume_rendered_context_plan_identically(
 
     let scripted = ScriptedModelProvider::from_replies([ScriptedReply::text(model_json.clone())]);
     let (endpoint, captured_body, handle) = spawn_single_mock_http(&model_json);
-    let openai = OpenAiModelProvider::new(OpenAiModelConfig::new(
+    let openai = GenAiModelProvider::new(GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
         endpoint,
         Some(SecretString::new("sk-mock-render-test-key")),
     ))
