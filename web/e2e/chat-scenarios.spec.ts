@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
-  checkA11y, composer, expectLiveEqualsReload, expectScreenshot, loadTape, openChat, sendPrompt, snapshotParts, type Tape,
+  checkA11y, composer, expectLiveEqualsReload, expectScreenshot, loadTape, openChat, sendPrompt, snapshotParts, waitForLayoutSettled, type Tape,
 } from "./harness";
 
 // Every scenario replays a tape derived from a real recorded turn (see
@@ -219,6 +219,7 @@ test.describe("composer", () => {
     expect(metrics.overflows, "fixture must overflow the composer").toBe(true);
     const hidden = metrics.scrollbarWidth === "none" || metrics.webkitDisplay === "none" || metrics.overflowY === "hidden";
     expect(hidden, `T31: composer textarea shows the native scrollbar (${JSON.stringify(metrics)})`).toBe(true);
+    await waitForLayoutSettled(page);
     await expect(page.getByTestId("chat-composer-dropzone")).toHaveScreenshot("composer-multiline.png");
   });
 });

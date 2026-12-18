@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import JSZip from "jszip";
 import { MotionConfig } from "motion/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildWorkspaceFileUrl, setMonoApiBasePrefix } from "../api/client";
 import { useStore } from "../store";
 import { ArtifactSplitPane } from "./ArtifactSplitPane";
@@ -10,6 +10,16 @@ import { MonoClientProvider } from "./MonoClientProvider";
 import { UniversalFilePreview, classifyPreviewKind, parseDelimitedTable } from "./UniversalFilePreview";
 import { WorkspaceFilesPanel } from "./WorkspaceFilesPanel";
 import { defaultApiClient } from "./client";
+
+// Warm the lazy viewer chunks once so per-test findBy* never races cold dynamic imports under CI load.
+beforeAll(async () => {
+  await Promise.all([
+    import("./viewers/SpreadsheetViewer"),
+    import("./viewers/DocxViewer"),
+    import("./viewers/PptxViewer"),
+    import("./viewers/ThreeDViewer"),
+  ]);
+}, 60_000);
 
 vi.mock("mammoth", () => ({
   default: {
