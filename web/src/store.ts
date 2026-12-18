@@ -128,6 +128,7 @@ interface State {
   plugins: PluginInfo[];
   marketplace: MarketplaceEntry[];
   artifacts: Artifact[];
+  artifactRevision?: string;
   workspaceArtifactsEnabled: boolean | null;
   selectedArtifact: Artifact | null;
   artifactOpen: boolean;
@@ -468,12 +469,9 @@ async function consumeChatStream(
       const part = env.ev.part;
       if (part.kind === "approval" && part.decision === "pending") void get().loadApprovals();
       if (part.kind === "artifact") {
-        const key = `${part.artifact_id}:${part.version}`;
-        if (!seenArtifacts.has(key)) {
-          seenArtifacts.add(key);
-          artifactsMutationSeq += 1;
-          void get().loadArtifacts();
-        }
+        const artifactRevision = `${part.artifact_id}:${part.version}`;
+        if (!seenArtifacts.has(artifactRevision)) set({ artifactRevision });
+        seenArtifacts.add(artifactRevision);
       }
       if (part.kind === "tool" && (part.state === "completed" || part.state === "error") && !seenTools.has(part.call_id)) {
         seenTools.add(part.call_id);
@@ -2227,6 +2225,14 @@ export const useStore = create<State>((set, get) => ({
   setComposerEffort: (composerEffort) => set({ composerEffort, composerEffortTouched: true }),
   syncComposerEffort: (composerEffort) => set({ composerEffort }),
 }));
+
+// Artifact invalidation also works for background turns with no mounted card.
+useStore.subscribe((state, previous) => {
+  if (state.artifactRevision !== previous.artifactRevision) {
+    artifactsMutationSeq += 1;
+    void state.loadArtifacts();
+  }
+});
 
 // Keep `messagesByPlace` synchronized whenever tests or external callers reset
 // `messages` via `useStore.setState({ messages: ... })`.

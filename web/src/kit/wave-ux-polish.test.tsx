@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "./ChatCanvas";
+import { LinkedArtifactCard } from "./TurnActivity";
 import { InlineDiagram, buildSandboxedHtmlDoc } from "./InlineDiagram";
 import { MonoClientProvider } from "./MonoClientProvider";
 import { Sidebar } from "./MultiBotSidebar";
@@ -197,6 +198,12 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     act(() => { window.dispatchEvent(wrongOrigin); });
     expect(frame.style.height).toBe("240px");
 
+    act(() => { window.dispatchEvent(new MessageEvent("message", {
+      origin: "null", source: window, data: { type: "mono:diagram_height", id: frameId, height: 350 },
+    })); });
+    expect(frame.style.height).toBe("240px");
+    expect(srcDoc.indexOf("Content-Security-Policy")).toBeLessThan(srcDoc.indexOf("<div>Hi"));
+    expect(srcDoc).not.toContain("unsafe-eval");
     // Valid source & origin caps at 560px
     const tallEvent = new MessageEvent("message", {
       data: { type: "mono:diagram_height", id: frameId, height: 950 },
@@ -205,6 +212,21 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     Object.defineProperty(tallEvent, "source", { value: frame.contentWindow });
     act(() => { window.dispatchEvent(tallEvent); });
     expect(frame.style.height).toBe("560px");
+  });
+
+  it("T32 renders and opens the recorded artifact revision, even if the current version changed", async () => {
+    const saved = { id: "diagram", title: "diagram.html", kind: "html", content: "new", current_version: 2,
+      versions: [{ version: 1, content: "<p>first</p>" }] };
+    useStore.setState({ artifacts: [saved], workspaceArtifactsEnabled: true });
+    vi.spyOn(defaultApiClient, "getArtifact").mockResolvedValue(saved);
+    wrap(<LinkedArtifactCard artifact={{ kind: "artifact", artifact_kind: "html", artifact_id: saved.id, version: 1,
+      id: "artifact:diagram", status: "done", seq: 1, step: 1, t0: 1, title: saved.title, inline: { mime: "text/html", eligible: true } }} />);
+    const frame = await screen.findByTestId("inline-html-iframe");
+    expect(frame.getAttribute("srcdoc")).toContain("<p>first</p>");
+    const card = within(screen.getByTestId("linked-artifact-card"));
+    expect(card.getByRole("link")).toHaveAttribute("download", "diagram.html");
+    fireEvent.click(card.getByRole("button", { name: "Preview" }));
+    expect(useStore.getState().selectedArtifact).toMatchObject({ current_version: 1, content: "<p>first</p>" });
   });
 
   it("Item #11: ScopedSettings in managed mode uses Connectors/Active/Inactive, hides providers/runtime/daemon/Raw TOML/Git repo controls", async () => {

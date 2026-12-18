@@ -90,6 +90,11 @@ test.describe("chat turn tapes", () => {
     await group.locator("summary").first().click();
     await expect(group.getByTestId("turn-tool-activity")).toHaveCount(6);
 
+    // Opening the offscreen summary can scroll the thread before the screenshot.
+    await page.getByTestId("chat-thread").evaluate((thread) => {
+      const viewport = thread.parentElement;
+      if (viewport) viewport.scrollTop = viewport.scrollHeight;
+    });
     await expectScreenshot(page, "mixed-tools");
     await checkA11y(page, testInfo);
     await expectLiveEqualsReload(page, backend);
@@ -163,6 +168,7 @@ test.describe("chat turn tapes", () => {
 
     const delivery = page.locator("[data-testid=media-artifact-card], [data-testid=media-inline-interactive], [data-testid=linked-artifact-card]");
     await expect(delivery.first()).toBeVisible();
+    await expect(page.frameLocator("iframe[data-testid=inline-html-iframe]").locator("output")).toHaveText("1 + 2");
     const groups = page.getByTestId("turn-tool-group");
     await expect(groups, "Opening speech separates the two tool segments").toHaveCount(2);
     await expect(groups.first().getByTestId("turn-tool-activity")).toHaveCount(1);
@@ -175,13 +181,17 @@ test.describe("chat turn tapes", () => {
   });
 
   test("T32: HTML artifact renders inline (iframe) and keeps its card", async ({ page }) => {
-    test.fixme(true, "T32 (future): inline artifact render is not implemented yet; card-only today");
     const tape = loadTape("html-artifact");
     await openChat(page, tape);
     await sendPrompt(page, tape.userText);
     await waitTurnSettled(page);
-    await expect(page.getByTestId("ordered-turn-parts").locator("iframe")).toBeVisible();
-    await expect(page.getByTestId("media-artifact-card")).toBeVisible();
+    const frame = page.getByTestId("ordered-turn-parts").locator("iframe");
+    await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+    await frame.contentFrame().getByRole("button", { name: "=" }).click();
+    await expect(frame.contentFrame().locator("output")).toHaveText("3");
+    const card = page.getByTestId("media-artifact-card");
+    await expect(card.getByRole("button", { name: "Preview" })).toBeVisible();
+    await expect(card.locator("a[download]")).toHaveAttribute("download", "kalkulator.html");
   });
 });
 

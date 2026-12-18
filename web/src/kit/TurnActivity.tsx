@@ -1,6 +1,8 @@
 import { Check, ChevronDown, CircleSlash, FileText, Loader2, X } from "lucide-react";
-import { useState, type ReactNode } from "react";
-import type { BgTaskInfo, ToolCallInfo, TurnTaskInfo } from "../api/types";
+import { useEffect, useState, type ReactNode } from "react";
+import type { Artifact, BgTaskInfo, ToolCallInfo, TurnPart, TurnTaskInfo } from "../api/types";
+import { SandboxedHtmlPreview } from "./InlineDiagram";
+import { useMonoApi } from "./MonoClientProvider";
 import { DICTS, type Dictionary } from "../i18n";
 import { cn, formatElapsedShort, normalizeReasoningSpacing } from "../lib/utils";
 import { jobOf, thoughtDurationMs, toolCallOf, type TurnSegment } from "../lib/turnParts";
@@ -464,16 +466,35 @@ export function TurnJobCard({ job }: { job: BgTaskInfo }) {
   );
 }
 
-export function LinkedArtifactCard({ artifact }: { artifact: { id: string; title: string } }) {
+export function LinkedArtifactCard({ artifact }: { artifact: Extract<TurnPart, { kind: "artifact" }> }) {
+  const { artifact_id: id, version, inline, title } = artifact;
+  const api = useMonoApi();
+  const [loaded, setLoaded] = useState<Artifact>();
+  const openArtifact = useStore((s) => s.openArtifact);
+  useEffect(() => {
+    let active = true;
+    void api.getArtifact(id).then((a) => { if (active && a.id === id) setLoaded(a); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [api, id, version]);
+  const revision = loaded?.versions?.find((v) => v.version === version);
+  const content = loaded?.id === id ? revision?.content ?? (loaded.current_version === version && loaded.content) : undefined;
+  const mime = inline?.mime ?? "text/plain";
+  const binary = mime.startsWith("video/") || (mime.startsWith("image/") && mime !== "image/svg+xml");
+  const url = content && (binary ? `data:${mime};base64,${content}` : `data:text/plain;charset=utf-8,${encodeURIComponent(content)}`);
   const t = DICTS[useStore((s) => s.resolvedLocale)];
-  const openArtifactById = useStore((s) => s.openArtifactById);
-  return (
-    <div data-testid="linked-artifact-card" data-artifact-id={artifact.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface2/40 px-3 py-2 text-xs">
+  return <>
+    {inline?.eligible && content && url && (binary
+      ? mime.startsWith("video/") ? <video controls preload="metadata" className="max-h-80" src={url} /> : <img loading="lazy" className="max-h-80" alt={title} src={url} />
+      : <SandboxedHtmlPreview autoResize title={title} code={content} />)}
+    <div data-testid="linked-artifact-card" data-artifact-id={id} className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface2/40 px-3 py-2 text-xs">
       <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />
       <span className="min-w-0 flex-1 break-words font-semibold text-fg">{artifact.title || t.artifacts}</span>
-      <Button type="button" size="xs" variant="outline" onClick={() => void openArtifactById(artifact.id)}>
+      <Button type="button" size="xs" variant="outline" disabled={!content} onClick={() => {
+        if (content && loaded) openArtifact({ ...loaded, ...revision, current_version: version, content });
+      }}>
         {t.preview}
       </Button>
+      {url && <a href={url} download={revision?.entry_file || loaded?.entry_file || title}>{t.download}</a>}
     </div>
-  );
+  </>;
 }

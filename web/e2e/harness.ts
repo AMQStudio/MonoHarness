@@ -173,7 +173,10 @@ export class TapeBackend {
         break;
     }
     if (p.startsWith("/api/attachments/")) {
-      return route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>fixture</title><p>fixture</p>" });
+      return route.fulfill({ status: 200, contentType: "text/html", body: `<!doctype html><html lang="en">
+        <title>Calculator</title><style>:root{color-scheme:light dark}body{margin:1rem;font:1.2rem system-ui}
+        h1{font:inherit;margin:0;padding:.5rem}button{font:inherit;padding:.25rem 1rem}</style>
+        <main><h1><output id="sum">1 + 2</output></h1><button onclick="document.getElementById('sum').value=1+2">=</button></main></html>` });
     }
     // Neutral default for every other read endpoint (plugins, jobs, config, ...).
     return json({});
