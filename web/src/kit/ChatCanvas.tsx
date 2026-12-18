@@ -2071,6 +2071,9 @@ function ComposerInputArea({
   }
 
   const locale = useStore((s) => s.resolvedLocale);
+  // Admin switch `[web] dictation`; shown while loading or when the value is unknown.
+  const { config: webConfig } = useConfig();
+  const dictationEnabled = (webConfig.web as { dictation?: unknown } | undefined)?.dictation !== false;
   const dictationBase = useRef("");
   const dictation = useDictation({
     lang: locale,
@@ -2347,7 +2350,7 @@ function ComposerInputArea({
           ) : null}
         </div>
         <div className="flex-1" />
-        {dictation.supported && !isStreaming ? (
+        {dictation.supported && dictationEnabled && !isStreaming ? (
           <Button
             type="button"
             variant="ghost"

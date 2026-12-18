@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::config::{
     EmbedConfig, GatewayConfig, IdentityConfig, RuntimeConfig, SoulConfig, ValveSectionConfig,
+    WebConfig,
 };
 use crate::plugin_presets::{PluginPreset, all_plugin_presets};
 
@@ -968,6 +969,7 @@ mod projection {
         runtime: RuntimeConfig,
         embed: EmbedConfig,
         identity: IdentityConfig,
+        web: WebConfig,
     }
 }
 
@@ -1072,6 +1074,7 @@ pub fn config_schema() -> ConfigSchema {
             "Identity Linking",
             "Cross-body account-link challenge lifetime and attempt limits.",
         ),
+        sec("web", "Web", "Web UI feature switches."),
     ];
 
     let default_json = GatewayConfig::default().to_json_tree();
