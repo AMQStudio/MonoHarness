@@ -1,3 +1,5 @@
+import { segments } from "../lib/turnParts";
+import { ActivityGroup } from "./TurnActivity";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -418,7 +420,7 @@ describe("Wave 3-5 WebUI features", () => {
     rerender(
       <MotionConfig reducedMotion="user">
         <MonoClientProvider>
-          <OrderedTurnThought message={asstMsg("a-done", [ev.reasoning(1, "Step by step", 4000), ev.speech("s", "Answer")])} />
+          <ActivityGroup segment={segments(asstMsg("a-done", [ev.reasoning(1, "Step by step", 4000), ev.speech("s", "Answer")]).parts ?? []).find((part) => part.type === "activity")!} mode="single" />
         </MonoClientProvider>
       </MotionConfig>,
     );

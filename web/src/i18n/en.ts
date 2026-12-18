@@ -586,7 +586,7 @@ export const en = {
   waitingBackgroundJob: "Waiting for background work…",
   waitingLabel: "Waiting",
   turnPlanTitle: "Task progress",
-  toolActivitySummary: "Tool steps: {n}",
+  workedFor: "Worked for {duration}",
   toolInput: "Input",
   toolOutput: "Result",
   toolCommand: "Command",
