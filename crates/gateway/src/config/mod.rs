@@ -644,6 +644,21 @@ impl Default for IdentityConfig {
     }
 }
 
+/// Web UI feature switches in `[web]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct WebConfig {
+    /// # Voice Dictation
+    /// Show the composer microphone button (browser speech recognition, no server cost).
+    #[schemars(extend("x-subsection" = "Composer", "x-tier" = "primary", "x-apply" = "live"))]
+    pub dictation: bool,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self { dictation: true }
+    }
+}
+
 /// Selected pre-queue embedder backend kind in `[embed]` (`4.5`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 pub enum EmbedBackendKind {
@@ -769,6 +784,7 @@ pub struct GatewayConfig {
     pub embed: EmbedConfig,
     pub valve: ValveSectionConfig,
     pub identity: IdentityConfig,
+    pub web: WebConfig,
     pub persons: Vec<PersonMappingConfig>,
     pub bodies: Vec<BodyPluginConfig>,
     pub plugins: Vec<PluginConfig>,
@@ -794,6 +810,7 @@ impl Default for GatewayConfig {
             embed: EmbedConfig::default(),
             valve: ValveSectionConfig::default(),
             identity: IdentityConfig::default(),
+            web: WebConfig::default(),
             persons: Vec::new(),
             bodies: Vec::new(),
             plugins: Vec::new(),
@@ -855,6 +872,7 @@ impl GatewayConfig {
             "valve": self.valve,
             "embed": self.embed,
             "identity": self.identity,
+            "web": self.web,
             "providers": {
                 "enabled": self.enabled_providers,
             },
@@ -1533,6 +1551,11 @@ fn parse_config_document(doc: &DocumentMut) -> Result<GatewayConfig, ConfigError
     plugins::parse_plugins_and_bodies_sections(root, &mut cfg)?;
     embed::parse_embed_section(root, &mut cfg)?;
     people::parse_identity_and_people_sections(root, &mut cfg)?;
+    if let Some(web_tbl) = get_opt_table(root, "web")?
+        && let Some(v) = get_opt_bool(web_tbl, "dictation", "web.dictation")?
+    {
+        cfg.web.dictation = v;
+    }
     valve::parse_rbac_sections(root, &mut cfg)?;
 
     Ok(cfg)
