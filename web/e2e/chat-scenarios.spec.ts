@@ -174,6 +174,10 @@ test.describe("chat turn tapes", () => {
     await expect(groups.first().getByTestId("turn-tool-activity")).toHaveCount(1);
     await expect(groups.last().getByTestId("turn-tool-activity")).toHaveCount(3);
     await expect(page.locator("[data-testid=turn-tool-group][open]")).toHaveCount(0);
+    const changes = page.getByTestId("turn-changes-card");
+    await expect(changes, "one changes card listing the written file (mkdir/run are not changes)").toHaveCount(1);
+    await expect(changes.getByTestId("turn-changes-file")).toHaveText(["kalkulator.html"]);
+    await expect(changes.getByTestId("turn-changes-file")).toHaveAttribute("title", "audit6r3/skills/kalkulator.html");
 
     await expectScreenshot(page, "html-artifact");
     await checkA11y(page, testInfo);

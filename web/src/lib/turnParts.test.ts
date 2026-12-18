@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { TurnEnvelope, TurnPart, TurnView } from "../api/types";
 import {
-  applyDelta, applyEnvelope, applyFrame, canonicalJson, emptyView, foldTurn, headerMode, segments, statusLine,
+  applyDelta, applyEnvelope, applyFrame, canonicalJson, changedFiles, emptyView, foldTurn, headerMode, segments, statusLine,
   thoughtDurationMs,
 } from "./turnParts";
 
@@ -127,5 +127,32 @@ describe("status line and segments are pure functions of the view", () => {
   it("thought duration sums reasoning model_ms and ignores the waiting time between", () => {
     const view = foldTurn(fixtures.find((f) => f.name === "cancelled-mid-tool")!.doc.envelopes);
     expect(thoughtDurationMs(view.parts)).toBe(120);
+  });
+});
+
+describe("changedFiles", () => {
+  const tool = (id: string, name: string, extra: Partial<Extract<TurnPart, { kind: "tool" }>> = {}): TurnPart => ({
+    id, seq: 0, step: 1, status: "done", t0: 0, kind: "tool", call_id: id, name, state: "completed", ...extra,
+  });
+
+  it("lists successful write-like tool paths once, in first-seen order", () => {
+    expect(changedFiles([
+      tool("a", "workspace.write", { args: { path: "site/index.html" } }),
+      tool("b", "fs.apply_patch", { args: { file_path: "src/app.ts" } }),
+      tool("c", "workspace.edit", { args: { path: "site/index.html" } }),
+      tool("d", "docs.create", { args: {}, result: { path: "notes.md" } }),
+    ])).toEqual(["site/index.html", "src/app.ts", "notes.md"]);
+  });
+
+  it("ignores reads, mkdir, failed/unfinished calls, directories and pathless calls", () => {
+    expect(changedFiles([
+      tool("a", "workspace.read", { args: { path: "a.txt" } }),
+      tool("b", "workspace.mkdir", { args: { path: "site" } }),
+      tool("c", "workspace.write", { args: { path: "b.txt" }, is_error: true }),
+      tool("d", "workspace.write", { args: { path: "c.txt" }, state: "running" }),
+      tool("e", "workspace.write", { args: { path: "dir/" } }),
+      tool("f", "workspace.write", { args: { content: "x" } }),
+      { id: "s", seq: 0, step: 1, status: "done", t0: 0, kind: "speech", role: "final", text: "wrote d.txt" },
+    ])).toEqual([]);
   });
 });

@@ -377,6 +377,7 @@ export const id: Dictionary = {
   allSystemsHealthy: "Semua sistem berjalan normal",
   attentionNeededCount: "Perlu perhatian ({n} hal)",
   attentionNeededPlural: "Perlu perhatian ({n} hal)",
+  changedFilesTitle: "Berkas diubah",
   statusHealthy: "Normal",
   statusWarning: "Peringatan",
   statusActionNeeded: "Perlu diatur",

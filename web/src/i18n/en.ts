@@ -375,6 +375,7 @@ export const en = {
   allSystemsHealthy: "All systems healthy",
   attentionNeededCount: "Attention needed ({n} issue)",
   attentionNeededPlural: "Attention needed ({n} issues)",
+  changedFilesTitle: "Changed files",
   statusHealthy: "Healthy",
   statusWarning: "Warning",
   statusActionNeeded: "Action needed",
