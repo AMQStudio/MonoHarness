@@ -495,7 +495,7 @@ pub struct OpenAiModelProvider {
     rate_limit_hits: AtomicU64,
     /// Latched compatibility level when `compat_fallback_on_400` succeeds after HTTP 400/422:
     /// - `0`: full OpenAI payload
-    /// - `1`: strip `store`, `reasoning_effort`, `stream_options` and rename
+    /// - `1`: strip `store`, `reasoning_effort` and rename
     ///   `max_completion_tokens` -> `max_tokens` (keeps strict `response_format`)
     /// - `2`: downgrade `response_format` to `json_object` and inject `[OUTPUT_SCHEMA]` prompt
     /// - `3`: also strip `response_format`, `max_tokens`, and `temperature` (keeps `[OUTPUT_SCHEMA]`)
@@ -1149,15 +1149,7 @@ impl OpenAiModelProvider {
                     t.cumulative_cost_usd += c;
                 }
             }
-            let total_tokens =
-                lookup_u64_path(&u, &paths.total_tokens).unwrap_or(input_tokens + output_tokens);
-            TokenUsage {
-                input_tokens,
-                output_tokens,
-                cached_tokens,
-                reasoning_tokens,
-                total_tokens,
-            }
+            canonical_usage(&u, paths)
         });
 
         let choice = parsed.choices.into_iter().next().ok_or_else(|| {
@@ -1436,14 +1428,30 @@ fn inject_prompt_schema_if_needed(
     true
 }
 
+/// Canonical usage for an OpenAI-compatible `usage` object: `prompt_tokens` already folds the
+/// cached tokens in (`input_tokens` includes them) and `cached_tokens` is `None`, never 0,
+/// when the provider does not report it.
+fn canonical_usage(u: &Value, paths: &UsageFieldPaths) -> TokenUsage {
+    let input_tokens = lookup_u64_path(u, &paths.input_tokens).unwrap_or(0);
+    let output_tokens = lookup_u64_path(u, &paths.output_tokens).unwrap_or(0);
+    TokenUsage {
+        input_tokens,
+        output_tokens,
+        cached_tokens: lookup_u64_path(u, &paths.cached_tokens),
+        reasoning_tokens: lookup_u64_path(u, &paths.reasoning_tokens),
+        total_tokens: lookup_u64_path(u, &paths.total_tokens)
+            .unwrap_or(input_tokens + output_tokens),
+    }
+}
+
 /// Applies progressive OpenAI-compatible payload simplification for third-party relays
 /// that reject newer/strict OpenAI fields with HTTP 400/422.
 ///
-/// - Level 1: removes `store`, `reasoning_effort`, `reasoning`, `stream_options`, and renames
+/// - Level 1: removes `store`, `reasoning_effort`, `reasoning`, and renames
 ///   `max_completion_tokens` -> `max_tokens` while keeping strict `response_format`.
 /// - Level 2: downgrades `response_format` (`json_schema` -> `json_object`) and injects
 ///   `[OUTPUT_SCHEMA]` instructions into the system prompt so the model still knows the exact schema.
-/// - Level 3: removes `response_format`, `max_tokens`, and `temperature` while keeping `[OUTPUT_SCHEMA]`.
+/// - Level 3: removes `response_format`, `max_tokens`, `temperature`, and `stream_options` while keeping `[OUTPUT_SCHEMA]`.
 ///
 /// Returns `true` if any field or message was modified.
 fn apply_compat_level(
@@ -1459,7 +1467,6 @@ fn apply_compat_level(
                 "store",
                 "reasoning_effort",
                 "reasoning",
-                "stream_options",
                 "tools",
                 "tool_choice",
             ] {
@@ -1486,7 +1493,14 @@ fn apply_compat_level(
             changed = true;
         }
         if level >= 3 {
-            for key in ["response_format", "max_tokens", "temperature"] {
+            // `stream_options.include_usage` is the only way a streaming call reports usage, so
+            // it is dropped last; a call that loses it reports no usage (null metrics, never 0).
+            for key in [
+                "response_format",
+                "max_tokens",
+                "temperature",
+                "stream_options",
+            ] {
                 if obj.remove(key).is_some() {
                     changed = true;
                 }
@@ -2560,5 +2574,52 @@ mod tests {
             }
             other => panic!("expected ThoughtActs, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn usage_normalization_openai_compatible() {
+        let paths = UsageFieldPaths::default();
+        let u = canonical_usage(
+            &json!({
+                "prompt_tokens": 1000, "completion_tokens": 50, "total_tokens": 1050,
+                "prompt_tokens_details": { "cached_tokens": 800 },
+                "completion_tokens_details": { "reasoning_tokens": 20 }
+            }),
+            &paths,
+        );
+        assert_eq!(
+            (u.input_tokens, u.cached_tokens, u.reasoning_tokens),
+            (1000, Some(800), Some(20))
+        );
+        assert!(u.cached_tokens.unwrap() <= u.input_tokens);
+        let none = canonical_usage(
+            &json!({ "prompt_tokens": 10, "completion_tokens": 2 }),
+            &paths,
+        );
+        assert_eq!((none.cached_tokens, none.reasoning_tokens), (None, None));
+    }
+
+    #[test]
+    fn compat_levels_keep_stream_options_until_the_last_resort() {
+        let base = json!({ "store": false, "stream": true, "stream_options": { "include_usage": true },
+                           "max_completion_tokens": 10, "temperature": 0.1 });
+        for level in [1u8, 2] {
+            let mut p = base.clone();
+            apply_compat_level(
+                &mut p,
+                ResponseSchemaMode::None,
+                ModelPurpose::Reason,
+                level,
+            );
+            assert_eq!(
+                p["stream_options"]["include_usage"],
+                json!(true),
+                "level {level} must keep usage"
+            );
+            assert!(p.get("store").is_none());
+        }
+        let mut p = base;
+        apply_compat_level(&mut p, ResponseSchemaMode::None, ModelPurpose::Reason, 3);
+        assert!(p.get("stream_options").is_none());
     }
 }

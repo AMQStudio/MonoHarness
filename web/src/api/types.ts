@@ -193,39 +193,136 @@ export interface TurnStepInfo {
 
 export type ApprovalState = "awaiting_approval" | "approved" | "denied" | (string & {});
 
-type TurnPartContent =
-  | { kind: "speech"; role: "opening" | "progress" | "final"; text: string }
-  | { kind: "summary"; text: string }
-  | { kind: "tool"; tool_call: ToolCallInfo }
-  | { kind: "tasks"; tasks: TurnTaskInfo[] }
-  | { kind: "job"; job: BgTaskInfo }
-  | { kind: "question"; question: TurnQuestionItem }
-  | { kind: "approval"; action_id: string; status: ApprovalState }
-  | { kind: "artifact"; artifact: Pick<Artifact, "id" | "title" | "kind"> }
-  | { kind: "media"; items: MediaDeliveryItem[] };
+export type PartStatus = "running" | "done" | "error" | "incomplete";
+export type IncompleteReason = "cancelled" | "turn_failed" | "retried" | "length" | "filtered";
+export type ToolState = "pending" | "running" | "awaiting_approval" | "completed" | "error" | "denied" | "cancelled";
+export type TurnStatus = "queued" | "running" | "requires_action" | "completed" | "failed" | "interrupted";
+export type ParkReason = "approval" | "question" | "background_job";
+export type QuestionState = "pending" | "answered" | "dismissed" | "expired" | "cancelled";
+export type ApprovalDecision = "pending" | "approved" | "denied" | "expired";
 
-export type TurnPart = { id: string; seq: number } & TurnPartContent;
+export interface TurnError {
+  code: string;
+  message: string;
+  detail?: string;
+  upstream_status?: number;
+}
+
+export interface TurnMetrics {
+  input_tokens: number;
+  cached_input_tokens: number | null;
+  output_tokens: number;
+  reasoning_tokens: number | null;
+  usage_unknown_calls: number;
+  model_calls: number;
+  retries: number;
+  tool_calls_ok: number;
+  tool_calls_failed: number;
+  wall_ms: number;
+  model_ms: number;
+  waiting_user_ms: number;
+  waiting_background_ms: number;
+  cost_usd: number | null;
+  cost_source: "provider" | "price_table" | null;
+  model_alias: string;
+  provider_route: string;
+  effort: string | null;
+}
+
+interface PartBase {
+  id: string;
+  seq: number;
+  step: number;
+  status: PartStatus;
+  incomplete_reason?: IncompleteReason;
+  t0: number;
+  t1?: number;
+}
+
+type PartBody =
+  | { kind: "speech"; role: "opening" | "progress" | "final"; text: string }
+  | { kind: "reasoning"; text: string; model_ms?: number }
+  | { kind: "summary"; text: string }
+  | {
+      kind: "tool"; call_id: string; name: string; state: ToolState; args?: unknown; result?: unknown;
+      is_error?: boolean; plugin_id?: string; approval_id?: string;
+      label_i18n?: Record<string, string>; completed_label_i18n?: Record<string, string>;
+    }
+  | { kind: "tasks"; tasks: TurnTaskInfo[] }
+  | { kind: "job"; job_id: string; state: "running" | "exited" | "lost"; command?: string; exit_code?: number; output_preview?: string }
+  | { kind: "question"; question: TurnQuestionItem; state: QuestionState }
+  | { kind: "approval"; action_id: string; decision: ApprovalDecision }
+  | {
+      kind: "artifact"; artifact_id: string; title: string; artifact_kind: string; version: number;
+      inline?: { mime: string; eligible: boolean; bytes?: number };
+    }
+  | { kind: "media"; items: MediaDeliveryItem[] }
+  | { kind: "retry"; attempt: number; max?: number; reason: string; retry_at?: number; state: "waiting" | "resumed" | "exhausted" }
+  | { kind: "notice"; level: "info" | "warn" | "error"; code?: string; text: string }
+  | { kind: "metrics"; metrics: TurnMetrics };
+
+/** Closed part union shared with `crates/web/src/turn_fold.rs`. */
+export type TurnPart = PartBase & PartBody;
+
+export interface TurnActivity {
+  kind: "model" | "tool" | "waiting" | "retrying" | "queued";
+  label_key: string;
+  tool_name?: string;
+  part_id?: string;
+  since_ms: number;
+  last_event_ms: number;
+}
+
+export type TurnEv =
+  | { type: "turn.status"; status: TurnStatus; reason?: ParkReason; error?: TurnError }
+  | { type: "part.upsert"; part: TurnPart }
+  | { type: "part.delta"; part_id: string; field: "text"; delta: string }
+  | { type: "turn.activity"; activity: TurnActivity }
+  | { type: "session.title"; place: string; title: string }
+  | { type: "resync"; status: TurnStatus; reason?: ParkReason; error?: TurnError; parts: TurnPart[]; activity?: TurnActivity };
+
+/** SSE frame payload (`data:`): `seq` counts durable events only. */
+export interface TurnEnvelope {
+  v: 2;
+  turn_id: string;
+  seq: number;
+  ts: number;
+  ev: TurnEv;
+}
+
+/** Folded turn state: identical for live, reattach, and history. */
+export interface TurnView {
+  status: TurnStatus;
+  reason?: ParkReason;
+  error?: TurnError;
+  parts: TurnPart[];
+  last_seq: number;
+}
 
 export interface UiMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
   turn_id?: string;
+  /** Turn lifecycle status; `parts` are the single source of truth for rendering. */
+  status?: TurnStatus;
+  park_reason?: ParkReason;
   parts?: TurnPart[];
+  /** In-flight (uncommitted) speech draft of the running turn; never persisted. */
   preview_text?: string;
+  /** Latest `turn.activity` (live only; never persisted). */
+  activity?: TurnActivity;
+  /** Selector-derived views of `parts` (see `deriveMessageFields`); never written independently. */
   reasoning?: string;
-  /** Interleaved chronological steps (preferred over the flat reasoning blob). */
   steps?: TurnStepInfo[];
-  phase?: PhaseKind;
-  phase_tool?: string;
-  phase_attempt?: number;
-  phase_detail?: string;
-  /** ISO time the turn started waiting (approval/question/background); drives the Waiting timer. */
-  waiting_since?: string;
   tool_calls?: ToolCallInfo[];
   bg_tasks?: BgTaskInfo[];
   tasks?: TurnTaskInfo[];
   questions?: TurnQuestionItem[];
+  phase?: PhaseKind;
+  phase_tool?: string;
+  phase_attempt?: number;
+  waiting_since?: string;
   exit_reason?: string;
   approval_state?: ApprovalState;
   attachments?: AttachmentInfo[];
@@ -556,15 +653,9 @@ export interface ActiveTurn {
   soul_id: string;
   place: string;
   started_at_ms: number;
-  phase?: {
-    phase: PhaseKind;
-    tool_name?: string;
-    attempt?: number;
-    detail?: string;
-  } | null;
-  thinking_chunks: string[];
-  draft_text: string;
-  status: "running" | "completed" | "failed" | string;
+  status: TurnStatus;
+  reason?: ParkReason;
+  activity?: TurnActivity;
   finished_at_ms?: number;
   is_tombstone?: boolean;
 }
@@ -584,30 +675,8 @@ export interface Delegation {
   created_at?: string;
 }
 
-export type ChatEvent =
-  | { type: "turn_started"; turn_id: string }
-  | { type: "turn_part"; turn_id: string; part: TurnPart }
-  | { type: "delta"; text: string }
-  | { type: "reasoning"; text: string }
-  | { type: "phase"; phase: PhaseKind; tool_name?: string; attempt?: number; detail?: string }
-  | { type: "tool_call"; tool_call: ToolCallInfo }
-  | { type: "tool_result"; tool_call: ToolCallInfo }
-  | { type: "bg_started"; job_id: string; command?: string; status?: string }
-  | { type: "bg_update"; job_id: string; status?: string; output_preview?: string }
-  | { type: "bg_exited"; job_id: string; status?: string; exit_code?: number; output_preview?: string }
-  | { type: "task_update"; task?: TurnTaskInfo; tasks?: TurnTaskInfo[] }
-  | { type: "question_asked"; question: TurnQuestionItem }
-  | { type: "question_answered"; question_id: string; answers?: string[]; dismissed?: boolean }
-  | { type: "media"; items: MediaDeliveryItem[] }
-  | { type: "turn_exit"; exit_reason: string; detail?: string }
-  | { type: "artifact"; artifact: Artifact }
-  | { type: "session_title"; place?: string; title: string }
-  | { type: "approval_requested"; action_id?: string; soul_id?: string; place?: string; verdict?: string }
-  | { type: "soul_created"; soul_id?: string; place?: string }
-  | { type: "schedule_fired"; place?: string; text?: string; label?: string }
-  | { type: "promise_alert"; place?: string; text?: string; label?: string }
-  | { type: "done" }
-  | { type: "error"; message: string; code?: string; upstream_status?: number; detail?: string };
+/** Stream frames are turn envelopes; the client folds them with `applyEnvelope`. */
+export type ChatEvent = TurnEnvelope;
 
 export interface GlobalEvent {
   type: string;

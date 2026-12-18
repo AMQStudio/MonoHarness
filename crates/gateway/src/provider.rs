@@ -2509,6 +2509,7 @@ impl GatewayModelExecutor {
             .expect("provider present before drop");
         let provider_name = provider_ref.provider_name().to_owned();
         let started_at = self.clock.now();
+        let used_route_label = route.label.clone();
 
         let wait_place =
             self.wait_places.lock().ok().and_then(|mut map| {
@@ -2552,6 +2553,12 @@ impl GatewayModelExecutor {
                         || place.as_str().starts_with("web:"))
             })
             .map(|place| self.preview.publisher_for_place(place.as_str()));
+        // Place-scoped publisher for the per-call usage event (same eligibility as phases).
+        let call_hub = phase_hub.clone();
+        let call_effort = req
+            .reasoning_effort
+            .or_else(|| self.configured_reasoning_effort())
+            .map(|e| e.wire_str().to_owned());
         if let Some(hub) = &phase_hub {
             hub.publish(&crate::preview::PreviewEvent::Phase {
                 request_id: request_id.as_u64(),
@@ -2743,14 +2750,31 @@ impl GatewayModelExecutor {
         let waited = match waited {
             Err(reason) => {
                 if call.try_claim() {
-                    return Some(self.timeout_failure(
+                    let input = self.timeout_failure(
                         request_id,
                         purpose,
                         provider_name,
-                        model,
+                        model.clone(),
                         reason,
                         started_at,
-                    ));
+                    );
+                    publish_model_call(
+                        call_hub.as_ref(),
+                        &used_route_label,
+                        call_effort.as_deref(),
+                        &ModelCallRecord {
+                            request_id,
+                            purpose,
+                            provider: String::new(),
+                            model,
+                            usage: None,
+                            latency_ms: self.clock.now().saturating_sub_ms(started_at),
+                            outcome: CallOutcome::Failed(ProviderFailureClass::Timeout),
+                            strict_schema: true,
+                        },
+                        false,
+                    );
+                    return Some(input);
                 }
                 // Lost the claim: either the owner cancelled, or the worker just delivered.
                 tokio::select! {
@@ -2819,6 +2843,13 @@ impl GatewayModelExecutor {
                             success.record.usage,
                         );
                         self.diagnostics.record_model_call(success.record.clone());
+                        publish_model_call(
+                            call_hub.as_ref(),
+                            &used_label,
+                            call_effort.as_deref(),
+                            &success.record,
+                            true,
+                        );
                         self.diagnostics.log(
                             now,
                             LogLevel::Info,
@@ -2866,6 +2897,13 @@ impl GatewayModelExecutor {
                         }
                         let mut record = *failure.record.clone();
                         record.model = self.diagnostics.redact(&record.model);
+                        publish_model_call(
+                            call_hub.as_ref(),
+                            &used_label,
+                            call_effort.as_deref(),
+                            &record,
+                            false,
+                        );
                         self.diagnostics.record_model_call(record);
                         let redacted_reason = self.diagnostics.redact(&failure.to_string());
                         self.diagnostics.log(
@@ -2919,6 +2957,33 @@ impl GatewayModelExecutor {
     pub fn budget(&self) -> &DailyBudgetTracker {
         &self.budget
     }
+}
+
+/// Publishes the per-call usage event to the place-scoped preview hub (no-op without a listener).
+fn publish_model_call(
+    hub: Option<&crate::preview::PreviewHub>,
+    route: &str,
+    effort: Option<&str>,
+    record: &ModelCallRecord,
+    ok: bool,
+) {
+    let Some(hub) = hub else {
+        return;
+    };
+    hub.publish(&crate::preview::PreviewEvent::ModelCall {
+        request_id: record.request_id.as_u64(),
+        provider_route: route.to_owned(),
+        model: record.model.clone(),
+        effort: effort.map(ToOwned::to_owned),
+        latency_ms: record.latency_ms,
+        ok,
+        usage: record.usage.map(|u| crate::preview::PreviewUsage {
+            input_tokens: u.input_tokens,
+            cached_tokens: u.cached_tokens,
+            output_tokens: u.output_tokens,
+            reasoning_tokens: u.reasoning_tokens,
+        }),
+    });
 }
 
 struct WorkerOutcome {

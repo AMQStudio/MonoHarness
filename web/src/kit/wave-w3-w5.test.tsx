@@ -8,7 +8,9 @@ import { MonoClientProvider } from "./MonoClientProvider";
 import { NewBotModal, Sidebar } from "./MultiBotSidebar";
 import { sanitizeSvgToDataUri } from "./PluginIcon";
 import { ScopedSettings } from "./ScopedSettings";
-import { ThinkingTimeline } from "./ThinkingTimeline";
+import type { UiMessage } from "../api/types";
+import { OrderedTurnThought } from "./ThinkingTimeline";
+import { asstMsg, completedTurn, ev } from "../test-utils/turnFrames";
 import { TimezonePicker } from "./TimezonePicker";
 import { WorkspaceFilesPanel } from "./WorkspaceFilesPanel";
 import { MarkdownErrorBoundary, sharedMarkdownElements } from "./assistant-ui/markdown-text";
@@ -89,9 +91,8 @@ describe("Wave 3-5 WebUI features", () => {
     wrap(
       <>
         <Chat />
-        <ThinkingTimeline
-          running
-          message={{ id: "a-wait", role: "assistant", text: "", pending: true, started_at: new Date(Date.now() - 2000).toISOString(), phase: "waiting_model" }}
+        <OrderedTurnThought
+          message={{ id: "a-wait", role: "assistant", text: "", pending: true, status: "running", started_at: new Date(Date.now() - 2000).toISOString(), phase: "waiting_model" }}
         />
       </>,
     );
@@ -112,9 +113,8 @@ describe("Wave 3-5 WebUI features", () => {
     expect(hint.className).toContain("pt-2.5");
     expect(hint.className).toContain("pb-1");
 
-    const pillText = screen.getByTestId("thinking-pill-text");
-    // Wave 5.1: header pill is `Thinking · <total>s` (phase label moved to the loop status line).
-    expect(pillText).toHaveTextContent(/Thinking · \d+s/);
+    const pillText = screen.getByTestId("ordered-turn-status");
+    expect(pillText).toHaveTextContent(/Thinking\s*·\s*\d+s/);
     expect(pillText.querySelector(".mono-thinking-shimmer")).toBeTruthy();
   });
 
@@ -402,27 +402,14 @@ describe("Wave 3-5 WebUI features", () => {
     await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith("README.md", true, "soul", "workspace"));
   });
 
-  it("Bug & Gap 3: ThinkingTimeline hides phase_detail/slugs, omits chevron without trace, and uses clean left-border trace", () => {
+  it("Bug & Gap 3: the status line hides model slugs, uses the brand loader, and the finished Thought is a clean disclosure", () => {
     const { rerender } = wrap(
-      <ThinkingTimeline
-        running
-        message={{
-          id: "a-run",
-          role: "assistant",
-          text: "",
-          pending: true,
-          started_at: new Date(Date.now() - 1000).toISOString(),
-          phase: "waiting_model",
-          phase_detail: "meta/muse-ember-1.1:free",
-        }}
+      <OrderedTurnThought
+        message={{ id: "a-run", role: "assistant", text: "", pending: true, status: "running", started_at: new Date(Date.now() - 1000).toISOString(), phase: "waiting_model", phase_detail: "meta/muse-ember-1.1:free" } as UiMessage}
       />,
     );
-    const block = screen.getByTestId("reasoning-block");
-    expect(block).not.toHaveTextContent("meta/muse-ember-1.1:free");
-    const trigger = block.querySelector("button") as HTMLButtonElement;
-    expect(trigger.className).not.toContain("rounded-full");
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-    expect(trigger.querySelector("svg")).not.toBeNull();
+    const line = screen.getByTestId("ordered-turn-status");
+    expect(line).not.toHaveTextContent("meta/muse-ember-1.1:free");
     // Brandkit Mono Continuum SVG infinity ribbon instead of 4-dot carnival
     const loader = screen.getByTestId("continuum-loader");
     expect(loader.querySelectorAll("svg path").length).toBeGreaterThanOrEqual(1);
@@ -431,25 +418,14 @@ describe("Wave 3-5 WebUI features", () => {
     rerender(
       <MotionConfig reducedMotion="user">
         <MonoClientProvider>
-          <ThinkingTimeline
-            running={false}
-            message={{
-              id: "a-done",
-              role: "assistant",
-              text: "Answer",
-              reasoning: "Step by step",
-              duration_ms: 4000,
-              phase_detail: "meta/muse-ember-1.1:free",
-            }}
-          />
+          <OrderedTurnThought message={asstMsg("a-done", [ev.reasoning(1, "Step by step", 4000), ev.speech("s", "Answer")])} />
         </MonoClientProvider>
       </MotionConfig>,
     );
-    const doneBtn = screen.getByTestId("reasoning-block").querySelector("button") as HTMLButtonElement;
-    expect(doneBtn).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(doneBtn);
+    const block = screen.getByTestId("reasoning-block");
+    expect(block).toHaveTextContent(/Thought for 4s/);
+    fireEvent.click(block.querySelector("summary") as HTMLElement);
     expect(screen.getByText("Step by step")).toBeInTheDocument();
-    expect(screen.getByTestId("reasoning-block")).not.toHaveTextContent("meta/muse-ember-1.1:free");
   });
 
   it("Bug & Gap 3: clicking bot row starts New Chat draft even with existing sessions, and auto-fetches empty managed models", async () => {
@@ -512,13 +488,17 @@ describe("Wave 3-5 WebUI features", () => {
             {
               id: "trace-t1",
               role: "assistant",
+              turn_id: "t1",
               text: "",
-              reasoning: "Persisted trace",
-              duration_ms: 12000,
-              error: "The AI provider timed out.",
-              error_code: "provider_timeout",
-              error_upstream_status: 504,
-              error_detail: "idle read timeout",
+              status: "failed",
+              parts: [
+                { id: "reasoning:1", seq: 1, step: 1, status: "done", t0: 0, kind: "reasoning", text: "Persisted trace", model_ms: 12000 },
+                { id: "notice:error", seq: 2, step: 1, status: "error", t0: 0, kind: "notice", level: "error", code: "provider_timeout", text: "The AI provider timed out." },
+              ],
+              meta: {
+                duration_ms: 12000,
+                error: { code: "provider_timeout", message: "The AI provider timed out.", upstream_status: 504, detail: "idle read timeout" },
+              },
               timestamp_ms: 13000,
             },
           ],
@@ -645,18 +625,10 @@ describe("Wave 3-5 WebUI features", () => {
     // 3. Concierge system.soul_manage tool result triggers loadSoulsAndSessions()
     const loadSoulsSpy = vi.spyOn(useStore.getState(), "loadSoulsAndSessions").mockResolvedValue(undefined);
     const streamSpy = vi.spyOn(defaultApiClient, "streamChat").mockImplementationOnce(async function* () {
-      yield {
-        type: "tool_result",
-        tool_call: {
-          id: "tc-soul",
-          name: "system.soul_manage",
-          result: { ok: true, action: "create", soul: { soul_id: "assistant-riset", routable: true } },
-          status: "ok",
-          is_error: false,
-        },
-      };
-      yield { type: "delta", text: "Created Assistant Riset." };
-      yield { type: "done" };
+      yield* completedTurn("turn-soul", [
+        ev.tool("tc-soul", "system.soul_manage", "completed", { result: { ok: true, action: "create", soul: { soul_id: "assistant-riset", routable: true } } }),
+        ev.speech("s", "Created Assistant Riset."),
+      ]);
     });
     useStore.setState({ activePlace: "web:soul", isStreaming: false, messages: [] });
     await useStore.getState().sendMessage("create Assistant Riset");
@@ -711,14 +683,13 @@ describe("Wave 3-5 WebUI features", () => {
 
     // 2. Brandkit ThinkingTimeline SVG infinity ribbon + seamless shimmer
     const tl = wrap(
-      <ThinkingTimeline
-        message={{ id: "a-run", role: "assistant", text: "", started_at: new Date().toISOString() }}
-        running={true}
+      <OrderedTurnThought
+        message={{ id: "a-run", role: "assistant", text: "", pending: true, status: "running", started_at: new Date().toISOString() }}
       />,
     );
     const loader = screen.getByTestId("continuum-loader");
     expect(loader.querySelector("svg path")).toBeTruthy();
-    expect(screen.getByTestId("thinking-pill-text").querySelector(".mono-thinking-shimmer")).toBeTruthy();
+    expect(screen.getByTestId("ordered-turn-status").querySelector(".mono-thinking-shimmer")).toBeTruthy();
     tl.unmount();
 
     // 3. Cross-soul scoping & non-ghosting fallback when stream ends empty/aborted
@@ -744,7 +715,7 @@ describe("Wave 3-5 WebUI features", () => {
 
     // Aborted/empty stream never leaves a blank ghost message
     const emptyStreamSpy = vi.spyOn(defaultApiClient, "streamChat").mockImplementationOnce(async function* () {
-      yield { type: "done" };
+      // no frames at all: the connection ended before a turn started
     });
     useStore.setState({ activeSoulId: "soul", activePlace: "web:soul:s1", isStreaming: false, messages: [] });
     await useStore.getState().sendMessage("Ya edit apapun");

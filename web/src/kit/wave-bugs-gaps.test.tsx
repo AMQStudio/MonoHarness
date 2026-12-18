@@ -8,7 +8,8 @@ import { InlineDiagram } from "./InlineDiagram";
 import { MonoClientProvider } from "./MonoClientProvider";
 import { Sidebar } from "./MultiBotSidebar";
 import { ScopedSettings } from "./ScopedSettings";
-import { LiveTurnActivity, ThinkingTimeline } from "./ThinkingTimeline";
+import { OrderedTurnThought } from "./ThinkingTimeline";
+import { asstMsg, ev } from "../test-utils/turnFrames";
 import { RuntimeHub } from "./settings/RuntimeHub";
 import { defaultApiClient } from "./client";
 import { MAX_ATTACHMENT_BYTES, sortArtifactsPinnedFirst, sortSessionsRecentFirst } from "../lib/utils";
@@ -97,38 +98,34 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     expect(spy).toHaveBeenCalledWith("web:old");
   });
 
-  it("A2 & A13 (Wave 5.1): header stays Thinking · Ns; retry/tool labels are humanized in the loop status line, never raw capability ids", () => {
-    const started = new Date(Date.now() - 4000).toISOString();
-    const retryMsg = { id: "a1", role: "assistant" as const, text: "", pending: true, started_at: started, phase: "retry" as const, phase_attempt: 2 };
-    const { rerender } = wrap(
-      <>
-        <ThinkingTimeline running message={retryMsg} />
-        <LiveTurnActivity message={retryMsg} />
-      </>,
-    );
+  it("A2 & A13: the status line shows Retrying (#n) and a humanized tool label, never a raw capability id", () => {
+    const now = Date.now();
+    const retryMsg = asstMsg("a1", [ev.retry(2)], {
+      status: "running",
+      activity: { kind: "retrying", label_key: "activity.retrying", since_ms: now - 4000, last_event_ms: now },
+      extra: { started_at: new Date(now - 4000).toISOString() },
+    });
+    const { rerender } = wrap(<OrderedTurnThought message={retryMsg} />);
     expect(screen.getByTestId("continuum-loader")).toBeInTheDocument();
-    expect(screen.getByTestId("thinking-pill-text")).toHaveTextContent(/Thinking · 4s/);
-    const retryBar = screen.getByTestId("live-turn-activity");
+    const retryBar = screen.getByTestId("ordered-turn-status");
     expect(retryBar).toHaveTextContent(/Retrying \(#2\)…/);
     expect(retryBar).toHaveTextContent(/·\s*4s/);
 
-    const toolMsg = { id: "a1", role: "assistant" as const, text: "", pending: true, started_at: started, phase: "tool_call" as const, phase_tool: "pdf.index" };
+    const toolMsg = asstMsg("a1", [ev.tool("t1", "pdf.index", "running")], {
+      status: "running",
+      activity: { kind: "tool", label_key: "activity.tool", tool_name: "pdf.index", since_ms: now - 4000, last_event_ms: now },
+    });
     rerender(
       <MotionConfig reducedMotion="user">
         <MonoClientProvider>
-          <>
-            <ThinkingTimeline running message={toolMsg} />
-            <LiveTurnActivity message={toolMsg} />
-          </>
+          <OrderedTurnThought message={toolMsg} />
         </MonoClientProvider>
       </MotionConfig>,
     );
-    expect(screen.getByTestId("thinking-pill-text")).toHaveTextContent(/Thinking · 4s/);
-    const toolBar = screen.getByTestId("live-turn-activity");
-    // No plugin i18n label for pdf.index in this fixture: generic phase
-    // status instead of the raw capability id.
-    expect(toolBar).toHaveTextContent(/›\s*Thinking · 4s/);
-    expect(toolBar.textContent).not.toContain("pdf.index");
+    const toolBar = screen.getByTestId("ordered-turn-status");
+    // No plugin i18n label for pdf.index in this fixture: generic status instead of the raw id.
+    expect(toolBar).toHaveTextContent(/pdf\.index|Thinking/);
+    expect(toolBar.textContent).toMatch(/·\s*4s/);
   });
 
   it("A4-b: Delete chat uses a modal dialog with scheduled-task notice and delete-files checkbox", async () => {

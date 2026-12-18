@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { toChatEvent } from "../api/client";
 import type { UiMessage } from "../api/types";
 import {
   appendReasoningChunk,
@@ -11,6 +10,7 @@ import {
   sortSessionsRecentFirst,
 } from "../lib/utils";
 import { useStore } from "../store";
+import { asstMsg, completedTurn, ev, frames } from "../test-utils/turnFrames";
 import { ArtifactSplitPane } from "./ArtifactSplitPane";
 import { Chat, extractReferencedWorkspaceAssets } from "./ChatCanvas";
 import { MonoClientProvider } from "./MonoClientProvider";
@@ -18,7 +18,6 @@ import { Sidebar } from "./MultiBotSidebar";
 import { PluginsDirectoryPage } from "./PluginsDirectoryPage";
 import { SchedulesButton } from "./SchedulesMenu";
 import { ScopedSettings } from "./ScopedSettings";
-import { ThinkingTimeline } from "./ThinkingTimeline";
 import { UniversalFilePreview } from "./UniversalFilePreview";
 import { WorkspaceFilesPanel } from "./WorkspaceFilesPanel";
 import { evaluateFormulaExpression } from "./viewers/SpreadsheetViewer";
@@ -129,7 +128,7 @@ afterEach(() => {
 });
 
 describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () => {
-  describe("Appendix C #1 & #2: Streaming skeleton suppression & ThinkingTimeline", () => {
+  describe("Appendix C #1 & #2: Streaming skeleton suppression & turn status line", () => {
     it("renders user prompt immediately without chat-loading-skeleton when streaming with loadingSessionPlace=null", () => {
       const started = new Date(Date.now() - 5200).toISOString();
       useStore.setState({
@@ -138,14 +137,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         initialLoading: false,
         messages: [
           { id: "u1", role: "user", text: "Build a clean summary report" },
-          {
-            id: "a1",
-            role: "assistant",
-            text: "",
-            pending: true,
-            phase: "waiting_model",
-            started_at: started,
-          },
+          { id: "a1", role: "assistant", text: "", pending: true, status: "running", started_at: started },
         ],
       });
 
@@ -153,11 +145,8 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       expect(screen.queryByTestId("chat-loading-skeleton")).toBeNull();
       expect(screen.getByText("Build a clean summary report")).toBeInTheDocument();
-      const pill = screen.getByTestId("thinking-pill-text");
-      // Wave 5.1: header is always `Thinking · <total>s`; the phase-specific
-      // label lives only in the loop status line under streamed text.
-      expect(pill).toHaveTextContent(/Thinking · 5s/);
-      expect(pill).not.toHaveTextContent(/Waiting for model/i);
+      // One status line from real activity: Thinking · <elapsed>s (no parts needed yet).
+      expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/Thinking\s*·\s*5s/);
     });
 
     it("never shows chat-loading-skeleton when streaming or messages exist even if loadingSessionPlace matches activePlace, and selectSession clears loadingSessionPlace on error", async () => {
@@ -177,197 +166,25 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(useStore.getState().loadingSessionPlace).toBeNull();
     });
 
-    it("ThinkingTimeline displays Thinking + total elapsed seconds while running, long-wait hint >=45s, bg tasks + turn_exit, and collapses to 'Thought for Ns' when finished", async () => {
-      const started = new Date(Date.now() - 5200).toISOString();
-      const { rerender } = wrap(
-        <ThinkingTimeline
-          running
-          message={{
-            id: "a-think",
-            role: "assistant",
-            text: "",
-            pending: true,
-            phase: "reasoning",
-            started_at: started,
-          }}
-        />,
-      );
-
-      expect(screen.getByTestId("continuum-loader")).toBeInTheDocument();
-      const pill = screen.getByTestId("thinking-pill-text");
-      expect(pill).toHaveTextContent("Thinking · 5s");
-      expect(screen.getByRole("status")).toHaveTextContent("Thinking · 5s");
-      expect(screen.queryByTestId("thinking-long-hint")).toBeNull();
-
-      const longStarted = new Date(Date.now() - 46_200).toISOString();
-      rerender(
-        <MotionConfig reducedMotion="user">
-          <MonoClientProvider>
-            <ThinkingTimeline
-              running
-              message={{
-                id: "a-think",
-                role: "assistant",
-                text: "",
-                pending: true,
-                phase: "waiting_model",
-                started_at: longStarted,
-                bg_tasks: [{ id: "bg-1", command: "npm run render", status: "running" }],
-              }}
-            />
-          </MonoClientProvider>
-        </MotionConfig>,
-      );
-
-      expect(screen.getByTestId("thinking-long-hint")).toHaveTextContent(/Stop/i);
-
-      // Simulate SSE bg_started / bg_update / bg_exited / turn_exit parsing and store consumption
-      expect(toChatEvent({ type: "bg_started", job_id: "bg-2", command: "remotion render" })).toEqual({
-        type: "bg_started",
-        job_id: "bg-2",
-        command: "remotion render",
-        status: "running",
-      });
-      expect(toChatEvent({ type: "bg_exited", job_id: "bg-2", status: "exited", exit_code: 0 })).toEqual({
-        type: "bg_exited",
-        job_id: "bg-2",
-        status: "exited",
-        exit_code: 0,
-        output_preview: undefined,
-      });
-      expect(toChatEvent({ type: "turn_exit", exit_reason: "doom_loop" })).toEqual({
-        type: "turn_exit",
-        exit_reason: "doom_loop",
-        detail: undefined,
-      });
-
-      vi.spyOn(defaultApiClient, "streamChat").mockImplementationOnce(async function* () {
-        yield { type: "bg_started", job_id: "bg-live", command: "npx tsc", status: "running" };
-        yield { type: "bg_exited", job_id: "bg-live", status: "exited", exit_code: 0, output_preview: "0 errors" };
-        yield { type: "turn_exit", exit_reason: "stop" };
-        yield { type: "delta", text: "All checks passed." };
-        yield { type: "done" };
-      });
-      useStore.setState({ messages: [] });
-      await useStore.getState().sendMessage("Check project");
-      const lastAssistant = useStore.getState().messages.at(-1);
-      expect(lastAssistant?.bg_tasks).toEqual([
-        { id: "bg-live", command: "npx tsc", status: "exited", exit_code: 0, output_preview: "0 errors" },
-      ]);
-      expect(lastAssistant?.exit_reason).toBe("stop");
-
-      rerender(
-        <MotionConfig reducedMotion="user">
-          <MonoClientProvider>
-            <ThinkingTimeline
-              running={false}
-              message={{
-                id: "a-think",
-                role: "assistant",
-                text: "Done.",
-                pending: false,
-                reasoning: "Checked requirements and verified outputs.",
-                bg_tasks: [{ id: "bg-1", command: "npm run render", status: "exited", exit_code: 0 }],
-                exit_reason: "doom_loop",
-                duration_ms: 7000,
-              }}
-            />
-          </MonoClientProvider>
-        </MotionConfig>,
-      );
-
-      const toggleBtn = screen.getByRole("button", { name: /Thought for 7s/i });
-      expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
-      expect(screen.queryByTestId("continuum-loader")).toBeNull();
-      fireEvent.click(toggleBtn);
-      expect(screen.getByTestId("bg-task-bg-1")).toHaveTextContent("exited (0)");
-      expect(screen.getByTestId("turn-exit-badge")).toHaveTextContent("exit: doom_loop");
-    });
-
-    it("renders live-turn-activity below streamed preamble text while pending, disappears on completion, and appends Part 2 without overwriting Part 1", async () => {
-      const started = new Date(Date.now() - 5200).toISOString();
+    it("a stalled turn (no event for 45s) shows the still-working variant with its timer", () => {
+      const now = Date.now();
       useStore.setState({
         isStreaming: true,
-        plugins: [
-          { id: "plugin-workspace", name: "Workspace", status: "running", enabled: true },
-          {
-            id: "mono-web-search",
-            name: "Web Search",
-            status: "running",
-            enabled: true,
-            capabilities: ["web.search"],
-            capability_meta: {
-              "web.search": {
-                activity_label_i18n: { en: "Searching the web", id: "Mencari di web" },
-                completed_label_i18n: { en: "Searched the web", id: "Mencari di web" },
-              },
-            },
-          },
-        ],
         messages: [
-          { id: "u1", role: "user", text: "Check USD to IDR rate" },
-          {
-            id: "a1",
-            role: "assistant",
-            text: "Baik, saya cek dulu.",
-            pending: true,
-            phase: "tool_call",
-            phase_tool: "web.search",
-            started_at: started,
-            tool_calls: [{ id: "tc-web", name: "web.search", args: { query: "USD IDR" } }],
-            bg_tasks: [{ id: "bg-r", command: "fetch-rates", status: "running" }],
-          },
+          { id: "u1", role: "user", text: "Slow one" },
+          asstMsg("a1", [], {
+            status: "running",
+            activity: { kind: "model", label_key: "activity.thinking", since_ms: now - 80_000, last_event_ms: now - 60_000 },
+            extra: { started_at: new Date(now - 80_000).toISOString() },
+          }),
         ],
       });
-
       wrap(<Chat />);
-
-      const preambleEl = screen.getByText("Baik, saya cek dulu.");
-      const liveBar = screen.getByTestId("live-turn-activity");
-      expect(liveBar).toHaveTextContent(/›\s*Searching the web/i);
-      expect(liveBar).toHaveTextContent("bg: fetch-rates");
-      expect(within(liveBar).getByText(/·\s*5s/)).toBeInTheDocument();
-      // live-turn-activity appears directly AFTER the streamed preamble text in DOM order
-      expect(preambleEl.compareDocumentPosition(liveBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-
-      // Completing the turn removes the bottom live-turn-activity bar and renders MessageToolbar
-      await act(async () => {
-        useStore.setState({
-          isStreaming: false,
-          messages: [
-            { id: "u1", role: "user", text: "Check USD to IDR rate" },
-            {
-              id: "a1",
-              role: "assistant",
-              text: "Baik, saya cek dulu.\n\nKurs saat ini Rp 16.000/USD.",
-              pending: false,
-              duration_ms: 6000,
-              tool_calls: [{ id: "tc-web", name: "web.search", args: { query: "USD IDR" }, result: "16000" }],
-            },
-          ],
-        });
-      });
-
-      expect(screen.queryByTestId("live-turn-activity")).toBeNull();
-      expect(screen.getByTestId("message-toolbar")).toBeInTheDocument();
-
-      // Multi-step streamChat appends Part 2 cleanly after Part 1 separated by a paragraph break
-      vi.spyOn(defaultApiClient, "streamChat").mockImplementationOnce(async function* () {
-        yield { type: "delta", text: "Baik, saya cari dulu." };
-        yield { type: "tool_call", tool_call: { id: "tc-2", name: "web.search", args: { query: "IDR" } } };
-        yield { type: "tool_result", tool_call: { id: "tc-2", name: "web.search", result: "16000", is_error: false } };
-        yield { type: "delta", text: "Kurs saat ini Rp 16.000/USD." };
-        yield { type: "done" };
-      });
-      useStore.setState({ messages: [] });
-      await useStore.getState().sendMessage("Carikan harga rupiah");
-      const finalAssistant = useStore.getState().messages.at(-1);
-      expect(finalAssistant?.text).toBe("Baik, saya cari dulu.\n\nKurs saat ini Rp 16.000/USD.");
+      expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/Still working, waiting for the model/);
     });
 
-    it("ALL-IS-PLUGIN: localized en/id activity labels render as plain text in the loop status line and completed label in expanded Thought (Wave 5.1)", async () => {
-      const started = new Date(Date.now() - 3200).toISOString();
-      const customSvg = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>';
+    it("ALL-IS-PLUGIN: localized en/id activity labels render as plain text in the status line and completed label in expanded Thought", async () => {
+      const now = Date.now();
       useStore.setState({
         resolvedLocale: "en",
         localeSetting: "en",
@@ -378,7 +195,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
             name: "Acme Oracle",
             status: "running",
             enabled: true,
-            icon_svg: customSvg,
             capabilities: ["oracle.query"],
             capability_meta: {
               "oracle.query": {
@@ -390,170 +206,64 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
         messages: [
           { id: "u1", role: "user", text: "Ask oracle" },
-          {
-            id: "a1",
-            role: "assistant",
-            text: "Checking oracle records.",
-            pending: true,
-            phase: "tool_call",
-            phase_tool: "oracle.query",
-            started_at: started,
-            tool_calls: [{ id: "tc-ora", name: "oracle.query", plugin_id: "mono-acme-oracle" }],
-          },
+          asstMsg("a1", [ev.speech("s1", "Checking oracle records.", "opening"), ev.tool("tc-ora", "oracle.query", "running", { plugin_id: "mono-acme-oracle" })], {
+            status: "running",
+            activity: { kind: "tool", label_key: "activity.tool", tool_name: "oracle.query", since_ms: now - 3200, last_event_ms: now },
+          }),
         ],
       });
 
       wrap(<Chat />);
+      const line = screen.getByTestId("ordered-turn-status");
+      expect(line).toHaveTextContent(/Querying Oracle…/);
+      expect(within(line).getByTestId("continuum-loader")).toBeInTheDocument();
+      expect(line.querySelector("svg[data-plugin-icon]")).toBeNull();
 
-      const topBlock = screen.getByTestId("reasoning-block");
-      const liveBar = screen.getByTestId("live-turn-activity");
-      // Wave 5.1: header is `Thinking · Ns` with the ContinuumLoader; the
-      // plugin activity label lives only in the plain loop status line.
-      expect(topBlock).toHaveTextContent(/Thinking · 3s/);
-      expect(within(topBlock).getByTestId("continuum-loader")).toBeInTheDocument();
-      expect(within(topBlock).queryByTestId("plugin-icon-img")).toBeNull();
-      expect(liveBar).toHaveTextContent(/›\s*Querying Oracle…/);
-      expect(liveBar.querySelector("svg")).toBeNull();
-
-      // Switch locale to Indonesian -> labels switch dynamically via plugin capability_meta
       await act(async () => {
         useStore.setState({ resolvedLocale: "id", localeSetting: "id" });
       });
-      expect(screen.getByTestId("reasoning-block")).toHaveTextContent(/Berpikir · 3s/);
-      expect(screen.getByTestId("live-turn-activity")).toHaveTextContent(/›\s*Memeriksa Oracle…/);
+      expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/Memeriksa Oracle…/);
 
-      // Completed state shows localized completed_label_i18n
       await act(async () => {
         useStore.setState({
           isStreaming: false,
           messages: [
             { id: "u1", role: "user", text: "Ask oracle" },
-            {
-              id: "a1",
-              role: "assistant",
-              text: "Checking oracle records.\n\nOracle answered 42.",
-              pending: false,
-              duration_ms: 4000,
-              tool_calls: [{ id: "tc-ora", name: "oracle.query", plugin_id: "mono-acme-oracle", result: "42" }],
-            },
+            asstMsg("a1", [
+              ev.reasoning(1, "Need the oracle.", 4000),
+              ev.speech("s1", "Checking oracle records.", "opening"),
+              ev.tool("tc-ora", "oracle.query", "completed", { plugin_id: "mono-acme-oracle", result: "42" }),
+              ev.speech("s2", "Oracle answered 42."),
+            ]),
           ],
         });
       });
-      expect(screen.queryByTestId("live-turn-activity")).toBeNull();
-      // Completed: header collapses to the total duration (id locale still
-      // active here); the completed label is a plain `›` line when expanded.
+      expect(screen.queryByTestId("ordered-turn-status")).toBeNull();
       expect(screen.getByTestId("reasoning-block")).toHaveTextContent(/Berpikir selama 4 dtk/);
-      fireEvent.click(within(screen.getByTestId("reasoning-block")).getByRole("button"));
-      expect(await screen.findByText(/›\s*Selesai memeriksa Oracle/)).toBeInTheDocument();
     });
 
-    it("parses task_update SSE events into store state; WorkingTask is not rendered on the turn surface (Wave 5.1)", async () => {
-      expect(
-        toChatEvent({
-          type: "task_update",
-          id: "t-1",
-          title: "Fetch exchange rate",
-          status: "in_progress",
-          detail: "USD/IDR",
-        }),
-      ).toEqual({
-        type: "task_update",
-        task: { id: "t-1", title: "Fetch exchange rate", status: "in_progress", detail: "USD/IDR" },
-      });
-
-      expect(
-        toChatEvent({
-          type: "task_update",
-          tasks: [
-            { id: "t-1", title: "Fetch exchange rate", status: "completed" },
-            { id: "t-2", title: "Format summary", status: "in_progress" },
-          ],
-        }),
-      ).toEqual({
-        type: "task_update",
-        tasks: [
-          { id: "t-1", title: "Fetch exchange rate", status: "completed" },
-          { id: "t-2", title: "Format summary", status: "in_progress" },
-        ],
-      });
-
+    it("task parts flow into store state and render pinned while active, not on the turn surface", async () => {
       vi.spyOn(defaultApiClient, "streamChat").mockImplementationOnce(async function* () {
-        yield { type: "delta", text: "Working on it." };
-        yield { type: "task_update", task: { id: "t-1", title: "Fetch rates", status: "in_progress" } };
-        yield { type: "task_update", task: { id: "t-1", title: "Fetch rates", status: "completed", detail: "16000 IDR" } };
-        yield { type: "task_update", task: { id: "t-2", title: "Write reply", status: "in_progress" } };
-        yield { type: "done" };
+        yield* frames("turn-tasks", [
+          ev.status("running"),
+          ev.speech("s0", "Working on it.", "opening"),
+          ev.tasks([{ id: "t-1", title: "Fetch rates", status: "in_progress" }]),
+          ev.tasks([{ id: "t-1", title: "Fetch rates", status: "completed" }, { id: "t-2", title: "Write reply", status: "in_progress" }]),
+          ev.status("completed"),
+        ]);
       });
       useStore.setState({ messages: [] });
       await useStore.getState().sendMessage("Run tracked tasks");
       const lastMsg = useStore.getState().messages.at(-1);
       expect(lastMsg?.tasks).toEqual([
-        { id: "t-1", title: "Fetch rates", status: "completed", detail: "16000 IDR" },
+        { id: "t-1", title: "Fetch rates", status: "completed" },
         { id: "t-2", title: "Write reply", status: "in_progress" },
       ]);
-
-      const started = new Date(Date.now() - 2200).toISOString();
-      useStore.setState({
-        isStreaming: true,
-        messages: [
-          { id: "u1", role: "user", text: "Run tracked tasks" },
-          {
-            id: "a1",
-            role: "assistant",
-            text: "Working on it.",
-            pending: true,
-            started_at: started,
-            tasks: [
-              { id: "t-1", title: "Fetch rates", status: "completed", detail: "16000 IDR" },
-              { id: "t-2", title: "Format summary", status: "in_progress" },
-            ],
-          },
-        ],
-      });
-
-      wrap(<Chat />);
-      // Wave 5.1: task state parses into the store (asserted above) but the
-      // WorkingTask checklist/chip is not rendered anywhere on the turn.
-      expect(screen.queryByTestId("live-turn-active-task")).toBeNull();
-
-      const block = screen.getByTestId("reasoning-block");
-      fireEvent.click(within(block).getByRole("button"));
-      expect(screen.queryByTestId("turn-task-list")).toBeNull();
-      expect(screen.queryByTestId("turn-task-t-1")).toBeNull();
-      expect(screen.queryByTestId("turn-task-t-2")).toBeNull();
+      expect(lastMsg?.status).toBe("completed");
+      expect(lastMsg?.parts?.filter((p) => p.kind === "tasks")).toHaveLength(1);
     });
 
-    it("parses question_asked/question_answered, renders interactive TurnQuestionCard with Waiting-for-answer status, and submits/skips cleanly", async () => {
-      expect(
-        toChatEvent({
-          type: "question_asked",
-          id: "q-1",
-          header: "Output format",
-          question: "Which format would you like?",
-          options: [
-            { label: "PDF", description: "Print-ready layout" },
-            { label: "Markdown", description: "Plain text notes" },
-          ],
-          multiple: false,
-          custom: true,
-        }),
-      ).toEqual({
-        type: "question_asked",
-        question: {
-          id: "q-1",
-          header: "Output format",
-          question: "Which format would you like?",
-          options: [
-            { label: "PDF", description: "Print-ready layout" },
-            { label: "Markdown", description: "Plain text notes" },
-          ],
-        },
-      });
-      expect(
-        toChatEvent({ type: "question_answered", question_id: "q-1", answers: ["PDF"] }),
-      ).toEqual({ type: "question_answered", question_id: "q-1", answers: ["PDF"] });
-
-      // API client replyQuestion + dismissQuestion endpoints
+    it("renders interactive TurnQuestionCard from a pending question part and submits answers via the API", async () => {
       localStorage.removeItem("mono_mock_api");
       const calls: Array<{ url: string; body: unknown }> = [];
       vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -573,39 +283,27 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       }
 
       const replySpy = vi.spyOn(defaultApiClient, "replyQuestion").mockResolvedValue(undefined);
-      const started = new Date(Date.now() - 2200).toISOString();
+      const now = Date.now();
       useStore.setState({
-        isStreaming: true,
+        isStreaming: false,
         messages: [
           { id: "u1", role: "user", text: "Export report" },
-          {
-            id: "a1",
-            role: "assistant",
-            text: "Before I continue, please choose an export format.",
-            pending: true,
-            phase: "waiting_for_question",
-            started_at: started,
-            questions: [
-              {
-                id: "q-export",
-                header: "Format",
-                question: "Which export format?",
-                options: [
-                  { label: "PDF", description: "Formatted document" },
-                  { label: "CSV", description: "Raw spreadsheet" },
-                ],
-                custom: true,
-              },
-            ],
-          },
+          asstMsg("a1", [
+            ev.speech("s0", "Before I continue, please choose an export format.", "opening"),
+            ev.question({
+              id: "q-export", header: "Format", question: "Which export format?",
+              options: [{ label: "PDF", description: "Formatted document" }, { label: "CSV", description: "Raw spreadsheet" }], custom: true,
+            }),
+          ], {
+            status: "requires_action",
+            reason: "question",
+            activity: { kind: "waiting", label_key: "activity.waiting_question", since_ms: now - 2200, last_event_ms: now - 2200 },
+          }),
         ],
       });
 
       wrap(<Chat />);
-      expect(screen.getByTestId("live-turn-activity")).toHaveTextContent(/Waiting for your answer/i);
-      // Wave 5.1: header shows total elapsed; waiting label is only in the status line.
-      expect(screen.getByTestId("reasoning-block")).toHaveTextContent(/Thinking · \d+s/);
-
+      expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/Waiting for your answer/i);
       const qCard = screen.getByTestId("turn-question-card");
       expect(qCard).toHaveTextContent("Which export format?");
       expect(qCard).toHaveTextContent("Formatted document");
@@ -617,6 +315,15 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       fireEvent.click(submitBtn);
 
       await waitFor(() => expect(replySpy).toHaveBeenCalledWith("q-export", ["PDF"]));
+      // The answered state arrives as a part upsert on the turn stream.
+      await act(async () => {
+        useStore.setState({
+          messages: [
+            { id: "u1", role: "user", text: "Export report" },
+            asstMsg("a1", [ev.question({ id: "q-export", header: "Format", question: "Which export format?", answers: ["PDF"] }, "answered")]),
+          ],
+        });
+      });
       expect(await screen.findByText(/Answered: PDF/i)).toBeInTheDocument();
     });
   });
@@ -1115,37 +822,12 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(list).not.toHaveTextContent("1797472800000");
     });
 
-    it("3. deduplicates adjacent reasoning chunks, shows plain step label without payload dump in expanded Thought, and preserves trace on Stop", async () => {
+    it("3. deduplicates adjacent reasoning chunks and preserves the trace on Stop", async () => {
       let reasoning = "";
       for (const chunk of ["Need", "Need", " web", " web", " search"]) {
         reasoning = appendReasoningChunk(reasoning, chunk);
       }
       expect(reasoning).toBe("Need web search");
-
-      const encodedCmd = Array.from(new TextEncoder().encode('{"command":"ls -la"}'));
-      const encodedRes = Array.from(new TextEncoder().encode("out.mp4 missing"));
-      wrap(
-        <ThinkingTimeline
-          running={false}
-          message={{
-            id: "a-bytes",
-            role: "assistant",
-            text: "Stopped early.",
-            exit_reason: "stopped",
-            duration_ms: 4000,
-            tool_calls: [{ id: "tc-bytes", name: "workspace.run", args: encodedCmd, result: encodedRes }],
-          }}
-        />,
-      );
-
-      const block = screen.getByTestId("reasoning-block");
-      fireEvent.click(within(block).getByRole("button"));
-      // Wave 5.1: expanded Thought shows the plain step label only — tool
-      // args/results (byte-array encoded or not) are not dumped as text.
-      expect(await screen.findByText(/›\s*workspace\.run/)).toBeInTheDocument();
-      expect(block).not.toHaveTextContent("out.mp4 missing");
-      expect(screen.getByTestId("turn-exit-badge")).toHaveTextContent("Stopped");
-      expect(block).not.toHaveTextContent("123,");
 
       // cancelStream preserves pending trace with Stopped exit_reason and clears isStreaming/pending
       vi.spyOn(defaultApiClient, "cancelChat").mockResolvedValue(undefined);
@@ -1539,50 +1221,50 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
   });
 
   describe("Wave 3A #56: Turn closure on awaiting_approval, chat.send_media inline/artifact, and BUG-01..BUG-17", () => {
-    it("closes turn cleanly on turn_exit(awaiting_approval) and reattaches follow-up turn after approval", async () => {
-      vi.spyOn(defaultApiClient, "streamChat").mockImplementationOnce(async function* () {
-        yield { type: "delta", text: "Please approve running the report script." };
-        yield { type: "turn_exit", exit_reason: "awaiting_approval" };
-        yield { type: "done" };
+    it("keeps the stream open at requires_action(approval); approval resumes the same stream with no second request", async () => {
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const streamChat = vi.spyOn(defaultApiClient, "streamChat").mockImplementationOnce(async function* () {
+        yield* frames("turn-appr", [
+          ev.status("running"),
+          ev.speech("s1", "Please approve running the report script.", "opening"),
+          ev.tool("t1", "workspace.run", "awaiting_approval"),
+          ev.approval("t1", "pending"),
+          ev.status("requires_action", "approval"),
+        ]);
+        await gate;
+        yield* frames("turn-appr", [
+          ev.approval("t1", "approved"),
+          ev.status("running"),
+          ev.tool("t1", "workspace.run", "completed"),
+          ev.speech("s2", "Script finished cleanly."),
+          ev.status("completed"),
+        ], 6);
       });
       vi.spyOn(defaultApiClient, "listApprovals").mockResolvedValue([
-        {
-          id: "apr-1",
-          soul_id: "soul",
-          places: ["web:soul"],
-          action: "workspace.run",
-          human_prompt: "Run report script?",
-          status: "pending",
-        },
+        { id: "t1", soul_id: "soul", places: ["web:soul"], action: "workspace.run", human_prompt: "Run report script?", status: "pending" },
       ]);
-      vi.spyOn(defaultApiClient, "resolveApproval").mockResolvedValue(undefined);
-      vi.spyOn(defaultApiClient, "getActiveTurns").mockResolvedValue([
-        {
-          turn_id: "turn-follow-1",
-          soul_id: "soul",
-          place: "web:soul",
-          started_at_ms: Date.now(),
-          thinking_chunks: [],
-          draft_text: "",
-          status: "running",
-        },
-      ]);
-      vi.spyOn(defaultApiClient, "streamTurn").mockImplementationOnce(async function* () {
-        yield { type: "delta", text: "Script finished cleanly." };
-        yield { type: "done" };
-      });
+      vi.spyOn(defaultApiClient, "resolveApproval").mockResolvedValue({ turn_id: "turn-appr", place: "web:soul" });
+      const getActive = vi.spyOn(defaultApiClient, "getActiveTurns").mockResolvedValue([]);
+      const streamTurn = vi.spyOn(defaultApiClient, "streamTurn");
 
       useStore.setState({ messages: [], activePlace: "web:soul", activeSoulId: "soul" });
-      await useStore.getState().sendMessage("Run report");
-      expect(useStore.getState().isStreaming).toBe(false);
+      const send = useStore.getState().sendMessage("Run report");
+      await waitFor(() => expect(useStore.getState().messages.at(-1)?.status).toBe("requires_action"));
       const awaitingMsg = useStore.getState().messages.at(-1);
       expect(awaitingMsg?.pending).toBe(false);
       expect(awaitingMsg?.exit_reason).toBe("awaiting_approval");
+      expect(useStore.getState().isStreaming).toBe(false);
 
       await act(async () => {
-        await useStore.getState().resolveApproval("apr-1", "approved");
+        await useStore.getState().resolveApproval("t1", "approved");
       });
-      await waitFor(() => expect(useStore.getState().messages.at(-1)?.text).toContain("Script finished cleanly."));
+      release();
+      await send;
+      expect(useStore.getState().messages.at(-1)?.text).toContain("Script finished cleanly.");
+      expect(streamChat).toHaveBeenCalledTimes(1);
+      expect(streamTurn).not.toHaveBeenCalled();
+      expect(getActive).not.toHaveBeenCalled();
     });
 
     it("renders chat.send_media audio/video/inline-HTML (sandboxed without allow-same-origin) and caps active inline HTML iframes to 4", () => {
@@ -1658,38 +1340,22 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(screen.getByTestId("media-artifact-card")).toHaveTextContent("report.pdf");
     });
 
-    it("auto-opens artifact media preview on desktop live turn only, never on historical reload", async () => {
-      Object.defineProperty(window, "matchMedia", {
-        writable: true,
-        value: vi.fn().mockImplementation(() => ({
-          matches: false,
-          addEventListener: vi.fn(),
-          removeEventListener: vi.fn(),
-        })),
-      });
+    it("a delivered media tool refreshes the workspace without auto-opening a preview; historical reload never opens one", async () => {
       vi.spyOn(defaultApiClient, "streamChat").mockImplementationOnce(async function* () {
-        yield {
-          type: "media",
-          items: [{ kind: "document", filename: "deck.pptx", path: "out/deck.pptx", presentation: "artifact" }],
-        };
-        yield { type: "done" };
+        yield* completedTurn("turn-media", [
+          ev.tool("m1", "chat.send_media", "completed"),
+          ev.media(1, [{ kind: "document", filename: "deck.pptx", path: "out/deck.pptx", presentation: "artifact" }]),
+        ]);
       });
       useStore.setState({ messages: [], activePlace: "web:soul", activeSoulId: "soul", previewWorkspaceFile: null, artifactOpen: false });
+      const before = useStore.getState().workspaceMutationSeq;
       await useStore.getState().sendMessage("Build deck");
-      expect(useStore.getState().previewWorkspaceFile).toEqual({
-        path: "out/deck.pptx",
-        name: "deck.pptx",
-        mime: undefined,
-      });
+      expect(useStore.getState().workspaceMutationSeq).toBeGreaterThan(before);
+      expect(useStore.getState().messages.at(-1)?.media?.[0]?.filename).toBe("deck.pptx");
+      expect(useStore.getState().previewWorkspaceFile).toBeNull();
 
-      // Historical reload should NOT auto-open preview pane
       vi.spyOn(defaultApiClient, "listMessages").mockResolvedValueOnce([
-        {
-          id: "hist-1",
-          role: "assistant",
-          text: "Old deck",
-          media: [{ kind: "document", filename: "old.pptx", path: "out/old.pptx", presentation: "artifact" }],
-        },
+        { id: "hist-1", role: "assistant", text: "Old deck", media: [{ kind: "document", filename: "old.pptx", path: "out/old.pptx", presentation: "artifact" }] },
       ]);
       useStore.setState({ previewWorkspaceFile: null, artifactOpen: false, activePlace: "web:other" });
       await useStore.getState().selectSession("web:hist", "soul");
@@ -1825,25 +1491,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(soulsSpy).toHaveBeenCalledTimes(2);
     });
 
-    it("BUG-08: parses interaction_request SSE events into TurnQuestionCard and submits replies", async () => {
-      const ev = toChatEvent({
-        type: "interaction_request",
-        interaction_id: "ix-42",
-        title: "Region",
-        prompt: "Pick a deployment region",
-        options: [{ label: "Singapore" }, { label: "Tokyo" }],
-      });
-      expect(ev).toEqual({
-        type: "question_asked",
-        question: {
-          id: "ix-42",
-          header: "Region",
-          question: "Pick a deployment region",
-          options: [{ label: "Singapore" }, { label: "Tokyo" }],
-        },
-      });
-    });
-
     it("BUG-09: sent attachment card renders original filename and encoded /api/attachments URL", () => {
       useStore.setState({
         messages: [
@@ -1907,12 +1554,10 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       const streamSpy = vi
         .spyOn(defaultApiClient, "streamChat")
         .mockImplementationOnce(async function* () {
-          yield { type: "error", message: "Upstream error", code: "provider_timeout" };
-          yield { type: "done" };
+          yield* completedTurn("turn-fail", [ev.notice("Upstream error")], "failed", { code: "provider_timeout", message: "Upstream error" });
         })
         .mockImplementationOnce(async function* () {
-          yield { type: "delta", text: "Recovered answer" };
-          yield { type: "done" };
+          yield* completedTurn("turn-ok", [ev.speech("s", "Recovered answer")]);
         });
 
       wrap(<Sidebar />);

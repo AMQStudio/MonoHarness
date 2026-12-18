@@ -85,6 +85,23 @@ struct UsageResp {
     #[serde(default)]
     output_tokens: u64,
     cache_read_input_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+}
+
+/// Canonical usage for the Messages dialect: `input_tokens` there excludes cache traffic, so the
+/// canonical prompt size adds cache reads and cache writes; `cached_tokens` is the cache-read subset.
+fn canonical_usage(u: &UsageResp) -> TokenUsage {
+    let input = u
+        .input_tokens
+        .saturating_add(u.cache_read_input_tokens.unwrap_or(0))
+        .saturating_add(u.cache_creation_input_tokens.unwrap_or(0));
+    TokenUsage {
+        input_tokens: input,
+        output_tokens: u.output_tokens,
+        cached_tokens: u.cache_read_input_tokens,
+        reasoning_tokens: None,
+        total_tokens: input + u.output_tokens,
+    }
 }
 
 /// Stateless Messages-API Messages [`ModelProvider`].
@@ -393,13 +410,7 @@ impl MessagesModelProvider {
                 &format!("malformed Messages-API JSON envelope: {err}"),
             )
         })?;
-        let usage = parsed.usage.map(|u| TokenUsage {
-            input_tokens: u.input_tokens,
-            output_tokens: u.output_tokens,
-            cached_tokens: u.cache_read_input_tokens,
-            reasoning_tokens: None,
-            total_tokens: u.input_tokens + u.output_tokens,
-        });
+        let usage = parsed.usage.as_ref().map(canonical_usage);
         let text: String = parsed
             .content
             .iter()
@@ -445,5 +456,24 @@ impl MessagesModelProvider {
             failure.detail = redact_secrets(&failure.detail, &secrets);
             failure
         })
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn usage_normalization_messages_dialect_adds_cache_reads_to_input() {
+        let u: UsageResp = serde_json::from_value(serde_json::json!({
+            "input_tokens": 200, "output_tokens": 5, "cache_read_input_tokens": 800
+        }))
+        .expect("usage");
+        let c = canonical_usage(&u);
+        assert_eq!((c.input_tokens, c.cached_tokens), (1000, Some(800)));
+        let u2: UsageResp =
+            serde_json::from_value(serde_json::json!({ "input_tokens": 7, "output_tokens": 1 }))
+                .expect("usage");
+        assert_eq!(canonical_usage(&u2).cached_tokens, None);
     }
 }

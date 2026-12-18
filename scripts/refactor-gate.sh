@@ -3,37 +3,46 @@
 # its task. Model-agnostic — it does not trust the agent, only the diff and tests.
 #
 # Usage (run inside the repo/worktree that holds the refactor branch):
-#   bash scripts/refactor-gate.sh --base <ref> --allow <allowlist-file> [--quick]
+#   bash scripts/refactor-gate.sh --base <ref> --allow <allowlist-file> [--allow-deps <file>] [--quick]
 #
 #   --base   git ref the refactor started from (e.g. the commit before the task)
 #   --allow  file with one glob per line: the ONLY paths this task may touch
 #            (blank lines and '#' comments ignored; bash globstar, e.g. crates/web/src/routes/**)
+#   --allow-deps  file with one dependency-name glob per line (e.g. @radix-ui/*, serde) that this
+#            task may ADD or bump; lockfile changes are then accepted. Removing a dependency is
+#            always allowed. Without this flag no dependency may be added or changed.
 #   --quick  skip the full CI + e2e run (structure checks only)
 #
 # Checks (any failure => exit 1):
 #   1. every changed/added/deleted/renamed path matches the allowlist
 #   2. no test file is modified or deleted (pure renames into an allowed path are ok)
 #   3. the number of test cases (Rust #[test]/#[tokio::test], TS it(/test() does not drop
-#   4. no dependency changes (Cargo.toml [*dependencies*], package.json deps, lockfiles)
+#   4. no dependency changes (Cargo.toml [*dependencies*], package.json deps, lockfiles),
+#      except additions/bumps named in --allow-deps and removals
 #   5. no e2e screenshot baseline / golden snapshot is changed or deleted
-#   6. bash scripts/ci-local.sh --full and web e2e pass (unless --quick)
+#   6. LOC budget: production lines (Rust crates/*/src minus crates/lab and #[cfg(test)] tails;
+#      web/src *.ts/*.tsx minus tests/test-utils) must not grow vs BASE
+#   7. bash scripts/ci-local.sh --full and web e2e pass (unless --quick)
 set -euo pipefail
 shopt -s globstar extglob nullglob
 
 BASE=""
 ALLOW=""
+ALLOW_DEPS=""
 QUICK=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --base) BASE="$2"; shift 2 ;;
     --allow) ALLOW="$2"; shift 2 ;;
+    --allow-deps) ALLOW_DEPS="$2"; shift 2 ;;
     --quick) QUICK=1; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 [[ -n "$BASE" && -n "$ALLOW" ]] || { echo "usage: --base <ref> --allow <file> [--quick]" >&2; exit 2; }
 [[ -f "$ALLOW" ]] || { echo "allowlist not found: $ALLOW" >&2; exit 2; }
+[[ -z "$ALLOW_DEPS" || -f "$ALLOW_DEPS" ]] || { echo "dependency allowlist not found: $ALLOW_DEPS" >&2; exit 2; }
 git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null || { echo "unknown base ref: $BASE" >&2; exit 2; }
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
@@ -74,7 +83,7 @@ mapfile -t CHANGES < <(
 )
 [[ ${#CHANGES[@]} -gt 0 ]] || { echo "no changes vs $BASE"; exit 0; }
 
-echo "== 1/6 allowlist + 2/6 tests untouched + 5/6 snapshots untouched"
+echo "== 1/7 allowlist + 2/7 tests untouched + 5/7 snapshots untouched"
 for line in "${CHANGES[@]}"; do
   IFS=$'\t' read -r status a b <<<"$line"
   case "$status" in
@@ -92,7 +101,7 @@ for line in "${CHANGES[@]}"; do
   esac
 done
 
-echo "== 3/6 test-case count does not drop"
+echo "== 3/7 test-case count does not drop"
 count_tests() {  # $1 = git tree-ish or "WORKTREE"
   local rs ts
   if [[ "$1" == WORKTREE ]]; then
@@ -109,29 +118,88 @@ AFTER=$(count_tests WORKTREE)
 echo "   tests: $BEFORE -> $AFTER"
 (( AFTER >= BEFORE )) || fail "test-case count dropped ($BEFORE -> $AFTER)"
 
-echo "== 4/6 no dependency changes"
-# Cargo.toml: every line inside a [*dependencies*] table (incl. target-specific ones).
-cargo_deps() { awk '/^[[:space:]]*\[/{insec = ($0 ~ /dependencies/)} insec' ; }
-# package.json: the four dependency maps, canonicalised.
+echo "== 4/7 dependency changes limited to --allow-deps"
+DEP_PATTERNS=()
+if [[ -n "$ALLOW_DEPS" ]]; then
+  mapfile -t DEP_PATTERNS < <(grep -v '^[[:space:]]*\(#\|$\)' "$ALLOW_DEPS")
+fi
+dep_allowed() {
+  local n="$1" pat
+  for pat in "${DEP_PATTERNS[@]}"; do
+    # shellcheck disable=SC2053
+    [[ "$n" == $pat ]] && return 0
+  done
+  return 1
+}
+# Cargo.toml: "name<TAB>spec" for every entry inside a [*dependencies*] table.
+cargo_deps() {
+  awk '/^[[:space:]]*\[/{insec = ($0 ~ /dependencies/); next}
+       insec && /^[[:space:]]*[A-Za-z0-9_-]+[[:space:]]*=/ {
+         line=$0; name=line; sub(/[[:space:]]*=.*/, "", name); gsub(/^[[:space:]]+/, "", name)
+         spec=line; sub(/^[^=]*=[[:space:]]*/, "", spec); print name "\t" spec }' | sort
+}
+# package.json: "name<TAB>version" across the four dependency maps.
 npm_deps() {
   node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=s.trim()?JSON.parse(s):{};
-    const o={};for(const k of ["dependencies","devDependencies","peerDependencies","optionalDependencies"])o[k]=j[k]||{};
-    process.stdout.write(JSON.stringify(o,Object.keys(o).concat(...Object.values(o).map(Object.keys)).sort((a,b)=>a.localeCompare(b))))})'
+    const out=[];for(const k of ["dependencies","devDependencies","peerDependencies","optionalDependencies"])
+      for(const [n,v] of Object.entries(j[k]||{}))out.push(k+":"+n+"\t"+v);
+    out.sort((a,b)=>a.localeCompare(b));process.stdout.write(out.join("\n")+(out.length?"\n":""))})'
 }
 old_file() { git show "$BASE:$1" 2>/dev/null || true; }
+# Lines present only in the new list = added or bumped entries; check each name.
+check_dep_diff() {  # $1 = file, $2 = old list, $3 = new list
+  local entry name
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    name="${entry%%$'\t'*}"; name="${name#*:}"
+    dep_allowed "$name" || fail "dependency added/changed outside --allow-deps in $1: $name"
+  done < <(comm -13 <(printf '%s' "$2") <(printf '%s' "$3"))
+}
 while IFS= read -r f; do
   [[ -n "$f" ]] || continue
   case "$f" in
-    *Cargo.lock|*package-lock.json) fail "lockfile changed: $f" ;;
+    *Cargo.lock|*package-lock.json)
+      (( ${#DEP_PATTERNS[@]} > 0 )) || fail "lockfile changed: $f" ;;
     *Cargo.toml)
-      [[ "$(old_file "$f" | cargo_deps)" == "$(cargo_deps < "$f" 2>/dev/null || true)" ]] \
-        || fail "dependency table changed: $f" ;;
+      check_dep_diff "$f" "$(old_file "$f" | cargo_deps)" "$( (cat "$f" 2>/dev/null || true) | cargo_deps)" ;;
     *package.json)
-      [[ "$(old_file "$f" | npm_deps)" == "$( (cat "$f" 2>/dev/null || true) | npm_deps)" ]] \
-        || fail "package.json dependencies changed: $f" ;;
+      check_dep_diff "$f" "$(old_file "$f" | npm_deps)" "$( (cat "$f" 2>/dev/null || true) | npm_deps)" ;;
   esac
 done < <({ git diff --name-only "$BASE"; git ls-files --others --exclude-standard; } \
            | grep -E '(^|/)(Cargo\.toml|Cargo\.lock|package\.json|package-lock\.json)$' | sort -u)
+
+echo "== 6/7 LOC budget (production lines must not grow)"
+# Prints production line count for a tree-ish, or the working tree when $1 = WORKTREE.
+prod_loc() {
+  local ref="$1" f total=0 n
+  local -a files
+  if [[ "$ref" == WORKTREE ]]; then
+    mapfile -t files < <({ git ls-files; git ls-files --others --exclude-standard; } | sort -u)
+  else
+    mapfile -t files < <(git ls-tree -r --name-only "$ref")
+  fi
+  for f in "${files[@]}"; do
+    case "$f" in
+      crates/lab/*) continue ;;
+      crates/*/src/*.rs) ;;
+      web/src/*.test.ts|web/src/*.test.tsx|web/src/test-utils/*) continue ;;
+      web/src/*.ts|web/src/*.tsx) ;;
+      *) continue ;;
+    esac
+    if [[ "$ref" == WORKTREE ]]; then
+      [[ -f "$f" ]] || continue
+      n=$(awk '/^[[:space:]]*#\[cfg\(test\)\]/{exit} {c++} END{print c+0}' "$f")
+    else
+      n=$(git show "$ref:$f" | awk '/^[[:space:]]*#\[cfg\(test\)\]/{exit} {c++} END{print c+0}')
+    fi
+    total=$((total + n))
+  done
+  echo "$total"
+}
+LOC_BEFORE=$(prod_loc "$BASE")
+LOC_AFTER=$(prod_loc WORKTREE)
+echo "   production LOC: $LOC_BEFORE -> $LOC_AFTER ($((LOC_AFTER - LOC_BEFORE)))"
+(( LOC_AFTER <= LOC_BEFORE )) || fail "production LOC grew ($LOC_BEFORE -> $LOC_AFTER)"
 
 if (( FAIL )); then
   echo "REFACTOR GATE: REJECTED (structure checks)" >&2
@@ -143,7 +211,7 @@ if (( QUICK )); then
   exit 0
 fi
 
-echo "== 6/6 full CI + web e2e"
+echo "== 7/7 full CI + web e2e"
 TZ=UTC bash scripts/ci-local.sh --full
 ( cd web && E2E_SKIP_BUILD=0 npm run test:e2e )
 echo "REFACTOR GATE: PASSED"

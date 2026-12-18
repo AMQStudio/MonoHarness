@@ -369,6 +369,17 @@ pub enum PreviewEnd {
     Cancelled,
 }
 
+/// Canonical usage of one model call (see `PreviewEvent::ModelCall`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewUsage {
+    pub input_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_tokens: Option<u64>,
+    pub output_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+}
+
 /// One preview notification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -388,6 +399,23 @@ pub enum PreviewEvent {
         attempt: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+    },
+    /// One finished model call attributed to the place (feeds the per-turn `turn.metrics`).
+    /// Token counts follow the canonical definition (`input_tokens` includes cached); a field
+    /// the provider did not report is `None`, never 0. Behaviour-neutral telemetry.
+    ModelCall {
+        request_id: u64,
+        /// Route label of the provider that served the call.
+        provider_route: String,
+        /// Requested model alias.
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        latency_ms: u64,
+        /// Whether the call succeeded (failed calls still count and may carry usage).
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<PreviewUsage>,
     },
     /// The streamed call for `request_id` is over.
     End {

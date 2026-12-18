@@ -1,7 +1,7 @@
 import type {
   Approval, Artifact, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   Delegation, LearnedSkill, MarketplaceEntry, ModelPreferencesMap, PluginContribution, PluginContributions, PluginInfo,
-  ProviderInfo, RbacState, ScheduleJob, Session, Soul, StatusResponse, UiMessage, WorkspaceFileEntry,
+  ProviderInfo, RbacState, ScheduleJob, Session, Soul, StatusResponse, TurnPart, UiMessage, WorkspaceFileEntry,
 } from "./types";
 
 /* -- local owner auth (mock) -------------------------------------------
@@ -336,23 +336,25 @@ export function mockUpload(file: File): AttachmentInfo {
 export async function* mockStreamChat(text: string, signal?: AbortSignal): AsyncGenerator<ChatEvent> {
   const tick = () => new Promise<void>((r) => setTimeout(r, 5));
   const wantsHtml = /html|artifact|page/i.test(text);
-  const wantsTool = /tool|receipt|run/i.test(text);
-  yield { type: "phase", phase: "reasoning" };
-  yield { type: "reasoning", text: "Thinking through the request step by step." };
+  const turnId = nextId("turn");
+  let seq = 0;
+  const frame = (ev: ChatEvent["ev"], durable = true): ChatEvent => {
+    if (durable) seq += 1;
+    return { v: 2, turn_id: turnId, seq, ts: Date.now(), ev };
+  };
+  const part = (id: string, body: Record<string, unknown>, status: TurnPart["status"] = "done") =>
+    ({ id, seq: 0, step: 1, status, t0: Date.now(), ...body }) as TurnPart;
+  yield frame({ type: "turn.status", status: "running" });
+  yield frame({ type: "part.upsert", part: part("reasoning:1", { kind: "reasoning", text: "Thinking through the request step by step." }) });
   await tick(); if (signal?.aborted) return;
-  if (wantsTool) {
-    yield { type: "phase", phase: "tool_call", tool_name: "workspace.read" };
-    yield { type: "tool_call", tool_call: { id: nextId("tc"), name: "workspace.read", args: { path: "notes.md" } } };
-    await tick(); if (signal?.aborted) return;
-    yield { type: "tool_result", tool_call: { id: "tc-last", name: "workspace.read", args: { path: "notes.md" }, result: "Read 3 lines from notes.md", status: "ok" } };
-  }
   const body = wantsHtml
     ? "Here is a small page you can open as an artifact:\n\n```html\n<!doctype html>\n<html><body style=\"font-family:sans-serif;padding:24px\"><h1>Hello from Mono</h1><p>Rendered safely in a sandbox.</p></body></html>\n```\n"
     : `You said: ${text}\n\nThis is a **mock** streaming reply from the standalone frontend preview.`;
   for (const chunk of body.match(/[\s\S]{1,24}/g) ?? []) {
-    yield { type: "delta", text: chunk };
+    yield frame({ type: "part.delta", part_id: "speech:draft", field: "text", delta: chunk }, false);
     await tick();
     if (signal?.aborted) return;
   }
-  yield { type: "done" };
+  yield frame({ type: "part.upsert", part: part("speech:final", { kind: "speech", role: "final", text: body }) });
+  yield frame({ type: "turn.status", status: "completed" });
 }

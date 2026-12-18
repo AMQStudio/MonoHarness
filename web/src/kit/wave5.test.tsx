@@ -1,17 +1,15 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ArtifactSplitPane } from "./ArtifactSplitPane";
 import { Chat, extractReferencedWorkspaceAssets, friendlyUsageWindowMessage } from "./ChatCanvas";
 import { defaultApiClient } from "./client";
 import { MonoClientProvider } from "./MonoClientProvider";
-import { Sidebar } from "./MultiBotSidebar";
-import { LiveTurnActivity, ThinkingTimeline, buildTimelineSteps, isQuestionSettledStuck } from "./ThinkingTimeline";
 import { DICTS } from "../i18n";
 import { extractUsageResetLabel, isArtifactPresentation, isKnownEffort, mediaPreviewPath, normalizeMediaPresentation } from "../lib/utils";
-import { mergeToolCallsChronological, selectIsPlaceStreaming, useStore } from "../store";
+import { selectIsPlaceStreaming, useStore } from "../store";
+import { completedTurn, ev, frames, streamOf } from "../test-utils/turnFrames";
 import { setMonoApiClient, type MonoApiClient } from "./client";
-import type { AttachmentInfo, UiMessage } from "../api/types";
+import type { AttachmentInfo, TurnEnvelope, UiMessage } from "../api/types";
 
 function wrap(ui: React.ReactNode) {
   return render(
@@ -21,14 +19,12 @@ function wrap(ui: React.ReactNode) {
   );
 }
 
-type AnyEvent = Record<string, unknown> & { type: string };
+type AnyEvent = TurnEnvelope;
 
 let streamImpl: (place: string, body: unknown, signal: AbortSignal) => AsyncGenerator<AnyEvent>;
 let listSoulsImpl: () => Promise<unknown[]>;
 
-async function* eventsOf(list: AnyEvent[]): AsyncGenerator<AnyEvent> {
-  for (const ev of list) yield ev;
-}
+const eventsOf = streamOf;
 
 const baseAttachment: AttachmentInfo = {
   handle: "att:web:abc",
@@ -104,7 +100,7 @@ function resetStoreForRender(messages: UiMessage[]) {
 beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("mono_mock_api", "1");
-  streamImpl = () => eventsOf([{ type: "delta", text: "ok" }, { type: "done" }]);
+  streamImpl = () => eventsOf(completedTurn("turn-ok", [ev.speech("s", "ok")]));
   listSoulsImpl = async () => [{ id: "soul", name: "Mono", instructions: "", is_default: true }];
   useStore.setState({
     activePlace: "web:recent",
@@ -144,13 +140,12 @@ describe("Wave 5 #7: per-session concurrent streaming", () => {
     streamImpl = (place) => {
       if (place === "web:soul:a") {
         return (async function* () {
-          yield { type: "delta", text: "A working" };
+          yield* frames("turn-a", [ev.status("running"), ev.delta("A working")]);
           await gateA;
-          yield { type: "delta", text: " A done" };
-          yield { type: "done" };
+          yield* frames("turn-a", [ev.speech("a1", "A working A done"), ev.status("completed")], 2);
         })();
       }
-      return eventsOf([{ type: "delta", text: "B reply" }, { type: "done" }]);
+      return eventsOf(completedTurn("turn-b", [ev.speech("b1", "B reply")]));
     };
     installFakeClient();
     useStore.setState({ activePlace: "web:soul:a", messages: [] });
@@ -187,196 +182,8 @@ describe("Wave 5 #7: per-session concurrent streaming", () => {
   });
 });
 
-describe("Wave 5 #21/#15/#8: interleaved steps, preserved tool_calls, one bubble", () => {
-  it("mergeToolCallsChronological updates in place and appends new calls in order", () => {
-    const merged = mergeToolCallsChronological(
-      [{ id: "tc-1", name: "workspace.read", args: { path: "a.txt" } }],
-      [{ id: "tc-1", name: "workspace.read", result: "done" }, { id: "tc-2", name: "chat.send_media" }],
-    );
-    expect(merged.map((t) => t.id)).toEqual(["tc-1", "tc-2"]);
-    expect(merged[0].result).toBe("done");
-  });
 
-  it("streams Thought→tools→Thought→tools as steps[] with full chronological tool_calls", async () => {
-    streamImpl = () => eventsOf([
-      { type: "reasoning", text: "First thought about the file." },
-      { type: "tool_call", tool_call: { id: "tc-1", name: "workspace.read", args: { path: "notes.txt" } } },
-      { type: "tool_result", tool_call: { id: "tc-1", name: "workspace.read", result: { path: "notes.txt", content: "hi" }, status: "ok" } },
-      { type: "reasoning", text: "Second thought after reading." },
-      { type: "tool_call", tool_call: { id: "tc-2", name: "chat.send_media", args: { path: "notes.txt" } } },
-      { type: "tool_result", tool_call: { id: "tc-2", name: "chat.send_media", result: { attachments: [{ kind: "document", path: "notes.txt", filename: "notes.txt" }] }, status: "ok" } },
-      { type: "delta", text: "Done — see the file." },
-      { type: "done" },
-    ]);
-    installFakeClient();
-    useStore.setState({ activePlace: "web:soul", messages: [] });
-    await useStore.getState().sendMessage("read then send");
 
-    const assistants = useStore.getState().messages.filter((m) => m.role === "assistant");
-    expect(assistants).toHaveLength(1);
-    const msg = assistants[0];
-    expect(msg.tool_calls?.map((t) => t.id)).toEqual(["tc-1", "tc-2"]);
-    expect(msg.steps).toHaveLength(2);
-    expect(msg.steps?.[0].reasoning).toContain("First thought");
-    expect(msg.steps?.[0].tool_calls?.map((t) => t.id)).toEqual(["tc-1"]);
-    expect(msg.steps?.[1].reasoning).toContain("Second thought");
-    expect(msg.steps?.[1].tool_calls?.map((t) => t.id)).toEqual(["tc-2"]);
-    expect(msg.media).toHaveLength(1);
-    expect(msg.phase).toBeUndefined();
-  });
-
-  it("buildTimelineSteps renders stored steps interleaved, not one reasoning blob", () => {
-    const steps = buildTimelineSteps({
-      id: "a1", role: "assistant", text: "Done",
-      reasoning: "First thought Second thought",
-      steps: [
-        { id: "step-1", reasoning: "First thought", tool_calls: [{ id: "tc-1", name: "workspace.read" }] },
-        { id: "step-2", reasoning: "Second thought", tool_calls: [{ id: "tc-2", name: "chat.send_media" }] },
-      ],
-    });
-    expect(steps).toHaveLength(2);
-    expect(steps[0].tool_calls?.[0].id).toBe("tc-1");
-    expect(steps[1].tool_calls?.[0].id).toBe("tc-2");
-  });
-
-  it("keeps every tool row across collapse → expand of the trace", async () => {
-    resetStoreForRender([]);
-    wrap(
-      <ThinkingTimeline
-        running={false}
-        message={{
-          id: "a-steps", role: "assistant", text: "Done", duration_ms: 7000,
-          steps: [
-            { id: "step-1", reasoning: "First thought", tool_calls: [{ id: "tc-1", name: "workspace.read", result: "one" }] },
-            { id: "step-2", reasoning: "Second thought", tool_calls: [{ id: "tc-2", name: "workspace.run", result: "two" }] },
-          ],
-        }}
-      />,
-    );
-    const block = screen.getByTestId("reasoning-block");
-    const toggle = within(block).getByRole("button", { name: /Thought for 7s/i });
-    fireEvent.click(toggle);
-    expect(await screen.findAllByTestId("turn-step")).toHaveLength(2);
-    expect(screen.getAllByTestId("tool-call-row")).toHaveLength(2);
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await waitFor(() => expect(screen.queryAllByTestId("tool-call-row")).toHaveLength(0));
-    fireEvent.click(toggle);
-    expect(screen.getAllByTestId("tool-call-row")).toHaveLength(2);
-  });
-});
-
-describe("Wave 5.1: plain expanded Thought — step labels, scrolling trace, no cards", () => {
-  it("each tool call is a plain one-line step label (no accordion/details/payload dump)", async () => {
-    resetStoreForRender([]);
-    wrap(
-      <ThinkingTimeline
-        running={false}
-        message={{
-          id: "a-tools", role: "assistant", text: "Done", duration_ms: 4000,
-          reasoning: "Looked things up.",
-          tool_calls: [{ id: "tc-1", name: "workspace.run", args: { command: "ls" }, result: { stdout: "file.txt" } }],
-        }}
-      />,
-    );
-    const block = screen.getByTestId("reasoning-block");
-    expect(block.className).toContain("mb-1");
-    fireEvent.click(within(block).getByRole("button", { name: /Thought for 4s/i }));
-    const trace = await screen.findByTestId("thought-trace");
-    expect(trace.className).toContain("space-y-1");
-    expect(trace.className).toContain("max-h-80");
-    expect(trace.className).toContain("overflow-y-auto");
-    expect(trace.className).not.toContain("border");
-    const row = screen.getByTestId("tool-call-row");
-    expect(row.tagName).toBe("P");
-    expect(row).toHaveTextContent(/› workspace\.run/);
-    expect(trace.querySelector("details")).toBeNull();
-    expect(row).not.toHaveTextContent(/file\.txt/);
-  });
-});
-
-describe("Wave 5 #6/#25b: stuck-reasoning escape + approval/retry badges", () => {
-  it("isQuestionSettledStuck detects answered-question reasoning loops only", () => {
-    expect(isQuestionSettledStuck({
-      id: "a1", role: "assistant", text: "Answer ready", phase: "reasoning",
-      questions: [{ id: "q1", header: "H", question: "Q", options: [], answered: true }],
-    })).toBe(true);
-    expect(isQuestionSettledStuck({
-      id: "a1", role: "assistant", text: "Answer ready", phase: "reasoning",
-      questions: [{ id: "q1", header: "H", question: "Q", options: [] }],
-    })).toBe(false);
-  });
-
-  it("a settled question escapes the Reasoning… pill even while pending lingers", () => {
-    resetStoreForRender([]);
-    wrap(
-      <ThinkingTimeline
-        running
-        message={{
-          id: "a-stuck", role: "assistant", text: "Terima kasih — Operasional dipilih.", pending: true,
-          phase: "reasoning", started_at: new Date(Date.now() - 38000).toISOString(), duration_ms: 38000,
-          questions: [{ id: "q1", header: "Fokus", question: "Pilih fokus", options: [{ label: "Operasional" }], answered: true, answers: ["Operasional"] }],
-        }}
-      />,
-    );
-    expect(screen.queryByText(/Reasoning…/i)).toBeNull();
-    expect(screen.getByTestId("reasoning-block")).toHaveTextContent(/Thought for 38s/i);
-  });
-
-  it("question_answered clears phase in the store stream", async () => {
-    streamImpl = () => eventsOf([
-      { type: "reasoning", text: "Thinking about the question." },
-      { type: "delta", text: "Quick check first." },
-      { type: "question_asked", question: { id: "q1", header: "Fokus", question: "Pilih fokus", options: [{ label: "Operasional" }] } },
-      { type: "question_answered", question_id: "q1", answers: ["Operasional"] },
-      { type: "delta", text: "Thanks — continuing." },
-      { type: "done" },
-    ]);
-    installFakeClient();
-    useStore.setState({ activePlace: "web:soul", messages: [] });
-    await useStore.getState().sendMessage("ask me");
-    const msg = useStore.getState().messages.find((m) => m.role === "assistant");
-    expect(msg?.phase).toBeUndefined();
-    expect(msg?.questions?.[0].answered).toBe(true);
-  });
-
-  it("resolved approval badge reads Approved (never stale Awaiting), retry renders once and clears", async () => {
-    resetStoreForRender([]);
-    const { rerender } = wrap(
-      <ThinkingTimeline
-        running={false}
-        message={{ id: "a-appr", role: "assistant", text: "Proceeding.", duration_ms: 5000, exit_reason: "awaiting_approval", approval_state: "approved" }}
-      />,
-    );
-    fireEvent.click(within(screen.getByTestId("reasoning-block")).getByRole("button"));
-    expect(screen.getByTestId("turn-exit-badge")).toHaveTextContent("Approved");
-    expect(screen.getByTestId("turn-exit-badge")).not.toHaveTextContent("Awaiting");
-
-    rerender(
-      <MotionConfig reducedMotion="user">
-        <MonoClientProvider>
-          <ThinkingTimeline
-            running={false}
-            message={{ id: "a-appr2", role: "assistant", text: "Proceeding.", duration_ms: 5000, exit_reason: "awaiting_approval" }}
-          />
-        </MonoClientProvider>
-      </MotionConfig>,
-    );
-    fireEvent.click(within(screen.getByTestId("reasoning-block")).getByRole("button"));
-    expect(screen.getByTestId("turn-exit-badge")).toHaveTextContent("Awaiting approval");
-  });
-
-  it("retry badge is cleared once the turn finishes", () => {
-    resetStoreForRender([]);
-    wrap(
-      <ThinkingTimeline
-        running={false}
-        message={{ id: "a-retry", role: "assistant", text: "Recovered.", pending: false, phase: "retry", phase_attempt: 2, duration_ms: 4000 }}
-      />,
-    );
-    expect(screen.queryByText(/Retrying \(#2\)/)).toBeNull();
-  });
-});
 
 describe("Wave 5 #18/#12/N4: one file card, immediate + full-path Preview", () => {
   const xlsxMessage: UiMessage = {
@@ -411,13 +218,12 @@ describe("Wave 5 #18/#12/N4: one file card, immediate + full-path Preview", () =
     expect(useStore.getState().previewWorkspaceFile?.path).toBe("docs-audit3/anggaran.xlsx");
   });
 
-  it("deduplicates live media events per path in the store", async () => {
-    streamImpl = () => eventsOf([
-      { type: "media", items: [{ kind: "document", path: "docs-audit3/anggaran.xlsx", filename: "anggaran.xlsx", presentation: "artifact" }] },
-      { type: "media", items: [{ id: "other-id", kind: "document", path: "docs-audit3/anggaran.xlsx", filename: "anggaran.xlsx", presentation: "artifact" }] },
-      { type: "delta", text: "Sent." },
-      { type: "done" },
-    ]);
+  it("deduplicates media parts per path in the derived message", async () => {
+    streamImpl = () => eventsOf(completedTurn("turn-media", [
+      ev.media(0, [{ kind: "document", path: "docs-audit3/anggaran.xlsx", filename: "anggaran.xlsx", presentation: "artifact" }]),
+      ev.media(1, [{ id: "other-id", kind: "document", path: "docs-audit3/anggaran.xlsx", filename: "anggaran.xlsx", presentation: "artifact" }]),
+      ev.speech("s", "Sent."),
+    ]));
     installFakeClient();
     useStore.setState({ activePlace: "web:soul", messages: [], workspaceArtifactsEnabled: true });
     await useStore.getState().sendMessage("send it");
@@ -443,11 +249,10 @@ describe("Wave 5 N8: usage-window friendly error", () => {
     expect(friendly).not.toContain("temporarily busy");
   });
 
-  it("store surfaces the friendly usage message (with reset) from a 429 error event", async () => {
-    streamImpl = () => eventsOf([
-      { type: "error", message: "HTTP 429 usage_window_exceeded", code: "usage_window_exceeded", upstream_status: 429, detail: "reset retry_after 1800" },
-      { type: "done" },
-    ]);
+  it("store surfaces the friendly usage message (with reset) from a 429 failed turn", async () => {
+    streamImpl = () => eventsOf(completedTurn("turn-429", [], "failed", {
+      code: "usage_window_exceeded", message: "HTTP 429 usage_window_exceeded", upstream_status: 429, detail: "reset retry_after 1800",
+    }));
     installFakeClient();
     useStore.setState({ activePlace: "web:soul", messages: [] });
     await useStore.getState().sendMessage("hi");
@@ -460,83 +265,9 @@ describe("Wave 5 N8: usage-window friendly error", () => {
 });
 
 describe("Wave 5.1: no progress/task cards; loop status line; total-turn timer; static icons", () => {
-  const cardTestIds = [
-    "live-progress-card", "live-progress-list", "live-progress-item", "live-progress-elapsed",
-    "background-job-card", "turn-task-list", "live-turn-active-task",
-  ] as const;
 
-  it("(a) running Thought renders no card testids, keeps ContinuumLoader + shimmer", () => {
-    resetStoreForRender([]);
-    const started = new Date(Date.now() - 18000).toISOString();
-    wrap(
-      <ThinkingTimeline
-        running
-        message={{
-          id: "a1", role: "assistant", text: "", pending: true, started_at: started,
-          tasks: [{ id: "t1", title: "Fetch rates", status: "in_progress" }],
-          tool_calls: [{ id: "tc1", name: "workspace.run", result: "ok" }],
-          bg_tasks: [{ id: "bg-1", command: "remotion render", status: "running" }],
-        }}
-      />,
-    );
-    for (const testId of cardTestIds) {
-      expect(screen.queryByTestId(testId)).toBeNull();
-    }
-    expect(screen.queryByTestId("live-bg-bg-1")).toBeNull();
-    expect(screen.getByTestId("continuum-loader")).toBeInTheDocument();
-    const pill = screen.getByTestId("thinking-pill-text");
-    expect(pill).toHaveTextContent(/Thinking · 18s/);
-    expect(pill.querySelector(".mono-thinking-shimmer")).toBeTruthy();
-  });
 
-  it("(b) expanded Thought is plain chronological reasoning + › step labels in a scrolling trace", async () => {
-    resetStoreForRender([]);
-    wrap(
-      <ThinkingTimeline
-        running={false}
-        message={{
-          id: "a-plain", role: "assistant", text: "Done", duration_ms: 9000,
-          steps: [
-            { id: "step-1", reasoning: "First thought paragraph.", tool_calls: [{ id: "tc-1", name: "workspace.read", result: "hi", completed_label_i18n: { en: "Checked the file" } }] },
-            { id: "step-2", reasoning: "Second thought paragraph.", tool_calls: [{ id: "tc-2", name: "workspace.run", activity_label_i18n: { en: "Running the command" } }] },
-          ],
-        }}
-      />,
-    );
-    fireEvent.click(within(screen.getByTestId("reasoning-block")).getByRole("button", { name: /Thought for 9s/i }));
-    const trace = await screen.findByTestId("thought-trace");
-    expect(trace.className).toContain("max-h-80");
-    expect(trace.className).toContain("overflow-y-auto");
-    expect(trace.className).not.toContain("border");
-    expect(trace.querySelector("details")).toBeNull();
-    expect(screen.getByText(/First thought paragraph\./)).toBeInTheDocument();
-    expect(screen.getByText(/› Checked the file/)).toBeInTheDocument();
-    expect(screen.getByText(/Second thought paragraph\./)).toBeInTheDocument();
-    expect(screen.getByText(/› Running the command/)).toBeInTheDocument();
-    const text = trace.textContent ?? "";
-    expect(text.indexOf("First thought")).toBeLessThan(text.indexOf("› Checked the file"));
-    expect(text.indexOf("› Checked the file")).toBeLessThan(text.indexOf("Second thought"));
-    for (const testId of cardTestIds) {
-      expect(screen.queryByTestId(testId)).toBeNull();
-    }
-  });
 
-  it("(c) header elapsed is the total turn: finished_at - started_at when duration_ms is absent", () => {
-    resetStoreForRender([]);
-    wrap(
-      <ThinkingTimeline
-        running={false}
-        message={{
-          id: "a-total", role: "assistant", text: "Done", pending: false,
-          started_at: "2026-12-17T10:00:00.000Z",
-          finished_at: "2026-12-17T10:00:12.000Z",
-          reasoning: "Worked for the whole turn.",
-        }}
-      />,
-    );
-    expect(screen.getByTestId("reasoning-block")).toHaveTextContent(/Thought for 12s/);
-    expect(screen.queryByText(/Thought for \d+s/)?.textContent).toBe("Thought for 12s");
-  });
 
   function renderStreamingChat() {
     const started = new Date(Date.now() - 5200).toISOString();
@@ -560,38 +291,6 @@ describe("Wave 5.1: no progress/task cards; loop status line; total-turn timer; 
     return wrap(<Chat />);
   }
 
-  it("loop status line sits under the opening text while pending, then disappears on Thought for <total>s", async () => {
-    renderStreamingChat();
-    const preamble = screen.getByText("Baik, saya cek dulu.");
-    const liveBar = screen.getByTestId("live-turn-activity");
-    expect(preamble.compareDocumentPosition(liveBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(liveBar).toHaveTextContent(/›\s*Searching the web/);
-    expect(liveBar).toHaveTextContent(/·\s*5s/);
-    expect(liveBar).toHaveTextContent(/bg: fetch-rates/);
-    expect(liveBar.textContent).not.toContain("web.search");
-    expect(liveBar.querySelector(".animate-pulse")).toBeNull();
-    expect(liveBar.className).not.toContain("border");
-    for (const testId of cardTestIds) {
-      expect(screen.queryByTestId(testId)).toBeNull();
-    }
-    expect(screen.getByTestId("thinking-pill-text")).toHaveTextContent(/Thinking · 5s/);
-
-    await act(async () => {
-      useStore.setState({
-        isStreaming: false,
-        messages: [
-          { id: "u1", role: "user", text: "Check USD to IDR rate" },
-          {
-            id: "a1", role: "assistant", text: "Baik, saya cek dulu.\n\nKurs saat ini Rp 16.000/USD.",
-            pending: false, duration_ms: 6000,
-            tool_calls: [{ id: "tc-web", name: "web.search", args: { query: "USD IDR" }, result: "16000" }],
-          },
-        ],
-      });
-    });
-    expect(screen.queryByTestId("live-turn-activity")).toBeNull();
-    expect(screen.getByTestId("reasoning-block")).toHaveTextContent(/Thought for 6s/);
-  });
 
   it("(d) decorative streaming indicators carry no animate-pulse (skeletons only)", () => {
     const { container } = renderStreamingChat();
@@ -613,35 +312,17 @@ describe("Wave 5.1: no progress/task cards; loop status line; total-turn timer; 
     }
   });
 
-  it("LiveTurnActivity itself is a plain icon-free line (no loader/icon/card inside)", () => {
-    resetStoreForRender([]);
-    wrap(
-      <LiveTurnActivity
-        message={{
-          id: "a1", role: "assistant", text: "Opening.", pending: true,
-          phase: "reasoning", started_at: new Date(Date.now() - 3000).toISOString(),
-        }}
-      />,
-    );
-    const bar = screen.getByTestId("live-turn-activity");
-    expect(bar).toHaveTextContent(/›\s*Reasoning…/);
-    expect(bar).toHaveTextContent(/·\s*3s/);
-    expect(bar.querySelector("svg")).toBeNull();
-    expect(bar.className).not.toContain("border");
-    expect(bar.className).not.toContain("bg-");
-  });
 
-  it("soul_created during a chat stream refreshes souls/sessions without reload (#3)", async () => {
+  it("a soul_manage tool finishing during a chat stream refreshes souls/sessions without reload (#3)", async () => {
     let soulsCalls = 0;
     listSoulsImpl = async () => {
       soulsCalls += 1;
       return [{ id: "soul", name: "Mono", instructions: "", is_default: true }, { id: "risetbot", name: "RisetBot", instructions: "", is_default: false }];
     };
-    streamImpl = () => eventsOf([
-      { type: "soul_created", soul_id: "risetbot" },
-      { type: "delta", text: "RisetBot is ready." },
-      { type: "done" },
-    ]);
+    streamImpl = () => eventsOf(completedTurn("turn-soul", [
+      ev.tool("t1", "system.soul_manage", "completed"),
+      ev.speech("s", "RisetBot is ready."),
+    ]));
     installFakeClient();
     useStore.setState({ activePlace: "web:soul", messages: [], souls: [{ id: "soul", name: "Mono", instructions: "", is_default: true }] });
     await useStore.getState().sendMessage("create RisetBot");
@@ -666,28 +347,6 @@ describe("Wave 5 clarification: INLINE stays out of Auto, ARTIFACT enters Auto",
     expect(useStore.getState().artifacts).toEqual([]);
   });
 
-  it("artifact-delivered content becomes an origin:auto record in the Auto section", async () => {
-    streamImpl = () => eventsOf([
-      { type: "media", items: [{ kind: "interactive_html", content: "<!doctype html><html><body>page</body></html>", presentation: "artifact", filename: "page.html" }] },
-      { type: "delta", text: "Page ready." },
-      { type: "done" },
-    ]);
-    installFakeClient();
-    useStore.setState({ activePlace: "web:soul", messages: [], artifacts: [], workspaceArtifactsEnabled: true });
-    await useStore.getState().sendMessage("build page");
-    const created = useStore.getState().artifacts;
-    expect(created).toHaveLength(1);
-    expect(created[0].origin).toBe("auto");
-
-    // The Auto section of the pane is exactly the origin:auto partition.
-    vi.spyOn(defaultApiClient, "listArtifactsState").mockResolvedValue({ artifacts: created, workspacePluginEnabled: true });
-    vi.spyOn(defaultApiClient, "workspaceListDir").mockResolvedValue({ path: "", entries: [] });
-    useStore.setState({ artifactOpen: true, selectedArtifact: null, artifacts: created });
-    wrap(<ArtifactSplitPane />);
-    const autoSection = await screen.findByTestId("artifacts-section-auto");
-    expect(autoSection).toHaveTextContent(created[0].title);
-    expect(screen.queryByTestId("artifacts-section-saved")).toBeNull();
-  });
 });
 
 describe("Wave 5.1 markdown renderer: GFM tables and math render in chat", () => {
@@ -719,116 +378,3 @@ describe("Wave 5.1 markdown renderer: GFM tables and math render in chat", () =>
   });
 });
 
-describe("Wave 5.2: Thought expand body & Mono brand lockup", () => {
-  it("expanding completed Thought for Ns renders persisted reasoning and tool steps (never empty)", async () => {
-    resetStoreForRender([]);
-    const { rerender } = wrap(
-      <ThinkingTimeline
-        running={false}
-        message={{
-          id: "a-thought-36",
-          role: "assistant",
-          text: "Final answer.",
-          reasoning: "Analyzed the prompt and checked constraints.",
-          exit_reason: "stop",
-          duration_ms: 36000,
-        }}
-      />,
-    );
-    const toggle = within(screen.getByTestId("reasoning-block")).getByRole("button", { name: /Thought for 36s/i });
-    fireEvent.click(toggle);
-    const trace = await screen.findByTestId("thought-trace");
-    expect(trace).toHaveTextContent("Analyzed the prompt and checked constraints.");
-
-    // Completed turn with tool steps only (empty reasoning from provider) still renders tool steps
-    rerender(
-      <MotionConfig reducedMotion="user">
-        <MonoClientProvider>
-          <ThinkingTimeline
-            running={false}
-            message={{
-              id: "a-tools-only",
-              role: "assistant",
-              text: "Done.",
-              exit_reason: "stop",
-              duration_ms: 12000,
-              tool_calls: [{ id: "tc-w", name: "workspace.write", status: "done", result: { ok: true } }],
-            }}
-          />
-        </MonoClientProvider>
-      </MotionConfig>,
-    );
-    const toggle2 = within(screen.getByTestId("reasoning-block")).getByRole("button", { name: /Thought for 12s/i });
-    fireEvent.click(toggle2);
-    const trace2 = await screen.findByTestId("thought-trace");
-    expect(trace2).toHaveTextContent(/workspace\.write · done/);
-
-    // Completed turn with exit_reason="stop" and zero reasoning/tools still keeps chevron expandable with clean fallback summary
-    rerender(
-      <MotionConfig reducedMotion="user">
-        <MonoClientProvider>
-          <ThinkingTimeline
-            running={false}
-            message={{
-              id: "a-no-trace",
-              role: "assistant",
-              text: "Plain reply.",
-              exit_reason: "stop",
-              duration_ms: 5000,
-            }}
-          />
-        </MonoClientProvider>
-      </MotionConfig>,
-    );
-    const toggle3 = within(screen.getByTestId("reasoning-block")).getByRole("button", { name: /Thought for 5s/i });
-    fireEvent.click(toggle3);
-    const trace3 = await screen.findByTestId("thought-trace");
-    expect(trace3).toHaveTextContent("Internal reasoning completed.");
-  });
-
-  it("Sidebar renders Mono lockup when brandVariant='mono' and Harness lockup by default", () => {
-    resetStoreForRender([]);
-    const { container, rerender } = wrap(<Sidebar brandVariant="mono" />);
-    const monoImgs = Array.from(container.querySelectorAll("img")).map((img) => img.getAttribute("src") ?? "");
-    expect(monoImgs.some((s) => s.includes("mono-lockup-gradient-on-"))).toBe(true);
-    expect(monoImgs.some((s) => s.includes("harness-lockup"))).toBe(false);
-
-    rerender(
-      <MotionConfig reducedMotion="user">
-        <MonoClientProvider>
-          <Sidebar />
-        </MonoClientProvider>
-      </MotionConfig>,
-    );
-    const harnessImgs = Array.from(container.querySelectorAll("img")).map((img) => img.getAttribute("src") ?? "");
-    expect(harnessImgs.some((s) => s.includes("harness-lockup-gradient-on-"))).toBe(true);
-  });
-
-  it("renders streaming caret while assistant turn is pending and removes it cleanly on completion", async () => {
-    resetStoreForRender([
-      { id: "u-stream", role: "user", text: "Stream check" },
-      { id: "a-stream", role: "assistant", text: "Streaming live response", pending: true, started_at: new Date().toISOString() },
-    ]);
-    useStore.setState({ isStreaming: true });
-    const { container } = wrap(<Chat />);
-    const caret = screen.getByTestId("streaming-caret");
-    expect(caret).toBeInTheDocument();
-    expect(caret).toHaveClass("mono-streaming-caret");
-    expect(caret).not.toHaveClass("sr-only");
-    const mdRunning = container.querySelector('.aui-md[data-status="running"]');
-    expect(mdRunning).not.toBeNull();
-
-    await act(async () => {
-      useStore.setState({
-        isStreaming: false,
-        messages: [
-          { id: "u-stream", role: "user", text: "Stream check" },
-          { id: "a-stream", role: "assistant", text: "Streaming live response complete.", pending: false, duration_ms: 1000 },
-        ],
-      });
-    });
-    expect(screen.queryByTestId("streaming-caret")).toBeNull();
-    expect(container.querySelector('.aui-md[data-status="running"]')).toBeNull();
-    expect(container.querySelector('.aui-md[data-status="complete"]')).not.toBeNull();
-  });
-});

@@ -1,0 +1,254 @@
+{
+  "envelopes": [
+    {
+      "ev": {
+        "status": "running",
+        "type": "turn.status"
+      },
+      "seq": 1,
+      "ts": 1010,
+      "turn_id": "turn-approval",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "id": "speech:a1",
+          "kind": "speech",
+          "role": "opening",
+          "seq": 0,
+          "status": "done",
+          "step": 1,
+          "t0": 1010,
+          "t1": 1015,
+          "text": "I need to schedule this."
+        },
+        "type": "part.upsert"
+      },
+      "seq": 2,
+      "ts": 1020,
+      "turn_id": "turn-approval",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "args": {
+            "action": "create"
+          },
+          "call_id": "a2",
+          "id": "tool:a2",
+          "kind": "tool",
+          "name": "system.schedule_manage",
+          "seq": 0,
+          "state": "running",
+          "status": "running",
+          "step": 1,
+          "t0": 1020
+        },
+        "type": "part.upsert"
+      },
+      "seq": 3,
+      "ts": 1030,
+      "turn_id": "turn-approval",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "args": {
+            "action": "create"
+          },
+          "call_id": "a2",
+          "id": "tool:a2",
+          "kind": "tool",
+          "name": "system.schedule_manage",
+          "seq": 0,
+          "state": "awaiting_approval",
+          "status": "running",
+          "step": 1,
+          "t0": 1030
+        },
+        "type": "part.upsert"
+      },
+      "seq": 4,
+      "ts": 1040,
+      "turn_id": "turn-approval",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "action_id": "a2",
+          "decision": "pending",
+          "id": "approval:a2",
+          "kind": "approval",
+          "seq": 0,
+          "status": "running",
+          "step": 1,
+          "t0": 1040
+        },
+        "type": "part.upsert"
+      },
+      "seq": 5,
+      "ts": 1050,
+      "turn_id": "turn-approval",
+      "v": 2
+    },
+    {
+      "ev": {
+        "reason": "approval",
+        "status": "requires_action",
+        "type": "turn.status"
+      },
+      "seq": 6,
+      "ts": 1060,
+      "turn_id": "turn-approval",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "action_id": "a2",
+          "decision": "approved",
+          "id": "approval:a2",
+          "kind": "approval",
+          "seq": 0,
+          "status": "done",
+          "step": 1,
+          "t0": 1060,
+          "t1": 1065
+        },
+        "type": "part.upsert"
+      },
+      "seq": 7,
+      "ts": 1070,
+      "turn_id": "turn-approval",
+      "v": 2
+    },
+    {
+      "ev": {
+        "status": "running",
+        "type": "turn.status"
+      },
+      "seq": 8,
+      "ts": 1080,
+      "turn_id": "turn-approval",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "args": {
+            "action": "create"
+          },
+          "call_id": "a2",
+          "id": "tool:a2",
+          "kind": "tool",
+          "name": "system.schedule_manage",
+          "result": {
+            "ok": true
+          },
+          "seq": 0,
+          "state": "completed",
+          "status": "done",
+          "step": 1,
+          "t0": 1080,
+          "t1": 1085
+        },
+        "type": "part.upsert"
+      },
+      "seq": 9,
+      "ts": 1090,
+      "turn_id": "turn-approval",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "id": "speech:a4",
+          "kind": "speech",
+          "role": "final",
+          "seq": 0,
+          "status": "done",
+          "step": 1,
+          "t0": 1090,
+          "t1": 1095,
+          "text": "Schedule created."
+        },
+        "type": "part.upsert"
+      },
+      "seq": 10,
+      "ts": 1100,
+      "turn_id": "turn-approval",
+      "v": 2
+    },
+    {
+      "ev": {
+        "status": "completed",
+        "type": "turn.status"
+      },
+      "seq": 11,
+      "ts": 1110,
+      "turn_id": "turn-approval",
+      "v": 2
+    }
+  ],
+  "expected_view": {
+    "status": "completed",
+    "parts": [
+      {
+        "id": "speech:a1",
+        "seq": 2,
+        "step": 1,
+        "status": "done",
+        "t0": 1010,
+        "t1": 1015,
+        "kind": "speech",
+        "role": "opening",
+        "text": "I need to schedule this."
+      },
+      {
+        "id": "tool:a2",
+        "seq": 3,
+        "step": 1,
+        "status": "done",
+        "t0": 1080,
+        "t1": 1085,
+        "kind": "tool",
+        "call_id": "a2",
+        "name": "system.schedule_manage",
+        "state": "completed",
+        "args": {
+          "action": "create"
+        },
+        "result": {
+          "ok": true
+        }
+      },
+      {
+        "id": "approval:a2",
+        "seq": 5,
+        "step": 1,
+        "status": "done",
+        "t0": 1060,
+        "t1": 1065,
+        "kind": "approval",
+        "action_id": "a2",
+        "decision": "approved"
+      },
+      {
+        "id": "speech:a4",
+        "seq": 10,
+        "step": 1,
+        "status": "done",
+        "t0": 1090,
+        "t1": 1095,
+        "kind": "speech",
+        "role": "final",
+        "text": "Schedule created."
+      }
+    ],
+    "last_seq": 11
+  }
+}

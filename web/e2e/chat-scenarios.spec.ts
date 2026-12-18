@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
-  checkA11y, composer, expectLiveEqualsReload, expectScreenshot, loadTape, openChat, sendPrompt, type Tape,
+  checkA11y, composer, expectLiveEqualsReload, expectScreenshot, loadTape, openChat, sendPrompt, snapshotParts, type Tape,
 } from "./harness";
 
 // Every scenario replays a tape derived from a real recorded turn (see
@@ -56,6 +56,25 @@ test.describe("chat turn tapes", () => {
     await expectLiveEqualsReload(page, backend);
   });
 
+  test("reload mid-turn: parked on an Ask card restores the same parts and stays answerable", async ({ page }) => {
+    const tape = loadTape("two-questions");
+    const backend = await openChat(page, tape);
+    await sendPrompt(page, tape.userText);
+    const first = question(page, "ix-1");
+    await expect(first.getByRole("button", { name: "Submit" })).toBeVisible();
+    const before = await snapshotParts(page);
+    expect(before.some((p) => p.startsWith("question:ix-1 | question | running"))).toBe(true);
+
+    await page.reload();
+    await expect(question(page, "ix-1").getByRole("button", { name: "Submit" })).toBeVisible();
+    expect(await snapshotParts(page), "parts after reload-mid-turn must equal the live parts").toEqual(before);
+    expect(backend.requests.filter((r) => r.startsWith("GET /api/turns/") && r.includes("/stream")).length).toBeGreaterThanOrEqual(1);
+
+    await question(page, "ix-1").getByRole("button", { name: questionAnswers(tape, "ix-1")[0], exact: false }).click();
+    await question(page, "ix-1").getByRole("button", { name: "Submit" }).click();
+    await expect(question(page, "ix-2"), "the second Ask card appears after answering post-reload").toBeVisible();
+  });
+
   test("T33/T21: mixed tool statuses show an honest breakdown in one group", async ({ page }, testInfo) => {
     const tape = loadTape("mixed-tools");
     const backend = await openChat(page, tape);
@@ -65,9 +84,9 @@ test.describe("chat turn tapes", () => {
     const group = page.getByTestId("turn-tool-group");
     await expect(group, "T21: exactly one tool group per turn").toHaveCount(1);
     const header = group.locator("summary").first();
-    await expect(header, "T33: header must break statuses down").toContainText("5 Completed");
-    await expect(header, "T33: header must break statuses down").toContainText("1 Failed");
-    await expect(header).not.toContainText("6 Failed");
+    await expect(header, "T33: header must break statuses down").toContainText("5 ✓");
+    await expect(header, "T33: header must break statuses down").toContainText("1 ✕");
+    await expect(header).not.toContainText("6 ✕");
     await group.locator("summary").first().click();
     await expect(group.getByTestId("turn-tool-activity")).toHaveCount(6);
 

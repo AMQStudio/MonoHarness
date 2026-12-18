@@ -1,17 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { toChatEvent } from "./api/client";
-import { dedupePreambleParagraphs, useStore } from "./store";
+import { useStore } from "./store";
 import { setMonoApiClient, type MonoApiClient } from "./kit/client";
-import type { AttachmentInfo, UiMessage } from "./api/types";
+import type { AttachmentInfo, TurnEnvelope, UiMessage } from "./api/types";
+import { completedTurn, ev, frames, replyStream, streamOf } from "./test-utils/turnFrames";
 
-type StreamEvent =
-  | { type: "delta"; text: string }
-  | { type: "reasoning"; text: string }
-  | { type: "phase"; phase: string; attempt?: number; tool_name?: string; detail?: string }
-  | { type: "tool_call"; tool_call: { id: string; name: string; status?: string; result?: unknown } }
-  | { type: "turn_exit"; exit_reason: string }
-  | { type: "error"; message: string; code?: string; upstream_status?: number }
-  | { type: "done" };
+type StreamEvent = TurnEnvelope;
 
 const info: AttachmentInfo = {
   handle: "att:web:abc123",
@@ -23,11 +16,17 @@ const info: AttachmentInfo = {
 
 let uploadImpl: (file: File) => Promise<AttachmentInfo>;
 let streamImpl: (place: string, body: unknown, signal: AbortSignal) => AsyncGenerator<StreamEvent>;
+let streamTurnCalls: { turnId: string; after?: number }[] = [];
 let streamCalls: string[][] = [];
+let streamTurnImpl: (turnId: string, after?: number) => AsyncGenerator<StreamEvent> = () => eventsOf([]);
 
 function installFakeClient() {
   const fake = {
     uploadAttachment: (file: File) => uploadImpl(file),
+    streamTurn: (turnId: string, _signal?: AbortSignal, after?: number) => {
+      streamTurnCalls.push({ turnId, after });
+      return streamTurnImpl(turnId, after);
+    },
     streamChat: (place: string, body: unknown, signal: AbortSignal) => {
       const handles =
         body && typeof body === "object" && "attachments" in body && Array.isArray(body.attachments)
@@ -42,14 +41,14 @@ function installFakeClient() {
   setMonoApiClient(fake as unknown as MonoApiClient);
 }
 
-async function* eventsOf(list: StreamEvent[]): AsyncGenerator<StreamEvent> {
-  for (const ev of list) yield ev;
-}
+const eventsOf = streamOf;
 
 beforeEach(() => {
   streamCalls = [];
+  streamTurnCalls = [];
+  streamTurnImpl = () => eventsOf([]);
   uploadImpl = async () => info;
-  streamImpl = () => eventsOf([{ type: "delta", text: "ok" }, { type: "done" }]);
+  streamImpl = () => replyStream("ok");
   installFakeClient();
   useStore.setState({
     activeSoulId: null,
@@ -114,16 +113,19 @@ describe("upload-on-add attachments", () => {
 describe("token pacer", () => {
   it("coalesces bursty deltas into few patches with full text preserved", async () => {
     const chunks = Array.from({ length: 20 }, (_, i) => String.fromCharCode(97 + i));
-    streamImpl = () => eventsOf([
-      ...chunks.map((c): StreamEvent => ({ type: "delta", text: c })),
-      { type: "done" },
-    ]);
+    streamImpl = () => eventsOf(frames("turn-pace", [
+      ev.status("running"),
+      ...chunks.map((c) => ev.delta(c)),
+      ev.speech("a1", chunks.join("")),
+      ev.status("completed"),
+    ]));
     installFakeClient();
 
     let patches = 0;
     let lastText = "";
     const unsub = useStore.subscribe((s) => {
-      const text = s.messages.find((m) => m.role === "assistant")?.text ?? "";
+      const m = s.messages.find((x) => x.role === "assistant");
+      const text = `${m?.text ?? ""}${m?.preview_text ?? ""}`;
       if (text !== lastText) {
         patches += 1;
         lastText = text;
@@ -134,27 +136,24 @@ describe("token pacer", () => {
 
     const assistant = useStore.getState().messages.find((m) => m.role === "assistant");
     expect(assistant?.text).toBe(chunks.join(""));
+    expect(assistant?.preview_text).toBeUndefined();
     expect(patches).toBeLessThan(20);
     expect(patches).toBeGreaterThanOrEqual(1);
   });
 
-  it("joins reasoning chunks with sentence boundary spacing while preserving versions and URLs", async () => {
-    streamImpl = () => eventsOf([
-      { type: "reasoning", text: "Check v1." },
-      { type: "reasoning", text: "0 in app." },
-      { type: "reasoning", text: "tsx." },
-      { type: "reasoning", text: "Next visit https://docs." },
-      { type: "reasoning", text: "amqs.net." },
-      { type: "reasoning", text: "Then reply." },
-      { type: "delta", text: "Ready." },
-      { type: "done" },
-    ]);
+  it("a final upsert is authoritative over the streamed draft (no duplication)", async () => {
+    streamImpl = () => eventsOf(frames("turn-auth", [
+      ev.status("running"),
+      ev.delta("Hello wor"),
+      ev.delta("ld, draft"),
+      ev.speech("a1", "Hello world, final"),
+      ev.status("completed"),
+    ]));
     installFakeClient();
     await useStore.getState().sendMessage("hello");
     const assistant = useStore.getState().messages.find((m) => m.role === "assistant");
-    expect(assistant?.reasoning).toBe(
-      "Check v1.0 in app.tsx. Next visit https://docs.amqs.net. Then reply.",
-    );
+    expect(assistant?.text).toBe("Hello world, final");
+    expect(assistant?.parts?.map((p) => p.id)).toEqual(["speech:a1"]);
   });
 });
 
@@ -164,11 +163,8 @@ describe("transient 401 retry", () => {
     streamImpl = () => {
       calls += 1;
       return calls === 1
-        ? eventsOf([
-            { type: "error", message: "HTTP 401 unauthorized", upstream_status: 401 },
-            { type: "done" },
-          ])
-        : eventsOf([{ type: "delta", text: "recovered" }, { type: "done" }]);
+        ? eventsOf(completedTurn("turn-401", [ev.notice("HTTP 401 unauthorized", "upstream_error")], "failed", { code: "upstream_error", message: "HTTP 401 unauthorized", upstream_status: 401 }))
+        : replyStream("recovered");
     };
     installFakeClient();
     await useStore.getState().sendMessage("hello");
@@ -179,20 +175,13 @@ describe("transient 401 retry", () => {
   }, 15000);
 
   it("never retries delivery_refused or after content arrived", async () => {
-    streamImpl = () => eventsOf([
-      { type: "error", message: "HTTP 401 delivery_refused", code: "delivery_refused" },
-      { type: "done" },
-    ]);
+    streamImpl = () => eventsOf(completedTurn("turn-dr", [], "failed", { code: "delivery_refused", message: "HTTP 401 delivery_refused", upstream_status: 401 }));
     installFakeClient();
     await useStore.getState().sendMessage("hello");
     expect(streamCalls).toHaveLength(1);
 
     streamCalls = [];
-    streamImpl = () => eventsOf([
-      { type: "delta", text: "partial" },
-      { type: "error", message: "HTTP 401 unauthorized", upstream_status: 401 },
-      { type: "done" },
-    ]);
+    streamImpl = () => eventsOf(completedTurn("turn-partial", [ev.speech("a1", "partial")], "failed", { code: "upstream_error", message: "HTTP 401 unauthorized", upstream_status: 401 }));
     installFakeClient();
     useStore.setState({ messages: [], isStreaming: false });
     await useStore.getState().sendMessage("hello again");
@@ -200,9 +189,9 @@ describe("transient 401 retry", () => {
   }, 15000);
 });
 
-describe("cross-session isolation & preamble deduplication", () => {
+describe("cross-session isolation", () => {
   it("keeps Session B messages & steps 100% clean while Session A streams in background", async () => {
-    let pushA: ((ev: StreamEvent) => void) | null = null;
+    let pushA: ((e: StreamEvent) => void) | null = null;
     let finishA: (() => void) | null = null;
     const listMessagesMap: Record<string, UiMessage[]> = {
       "web:soul:a": [],
@@ -216,8 +205,8 @@ describe("cross-session isolation & preamble deduplication", () => {
           const queue: StreamEvent[] = [];
           let notify: (() => void) | null = null;
           let closed = false;
-          pushA = (ev) => {
-            queue.push(ev);
+          pushA = (e) => {
+            queue.push(e);
             notify?.();
             notify = null;
           };
@@ -253,20 +242,18 @@ describe("cross-session isolation & preamble deduplication", () => {
       expect(pushA).not.toBeNull();
     });
 
-    // Switch to Session B while Session A is streaming
     await useStore.getState().selectSession("web:soul:b", "soul");
     expect(useStore.getState().activePlace).toBe("web:soul:b");
     expect(useStore.getState().isStreaming).toBe(false);
 
-    // Push SSE chunks, reasoning, and tool steps for Session A
-    pushA!({ type: "reasoning", text: "Plotting Session A chapters." });
-    pushA!({ type: "tool_call", tool_call: { id: "tc-vision", name: "workspace.read_binary", status: "done", result: "ok" } });
-    pushA!({ type: "delta", text: "Once upon a time in Session A..." });
-    pushA!({ type: "done" });
+    for (const f of completedTurn("turn-a", [
+      ev.reasoning(1, "Plotting Session A chapters."),
+      ev.tool("tc-vision", "workspace.read_binary", "completed", { result: "ok" }),
+      ev.speech("a1", "Once upon a time in Session A..."),
+    ])) pushA!(f);
     finishA!();
     await sendPromise;
 
-    // Session B's view and messages must remain 100% isolated from Session A
     const stateB = useStore.getState();
     expect(stateB.activePlace).toBe("web:soul:b");
     expect(stateB.messages).toHaveLength(1);
@@ -274,7 +261,6 @@ describe("cross-session isolation & preamble deduplication", () => {
     expect(JSON.stringify(stateB.messages)).not.toContain("Session A");
     expect(JSON.stringify(stateB.messages)).not.toContain("read_binary");
 
-    // Session A's messagesByPlace received the full stream & tool step
     const msgsA = stateB.messagesByPlace["web:soul:a"] ?? [];
     const asstA = msgsA.find((m) => m.role === "assistant");
     expect(asstA?.text).toContain("Once upon a time in Session A...");
@@ -282,105 +268,102 @@ describe("cross-session isolation & preamble deduplication", () => {
     expect(asstA?.reasoning).toContain("Plotting Session A chapters.");
   });
 
-  it("resets draft preamble on retry phase and dedupes near-identical stacked preambles", async () => {
-    streamImpl = () =>
-      eventsOf([
-        { type: "delta", text: "Baik, sebentar ya, sedang kubuatkan." },
-        { type: "phase", phase: "retry", attempt: 2 },
-        { type: "delta", text: "Baik, sebentar ya, sedang kubuatkan." },
-        { type: "delta", text: "\n\nIni hasil akhirnya." },
-        { type: "done" },
-      ]);
+  it("retry keeps committed speech and shows the retry part; the draft is not duplicated", async () => {
+    streamImpl = () => eventsOf(frames("turn-retry", [
+      ev.status("running"),
+      ev.speech("a1", "Baik, sebentar ya.", "opening"),
+      ev.delta("Mulai lagi"),
+      ev.retry(1),
+      ev.retry(1, "resumed"),
+      ev.speech("a2", "Ini hasil akhirnya."),
+      ev.status("completed"),
+    ]));
     installFakeClient();
     await useStore.getState().sendMessage("Simpan.");
     const assistant = useStore.getState().messages.find((m) => m.role === "assistant");
-    expect(assistant?.text).toBe("Baik, sebentar ya, sedang kubuatkan.\n\nIni hasil akhirnya.");
-
-    const deduped = dedupePreambleParagraphs(
-      [
-        "Baik, kusimpan esai itu sebagai artifact sekarang.",
-        "Baik, saya simpan esai itu sebagai artifact sekarang.",
-        "Baik, sedang kusimpan esai itu sebagai artifact sekarang.",
-        "Artifact disimpan: esai.md",
-      ].join("\n\n"),
-    );
-    expect(deduped).toBe(
-      "Baik, kusimpan esai itu sebagai artifact sekarang.\n\nArtifact disimpan: esai.md",
-    );
-  });
-
-  it("reveals large delta bursts progressively before turn completion and normalizes text_delta", async () => {
-    expect(toChatEvent({ type: "text_delta", delta: { text: "hello" } })).toEqual({ type: "delta", text: "hello" });
-    const longBurst =
-      "Streaming words flow smoothly frame by frame across the chat bubble without waiting for completion or popping all at once.";
-    let finishStream: () => void = () => undefined;
-    streamImpl = async function* () {
-      yield { type: "delta", text: longBurst };
-      await new Promise<void>((resolve) => {
-        finishStream = resolve;
-      });
-      yield { type: "done" };
-    };
-    installFakeClient();
-    const seenLengths: number[] = [];
-    const unsub = useStore.subscribe((s) => {
-      const len = s.messages.find((m) => m.role === "assistant")?.text.length ?? 0;
-      if (len > 0 && seenLengths.at(-1) !== len) seenLengths.push(len);
-    });
-    const sendP = useStore.getState().sendMessage("stream smoothly");
-    await vi.waitFor(() => {
-      expect(seenLengths.length).toBeGreaterThanOrEqual(2);
-    });
-    expect(seenLengths[0]).toBeLessThan(longBurst.length);
-    await vi.waitFor(() => {
-      expect(seenLengths.at(-1)).toBe(longBurst.length);
-    });
-    finishStream();
-    await sendP;
-    unsub();
-    expect(useStore.getState().messages.find((m) => m.role === "assistant")?.text).toBe(longBurst);
-  });
-
-  it("restores attempt-1 draft when continuation retry falls back without replacement delta", async () => {
-    streamImpl = () =>
-      eventsOf([
-        { type: "delta", text: "Ack [SLOW_STREAM]: steady stream finished cleanly." },
-        { type: "phase", phase: "retry", attempt: 2, detail: "continuing turn: tool work pending" },
-        { type: "phase", phase: "retry", attempt: 3, detail: "continuing turn: tool work pending" },
-        { type: "turn_exit", exit_reason: "stop" },
-        { type: "done" },
-      ]);
-    installFakeClient();
-    await useStore.getState().sendMessage("verify fallback");
-    const assistant = useStore.getState().messages.find((m) => m.role === "assistant");
-    expect(assistant?.error).toBeUndefined();
-    expect(assistant?.text).toBe("Ack [SLOW_STREAM]: steady stream finished cleanly.");
+    expect(assistant?.text).toBe("Baik, sebentar ya.\n\nIni hasil akhirnya.");
+    expect(assistant?.parts?.find((p) => p.kind === "retry")).toMatchObject({ state: "resumed" });
+    expect(assistant?.preview_text).toBeUndefined();
   });
 });
 
-describe("parked turn exit and ordered reasoning", () => {
-  it("closes a parked approval turn without reconnect and merges ordered reasoning", async () => {
-    const events = [
-      { type: "turn_started", turn_id: "turn-park-1" },
+describe("single open stream per turn (HITL does not close the stream)", () => {
+  it("a parked approval keeps the stream open, resumes on the same stream, and never opens a second one", async () => {
+    let release: (() => void) | null = null;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    streamImpl = async function* () {
+      yield* frames("turn-park-1", [
+        ev.status("running"),
+        ev.speech("a1", "Siap, saya mulai.", "opening"),
+        ev.reasoning(1, "Step one. Step two."),
+        ev.tool("t1", "system.schedule_manage", "awaiting_approval"),
+        ev.approval("t1", "pending"),
+        ev.status("requires_action", "approval"),
+      ]);
+      await gate;
+      yield* frames("turn-park-1", [
+        ev.approval("t1", "approved"),
+        ev.status("running"),
+        ev.tool("t1", "system.schedule_manage", "completed"),
+        ev.speech("a2", "Selesai."),
+        ev.status("completed"),
+      ], 7);
+    };
+    installFakeClient();
+    const send = useStore.getState().sendMessage("hello");
+    await vi.waitFor(() => {
+      const a = useStore.getState().messages.find((m) => m.role === "assistant");
+      expect(a?.status).toBe("requires_action");
+    });
+    const parked = useStore.getState().messages.find((m) => m.role === "assistant");
+    expect(parked?.phase).toBe("approval_wait");
+    expect(parked?.pending).toBe(false);
+    expect(parked?.reasoning).toContain("Step one.");
+    expect(useStore.getState().streamingByPlace["web:test-place"]).toBeUndefined();
+    release!();
+    await send;
+    const done = useStore.getState().messages.find((m) => m.role === "assistant");
+    expect(done?.status).toBe("completed");
+    expect(done?.text).toBe("Siap, saya mulai.\n\nSelesai.");
+    expect(streamCalls).toHaveLength(1);
+    expect(streamTurnCalls).toHaveLength(0);
+  });
+
+  it("resumes a dropped stream with the last durable seq as the cursor", async () => {
+    streamImpl = () => eventsOf(frames("turn-drop", [
+      ev.status("running"),
+      ev.speech("a1", "First part.", "opening"),
+      ev.delta("never seen"),
+    ]));
+    streamTurnImpl = () => eventsOf(frames("turn-drop", [ev.speech("a2", "Second part."), ev.status("completed")], 3));
+    installFakeClient();
+    await useStore.getState().sendMessage("hello");
+    await vi.waitFor(() => expect(streamTurnCalls).toHaveLength(1), { timeout: 4000 });
+    expect(streamTurnCalls[0]).toEqual({ turnId: "turn-drop", after: 2 });
+    await vi.waitFor(() => {
+      expect(useStore.getState().messages.find((m) => m.role === "assistant")?.status).toBe("completed");
+    }, { timeout: 4000 });
+    expect(useStore.getState().messages.find((m) => m.role === "assistant")?.text).toBe("First part.\n\nSecond part.");
+  }, 15000);
+
+  it("a resync frame replaces the whole message view without losing parts", async () => {
+    streamImpl = () => eventsOf([
+      ...frames("turn-resync", [ev.status("running"), ev.speech("a1", "Old.")]),
       {
-        type: "turn_part",
-        turn_id: "turn-park-1",
-        part: { id: "speech:act-1", seq: 0, kind: "speech", role: "opening", text: "Siap, saya mulai." },
-      },
-      { type: "reasoning", text: "Step one." },
-      { type: "reasoning", text: " Step two." },
-      { type: "turn_exit", exit_reason: "awaiting_approval" },
-    ] as unknown as StreamEvent[];
-    streamImpl = () => eventsOf(events);
+        v: 2, turn_id: "turn-resync", seq: 9, ts: 0,
+        ev: {
+          type: "resync", status: "running",
+          parts: [
+            { id: "speech:a1", seq: 2, step: 1, status: "done", t0: 0, kind: "speech", role: "final", text: "Old." },
+            { id: "tool:t9", seq: 3, step: 1, status: "done", t0: 0, kind: "tool", call_id: "t9", name: "a.b", state: "completed" },
+          ],
+        },
+      } as StreamEvent,
+      ...frames("turn-resync", [ev.speech("a3", "New."), ev.status("completed")], 10),
+    ]);
     installFakeClient();
     await useStore.getState().sendMessage("hello");
     const assistant = useStore.getState().messages.find((m) => m.role === "assistant");
-    expect(assistant?.pending).toBe(false);
-    expect(assistant?.phase).toBe("approval_wait");
-    expect(assistant?.exit_reason).toBe("awaiting_approval");
-    expect(assistant?.reasoning).toContain("Step one.");
-    expect(assistant?.reasoning).toContain("Step two.");
-    expect(useStore.getState().streamingByPlace["web:test-place"]).toBeUndefined();
-    expect(streamCalls).toHaveLength(1);
+    expect(assistant?.parts?.map((p) => p.id)).toEqual(["speech:a1", "tool:t9", "speech:a3"]);
   });
 });

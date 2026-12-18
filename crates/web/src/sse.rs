@@ -19,6 +19,20 @@ pub fn sse_event(kind: &str, data: &Value) -> Event {
     Event::default().event(kind).data(payload.to_string())
 }
 
+/// Builds the SSE frame for one turn envelope: `event:` is the envelope type and `id:` carries
+/// the durable `seq` (also set on `resync`, whose `seq` is a valid cursor). Ephemeral
+/// `part.delta` / `turn.activity` frames get no `id:` so the client cursor always names a
+/// durable event.
+pub fn sse_envelope(env: &crate::turn_fold::TurnEnvelope) -> Event {
+    let data = serde_json::to_string(env).unwrap_or_else(|_| "{}".to_owned());
+    let event = Event::default().event(env.ev.type_name()).data(data);
+    if env.ev.is_durable() || matches!(env.ev, crate::turn_fold::TurnEv::Resync { .. }) {
+        event.id(env.seq.to_string())
+    } else {
+        event
+    }
+}
+
 /// Decodes an event payload or tool argument/result value: if it is a raw
 /// JSON array of `u8` bytes (or `{ "bytes": [u8] }`), converts it to UTF-8 text
 /// and parses embedded JSON objects/arrays cleanly instead of leaking numeric byte arrays.

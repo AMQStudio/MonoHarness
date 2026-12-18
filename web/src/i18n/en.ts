@@ -405,6 +405,8 @@ export const en = {
   loadingChats: "Loading chats…",
   phaseReasoning: "Reasoning…",
   phaseToolCall: "Running {tool}…",
+  statusStalled: "Still working, waiting for the model…",
+  phaseRetryOf: "Retrying ({n}/{max})…",
   phaseRetry: "Retrying (#{n})…",
   phaseWaitingModel: "Waiting for model…",
   deleteChatTitle: "Delete chat?",

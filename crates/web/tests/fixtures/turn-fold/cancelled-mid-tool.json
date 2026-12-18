@@ -1,0 +1,159 @@
+{
+  "envelopes": [
+    {
+      "ev": {
+        "status": "running",
+        "type": "turn.status"
+      },
+      "seq": 1,
+      "ts": 1010,
+      "turn_id": "turn-cancelled-mid-tool",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "id": "reasoning:1",
+          "kind": "reasoning",
+          "model_ms": 120,
+          "seq": 0,
+          "status": "done",
+          "step": 1,
+          "t0": 1010,
+          "t1": 1015,
+          "text": "Run the build."
+        },
+        "type": "part.upsert"
+      },
+      "seq": 2,
+      "ts": 1020,
+      "turn_id": "turn-cancelled-mid-tool",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "call_id": "c1",
+          "id": "tool:c1",
+          "kind": "tool",
+          "name": "shell.run",
+          "seq": 0,
+          "state": "running",
+          "status": "running",
+          "step": 1,
+          "t0": 1020
+        },
+        "type": "part.upsert"
+      },
+      "seq": 3,
+      "ts": 1030,
+      "turn_id": "turn-cancelled-mid-tool",
+      "v": 2
+    },
+    {
+      "ev": {
+        "part": {
+          "id": "question:q9",
+          "kind": "question",
+          "question": {
+            "answered": false,
+            "custom": true,
+            "dismissed": false,
+            "header": "Go?",
+            "id": "q9",
+            "multiple": false,
+            "options": [
+              {
+                "description": "",
+                "label": "yes"
+              },
+              {
+                "description": "",
+                "label": "no"
+              }
+            ],
+            "question": "Proceed?"
+          },
+          "seq": 0,
+          "state": "pending",
+          "status": "running",
+          "step": 1,
+          "t0": 1030
+        },
+        "type": "part.upsert"
+      },
+      "seq": 4,
+      "ts": 1040,
+      "turn_id": "turn-cancelled-mid-tool",
+      "v": 2
+    },
+    {
+      "ev": {
+        "status": "interrupted",
+        "type": "turn.status"
+      },
+      "seq": 5,
+      "ts": 1050,
+      "turn_id": "turn-cancelled-mid-tool",
+      "v": 2
+    }
+  ],
+  "expected_view": {
+    "status": "interrupted",
+    "parts": [
+      {
+        "id": "reasoning:1",
+        "seq": 2,
+        "step": 1,
+        "status": "done",
+        "t0": 1010,
+        "t1": 1015,
+        "kind": "reasoning",
+        "text": "Run the build.",
+        "model_ms": 120
+      },
+      {
+        "id": "tool:c1",
+        "seq": 3,
+        "step": 1,
+        "status": "incomplete",
+        "incomplete_reason": "cancelled",
+        "t0": 1020,
+        "kind": "tool",
+        "call_id": "c1",
+        "name": "shell.run",
+        "state": "cancelled"
+      },
+      {
+        "id": "question:q9",
+        "seq": 4,
+        "step": 1,
+        "status": "incomplete",
+        "incomplete_reason": "cancelled",
+        "t0": 1030,
+        "kind": "question",
+        "question": {
+          "id": "q9",
+          "header": "Go?",
+          "question": "Proceed?",
+          "options": [
+            {
+              "label": "yes",
+              "description": ""
+            },
+            {
+              "label": "no",
+              "description": ""
+            }
+          ],
+          "multiple": false,
+          "custom": true,
+          "answered": false,
+          "dismissed": false
+        },
+        "state": "cancelled"
+      }
+    ],
+    "last_seq": 5
+  }
+}
