@@ -1101,15 +1101,6 @@ impl GatewayHandle {
                 };
                 if !differs {
                     refreshed_souls.insert(sid, default_routes.clone());
-                } else if let Err(err) = require_soul_catalog_credentials(&eff_cfg, secrets) {
-                    self.diagnostics.log(
-                        self.clock.now(),
-                        LogLevel::Warn,
-                        "gateway.souls",
-                        &format!(
-                            "evicting model route for soul '{sid}' after config refresh failure (no fallback to default): {err}"
-                        ),
-                    );
                 } else {
                     match build_model_routes_async(&eff_cfg, secrets, None).await {
                         Ok(sr) => {
@@ -2463,30 +2454,6 @@ impl SoulBundleArgs {
     }
 }
 
-fn apply_provider_to_model(
-    cfg: &mut GatewayConfig,
-    raw_prov: &str,
-    soul_id: &str,
-) -> Result<(), String> {
-    let p = raw_prov.trim();
-    if p == "scripted" {
-        cfg.model.provider = crate::config::ModelProviderKind::Scripted;
-        cfg.model.catalog_provider = None;
-        return Ok(());
-    }
-    if p == "openai_compatible" {
-        cfg.model.provider = crate::config::ModelProviderKind::OpenAiCompatible;
-        cfg.model.catalog_provider = None;
-        return Ok(());
-    }
-    if let Some(entry) = monoharness_reason::model::catalog::find(p) {
-        cfg.model.provider = crate::config::ModelProviderKind::OpenAiCompatible;
-        cfg.model.catalog_provider = Some(entry.id.clone());
-        return Ok(());
-    }
-    Err(format!("unknown provider '{p}' for soul '{soul_id}'"))
-}
-
 /// True when every capability matched by `entry` is also matched by `cover`.
 /// Pattern forms: `*` (all), `pre*` (prefix), exact id. Fail-closed on mixed forms.
 fn capability_pattern_covers(cover: &str, entry: &str) -> bool {
@@ -2641,74 +2608,11 @@ pub fn apply_soul_config_overlay(
         cfg.soul.seed = seed;
     }
 
-    if let Some(enabled) = c.pointer("/providers/enabled").and_then(|v| v.as_array()) {
-        cfg.enabled_providers = enabled
-            .iter()
-            .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-            .collect();
-    }
-    if let Some(custom_map) = c.pointer("/providers/custom").and_then(|v| v.as_object()) {
-        for (name, val) in custom_map {
-            let Some(obj) = val.as_object() else {
-                cfg.custom_providers.retain(|e| e.id != *name);
-                continue;
-            };
-            if let Some(url) = obj.get("base_url").and_then(|v| v.as_str()) {
-                let dialect = match obj.get("dialect").and_then(|v| v.as_str()) {
-                    Some("messages_api") => {
-                        monoharness_reason::model::catalog::Dialect::MessagesApi
-                    }
-                    Some("generate_content_api") => {
-                        monoharness_reason::model::catalog::Dialect::GenerateContentApi
-                    }
-                    _ => monoharness_reason::model::catalog::Dialect::OpenAiChat,
-                };
-                let keyless = obj
-                    .get("keyless")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let mut entry =
-                    monoharness_reason::model::catalog::custom_entry(name, url, dialect, keyless);
-                entry.send_reasoning_body = obj
-                    .get("send_reasoning_body")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                entry.omit_output_limit_for_reasoning = obj
-                    .get("omit_output_limit_for_reasoning")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                entry.omit_response_format = obj
-                    .get("omit_response_format")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                entry.output_limit_param = obj
-                    .get("output_limit_param")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty());
-                monoharness_reason::model::catalog::register_custom(entry.clone());
-                cfg.custom_providers.retain(|e| e.id != *name);
-                cfg.custom_providers.push(entry);
-            }
-        }
-    }
-
-    if let Some(prov) = c.get("provider").and_then(|v| v.as_str()) {
-        apply_provider_to_model(&mut cfg, prov, soul_id)?;
-    }
     if let Some(model_str) = c.get("model").and_then(|v| v.as_str()) {
         cfg.model.model = model_str.to_owned();
     } else if let Some(m_obj) = c.get("model").and_then(|v| v.as_object()) {
-        if let Some(prov) = m_obj.get("provider").and_then(|v| v.as_str()) {
-            apply_provider_to_model(&mut cfg, prov, soul_id)?;
-        }
-        if let Some(m) = m_obj.get("model").and_then(|v| v.as_str()) {
+        if let Some(m) = m_obj.get("alias").and_then(|v| v.as_str()) {
             cfg.model.model = m.to_owned();
-        }
-        if let Some(po) = m_obj.get("provider_options").and_then(|v| v.as_object())
-            && let Some(bu) = po.get("base_url")
-        {
-            cfg.model.provider_base_url = bu.as_str().map(ToOwned::to_owned);
         }
         if let Some(b) = m_obj.get("daily_token_budget").and_then(|v| v.as_u64()) {
             cfg.model.daily_token_budget = b;
@@ -2730,16 +2634,11 @@ pub fn apply_soul_config_overlay(
                 if pval.is_null() {
                     cfg.model.purposes.remove(pname);
                 } else if let Some(po) = pval.as_object()
-                    && let Some(m) = po.get("model").and_then(|v| v.as_str())
+                    && let Some(m) = po.get("alias").and_then(|v| v.as_str())
                 {
-                    let cp = po
-                        .get("provider")
-                        .and_then(|v| v.as_str())
-                        .map(ToOwned::to_owned);
                     cfg.model.purposes.insert(
                         pname.clone(),
                         crate::config::PurposeModelConfig {
-                            catalog_provider: cp,
                             model: m.to_owned(),
                         },
                     );
@@ -2921,7 +2820,7 @@ pub fn apply_soul_config_overlay(
         }
     }
 
-    let model_differs = cfg.model != base.model || cfg.custom_providers != base.custom_providers;
+    let model_differs = cfg.model != base.model;
     Ok((cfg, model_differs))
 }
 
@@ -3044,23 +2943,6 @@ mod soul_plugin_env_tests {
     }
 }
 
-/// Fails closed when a soul pins a non-keyless catalog provider with no configured key.
-fn require_soul_catalog_credentials(
-    eff_cfg: &GatewayConfig,
-    secrets: &monoharness_reason::ProviderSecrets,
-) -> Result<(), String> {
-    if let Some(id) = eff_cfg.model.catalog_provider.as_deref()
-        && let Some(entry) = monoharness_reason::model::catalog::find(id)
-        && !entry.keyless
-        && secrets
-            .api_key_for(entry, |n| std::env::var(n).ok())
-            .is_none()
-    {
-        return Err(format!("missing API key for provider '{id}'"));
-    }
-    Ok(())
-}
-
 async fn ensure_soul_bundle<S: Store>(
     bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
     args: &SoulBundleArgs,
@@ -3081,24 +2963,16 @@ async fn ensure_soul_bundle<S: Store>(
         return Err(format!("soul not routable: {target} (state {})", rec.state));
     }
     let (eff_cfg, model_differs) = soul_effective_gateway_config(&args.base_config, &rec)?;
-    let provider_changed = eff_cfg.model.provider != args.base_config.model.provider
-        || eff_cfg.model.catalog_provider != args.base_config.model.catalog_provider
-        || eff_cfg.model.provider_base_url != args.base_config.model.provider_base_url
-        || eff_cfg.custom_providers != args.base_config.custom_providers;
     if model_differs {
-        let main_override = if !provider_changed {
-            args.main_provider_override.clone()
-        } else {
-            None
-        };
-        require_soul_catalog_credentials(&eff_cfg, &args.provider_secrets).map_err(|e| {
+        let soul_routes = build_model_routes_async(
+            &eff_cfg,
+            &args.provider_secrets,
+            args.main_provider_override.clone(),
+        )
+        .await
+        .map_err(|e| {
             format!("soul '{target}' model routing failed closed (no fallback to default): {e}")
         })?;
-        let soul_routes = build_model_routes_async(&eff_cfg, &args.provider_secrets, main_override)
-            .await
-            .map_err(|e| {
-                format!("soul '{target}' model routing failed closed (no fallback to default): {e}")
-            })?;
         args.live_model.set_soul_routes(target, soul_routes);
     } else {
         args.live_model.register_soul_from_default(target);

@@ -13,8 +13,8 @@ use monoharness_gateway::governance::{
 };
 use monoharness_gateway::{
     AdminClient, AdminServer, CueRecorder, DiagnosticSink, DoorController, GatewayConfig,
-    GatewayHandle, GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, ModelProviderKind,
-    OwnerMode, OwnerParams, PluginEnvContext, PluginSupervisor, RestartPolicy, RunLog, SystemClock,
+    GatewayHandle, GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, OwnerMode,
+    OwnerParams, PluginEnvContext, PluginSupervisor, RestartPolicy, RunLog, SystemClock,
     ValveDoorController, acquire_data_dir_lock, resolve_approval_mac_key,
 };
 use monoharness_protocol::{
@@ -152,7 +152,7 @@ async fn boot(seed: impl FnOnce(&mut MemStore) + Send + 'static, with_valve: boo
         data_dir: Some(dir.path().to_path_buf()),
         ..Default::default()
     };
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock".to_owned();
     let secrets = monoharness_reason::ProviderSecrets::default();
     let mac_key = resolve_approval_mac_key(&Default::default());
@@ -754,7 +754,7 @@ async fn config_apply_valve_rule_toggles_hot_reload_live_valve_and_policy_get() 
     let env = boot(|_| {}, true).await;
     std::fs::write(
         env.dir.path().join("monoharness.toml"),
-        "version = 1\n[model]\nprovider = \"scripted\"\nmodel = \"mock\"\n",
+        "version = 1\n[model]\nalias = \"mock\"\n",
     )
     .expect("write initial monoharness.toml");
 
@@ -834,8 +834,7 @@ async fn people_and_links_initiate_verify_unlink_and_owner_only() {
         &cfg_path,
         r#"version = 1
 [model]
-provider = "scripted"
-model = "mock"
+alias = "mock"
 
 [[person]]
 actor_id = "per_alice"

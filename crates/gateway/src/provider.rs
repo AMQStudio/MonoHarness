@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use monoharness_core::{ContextPlan, Input, ModelPurpose, Store};
 use monoharness_protocol::{ActorId, AttachmentHandle, BodyId, EventId, PlaceId, Time};
-use monoharness_reason::model::catalog::{self, Dialect};
+use monoharness_reason::model::registry::{
+    Registry, RegistryHandle, parse_route_model_name, route_model_name,
+};
 use monoharness_reason::model::{MessagePart, MessageRole};
 use monoharness_reason::{
     ActorRenderMeta, AttachmentAccessContext, AttachmentBlobStore, CallOutcome, GenAiDialect,
@@ -23,7 +25,7 @@ use monoharness_reason::{
 use tokio::sync::mpsc;
 
 use crate::clock::{Clock, run_with_clock_timeout};
-use crate::config::{GatewayConfig, ModelProviderKind, PersonMappingConfig};
+use crate::config::{GatewayConfig, PersonMappingConfig};
 use crate::cues::{CueRecorder, spawn_wait_cue_monitor};
 use crate::logging::{DiagnosticSink, LogLevel};
 use crate::runtime::IngressQueue;
@@ -234,92 +236,56 @@ const fn utc_day_of(time: Time) -> u64 {
     time.as_millis() / 86_400_000
 }
 
-/// Builds a unified [`GenAiModelProvider`] for catalog entry `id`: dialect, base URL
-/// (catalog default or `[model.provider_options] base_url`), and key (secrets, then env names;
-/// never another provider's key).
-fn build_catalog_provider(
+/// A registry-backed provider with the registry snapshot it was built from.
+type RegistryProvider = (Arc<dyn ModelProvider>, Arc<Registry>);
+
+/// Builds the registry-driven provider for `config`: one [`GenAiModelProvider`] resolving
+/// endpoint, key, upstream model and wire flags from the live registry on every call.
+/// `Ok(None)` when no `[registry] path` is configured.
+fn build_registry_provider(
     config: &GatewayConfig,
     secrets: &ProviderSecrets,
-    id: &str,
-) -> Result<Arc<dyn ModelProvider>, ProviderInitError> {
-    let entry = catalog::find(id).ok_or_else(|| ProviderInitError {
-        detail: format!("unknown catalog provider '{id}'"),
-    })?;
-    let base = config.model.provider_base_url.as_deref();
-    let effective_base = entry.effective_base_url(base);
-    if effective_base.is_empty() {
-        return Err(ProviderInitError {
-            detail: format!(
-                "provider '{id}' needs [model.provider_options] base_url (no catalog default)"
-            ),
-        });
-    }
-    let key = secrets.api_key_for(entry, |n| std::env::var(n).ok());
-    let dialect = match entry.dialect {
-        Dialect::OpenAiChat => GenAiDialect::OpenAiChat,
-        Dialect::MessagesApi => GenAiDialect::MessagesApi,
-        Dialect::GenerateContentApi => GenAiDialect::GenerateContentApi,
+) -> Result<Option<RegistryProvider>, ProviderInitError> {
+    let Some(registry) =
+        crate::model_registry::load_registry(config, secrets).map_err(|e| ProviderInitError {
+            detail: e.to_string(),
+        })?
+    else {
+        return Ok(None);
     };
-
-    let mut cfg = GenAiModelConfig::new(dialect, effective_base, key);
-    cfg.key_header = entry.key_header.clone();
-    cfg.send_reasoning_body = entry.send_reasoning_body;
-    cfg.omit_output_limit_for_reasoning = entry.omit_output_limit_for_reasoning;
-    cfg.omit_response_format = entry.omit_response_format;
+    let handle = Arc::new(RegistryHandle::new(registry));
+    let mut cfg = GenAiModelConfig::new(GenAiDialect::OpenAiChat, "", None);
     cfg.default_timeout_ms = config.runtime.model_timeout_ms.max(1);
     cfg.max_retries = config.runtime.model_max_retries;
     cfg.output_limits = config.model.output_limits.clone();
     cfg.output_limit_param = config.model.output_limit_param.clone();
-    if entry.dialect == Dialect::OpenAiChat
-        && let Some(param) = &entry.output_limit_param
-        && config.model.output_limit_param == monoharness_reason::DEFAULT_OUTPUT_LIMIT_PARAM
-    {
-        cfg.output_limit_param = param.clone();
-    }
     cfg.profile_name = Some(config.model.model.clone());
-
-    let mut headers: Vec<(String, monoharness_reason::ExtraHeaderValue)> = entry
+    cfg.extra_headers = config
+        .model
         .extra_headers
         .iter()
         .map(|(k, v)| (k.clone(), monoharness_reason::ExtraHeaderValue::parse(v)))
         .collect();
-    for (k, v) in &config.model.extra_headers {
-        if let Some(existing) = headers
-            .iter_mut()
-            .find(|(ek, _)| ek.eq_ignore_ascii_case(k))
-        {
-            *existing = (k.clone(), monoharness_reason::ExtraHeaderValue::parse(v));
-        } else {
-            headers.push((k.clone(), monoharness_reason::ExtraHeaderValue::parse(v)));
-        }
-    }
-    cfg.extra_headers = headers;
-
-    let provider = GenAiModelProvider::new(cfg).map_err(|detail| ProviderInitError { detail })?;
-    Ok(Arc::new(provider))
+    let provider = GenAiModelProvider::with_registry(
+        cfg,
+        Arc::clone(&handle),
+        crate::model_registry::key_lookup(secrets),
+    )
+    .map_err(|detail| ProviderInitError { detail })?;
+    Ok(Some((Arc::new(provider), handle.snapshot())))
 }
 
-/// Builds the configured [`ModelProvider`] (`scripted` or a genai-backed `GenAiModelProvider`).
-///
-/// For `scripted`, an empty [`ScriptedModelProvider`] is returned when callers don't inject one
-/// directly via [`GatewayModelExecutor::with_provider`].
+/// Builds the configured [`ModelProvider`]: the registry-backed provider when `[registry]
+/// path` is set, otherwise an empty [`ScriptedModelProvider`] (tests and lab inject their
+/// own via [`GatewayModelExecutor::with_provider`]).
 pub fn build_provider_from_config(
     config: &GatewayConfig,
     secrets: &ProviderSecrets,
 ) -> Result<Arc<dyn ModelProvider>, ProviderInitError> {
-    match config.model.provider {
-        ModelProviderKind::Scripted => Ok(Arc::new(ScriptedModelProvider::new())),
-        ModelProviderKind::OpenAiCompatible => {
-            if let Some(id) = config.model.catalog_provider.as_deref() {
-                return build_catalog_provider(config, secrets, id);
-            }
-            Err(ProviderInitError {
-                detail: "no model provider configured: pick one with /provider and /model \
-                         (the legacy openai_compatible endpoint was migrated on load)"
-                    .to_owned(),
-            })
-        }
-    }
+    Ok(build_registry_provider(config, secrets)?.map_or_else(
+        || Arc::new(ScriptedModelProvider::new()) as Arc<dyn ModelProvider>,
+        |(p, _)| p,
+    ))
 }
 
 /// Async-safe builder running `reqwest::blocking::Client` construction on `spawn_blocking`
@@ -328,7 +294,7 @@ pub async fn build_provider_from_config_async(
     config: &GatewayConfig,
     secrets: &ProviderSecrets,
 ) -> Result<Arc<dyn ModelProvider>, ProviderInitError> {
-    if config.model.provider == ModelProviderKind::Scripted {
+    if config.registry.path.is_none() {
         return Ok(Arc::new(ScriptedModelProvider::new()));
     }
     let cfg = config.clone();
@@ -340,83 +306,85 @@ pub async fn build_provider_from_config_async(
         })?
 }
 
-/// Provider and model name for the main `[model]` pair, each `[model.purposes.*]`
-/// override, and optional `[model.fallback]` targets. Built from config, swapped live into
-/// a [`LiveModel`] by `config.apply`.
+/// Route set of the main alias and each `[model.purposes.<purpose>]` alias. Every route
+/// carries its own ordered failover list: the remaining routes of the same alias, never
+/// another alias. Built from config, swapped live into a [`LiveModel`] by `config.apply`.
 #[derive(Clone)]
 pub struct ModelRoutes {
     main: RouteSpec,
     purposes: HashMap<ModelPurpose, RouteSpec>,
-    fallback_targets: Vec<RouteSpec>,
     fallback_policy: crate::config::ModelFallbackConfig,
 }
 
-/// Provider, model name and provider label (catalog id) of one route.
+/// Provider, request model name (`alias` or `alias#N`), provider label (registry provider id)
+/// and failover routes of one route.
 #[derive(Clone)]
 struct RouteSpec {
     provider: Arc<dyn ModelProvider>,
     model: String,
     label: String,
+    fallbacks: Vec<RouteSpec>,
 }
 
-/// Label of the main provider: catalog id, else the legacy provider kind.
-fn main_label(config: &GatewayConfig) -> String {
-    config
-        .model
-        .catalog_provider
-        .clone()
-        .unwrap_or_else(|| config.model.provider.as_str().to_owned())
+/// Model alias of a request route name (`alias` or `alias#N`); usage records the alias.
+fn alias_of_route(route_name: &str) -> String {
+    parse_route_model_name(route_name).0.to_owned()
 }
+
+/// Label of a route served by a provider that is not registry-backed (scripted).
+const SCRIPTED_LABEL: &str = "scripted";
 
 impl ModelRoutes {
-    /// Routes where every purpose uses `provider` and the configured main model (unless
-    /// `[model.purposes.<purpose>]` names another model on the same provider).
+    /// Routes where every purpose uses `provider` and the configured main alias (unless
+    /// `[model.purposes.<purpose>]` names another alias).
     #[must_use]
     pub fn single(provider: Arc<dyn ModelProvider>, config: &GatewayConfig) -> Self {
-        let mut purposes = HashMap::new();
-        for (name, p) in &config.model.purposes {
-            if p.catalog_provider.is_none()
-                && let Some(purpose) = purpose_from_name(name)
-            {
-                purposes.insert(
-                    purpose,
-                    RouteSpec {
-                        provider: Arc::clone(&provider),
-                        model: p.model.clone(),
-                        label: main_label(config),
-                    },
-                );
-            }
-        }
+        let route = |model: &str| RouteSpec {
+            provider: Arc::clone(&provider),
+            model: model.to_owned(),
+            label: SCRIPTED_LABEL.to_owned(),
+            fallbacks: Vec::new(),
+        };
+        let purposes = config
+            .model
+            .purposes
+            .iter()
+            .filter_map(|(name, p)| Some((purpose_from_name(name)?, route(&p.model))))
+            .collect();
         Self {
-            main: RouteSpec {
-                provider,
-                model: config.model.model.clone(),
-                label: main_label(config),
-            },
+            main: route(&config.model.model),
             purposes,
-            fallback_targets: Vec::new(),
-            fallback_policy: config.model.fallback.clone(),
+            fallback_policy: config.registry.fallback.clone(),
         }
     }
 
-    /// Attaches ordered fallback `(provider_label, model, provider)` routes and policy.
+    /// Attaches ordered fallback `(provider_label, model, provider)` routes to the main route.
     #[must_use]
     pub fn with_fallback(
         mut self,
         targets: Vec<(String, String, Arc<dyn ModelProvider>)>,
         policy: crate::config::ModelFallbackConfig,
     ) -> Self {
-        self.fallback_targets = targets
+        self.main.fallbacks = targets
             .into_iter()
             .map(|(label, model, provider)| RouteSpec {
                 provider,
                 model,
                 label,
+                fallbacks: Vec::new(),
             })
             .collect();
         self.fallback_policy = policy;
         self
+    }
+
+    /// Request model names of the main route in failover order (`alias`, `alias#1`, ...).
+    #[must_use]
+    pub fn main_route_names(&self) -> Vec<String> {
+        std::iter::once(&self.main)
+            .chain(&self.main.fallbacks)
+            .map(|r| r.model.clone())
+            .collect()
     }
 }
 
@@ -431,60 +399,63 @@ pub fn purpose_from_name(name: &str) -> Option<ModelPurpose> {
     }
 }
 
-/// Builds the main provider (or reuses `main`) and one provider per distinct
-/// `[model.purposes.<purpose>] provider`. Blocking: call from `spawn_blocking`.
+/// Route chain of `alias`: route 0 is primary, the rest are its ordered failover routes.
+fn alias_route(
+    provider: &Arc<dyn ModelProvider>,
+    registry: &Registry,
+    alias: &str,
+) -> Result<RouteSpec, ProviderInitError> {
+    let fail = |detail: String| ProviderInitError { detail };
+    if alias.is_empty() {
+        return Err(fail(
+            "no model alias selected: set [model] alias to an alias of the registry".to_owned(),
+        ));
+    }
+    let def = registry.model(alias).ok_or_else(|| {
+        fail(format!(
+            "unknown model alias '{alias}' (not in the registry)"
+        ))
+    })?;
+    if let Some(message) = &def.retired_message {
+        return Err(fail(format!("model alias '{alias}' is retired: {message}")));
+    }
+    let mut routes = def.routes.iter().enumerate().map(|(idx, r)| RouteSpec {
+        provider: Arc::clone(provider),
+        model: route_model_name(alias, idx),
+        label: r.provider.clone(),
+        fallbacks: Vec::new(),
+    });
+    let mut main = routes
+        .next()
+        .ok_or_else(|| fail(format!("model alias '{alias}' has no routes")))?;
+    main.fallbacks = routes.collect();
+    Ok(main)
+}
+
+/// Builds the main route and one route per `[model.purposes.<purpose>]` alias. With an
+/// injected `main` provider (tests, `monoharness web` before setup) or without a registry the
+/// routes use that provider directly. Blocking: call from `spawn_blocking`.
 pub fn build_model_routes(
     config: &GatewayConfig,
     secrets: &ProviderSecrets,
     main: Option<Arc<dyn ModelProvider>>,
 ) -> Result<ModelRoutes, ProviderInitError> {
-    let main = match main {
-        Some(p) => p,
-        None => build_provider_from_config(config, secrets)?,
-    };
-    let mut routes = ModelRoutes::single(main, config);
-    for (name, p) in &config.model.purposes {
-        let (Some(purpose), Some(id)) = (purpose_from_name(name), p.catalog_provider.as_deref())
-        else {
-            continue;
-        };
-        let mut sub = config.clone();
-        sub.model.model.clone_from(&p.model);
-        sub.model.provider_base_url = None;
-        let provider = build_catalog_provider(&sub, secrets, id)?;
-        routes.purposes.insert(
-            purpose,
-            RouteSpec {
-                provider,
-                model: p.model.clone(),
-                label: id.to_owned(),
-            },
-        );
-    }
-    for target in &config.model.fallback.targets {
-        let Some((prov_raw, model_raw)) = target.split_once(':') else {
-            continue;
-        };
-        let prov = prov_raw.trim();
-        let model = model_raw.trim();
-        if prov.is_empty() || model.is_empty() {
-            continue;
+    if main.is_none()
+        && let Some((provider, registry)) = build_registry_provider(config, secrets)?
+    {
+        let mut routes = ModelRoutes::single(Arc::clone(&provider), config);
+        routes.main = alias_route(&provider, &registry, &config.model.model)?;
+        for (name, p) in &config.model.purposes {
+            if let Some(purpose) = purpose_from_name(name) {
+                routes
+                    .purposes
+                    .insert(purpose, alias_route(&provider, &registry, &p.model)?);
+            }
         }
-        let provider = if prov == "scripted" {
-            Arc::new(ScriptedModelProvider::new()) as Arc<dyn ModelProvider>
-        } else {
-            let mut sub = config.clone();
-            sub.model.model = model.to_owned();
-            sub.model.provider_base_url = None;
-            build_catalog_provider(&sub, secrets, prov)?
-        };
-        routes.fallback_targets.push(RouteSpec {
-            provider,
-            model: model.to_owned(),
-            label: prov.to_owned(),
-        });
+        return Ok(routes);
     }
-    Ok(routes)
+    let provider = main.unwrap_or_else(|| Arc::new(ScriptedModelProvider::new()));
+    Ok(ModelRoutes::single(provider, config))
 }
 
 /// Async-safe [`build_model_routes`] (blocking client construction on `spawn_blocking`).
@@ -507,6 +478,7 @@ struct Route {
     provider: BlockingSafeProvider,
     model: String,
     label: String,
+    fallbacks: Vec<Route>,
 }
 
 #[derive(Clone)]
@@ -514,22 +486,23 @@ struct LiveRoutes {
     main: Route,
     soul_routes: std::collections::BTreeMap<String, LiveRoutes>,
     purposes: HashMap<ModelPurpose, Route>,
-    fallback_targets: Vec<Route>,
     fallback_policy: crate::config::ModelFallbackConfig,
 }
 
 impl LiveRoutes {
     fn from_routes(r: ModelRoutes) -> Self {
-        let wrap = |r: RouteSpec| Route {
-            provider: BlockingSafeProvider(Arc::new(ProviderSlot(Some(r.provider)))),
-            model: r.model,
-            label: r.label,
-        };
+        fn wrap(r: RouteSpec) -> Route {
+            Route {
+                provider: BlockingSafeProvider(Arc::new(ProviderSlot(Some(r.provider)))),
+                model: r.model,
+                label: r.label,
+                fallbacks: r.fallbacks.into_iter().map(wrap).collect(),
+            }
+        }
         Self {
             main: wrap(r.main),
             purposes: r.purposes.into_iter().map(|(k, v)| (k, wrap(v))).collect(),
             soul_routes: std::collections::BTreeMap::new(),
-            fallback_targets: r.fallback_targets.into_iter().map(wrap).collect(),
             fallback_policy: r.fallback_policy,
         }
     }
@@ -2472,13 +2445,9 @@ impl GatewayModelExecutor {
         }
         let timeout_ms = req.timeout_ms.max(1);
         let routes = self.live.snapshot();
-        let (route, fallback_targets, fallback_policy) = match soul_id.as_deref() {
+        let (route, fallback_policy) = match soul_id.as_deref() {
             Some(s) if s != crate::souls::DEFAULT_SOUL_ID => match routes.soul_routes.get(s) {
-                Some(lr) => (
-                    lr.route(purpose).clone(),
-                    lr.fallback_targets.clone(),
-                    lr.fallback_policy.clone(),
-                ),
+                Some(lr) => (lr.route(purpose).clone(), lr.fallback_policy.clone()),
                 None => {
                     self.diagnostics.log(
                         self.clock.now(),
@@ -2496,7 +2465,6 @@ impl GatewayModelExecutor {
             },
             _ => (
                 routes.route(purpose).clone(),
-                routes.fallback_targets.clone(),
                 routes.fallback_policy.clone(),
             ),
         };
@@ -2509,6 +2477,7 @@ impl GatewayModelExecutor {
         let provider_name = provider_ref.provider_name().to_owned();
         let started_at = self.clock.now();
         let used_route_label = route.label.clone();
+        let fallback_targets = route.fallbacks.clone();
 
         let wait_place =
             self.wait_places.lock().ok().and_then(|mut map| {
@@ -2615,7 +2584,7 @@ impl GatewayModelExecutor {
                 );
                 WorkerOutcome {
                     used_provider_label: route.label,
-                    used_model: model_for_worker,
+                    used_model: alias_of_route(&model_for_worker),
                     first_failure_reason: repair_reason,
                     result: outcome,
                 }
@@ -3669,7 +3638,7 @@ fn execute_with_failover(
                     }
                     return WorkerOutcome {
                         used_provider_label: cand_route.label.clone(),
-                        used_model: cand_route.model.clone(),
+                        used_model: alias_of_route(&cand_route.model),
                         first_failure_reason: repair_reason,
                         result: Ok(success),
                     };
@@ -3678,7 +3647,7 @@ fn execute_with_failover(
                     if !CircuitBreakerRegistry::is_transient_failure(failure.class) {
                         return WorkerOutcome {
                             used_provider_label: cand_route.label.clone(),
-                            used_model: cand_route.model.clone(),
+                            used_model: alias_of_route(&cand_route.model),
                             first_failure_reason: repair_reason,
                             result: Err(failure),
                         };
@@ -3705,7 +3674,7 @@ fn execute_with_failover(
                     }
                     last_failure = Some(WorkerOutcome {
                         used_provider_label: cand_route.label.clone(),
-                        used_model: cand_route.model.clone(),
+                        used_model: alias_of_route(&cand_route.model),
                         first_failure_reason: repair_reason,
                         result: Err(failure),
                     });
@@ -3746,7 +3715,7 @@ fn execute_with_failover(
         };
         WorkerOutcome {
             used_provider_label: primary_route.label.clone(),
-            used_model: primary_route.model.clone(),
+            used_model: alias_of_route(&primary_route.model),
             first_failure_reason: None,
             result: Err(ModelCallFailure {
                 class: ProviderFailureClass::Server,
@@ -4416,7 +4385,6 @@ mod tests {
             ],
         ));
         let mut cfg = GatewayConfig::default();
-        cfg.model.catalog_provider = Some("openai".to_owned());
         cfg.model.model = "gpt-4o".to_owned();
         let routes = ModelRoutes::single(Arc::clone(&provider) as Arc<dyn ModelProvider>, &cfg);
         let exec = GatewayModelExecutor::with_routes(
@@ -4745,10 +4713,8 @@ mod tests {
         ));
 
         let mut cfg = GatewayConfig::default();
-        cfg.model.catalog_provider = Some("openai".to_owned());
         cfg.model.model = "gpt-4o".to_owned();
-        cfg.model.fallback = crate::config::ModelFallbackConfig {
-            targets: vec!["backup-provider:model-backup".to_owned()],
+        cfg.registry.fallback = crate::config::ModelFallbackConfig {
             failure_threshold: 2,
             cooldown_secs: 60,
             backoff_base_ms: 0,
@@ -4761,7 +4727,7 @@ mod tests {
                     "model-backup".to_owned(),
                     Arc::clone(&fallback) as Arc<dyn ModelProvider>,
                 )],
-                cfg.model.fallback.clone(),
+                cfg.registry.fallback.clone(),
             );
         let exec = GatewayModelExecutor::with_routes(
             routes,
@@ -4781,7 +4747,7 @@ mod tests {
             .expect("call 1 result");
         assert!(matches!(out1, Input::ModelResult { .. }), "{out1:?}");
         assert_eq!(
-            exec.circuit_breakers().state("openai", "gpt-4o"),
+            exec.circuit_breakers().state("scripted", "gpt-4o"),
             CircuitState::Open {
                 opened_at: Time::from_millis(10_000)
             }
@@ -4814,12 +4780,12 @@ mod tests {
             .expect("call 3 result");
         assert!(matches!(out3, Input::ModelResult { .. }), "{out3:?}");
         assert_eq!(
-            exec.circuit_breakers().state("openai", "gpt-4o"),
+            exec.circuit_breakers().state("scripted", "gpt-4o"),
             CircuitState::Closed
         );
         assert_eq!(primary.call_models().len(), 3);
         let u3 = usage_rx.recv().await.expect("usage 3");
-        assert_eq!(u3.provider, "openai");
+        assert_eq!(u3.provider, "scripted");
         assert_eq!(u3.model, "gpt-4o");
 
         let msgs: Vec<String> = diagnostics
@@ -4857,10 +4823,8 @@ mod tests {
         ));
 
         let mut cfg = GatewayConfig::default();
-        cfg.model.catalog_provider = Some("openai".to_owned());
         cfg.model.model = "gpt-4o".to_owned();
-        cfg.model.fallback = crate::config::ModelFallbackConfig {
-            targets: vec!["backup-provider:model-backup".to_owned()],
+        cfg.registry.fallback = crate::config::ModelFallbackConfig {
             failure_threshold: 1,
             cooldown_secs: 60,
             backoff_base_ms: 0,
@@ -4873,7 +4837,7 @@ mod tests {
                     "model-backup".to_owned(),
                     Arc::clone(&fallback) as Arc<dyn ModelProvider>,
                 )],
-                cfg.model.fallback.clone(),
+                cfg.registry.fallback.clone(),
             );
         let exec = GatewayModelExecutor::with_routes(
             routes,
@@ -4899,7 +4863,7 @@ mod tests {
             "fallback must NOT be invoked on non-transient Authentication errors"
         );
         assert_eq!(
-            exec.circuit_breakers().state("openai", "gpt-4o"),
+            exec.circuit_breakers().state("scripted", "gpt-4o"),
             CircuitState::Closed
         );
     }
@@ -5015,10 +4979,8 @@ mod tests {
                 [ok_outcome("backup-provider", "model-backup", 50)],
             ));
             let mut cfg = GatewayConfig::default();
-            cfg.model.catalog_provider = Some("openai".to_owned());
             cfg.model.model = "gpt-4o".to_owned();
-            cfg.model.fallback = crate::config::ModelFallbackConfig {
-                targets: vec!["backup-provider:model-backup".to_owned()],
+            cfg.registry.fallback = crate::config::ModelFallbackConfig {
                 failure_threshold: 1,
                 cooldown_secs: 60,
                 backoff_base_ms: 0,
@@ -5031,7 +4993,7 @@ mod tests {
                         "model-backup".to_owned(),
                         Arc::clone(&fallback) as Arc<dyn ModelProvider>,
                     )],
-                    cfg.model.fallback.clone(),
+                    cfg.registry.fallback.clone(),
                 );
             let exec = GatewayModelExecutor::with_routes(
                 routes,
@@ -5052,7 +5014,7 @@ mod tests {
                 );
                 assert_eq!(fallback.call_models().len(), 1, "{class:?} fallback calls");
                 assert_eq!(
-                    exec.circuit_breakers().state("openai", "gpt-4o"),
+                    exec.circuit_breakers().state("scripted", "gpt-4o"),
                     CircuitState::Open {
                         opened_at: Time::from_millis(7_000)
                     },
@@ -5069,7 +5031,7 @@ mod tests {
                     "{class:?} must not invoke fallback"
                 );
                 assert_eq!(
-                    exec.circuit_breakers().state("openai", "gpt-4o"),
+                    exec.circuit_breakers().state("scripted", "gpt-4o"),
                     CircuitState::Closed,
                     "{class:?} must not trip the circuit"
                 );
@@ -5077,67 +5039,93 @@ mod tests {
         }
     }
     #[test]
-    fn model_fallback_toml_parses_and_exposes_config_schema() {
+    fn registry_fallback_toml_parses_and_exposes_config_schema() {
         let toml = r#"
 version = 1
 
 [model]
-provider = "openai"
-model = "gpt-5.2"
+alias = "alias-a"
 
-[model.fallback]
-targets = ["openai:model-b", "groq:model-c"]
+[registry]
+path = "models.toml"
+
+[registry.fallback]
 failure_threshold = 4
 cooldown_secs = 45
 backoff_base_ms = 250
 max_retries = 3
 "#;
-        let cfg = crate::config::parse_config_str(
-            toml,
-            Path::new("monoharness.toml"),
-            Path::new("secrets.toml"),
-        )
-        .expect("valid fallback config parses");
+        let parse = |raw: &str| {
+            crate::config::parse_config_str(
+                raw,
+                Path::new("/etc/mono/monoharness.toml"),
+                Path::new("secrets.toml"),
+            )
+        };
+        let cfg = parse(toml).expect("valid registry config parses");
         assert_eq!(
-            cfg.model.fallback.targets,
-            vec!["openai:model-b".to_owned(), "groq:model-c".to_owned(),]
+            cfg.registry.path.as_deref(),
+            Some(Path::new("/etc/mono/models.toml"))
         );
-        assert_eq!(cfg.model.fallback.failure_threshold, 4);
-        assert_eq!(cfg.model.fallback.cooldown_secs, 45);
-        assert_eq!(cfg.model.fallback.backoff_base_ms, 250);
-        assert_eq!(cfg.model.fallback.max_retries, 3);
+        assert_eq!(cfg.registry.fallback.failure_threshold, 4);
+        assert_eq!(cfg.registry.fallback.cooldown_secs, 45);
+        assert_eq!(cfg.registry.fallback.backoff_base_ms, 250);
+        assert_eq!(cfg.registry.fallback.max_retries, 3);
 
         let tree = cfg.to_json_tree();
         assert_eq!(
-            crate::config_schema::json_value_at_key(&tree, "model.fallback.failure_threshold"),
+            crate::config_schema::json_value_at_key(&tree, "registry.fallback.failure_threshold"),
             Some(&serde_json::json!(4))
         );
         for key in [
-            "model.fallback.targets",
-            "model.fallback.failure_threshold",
-            "model.fallback.cooldown_secs",
-            "model.fallback.backoff_base_ms",
-            "model.fallback.max_retries",
+            "registry.path",
+            "registry.fallback.failure_threshold",
+            "registry.fallback.cooldown_secs",
+            "registry.fallback.backoff_base_ms",
+            "registry.fallback.max_retries",
+            "model.alias",
         ] {
             let desc = crate::config_schema::find_setting(key)
                 .unwrap_or_else(|| panic!("missing ConfigSchema descriptor for {key}"));
             assert_eq!(desc.section, "model");
         }
+        assert!(parse("version = 1\n[registry.fallback]\nfailure_threshold = 0\n").is_err());
+    }
 
-        // Invalid target format and out-of-range thresholds are rejected cleanly.
-        let bad_target = crate::config::parse_config_str(
-            "version = 1\n[model.fallback]\ntargets = [\"missing-colon\"]\n",
-            Path::new("monoharness.toml"),
-            Path::new("secrets.toml"),
-        );
-        assert!(bad_target.is_err());
-
-        let bad_threshold = crate::config::parse_config_str(
-            "version = 1\n[model.fallback]\nfailure_threshold = 0\n",
-            Path::new("monoharness.toml"),
-            Path::new("secrets.toml"),
-        );
-        assert!(bad_threshold.is_err());
+    #[test]
+    fn legacy_model_and_provider_keys_are_rejected_with_a_pointer() {
+        for (raw, key) in [
+            ("[model]\nprovider = \"x\"\n", "model.provider"),
+            ("[model]\nmodel = \"x\"\n", "model.model"),
+            (
+                "[model.provider_options]\nbase_url = \"http://x\"\n",
+                "model.provider_options",
+            ),
+            ("[model.fallback]\ntargets = [\"a:b\"]\n", "model.fallback"),
+            (
+                "[model.purposes.reason]\nmodel = \"x\"\n",
+                "model.purposes.reason.model",
+            ),
+            (
+                "[models.preferences.\"a/b\"]\nenabled_in_selector = false\n",
+                "models",
+            ),
+            (
+                "[providers.custom.local]\nbase_url = \"http://x\"\n",
+                "providers",
+            ),
+        ] {
+            let err = crate::config::parse_config_str(
+                &format!("version = 1\n{raw}"),
+                Path::new("monoharness.toml"),
+                Path::new("secrets.toml"),
+            )
+            .expect_err(key);
+            assert!(
+                matches!(&err, crate::config::ConfigError::RemovedKey { key: k, .. } if k == key),
+                "{key}: {err}"
+            );
+        }
     }
 
     #[tokio::test]

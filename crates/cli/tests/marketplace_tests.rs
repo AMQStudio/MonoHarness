@@ -29,7 +29,7 @@ fn write_config(dir: &Path) -> PathBuf {
     let data_dir = dir.join("data");
     fs::create_dir_all(&data_dir).expect("mkdir data");
     let content = format!(
-        "# Top-level operator comment\nversion = 1\ndata_dir = \"{}\"\n\n# Soul configuration\n[soul]\nname = \"MarketplaceTest\"\nseed = 7\n\n[model]\nprovider = \"scripted\"\nmodel = \"scripted-test\"\ndaily_token_budget = 10000\n\n[valve]\nmode = \"enforcing\"\nmax_chain_wakes = 8\n",
+        "# Top-level operator comment\nversion = 1\ndata_dir = \"{}\"\n\n# Soul configuration\n[soul]\nname = \"MarketplaceTest\"\nseed = 7\n\n[model]\nalias = \"scripted-test\"\ndaily_token_budget = 10000\n\n[valve]\nmode = \"enforcing\"\nmax_chain_wakes = 8\n",
         data_dir.display()
     );
     fs::write(&cfg_path, content).expect("write monoharness.toml");

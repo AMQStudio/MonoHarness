@@ -10,7 +10,7 @@ use monoharness_core::{
 };
 use monoharness_gateway::{
     CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayRuntime, GatewaySeams,
-    ModelProviderKind, PreviewEnd, PreviewEvent, VirtualClock,
+    PreviewEnd, PreviewEvent, VirtualClock,
 };
 use monoharness_protocol::{
     ActionExecuteParams, ActorId, Audience, OpaquePayload, Percept, PlaceId, Time,
@@ -80,7 +80,7 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
     let clock = Arc::new(VirtualClock::new(Time::from_millis(t0)));
     let secrets = ProviderSecrets::default();
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock".to_owned();
     let data_dir = tempfile::Builder::new()
         .prefix("pv-run-")
@@ -326,7 +326,7 @@ async fn stack(provider: Arc<ScriptedModelProvider>) -> Stack {
         .expect("tempdir");
     let secrets = ProviderSecrets::default();
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock".to_owned();
     write_reasoning_discovery_cache(dir.path());
     cfg.data_dir = Some(dir.path().to_path_buf());

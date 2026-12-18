@@ -74,9 +74,33 @@ Model registry (`model-alias-provider-registry`):
 - **New `models.toml` registry** (`docs/model-registry.md`, `models.example.toml`): immutable model
   aliases, ordered routes, per-provider behavior flags, `models.lock` identity guard and
   `monoharness registry check`. The registry reader, validation, atomic reload and genai
-  `ServiceTargetResolver` are in `monoharness-reason`; **the gateway still reads the legacy
-  `[providers.custom.*]`, `[model] provider/name`, `[model.fallback].targets` and
-  `[models.preferences]` keys until the cutover lands** (see the change's `tasks.md`).
+  `ServiceTargetResolver` are in `monoharness-reason`.
+- **Gateway cutover: the registry is the single source of providers and models.** `[registry]
+  path` (relative to `monoharness.toml`) names the `models.toml`; `[model] alias` (and
+  `[model.purposes.<purpose>] alias`) select an alias; failover policy moved to
+  `[registry.fallback]` (`failure_threshold`, `cooldown_secs`, `backoff_base_ms`, `max_retries`).
+  Failover only happens between the ordered routes of the same alias, and usage records the alias
+  (never the upstream id) with the provider that served the call. There is no migration: the
+  legacy keys are rejected at load with a `config key ... was removed` error. **Removed:**
+  `[providers.custom.*]`, `[providers]` (`enabled`, per-provider `managed`/`display_name`),
+  `[model] provider`, `[model] model`, `[model.provider_options]`, `[model.fallback]` (including
+  `targets`), `[models.preferences]` / `[model.preferences]` and `ModelPreference`,
+  `[model.purposes.<purpose>] provider|model`, `[model.prices."<provider>/<model>"]` (now keyed by
+  alias), the legacy `openai_compatible` endpoint/key migration (`LegacyMigration`), and
+  `ModelProviderKind`. Without `[registry] path` the gateway serves only an injected (scripted)
+  provider and `serve` refuses to start. Souls pin `model.alias` (or a bare alias string); upstream
+  ids (`vendor/model:tag`) are rejected. The admin/web provider and model surface changed:
+  `GET /api/models` returns aliases (`alias`, `display_name`, `efforts`, `supports_reasoning`,
+  `floating`, `retired`, `retired_message`, `current`) and never upstream ids or routes;
+  `GET /api/providers` lists the registry providers with key state; `POST /api/providers/{id}/secret`
+  only accepts registry providers. Removed: `POST /api/providers/custom`, `PUT|DELETE
+  /api/providers/{id}`, `/api/providers/{id}/toggle|test|models`, `/api/models/preferences`, the
+  `models.discover` and `providers.test` admin methods, `soul create --provider`, and the setup
+  `provider` pin (setup now takes `alias`). `model.model` in the Valve non-sensitive key list is
+  now `model.alias`; `registry.path` is security sensitive.
+- **Fix:** extra and conversation headers (`[model.extra_headers]`) were dropped for keyless
+  registry routes (genai replaces all headers when an `AuthData::RequestOverride` is used); the
+  resolver now reads the per-request headers from the executing task.
 
 ### Added
 

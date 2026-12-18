@@ -13,7 +13,7 @@ use monoharness_core::{
 use monoharness_gateway::{
     AsyncGatewayHook, Clock, ConfigError, CueRecorder, DiagnosticSink, DoorsAdapter, GatewayConfig,
     GatewayError, GatewayOptions, GatewayRuntime, GatewaySeams, IngressQueue, LifecycleCueKind,
-    ModelProviderKind, SecretsLoadError, VirtualClock, extract_cli_config_arg, load_config_file,
+    SecretsLoadError, VirtualClock, extract_cli_config_arg, load_config_file,
     load_or_init_gateway_env, parse_config_str, resolve_paths_with, update_config_with_backup,
 };
 use monoharness_protocol::{
@@ -43,9 +43,9 @@ fn make_percept(actor: &str, place: &str, audience: &[&str], ts_ms: u64, body: &
     p
 }
 
-fn default_test_config(provider: ModelProviderKind) -> GatewayConfig {
+fn default_test_config() -> GatewayConfig {
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = provider;
+
     cfg.model.model = "mock-gpt".to_owned();
     cfg.runtime.action_timeout_ms = 500;
     cfg.runtime.hook_timeout_ms = 200;
@@ -393,7 +393,7 @@ where
 async fn same_thread_core_ownership_serializes_concurrent_submissions() {
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let secrets = ProviderSecrets::default();
-    let cfg = default_test_config(ModelProviderKind::Scripted);
+    let cfg = default_test_config();
     let doors = ConcurrencyGuardDoors::default();
     let max_seen = Arc::clone(&doors.max_seen);
     let door_calls = Arc::clone(&doors.calls);
@@ -459,7 +459,7 @@ async fn next_due_timer_fires_tick_and_noop_tick_records_nothing() {
     let t0 = 1_000_000_u64;
     let clock = Arc::new(VirtualClock::new(Time::from_millis(t0)));
     let secrets = ProviderSecrets::default();
-    let cfg = default_test_config(ModelProviderKind::Scripted);
+    let cfg = default_test_config();
 
     let expect_reply = json!({
         "protocol_version": { "major": 1, "minor": 0 },
@@ -596,7 +596,7 @@ async fn crash_and_timeout_settle_once_as_unknown_while_sibling_runs_and_late_re
     let t0 = 1_000_000_u64;
     let clock = Arc::new(VirtualClock::new(Time::from_millis(t0)));
     let secrets = ProviderSecrets::default();
-    let mut cfg = default_test_config(ModelProviderKind::Scripted);
+    let mut cfg = default_test_config();
     cfg.runtime.action_timeout_ms = 500;
 
     // Reply 1: act on place:crash (body crashes mid-action)
@@ -928,7 +928,7 @@ impl ModelProvider for BlockingModelProvider {
 async fn slow_model_call_does_not_block_percept_ingress() {
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let secrets = ProviderSecrets::default();
-    let cfg = default_test_config(ModelProviderKind::Scripted);
+    let cfg = default_test_config();
 
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
@@ -1080,11 +1080,11 @@ fn config_first_run_precedence_version_range_and_inline_secret_checks() {
     let sec_path = tmp.path().join("secrets.toml");
     std::fs::write(
         &cfg_path,
-        "# user comment\nversion = 1\nfuture_unknown_flag = true\n\n[model]\nprovider = \"scripted\"\nmodel = \"mock-1\"\n",
+        "# user comment\nversion = 1\nfuture_unknown_flag = true\n\n[model]\nalias = \"mock-1\"\n",
     )
     .unwrap();
     let parsed = load_config_file(&cfg_path, &sec_path).expect("unknown keys tolerated");
-    assert_eq!(parsed.model.provider, ModelProviderKind::Scripted);
+    assert_eq!(parsed.model.model, "mock-1");
 
     update_config_with_backup(&cfg_path, &sec_path, |doc| {
         doc["soul"]["name"] = toml_edit::value("UpdatedSoul");
@@ -1121,7 +1121,7 @@ fn config_first_run_precedence_version_range_and_inline_secret_checks() {
 
     // 6. Inline key in monoharness.toml aborts startup and names where secrets belong.
     let inline_err = parse_config_str(
-        "version = 1\n[model]\nprovider = \"openai_compatible\"\napi_key = \"sk-canary-inline-00001\"\n",
+        "version = 1\n[model]\nalias = \"m\"\napi_key = \"sk-canary-inline-00001\"\n",
         &cfg_path,
         &sec_path,
     )
@@ -1146,7 +1146,7 @@ async fn mock_http_provider_sends_store_false_tracks_usage_and_redacts_canary_on
 
     std::fs::write(
         &cfg_path,
-        "version = 1\n[runtime]\nmodel_max_retries = 0\n[model]\nprovider = \"openai_compatible\"\nmodel = \"mock-gpt\"\ndaily_token_budget = 1000\n",
+        "version = 1\n[runtime]\nmodel_max_retries = 0\n[registry]\npath = \"models.toml\"\n[model]\nalias = \"mock-gpt\"\ndaily_token_budget = 1000\n",
     )
     .unwrap();
 
@@ -1202,7 +1202,14 @@ async fn mock_http_provider_sends_store_false_tracks_usage_and_redacts_canary_on
 
     std::fs::write(
         &sec_path,
-        format!("[model]\napi_key = \"{canary}\"\nendpoint = \"{endpoint}\"\n"),
+        format!("[providers.mock]\napi_key = \"{canary}\"\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("models.toml"),
+        format!(
+            "schema = 1\n[providers.mock]\ndialect = \"openai_chat\"\nbase_url = \"{endpoint}/v1\"\napi_key_env = \"MONO_TEST_MOCK_KEY\"\nnested_reasoning = false\nresponse_format = true\nnamed_tool_choice = false\nparallel_tool_calls = false\nretry = {{ max_retries = 0, backoff_base_ms = 0, honor_x_should_retry = true, honor_retry_after = true }}\n[models.mock-gpt]\ndisplay_name = \"Mock\"\nroutes = [{{ provider = \"mock\", model = \"mock-gpt\" }}]\n"
+        ),
     )
     .unwrap();
 
@@ -1324,7 +1331,7 @@ async fn scripted_provider_drives_full_loop_offline_via_body() {
     let t0 = 2_000_000_u64;
     let clock = Arc::new(VirtualClock::new(Time::from_millis(t0)));
     let secrets = ProviderSecrets::default();
-    let cfg = default_test_config(ModelProviderKind::Scripted);
+    let cfg = default_test_config();
 
     let act_reply = json!({
         "protocol_version": { "major": 1, "minor": 0 },
@@ -1571,7 +1578,7 @@ async fn hanging_hook_times_out_under_hook_timeout_ms_without_stalling_loop() {
     let t0 = 5_000_000_u64;
     let clock = Arc::new(VirtualClock::new(Time::from_millis(t0)));
     let secrets = ProviderSecrets::default();
-    let mut cfg = default_test_config(ModelProviderKind::Scripted);
+    let mut cfg = default_test_config();
     cfg.runtime.hook_timeout_ms = 250;
 
     let diagnostics = DiagnosticSink::new(&secrets);
@@ -1653,7 +1660,7 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
     let cfg_path = dir.path().join("monoharness.toml");
     let secrets_path = dir.path().join("secrets.toml");
     let toml = format!(
-        "version = 1\n\n[soul]\nname = \"MonoTest\"\nseed = 1\ncore_config = \"{}\"\n\n[model]\nprovider = \"scripted\"\nmodel = \"scripted-test\"\ndaily_token_budget = 10000\n",
+        "version = 1\n\n[soul]\nname = \"MonoTest\"\nseed = 1\ncore_config = \"{}\"\n\n[model]\nalias = \"scripted-test\"\ndaily_token_budget = 10000\n",
         valid_cfg_path.display(),
     );
     let parsed_cfg = monoharness_gateway::parse_config_str(&toml, &cfg_path, &secrets_path)
@@ -1692,7 +1699,7 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
     rt.shutdown().await;
 
     // Missing core_config path fails start-up naming the path.
-    let mut bad_cfg = default_test_config(ModelProviderKind::Scripted);
+    let mut bad_cfg = default_test_config();
     let missing_path = dir.path().join("missing_core_cfg.json");
     bad_cfg.soul.core_config = Some(missing_path);
     let err_missing = match GatewayRuntime::start_with_configured_core(
@@ -1727,7 +1734,7 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
         r#"{ "format_version": 1, "unknown_gw_key": 0.4 }"#,
     )
     .unwrap();
-    let mut unknown_cfg = default_test_config(ModelProviderKind::Scripted);
+    let mut unknown_cfg = default_test_config();
     unknown_cfg.soul.core_config = Some(unknown_path);
     let err_unknown = match GatewayRuntime::start_with_configured_core(
         unknown_cfg,
@@ -1761,7 +1768,7 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
         r#"{ "format_version": 1, "max_wait_ms": 0.0 }"#,
     )
     .unwrap();
-    let mut range_cfg = default_test_config(ModelProviderKind::Scripted);
+    let mut range_cfg = default_test_config();
     range_cfg.soul.core_config = Some(range_path);
     let err_range = match GatewayRuntime::start_with_configured_core(
         range_cfg,
@@ -1795,8 +1802,7 @@ fn gateway_config_validates_protocol_headers_and_default_output_limits() {
         r#"
 version = 1
 [model]
-provider = "openai_compatible"
-model = "neutral-model"
+alias = "neutral-model"
 "#,
         std::path::Path::new("monoharness.toml"),
         std::path::Path::new("."),
@@ -1900,14 +1906,12 @@ async fn gateway_sends_configured_headers_and_per_purpose_limits_via_mock_provid
         }
     });
 
-    let cfg_text = format!(
-        r#"
+    let cfg_text = r#"
 version = 1
-[providers.custom.mock-gw]
-base_url = "http://{addr}/v1"
+[registry]
+path = "models.toml"
 [model]
-provider = "mock-gw"
-model = "neutral-model"
+alias = "neutral-model"
 output_limit_param = "max_output_tokens"
 
 [model.output_limits]
@@ -1916,17 +1920,23 @@ classify = 1024
 consolidate = 8192
 
 [model.extra_headers]
-x-conv-id = "{{conversation_id}}"
+x-conv-id = "{conversation_id}"
 x-static-hdr = "secret-gw-hdr-val"
-"#
-    );
+"#;
+    let reg_dir = TempDir::new().expect("tempdir");
+    std::fs::write(
+        reg_dir.path().join("models.toml"),
+        format!(
+            "schema = 1\n[providers.mock-gw]\ndialect = \"openai_chat\"\nbase_url = \"http://{addr}/v1\"\nkeyless = true\nnested_reasoning = false\nresponse_format = true\nnamed_tool_choice = false\nparallel_tool_calls = false\noutput_limit_param = \"max_output_tokens\"\nretry = {{ max_retries = 0, backoff_base_ms = 0, honor_x_should_retry = true, honor_retry_after = true }}\n[models.neutral-model]\ndisplay_name = \"Neutral\"\nroutes = [{{ provider = \"mock-gw\", model = \"neutral-model\" }}]\n"
+        ),
+    )
+    .unwrap();
     let cfg = monoharness_gateway::parse_config_str(
-        &cfg_text,
-        std::path::Path::new("monoharness.toml"),
+        cfg_text,
+        &reg_dir.path().join("monoharness.toml"),
         std::path::Path::new("."),
     )
     .expect("valid config");
-
     let secrets = ProviderSecrets::default();
     let provider = build_provider_from_config_async(&cfg, &secrets)
         .await
@@ -1975,7 +1985,7 @@ x-static-hdr = "secret-gw-hdr-val"
                     .strip_prefix(&format!("{name}:"))
                     .map(|v| v.trim().to_owned())
             })
-            .expect("header present")
+            .unwrap_or_else(|| panic!("header {name} present in {hdrs}"))
     };
     let alpha_1 = extract_hdr(&reqs[0].0, "x-conv-id");
     let alpha_2 = extract_hdr(&reqs[1].0, "x-conv-id");
@@ -2048,7 +2058,7 @@ fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once(
             .to_string(),
         )]));
 
-        let cfg = default_test_config(ModelProviderKind::Scripted);
+        let cfg = default_test_config();
         let core_cfg = CoreConfig {
             seed: 21,
             ..CoreConfig::default()
@@ -2271,7 +2281,7 @@ fn waist2_attested_oob_body_approval_resolve_deny_and_restart_replay() {
             .to_string(),
         )]));
 
-        let cfg = default_test_config(ModelProviderKind::Scripted);
+        let cfg = default_test_config();
         let core_cfg = CoreConfig {
             seed: 29,
             ..CoreConfig::default()
@@ -2465,7 +2475,7 @@ fn schema_repair_retry_recovers_wrong_act_kind_once_and_stops_after_two_failures
         total_tokens: 26,
     };
 
-    let cfg = default_test_config(ModelProviderKind::Scripted);
+    let cfg = default_test_config();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -2585,7 +2595,7 @@ fn schema_repair_retry_recovers_plain_text_once_and_fails_loudly_after_two_plain
     use monoharness_protocol::EventId;
     use monoharness_reason::{MessagePart, ModelRequest, TokenUsage};
 
-    let mut cfg = default_test_config(ModelProviderKind::Scripted);
+    let mut cfg = default_test_config();
     cfg.runtime.model_timeout_ms = 10_000;
 
     let valid_speak = r#"{"protocol_version":{"major":1,"minor":0},"acts":[{"act":"act","capability_id":"chat.speak","places":["tg:dm:1"],"people":[],"payload":"801, 802, 803","motivation":4,"confidence_0_20":18,"used_ids":[],"expected":null,"domain":null}]}"#.to_owned();
@@ -2734,7 +2744,7 @@ fn schema_repair_retry_recovers_plain_text_once_and_fails_loudly_after_two_plain
 #[tokio::test]
 async fn config_loaded_carries_configured_daily_token_budget() {
     let parsed_cfg = parse_config_str(
-        "version = 1\n[model]\nprovider = \"scripted\"\nmodel = \"m\"\ndaily_token_budget = 2000000\n",
+        "version = 1\n[model]\nalias = \"m\"\ndaily_token_budget = 2000000\n",
         Path::new("monoharness.toml"),
         Path::new("."),
     )
@@ -2798,7 +2808,7 @@ fn runtime_model_max_retries_defaults_to_two_and_wires_to_both_dialects() {
         .is_err()
     );
 
-    // Verify gateway wires model_max_retries to both openai_chat and generate_content_api.
+    // Verify the registry retry policy retries 503 on both openai_chat and generate_content_api.
     let spawn_one_503_then_200 = |ok_body: String| {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::net::TcpListener;
@@ -2853,10 +2863,23 @@ fn runtime_model_max_retries_defaults_to_two_and_wires_to_both_dialects() {
     })
     .to_string();
     let (oa_url, oa_hits, oa_srv) = spawn_one_503_then_200(oa_ok);
-    let oa_toml = format!(
-        "version = 1\n[providers.custom.local_oa]\nbase_url = \"{oa_url}/v1\"\ndialect = \"openai_chat\"\nkeyless = true\n[model]\nprovider = \"local_oa\"\nmodel = \"m\"\n"
-    );
-    let oa_cfg = parse_config_str(&oa_toml, Path::new("m.toml"), Path::new("s.toml")).unwrap();
+    let reg_dir = tempfile::tempdir().expect("tempdir");
+    let registry_cfg = |id: &str, dialect: &str, base: &str| {
+        std::fs::write(
+            reg_dir.path().join("models.toml"),
+            format!(
+                "schema = 1\n[providers.{id}]\ndialect = \"{dialect}\"\nbase_url = \"{base}\"\nkeyless = true\nnested_reasoning = false\nresponse_format = true\nnamed_tool_choice = false\nparallel_tool_calls = false\nretry = {{ max_retries = 2, backoff_base_ms = 0, honor_x_should_retry = true, honor_retry_after = true }}\n[models.m]\ndisplay_name = \"M\"\nroutes = [{{ provider = \"{id}\", model = \"m\" }}]\n"
+            ),
+        )
+        .unwrap();
+        parse_config_str(
+            "version = 1\n[registry]\npath = \"models.toml\"\n[model]\nalias = \"m\"\n",
+            &reg_dir.path().join("monoharness.toml"),
+            Path::new("s.toml"),
+        )
+        .unwrap()
+    };
+    let oa_cfg = registry_cfg("local_oa", "openai_chat", &format!("{oa_url}/v1"));
     assert_eq!(oa_cfg.runtime.model_max_retries, 2);
     let oa_provider = build_provider_from_config(&oa_cfg, &ProviderSecrets::default()).unwrap();
     let req = ModelRequest::text(
@@ -2877,10 +2900,11 @@ fn runtime_model_max_retries_defaults_to_two_and_wires_to_both_dialects() {
     })
     .to_string();
     let (gc_url, gc_hits, gc_srv) = spawn_one_503_then_200(gc_ok);
-    let gc_toml = format!(
-        "version = 1\n[providers.custom.local_gc]\nbase_url = \"{gc_url}/v1beta\"\ndialect = \"generate_content_api\"\nkeyless = true\n[model]\nprovider = \"local_gc\"\nmodel = \"m\"\n"
+    let gc_cfg = registry_cfg(
+        "local_gc",
+        "generate_content_api",
+        &format!("{gc_url}/v1beta"),
     );
-    let gc_cfg = parse_config_str(&gc_toml, Path::new("m.toml"), Path::new("s.toml")).unwrap();
     let gc_provider = build_provider_from_config(&gc_cfg, &ProviderSecrets::default()).unwrap();
     gc_provider
         .invoke(&req)

@@ -8,7 +8,7 @@ use std::time::Duration;
 use monoharness_core::{CoreConfig, EventDetail, EventKind, MemStore, NoopDoors};
 use monoharness_gateway::{
     Clock, CueRecorder, DiagnosticSink, EmbedBackendKind, GatewayConfig, GatewayOptions,
-    GatewayRuntime, GatewaySeams, ModelProviderKind, PreQueueService, ToolRagIndex, VirtualClock,
+    GatewayRuntime, GatewaySeams, PreQueueService, ToolRagIndex, VirtualClock,
     build_embedder_from_config, build_embedder_from_config_async,
 };
 use monoharness_protocol::{
@@ -239,7 +239,7 @@ async fn run_percept_through_gateway_with_embedder(
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let secrets = ProviderSecrets::default();
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.embed.timeout_ms = timeout_ms;
 
     let diagnostics = DiagnosticSink::new(&secrets);

@@ -21,7 +21,7 @@ fn write_config(dir: &Path) -> PathBuf {
     let data_dir = dir.join("data");
     fs::create_dir_all(&data_dir).expect("mkdir data");
     let content = format!(
-        "version = 1\ndata_dir = \"{}\"\n\n[soul]\nname = \"Mono\"\nseed = 1\n\n[model]\nprovider = \"scripted\"\nmodel = \"mock\"\n\n[[person]]\nactor_id = \"per_alice\"\nname = \"Alice\"\n",
+        "version = 1\ndata_dir = \"{}\"\n\n[soul]\nname = \"Mono\"\nseed = 1\n\n[model]\nalias = \"mock\"\n\n[[person]]\nactor_id = \"per_alice\"\nname = \"Alice\"\n",
         data_dir.display()
     );
     fs::write(&cfg_path, content).expect("write monoharness.toml");

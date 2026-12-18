@@ -745,11 +745,16 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 /// Collects `(provider, model)` references from a request/config value:
-/// soul param `model` strings, model sections (`model.provider` +
-/// `model.model`), and chat body `model` fields. Callers dedup.
+/// soul param `model` strings, `alias` fields (`model.alias`, purposes), and chat body
+/// `model` fields. Callers dedup.
 pub fn collect_model_refs(value: &Value, out: &mut Vec<(Option<String>, String)>) {
     match value {
         Value::Object(map) => {
+            if let Some(alias) = map.get("alias").and_then(Value::as_str)
+                && !alias.trim().is_empty()
+            {
+                out.push((None, alias.to_string()));
+            }
             if let Some(model) = map.get("model").and_then(Value::as_str)
                 && !model.trim().is_empty()
             {
@@ -769,33 +774,6 @@ pub fn collect_model_refs(value: &Value, out: &mut Vec<(Option<String>, String)>
             }
         }
         _ => {}
-    }
-}
-
-/// Filters `providers[].models` in a providers-list payload down to
-/// entitled models (hosted mode only). Missing policy empties lists.
-pub fn filter_provider_models(snapshot: &PolicySnapshot, payload: &mut Value) {
-    let Some(rows) = payload.get_mut("providers").and_then(Value::as_array_mut) else {
-        return;
-    };
-    for row in rows.iter_mut() {
-        let Some(obj) = row.as_object_mut() else {
-            continue;
-        };
-        let provider = obj.get("id").and_then(Value::as_str).map(ToOwned::to_owned);
-        let Some(models) = obj.get_mut("models").and_then(Value::as_array_mut) else {
-            continue;
-        };
-        models.retain(|m| {
-            let id = match m {
-                Value::String(s) => Some(s.as_str()),
-                Value::Object(o) => o.get("id").and_then(Value::as_str),
-                _ => None,
-            };
-            id.is_some_and(|id| snapshot.allows_model(provider.as_deref(), id))
-        });
-        let count = models.len();
-        obj.insert("model_count".to_string(), Value::from(count));
     }
 }
 

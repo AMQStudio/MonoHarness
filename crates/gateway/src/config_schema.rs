@@ -542,14 +542,6 @@ mod projection {
     use super::*;
 
     #[derive(JsonSchema)]
-    struct ModelProviderOptionsSchema {
-        /// # Base URL Override
-        /// Overrides the active provider's base URL (empty restores the provider default).
-        #[schemars(extend("x-subsection" = "Provider & Model", "x-apply" = "live"))]
-        base_url: Option<String>,
-    }
-
-    #[derive(JsonSchema)]
     struct OutputLimitsSchema {
         /// # Classify Token Limit
         /// Maximum output tokens for Classify model calls.
@@ -607,14 +599,10 @@ mod projection {
 
     #[derive(JsonSchema)]
     struct PurposeOverrideSchema {
-        /// # Purpose Model Override
-        /// Optional model ID overriding the primary model for this purpose.
+        /// # Purpose Model Alias
+        /// Optional model alias overriding the primary alias for this purpose.
         #[schemars(extend("x-subsection" = "Per-purpose Models", "x-apply" = "live"))]
-        model: Option<String>,
-        /// # Purpose Provider Override
-        /// Optional catalog provider ID overriding the primary provider for this purpose.
-        #[schemars(extend("x-subsection" = "Per-purpose Models", "x-apply" = "live"))]
-        provider: Option<String>,
+        alias: Option<String>,
     }
 
     #[derive(JsonSchema)]
@@ -626,43 +614,34 @@ mod projection {
 
     #[derive(JsonSchema)]
     struct ModelFallbackSchema {
-        /// # Fallback Targets
-        /// Ordered "provider:model" fallback targets tried on transient primary failures.
-        #[schemars(extend("x-subsection" = "Fallback", "x-apply" = "live", "x-default" = []))]
-        targets: Vec<String>,
         /// # Circuit Failure Threshold
         /// Consecutive transient failures required to open a provider circuit.
-        #[schemars(range(min = 1, max = 100), extend("x-subsection" = "Fallback", "x-apply" = "live"))]
+        #[schemars(range(min = 1, max = 100), extend("x-section" = "model", "x-subsection" = "Fallback", "x-apply" = "live"))]
         failure_threshold: u32,
         /// # Circuit Cooldown (s)
         /// Cooldown seconds before an open circuit allows a half-open probe.
-        #[schemars(range(min = 1, max = 86_400), extend("x-subsection" = "Fallback", "x-apply" = "live"))]
+        #[schemars(range(min = 1, max = 86_400), extend("x-section" = "model", "x-subsection" = "Fallback", "x-apply" = "live"))]
         cooldown_secs: u64,
         /// # Backoff Base (ms)
         /// Exponential backoff base in milliseconds for transient retries (0 disables sleep).
-        #[schemars(range(min = 0, max = 60_000), extend("x-subsection" = "Fallback", "x-apply" = "live"))]
+        #[schemars(range(min = 0, max = 60_000), extend("x-section" = "model", "x-subsection" = "Fallback", "x-apply" = "live"))]
         backoff_base_ms: u64,
         /// # Fallback Max Retries
-        /// Per-target transient retry count before failing over to the next target.
-        #[schemars(range(min = 0, max = 10), extend("x-subsection" = "Fallback", "x-apply" = "live"))]
+        /// Per-route transient retry count before failing over to the next route of the alias.
+        #[schemars(range(min = 0, max = 10), extend("x-section" = "model", "x-subsection" = "Fallback", "x-apply" = "live"))]
         max_retries: u32,
     }
 
     #[derive(JsonSchema)]
     struct ModelSchemaRoot {
-        /// # Provider
-        /// Active model provider catalog ID (or scripted for testing).
+        /// # Model Alias
+        /// Immutable model alias (from the registry) used for reasoning turns.
         #[schemars(extend("x-subsection" = "Provider & Model", "x-tier" = "primary", "x-apply" = "live"))]
-        provider: String,
-        /// # Model
-        /// Primary model identifier used for reasoning turns.
-        #[schemars(extend("x-subsection" = "Provider & Model", "x-tier" = "primary", "x-apply" = "live"))]
-        model: String,
+        alias: String,
         /// # Daily Token Budget
         /// UTC-day token budget cap enforced by Valve.
         #[schemars(range(min = 1, max = 100_000_000), extend("x-subsection" = "Budget & Headers", "x-tier" = "primary", "x-apply" = "live"))]
         daily_token_budget: u64,
-        provider_options: ModelProviderOptionsSchema,
         /// # Reasoning Effort
         /// Reasoning effort override (auto uses the provider default; or choose a level supported by the active model).
         #[schemars(extend(
@@ -710,6 +689,14 @@ mod projection {
         #[schemars(extend("x-map-key" = "<id>"))]
         prices: BTreeMap<String, PriceEntrySchema>,
         purposes: PurposesSchema,
+    }
+
+    #[derive(JsonSchema)]
+    struct RegistrySchemaRoot {
+        /// # Registry File
+        /// Path of the provider/model registry (`models.toml`), relative to this config file.
+        #[schemars(extend("x-section" = "model", "x-subsection" = "Provider & Model", "x-tier" = "primary", "x-path" = "any", "x-apply" = "live"))]
+        path: Option<PathBuf>,
         fallback: ModelFallbackSchema,
     }
 
@@ -808,69 +795,6 @@ mod projection {
     }
 
     #[derive(JsonSchema)]
-    struct CustomProviderSchema {
-        /// # Custom Provider Base URL
-        /// Base API URL for a custom model provider.
-        #[schemars(extend("x-section" = "providers", "x-subsection" = "Providers", "x-apply" = "live", "x-view" = "providers"))]
-        base_url: String,
-        /// # Custom Provider API Dialect
-        /// Wire protocol dialect for a custom provider.
-        #[schemars(extend(
-            "x-section" = "providers", "x-subsection" = "Providers", "x-apply" = "live", "x-default" = "openai_chat", "x-view" = "providers",
-            "x-enum" = [
-                {"value": "openai_chat", "label": "OpenAI Chat", "description": "OpenAI Chat Completions API"},
-                {"value": "messages_api", "label": "Messages API", "description": "Messages-wire HTTP API (/v1/messages)"},
-                {"value": "generate_content_api", "label": "GenerateContent API", "description": "GenerateContent-wire HTTP API (:generateContent)"}
-            ]
-        ))]
-        dialect: String,
-        /// # Custom Provider Keyless
-        /// Whether a custom local provider requires no API key.
-        #[schemars(extend("x-section" = "providers", "x-subsection" = "Providers", "x-apply" = "live", "x-default" = false, "x-view" = "providers"))]
-        keyless: bool,
-        /// # Custom Provider Enabled
-        /// Enable or disable this custom provider.
-        #[schemars(extend("x-section" = "providers", "x-subsection" = "Providers", "x-apply" = "live", "x-view" = "providers"))]
-        enabled: Option<bool>,
-        /// # Custom Provider Managed Lock
-        /// Managed lock preventing user edits or deletion.
-        #[schemars(extend("x-section" = "providers", "x-subsection" = "Providers", "x-apply" = "live", "x-default" = false, "x-view" = "providers"))]
-        managed: bool,
-        /// # Custom Provider Display Name
-        /// Display name shown in App Mono.
-        #[schemars(extend("x-section" = "providers", "x-subsection" = "Providers", "x-apply" = "live", "x-view" = "providers"))]
-        display_name: Option<String>,
-    }
-
-    #[derive(JsonSchema)]
-    struct ModelPrefEntrySchema {
-        /// # Show Model in Selector
-        /// Whether this model appears in the App Mono chat model selector.
-        #[schemars(extend("x-section" = "model", "x-subsection" = "Preferences", "x-apply" = "live", "x-default" = true, "x-view" = "model.preferences"))]
-        enabled_in_selector: bool,
-        /// # Model Default Thinking Effort
-        /// Default reasoning effort applied when this model is selected.
-        #[schemars(extend("x-section" = "model", "x-subsection" = "Preferences", "x-apply" = "live", "x-view" = "model.preferences"))]
-        default_effort: Option<String>,
-    }
-
-    #[derive(JsonSchema)]
-    struct ModelsSchemaRoot {
-        #[schemars(extend("x-map-key" = "<id>"))]
-        preferences: BTreeMap<String, ModelPrefEntrySchema>,
-    }
-
-    #[derive(JsonSchema)]
-    struct ProvidersSchemaRoot {
-        /// # Enabled Local Providers
-        /// Keyless local model providers enabled for discovery and selection.
-        #[schemars(extend("x-section" = "providers", "x-subsection" = "Providers", "x-tier" = "primary", "x-apply" = "live", "x-default" = [], "x-view" = "providers"))]
-        enabled: Vec<String>,
-        #[schemars(extend("x-map-key" = "<name>"))]
-        custom: BTreeMap<String, CustomProviderSchema>,
-    }
-
-    #[derive(JsonSchema)]
     struct PluginEntrySchema {
         /// # Plugin Display Name
         /// Optional human-readable display name for this plugin.
@@ -939,7 +863,7 @@ mod projection {
     pub(super) struct GatewaySchemaRoot {
         soul: SoulConfig,
         model: ModelSchemaRoot,
-        models: ModelsSchemaRoot,
+        registry: RegistrySchemaRoot,
         valve: ValveSectionConfig,
         #[schemars(extend("x-map-key" = "<name>"))]
         roles: BTreeMap<String, RoleEntrySchema>,
@@ -959,7 +883,6 @@ mod projection {
         ))]
         permission_bases: BTreeMap<String, String>,
         person: PersonSchema,
-        providers: ProvidersSchemaRoot,
         #[schemars(extend("x-map-key" = "<id>"))]
         plugins: BTreeMap<String, PluginEntrySchema>,
         /// # Data Directory
@@ -1182,22 +1105,6 @@ pub fn config_schema() -> ConfigSchema {
             "attestation_key",
             "Generated signing key; rotating it invalidates pending approvals (set MONOHARNESS_APPROVAL_ATTESTATION_KEY).",
         ),
-        excl(
-            "providers.custom.<name>.send_reasoning_body",
-            "Technical wire-shape flag for custom OpenAI-chat reasoning providers; set in monoharness.toml.",
-        ),
-        excl(
-            "providers.custom.<name>.omit_output_limit_for_reasoning",
-            "Technical output-budget flag for custom reasoning providers; set in monoharness.toml.",
-        ),
-        excl(
-            "providers.custom.<name>.omit_response_format",
-            "Technical flag for custom providers that reject response_format; set in monoharness.toml.",
-        ),
-        excl(
-            "providers.custom.<name>.output_limit_param",
-            "Technical output-limit parameter name for custom providers; set in monoharness.toml.",
-        ),
     ];
 
     ConfigSchema {
@@ -1384,7 +1291,7 @@ mod tests {
         live_only.soul.name = "Nova".to_owned();
         live_only.soul.language = "id".to_owned();
         live_only.soul.timezone = "Asia/Jakarta".to_owned();
-        live_only.model.model = "gpt-5".to_owned();
+        live_only.model.model = "alias-5".to_owned();
         live_only.model.daily_token_budget = 250_000;
         live_only.valve.mode = "partial".to_owned();
         live_only.valve.quiet_hours = true;
@@ -1433,8 +1340,7 @@ mod tests {
             "soul.name",
             "soul.language",
             "soul.timezone",
-            "model.provider",
-            "model.model",
+            "model.alias",
             "model.daily_token_budget",
             "valve.mode",
             "valve.guest_access",

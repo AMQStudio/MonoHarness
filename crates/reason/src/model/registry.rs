@@ -705,6 +705,32 @@ impl Registry {
         self.models.get(alias)
     }
 
+    /// Aliases `next` adds and aliases it newly retires, relative to `self`.
+    #[must_use]
+    pub fn diff(&self, next: &Registry) -> ReloadReport {
+        ReloadReport {
+            added: next
+                .models
+                .keys()
+                .filter(|a| !self.models.contains_key(*a))
+                .cloned()
+                .collect(),
+            retired: next
+                .models
+                .values()
+                .filter(|m| {
+                    m.retired() && self.models.get(&m.alias).is_some_and(|old| !old.retired())
+                })
+                .map(|m| m.alias.clone())
+                .collect(),
+        }
+    }
+
+    /// Providers in id order.
+    pub fn providers(&self) -> impl Iterator<Item = &ProviderDef> {
+        self.providers.values()
+    }
+
     /// The provider definition for `id`.
     #[must_use]
     pub fn provider(&self, id: &str) -> Option<&ProviderDef> {
@@ -876,22 +902,7 @@ impl RegistryHandle {
             .current
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let report = ReloadReport {
-            added: next
-                .models
-                .keys()
-                .filter(|a| !slot.models.contains_key(*a))
-                .cloned()
-                .collect(),
-            retired: next
-                .models
-                .values()
-                .filter(|m| {
-                    m.retired() && slot.models.get(&m.alias).is_some_and(|old| !old.retired())
-                })
-                .map(|m| m.alias.clone())
-                .collect(),
-        };
+        let report = slot.diff(&next);
         *slot = Arc::new(next);
         Ok(report)
     }

@@ -650,10 +650,10 @@ pub async fn setup_complete_handler(
     if let Some(name) = body.get("display_name").and_then(Value::as_str) {
         soul_patch.insert("name".to_owned(), json!(name));
     }
-    if let Some(p) = provider
-        && !p.trim().is_empty()
+    if let Some(alias) = body.get("alias").and_then(Value::as_str)
+        && !alias.trim().is_empty()
     {
-        patch.insert("model".to_owned(), json!({ "provider": p.trim() }));
+        patch.insert("model".to_owned(), json!({ "alias": alias.trim() }));
     }
     if !soul_patch.is_empty() {
         patch.insert("soul".to_owned(), Value::Object(soul_patch));
@@ -746,15 +746,9 @@ fn normalize_soul_params(params: &mut serde_json::Map<String, Value>) {
     };
     let instructions = take_str(params, "instructions");
     let timezone = take_str(params, "timezone").filter(|v| !v.trim().is_empty());
-    let provider = take_str(params, "provider").filter(|v| !v.trim().is_empty());
-    let model = take_str(params, "model").filter(|v| !v.trim().is_empty());
+    let alias = take_str(params, "model").filter(|v| !v.trim().is_empty());
     let effort = take_str(params, "effort").filter(|v| !v.trim().is_empty());
-    if instructions.is_none()
-        && timezone.is_none()
-        && provider.is_none()
-        && model.is_none()
-        && effort.is_none()
-    {
+    if instructions.is_none() && timezone.is_none() && alias.is_none() && effort.is_none() {
         return;
     }
     let mut patch = match params.get("config_patch") {
@@ -774,16 +768,13 @@ fn normalize_soul_params(params: &mut serde_json::Map<String, Value>) {
         }
         patch.insert("soul".to_owned(), Value::Object(soul));
     }
-    if provider.is_some() || model.is_some() || effort.is_some() {
+    if alias.is_some() || effort.is_some() {
         let mut model_section = match patch.get("model") {
             Some(Value::Object(m)) => m.clone(),
             _ => serde_json::Map::new(),
         };
-        if let Some(v) = provider {
-            model_section.insert("provider".to_owned(), json!(v));
-        }
-        if let Some(v) = model {
-            model_section.insert("model".to_owned(), json!(v));
+        if let Some(v) = alias {
+            model_section.insert("alias".to_owned(), json!(v));
         }
         // Only reasoning-effort values the soul allowlist accepts.
         if let Some(v) = effort
@@ -2004,7 +1995,7 @@ impl TurnDriver {
     }
 
     /// Attributes one finished model call to this turn (`turn.metrics`). Cost comes from the
-    /// user's price table or the discovery cache and is `None` when unknown: never estimated.
+    /// user's price table and is `None` when unknown: never estimated.
     fn record_model_call(&self, event: &PreviewEvent) {
         let PreviewEvent::ModelCall {
             provider_route,
@@ -2019,7 +2010,7 @@ impl TurnDriver {
         };
         let cost_usd = usage.and_then(|u| {
             self.owner
-                .call_cost_usd(provider_route, model, u.input_tokens, u.output_tokens)
+                .call_cost_usd(model, u.input_tokens, u.output_tokens)
         });
         self.publish(TurnEvent::ModelCall(ModelCallSample {
             input_tokens: usage.map(|u| u.input_tokens),
@@ -5366,145 +5357,10 @@ pub async fn config_patch_handler(
     }
 }
 
-fn mark_provider_discovery_needed(s: &AppState, id: &str) {
-    s.provider_discovery_attempted
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(id);
-}
-
-fn should_attempt_auto_discovery(s: &AppState, id: &str) -> bool {
-    s.provider_discovery_attempted
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(id.to_owned())
-}
-
-fn reject_if_provider_managed(s: &AppState, id: &str) -> Option<Response> {
-    if s.owner.is_provider_managed(id) {
-        Some(err_code_json(
-            StatusCode::FORBIDDEN,
-            "provider_managed",
-            &format!("provider '{id}' is managed and cannot be modified or deleted"),
-        ))
-    } else {
-        None
-    }
-}
-
+/// `GET /api/providers`: the registry's providers with key state (never key material).
 pub async fn providers_list_handler(State(s): State<AppState>) -> Response {
     match s.owner.providers_list() {
-        Ok(mut v) => {
-            let current_provider = v
-                .get("current")
-                .and_then(|c| c.get("provider"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            let mut to_discover: Vec<(usize, String, bool)> = Vec::new();
-            if let Some(rows) = v.get_mut("providers").and_then(Value::as_array_mut) {
-                for (idx, row) in rows.iter_mut().enumerate() {
-                    let Some(obj) = row.as_object_mut() else {
-                        continue;
-                    };
-                    let key_set = obj.get("key_set").and_then(Value::as_bool).unwrap_or(false);
-                    let logged_in = obj
-                        .get("logged_in")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(false);
-                    let managed = obj.get("managed").and_then(Value::as_bool).unwrap_or(false);
-                    let configured = key_set || logged_in;
-                    obj.insert("key_set".to_owned(), json!(key_set));
-                    obj.insert("logged_in".to_owned(), json!(logged_in));
-                    obj.insert("configured".to_owned(), json!(configured));
-                    if let Some(id) = obj.get("id").and_then(Value::as_str).map(ToOwned::to_owned) {
-                        let is_current = current_provider.as_deref() == Some(id.as_str());
-                        obj.insert("current".to_owned(), json!(is_current));
-                        let cached = s.owner.models_discover(&id, false).await.ok();
-                        let models_vec = cached
-                            .as_ref()
-                            .and_then(|c| c.get("models"))
-                            .and_then(Value::as_array)
-                            .cloned()
-                            .unwrap_or_default();
-                        let model_count = models_vec.len();
-                        let fetched_at_ms = cached
-                            .as_ref()
-                            .and_then(|c| c.get("fetched_at_ms"))
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
-                        obj.insert("model_count".to_owned(), json!(model_count));
-                        if !models_vec.is_empty() || managed {
-                            obj.insert("models".to_owned(), json!(models_vec));
-                        }
-                        if model_count == 0
-                            && fetched_at_ms == 0
-                            && (configured || is_current || managed)
-                            && (enabled || managed)
-                            && should_attempt_auto_discovery(&s, &id)
-                        {
-                            to_discover.push((idx, id, managed));
-                        }
-                    }
-                }
-                if !to_discover.is_empty() {
-                    let results = futures_util::future::join_all(to_discover.into_iter().map(
-                        |(idx, id, managed)| {
-                            let state = s.clone();
-                            async move {
-                                let res = tokio::time::timeout(
-                                    Duration::from_millis(2000),
-                                    state.owner.models_discover(&id, true),
-                                )
-                                .await;
-                                match res {
-                                    Ok(Ok(fresh)) => {
-                                        let models = fresh
-                                            .get("models")
-                                            .and_then(Value::as_array)
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        if models.is_empty() && managed {
-                                            // Managed relays can still be warming up on first boot;
-                                            // allow the next settings load to retry discovery.
-                                            mark_provider_discovery_needed(&state, &id);
-                                        }
-                                        Some((idx, models))
-                                    }
-                                    Err(_) => {
-                                        if managed {
-                                            mark_provider_discovery_needed(&state, &id);
-                                        }
-                                        let bg_owner = Arc::clone(&state.owner);
-                                        tokio::spawn(async move {
-                                            let _ = bg_owner.models_discover(&id, true).await;
-                                        });
-                                        None
-                                    }
-                                    Ok(Err(_)) => {
-                                        if managed {
-                                            mark_provider_discovery_needed(&state, &id);
-                                        }
-                                        None
-                                    }
-                                }
-                            }
-                        },
-                    ))
-                    .await;
-                    for (idx, models) in results.into_iter().flatten() {
-                        if let Some(obj) = rows.get_mut(idx).and_then(Value::as_object_mut) {
-                            obj.insert("model_count".to_owned(), json!(models.len()));
-                            obj.insert("models".to_owned(), json!(models));
-                        }
-                    }
-                }
-            }
-            if s.hosted.is_some() {
-                crate::hosted::filter_provider_models(&s.tenant_policy.snapshot(), &mut v);
-            }
-            ok_json(v)
-        }
+        Ok(v) => ok_json(v),
         Err(e) => admin_err(&e),
     }
 }
@@ -5514,9 +5370,6 @@ pub async fn provider_secret_handler(
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
-    if let Some(resp) = reject_if_provider_managed(&s, &id) {
-        return resp;
-    }
     let Some(api_key) = body
         .get("api_key")
         .or_else(|| body.get("key"))
@@ -5524,250 +5377,28 @@ pub async fn provider_secret_handler(
     else {
         return err_json(StatusCode::BAD_REQUEST, "missing_api_key");
     };
-    mark_provider_discovery_needed(&s, &id);
     match s.owner.secrets_set(&id, api_key).await {
         Ok(v) => ok_json(v),
         Err(e) => admin_err(&e),
     }
 }
 
-pub async fn provider_toggle_handler(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    body: Option<Json<Value>>,
-) -> Response {
-    if let Some(resp) = reject_if_provider_managed(&s, &id) {
-        return resp;
-    }
-    let explicit = body.and_then(|Json(v)| v.get("enabled").and_then(Value::as_bool));
-    mark_provider_discovery_needed(&s, &id);
-    match s.owner.provider_toggle(&id, explicit).await {
-        Ok(v) => ok_json(v),
-        Err(e) => admin_err(&e),
-    }
-}
-
-pub async fn provider_update_handler(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    Json(body): Json<Value>,
-) -> Response {
-    if let Some(resp) = reject_if_provider_managed(&s, &id) {
-        return resp;
-    }
-    mark_provider_discovery_needed(&s, &id);
-    match s.owner.provider_update(&id, &body).await {
-        Ok(v) => ok_json(v),
-        Err(e) => admin_err(&e),
-    }
-}
-
-pub async fn provider_delete_handler(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-) -> Response {
-    if let Some(resp) = reject_if_provider_managed(&s, &id) {
-        return resp;
-    }
-    match s.owner.provider_delete(&id).await {
-        Ok(v) => ok_json(v),
-        Err(e) => admin_err(&e),
-    }
-}
-
-pub async fn provider_custom_create_handler(
-    State(s): State<AppState>,
-    Json(body): Json<Value>,
-) -> Response {
-    match s.owner.provider_create_custom(&body).await {
-        Ok(v) => ok_json(v),
-        Err(e) => admin_err(&e),
-    }
-}
-
-pub async fn models_list_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
-    let provider_filter = q
-        .get("provider")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|v| !v.is_empty());
-    let refresh = refresh_requested(&q);
-    let listed = match s.owner.providers_list() {
-        Ok(v) => v,
-        Err(e) => return admin_err(&e),
-    };
-    let providers = listed
-        .get("providers")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut all_models: Vec<Value> = Vec::new();
-    for p in providers {
-        let Some(id) = p.get("id").and_then(Value::as_str).map(ToOwned::to_owned) else {
-            continue;
-        };
-        if let Some(want) = provider_filter
-            && want != id
-        {
-            continue;
-        }
-        let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(false);
-        let current = p.get("current").and_then(Value::as_bool).unwrap_or(false);
-        let managed = p.get("managed").and_then(Value::as_bool).unwrap_or(false);
-        let key_set = p.get("key_set").and_then(Value::as_bool).unwrap_or(false);
-        let logged_in = p.get("logged_in").and_then(Value::as_bool).unwrap_or(false);
-        let configured = key_set || logged_in;
-        if provider_filter.is_none() && !enabled && !current && !managed && !configured {
-            continue;
-        }
-        let provider_label = p
-            .get("display_name")
-            .and_then(Value::as_str)
-            .or_else(|| p.get("label").and_then(Value::as_str))
-            .unwrap_or(&id)
-            .to_owned();
-        let res = if refresh {
-            s.owner.models_discover(&id, true).await
-        } else {
-            let cached = s.owner.models_discover(&id, false).await;
-            match cached {
-                Ok(c) => {
-                    let empty = c.get("fetched_at_ms").and_then(Value::as_u64).unwrap_or(0) == 0
-                        || c.get("models")
-                            .and_then(Value::as_array)
-                            .is_none_or(Vec::is_empty);
-                    if empty
-                        && (configured || current || managed || enabled)
-                        && should_attempt_auto_discovery(&s, &id)
-                    {
-                        match tokio::time::timeout(
-                            Duration::from_millis(2000),
-                            s.owner.models_discover(&id, true),
-                        )
-                        .await
-                        {
-                            Ok(Ok(fresh))
-                                if !fresh
-                                    .get("models")
-                                    .and_then(Value::as_array)
-                                    .is_none_or(Vec::is_empty) =>
-                            {
-                                Ok(fresh)
-                            }
-                            _ => {
-                                // Do not permanently poison retry if first discovery failed/timed out.
-                                s.provider_discovery_attempted
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .remove(&id);
-                                Ok(c)
-                            }
-                        }
-                    } else {
-                        Ok(c)
-                    }
-                }
-                Err(e) => Err(e),
-            }
-        };
-        let discovered_models = res
-            .ok()
-            .and_then(|disc| disc.get("models").and_then(Value::as_array).cloned())
-            .filter(|m| !m.is_empty())
-            .or_else(|| p.get("models").and_then(Value::as_array).cloned())
-            .filter(|m| !m.is_empty())
-            .or_else(|| fallback_models_for_provider(&s.owner, &id, &p, current));
-        if let Some(models) = discovered_models {
-            for m in models {
-                let mut row = m.clone();
-                if let Some(obj) = row.as_object_mut() {
-                    obj.entry("provider".to_owned())
-                        .or_insert_with(|| json!(id));
-                    obj.insert("provider_label".to_owned(), json!(provider_label));
-                }
-                all_models.push(row);
-            }
+/// `GET /api/models`: model aliases of the registry (`alias`, `display_name`, `efforts`,
+/// `supports_reasoning`, `floating`, `retired`, `current`). Upstream model ids and routes are
+/// never exposed; in hosted mode only entitled aliases are listed.
+pub async fn models_list_handler(State(s): State<AppState>) -> Response {
+    let mut listed = s.owner.models_list();
+    if s.hosted.is_some() {
+        let snapshot = s.tenant_policy.snapshot();
+        if let Some(rows) = listed.get_mut("models").and_then(Value::as_array_mut) {
+            rows.retain(|m| {
+                m.get("alias")
+                    .and_then(Value::as_str)
+                    .is_some_and(|alias| snapshot.allows_model(None, alias))
+            });
         }
     }
-    ok_json(json!({ "models": all_models }))
-}
-
-pub async fn models_preferences_get_handler(State(s): State<AppState>) -> Response {
-    ok_json(s.owner.models_preferences_get())
-}
-
-pub async fn models_preferences_put_handler(
-    State(s): State<AppState>,
-    Json(body): Json<Value>,
-) -> Response {
-    match s.owner.models_preferences_put(&body).await {
-        Ok(v) => ok_json(v),
-        Err(e) => admin_err(&e),
-    }
-}
-
-pub async fn provider_test_handler(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    Json(body): Json<Value>,
-) -> Response {
-    let api_key = body.get("api_key").and_then(Value::as_str);
-    let ephemeral_key = api_key.is_some_and(|k| !k.trim().is_empty());
-    match s.owner.providers_test(&id, api_key).await {
-        Ok(mut v) => {
-            // Warm the discovery cache with the stored credentials so the
-            // next models read is served from cache. A caller-supplied
-            // (unsaved) key must not overwrite cached discovery.
-            let warmed = v.get("ok").and_then(Value::as_bool) == Some(true)
-                && !ephemeral_key
-                && s.owner.models_discover(&id, true).await.is_ok();
-            if let Some(obj) = v.as_object_mut() {
-                obj.insert("discovery_warmed".to_owned(), json!(warmed));
-            }
-            ok_json(v)
-        }
-        Err(e) => admin_err(&e),
-    }
-}
-
-fn refresh_requested(q: &Value) -> bool {
-    let truthy = |v: Option<&Value>| match v {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::String(s)) => {
-            matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes")
-        }
-        _ => false,
-    };
-    truthy(q.get("refresh")) || truthy(q.get("force"))
-}
-
-pub async fn provider_models_handler(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    Query(q): Query<Value>,
-) -> Response {
-    let cached = match s.owner.models_discover(&id, false).await {
-        Ok(v) => v,
-        Err(e) => return admin_err(&e),
-    };
-    let empty_cache = cached
-        .get("fetched_at_ms")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        == 0
-        || cached
-            .get("models")
-            .and_then(Value::as_array)
-            .is_none_or(Vec::is_empty);
-    if !refresh_requested(&q) && !empty_cache {
-        return ok_json(cached);
-    }
-    // Explicit refresh (`?refresh=1` / `?force=1`) or an empty cache:
-    // discover live so callers never stick on `{"models":[],"fetched_at_ms":0}`.
-    match s.owner.models_discover(&id, true).await {
-        Ok(v) => ok_json(v),
-        Err(_) => ok_json(cached),
-    }
+    ok_json(listed)
 }
 
 // ---------------------------------------------------------------- plugins / marketplace
@@ -7223,42 +6854,6 @@ fn format_schedule_promise_item(sched: &Value, now_ms: u64) -> Option<Value> {
     }))
 }
 
-fn fallback_models_for_provider(
-    owner: &GatewayOwner,
-    id: &str,
-    provider_row: &Value,
-    is_current: bool,
-) -> Option<Vec<Value>> {
-    let cfg = owner.config_snapshot();
-    let mut seen = std::collections::BTreeSet::new();
-    let mut models = Vec::new();
-    let mut push_model = |mid: &str| {
-        let trimmed = mid.trim();
-        if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
-            models.push(json!({
-                "id": trimmed,
-                "name": trimmed,
-                "provider": id,
-                "source": "config_fallback",
-            }));
-        }
-    };
-    if is_current || cfg.model.catalog_provider.as_deref() == Some(id) {
-        push_model(&cfg.model.model);
-    }
-    if let Some(def) = provider_row.get("default_model").and_then(Value::as_str) {
-        push_model(def);
-    }
-    if let Some(seeds) = provider_row.get("seed_models").and_then(Value::as_array) {
-        for m in seeds {
-            if let Some(s) = m.as_str() {
-                push_model(s);
-            }
-        }
-    }
-    (!models.is_empty()).then_some(models)
-}
-
 pub async fn promises_handler(State(s): State<AppState>, Query(q): Query<Value>) -> Response {
     let soul_id = q
         .get("soul_id")
@@ -7794,20 +7389,8 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             get(config_get_handler).patch(config_patch_handler),
         )
         .route("/providers", get(providers_list_handler))
-        .route("/providers/custom", post(provider_custom_create_handler))
-        .route(
-            "/providers/{id}",
-            put(provider_update_handler).delete(provider_delete_handler),
-        )
-        .route("/providers/{id}/toggle", post(provider_toggle_handler))
         .route("/providers/{id}/secret", post(provider_secret_handler))
-        .route("/providers/{id}/test", post(provider_test_handler))
-        .route("/providers/{id}/models", get(provider_models_handler))
         .route("/models", get(models_list_handler))
-        .route(
-            "/models/preferences",
-            get(models_preferences_get_handler).put(models_preferences_put_handler),
-        )
         .route("/plugins", get(plugins_list_handler))
         .route("/marketplace", get(marketplace_handler))
         .route("/plugins/install", post(plugins_install_handler))
@@ -8613,15 +8196,6 @@ mod tests {
         let err = classify_turn_error("something odd happened");
         assert_eq!(err.code, "turn_failed");
         assert_eq!(err.detail, "something odd happened");
-    }
-
-    #[test]
-    fn refresh_flag_accepts_truthy_spellings() {
-        assert!(refresh_requested(&json!({"refresh": "1"})));
-        assert!(refresh_requested(&json!({"force": "true"})));
-        assert!(refresh_requested(&json!({"refresh": true})));
-        assert!(!refresh_requested(&json!({"refresh": "0"})));
-        assert!(!refresh_requested(&json!({})));
     }
 
     #[test]

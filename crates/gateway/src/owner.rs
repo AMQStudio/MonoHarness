@@ -16,8 +16,7 @@ use monoharness_protocol::{
     ActorId, ApprovalResolveParams, Audience, BodyId, CapabilityDescriptor, CapabilityFlags,
     ChannelId, OpaquePayload, OriginActor, Percept, PlaceId, Taint,
 };
-use monoharness_reason::model::catalog::{self, CatalogEntry};
-use monoharness_reason::model::discovery;
+use monoharness_reason::model::registry::Registry;
 use monoharness_reason::{ProviderSecrets, SecretString};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -112,6 +111,12 @@ pub struct ReloadReport {
     pub valve: bool,
     pub plugins: Vec<String>,
     pub provider: bool,
+    /// Model aliases the registry reload added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases_added: Vec<String>,
+    /// Model aliases the registry reload retired.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases_retired: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub restart_required: Vec<String>,
 }
@@ -143,6 +148,8 @@ pub struct GatewayOwner {
     data_dir: PathBuf,
     owner_actor: ActorId,
     secrets_digest: Arc<Mutex<Option<[u8; 32]>>>,
+    /// Registry as of the last successful load, so a reload can report added/retired aliases.
+    registry_seen: Arc<Mutex<Option<Registry>>>,
     jobs: Arc<crate::governance::Jobs>,
     approvals: Arc<tokio::sync::Mutex<ApprovalsCache>>,
     approvals_full_replays: Arc<std::sync::atomic::AtomicUsize>,
@@ -194,6 +201,7 @@ impl GatewayOwner {
     pub fn new(p: OwnerParams) -> Self {
         p.handle.attach_plugin_supervisor(p.supervisor.clone());
         let secrets_digest = secrets_toml_digest(&p.secrets_path);
+        let registry_seen = crate::model_registry::read_registry(&p.config);
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
         let souls_registry = crate::souls::SoulRegistry::load(
@@ -213,6 +221,7 @@ impl GatewayOwner {
             data_dir: p.data_dir,
             owner_actor: p.owner_actor,
             secrets_digest: Arc::new(Mutex::new(secrets_digest)),
+            registry_seen: Arc::new(Mutex::new(registry_seen)),
             jobs: Arc::new(crate::governance::Jobs::default()),
             approvals: Arc::new(tokio::sync::Mutex::new(ApprovalsCache::default())),
             approvals_full_replays: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -248,6 +257,7 @@ impl GatewayOwner {
             data_dir: self.data_dir.clone(),
             owner_actor: self.owner_actor.clone(),
             secrets_digest: Arc::clone(&self.secrets_digest),
+            registry_seen: Arc::clone(&self.registry_seen),
             jobs: Arc::clone(&self.jobs),
             approvals: Arc::clone(&self.approvals),
             approvals_full_replays: Arc::clone(&self.approvals_full_replays),
@@ -564,11 +574,10 @@ impl GatewayOwner {
     /// which reads the secret store, can use them — Wave 5 N7).
     #[must_use]
     pub fn env_api_key_for(&self, provider: &str) -> Option<String> {
-        let entry = Self::catalog_entry(provider).ok()?;
-        entry
-            .api_key_env
-            .iter()
-            .find_map(|name| std::env::var(name).ok())
+        let registry = self.registry_view()?;
+        let env_name = registry.provider(provider)?.api_key_env.clone()?;
+        std::env::var(env_name)
+            .ok()
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
     }
@@ -1978,7 +1987,7 @@ impl GatewayOwner {
             "data_dir": self.data_dir.display().to_string(),
             "socket": crate::admin::admin_socket_path(&self.data_dir).display().to_string(),
             "lock_path": self.data_dir.join(crate::lock::GATEWAY_LOCK_FILENAME).display().to_string(),
-            "provider": cfg.model.provider.as_str(),
+            "registry": cfg.registry.path.as_ref().map(|p| p.display().to_string()),
             "model": cfg.model.model,
             "embedder": cfg.embed.backend.as_str(),
             "plugins": self.supervisor.list().into_iter().map(|p| json!({
@@ -2000,33 +2009,19 @@ impl GatewayOwner {
         json!({ "used": used, "limit": limit, "cost_usd": self.cost_today().0 })
     }
 
-    fn cache_dir(&self) -> PathBuf {
-        self.data_dir.join("cache").join("models")
+    /// `(input, output)` USD per million tokens for `alias`: the user's `[model.prices]` entry.
+    fn price_of(&self, cfg: &GatewayConfig, alias: &str) -> Option<(f64, f64)> {
+        let p = cfg.model.price_for(alias)?;
+        Some((p.input_per_mtok, p.output_per_mtok))
     }
 
-    /// `(input, output)` USD per million tokens for `provider`/`model`: the user's
-    /// `[model.prices]` entry, else the discovery cache.
-    fn price_of(&self, cfg: &GatewayConfig, provider: &str, model: &str) -> Option<(f64, f64)> {
-        if let Some(p) = cfg.model.price_for(provider, model) {
-            return Some((p.input_per_mtok, p.output_per_mtok));
-        }
-        let list = discovery::read_cache(&self.cache_dir(), provider)?;
-        let m = list.models.iter().find(|m| m.id == model)?;
-        Some((m.price_in_per_mtok?, m.price_out_per_mtok?))
-    }
-
-    /// USD cost of one model call priced from the `[model.prices]` entry or the discovery cache
+    /// USD cost of one model call priced from the `[model.prices]` entry of its alias
     /// (`input_tokens` includes cached tokens). `None` when no price is known: never estimated.
     #[must_use]
-    pub fn call_cost_usd(
-        &self,
-        provider: &str,
-        model: &str,
-        input_tokens: u64,
-        output_tokens: u64,
-    ) -> Option<f64> {
+    pub fn call_cost_usd(&self, model: &str, input_tokens: u64, output_tokens: u64) -> Option<f64> {
         let cfg = self.config.lock_unpoisoned("owner config lock").clone();
-        let (price_in, price_out) = self.price_of(&cfg, provider, model)?;
+        let alias = monoharness_reason::model::registry::parse_route_model_name(model).0;
+        let (price_in, price_out) = self.price_of(&cfg, alias)?;
         Some(input_tokens as f64 / 1e6 * price_in + output_tokens as f64 / 1e6 * price_out)
     }
 
@@ -2038,13 +2033,12 @@ impl GatewayOwner {
             .handle
             .budget()
             .usage_snapshot(self.handle.clock().now());
-        let label = self.handle.live_model().label_for(ModelPurpose::Reason);
         let (_, model) = self.handle.live_model().route_for(ModelPurpose::Reason);
-        let active = self.price_of(&cfg, &label, &model);
+        let active = self.price_of(&cfg, &model);
         let per_row: Vec<Option<f64>> = rows
             .iter()
             .map(|r| {
-                self.price_of(&cfg, &r.provider, &r.model).map(|(pi, po)| {
+                self.price_of(&cfg, &r.model).map(|(pi, po)| {
                     r.counts.input_tokens as f64 / 1e6 * pi
                         + r.counts.output_tokens as f64 / 1e6 * po
                 })
@@ -2077,7 +2071,7 @@ impl GatewayOwner {
         let purposes: Vec<Value> = rows
             .iter()
             .map(|r| {
-                let cost = self.price_of(&cfg, &r.provider, &r.model).map(|(pi, po)| {
+                let cost = self.price_of(&cfg, &r.model).map(|(pi, po)| {
                     r.counts.input_tokens as f64 / 1e6 * pi
                         + r.counts.output_tokens as f64 / 1e6 * po
                 });
@@ -2139,599 +2133,91 @@ impl GatewayOwner {
             .map_err(|e| AdminError::server(format!("failed to load secrets: {e}")))
     }
 
-    fn catalog_entry(provider: &str) -> Result<&'static CatalogEntry, AdminError> {
-        catalog::find(provider)
-            .ok_or_else(|| AdminError::invalid_params(format!("unknown provider '{provider}'")))
+    fn registry_view(&self) -> Option<Registry> {
+        crate::model_registry::read_registry(&self.config.lock_unpoisoned("owner config lock"))
     }
 
-    /// Base URL override from `[model.provider_options]`, only for the configured provider.
-    fn base_override(&self, id: &str) -> Option<String> {
-        let cfg = self.config.lock_unpoisoned("owner config lock");
-        (cfg.model.catalog_provider.as_deref() == Some(id))
-            .then(|| cfg.model.provider_base_url.clone())
-            .flatten()
-    }
-
-    fn provider_is_enabled_in_cfg(
-        cfg: &GatewayConfig,
-        entry: &CatalogEntry,
-        is_custom: bool,
-        key_set: bool,
-    ) -> bool {
-        let pcfg = cfg.provider_configs.get(&entry.id);
-        let managed = pcfg.is_some_and(|p| p.managed) || entry.managed;
-        if let Some(explicit) = pcfg.and_then(|p| p.enabled).or(entry.enabled) {
-            return explicit;
-        }
-        cfg.enabled_providers.contains(&entry.id) || key_set || is_custom || managed
-    }
-
-    /// True when `[providers.<id>].managed = true` or `[providers.custom.<id>].managed = true`.
-    #[must_use]
-    pub fn is_provider_managed(&self, id: &str) -> bool {
-        let cfg = self.config.lock_unpoisoned("owner config lock");
-        cfg.provider_configs.get(id).is_some_and(|p| p.managed)
-            || cfg.custom_providers.iter().any(|c| c.id == id && c.managed)
-    }
-
-    /// `true` when `entry` counts as logged in: it has its own key (secrets or env), or it is a
-    /// keyless provider that is enabled/custom/managed.
-    fn is_logged_in(&self, entry: &CatalogEntry, secrets: &ProviderSecrets) -> bool {
-        if secrets
-            .api_key_for(entry, |n| std::env::var(n).ok())
-            .is_some()
-        {
-            return true;
-        }
-        if !entry.keyless {
-            return false;
-        }
-        let cfg = self.config.lock_unpoisoned("owner config lock");
-        let is_custom = cfg.custom_providers.iter().any(|c| c.id == entry.id);
-        Self::provider_is_enabled_in_cfg(&cfg, entry, is_custom, false)
-    }
-
-    /// `providers.list`: `{current:{provider,model}, providers:[{id,label,display_name,keyless,key_set,
-    /// key_source,logged_in,enabled,managed,custom,base_url,discovery,default_model,current}]}` from the
-    /// catalog, the named custom providers and key state. Never returns key material.
+    /// `providers.list`: `{current:{provider,model}, providers:[{id,label,dialect,keyless,
+    /// key_set,key_source,logged_in,current}]}` from the registry and key state (secrets.toml
+    /// or the provider's `api_key_env`). Never returns key material.
     pub fn providers_list(&self) -> Result<Value, AdminError> {
         let secrets = self.load_secrets()?;
-        let (current, model, custom_ids, cfg_snap) = {
-            let cfg = self.config.lock_unpoisoned("owner config lock");
-            (
-                cfg.model.catalog_provider.clone(),
-                cfg.model.model.clone(),
-                cfg.custom_providers
-                    .iter()
-                    .map(|e| e.id.clone())
-                    .collect::<Vec<_>>(),
-                cfg.clone(),
-            )
-        };
-        let mut all: Vec<&'static CatalogEntry> = catalog::entries().iter().collect();
-        all.extend(custom_ids.iter().filter_map(|id| catalog::find(id)));
-        let providers: Vec<Value> = all
-            .into_iter()
-            .map(|e| {
-                let is_custom = custom_ids.contains(&e.id);
-                let from_secrets = secrets.provider_keys.get(&e.id).is_some_and(|k| !k.is_empty());
-                let from_env = e
-                    .api_key_env
-                    .iter()
-                    .any(|n| std::env::var(n).is_ok_and(|v| !v.trim().is_empty()));
-                let source = if from_secrets {
-                    Some("secrets")
-                } else if from_env {
-                    Some("env")
-                } else {
-                    None
-                };
-                let key_set = source.is_some();
-                let pcfg = cfg_snap.provider_configs.get(&e.id);
-                let managed = pcfg.is_some_and(|p| p.managed) || e.managed;
-                let enabled = Self::provider_is_enabled_in_cfg(&cfg_snap, e, is_custom, key_set);
-                let display_name = pcfg
-                    .and_then(|p| p.display_name.clone())
-                    .or_else(|| e.display_name.clone());
-                let label = display_name.clone().unwrap_or_else(|| e.label.clone());
-                json!({
-                    "id": e.id,
-                    "label": label,
-                    "display_name": display_name,
-                    "keyless": e.keyless,
-                    "key_set": key_set,
-                    "key_source": source,
-                    "logged_in": self.is_logged_in(e, &secrets),
-                    "enabled": enabled,
-                    "managed": managed,
-                    "custom": is_custom,
-                    "base_url": if is_custom { Value::String(e.base_url.clone()) } else { Value::Null },
-                    "discovery": e.discovery != catalog::DiscoveryMode::None,
-                    "default_model": e.default_model,
-                    "current": current.as_deref() == Some(e.id.as_str()),
-                })
+        let model = self.config_snapshot().model.model;
+        let registry = self.registry_view();
+        let current = registry
+            .as_ref()
+            .and_then(|r| r.model(&model))
+            .and_then(|m| m.routes.first())
+            .map(|r| r.provider.clone());
+        let providers: Vec<Value> = registry.iter().flat_map(Registry::providers).map(|p| {
+            let from_secrets = secrets.provider_keys.get(&p.id).is_some_and(|k| !k.is_empty());
+            let from_env = p
+                .api_key_env
+                .as_deref()
+                .is_some_and(|n| std::env::var(n).is_ok_and(|v| !v.trim().is_empty()));
+            let key_set = from_secrets || from_env;
+            let keyless = p.api_key_env.is_none();
+            json!({
+                "id": p.id,
+                "label": p.id,
+                "dialect": p.dialect,
+                "keyless": keyless,
+                "key_set": key_set,
+                "key_source": if from_secrets { Some("secrets") } else if from_env { Some("env") } else { None },
+                "logged_in": key_set || keyless,
+                "current": current.as_deref() == Some(p.id.as_str()),
             })
-            .collect();
+        }).collect();
         Ok(json!({ "current": { "provider": current, "model": model }, "providers": providers }))
     }
 
-    /// Toggles or sets `enabled` for a provider (`[providers.<id>].enabled` and `[providers].enabled`).
-    pub async fn provider_toggle(
-        &self,
-        id: &str,
-        explicit_enabled: Option<bool>,
-    ) -> Result<Value, AdminError> {
-        let _ = Self::catalog_entry(id)?;
-        let (next_enabled, mut enabled_list, is_custom) = {
-            let cfg = self.config.lock_unpoisoned("owner config lock");
-            let secrets = self.load_secrets()?;
-            let entry = Self::catalog_entry(id)?;
-            let is_custom = cfg.custom_providers.iter().any(|c| c.id == id);
-            let key_set = secrets
-                .api_key_for(entry, |n| std::env::var(n).ok())
-                .is_some();
-            let cur = Self::provider_is_enabled_in_cfg(&cfg, entry, is_custom, key_set);
-            let next = explicit_enabled.unwrap_or(!cur);
-            (next, cfg.enabled_providers.clone(), is_custom)
+    /// `models.list`: the registry's aliases for pickers, retired ones included and flagged:
+    /// `{models:[{alias, display_name, efforts, supports_reasoning, floating, retired,
+    /// retired_message, current}]}`. Upstream model ids and routes are never exposed.
+    pub fn models_list(&self) -> Value {
+        let current = self.config_snapshot().model.model;
+        let Some(registry) = self.registry_view() else {
+            return json!({ "models": [] });
         };
-        if next_enabled {
-            if !enabled_list.iter().any(|p| p == id) {
-                enabled_list.push(id.to_owned());
-            }
-        } else {
-            enabled_list.retain(|p| p != id);
-        }
-        let mut prov_patch = serde_json::Map::new();
-        prov_patch.insert("enabled".to_owned(), json!(enabled_list));
-        prov_patch.insert(id.to_owned(), json!({ "enabled": next_enabled }));
-        if is_custom {
-            prov_patch.insert(
-                "custom".to_owned(),
-                json!({ id: { "enabled": next_enabled } }),
-            );
-        }
-        self.config_apply(&json!({ "providers": Value::Object(prov_patch) }))
-            .await?;
-        Ok(json!({ "ok": true, "id": id, "enabled": next_enabled }))
-    }
-
-    /// Updates mutable fields (`enabled`, `display_name`, `base_url`, `dialect`, `keyless`) on a provider.
-    pub async fn provider_update(&self, id: &str, body: &Value) -> Result<Value, AdminError> {
-        let _ = Self::catalog_entry(id)?;
-        let (mut enabled_list, is_custom) = {
-            let cfg = self.config.lock_unpoisoned("owner config lock");
-            (
-                cfg.enabled_providers.clone(),
-                cfg.custom_providers.iter().any(|c| c.id == id),
-            )
-        };
-        let mut entry_patch = serde_json::Map::new();
-        let mut custom_patch = serde_json::Map::new();
-        if let Some(en) = body.get("enabled").and_then(Value::as_bool) {
-            entry_patch.insert("enabled".to_owned(), json!(en));
-            custom_patch.insert("enabled".to_owned(), json!(en));
-            if en {
-                if !enabled_list.iter().any(|p| p == id) {
-                    enabled_list.push(id.to_owned());
-                }
-            } else {
-                enabled_list.retain(|p| p != id);
-            }
-        }
-        if let Some(dn) = body.get("display_name") {
-            match dn {
-                Value::Null => {
-                    entry_patch.insert("display_name".to_owned(), Value::Null);
-                    custom_patch.insert("display_name".to_owned(), Value::Null);
-                }
-                Value::String(s) => {
-                    let trimmed = s.trim();
-                    let v = if trimmed.is_empty() {
-                        Value::Null
-                    } else {
-                        Value::String(trimmed.to_owned())
-                    };
-                    entry_patch.insert("display_name".to_owned(), v.clone());
-                    custom_patch.insert("display_name".to_owned(), v);
-                }
-                _ => {
-                    return Err(AdminError::invalid_params(
-                        "provider display_name must be a string or null",
-                    ));
-                }
-            }
-        }
-        if is_custom {
-            for k in ["base_url", "dialect", "keyless"] {
-                if let Some(v) = body.get(k) {
-                    custom_patch.insert(k.to_owned(), v.clone());
-                }
-            }
-        }
-        let mut prov_patch = serde_json::Map::new();
-        prov_patch.insert("enabled".to_owned(), json!(enabled_list));
-        if !entry_patch.is_empty() {
-            prov_patch.insert(id.to_owned(), Value::Object(entry_patch));
-        }
-        if is_custom && !custom_patch.is_empty() {
-            prov_patch.insert(
-                "custom".to_owned(),
-                json!({ id: Value::Object(custom_patch) }),
-            );
-        }
-        self.config_apply(&json!({ "providers": Value::Object(prov_patch) }))
-            .await?;
-        if let Some(api_key) = body
-            .get("api_key")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            self.secrets_set(id, api_key).await?;
-        }
-        let listed = self.providers_list()?;
-        let row = listed
-            .get("providers")
-            .and_then(Value::as_array)
-            .and_then(|arr| {
-                arr.iter()
-                    .find(|p| p.get("id").and_then(Value::as_str) == Some(id))
-            })
-            .cloned()
-            .unwrap_or_else(|| json!({ "id": id }));
-        Ok(json!({ "ok": true, "provider": row }))
-    }
-
-    /// Creates a custom provider `[providers.custom.<id>]` and optionally stores its API key.
-    pub async fn provider_create_custom(&self, body: &Value) -> Result<Value, AdminError> {
-        let raw_name = body
-            .get("name")
-            .or_else(|| body.get("display_name"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let raw_id = body
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let id = match (raw_id, raw_name) {
-            (Some(i), _) => i.to_owned(),
-            (None, Some(n)) => {
-                let slug: String = n
-                    .chars()
-                    .map(|c| {
-                        if c.is_ascii_alphanumeric() {
-                            c.to_ascii_lowercase()
-                        } else {
-                            '-'
-                        }
-                    })
-                    .collect();
-                let slug = slug.trim_matches('-').to_owned();
-                if slug.is_empty() {
-                    return Err(AdminError::invalid_params("invalid custom provider name"));
-                }
-                slug
-            }
-            (None, None) => {
-                return Err(AdminError::invalid_params(
-                    "custom provider requires 'id' or 'name'",
-                ));
-            }
-        };
-        let Some(base_url) = body
-            .get("base_url")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return Err(AdminError::invalid_params(
-                "custom provider requires non-empty 'base_url'",
-            ));
-        };
-        let dialect = body
-            .get("dialect")
-            .and_then(Value::as_str)
-            .unwrap_or("openai_chat");
-        let keyless = body
-            .get("keyless")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let mut custom_obj = serde_json::Map::new();
-        custom_obj.insert("base_url".to_owned(), json!(base_url));
-        custom_obj.insert("dialect".to_owned(), json!(dialect));
-        custom_obj.insert("keyless".to_owned(), json!(keyless));
-        custom_obj.insert("enabled".to_owned(), json!(true));
-        if let Some(name) = raw_name {
-            custom_obj.insert("display_name".to_owned(), json!(name));
-        }
-        self.config_apply(&json!({
-            "providers": {
-                "custom": { id.clone(): Value::Object(custom_obj) }
-            }
-        }))
-        .await?;
-        if let Some(api_key) = body
-            .get("api_key")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            self.secrets_set(&id, api_key).await?;
-        }
-        let listed = self.providers_list()?;
-        let row = listed
-            .get("providers")
-            .and_then(Value::as_array)
-            .and_then(|arr| {
-                arr.iter()
-                    .find(|p| p.get("id").and_then(Value::as_str) == Some(&id))
-            })
-            .cloned()
-            .unwrap_or_else(|| json!({ "id": id }));
-        Ok(row)
-    }
-
-    /// Removes a custom provider (or clears per-provider overrides on a catalog provider).
-    pub async fn provider_delete(&self, id: &str) -> Result<Value, AdminError> {
-        let is_custom = self
-            .config
-            .lock_unpoisoned("owner config lock")
-            .custom_providers
-            .iter()
-            .any(|c| c.id == id);
-        if !is_custom {
-            return Err(AdminError::invalid_params(format!(
-                "built-in provider '{id}' cannot be deleted; disable it instead"
-            )));
-        }
-        let mut enabled_list = self
-            .config
-            .lock_unpoisoned("owner config lock")
-            .enabled_providers
-            .clone();
-        enabled_list.retain(|p| p != id);
-        self.config_apply(&json!({
-            "providers": {
-                "enabled": enabled_list,
-                "custom": { id: Value::Null },
-                id: Value::Null,
-            }
-        }))
-        .await?;
-        Ok(json!({ "ok": true, "id": id, "deleted": true }))
-    }
-
-    /// Returns all per-model preferences (`[models.preferences]`).
-    #[must_use]
-    pub fn models_preferences_get(&self) -> Value {
-        let prefs = self
-            .config
-            .lock_unpoisoned("owner config lock")
-            .model
-            .preferences
-            .clone();
-        json!({ "preferences": prefs })
-    }
-
-    /// Updates per-model preferences (`[models.preferences."<provider>/<model_id>"]`).
-    pub async fn models_preferences_put(&self, body: &Value) -> Result<Value, AdminError> {
-        let prefs_obj = body
-            .get("preferences")
-            .and_then(Value::as_object)
-            .or_else(|| body.as_object())
-            .ok_or_else(|| {
-                AdminError::invalid_params("models preferences payload must be a JSON object")
-            })?;
-        let mut patch_map = serde_json::Map::new();
-        if let Some(key) = prefs_obj.get("key").and_then(Value::as_str) {
-            let mut entry = serde_json::Map::new();
-            if let Some(v) = prefs_obj.get("enabled_in_selector") {
-                entry.insert("enabled_in_selector".to_owned(), v.clone());
-            }
-            if let Some(v) = prefs_obj.get("default_effort") {
-                entry.insert("default_effort".to_owned(), v.clone());
-            }
-            patch_map.insert(key.to_owned(), Value::Object(entry));
-        } else {
-            for (k, v) in prefs_obj {
-                patch_map.insert(k.clone(), v.clone());
-            }
-        }
-        self.config_apply(&json!({
-            "models": {
-                "preferences": Value::Object(patch_map)
-            }
-        }))
-        .await?;
-        Ok(self.models_preferences_get())
-    }
-
-    fn enrich_models_efforts(mut models: Vec<discovery::ModelInfo>) -> Vec<discovery::ModelInfo> {
-        for m in &mut models {
-            if m.supported_efforts.is_none() {
-                if m.supports_reasoning == Some(false) {
-                    m.supported_efforts = Some(Vec::new());
-                } else if m.supports_reasoning == Some(true) {
-                    m.supported_efforts = Some(vec![
-                        "off".to_owned(),
-                        "minimal".to_owned(),
-                        "low".to_owned(),
-                        "medium".to_owned(),
-                        "high".to_owned(),
-                        "xhigh".to_owned(),
-                        "max".to_owned(),
-                    ]);
-                }
-            }
-        }
-        models
-    }
-
-    fn enrich_models_with_prefs(
-        &self,
-        provider_id: &str,
-        models: Vec<discovery::ModelInfo>,
-    ) -> Vec<Value> {
-        let prefs = self
-            .config
-            .lock_unpoisoned("owner config lock")
-            .model
-            .preferences
-            .clone();
-        Self::enrich_models_efforts(models)
-            .into_iter()
+        let models: Vec<Value> = registry
+            .aliases()
             .map(|m| {
-                let key = format!("{provider_id}/{}", m.id);
-                let pref = prefs.get(&key);
-                let mut val = serde_json::to_value(&m).unwrap_or(Value::Null);
-                if let Value::Object(ref mut obj) = val {
-                    obj.insert("provider".to_owned(), json!(provider_id));
-                    obj.insert("key".to_owned(), json!(key));
-                    obj.insert(
-                        "enabled_in_selector".to_owned(),
-                        json!(pref.is_none_or(|p| p.enabled_in_selector)),
-                    );
-                    obj.insert(
-                        "default_effort".to_owned(),
-                        json!(pref.and_then(|p| p.default_effort.clone())),
-                    );
-                }
-                val
+                let first = registry.resolve_route(&m.alias, 0).ok();
+                json!({
+                    "alias": m.alias,
+                    "display_name": m.display_name,
+                    "efforts": first.as_ref().and_then(|r| r.efforts.clone()),
+                    "supports_reasoning": first.as_ref().and_then(|r| r.capabilities.reasoning),
+                    "floating": m.floating,
+                    "retired": m.retired(),
+                    "retired_message": m.retired_message,
+                    "current": m.alias == current,
+                })
             })
-            .collect()
-    }
-
-    /// `models.discover` `{provider, refresh}`: `{provider, models:[ModelInfo], fetched_at_ms,
-    /// stale, cached, error}`. Without `refresh` only the cache is read (instant, no network);
-    /// with `refresh` the provider is asked (10 s timeout) and the cache rewritten, falling
-    /// back to the cached list (`stale: true`) plus an `error` text when that fails.
-    pub async fn models_discover(
-        &self,
-        provider: &str,
-        refresh: bool,
-    ) -> Result<Value, AdminError> {
-        let entry = Self::catalog_entry(provider)?;
-        let cache_dir = self.cache_dir();
-        if !refresh {
-            let list = discovery::read_cache(&cache_dir, &entry.id);
-            return Ok(match list {
-                Some(l) => json!({
-                    "provider": entry.id,
-                    "models": self.enrich_models_with_prefs(&entry.id, l.models),
-                    "fetched_at_ms": l.fetched_at_ms,
-                    "stale": false,
-                    "cached": true,
-                    "error": null,
-                }),
-                None => json!({
-                    "provider": entry.id, "models": [], "fetched_at_ms": 0,
-                    "stale": false, "cached": true, "error": null,
-                }),
-            });
-        }
-        let secrets = self.load_secrets()?;
-        // Never ask a provider that is not logged in (no key, or a local provider the owner
-        // has not enabled): no request is made, no key is sent anywhere.
-        if !self.is_logged_in(entry, &secrets) {
-            let cached = discovery::read_cache(&cache_dir, &entry.id);
-            return Ok(json!({
-                "provider": entry.id,
-                "models": cached.as_ref().map_or_else(Vec::new, |l| self.enrich_models_with_prefs(&entry.id, l.models.clone())),
-                "fetched_at_ms": cached.as_ref().map_or(0, |l| l.fetched_at_ms),
-                "stale": cached.is_some(), "cached": true, "error": "not logged in",
-            }));
-        }
-        let key = secrets.api_key_for(entry, |n| std::env::var(n).ok());
-        let base = self.base_override(&entry.id);
-        let (list, err) = tokio::task::spawn_blocking(move || {
-            discovery::list_models_cached(entry, key.as_ref(), base.as_deref(), &cache_dir)
-        })
-        .await
-        .map_err(|e| AdminError::server(format!("discovery task failed: {e}")))?;
-        let unreachable_local =
-            entry.keyless && matches!(err, Some(discovery::DiscoveryError::Network(_)));
-        let error = if unreachable_local {
-            Some("not running".to_owned())
-        } else {
-            err.map(|e| e.to_string())
-        };
-        if let Some(e) = &error {
-            if unreachable_local {
-                self.runlog
-                    .info("discovery", &format!("'{}' is not running", entry.id));
-            } else {
-                self.runlog.warn(
-                    "discovery",
-                    &format!("model discovery for '{}' failed: {e}", entry.id),
-                );
-            }
-        }
-        Ok(json!({
-            "provider": entry.id,
-            "models": self.enrich_models_with_prefs(&entry.id, list.models),
-            "fetched_at_ms": list.fetched_at_ms,
-            "stale": list.stale, "cached": false, "error": error,
-        }))
-    }
-
-    /// `providers.test` `{provider, api_key?}`: connection test by listing models with the
-    /// given key (or the stored one): `{ok, model_count, latency_ms, error}`. Saves nothing.
-    pub async fn providers_test(
-        &self,
-        provider: &str,
-        api_key: Option<&str>,
-    ) -> Result<Value, AdminError> {
-        let entry = Self::catalog_entry(provider)?;
-        let key = match api_key.map(str::trim).filter(|k| !k.is_empty()) {
-            Some(k) => Some(SecretString::new(k)),
-            None => self
-                .load_secrets()?
-                .api_key_for(entry, |n| std::env::var(n).ok()),
-        };
-        let base = self.base_override(&entry.id);
-        let started = std::time::Instant::now();
-        let res = tokio::task::spawn_blocking(move || {
-            discovery::list_models(entry, key.as_ref(), base.as_deref())
-        })
-        .await
-        .map_err(|e| AdminError::server(format!("connection test task failed: {e}")))?;
-        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        Ok(match res {
-            Ok(models) => {
-                self.runlog.info(
-                    "discovery",
-                    &format!(
-                        "connection test for '{}': {} models in {latency_ms} ms",
-                        entry.id,
-                        models.len()
-                    ),
-                );
-                json!({ "ok": true, "model_count": models.len(), "latency_ms": latency_ms, "error": null })
-            }
-            Err(e) => {
-                self.runlog.warn(
-                    "discovery",
-                    &format!("connection test for '{}' failed: {e}", entry.id),
-                );
-                json!({ "ok": false, "model_count": 0, "latency_ms": latency_ms, "error": e.to_string() })
-            }
-        })
+            .collect();
+        json!({ "models": models })
     }
 
     /// `secrets.set` `{provider, api_key}`: writes `[providers.<id>] api_key` into
-    /// `secrets.toml` (mode `0600`, other content kept) and rebuilds the live provider when
-    /// that provider is in use. The key is never echoed back or logged.
+    /// `secrets.toml` (mode `0600`, other content kept) for a provider of the registry and
+    /// rebuilds the live routes so the key applies to the next request. The key is never
+    /// echoed back or logged.
     pub async fn secrets_set(&self, provider: &str, api_key: &str) -> Result<Value, AdminError> {
-        let entry = Self::catalog_entry(provider)?;
+        let known = self
+            .registry_view()
+            .is_some_and(|r| r.provider(provider).is_some());
+        if !known {
+            return Err(AdminError::invalid_params(format!(
+                "unknown provider '{provider}' (not in the registry)"
+            )));
+        }
         let key = api_key.trim();
         if key.is_empty() || key.chars().any(char::is_control) {
             return Err(AdminError::invalid_params(
                 "api_key must be a non-empty single line",
             ));
         }
-        write_provider_key(&self.secrets_path, &entry.id, key)
+        write_provider_key(&self.secrets_path, provider, key)
             .map_err(|e| AdminError::server(format!("failed to write secrets: {e}")))?;
         *self.secrets_digest.lock_unpoisoned("secrets digest lock") =
             secrets_toml_digest(&self.secrets_path);
@@ -2740,33 +2226,15 @@ impl GatewayOwner {
             .register_secret(&SecretString::new(key));
         self.runlog.info(
             "settings",
-            &format!("API key saved for provider '{}'", entry.id),
+            &format!("API key saved for provider '{provider}'"),
         );
         let cfg = self.config.lock_unpoisoned("owner config lock").clone();
-        // Extra souls pin their own provider: keep the cached secrets fresh for the next
-        // bundle creation, and re-derive their routes when one of them uses this provider.
         let fresh = self.load_secrets()?;
         self.handle.set_provider_secrets(&fresh);
-        let soul_uses = self.any_soul_uses_provider(&entry.id);
-        let in_use = soul_uses
-            || cfg.model.catalog_provider.as_deref() == Some(entry.id.as_str())
-            || cfg
-                .model
-                .purposes
-                .values()
-                .any(|p| p.catalog_provider.as_deref() == Some(entry.id.as_str()));
-        let mut rebuilt = false;
-        if in_use && cfg.model.provider != crate::config::ModelProviderKind::Scripted {
-            let secrets = fresh;
-            self.handle
-                .rebuild_model(&cfg, &secrets)
-                .await
-                .map_err(|e| {
-                    AdminError::server(format!("key saved but provider rebuild failed: {e}"))
-                })?;
-            rebuilt = true;
-        }
-        Ok(json!({ "ok": true, "provider_rebuilt": rebuilt }))
+        self.handle.rebuild_model(&cfg, &fresh).await.map_err(|e| {
+            AdminError::server(format!("key saved but provider rebuild failed: {e}"))
+        })?;
+        Ok(json!({ "ok": true, "provider_rebuilt": true }))
     }
 
     /// `secrets.set` `{env, value}` or `{key, value}`: writes `[env] <NAME>` (plugin environment)
@@ -2864,21 +2332,6 @@ impl GatewayOwner {
             ),
             _ => None,
         }
-    }
-
-    /// `true` when any registered extra soul pins `provider_id` (flat `provider` key or
-    /// nested `model.provider`).
-    fn any_soul_uses_provider(&self, provider_id: &str) -> bool {
-        let reg = self.souls.lock_unpoisoned("souls registry lock");
-        reg.soul_ids()
-            .into_iter()
-            .filter(|sid| sid.as_str() != crate::souls::DEFAULT_SOUL_ID)
-            .filter_map(|sid| reg.soul_record(&sid))
-            .any(|rec| {
-                let c = &rec.config_redacted;
-                c.get("provider").and_then(Value::as_str) == Some(provider_id)
-                    || c.pointer("/model/provider").and_then(Value::as_str) == Some(provider_id)
-            })
     }
 
     /// Refuses unknown / tombstoned souls with [`crate::souls::ERR_SOUL_NOT_FOUND`].
@@ -3278,14 +2731,9 @@ impl GatewayOwner {
         crate::commands::SlashData {
             promises: Some(promises),
             now_ms,
-            status_text: format!(
-                "Mono is running. Provider: {} \u{00B7} Model: {}",
-                cfg.model.provider.as_str(),
-                cfg.model.model
-            ),
+            status_text: format!("Mono is running. Model: {}", cfg.model.model),
             doctor_text: format!(
-                "Mono doctor (gateway): provider {} \u{00B7} model {} \u{00B7} bodies connected: {} \u{00B7} usage {used} / {limit} tokens. Full checks: run /doctor in the Mono TUI.",
-                cfg.model.provider.as_str(),
+                "Mono doctor (gateway): model {} \u{00B7} bodies connected: {} \u{00B7} usage {used} / {limit} tokens. Full checks: run /doctor in the Mono TUI.",
                 cfg.model.model,
                 bodies.len(),
             ),
@@ -3295,11 +2743,7 @@ impl GatewayOwner {
                 "Usage today: no daily token limit set.".to_owned()
             },
             plugins_text,
-            model_text: format!(
-                "Provider: {}\nModel: {}",
-                cfg.model.provider.as_str(),
-                cfg.model.model
-            ),
+            model_text: format!("Model: {}", cfg.model.model),
         }
     }
 
@@ -3413,39 +2857,46 @@ impl GatewayOwner {
             ..ReloadReport::default()
         };
 
-        if (old.model != new_cfg.model || secrets_changed)
-            && !(new_cfg.model.provider == crate::config::ModelProviderKind::OpenAiCompatible
-                && new_cfg.model.catalog_provider.is_none())
+        // An explicit `config.reload` (the only caller passing secrets) always re-reads the
+        // registry file; `config.apply` rebuilds only when the model, registry or keys changed.
+        let explicit_reload = secrets.is_some();
+        if explicit_reload
+            || old.model != new_cfg.model
+            || old.registry != new_cfg.registry
+            || secrets_changed
         {
             report.provider = true;
-            if new_cfg.model.provider != crate::config::ModelProviderKind::Scripted {
-                // Scripted providers are injected by the embedder and cannot be rebuilt
-                // from config; every other provider is rebuilt live for the next request.
-                let secrets = match secrets {
-                    Some(s) => s,
-                    None => self.load_secrets()?,
-                };
-                if let Err(e) = self.handle.rebuild_model(&new_cfg, &secrets).await {
-                    self.runlog.warn(
-                        "provider",
-                        &format!("provider rebuild failed, previous provider kept: {e}"),
-                    );
-                    return Err(AdminError::server(format!(
-                        "provider could not be rebuilt (previous provider kept): {e}"
-                    )));
-                }
-                self.runlog.info(
+        }
+        if report.provider && new_cfg.registry.path.is_some() {
+            let secrets = match secrets {
+                Some(s) => s,
+                None => self.load_secrets()?,
+            };
+            // Fail-closed: the registry is rebuilt and validated in full first; on error the
+            // previous routes keep serving.
+            if let Err(e) = self.handle.rebuild_model(&new_cfg, &secrets).await {
+                self.runlog.warn(
                     "provider",
-                    &format!(
-                        "provider rebuilt: {} / {}",
-                        new_cfg
-                            .model
-                            .catalog_provider
-                            .as_deref()
-                            .unwrap_or_else(|| new_cfg.model.provider.as_str()),
-                        new_cfg.model.model
-                    ),
+                    &format!("provider rebuild failed, previous provider kept: {e}"),
                 );
+                return Err(AdminError::server(format!(
+                    "provider could not be rebuilt (previous provider kept): {e}"
+                )));
+            }
+            self.runlog.info(
+                "provider",
+                &format!("provider rebuilt: alias {}", new_cfg.model.model),
+            );
+            if let Some(next) = crate::model_registry::read_registry(&new_cfg) {
+                let previous = self
+                    .registry_seen
+                    .lock_unpoisoned("registry seen lock")
+                    .replace(next.clone());
+                if let Some(previous) = previous {
+                    let diff = previous.diff(&next);
+                    report.aliases_added = diff.added;
+                    report.aliases_retired = diff.retired;
+                }
             }
         }
 
@@ -5235,7 +4686,7 @@ mod tests {
         let cfg_path = dir.join("monoharness.toml");
         let secrets_path = dir.join("secrets.toml");
         let toml = format!(
-            "version = 1\ndata_dir = {:?}\n\n[model]\nprovider = \"scripted\"\n\n[plugins.workspace]\nenabled = false\nkind = \"capability\"\ntransport = \"stdio\"\ncommand = \"/bin/true\"\n\n[plugins.\"web-search\"]\nenabled = false\nkind = \"capability\"\ntransport = \"stdio\"\ncommand = \"/bin/true\"\n",
+            "version = 1\ndata_dir = {:?}\n\n[plugins.workspace]\nenabled = false\nkind = \"capability\"\ntransport = \"stdio\"\ncommand = \"/bin/true\"\n\n[plugins.\"web-search\"]\nenabled = false\nkind = \"capability\"\ntransport = \"stdio\"\ncommand = \"/bin/true\"\n",
             data_dir.display().to_string()
         );
         std::fs::write(&cfg_path, toml).expect("write config");

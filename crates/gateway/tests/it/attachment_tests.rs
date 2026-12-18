@@ -484,8 +484,7 @@ async fn gateway_waist2_strips_inline_media_and_handles_oob_blob_put_get() {
     let tmp = TempDir::new().unwrap();
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let secrets = ProviderSecrets::default();
-    let mut cfg = GatewayConfig::default();
-    cfg.model.provider = monoharness_gateway::ModelProviderKind::Scripted;
+    let cfg = GatewayConfig::default();
 
     let store = Arc::new(Mutex::new(
         AttachmentStore::open(

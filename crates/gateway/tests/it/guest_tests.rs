@@ -11,9 +11,9 @@ use monoharness_core::{CoreConfig, Doors as _, EventDetail, EventKind, MemStore}
 use monoharness_gateway::{
     AdminClient, AdminServer, BodyTransportConfig, CapabilityCache, CueRecorder, DiagnosticSink,
     DoorController as _, EmbedBackendKind, GatewayConfig, GatewayHandle, GatewayOptions,
-    GatewayOwner, GatewayRuntime, GatewaySeams, ModelProviderKind, OwnerMode, OwnerParams,
-    PluginConfig, PluginEnvContext, PluginKind, PluginSupervisor, PreQueueService, RestartPolicy,
-    RunLog, SystemClock, ValveDoorController, VirtualClock, acquire_data_dir_lock,
+    GatewayOwner, GatewayRuntime, GatewaySeams, OwnerMode, OwnerParams, PluginConfig,
+    PluginEnvContext, PluginKind, PluginSupervisor, PreQueueService, RestartPolicy, RunLog,
+    SystemClock, ValveDoorController, VirtualClock, acquire_data_dir_lock,
     build_embedder_from_config, load_config_file,
 };
 use monoharness_protocol::{
@@ -91,7 +91,7 @@ fn percept(text: &str) -> Percept {
 
 async fn start(rbac: &RbacConfig) -> (GatewayRuntime, GatewayHandle) {
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock".to_owned();
     cfg.runtime.action_timeout_ms = 2_000;
     cfg.runtime.burst_debounce_ms = 0;
@@ -296,7 +296,7 @@ async fn guest_facts_are_rebuilt_from_events_after_a_restart() {
 async fn guest_with_agent_converse_wakes_the_agent_and_gets_a_reply() {
     let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "chat.speak"]);
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock".to_owned();
     cfg.runtime.action_timeout_ms = 2_000;
     cfg.runtime.burst_debounce_ms = 0;
@@ -518,7 +518,7 @@ fn spawn_mock_body_with_caps(
 async fn guest_dm_with_28_capabilities_and_no_embed_model_wakes_and_delivers_reply() {
     let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "chat.speak"]);
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock".to_owned();
     cfg.embed.backend = EmbedBackendKind::None;
     cfg.runtime.action_timeout_ms = 2_000;
@@ -812,7 +812,7 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
     cache.save(dir.path());
 
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock".to_owned();
     cfg.plugins = vec![
         PluginConfig {
@@ -1036,8 +1036,7 @@ base = "guest"
 allow = []
 
 [model]
-provider = "scripted"
-model = "mock"
+alias = "mock"
 "#;
     std::fs::write(&config_path, initial_toml).unwrap();
     let cfg = load_config_file(&config_path, &secrets_path).expect("load initial config");
@@ -1106,8 +1105,7 @@ base = "guest"
 allow = ["agent.converse", "chat.speak"]
 
 [model]
-provider = "scripted"
-model = "mock"
+alias = "mock"
 "#;
     std::fs::write(&config_path, updated_toml).unwrap();
 
@@ -1163,7 +1161,7 @@ model = "mock"
 async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_normalized() {
     let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE]);
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock".to_owned();
     cfg.runtime.action_timeout_ms = 2_000;
     cfg.valve.guest_access = false;
@@ -1265,7 +1263,7 @@ async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_no
 async fn working_cue_dispatches_chat_typing_and_tool_routes_by_capability() {
     let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "chat.*", "web.search"]);
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock".to_owned();
     cfg.runtime.action_timeout_ms = 2_000;
     cfg.runtime.working_cue_ms = 50;
@@ -1373,7 +1371,7 @@ async fn working_cue_dispatches_chat_typing_and_tool_routes_by_capability() {
 async fn model_failure_delivers_user_visible_fallback_on_external_chat_place() {
     let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "chat.speak"]);
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock".to_owned();
     cfg.runtime.action_timeout_ms = 2_000;
     cfg.runtime.burst_debounce_ms = 0;
@@ -1437,7 +1435,7 @@ async fn direct_reply_and_typing_action_ids_are_unique_across_restarts() {
     ) {
         let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "chat.speak"]);
         let mut cfg = GatewayConfig::default();
-        cfg.model.provider = ModelProviderKind::Scripted;
+
         cfg.model.model = "mock".to_owned();
         cfg.runtime.action_timeout_ms = 2_000;
         cfg.rbac = Some(rbac.clone());
@@ -1578,7 +1576,7 @@ async fn people_recent_reverse_resolves_pseudonymized_whatsapp_guest() {
     let dir = tempfile::tempdir().expect("tempdir");
     let rbac = guest_rbac(&[]);
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock".to_owned();
     cfg.runtime.burst_debounce_ms = 0;
     cfg.rbac = Some(rbac.clone());
@@ -1683,7 +1681,7 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
     cfg.valve.mode = "enforcing".to_owned();
     cfg.valve.guest_access = true;
     cfg.valve.quiet_hours = true;
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock-model".to_owned();
     cfg.runtime.burst_debounce_ms = 0;
     cfg.rbac = Some(rbac.clone());

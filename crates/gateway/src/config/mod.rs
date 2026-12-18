@@ -5,13 +5,11 @@ use core::fmt;
 use std::collections::BTreeMap;
 
 mod embed;
-mod migrate;
 mod model;
 mod people;
 mod plugins;
 mod valve;
 
-pub use migrate::{LegacyMigration, migrate_legacy_provider_files};
 use std::path::{Path, PathBuf};
 
 use monoharness_protocol::{ActorId, BodyId, CURRENT_PROTOCOL_VERSION, PlaceId, ProtocolVersion};
@@ -23,10 +21,7 @@ use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value as TomlValue, value};
 
 use crate::cues::{DEFAULT_PROGRESS_NOTE_MS, DEFAULT_WORKING_CUE_MS};
-use crate::secrets::{
-    SecretsLoadError, load_provider_secrets, load_secrets_toml_file,
-    validate_no_inline_secrets_in_toml,
-};
+use crate::secrets::{SecretsLoadError, load_provider_secrets, validate_no_inline_secrets_in_toml};
 
 /// Current supported `monoharness.toml` schema version.
 pub const CURRENT_CONFIG_VERSION: u32 = 1;
@@ -36,36 +31,6 @@ pub const CONFIG_FILENAME: &str = "monoharness.toml";
 
 /// Canonical secrets filename stored alongside config (never logged).
 pub const SECRETS_FILENAME: &str = "secrets.toml";
-
-/// Default OpenAI-compatible chat completions endpoint used when an API key is supplied without
-/// an explicit endpoint override in `secrets.toml` or environment variables.
-pub const DEFAULT_OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
-
-/// Selected model provider backend in `monoharness.toml`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModelProviderKind {
-    OpenAiCompatible,
-    Scripted,
-}
-
-impl ModelProviderKind {
-    /// Canonical string identifier stored in `monoharness.toml`.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::OpenAiCompatible => "openai_compatible",
-            Self::Scripted => "scripted",
-        }
-    }
-
-    fn parse(raw: &str) -> Option<Self> {
-        match raw.trim() {
-            "openai_compatible" | "openai" => Some(Self::OpenAiCompatible),
-            "scripted" => Some(Self::Scripted),
-            _ => None,
-        }
-    }
-}
 
 /// Transport kind for an external plugin body declared in `[[bodies]]` or `[plugins.<id>]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,7 +193,7 @@ impl Default for RuntimeConfig {
 /// Model provider settings (secrets and endpoints live strictly in `secrets.toml` / env).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelConfig {
-    pub provider: ModelProviderKind,
+    /// Main model alias (`[model] alias`); resolved through the registry. Empty = unset.
     pub model: String,
     pub daily_token_budget: u64,
     pub max_output_tokens: Option<u32>,
@@ -240,66 +205,27 @@ pub struct ModelConfig {
     /// Optional explicit reasoning effort override (`low`, `medium`, `high`, `max`).
     /// `None` (`"auto"`) leaves the provider default.
     pub reasoning_effort: Option<monoharness_reason::ReasoningEffort>,
-    /// Catalog provider id when `[model] provider` names a catalog entry (for example
-    /// a catalog id); `provider` is then [`ModelProviderKind::OpenAiCompatible`] (HTTP kinds).
-    /// `None` keeps the legacy `openai_compatible` behaviour (endpoint from secrets/env).
-    pub catalog_provider: Option<String>,
-    /// `[model.provider_options] base_url` override for any provider.
-    pub provider_base_url: Option<String>,
-    /// `[model.purposes.<purpose>]` overrides keyed by purpose (`reason`, `classify`,
-    /// `consolidate`). Empty by default: every purpose uses the `[model]` pair.
+    /// `[model.purposes.<purpose>]` alias overrides keyed by purpose (`reason`, `classify`,
+    /// `consolidate`). Empty by default: every purpose uses the `[model] alias`.
     pub purposes: BTreeMap<String, PurposeModelConfig>,
-    /// User-entered `[model.prices."<provider>/<model>"]`, keyed `"<provider>/<model>"`.
+    /// User-entered `[model.prices."<alias>"]`, keyed by model alias.
     pub prices: BTreeMap<String, ModelPrice>,
-    /// Optional `[model.fallback]` multi-provider failover and circuit-breaker settings.
+}
+
+/// `[registry]`: location of the provider/model registry (`models.toml`, the single source of
+/// providers, aliases and routes) plus the failover policy shared by every alias.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RegistryConfig {
+    /// Registry file, resolved against the config directory. `None` = no registry (the
+    /// gateway then serves only an injected provider).
+    pub path: Option<PathBuf>,
+    /// `[registry.fallback]` breaker and retry policy for route failover within one alias.
     pub fallback: ModelFallbackConfig,
-    /// Per-model selector & default-effort preferences (`[models.preferences."<provider>/<model>"]`).
-    pub preferences: BTreeMap<String, ModelPreference>,
 }
 
-/// Per-model UI selector & reasoning-effort preferences (`[models.preferences."<provider>/<model>"]`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ModelPreference {
-    /// Whether this model is shown in the chat model selector (default `true`).
-    #[serde(default = "default_true_pref")]
-    pub enabled_in_selector: bool,
-    /// Optional default reasoning effort (`"auto"`, `"off"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_effort: Option<String>,
-}
-
-const fn default_true_pref() -> bool {
-    true
-}
-
-impl Default for ModelPreference {
-    fn default() -> Self {
-        Self {
-            enabled_in_selector: true,
-            default_effort: None,
-        }
-    }
-}
-
-/// Per-provider configuration overrides (`[providers.<id>]` or `[providers.custom.<id>]`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-pub struct ProviderEntryConfig {
-    /// Explicit enable/disable override (`None` defaults to `true` when configured/custom/managed).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    /// Platform-managed lock (`true` rejects mutating/deleting this provider via API).
-    #[serde(default)]
-    pub managed: bool,
-    /// Optional human-friendly display name overriding the catalog label.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_name: Option<String>,
-}
-
-/// Multi-provider fallback and circuit-breaker configuration (`[model.fallback]`).
+/// Route-failover and circuit-breaker configuration (`[registry.fallback]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelFallbackConfig {
-    /// Ordered `"provider:model"` fallback targets tried after primary transient failures.
-    pub targets: Vec<String>,
     /// Consecutive transient failures required to open a provider circuit (default `3`).
     pub failure_threshold: u32,
     /// Cooldown in seconds before an open circuit allows a `HalfOpen` probe (default `60`).
@@ -313,7 +239,6 @@ pub struct ModelFallbackConfig {
 impl Default for ModelFallbackConfig {
     fn default() -> Self {
         Self {
-            targets: Vec::new(),
             failure_threshold: 3,
             cooldown_secs: 60,
             backoff_base_ms: 500,
@@ -322,10 +247,9 @@ impl Default for ModelFallbackConfig {
     }
 }
 
-/// `[model.purposes.<purpose>]`: provider (catalog id, default: the main provider) and model.
+/// `[model.purposes.<purpose>]`: the model alias serving that purpose.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PurposeModelConfig {
-    pub catalog_provider: Option<String>,
     pub model: String,
 }
 
@@ -337,18 +261,17 @@ pub struct ModelPrice {
 }
 
 impl ModelConfig {
-    /// Price for `"<provider>/<model>"` from `[model.prices]`, if the user entered one.
+    /// Price for model `alias` from `[model.prices]`, if the user entered one.
     #[must_use]
-    pub fn price_for(&self, provider: &str, model: &str) -> Option<ModelPrice> {
-        self.prices.get(&format!("{provider}/{model}")).copied()
+    pub fn price_for(&self, alias: &str) -> Option<ModelPrice> {
+        self.prices.get(alias).copied()
     }
 }
 
 impl Default for ModelConfig {
     fn default() -> Self {
         Self {
-            provider: ModelProviderKind::OpenAiCompatible,
-            model: "gpt-4o-mini".to_owned(),
+            model: String::new(),
             daily_token_budget: 100_000,
             max_output_tokens: None,
             output_limits: monoharness_reason::OutputLimitProfile::default(),
@@ -357,12 +280,8 @@ impl Default for ModelConfig {
             usage_paths: monoharness_reason::UsageFieldPaths::default(),
             temperature: None,
             reasoning_effort: None,
-            catalog_provider: None,
-            provider_base_url: None,
             purposes: BTreeMap::new(),
             prices: BTreeMap::new(),
-            fallback: ModelFallbackConfig::default(),
-            preferences: BTreeMap::new(),
         }
     }
 }
@@ -789,13 +708,7 @@ pub struct GatewayConfig {
     pub bodies: Vec<BodyPluginConfig>,
     pub plugins: Vec<PluginConfig>,
     pub rbac: Option<RbacConfig>,
-    /// Named custom providers from `[providers.custom.<name>]` (also registered with the
-    /// process-wide catalog lookup).
-    pub custom_providers: Vec<monoharness_reason::model::catalog::CatalogEntry>,
-    /// `[providers] enabled = [..]`: local keyless providers the owner turned on in `/provider`.
-    pub enabled_providers: Vec<String>,
-    /// `[providers.<id>]` and `[providers.custom.<id>]` overrides (`enabled`, `managed`, `display_name`).
-    pub provider_configs: BTreeMap<String, ProviderEntryConfig>,
+    pub registry: RegistryConfig,
 }
 
 impl Default for GatewayConfig {
@@ -815,9 +728,7 @@ impl Default for GatewayConfig {
             bodies: Vec::new(),
             plugins: Vec::new(),
             rbac: None,
-            custom_providers: Vec::new(),
-            enabled_providers: Vec::new(),
-            provider_configs: BTreeMap::new(),
+            registry: RegistryConfig::default(),
         }
     }
 }
@@ -834,8 +745,7 @@ impl GatewayConfig {
             purposes.insert(
                 purpose.to_owned(),
                 serde_json::json!({
-                    "model": entry.map(|p| p.model.as_str()),
-                    "provider": entry.and_then(|p| p.catalog_provider.as_deref()),
+                    "alias": entry.map(|p| p.model.as_str()),
                 }),
             );
         }
@@ -859,11 +769,6 @@ impl GatewayConfig {
                 )
             })
             .collect();
-        let active_provider = self
-            .model
-            .catalog_provider
-            .as_deref()
-            .unwrap_or_else(|| self.model.provider.as_str());
         serde_json::json!({
             "version": self.version,
             "data_dir": self.data_dir.as_ref().map(|p| p.display().to_string()),
@@ -873,19 +778,12 @@ impl GatewayConfig {
             "embed": self.embed,
             "identity": self.identity,
             "web": self.web,
-            "providers": {
-                "enabled": self.enabled_providers,
-            },
             "roles": {
                 "fallback": self.rbac.as_ref().and_then(|r| r.fallback_role.as_deref()),
             },
             "model": {
-                "provider": active_provider,
-                "model": self.model.model,
+                "alias": self.model.model,
                 "daily_token_budget": self.model.daily_token_budget,
-                "provider_options": {
-                    "base_url": self.model.provider_base_url,
-                },
                 "temperature": self.model.temperature,
                 "reasoning_effort": self
                     .model
@@ -909,14 +807,16 @@ impl GatewayConfig {
                 },
                 "prices": prices,
                 "purposes": purposes,
+            },
+            "registry": {
+                "path": self.registry.path.as_ref().map(|p| p.display().to_string()),
                 "fallback": {
-                    "targets": self.model.fallback.targets,
-                    "failure_threshold": self.model.fallback.failure_threshold,
-                    "cooldown_secs": self.model.fallback.cooldown_secs,
-                    "backoff_base_ms": self.model.fallback.backoff_base_ms,
-                    "max_retries": self.model.fallback.max_retries,
+                    "failure_threshold": self.registry.fallback.failure_threshold,
+                    "cooldown_secs": self.registry.fallback.cooldown_secs,
+                    "backoff_base_ms": self.registry.fallback.backoff_base_ms,
+                    "max_retries": self.registry.fallback.max_retries,
                 },
-            }
+            },
         })
     }
 
@@ -966,33 +866,12 @@ pub struct LoadedGatewayEnv {
     pub secrets: ProviderSecrets,
     pub paths: ResolvedPaths,
     pub created_default: bool,
-    /// Set only on the start that migrated the legacy provider files (the next start finds
-    /// nothing left to migrate), so a notice built from it is shown once.
-    pub migration: Option<LegacyMigration>,
 }
 
 impl LoadedGatewayEnv {
-    /// `true` when the configured HTTP provider has what it needs to start: a catalog entry with
-    /// a key (or keyless / base URL given), or the legacy API key / endpoint from secrets.
-    fn model_credentials_present(&self) -> bool {
-        let Some(id) = self.config.model.catalog_provider.as_deref() else {
-            return false;
-        };
-        let Some(entry) = monoharness_reason::model::catalog::find(id) else {
-            return false;
-        };
-        entry.keyless
-            || self
-                .secrets
-                .api_key_for(entry, |n| std::env::var(n).ok())
-                .is_some()
-    }
-
-    /// Verifies that the environment is ready to start the Gateway.
-    ///
-    /// On first run (when a default `monoharness.toml` was just created) or when the selected
-    /// `openai_compatible` provider has neither an API key nor an endpoint in `secrets.toml`/env,
-    /// startup fails loudly with a non-zero exit error explaining what must be configured.
+    /// Verifies that the environment is ready to start the Gateway: first run wrote a default
+    /// config, no `[registry] path` is configured, or the registry fails validation (unknown
+    /// provider, missing key env, redefined alias).
     pub fn ensure_startup_ready(&self) -> Result<(), ConfigError> {
         if self.created_default {
             return Err(ConfigError::FirstRunCreated {
@@ -1000,20 +879,13 @@ impl LoadedGatewayEnv {
                 secrets_path: self.paths.secrets_path.display().to_string(),
             });
         }
-        if self.config.model.provider == ModelProviderKind::OpenAiCompatible
-            && !self.model_credentials_present()
-        {
-            return Err(ConfigError::MissingCredentials {
-                provider: self
-                    .config
-                    .model
-                    .catalog_provider
-                    .clone()
-                    .unwrap_or_else(|| self.config.model.provider.as_str().to_owned()),
-                secrets_path: self.paths.secrets_path.display().to_string(),
-            });
+        match crate::model_registry::load_registry(&self.config, &self.secrets) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(ConfigError::MissingRegistry {
+                config_path: self.paths.config_path.display().to_string(),
+            }),
+            Err(e) => Err(ConfigError::Registry(e.to_string())),
         }
-        Ok(())
     }
 }
 
@@ -1055,10 +927,15 @@ pub enum ConfigError {
         config_path: String,
         secrets_path: String,
     },
-    MissingCredentials {
-        provider: String,
-        secrets_path: String,
+    MissingRegistry {
+        config_path: String,
     },
+    /// A key from the removed pre-registry model/provider format (no migration exists).
+    RemovedKey {
+        key: String,
+        replacement: &'static str,
+    },
+    Registry(String),
 }
 
 impl fmt::Display for ConfigError {
@@ -1096,14 +973,17 @@ impl fmt::Display for ConfigError {
                 "first run: wrote default configuration to '{config_path}' without secrets; \
                  add provider credentials to '{secrets_path}' or environment variables and re-run"
             ),
-            Self::MissingCredentials {
-                provider,
-                secrets_path,
-            } => write!(
+            Self::MissingRegistry { config_path } => write!(
                 f,
-                "provider '{provider}' requires credentials or endpoint in '{secrets_path}' \
-                 or environment variables (MONOHARNESS_MODEL_API_KEY / OPENAI_API_KEY / MONOHARNESS_MODEL_ENDPOINT)"
+                "no model registry configured in '{config_path}': set [registry] path to a models.toml \
+                 (see docs/model-registry.md) and [model] alias to one of its aliases"
             ),
+            Self::RemovedKey { key, replacement } => write!(
+                f,
+                "config key '{key}' was removed with the model registry: {replacement} \
+                 (no migration; see docs/model-registry.md)"
+            ),
+            Self::Registry(detail) => write!(f, "model registry rejected: {detail}"),
         }
     }
 }
@@ -1244,13 +1124,9 @@ pub fn default_config_document(cfg: &GatewayConfig) -> DocumentMut {
     doc["runtime"] = Item::Table(runtime);
 
     let mut model = Table::new();
-    model["provider"] = value(
-        cfg.model
-            .catalog_provider
-            .as_deref()
-            .unwrap_or_else(|| cfg.model.provider.as_str()),
-    );
-    model["model"] = value(cfg.model.model.clone());
+    if !cfg.model.model.is_empty() {
+        model["alias"] = value(cfg.model.model.clone());
+    }
     model["daily_token_budget"] = value(cfg.model.daily_token_budget as i64);
     doc["model"] = Item::Table(model);
 
@@ -1321,10 +1197,7 @@ where
 {
     let mut paths = resolve_paths_with(cli_config, &env_lookup)?;
     let mut created_default = false;
-    let mut migration = None;
     let config = if paths.config_path.exists() {
-        // The legacy `openai_compatible` endpoint/key is migrated once, with `.bak` files.
-        migration = migrate_legacy_provider_files(&paths.config_path, &paths.secrets_path)?;
         load_config_file(&paths.config_path, &paths.secrets_path)?
     } else {
         let default_cfg = GatewayConfig::default();
@@ -1344,35 +1217,7 @@ where
         secrets,
         paths,
         created_default,
-        migration,
     })
-}
-
-impl LegacyMigration {
-    /// The one-line notice for the owner: what changed and where the backups are.
-    #[must_use]
-    pub fn notice(&self, paths: &ResolvedPaths) -> String {
-        let bak = |p: &Path| format!("{}.bak", p.display());
-        let mut backups = vec![bak(&paths.config_path)];
-        if paths.secrets_path.exists() {
-            backups.push(bak(&paths.secrets_path));
-        }
-        format!(
-            "Configuration migrated: the removed openai_compatible provider is now {}'{}'{}. Backups: {}.",
-            if self.created_custom {
-                "the custom provider "
-            } else {
-                "provider "
-            },
-            self.provider,
-            if self.key_moved {
-                " (API key moved to secrets.toml)"
-            } else {
-                ""
-            },
-            backups.join(" and ")
-        )
-    }
 }
 
 /// Loads and strictly validates an existing `monoharness.toml` file.
@@ -1399,7 +1244,14 @@ pub fn parse_config_str(
         detail: e.to_string(),
     })?;
     validate_no_inline_secrets_in_toml(&doc, config_path, secrets_path)?;
-    parse_config_document(&doc)
+    let mut cfg = parse_config_document(&doc)?;
+    if let (Some(path), Some(dir)) = (
+        cfg.registry.path.as_mut().filter(|p| p.is_relative()),
+        config_path.parent().filter(|d| !d.as_os_str().is_empty()),
+    ) {
+        *path = dir.join(&*path);
+    }
+    Ok(cfg)
 }
 
 fn parse_config_document(doc: &DocumentMut) -> Result<GatewayConfig, ConfigError> {

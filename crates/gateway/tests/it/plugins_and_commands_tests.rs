@@ -5,9 +5,9 @@ use monoharness_gateway::{
     ApprovalPromptRequest, BodyTransportConfig, CAPABILITY_APPROVAL_PROMPT, Clock, CommandOutcome,
     CommandRegistry, CommandSpec, CueRecorder, DiagnosticSink, DoorsAdapter, GatewayConfig,
     GatewayOptions, GatewayRuntime, GatewaySeams, IdentityResolver, IdentitySeam, LogLevel,
-    ModelProviderKind, PluginConfig, PluginEnvContext, PluginKind, SecretsLoadError,
-    ValveDoorController, VirtualClock, build_plugin_env, load_plugin_env_secrets,
-    load_provider_secrets, parse_config_str, resolve_plugin_boot_order,
+    PluginConfig, PluginEnvContext, PluginKind, SecretsLoadError, ValveDoorController,
+    VirtualClock, build_plugin_env, load_plugin_env_secrets, load_provider_secrets,
+    parse_config_str, resolve_plugin_boot_order,
 };
 use monoharness_protocol::{
     ActionExecuteParams, ActionExecuteResult, ActorId, ApprovalResolveParams,
@@ -31,7 +31,7 @@ use tokio::sync::mpsc;
 
 fn test_gateway_config() -> GatewayConfig {
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock-gpt".to_owned();
     cfg.runtime.action_timeout_ms = 500;
     cfg.runtime.hook_timeout_ms = 500;
@@ -836,7 +836,6 @@ fn generic_approval_prompt_dispatch_and_attested_adapter_resolve_with_identity()
 version = 1
 
 [model]
-provider = "scripted"
 
 [[person]]
 actor_id = "owner"

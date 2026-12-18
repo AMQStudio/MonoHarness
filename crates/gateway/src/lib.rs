@@ -24,6 +24,7 @@ pub mod interactions;
 pub mod lock;
 pub mod logging;
 pub mod marketplace;
+pub mod model_registry;
 pub mod notices;
 pub mod owner;
 pub mod percept_commands;
@@ -68,13 +69,12 @@ pub use concierge::{
 };
 pub use config::{
     BodyPluginConfig, BodyTransportConfig, CONFIG_FILENAME, CURRENT_CONFIG_VERSION, ConfigError,
-    DEFAULT_OPENAI_ENDPOINT, EmbedBackendKind, EmbedConfig, GatewayConfig, IdentityConfig,
-    LegacyMigration, LoadedGatewayEnv, ModelConfig, ModelFallbackConfig, ModelPrice,
-    ModelProviderKind, PersonAccountConfig, PersonMappingConfig, PluginConfig, PluginKind,
-    PurposeModelConfig, ResolvedPaths, RuntimeConfig, SECRETS_FILENAME, SoulConfig,
-    ValveRuleToggles, ValveSectionConfig, default_config_document, extract_cli_config_arg,
-    load_config_file, load_or_init_gateway_env, parse_config_str, resolve_paths,
-    resolve_paths_with, update_config_with_backup, write_default_config,
+    EmbedBackendKind, EmbedConfig, GatewayConfig, IdentityConfig, LoadedGatewayEnv, ModelConfig,
+    ModelFallbackConfig, ModelPrice, PersonAccountConfig, PersonMappingConfig, PluginConfig,
+    PluginKind, PurposeModelConfig, RegistryConfig, ResolvedPaths, RuntimeConfig, SECRETS_FILENAME,
+    SoulConfig, ValveRuleToggles, ValveSectionConfig, default_config_document,
+    extract_cli_config_arg, load_config_file, load_or_init_gateway_env, parse_config_str,
+    resolve_paths, resolve_paths_with, update_config_with_backup, write_default_config,
 };
 pub use config_schema::{
     ApplyMode, CONFIG_SCHEMA_VERSION, ConfigSchema, EnumOption, ExcludedSetting, SchemaWalkOptions,

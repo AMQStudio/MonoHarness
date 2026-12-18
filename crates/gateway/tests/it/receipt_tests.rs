@@ -7,7 +7,7 @@ use std::time::Duration;
 use monoharness_core::{CoreConfig, EventDetail, MemStore, NoopDoors};
 use monoharness_gateway::{
     CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayRuntime, GatewaySeams,
-    ModelProviderKind, VirtualClock,
+    VirtualClock,
 };
 use monoharness_protocol::{
     ActorId, Audience, OpaquePayload, Percept, PlaceId, ReceiptOutcome, Time,
@@ -51,7 +51,7 @@ fn percept(text: &str, ts: u64) -> Percept {
 #[tokio::test]
 async fn a_refused_action_does_not_make_the_next_receipt_a_duplicate() {
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock".to_owned();
     cfg.runtime.action_timeout_ms = 2_000;
     cfg.runtime.burst_debounce_ms = 0;
@@ -142,36 +142,4 @@ async fn a_refused_action_does_not_make_the_next_receipt_a_duplicate() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(!log.contains("duplicate terminal receipt"), "{log}");
-}
-
-/// The legacy-provider migration reports itself on the start that performs it and never again.
-#[test]
-fn legacy_provider_migration_is_reported_on_the_first_start_only() {
-    let dir = tempfile::TempDir::new().expect("tempdir");
-    let cfg_path = dir.path().join("monoharness.toml");
-    std::fs::write(
-        &cfg_path,
-        "version = 1\n[model]\nprovider = \"openai_compatible\"\nmodel = \"m\"\n",
-    )
-    .expect("write config");
-    std::fs::write(
-        dir.path().join("secrets.toml"),
-        "model_api_key = \"k-1\"\nmodel_endpoint = \"http://127.0.0.1:9/v1\"\n",
-    )
-    .expect("write secrets");
-
-    let first = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None)
-        .expect("first start");
-    let migration = first
-        .migration
-        .as_ref()
-        .expect("migrated on the first start");
-    let notice = migration.notice(&first.paths);
-    assert!(notice.contains(&migration.provider), "{notice}");
-    assert!(notice.contains("monoharness.toml.bak"), "{notice}");
-    assert!(notice.contains("secrets.toml.bak"), "{notice}");
-
-    let second = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None)
-        .expect("second start");
-    assert!(second.migration.is_none(), "the notice must not repeat");
 }

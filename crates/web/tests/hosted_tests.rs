@@ -349,7 +349,7 @@ async fn policy_enforcement_hot_reload_and_high_water_mark() {
     let env = boot_hosted(Some(policy_json(1, &["alpha"])), &[("k1", K1_PUB)]).await;
     let dir: &Path = env.dir.path();
 
-    let patch = |model: &str| json!({"model": {"provider": "ollama", "model": model}});
+    let patch = |model: &str| json!({"model": {"alias": model}});
     let token = mint("k1", K1_PRIV, |_| {});
 
     let (status, body) = call_json(
@@ -433,7 +433,7 @@ async fn missing_policy_denies_model_writes_by_default() {
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["policy_state"], "missing");
 
-    let patch = json!({"model": {"provider": "ollama", "model": "alpha"}});
+    let patch = json!({"model": {"alias": "alpha"}});
     let (status, body) = call_json(
         &env,
         bearer_req("PATCH", "/api/config", Some(&patch), Some(&token)),
@@ -444,33 +444,23 @@ async fn missing_policy_denies_model_writes_by_default() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn providers_list_filtered_to_entitlement() {
+async fn models_list_filtered_to_entitlement() {
     let env = boot_hosted(Some(policy_json(1, &["alpha"])), &[("k1", K1_PUB)]).await;
     let token = mint("k1", K1_PRIV, |c| c.scope = "providers:read".to_string());
-    let (status, body) = call_json(
-        &env,
-        bearer_req("GET", "/api/providers", None, Some(&token)),
-    )
-    .await;
+    let (status, body) =
+        call_json(&env, bearer_req("GET", "/api/models", None, Some(&token))).await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
-    let ids: Vec<String> = body["providers"]
+    let aliases: Vec<String> = body["models"]
         .as_array()
         .cloned()
         .unwrap_or_default()
         .iter()
-        .flat_map(|row| {
-            row["models"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|m| m["id"].as_str().map(ToOwned::to_owned))
-                .collect::<Vec<_>>()
-        })
+        .filter_map(|m| m["alias"].as_str().map(ToOwned::to_owned))
         .collect();
-    assert!(
-        ids.iter().all(|id| id == "alpha"),
-        "non-entitled models leaked: {ids:?}"
+    assert_eq!(
+        aliases,
+        vec!["alpha".to_owned()],
+        "non-entitled aliases leaked"
     );
 }
 
