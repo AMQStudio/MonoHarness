@@ -1746,7 +1746,8 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
                                 // Rewrite the literal marker in the text to the
                                 // promoted id so tools resolve the actor-scoped
                                 // handle, not the web-scoped one.
-                                promoted_pairs.push((marker_id.clone(), promoted.handle_id.clone()));
+                                promoted_pairs
+                                    .push((marker_id.clone(), promoted.handle_id.clone()));
                                 percept.attachments.push(promoted);
                             }
                             Err(e) => {

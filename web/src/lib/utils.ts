@@ -1,3 +1,5 @@
+import { DICTS } from "../i18n";
+
 export function cn(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(" ");
 }
@@ -87,7 +89,9 @@ export function displaySessionTitle(
 ): string {
   if (!session) return fallback;
   const raw = session.title?.trim() ?? "";
-  if (!raw || (session.place && raw === session.place) || /^(web|cli|tui):/i.test(raw)) {
+  // Server-side placeholder titles ("New chat" in any UI locale) are not real titles.
+  const placeholder = Object.values(DICTS).some((d) => d.newChat === raw);
+  if (!raw || placeholder || (session.place && raw === session.place) || /^(web|cli|tui):/i.test(raw)) {
     return fallback;
   }
   return raw;
@@ -434,4 +438,13 @@ export function dedupeMediaItems<T extends MediaPathLike>(items: readonly T[] | 
     out.push(item);
   }
   return out;
+}
+
+/** Compact elapsed label: `45s`, `1m 12s`, `1h 2m`. */
+export function formatElapsedShort(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
 }

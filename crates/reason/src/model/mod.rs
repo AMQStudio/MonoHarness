@@ -6,6 +6,7 @@ use core::fmt;
 use monoharness_core::{Input, ModelPurpose};
 use monoharness_protocol::{ClassificationVerdict, EventId};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::attachments::ResolvedAttachment;
 use crate::parse::{
@@ -15,6 +16,7 @@ use crate::parse::{
 
 pub mod catalog;
 pub mod discovery;
+pub mod genai_adapter;
 pub mod generate_content;
 pub mod messages;
 pub mod openai;
@@ -26,6 +28,7 @@ pub use discovery::{
     DiscoveryError, EffortRegistry, ModelEffortMeta, ModelInfo, ModelList, lookup_in_registry,
     parse_models_dev_registry, read_effort_registry_cache, refresh_effort_registry_if_stale,
 };
+pub use genai_adapter::{GenAiDialect, GenAiModelConfig, GenAiModelProvider};
 pub use generate_content::{GenerateContentModelConfig, GenerateContentModelProvider};
 pub use messages::{MessagesModelConfig, MessagesModelProvider};
 pub use openai::{
@@ -427,6 +430,12 @@ pub trait ModelProvider: Send + Sync {
         false
     }
 
+    /// Returns `true` when this provider supports native function tool definitions
+    /// (`ModelRequest::native_tools`).
+    fn supports_native_tools(&self) -> bool {
+        false
+    }
+
     /// Executes a stateless model call under `request.timeout_ms`.
     fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure>;
 
@@ -456,6 +465,21 @@ pub trait ModelProvider: Send + Sync {
     ) -> Result<ModelCallSuccess, ModelCallFailure> {
         let _ = on_reasoning;
         self.invoke_streaming(request, on_text)
+    }
+
+    /// Like [`ModelProvider::invoke_streaming_with_reasoning`], plus an observer for raw
+    /// upstream activity (including SSE keep-alive comment frames) so long reasoning
+    /// calls are not killed by an idle deadline while the provider is still alive.
+    /// The default delegates to [`ModelProvider::invoke_streaming_with_reasoning`].
+    fn invoke_streaming_with_activity(
+        &self,
+        request: &ModelRequest,
+        on_text: &mut dyn FnMut(&str),
+        on_reasoning: &mut dyn FnMut(&str),
+        on_activity: &mut dyn FnMut(),
+    ) -> Result<ModelCallSuccess, ModelCallFailure> {
+        let _ = on_activity;
+        self.invoke_streaming_with_reasoning(request, on_text, on_reasoning)
     }
 }
 
@@ -675,6 +699,345 @@ impl RetryBudget {
         }
         self.retries_used += 1;
         true
+    }
+
+    /// Async-friendly retry delay calculation that checks budget and increments `retries_used`
+    /// after the caller awaits `delay`.
+    pub(crate) fn plan_retry_delay(
+        &self,
+        retry_after_ms: Option<u64>,
+    ) -> Option<std::time::Duration> {
+        let now = std::time::Instant::now();
+        self.next_delay_with(retry_after_ms, now, full_jitter_backoff_ms)
+    }
+
+    /// Records a retry attempt once the async sleep completed while budget remains.
+    pub(crate) fn commit_retry(&mut self) -> bool {
+        if self.remaining().is_zero() {
+            return false;
+        }
+        self.retries_used += 1;
+        true
+    }
+}
+
+/// Borrowed native tool call representation shared across provider adapters.
+pub(crate) struct NativeToolCallInput<'a> {
+    pub name: &'a str,
+    pub arguments: Option<&'a Value>,
+}
+
+/// Argument keys consumed as act routing/meta fields rather than tool payload.
+const NATIVE_ACT_META_KEYS: &[&str] = &[
+    "places",
+    "people",
+    "human_prompt",
+    "motivation",
+    "confidence_0_20",
+    "used_ids",
+    "expected",
+    "domain",
+];
+
+fn native_act_places(
+    args: &Value,
+    def: Option<&NativeToolDef>,
+    communicative_fallback: bool,
+) -> Vec<String> {
+    let from_args: Vec<String> = args
+        .get("places")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !from_args.is_empty() {
+        return from_args;
+    }
+    let Some(def) = def else {
+        return Vec::new();
+    };
+    if communicative_fallback
+        && let Some(place) = def.default_place.as_ref().filter(|s| !s.is_empty())
+    {
+        return vec![place.clone()];
+    }
+    if let Some(first) = def.places.first() {
+        return vec![first.clone()];
+    }
+    def.default_place
+        .as_ref()
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .into_iter()
+        .collect()
+}
+
+pub(crate) fn tool_call_arguments_valid(args: &Value) -> bool {
+    match args {
+        Value::Object(_) => true,
+        Value::String(raw) => serde_json::from_str::<Value>(raw).is_ok_and(|v| v.is_object()),
+        _ => false,
+    }
+}
+
+fn native_act_payload(args: &Value, capability_id: &str) -> String {
+    // Only `chat.speak` carries plain text; every other capability expects a JSON
+    // object payload, so a no-argument tool call must send `"{}"` (never `""`).
+    let plain_text = capability_id == "chat.speak";
+    let empty_payload = || {
+        if plain_text {
+            String::new()
+        } else {
+            "{}".to_owned()
+        }
+    };
+    if let Some(payload) = args.get("payload") {
+        return match payload {
+            Value::String(s) if s.is_empty() => empty_payload(),
+            Value::String(s) => {
+                // Some models double-encode the payload as a JSON string containing a
+                // JSON object (`"{\"path\":...}"`). Unwrap one layer for JSON tools so
+                // the gateway receives an object payload instead of ERR_INVALID_PAYLOAD.
+                if !plain_text
+                    && let Ok(Value::String(inner)) = serde_json::from_str::<Value>(s.trim())
+                    && serde_json::from_str::<Value>(inner.trim()).is_ok_and(|v| v.is_object())
+                {
+                    inner
+                } else {
+                    s.clone()
+                }
+            }
+            Value::Null => empty_payload(),
+            other => other.to_string(),
+        };
+    }
+    let remaining: serde_json::Map<String, Value> = args
+        .as_object()
+        .map(|obj| {
+            obj.iter()
+                .filter(|(k, _)| !NATIVE_ACT_META_KEYS.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if remaining.is_empty() {
+        empty_payload()
+    } else {
+        Value::Object(remaining).to_string()
+    }
+}
+
+fn native_act_json(
+    capability_id: &str,
+    args: &Value,
+    def: Option<&NativeToolDef>,
+    communicative_fallback: bool,
+) -> Value {
+    let places = native_act_places(args, def, communicative_fallback);
+    let people: Vec<String> = args
+        .get("people")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !places.iter().any(|p| p == s))
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let motivation = args
+        .get("motivation")
+        .and_then(Value::as_i64)
+        .unwrap_or(4)
+        .clamp(1, 5);
+    let confidence = args
+        .get("confidence_0_20")
+        .and_then(Value::as_i64)
+        .unwrap_or(16)
+        .clamp(0, 20);
+    let used_ids: Vec<Value> = args
+        .get("used_ids")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_u64().map(Value::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut act = json!({
+        "act": "act",
+        "capability_id": capability_id,
+        "places": places,
+        "people": people,
+        "payload": native_act_payload(args, capability_id),
+        "motivation": motivation,
+        "confidence_0_20": confidence,
+        "used_ids": used_ids,
+    });
+    if let Some(hp) = args.get("human_prompt") {
+        match hp {
+            Value::String(s) => act["human_prompt"] = json!(s),
+            Value::Null => act["human_prompt"] = Value::Null,
+            _ => {}
+        }
+    }
+    for key in ["expected", "domain"] {
+        if matches!(args.get(key), Some(Value::String(_)) | Some(Value::Null)) {
+            act[key] = args[key].clone();
+        }
+    }
+    act
+}
+
+/// Classification of native-mode reply text for the anti-leak guard.
+pub(crate) enum ActLikeContent {
+    Plain,
+    ActsEnvelope,
+    SalvagedBurst(String),
+    Unparseable,
+}
+
+pub(crate) fn classify_act_like_content(content: &str, request: &ModelRequest) -> ActLikeContent {
+    let trimmed = crate::parse::strip_json_code_fence(content);
+    if trimmed.starts_with('{')
+        && let Ok(value) = serde_json::from_str::<Value>(trimmed)
+        && value.get("acts").is_some()
+    {
+        return ActLikeContent::ActsEnvelope;
+    }
+    let default_place = infer_default_place_from_request(request);
+    let cap_lookup = |cap_id: &str| lookup_cap_places_from_request(request, cap_id);
+    match salvage_embedded_acts(content, default_place.as_deref(), Some(&cap_lookup)) {
+        SalvageAttempt::NotActLike => ActLikeContent::Plain,
+        SalvageAttempt::SalvagedEnvelope(env) => ActLikeContent::SalvagedBurst(env),
+        SalvageAttempt::Unparseable => ActLikeContent::Unparseable,
+    }
+}
+
+pub(crate) fn synthesize_acts_from_native_tool_calls(
+    content: &str,
+    tool_calls: &[NativeToolCallInput<'_>],
+    defs: &[NativeToolDef],
+) -> String {
+    let mut acts: Vec<Value> = Vec::new();
+    let mut has_speak_call = false;
+    let mut converted: Vec<Value> = Vec::new();
+    for call in tool_calls {
+        let def = defs.iter().find(|d| d.name == call.name);
+        let capability_id = def
+            .map(|d| d.capability_id.clone())
+            .unwrap_or_else(|| call.name.to_owned());
+        if capability_id == "chat.speak" {
+            has_speak_call = true;
+        }
+        let args_owned: Value = match call.arguments {
+            Some(Value::String(s)) => {
+                serde_json::from_str(s).unwrap_or_else(|_| json!({ "payload": s }))
+            }
+            Some(other) => other.clone(),
+            None => json!({}),
+        };
+        let args_value: Value = if args_owned.is_object() {
+            args_owned
+        } else {
+            json!({ "payload": args_owned })
+        };
+        let communicative = capability_id == "chat.speak" || capability_id == "chat.send_media";
+        converted.push(native_act_json(
+            &capability_id,
+            &args_value,
+            def,
+            communicative,
+        ));
+    }
+    if !has_speak_call
+        && !content.trim().is_empty()
+        && let Some(speak_def) = defs.iter().find(|d| d.capability_id == "chat.speak")
+    {
+        let preamble_args = json!({ "payload": content });
+        acts.push(native_act_json(
+            "chat.speak",
+            &preamble_args,
+            Some(speak_def),
+            true,
+        ));
+    }
+    acts.extend(converted);
+    json!({ "acts": acts }).to_string()
+}
+
+pub(crate) fn synthesize_single_speak_acts(content: &str, defs: &[NativeToolDef]) -> String {
+    let Some(speak_def) = defs.iter().find(|d| d.capability_id == "chat.speak") else {
+        return content.to_owned();
+    };
+    let args = json!({ "payload": content });
+    let act = native_act_json("chat.speak", &args, Some(speak_def), true);
+    json!({ "acts": [act] }).to_string()
+}
+
+pub(crate) fn strip_markdown_json_fence(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed.strip_prefix("```") else {
+        return raw.to_owned();
+    };
+    let after_lang = rest.find('\n').map_or(rest, |idx| &rest[idx + 1..]);
+    let Some(inner) = after_lang.trim_end().strip_suffix("```") else {
+        return raw.to_owned();
+    };
+    let inner = inner.trim();
+    if inner.starts_with('{') || inner.starts_with('[') {
+        inner.to_owned()
+    } else {
+        raw.to_owned()
+    }
+}
+
+pub(crate) const THOUGHT_BATCH_PROMPT_SCHEMA: &str = "\n\n[OUTPUT_SCHEMA]\n\
+Return ONLY a single raw JSON object (no markdown fences, no commentary) with ONLY the top-level key \"acts\" (array). \
+Do NOT add any other top-level keys (never put \"motivation\", \"thought\", or \"reasoning\" at the top level).\n\
+Every item in \"acts\" must be one of these exact objects with NO extra or unknown keys:\n\
+1) Reply or invoke a capability:\n\
+{\"act\":\"act\",\"capability_id\":\"chat.speak\",\"places\":[\"<trigger_place_id>\"],\"people\":[],\"payload\":\"<reply text>\",\"motivation\":4,\"confidence_0_20\":16,\"used_ids\":[]}\n\
+Allowed keys ONLY for \"act\":\"act\": act, capability_id, places (non-empty string array), people (actor id array, never place ids), payload (string), motivation (int 1..5), confidence_0_20 (int 0..20), used_ids (int array), optional: expected, domain, human_prompt (string or null).\n\
+Whenever you emit an \"act\" action, ALWAYS include \"human_prompt\": ONE short, polite permission question written naturally in the same language as the user's conversation (e.g. \"May I save these notes to notes.md?\") describing what you are about to do; never put capability IDs, hashes, or other technical identifiers in it. Set it null only when there is genuinely nothing to ask permission for.\n\
+2) Internal thought / stay silent:\n\
+{\"act\":\"think\",\"thought\":\"<text>\",\"motivation\":2,\"confidence_0_20\":14,\"used_ids\":[]}\n\
+Allowed keys ONLY for \"act\":\"think\": act, thought, motivation (int 1..5), confidence_0_20 (int 0..20), used_ids (int array), optional: importance, basis, value, cost, domain.\n\
+3) Other valid act kinds (strict keys only, no extra fields): \"expect\", \"resolve\", \"revise\", \"consolidate\".\n\
+Before any long-running work or approval request, include a short friendly chat.speak preamble act first so the user is never left to silence or a bare approval bar; run independent tool acts together in the same batch. Commands still running after about 10 seconds move to the background automatically - keep the task open, acknowledge via chat.speak, never poll, and wait for the bg_job_completed wake before the final reply. Choose visuals yourself (inline Mermaid/SVG/interactive HTML for read-once explanations; chat.send_media presentation=artifact for durable deliverables).\n\
+[/OUTPUT_SCHEMA]";
+
+pub(crate) const CLASSIFY_PROMPT_SCHEMA: &str = "\n\n[OUTPUT_SCHEMA]\n\
+Return ONLY a single raw JSON object (no markdown fences, no commentary) with required key \"label\" (non-empty string) \
+and optional keys \"score\" (number or null) and \"rationale\" (string or null). Do NOT add any other keys.\n\
+Example: {\"label\":\"Short Topic Title\"}\n\
+[/OUTPUT_SCHEMA]";
+
+pub(crate) const CONSOLIDATE_PROMPT_SCHEMA: &str = "\n\n[OUTPUT_SCHEMA]\n\
+Return ONLY a single raw JSON object (no markdown fences, no commentary) with ONLY the top-level key \"acts\" (array).\n\
+Emit one \"consolidate\" act with NO \"motivation\" or \"confidence_0_20\" fields:\n\
+{\"acts\":[{\"act\":\"consolidate\",\"output\":{\"consolidate_kind\":\"gist\",\"summary\":\"<lossless summary preserving exact ISO dates, entities, preferences/updates, file paths, line ranges, symbols, command outputs, errors, decisions, and remaining subtasks>\",\"about_ids\":[1,2],\"places\":[\"<place_id>\"],\"people\":[\"<actor_id>\"],\"domain\":null}}]}\n\
+[/OUTPUT_SCHEMA]";
+
+pub(crate) fn prompt_schema_hint(
+    mode: ResponseSchemaMode,
+    purpose: ModelPurpose,
+) -> Option<&'static str> {
+    match mode {
+        ResponseSchemaMode::None => None,
+        ResponseSchemaMode::ThoughtBatchStrict => Some(if purpose == ModelPurpose::Consolidate {
+            CONSOLIDATE_PROMPT_SCHEMA
+        } else {
+            THOUGHT_BATCH_PROMPT_SCHEMA
+        }),
+        ResponseSchemaMode::ClassificationVerdictStrict => Some(CLASSIFY_PROMPT_SCHEMA),
     }
 }
 
@@ -1096,5 +1459,81 @@ mod tests {
             }
             other => panic!("expected soul_manage Act, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn native_double_encoded_payload_is_unwrapped_for_json_tools() {
+        let def = NativeToolDef {
+            capability_id: "workspace.write".to_owned(),
+            name: "workspace_write".to_owned(),
+            description: "Write file".to_owned(),
+            parameters: native_tool_parameters(),
+            places: vec!["saas:workspace".to_owned()],
+            default_place: Some("saas:workspace".to_owned()),
+        };
+        let inner = json!({"path":"a.html","text":"<h1>x</h1>"}).to_string();
+        let double_encoded = json!(inner).to_string();
+        let args = json!({ "payload": double_encoded });
+        let calls = [NativeToolCallInput {
+            name: "workspace_write",
+            arguments: Some(&args),
+        }];
+        let envelope = synthesize_acts_from_native_tool_calls("", &calls, &[def]);
+        let parsed: Value = serde_json::from_str(&envelope).expect("acts envelope");
+        let payload: Value = serde_json::from_str(
+            parsed["acts"][0]["payload"]
+                .as_str()
+                .expect("payload string"),
+        )
+        .expect("payload json object");
+        assert_eq!(payload["path"], "a.html");
+        assert_eq!(payload["text"], "<h1>x</h1>");
+    }
+
+    #[test]
+    fn native_no_arg_tool_calls_send_empty_json_object_payload() {
+        let defs = vec![
+            NativeToolDef {
+                capability_id: "artifact.list".to_owned(),
+                name: "artifact_list".to_owned(),
+                description: "List artifacts".to_owned(),
+                parameters: native_tool_parameters(),
+                places: vec!["web:soul".to_owned()],
+                default_place: Some("web:soul".to_owned()),
+            },
+            NativeToolDef {
+                capability_id: "chat.speak".to_owned(),
+                name: "chat_speak".to_owned(),
+                description: "Speak".to_owned(),
+                parameters: native_tool_parameters(),
+                places: vec!["web:soul".to_owned()],
+                default_place: Some("web:soul".to_owned()),
+            },
+        ];
+        let calls = [
+            NativeToolCallInput {
+                name: "artifact_list",
+                arguments: Some(&json!({})),
+            },
+            NativeToolCallInput {
+                name: "chat_speak",
+                arguments: Some(&json!({ "payload": "Halo" })),
+            },
+        ];
+        let envelope = synthesize_acts_from_native_tool_calls("", &calls, &defs);
+        let parsed: Value = serde_json::from_str(&envelope).expect("acts envelope");
+        assert_eq!(parsed["acts"][0]["capability_id"], "artifact.list");
+        assert_eq!(parsed["acts"][0]["payload"], "{}");
+        assert_eq!(parsed["acts"][1]["capability_id"], "chat.speak");
+        assert_eq!(parsed["acts"][1]["payload"], "Halo");
+
+        // A no-argument chat.speak keeps the empty plain-text payload.
+        let speak_only = [NativeToolCallInput {
+            name: "chat_speak",
+            arguments: Some(&json!({})),
+        }];
+        let envelope = synthesize_acts_from_native_tool_calls("", &speak_only, &defs);
+        let parsed: Value = serde_json::from_str(&envelope).expect("acts envelope");
+        assert_eq!(parsed["acts"][0]["payload"], "");
     }
 }

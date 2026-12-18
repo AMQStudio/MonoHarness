@@ -142,7 +142,11 @@ pub fn register_web_body_with_attachments(
     );
 }
 
-fn infer_media_mime_and_kind(path_or_name: Option<&str>, raw_kind: Option<&str>, raw_mime: Option<&str>) -> (&'static str, String) {
+fn infer_media_mime_and_kind(
+    path_or_name: Option<&str>,
+    raw_kind: Option<&str>,
+    raw_mime: Option<&str>,
+) -> (&'static str, String) {
     let ext = path_or_name
         .and_then(|p| p.rsplit('.').next())
         .map(str::to_ascii_lowercase)
@@ -179,9 +183,16 @@ fn infer_media_mime_and_kind(path_or_name: Option<&str>, raw_kind: Option<&str>,
             (_, "ogg") => "audio/ogg".to_owned(),
             (_, "m4a") => "audio/mp4".to_owned(),
             (_, "pdf") => "application/pdf".to_owned(),
-            (_, "docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document".to_owned(),
-            (_, "pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation".to_owned(),
-            (_, "xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_owned(),
+            (_, "docx") => {
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document".to_owned()
+            }
+            (_, "pptx") => {
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                    .to_owned()
+            }
+            (_, "xlsx") => {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_owned()
+            }
             _ => "application/octet-stream".to_owned(),
         });
     let canonical_kind: &'static str = match kind {
@@ -229,17 +240,18 @@ async fn execute_web_send_media(
             );
         }
     };
-    let raw_items: Vec<Value> = if let Some(arr) = parsed.get("attachments").and_then(Value::as_array) {
-        arr.clone()
-    } else if parsed.is_object()
-        && (parsed.get("path").is_some()
-            || parsed.get("blob_ref").is_some()
-            || parsed.get("content").is_some())
-    {
-        vec![parsed.clone()]
-    } else {
-        Vec::new()
-    };
+    let raw_items: Vec<Value> =
+        if let Some(arr) = parsed.get("attachments").and_then(Value::as_array) {
+            arr.clone()
+        } else if parsed.is_object()
+            && (parsed.get("path").is_some()
+                || parsed.get("blob_ref").is_some()
+                || parsed.get("content").is_some())
+        {
+            vec![parsed.clone()]
+        } else {
+            Vec::new()
+        };
     if raw_items.is_empty() {
         return (
             ReceiptOutcome::Refused,
@@ -420,7 +432,10 @@ async fn execute_web_send_media(
                 .and_then(Value::as_str)
                 .unwrap_or(&default_mime)
                 .to_owned();
-            let size_bytes = exported.get("size_bytes").and_then(Value::as_u64).unwrap_or(0);
+            let size_bytes = exported
+                .get("size_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             let slot = modality_for_media(kind, &mime);
 
             let (handle_id, url) = if let Some(store_arc) = attachments {
@@ -495,7 +510,9 @@ async fn execute_web_send_media(
                     .map(|b| ("web", b))
                     .or_else(|_| {
                         if bref.starts_with(&format!("att:{owner_scope}:")) {
-                            store.fetch_scoped_bytes(owner_scope, bref, now).map(|b| (owner_scope, b))
+                            store
+                                .fetch_scoped_bytes(owner_scope, bref, now)
+                                .map(|b| (owner_scope, b))
                         } else {
                             Err(monoharness_gateway::AttachmentCustodyError::NotFound {
                                 scope_id: "web".to_owned(),
@@ -505,7 +522,9 @@ async fn execute_web_send_media(
                     });
                 match res {
                     Ok((scope, bytes)) => {
-                        let (sf, sm) = store.get_scoped_metadata(scope, bref).unwrap_or((None, None));
+                        let (sf, sm) = store
+                            .get_scoped_metadata(scope, bref)
+                            .unwrap_or((None, None));
                         let f = explicit_filename
                             .map(ToOwned::to_owned)
                             .or(sf)
@@ -590,8 +609,7 @@ async fn serve_web_body<R, W>(
     attachments: Option<Arc<Mutex<AttachmentStore>>>,
     reader: R,
     mut writer: W,
-)
-where
+) where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {

@@ -251,7 +251,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     unmount();
   });
 
-  it("Item #11: ChatCanvas in managed mode renders friendly error card with Switch Model and composer Connectors popover", async () => {
+  it("Item #11: ChatCanvas in managed mode renders friendly error card with Switch Model and Connectors in the + menu", async () => {
     const actionSpy = vi.spyOn(defaultApiClient, "pluginAction").mockResolvedValue(undefined);
     useStore.setState({
       deploymentMode: "managed",
@@ -280,9 +280,9 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     fireEvent.click(within(alert).getByRole("button", { name: /Switch Model/i }));
     expect(await screen.findByRole("listbox", { name: /^Model/i })).toBeInTheDocument();
 
-    const connBtn = screen.getByTestId("composer-connectors-button");
-    fireEvent.click(connBtn);
-    const connMenu = await screen.findByTestId("composer-connectors-popover");
+    // Connectors live in the composer + menu (U11).
+    fireEvent.click(screen.getByRole("button", { name: /^Add$/i }));
+    const connMenu = await screen.findByTestId("composer-plus-menu");
     expect(within(connMenu).getByText("Workspace")).toBeInTheDocument();
     expect(within(connMenu).getByText("WhatsApp")).toBeInTheDocument();
     fireEvent.click(within(connMenu).getByRole("menuitemcheckbox", { name: "WhatsApp" }));

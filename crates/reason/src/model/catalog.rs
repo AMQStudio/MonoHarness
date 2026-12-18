@@ -80,6 +80,17 @@ pub struct CatalogEntry {
     /// Optional human-friendly display name overriding the default `label`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// When `true`, also emits nested `{"reasoning": {"effort": ...}}` alongside `reasoning_effort`.
+    #[serde(default)]
+    pub send_reasoning_body: bool,
+    /// When `true`, reasoning-active requests omit the output-token limit so the
+    /// provider's default output budget applies instead of a small fixed cap.
+    #[serde(default)]
+    pub omit_output_limit_for_reasoning: bool,
+    /// When `true`, never send `response_format` (json_object/json_schema); the output
+    /// schema is requested through the prompt instead. For providers that reject it.
+    #[serde(default)]
+    pub omit_response_format: bool,
 }
 
 #[derive(Deserialize)]
@@ -200,6 +211,9 @@ pub fn custom_entry(name: &str, base_url: &str, dialect: Dialect, keyless: bool)
         enabled: None,
         managed: false,
         display_name: None,
+        send_reasoning_body: false,
+        omit_output_limit_for_reasoning: false,
+        omit_response_format: false,
     }
 }
 

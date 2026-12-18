@@ -14,9 +14,9 @@ use monoharness_protocol::{
 };
 use monoharness_reason::{
     EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_VER, EmbedError, EmbedInput, Embedder,
-    EmbeddingGemma2Backend,
-    EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, NoneEmbedder, OpenAiEmbedConfig,
-    OpenAiEmbedder, ProviderSecrets, TaskPrefix, default_mime_for_modality,
+    EmbeddingGemma2Backend, EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder,
+    NoneEmbedder, OpenAiEmbedConfig, OpenAiEmbedder, ProviderSecrets, TaskPrefix,
+    default_mime_for_modality,
 };
 
 use crate::attachments::AttachmentStore;

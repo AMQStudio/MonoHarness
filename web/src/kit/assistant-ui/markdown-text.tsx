@@ -1,5 +1,3 @@
-import "@assistant-ui/react-markdown/styles/dot.css";
-import "katex/dist/katex.min.css";
 import {
   MarkdownTextPrimitive,
   memoizeMarkdownComponents,
@@ -9,6 +7,7 @@ import {
 import { Check, Copy } from "lucide-react";
 import { Children, Component, isValidElement, memo, type FC, type ReactNode } from "react";
 import type { TextMessagePartProps } from "@assistant-ui/react";
+import "katex/dist/katex.min.css";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -158,6 +157,8 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = (props) => {
     <div className="md">
       <MarkdownErrorBoundary fallback={rawFallback}>
         <MarkdownTextPrimitive
+          className="aui-md"
+          smooth
           remarkPlugins={[remarkGfm, remarkMath]}
           rehypePlugins={[rehypeKatex]}
           components={defaultComponents}

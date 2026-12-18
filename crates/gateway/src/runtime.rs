@@ -1295,6 +1295,9 @@ impl GatewayRuntime {
             config.runtime.working_cue_ms,
             config.runtime.progress_note_ms,
         );
+        if let Some(dir) = config.data_dir.as_ref() {
+            router.set_background_origins_path(dir.join("background_origins.json"));
+        }
         model_exec.attach_router(router.clone());
         if let Some(dir) = config.data_dir.as_ref()
             && let Some(store) = crate::attachments::attachment_store_for_root(dir)
@@ -2664,8 +2667,25 @@ pub fn apply_soul_config_overlay(
                     .get("keyless")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let entry =
+                let mut entry =
                     monoharness_reason::model::catalog::custom_entry(name, url, dialect, keyless);
+                entry.send_reasoning_body = obj
+                    .get("send_reasoning_body")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                entry.omit_output_limit_for_reasoning = obj
+                    .get("omit_output_limit_for_reasoning")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                entry.omit_response_format = obj
+                    .get("omit_response_format")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                entry.output_limit_param = obj
+                    .get("output_limit_param")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
                 monoharness_reason::model::catalog::register_custom(entry.clone());
                 cfg.custom_providers.retain(|e| e.id != *name);
                 cfg.custom_providers.push(entry);
@@ -3941,7 +3961,8 @@ fn seed_session_messages_on_core<S: Store>(
     owner_actor: &ActorId,
     items: &[SeedSessionMessage],
 ) -> Result<usize, GatewayError> {
-    let audience = monoharness_protocol::Audience::new([owner_actor.clone(), ActorId::new(soul_id)]);
+    let audience =
+        monoharness_protocol::Audience::new([owner_actor.clone(), ActorId::new(soul_id)]);
     let place_id = PlaceId::new(place);
     let mut written = 0usize;
     for (idx, item) in items.iter().enumerate() {
@@ -3959,10 +3980,8 @@ fn seed_session_messages_on_core<S: Store>(
             || item.role.eq_ignore_ascii_case("model")
             || item.role.eq_ignore_ascii_case("bot");
         let rec = if is_assistant {
-            let act_id = monoharness_protocol::ActionId::new(format!(
-                "seed-{idx}-{}",
-                item.timestamp_ms
-            ));
+            let act_id =
+                monoharness_protocol::ActionId::new(format!("seed-{idx}-{}", item.timestamp_ms));
             let origin_actor = if item.untrusted {
                 ActorId::new(format!(
                     "import:{}",
@@ -4260,8 +4279,7 @@ fn handle_control_command<S: Store, D: DoorController>(
             items,
             reply,
         } => {
-            let res =
-                seed_session_messages_on_core(core, &soul_id, &place, &owner_actor, &items);
+            let res = seed_session_messages_on_core(core, &soul_id, &place, &owner_actor, &items);
             let _ = reply.send(res);
             false
         }
@@ -5221,7 +5239,13 @@ fn spawn_model_effect<S: Store, D: DoorController>(
         }
         return;
     };
-    req.reasoning_effort = ctx.model_exec.configured_reasoning_effort();
+    // Only Reason calls inherit the configured reasoning effort; small helper calls
+    // (classify/consolidate) run with reasoning off so they do not burn the budget.
+    req.reasoning_effort = if purpose == ModelPurpose::Reason {
+        ctx.model_exec.configured_reasoning_effort()
+    } else {
+        Some(monoharness_reason::ReasoningEffort::Off)
+    };
     let exec = ctx.model_exec.clone();
     let result_soul_id = core.state().soul_actor_id.clone();
     let ingress = ctx.ingress.clone();

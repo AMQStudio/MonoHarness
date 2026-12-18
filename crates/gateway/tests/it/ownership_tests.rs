@@ -27,26 +27,13 @@ use monoharness_reason::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::fake_plugin_bin;
+
 fn test_dir() -> TempDir {
     tempfile::Builder::new()
         .prefix("own-")
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
         .expect("tempdir under target")
-}
-
-fn fake_plugin_bin() -> PathBuf {
-    // `cargo test` builds examples under `<target>/<profile>/examples`; the target dir is the
-    // parent of `CARGO_TARGET_TMPDIR`.
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .parent()
-        .expect("target dir");
-    for profile in ["debug", "release"] {
-        let bin = target.join(profile).join("examples").join("fake_plugin");
-        if bin.exists() {
-            return bin;
-        }
-    }
-    panic!("fake_plugin example not built under {}", target.display());
 }
 
 fn plugin(id: &str, deps: &[&str], args: &[&str]) -> PluginConfig {

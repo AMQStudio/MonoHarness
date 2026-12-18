@@ -478,7 +478,10 @@ fn plugin_skill_candidate_dirs(
         } else {
             format!("mono-{plugin_id}")
         };
-        for base in [cwd.clone(), cwd.parent().map_or_else(|| cwd.clone(), Path::to_path_buf)] {
+        for base in [
+            cwd.clone(),
+            cwd.parent().map_or_else(|| cwd.clone(), Path::to_path_buf),
+        ] {
             dirs.push(base.join(&mono_prefixed).join("skills"));
             dirs.push(base.join(plugin_id).join("skills"));
         }
@@ -536,7 +539,10 @@ pub fn list_plugin_skills(data_dir: &Path, plugins: &[PluginConfig]) -> Vec<Skil
                     updated_at_ms,
                 );
                 let compound_key = format!("{}:{slug}", plugin.id);
-                if let Some(&ov) = overrides.get(&compound_key).or_else(|| overrides.get(&slug)) {
+                if let Some(&ov) = overrides
+                    .get(&compound_key)
+                    .or_else(|| overrides.get(&slug))
+                {
                     entry.enabled = ov;
                 }
                 out.push(entry);
@@ -616,7 +622,10 @@ pub fn upsert_custom_skill(
             "skill '{slug}' already exists in scope '{scope}'"
         )));
     }
-    if !require_absent && existing.is_none() && raw_name.is_none() && params.get("content").is_none()
+    if !require_absent
+        && existing.is_none()
+        && raw_name.is_none()
+        && params.get("content").is_none()
     {
         return Err(AdminError::invalid_params(format!(
             "skill '{slug}' not found in scope '{scope}'"
@@ -689,16 +698,18 @@ pub fn find_custom_skill_any_scope(data_dir: &Path, slug: &str) -> Option<SkillE
             if validate_soul_id_segment(&sid).is_err() {
                 continue;
             }
-            scopes.push((
-                ent.path().join("skills"),
-                format!("soul:{sid}"),
-            ));
+            scopes.push((ent.path().join("skills"), format!("soul:{sid}")));
         }
     }
     for (root, scope) in scopes {
         let md_path = root.join(&valid_slug).join(SKILL_FILENAME);
         if let Ok(raw) = fs::read_to_string(&md_path) {
-            return Some(parse_skill_md(&valid_slug, &scope, &raw, file_mtime_ms(&md_path)));
+            return Some(parse_skill_md(
+                &valid_slug,
+                &scope,
+                &raw,
+                file_mtime_ms(&md_path),
+            ));
         }
     }
     None
@@ -771,7 +782,11 @@ pub fn collect_learned_skills(book: &SkillBook) -> Vec<LearnedSkillSummary> {
             created_at_ms: lesson.created_at_ms.as_millis(),
         });
     }
-    items.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms).then_with(|| a.id.cmp(&b.id)));
+    items.sort_by(|a, b| {
+        b.created_at_ms
+            .cmp(&a.created_at_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
     items
 }
 
@@ -833,7 +848,9 @@ pub fn active_skills_for_soul(
     for item in list_custom_skills(data_dir, Some(soul_id)) {
         if item.enabled {
             merged.insert(item.slug.clone(), item);
-        } else if item.scope != "global" || merged.get(&item.slug).is_some_and(|m| m.source == "custom") {
+        } else if item.scope != "global"
+            || merged.get(&item.slug).is_some_and(|m| m.source == "custom")
+        {
             merged.remove(&item.slug);
         }
     }
@@ -853,7 +870,9 @@ pub fn resolve_skill_for_read(
 ) -> Result<SkillEntry, AdminError> {
     let trimmed = raw_slug.trim();
     if trimmed.is_empty() {
-        return Err(AdminError::invalid_params("missing string parameter 'slug'"));
+        return Err(AdminError::invalid_params(
+            "missing string parameter 'slug'",
+        ));
     }
     let normalized = trimmed.to_ascii_lowercase();
     let sid = soul_id
@@ -964,7 +983,9 @@ pub fn load_active_skills_index_prompt(
 mod tests {
     use super::*;
     use monoharness_core::consolidation::RegisterProcedureParams;
-    use monoharness_protocol::{Audience, CapabilityId, CapabilitySchemaHash, EventId, Taint, Time};
+    use monoharness_protocol::{
+        Audience, CapabilityId, CapabilitySchemaHash, EventId, Taint, Time,
+    };
 
     #[test]
     fn custom_skill_crud_and_slug_validation() {
@@ -986,7 +1007,11 @@ mod tests {
         .expect("create custom skill");
         assert_eq!(created.slug, "quarterly-financial-audit");
         assert_eq!(created.source, "custom");
-        assert!(dir.path().join("skills/quarterly-financial-audit/SKILL.md").exists());
+        assert!(
+            dir.path()
+                .join("skills/quarterly-financial-audit/SKILL.md")
+                .exists()
+        );
 
         let listed = list_custom_skills(dir.path(), None);
         assert_eq!(listed.len(), 1);
@@ -1035,8 +1060,8 @@ mod tests {
         }];
 
         // 1. Compact prompt index ONLY: must NOT leak full SOP body!
-        let idx = load_active_skills_index_prompt(dir.path(), &plugins, "soul")
-            .expect("index rendered");
+        let idx =
+            load_active_skills_index_prompt(dir.path(), &plugins, "soul").expect("index rendered");
         assert!(idx.contains("skill.read({\"slug\": \"<slug>\"})"));
         assert!(idx.contains("- docx [plugin:workspace]: When creating or editing .docx reports."));
         assert!(

@@ -6,7 +6,7 @@ use crate::sync_util::{
     try_send_bounded,
 };
 use core::fmt;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -444,6 +444,86 @@ struct RouterState {
     /// Bodies asked to shut down on purpose: their disconnect is logged as a stop, not a crash.
     stopping: BTreeSet<BodyId>,
     children: Vec<Child>,
+    background_origins: VecDeque<(BodyId, ActionId, Option<String>)>,
+    /// Optional persistence path so background completion correlation survives a
+    /// gateway/server restart while the plugin job is still running.
+    background_origins_path: Option<std::path::PathBuf>,
+}
+
+/// Registers `body_id`'s declared places without letting a per-soul plugin instance
+/// clobber the canonical owner for a shared place (e.g. `saas:workspace`). The
+/// unbound/global body stays canonical; per-soul instances still declare and receive
+/// percepts for the shared place.
+fn register_body_places(st: &mut RouterState, body_id: &BodyId, places: &[PlaceId]) {
+    let new_bound = st.body_soul.contains_key(body_id);
+    for place in places {
+        match st.place_to_body.get(place) {
+            None => {
+                st.place_to_body.insert(place.clone(), body_id.clone());
+            }
+            Some(existing) if existing == body_id => {}
+            Some(existing) => {
+                let existing_alive = st.bodies.contains_key(existing);
+                let existing_bound = st.body_soul.contains_key(existing);
+                if !existing_alive || (existing_bound && !new_bound) {
+                    st.place_to_body.insert(place.clone(), body_id.clone());
+                }
+            }
+        }
+    }
+}
+
+/// Re-elects a canonical owner for places previously owned by a disconnected body.
+fn remove_body_places(st: &mut RouterState, body_id: &BodyId) {
+    let lost: Vec<PlaceId> = st
+        .place_to_body
+        .iter()
+        .filter(|(_, owner)| *owner == body_id)
+        .map(|(place, _)| place.clone())
+        .collect();
+    for place in lost {
+        let replacement = st
+            .bodies
+            .values()
+            .filter(|conn| conn.is_alive() && conn.places.contains(&place))
+            .min_by_key(|conn| usize::from(st.body_soul.contains_key(&conn.body_id)))
+            .map(|conn| conn.body_id.clone());
+        match replacement {
+            Some(bid) => {
+                st.place_to_body.insert(place, bid);
+            }
+            None => {
+                st.place_to_body.remove(&place);
+            }
+        }
+    }
+}
+
+fn persist_background_origins(st: &RouterState) {
+    let Some(path) = &st.background_origins_path else {
+        return;
+    };
+    let entries: Vec<(String, String, Option<String>)> = st
+        .background_origins
+        .iter()
+        .map(|(body, action, soul)| {
+            (
+                body.as_str().to_owned(),
+                action.as_str().to_owned(),
+                soul.clone(),
+            )
+        })
+        .collect();
+    let Ok(json) = serde_json::to_string(&entries) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, json).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
 }
 
 /// Receipts settled for a crashed/disconnected body with their origin souls.
@@ -496,6 +576,26 @@ impl BodyRouter {
             working_cue_ms,
             progress_note_ms,
         }
+    }
+
+    /// Enables persistence of background-origin correlation records at `path` and
+    /// loads any entries saved before a restart.
+    pub fn set_background_origins_path(&self, path: std::path::PathBuf) {
+        let mut st = self.inner.lock_unpoisoned("router lock");
+        if let Ok(raw) = std::fs::read_to_string(&path)
+            && let Ok(entries) = serde_json::from_str::<Vec<(String, String, Option<String>)>>(&raw)
+        {
+            for (body, action, soul) in entries {
+                let origin = (BodyId::new(body), ActionId::new(action), soul);
+                if !st.background_origins.contains(&origin) {
+                    st.background_origins.push_back(origin);
+                }
+            }
+            while st.background_origins.len() > 1024 {
+                st.background_origins.pop_front();
+            }
+        }
+        st.background_origins_path = Some(path);
     }
 
     /// Returns the shared [`CommandRegistry`] populated from built-ins and `body/discover` `_meta.commands`.
@@ -1233,9 +1333,7 @@ impl BodyRouter {
             if let Some(soul) = soul_id.or_else(|| soul_binding_of(&body_id)) {
                 st.body_soul.insert(body_id.clone(), soul);
             }
-            for place in &discover.places {
-                st.place_to_body.insert(place.clone(), body_id.clone());
-            }
+            register_body_places(&mut st, &body_id, &discover.places);
             if let Some(name) = declared_display_name {
                 st.body_display_names.insert(body_id.clone(), name);
             } else {
@@ -1389,9 +1487,7 @@ impl BodyRouter {
 
         {
             let mut st = self.inner.lock_unpoisoned("router lock");
-            for place in &discover.places {
-                st.place_to_body.insert(place.clone(), body_id.clone());
-            }
+            register_body_places(&mut st, &body_id, &discover.places);
             if let Some(name) = declared_display_name
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
@@ -1613,48 +1709,96 @@ impl BodyRouter {
                     }
                 }
                 Some(existing_owner) if existing_owner != bid => {
-                    let owner = existing_owner.clone();
-                    drop(st);
-                    self.diagnostics.log(
-                        self.clock.now(),
-                        LogLevel::Warn,
-                        "gateway.waist2",
-                        &format!(
-                            "ERR_PLACE_OWNED_BY_OTHER_BODY: body '{bid}' attempted to claim place '{}' owned by '{owner}'",
-                            percept.place
-                        ),
-                    );
-                    return serialize_err_response(
-                        rpc_id,
-                        RPC_INVALID_PARAMS,
-                        &format!(
-                            "ERR_PLACE_OWNED_BY_OTHER_BODY: place '{}' is already owned by body '{owner}'",
-                            percept.place
-                        ),
-                    );
+                    // Multiple instances of the same plugin family (global + per-soul)
+                    // legitimately declare a shared place. Only reject a body that did
+                    // not declare the place (dynamic hijack attempt).
+                    let sender_declares = st
+                        .bodies
+                        .get(bid)
+                        .is_some_and(|conn| conn.places.contains(&percept.place));
+                    if !sender_declares {
+                        let owner = existing_owner.clone();
+                        drop(st);
+                        self.diagnostics.log(
+                            self.clock.now(),
+                            LogLevel::Warn,
+                            "gateway.waist2",
+                            &format!(
+                                "ERR_PLACE_OWNED_BY_OTHER_BODY: body '{bid}' attempted to claim place '{}' owned by '{owner}'",
+                                percept.place
+                            ),
+                        );
+                        return serialize_err_response(
+                            rpc_id,
+                            RPC_INVALID_PARAMS,
+                            &format!(
+                                "ERR_PLACE_OWNED_BY_OTHER_BODY: place '{}' is already owned by body '{owner}'",
+                                percept.place
+                            ),
+                        );
+                    }
                 }
                 Some(_) => {}
             }
         }
 
-        // Wave 5 reactive wakeup routing: a `bg_job_completed` percept emitted by a
-        // plugin (e.g. mono-workspace after a 10s-promoted run finishes) carries the
-        // originating `session_place`; retarget delivery there (after the ownership
-        // guard above, so no place is claimed on the plugin's behalf) so Core wakes
-        // the LLM in the originating chat with the job result.
+        // Correlate a completion to the authenticated body that received the original
+        // action. Client-supplied place, audience, and soul do not determine continuation.
+        if let Ok(completion) = serde_json::from_slice::<Value>(percept.payload.as_bytes())
+            && completion.get("kind").and_then(Value::as_str) == Some("bg_job_completed")
+            && let Some(action_id) = completion
+                .get("origin_action_id")
+                .and_then(Value::as_str)
+                .filter(|action| !action.is_empty())
         {
-            let payload_text = String::from_utf8_lossy(percept.payload.as_bytes());
-            if let Ok(v) = serde_json::from_str::<Value>(&payload_text)
-                && v.get("kind").and_then(Value::as_str) == Some("bg_job_completed")
-                && let Some(session_place) = v
-                    .get("session_place")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                && session_place != percept.place.as_str()
+            let origin = body_id.and_then(|body| {
+                let state = self.inner.lock_unpoisoned("router lock");
+                let mut matching = state
+                    .background_origins
+                    .iter()
+                    .filter(|(b, action, _)| b == body && action.as_str() == action_id);
+                let origin = matching.next().map(|(_, _, soul)| soul.clone());
+                if matching.next().is_none() {
+                    origin
+                } else {
+                    None
+                }
+            });
+            let Some(origin) = origin else {
+                return serialize_err_response(
+                    rpc_id,
+                    RPC_INVALID_PARAMS,
+                    "unknown background action",
+                );
+            };
+            percept.channel = Some(monoharness_protocol::ChannelId::new("core:background"));
+            if !self
+                .submit_receipt_tagged(
+                    Input::Percept(Box::new(percept)),
+                    origin,
+                    "failed to submit correlated background completion",
+                )
+                .await
             {
-                percept.place = PlaceId::new(session_place);
+                return serialize_err_response(
+                    rpc_id,
+                    RPC_BACKPRESSURE,
+                    "background completion back-pressure",
+                );
             }
+            return serde_json::to_string(&Waist2Response::ok(
+                rpc_id,
+                PerceptEmitResult { accepted: true },
+            ))
+            .ok();
+        }
+        // Reserved internal envelopes must come from the correlated routing path.
+        if percept
+            .channel
+            .as_ref()
+            .is_some_and(|channel| channel.as_str() == "core:background")
+        {
+            return serialize_err_response(rpc_id, RPC_INVALID_PARAMS, "reserved percept channel");
         }
 
         // Seam 4.3: canonical κ(b, a) identity resolution if wired.
@@ -2103,7 +2247,7 @@ impl BodyRouter {
             let mut st = self.inner.lock_unpoisoned("router lock");
             let conn = st.bodies.remove(body_id);
             st.body_soul.remove(body_id);
-            st.place_to_body.retain(|_, owner| owner != body_id);
+            remove_body_places(&mut st, body_id);
             (conn.is_some(), st.stopping.remove(body_id))
         };
 
@@ -2578,6 +2722,24 @@ impl BodyRouter {
 
         let mut action = action;
         let body_id = conn.body_id().clone();
+        {
+            // Record the authenticated body + originating soul for every dispatched
+            // action so background completions correlate for web and non-web turns
+            // alike (client-supplied place/audience never decide continuation).
+            let mut state = self.inner.lock_unpoisoned("router lock");
+            let origin = (
+                body_id.clone(),
+                action.action_id.clone(),
+                soul_id.map(str::to_owned),
+            );
+            if !state.background_origins.contains(&origin) {
+                state.background_origins.push_back(origin);
+                if state.background_origins.len() > 1024 {
+                    state.background_origins.pop_front();
+                }
+                persist_background_origins(&state);
+            }
+        }
         if action.capability_id.as_str() == "chat.send_media" && body_id.as_str() != "builtin-web" {
             self.auto_resolve_send_media_paths(&mut action, soul_id)
                 .await;

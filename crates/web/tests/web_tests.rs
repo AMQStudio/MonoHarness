@@ -2342,7 +2342,8 @@ async fn cluster_b_sessions_place_alias_soul_provider_pin_models_and_concierge_n
         .prefix("web-clusterb-")
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
         .expect("tempdir");
-    std::fs::write(dir.path().join("monoharness.toml"), &toml_text).expect("write monoharness.toml");
+    std::fs::write(dir.path().join("monoharness.toml"), &toml_text)
+        .expect("write monoharness.toml");
     let cfg: GatewayConfig =
         parse_config_str(&toml_text, Path::new("monoharness.toml"), Path::new("."))
             .expect("parse config");
@@ -2493,7 +2494,11 @@ async fn pending_input_queue_serializes_same_place_turns_in_fifo_order() {
             request: &monoharness_reason::ModelRequest,
         ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure>
         {
-            if self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+            if self
+                .calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                == 0
+            {
                 std::thread::sleep(std::time::Duration::from_millis(180));
             }
             self.inner.invoke(request)
@@ -2553,7 +2558,10 @@ async fn pending_input_queue_serializes_same_place_turns_in_fifo_order() {
     assert_eq!(st2, StatusCode::OK, "{b2}");
     assert!(b1.contains("first reply"), "turn 1 missing reply: {b1}");
     assert!(!b1.contains("second reply"), "turn 1 leaked turn 2: {b1}");
-    assert!(b2.contains("\"phase\":\"queued\""), "turn 2 should queue behind active turn: {b2}");
+    assert!(
+        b2.contains("\"phase\":\"queued\""),
+        "turn 2 should queue behind active turn: {b2}"
+    );
     assert!(b2.contains("second reply"), "turn 2 missing reply: {b2}");
     assert!(!b2.contains("first reply"), "turn 2 leaked turn 1: {b2}");
 
@@ -2581,7 +2589,8 @@ async fn wave2_models_first_call_non_empty_on_discovery_failure() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmation_and_updates_bells() {
+async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmation_and_updates_bells()
+ {
     use monoharness_gateway::governance::{build_valve_config, build_valve_snapshot};
     use monoharness_gateway::{
         Clock, ValveDoorController, load_approval_secrets, resolve_approval_mac_key,
@@ -2591,7 +2600,7 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
 
     let place = "web:soul";
     // Step 1: schedule_manage (Held by Valve) + natural awaiting-approval note.
-    // Turn 1 MUST close cleanly right away with `turn_exit { exit_reason: "awaiting_approval" }` + `done`!
+    // Hold the original turn open. Approval must not produce a second assistant.
     let step1_reply = json!({
         "acts": [
             {
@@ -2695,21 +2704,43 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
         &env,
         true,
     );
-    let (chat_st, _, turn1_sse) =
-        tokio::time::timeout(std::time::Duration::from_secs(10), call(&env.app, chat_req))
-            .await
-            .expect("held turn SSE must close immediately with awaiting_approval (no 134s hang)");
-    assert_eq!(chat_st, StatusCode::OK, "{turn1_sse}");
+    let app = env.app.clone();
+    let original = tokio::spawn(async move { call(&app, chat_req).await });
+    let tid = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let Some(turn) = env
+                .state
+                .turns
+                .list_active()
+                .into_iter()
+                .find(|t| env.state.turns.is_parked(&t.turn_id))
+            {
+                break turn.turn_id;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("turn must park for approval");
+    // T5: the SSE stream closes at the parked state with a waiting turn_exit
+    // (no terminal done), while the turn stays Running for same-turn reattach.
+    let (chat_st, _, body) = tokio::time::timeout(std::time::Duration::from_secs(10), original)
+        .await
+        .expect("parked stream must close")
+        .unwrap();
+    assert_eq!(chat_st, StatusCode::OK);
     assert!(
-        turn1_sse.contains("Saya memerlukan persetujuan Anda"),
-        "expected natural awaiting-approval reply: {turn1_sse}"
+        body.contains("\"exit_reason\":\"awaiting_approval\""),
+        "parked stream must emit awaiting_approval exit: {body}"
     );
     assert!(
-        turn1_sse.contains("\"exit_reason\":\"awaiting_approval\""),
-        "expected awaiting_approval turn_exit: {turn1_sse}"
+        !body.contains("event: done"),
+        "parked stream must close without terminal done: {body}"
     );
-    assert!(turn1_sse.contains("event: done"), "{turn1_sse}");
-
+    assert!(
+        env.state.turns.contains_running(&tid),
+        "parked turn must stay Running for reattach"
+    );
     // Find the pending approval.
     let (st, _, abody) = call(
         &env.app,
@@ -2726,7 +2757,7 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
         .expect("pending approval must appear for system.schedule_manage")
         .to_owned();
 
-    // Approve and verify a new follow-up turn executes the held action & finishes cleanly.
+    // The signed decision resumes the same stream and can also be replayed.
     let (res_st, _, res_body) = call(
         &env.app,
         json_req(
@@ -2740,23 +2771,32 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
     .await;
     assert_eq!(res_st, StatusCode::OK, "{res_body}");
     let res_json: Value = serde_json::from_str(&res_body).expect("resolve json");
+    assert_eq!(res_json["turn_id"], tid);
     let stream_url = res_json["stream_url"]
         .as_str()
         .expect("resolve must return follow-up stream_url")
         .to_owned();
 
+    // Reattach to the same turn and wait for the final reply (same message/turn).
     let (sse_st, _, sse_body) = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        call(&env.app, json_req("GET", &stream_url, &json!({}), &env, false)),
+        call(
+            &env.app,
+            json_req("GET", &stream_url, &json!({}), &env, false),
+        ),
     )
     .await
     .expect("follow-up turn stream must finish within 10s");
     assert_eq!(sse_st, StatusCode::OK, "{sse_body}");
     assert!(
+        sse_body.contains("Saya memerlukan persetujuan Anda"),
+        "reattached stream must replay the same turn speech: {sse_body}"
+    );
+    assert!(
         sse_body.contains("Schedule created after approval."),
         "expected post-approval follow-up reply: {sse_body}"
     );
-    assert!(sse_body.contains("event: done"), "{sse_body}");
+    assert_eq!(sse_body.matches("event: done").count(), 1, "{sse_body}");
 
     let (p_st, _, p_body) = call(
         &env.app,
@@ -2808,7 +2848,10 @@ async fn wave3_skills_fork_import_questions_attachments_and_manual_title() {
     let up_json: Value = serde_json::from_str(&up_raw).unwrap();
     assert_eq!(up_json["filename"], "report.pdf");
     let dl_url = up_json["url"].as_str().unwrap().to_owned();
-    assert!(dl_url.contains("%3A"), "expected URI-encoded colons: {dl_url}");
+    assert!(
+        dl_url.contains("%3A"),
+        "expected URI-encoded colons: {dl_url}"
+    );
     let dl_req = json_req("GET", &dl_url, &json!({}), &env, false);
     let (dl_st, dl_headers, dl_body) = call(&env.app, dl_req).await;
     assert_eq!(dl_st, StatusCode::OK, "{dl_body}");
@@ -2817,7 +2860,10 @@ async fn wave3_skills_fork_import_questions_attachments_and_manual_title() {
         .get("content-disposition")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    assert!(disp.contains("report.pdf"), "expected Content-Disposition filename: {disp}");
+    assert!(
+        disp.contains("report.pdf"),
+        "expected Content-Disposition filename: {disp}"
+    );
 
     // 2. BUG-08: Create open Form interaction and resolve via /api/questions & /api/interactions.
     let now_ms = env.state.owner.handle().clock().now().as_millis();
@@ -2910,7 +2956,13 @@ async fn wave3_skills_fork_import_questions_attachments_and_manual_title() {
 
     let (sk_d_st, _, sk_d_body) = call(
         &env.app,
-        json_req("DELETE", "/api/skills/deploy-checklist", &json!({}), &env, true),
+        json_req(
+            "DELETE",
+            "/api/skills/deploy-checklist",
+            &json!({}),
+            &env,
+            true,
+        ),
     )
     .await;
     assert_eq!(sk_d_st, StatusCode::OK, "{sk_d_body}");

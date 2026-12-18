@@ -79,7 +79,7 @@ export function QuickSearch() {
     for (const soul of souls) {
       push({ section: "assistants", label: soul.name, sub: t.botName, run: () => { void selectSoul(soul.id); close(); } });
       for (const s of sortSessionsRecentFirst(sessionsBySoul[soul.id] ?? [])) {
-        push({ section: "chats", label: displaySessionTitle(s, t.newChat), sub: soul.name, run: () => { void selectSession(s.place, soul.id); close(); } });
+        push({ section: "chats", label: displaySessionTitle(s, t.untitledChat), sub: soul.name, run: () => { void selectSession(s.place, soul.id); close(); } });
       }
     }
 

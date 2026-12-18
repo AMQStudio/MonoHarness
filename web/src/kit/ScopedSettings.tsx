@@ -51,7 +51,7 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 }
 
 const selectCls =
-  "h-8 w-full rounded-lg border border-border bg-surface px-2 text-sm text-fg outline-none focus-visible:border-ring";
+  "h-8 w-full rounded-lg border border-border bg-surface px-2 text-sm text-fg outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring";
 
 /**
  * Scoped settings (Global vs per-Soul) with animated tab indicator.
@@ -704,7 +704,7 @@ function ModelTab({ soulId }: { soulId?: string }) {
             data-testid="settings-reasoning-effort"
             value={reasoningEffort}
             onChange={(e) => void onEffortChange(e.target.value)}
-            className="h-8 rounded-lg border border-border bg-surface px-2.5 text-sm text-fg outline-none focus-visible:border-ring"
+            className="h-8 rounded-lg border border-border bg-surface px-2.5 text-sm text-fg outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring"
           >
             <option value="">{t.auto}</option>
             {availableEffortOptions.map((opt) => (
@@ -806,7 +806,7 @@ function ModelTab({ soulId }: { soulId?: string }) {
                                 aria-label={`${t.defaultThinkingEffort}: ${modelDisplay}`}
                                 value={defaultEff}
                                 onChange={(e) => void updateModelPreference(p.id, m.id, { default_effort: e.target.value })}
-                                className="h-7 rounded-md border border-border bg-surface px-1.5 text-xs text-fg outline-none focus-visible:border-ring"
+                                className="h-7 rounded-md border border-border bg-surface px-1.5 text-xs text-fg outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring"
                               >
                                 <option value="">{t.auto}</option>
                                 {effortOptionsForModel(m, defaultEff).map((opt) => (

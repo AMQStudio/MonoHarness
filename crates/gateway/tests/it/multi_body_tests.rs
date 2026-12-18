@@ -632,3 +632,237 @@ async fn connect_configured_bodies_isolates_failing_plugin_from_valid_sibling() 
     rt.shutdown().await;
     let _ = ep.task.await;
 }
+
+#[tokio::test]
+async fn shared_place_allows_global_and_per_soul_plugin_instances() {
+    let (rt, _clock, _diag) = start_test_gateway().await;
+    let handle = rt.handle();
+    let place = PlaceId::new("saas:workspace");
+
+    let (global, mut ep_global) = connect_duplex_body(
+        &handle,
+        "body-workspace",
+        vec![place.clone()],
+        "workspace.run",
+    )
+    .await;
+    let (_soul_inst, mut ep_soul) = connect_duplex_body(
+        &handle,
+        "workspace@risetbot",
+        vec![place.clone()],
+        "workspace.run",
+    )
+    .await;
+    assert_eq!(
+        handle.router().body_of_place(&place),
+        Some(global.clone()),
+        "unbound global body stays the canonical owner of the shared place"
+    );
+
+    // Both instances declare the place, so both may emit percepts for it.
+    send_percept_req(
+        &ep_soul.outbound_tx,
+        1,
+        make_percept(
+            "plugin-workspace",
+            "saas:workspace",
+            1_000_010,
+            b"from soul",
+        ),
+    );
+    let resp_soul = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        ep_soul.responses_rx.recv(),
+    )
+    .await
+    .expect("soul resp timeout")
+    .expect("soul resp");
+    assert!(
+        resp_soul.error.is_none(),
+        "per-soul instance sharing the place must not be rejected: {:?}",
+        resp_soul.error
+    );
+
+    send_percept_req(
+        &ep_global.outbound_tx,
+        2,
+        make_percept(
+            "plugin-workspace",
+            "saas:workspace",
+            1_000_020,
+            b"from global",
+        ),
+    );
+    let resp_global = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        ep_global.responses_rx.recv(),
+    )
+    .await
+    .expect("global resp timeout")
+    .expect("global resp");
+    assert!(
+        resp_global.error.is_none(),
+        "global body must still be able to emit on its own place: {:?}",
+        resp_global.error
+    );
+
+    // A body that did not declare the place is still rejected (anti-hijack).
+    let (_other, mut ep_other) =
+        connect_duplex_body(&handle, "body-other", Vec::new(), "wa.send").await;
+    send_percept_req(
+        &ep_other.outbound_tx,
+        3,
+        make_percept("per_mallory", "saas:workspace", 1_000_030, b"hijack"),
+    );
+    let resp_other = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        ep_other.responses_rx.recv(),
+    )
+    .await
+    .expect("other resp timeout")
+    .expect("other resp");
+    assert!(
+        resp_other
+            .error
+            .as_ref()
+            .is_some_and(|e| e.message.contains("ERR_PLACE_OWNED_BY_OTHER_BODY")),
+        "undeclared body must still be rejected: {:?}",
+        resp_other.error
+    );
+
+    rt.shutdown().await;
+    let _ = ep_global.shutdown_tx.send(());
+    let _ = ep_soul.shutdown_tx.send(());
+    let _ = ep_other.shutdown_tx.send(());
+    let _ = ep_global.task.await;
+    let _ = ep_soul.task.await;
+    let _ = ep_other.task.await;
+}
+
+#[tokio::test]
+async fn background_completion_correlation_survives_restart() {
+    let dir = tempfile::Builder::new()
+        .prefix("bg-origins-restart-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir");
+    let mut cfg = test_gateway_config();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
+    let secrets = ProviderSecrets::default();
+    let diagnostics = DiagnosticSink::new(&secrets);
+    let rt = GatewayRuntime::start(
+        cfg.clone(),
+        &secrets,
+        || Ok(MemStore::new()),
+        CoreConfig::default(),
+        DoorsAdapter(NoopDoors),
+        GatewayOptions {
+            clock: clock.clone(),
+            provider: Some(Arc::new(ScriptedModelProvider::new())),
+            diagnostics: diagnostics.clone(),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+    let place = PlaceId::new("saas:workspace");
+    let (_global, mut ep_global) = connect_duplex_body(
+        &handle,
+        "body-workspace",
+        vec![place.clone()],
+        "workspace.run",
+    )
+    .await;
+    let action = make_action(
+        "act-bg-restart-1",
+        "workspace.run",
+        "saas:workspace",
+        1_000_010,
+    );
+    handle
+        .router()
+        .dispatch_action_for_soul(action, Some("soul"))
+        .await;
+    // Wait until the action was executed and the origin recorded.
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        ep_global.executed_rx.recv(),
+    )
+    .await
+    .expect("action executed");
+    assert!(
+        dir.path().join("background_origins.json").exists(),
+        "background origins must be persisted"
+    );
+    rt.shutdown().await;
+    let _ = ep_global.shutdown_tx.send(());
+    let _ = ep_global.task.await;
+
+    // Restart a fresh gateway over the same data_dir and replay the completion.
+    let rt2 = GatewayRuntime::start(
+        cfg,
+        &secrets,
+        || Ok(MemStore::new()),
+        CoreConfig::default(),
+        DoorsAdapter(NoopDoors),
+        GatewayOptions {
+            clock: clock.clone(),
+            provider: Some(Arc::new(ScriptedModelProvider::new())),
+            diagnostics: diagnostics.clone(),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
+        },
+    )
+    .await
+    .expect("restart gateway");
+    let handle2 = rt2.handle();
+    let (_global2, mut ep_global2) = connect_duplex_body(
+        &handle2,
+        "body-workspace",
+        vec![place.clone()],
+        "workspace.run",
+    )
+    .await;
+    let completion = serde_json::json!({
+        "kind": "bg_job_completed",
+        "status": "bg_job_completed",
+        "job_id": "bg-1",
+        "origin_action_id": "act-bg-restart-1",
+        "job_status": "exited",
+        "exit_code": 0,
+        "stdout_tail": "SELESAI_BG",
+        "stderr_tail": ""
+    })
+    .to_string();
+    send_percept_req(
+        &ep_global2.outbound_tx,
+        9,
+        make_percept(
+            "plugin-workspace",
+            "saas:workspace",
+            1_000_100,
+            completion.as_bytes(),
+        ),
+    );
+    let resp = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        ep_global2.responses_rx.recv(),
+    )
+    .await
+    .expect("completion resp timeout")
+    .expect("completion resp");
+    assert!(
+        resp.error.is_none(),
+        "background completion must correlate after restart: {:?}",
+        resp.error
+    );
+    rt2.shutdown().await;
+    let _ = ep_global2.shutdown_tx.send(());
+    let _ = ep_global2.task.await;
+}

@@ -91,6 +91,142 @@ pub fn value_text(v: &Value) -> String {
     }
 }
 
+fn matching_json_object_end(text: &str, start: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (offset, ch) in text[start..].char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(start + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn looks_like_tool_result_object(obj: &serde_json::Map<String, Value>) -> bool {
+    let has_exit = obj.contains_key("exit_code");
+    let has_stream = obj.contains_key("stdout") || obj.contains_key("stderr");
+    let has_command = obj.contains_key("command");
+    (has_exit && (has_stream || has_command || obj.contains_key("cwd")))
+        || (has_command && has_stream)
+        || obj
+            .get("capability_id")
+            .and_then(Value::as_str)
+            .is_some_and(|c| c.starts_with("workspace."))
+}
+
+fn strip_tool_result_json_blocks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < text.len() {
+        if text.as_bytes()[i] == b'{'
+            && let Some(end) = matching_json_object_end(text, i)
+            && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&text[i..=end])
+            && looks_like_tool_result_object(&obj)
+        {
+            i = end + 1;
+            while i < text.len() && text.as_bytes()[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn redact_url_prefix(text: &mut String, prefix: &str, replacement: &str) {
+    while let Some(idx) = text.find(prefix) {
+        let rest = &text[idx..];
+        let end_rel = rest
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '>' | ',' | ';')
+            })
+            .unwrap_or(rest.len());
+        text.replace_range(idx..idx + end_rel, replacement);
+    }
+}
+
+/// Targeted sanitizer for assistant speech: strips raw tool-result JSON blocks
+/// (e.g. `workspace.run` command/exit_code/stdout dumps) and redacts internal
+/// loopback service URLs and XML namespace URLs. Normal prose, code, and
+/// user-requested JSON are left untouched.
+#[must_use]
+pub fn sanitize_assistant_speech(text: &str) -> String {
+    let stripped = strip_tool_result_json_blocks(text);
+    let mut out = stripped;
+    for prefix in [
+        "http://127.0.0.1",
+        "https://127.0.0.1",
+        "http://localhost",
+        "https://localhost",
+        "http://[::1]",
+        "https://[::1]",
+    ] {
+        redact_url_prefix(&mut out, prefix, "[internal service]");
+    }
+    for prefix in [
+        "http://schemas.openxmlformats.org",
+        "https://schemas.openxmlformats.org",
+        "http://schemas.microsoft.com",
+        "https://schemas.microsoft.com",
+        "http://www.w3.org/",
+        "https://www.w3.org/",
+    ] {
+        redact_url_prefix(&mut out, prefix, "[xml namespace]");
+    }
+    while let Some(idx) = out.find("schemas.openxmlformats.org") {
+        out.replace_range(
+            idx..idx + "schemas.openxmlformats.org".len(),
+            "[xml namespace]",
+        );
+    }
+    // Collapse runs of 3+ blank lines left behind by stripped blocks.
+    let mut collapsed = String::with_capacity(out.len());
+    let mut blank_run = 0usize;
+    for line in out.lines() {
+        if line.trim().is_empty() {
+            blank_run += 1;
+            if blank_run <= 2 {
+                collapsed.push('\n');
+            }
+        } else {
+            blank_run = 0;
+            collapsed.push_str(line);
+            collapsed.push('\n');
+        }
+    }
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() && !out.trim().is_empty() {
+        out.trim().to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 /// Decodes gateway `chat.speak` act payloads (string or UTF-8 byte array)
 /// to texts. With `place = Some`, only acts addressed to that place count;
 /// with `None`, every speak act counts (used for acts in a turn whose
@@ -101,7 +237,12 @@ fn speak_texts(payload: &Value, place: Option<&str>) -> Vec<String> {
         return Vec::new();
     }
     let Ok(root) = serde_json::from_str::<Value>(&text) else {
-        return vec![text];
+        let sanitized = sanitize_assistant_speech(&text);
+        return if sanitized.is_empty() {
+            Vec::new()
+        } else {
+            vec![sanitized]
+        };
     };
     let Some(acts) = root.get("acts").and_then(Value::as_array) else {
         return vec![text];
@@ -119,7 +260,10 @@ fn speak_texts(payload: &Value, place: Option<&str>) -> Vec<String> {
         }
         let t = value_text(act.get("payload").unwrap_or(&Value::Null));
         if !t.is_empty() {
-            parts.push(t);
+            let sanitized = sanitize_assistant_speech(&t);
+            if !sanitized.is_empty() {
+                parts.push(sanitized);
+            }
         }
     }
     parts
@@ -143,7 +287,10 @@ fn batch_speak_texts(payload: &Value) -> Vec<String> {
         }
         let t = value_text(act.get("payload").unwrap_or(&Value::Null));
         if !t.is_empty() {
-            parts.push(t);
+            let sanitized = sanitize_assistant_speech(&t);
+            if !sanitized.is_empty() {
+                parts.push(sanitized);
+            }
         }
     }
     parts
@@ -279,11 +426,11 @@ pub fn action_text(ev: &Value) -> String {
         if v.is_object() {
             let extracted = value_text(&v);
             if !extracted.is_empty() {
-                return extracted;
+                return sanitize_assistant_speech(&extracted);
             }
         }
     }
-    raw
+    sanitize_assistant_speech(&raw)
 }
 
 fn normalize_dedup_words(text: &str) -> Vec<String> {
@@ -374,10 +521,7 @@ fn thought_ids_with_tool_actions(
     out
 }
 
-fn direct_parent_thought_id(
-    ev: &Value,
-    kind_by_id: &HashMap<u64, String>,
-) -> Option<u64> {
+fn direct_parent_thought_id(ev: &Value, kind_by_id: &HashMap<u64, String>) -> Option<u64> {
     event_caused_by(ev)
         .into_iter()
         .find(|cid| kind_by_id.get(cid).is_some_and(|k| k == "thought"))
@@ -506,7 +650,10 @@ fn encode_handle_uri(handle: &str) -> String {
     handle.replace('%', "%25").replace(':', "%3A")
 }
 
-fn extract_user_attachments_and_clean_text(raw: &str, ev_attachments: Option<&Value>) -> (String, Vec<Value>) {
+fn extract_user_attachments_and_clean_text(
+    raw: &str,
+    ev_attachments: Option<&Value>,
+) -> (String, Vec<Value>) {
     let mut visible_lines: Vec<&str> = Vec::new();
     let mut atts: Vec<Value> = Vec::new();
     let mut seen_handles: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -681,10 +828,8 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
         .map(|ev| (event_id_value(ev), (event_place(ev), event_kind(ev))))
         .collect();
     let by_id: HashMap<u64, &Value> = events.iter().map(|ev| (event_id_value(ev), ev)).collect();
-    let kind_by_id: HashMap<u64, String> = index
-        .iter()
-        .map(|(&id, (_, k))| (id, k.clone()))
-        .collect();
+    let kind_by_id: HashMap<u64, String> =
+        index.iter().map(|(&id, (_, k))| (id, k.clone())).collect();
     let tool_thoughts = thought_ids_with_tool_actions(events, &kind_by_id);
     // Wave 5.1 history grouping: trigger percept of the currently open
     // assistant message, the last speak segment appended to it (for
@@ -703,11 +848,47 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
             Some((aid, items))
         })
         .collect();
+    let mut seen_turns = HashSet::new();
+    let mut event_turns = HashMap::new();
+    for marker in events
+        .iter()
+        .filter(|e| event_kind(e) == "verdict" && event_place(e) == place)
+    {
+        let Some(label) = detail_field(marker, "label").and_then(Value::as_str) else {
+            continue;
+        };
+        if !label.starts_with("turn.") {
+            continue;
+        }
+        let Some(target) = detail_field(marker, "target_event_id").and_then(Value::as_u64) else {
+            continue;
+        };
+        let payload = decode_payload_value(marker["payload"].clone());
+        let data = if let Some(raw) = payload.as_str() {
+            serde_json::from_str(raw).unwrap_or_default()
+        } else {
+            payload
+        };
+        if let Some(id) = data["turn_id"].as_str() {
+            event_turns.insert(target, id.to_owned());
+        }
+    }
     let mut out: Vec<Value> = Vec::new();
     for ev in events {
         let kind = event_kind(ev);
+        let turn_id = event_turns
+            .get(&event_id_value(ev))
+            .map(String::as_str)
+            .or_else(|| {
+                detail_field(ev, "correlation_id")
+                    .and_then(Value::as_str)
+                    .filter(|id| id.starts_with("turn-"))
+            });
         let (text, role, attachments, trigger) = if kind == "percept" {
             if event_place(ev) != place {
+                continue;
+            }
+            if turn_id.is_some_and(|id| !seen_turns.insert(id)) {
                 continue;
             }
             let raw_text = event_text(ev, place);
@@ -765,6 +946,9 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
                 "media": items,
                 "attachments": items,
             });
+            if let Some(id) = turn_id {
+                msg["turn_id"] = json!(id);
+            }
             if let Some(obj) = msg.as_object_mut() {
                 obj.entry("media").or_insert_with(|| json!([]));
             }
@@ -864,13 +1048,20 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
             "place": place,
             "timestamp_ms": event_timestamp_ms(ev),
         });
+        if let Some(id) = turn_id {
+            msg["turn_id"] = json!(id);
+        }
         if !attachments.is_empty() {
             msg["attachments"] = Value::Array(attachments);
         }
         if role == "assistant" {
             group_trigger = trigger;
             last_speak_segment = Some(segment);
-            group_preamble_thought = if is_pre_tool_preamble { parent_thought } else { None };
+            group_preamble_thought = if is_pre_tool_preamble {
+                parent_thought
+            } else {
+                None
+            };
         } else {
             group_trigger = None;
             last_speak_segment = None;
@@ -1049,12 +1240,26 @@ mod tests {
         let thought = json!({"id": 2, "seq": 2, "place": "web:soul", "kind": "thought", "actor": "soul", "caused_by": [1]});
         let speak1 = json!({"id": 3, "seq": 3, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [2, 1], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "Siap, saya buatkan.", "timestamp_ms": 100});
         let speak2 = json!({"id": 4, "seq": 4, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [2, 1], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "Bot RisetBot sudah jadi.", "timestamp_ms": 200});
-        let msgs = messages_from_events(&[percept, thought, speak1, speak2], "web:soul", "per_owner");
+        let msgs =
+            messages_from_events(&[percept, thought, speak1, speak2], "web:soul", "per_owner");
         let assistants: Vec<_> = msgs.iter().filter(|m| m["role"] == "assistant").collect();
-        assert_eq!(assistants.len(), 1, "one turn must render as one assistant message: {msgs:?}");
-        assert_eq!(assistants[0]["text"], "Siap, saya buatkan.\n\nBot RisetBot sudah jadi.");
-        assert_eq!(assistants[0]["id"], 3, "grouped message keeps first speak id");
-        assert_eq!(assistants[0]["timestamp_ms"], 100, "grouped message keeps first speak timestamp");
+        assert_eq!(
+            assistants.len(),
+            1,
+            "one turn must render as one assistant message: {msgs:?}"
+        );
+        assert_eq!(
+            assistants[0]["text"],
+            "Siap, saya buatkan.\n\nBot RisetBot sudah jadi."
+        );
+        assert_eq!(
+            assistants[0]["id"], 3,
+            "grouped message keeps first speak id"
+        );
+        assert_eq!(
+            assistants[0]["timestamp_ms"], 100,
+            "grouped message keeps first speak timestamp"
+        );
     }
 
     #[test]
@@ -1067,7 +1272,11 @@ mod tests {
         let a2 = json!({"id": 6, "seq": 6, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [5, 4], "detail": {"detail_kind": "action", "capability_id": "chat.speak"}, "payload": "answer two"});
         let msgs = messages_from_events(&[p1, t1, a1, p2, t2, a2], "web:soul", "per_owner");
         let assistants: Vec<_> = msgs.iter().filter(|m| m["role"] == "assistant").collect();
-        assert_eq!(assistants.len(), 2, "two turns must stay two messages: {msgs:?}");
+        assert_eq!(
+            assistants.len(),
+            2,
+            "two turns must stay two messages: {msgs:?}"
+        );
         assert_eq!(assistants[0]["text"], "answer one");
         assert_eq!(assistants[1]["text"], "answer two");
     }
@@ -1081,13 +1290,27 @@ mod tests {
         let media_action = json!({"id": 5, "seq": 5, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [2, 1], "detail": {"detail_kind": "action", "action_id": "act-media-1", "capability_id": "chat.send_media"}, "payload": "{}"});
         let media_receipt = json!({"id": 6, "seq": 6, "place": "web:soul", "kind": "receipt", "actor": "soul", "detail": {"detail_kind": "receipt", "action_id": "act-media-1", "capability_id": "chat.send_media", "outcome": "done", "detail": "{\"attachments\":[{\"path\":\"laporan.docx\",\"filename\":\"laporan.docx\"}]}"}});
         let msgs = messages_from_events(
-            &[percept, thought, speak1, speak2, media_action, media_receipt],
+            &[
+                percept,
+                thought,
+                speak1,
+                speak2,
+                media_action,
+                media_receipt,
+            ],
             "web:soul",
             "per_owner",
         );
         let assistants: Vec<_> = msgs.iter().filter(|m| m["role"] == "assistant").collect();
-        assert_eq!(assistants.len(), 1, "media must merge onto the grouped message: {msgs:?}");
-        assert_eq!(assistants[0]["text"], "Siap, saya buatkan laporan.\n\nLaporan selesai.");
+        assert_eq!(
+            assistants.len(),
+            1,
+            "media must merge onto the grouped message: {msgs:?}"
+        );
+        assert_eq!(
+            assistants[0]["text"],
+            "Siap, saya buatkan laporan.\n\nLaporan selesai."
+        );
         let media = assistants[0]["media"].as_array().expect("media array");
         assert_eq!(media.len(), 1);
         assert_eq!(media[0]["path"], "laporan.docx");
@@ -1139,5 +1362,73 @@ mod tests {
             assistants[0]["text"],
             "Sebentar, saya cek proyek dulu.\n\nSelesai! Laporan riset telah dibuat."
         );
+    }
+
+    #[test]
+    fn logical_turn_history_keeps_one_user_and_one_assistant_with_turn_id() {
+        let percept = json!({"id": 1, "seq": 1, "place": "web:soul", "kind": "percept", "actor": "per_owner", "payload": "buat laporan"});
+        let started = json!({"id": 2, "seq": 2, "place": "web:soul", "kind": "verdict", "detail": {"detail_kind": "verdict", "label": "turn.started", "target_event_id": 1}, "payload": "{\"turn_id\":\"turn-1\",\"root_event_id\":1}"});
+        let thought = json!({"id": 3, "seq": 3, "place": "web:soul", "kind": "thought", "actor": "soul", "caused_by": [1]});
+        let opening = json!({"id": 4, "seq": 4, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [3, 1], "detail": {"detail_kind": "action", "action_id": "act-1", "capability_id": "chat.speak", "correlation_id": "turn-1"}, "payload": "Saya buat dulu."});
+        let opening_marker = json!({"id": 5, "seq": 5, "place": "web:soul", "kind": "verdict", "detail": {"detail_kind": "verdict", "label": "turn.speech", "target_event_id": 4}, "payload": "{\"turn_id\":\"turn-1\",\"action_id\":\"act-1\",\"speech_role\":\"opening\",\"text\":\"Saya buat dulu.\"}"});
+        let tool = json!({"id": 6, "seq": 6, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [3, 1], "detail": {"detail_kind": "action", "action_id": "act-2", "capability_id": "workspace.run", "correlation_id": "turn-1"}, "payload": "{}"});
+        let final_speak = json!({"id": 7, "seq": 7, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [6, 1], "detail": {"detail_kind": "action", "action_id": "act-3", "capability_id": "chat.speak", "correlation_id": "turn-1"}, "payload": "Laporan selesai."});
+        let final_marker = json!({"id": 8, "seq": 8, "place": "web:soul", "kind": "verdict", "detail": {"detail_kind": "verdict", "label": "turn.speech", "target_event_id": 7}, "payload": "{\"turn_id\":\"turn-1\",\"action_id\":\"act-3\",\"speech_role\":\"final\",\"text\":\"Laporan selesai.\"}"});
+        // Question-answer continuation percept reuses the same turn correlation id.
+        let continuation = json!({"id": 9, "seq": 9, "place": "web:soul", "kind": "percept", "actor": "per_owner", "payload": "User has answered your question", "detail": {"detail_kind": "percept_meta", "correlation_id": "turn-1"}});
+        let events = vec![
+            percept,
+            started,
+            thought,
+            opening,
+            opening_marker,
+            tool,
+            final_speak,
+            final_marker,
+            continuation,
+        ];
+        let msgs = messages_from_events(&events, "web:soul", "per_owner");
+        let users: Vec<_> = msgs.iter().filter(|m| m["role"] == "user").collect();
+        let assistants: Vec<_> = msgs.iter().filter(|m| m["role"] == "assistant").collect();
+        assert_eq!(
+            users.len(),
+            1,
+            "continuation percept must not add a user bubble: {msgs:?}"
+        );
+        assert_eq!(users[0]["turn_id"], "turn-1");
+        assert_eq!(
+            assistants.len(),
+            1,
+            "one assistant message per logical turn: {msgs:?}"
+        );
+        assert_eq!(assistants[0]["turn_id"], "turn-1");
+        assert_eq!(assistants[0]["text"], "Saya buat dulu.\n\nLaporan selesai.");
+    }
+}
+
+#[cfg(test)]
+mod sanitize_tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_assistant_speech_strips_tool_json_and_internal_urls_only() {
+        let leaked = "Hasil verifikasi:\n{\"command\":\"python3 -c 'print(1)'\",\"exit_code\":0,\"stdout\":\"ok\",\"stderr\":\"\",\"cwd\":\"/workspace/per_owner\"}\n\nJawaban akhir: **selesai**.";
+        let clean = sanitize_assistant_speech(leaked);
+        assert!(!clean.contains("exit_code"), "{clean}");
+        assert!(!clean.contains("\"command\""), "{clean}");
+        assert!(clean.contains("Jawaban akhir: **selesai**."), "{clean}");
+
+        let urls = "Relay http://127.0.0.1:4319/api/relay/chat/completions gagal; xmlns http://schemas.openxmlformats.org/spreadsheetml/2006/main dan schemas.openxmlformats.org.";
+        let clean = sanitize_assistant_speech(urls);
+        assert!(!clean.contains("127.0.0.1"), "{clean}");
+        assert!(!clean.contains("schemas.openxmlformats.org"), "{clean}");
+        assert!(clean.contains("[internal service]"), "{clean}");
+        assert!(clean.contains("[xml namespace]"), "{clean}");
+
+        // Legitimate code/JSON answers are preserved.
+        let code = "Contoh payload: {\"name\":\"Mono\",\"enabled\":true}";
+        assert_eq!(sanitize_assistant_speech(code), code);
+        let normal = "Selesai dan terverifikasi.";
+        assert_eq!(sanitize_assistant_speech(normal), normal);
     }
 }

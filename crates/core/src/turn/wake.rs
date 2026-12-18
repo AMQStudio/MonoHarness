@@ -95,7 +95,26 @@ pub(super) fn handle_model_failure_input<S: Store>(
             r
         }
     };
-    append_and_apply(core, rec)?;
+    let rec = append_and_apply(core, rec)?;
+    if let Some(turn) = super::logical::for_event(core, &rec)? {
+        let cancelled = matches!(&rec.detail, Some(EventDetail::Failure {detail, ..})
+            if detail == "cancelled" || detail == "canceled");
+        let phase = if cancelled {
+            super::logical::CANCELLED
+        } else {
+            super::logical::FAILED
+        };
+        turn.record(
+            core,
+            &rec,
+            phase,
+            crate::mini_json::obj(vec![(
+                "reason".into(),
+                crate::mini_json::s("model_call_failed"),
+            )]),
+            now,
+        )?;
+    }
     Ok(Vec::new())
 }
 

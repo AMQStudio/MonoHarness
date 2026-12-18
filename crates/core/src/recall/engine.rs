@@ -405,7 +405,8 @@ pub fn run_recall<S: Store>(
                             .filter(|c| q_tokens.contains(&c.to_lowercase()))
                             .count()
                     };
-                    let score = (lex_hits as f64) * 2.0 + e.activation.base_level(now_ms, DEFAULT_PETROV_D);
+                    let score =
+                        (lex_hits as f64) * 2.0 + e.activation.base_level(now_ms, DEFAULT_PETROV_D);
                     Some((*eid, score))
                 })
                 .collect();

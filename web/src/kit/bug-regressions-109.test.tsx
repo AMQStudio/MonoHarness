@@ -1475,7 +1475,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       const starters = screen.getByTestId("empty-starter-prompts");
       const buttons = within(starters).getAllByRole("button");
-      expect(buttons).toHaveLength(2);
+      expect(buttons).toHaveLength(4);
       expect(buttons[0]).toHaveTextContent(/Create an interactive architecture diagram/i);
       expect(buttons[1]).toHaveTextContent(/Remind me every weekday at 9am/i);
 
@@ -1746,8 +1746,8 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       });
 
       wrap(<Chat />);
-      fireEvent.click(screen.getByTestId("composer-connectors-button"));
-      const pop = await screen.findByTestId("composer-connectors-popover");
+      fireEvent.click(screen.getByRole("button", { name: /^Add$/i }));
+      const pop = await screen.findByTestId("composer-plus-menu");
       fireEvent.click(within(pop).getByRole("menuitemcheckbox", { name: /Web Search/i }));
       await waitFor(() => expect(useStore.getState().toasts.some((x) => x.kind === "err" && x.text.includes("500"))).toBe(true));
     });
@@ -1768,10 +1768,10 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       });
 
       wrap(<Sidebar />);
-      const actionButtons = screen.getAllByRole("button", { name: "More actions: New chat" });
+      const actionButtons = screen.getAllByRole("button", { name: "More actions: Untitled" });
       expect(actionButtons).toHaveLength(2);
       fireEvent.click(actionButtons[0]);
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Rename chat: New chat" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Rename chat: Untitled" }));
 
       const renameInputs = screen.getAllByLabelText("Rename chat");
       expect(renameInputs).toHaveLength(1);
@@ -1916,7 +1916,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         });
 
       wrap(<Sidebar />);
-      fireEvent.click(screen.getByRole("button", { name: /^New chat$/i }));
+      fireEvent.click(screen.getByRole("button", { name: /^New chat with this assistant/i }));
       expect(createSpy).not.toHaveBeenCalled();
 
       useStore.setState({

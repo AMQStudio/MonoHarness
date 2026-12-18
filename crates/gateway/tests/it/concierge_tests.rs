@@ -12,12 +12,11 @@ use monoharness_gateway::{
     CAP_PEOPLE_MANAGE, CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE,
     CAP_SCHEDULE_MANAGE, CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE,
     CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, Clock, CueRecorder,
-    DiagnosticSink, GatewayConfig,
-    GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, IdentityResolver, InteractionState,
-    ModelProviderKind, OwnerMode, OwnerParams, PersonAccountConfig, PersonMappingConfig,
-    PluginConfig, PluginEnvContext, PluginKind, PluginSupervisor, RestartPolicy, RunLog,
-    ValveDoorController, VirtualClock, build_valve_config, build_valve_snapshot,
-    friendly_capability_label, write_default_config,
+    DiagnosticSink, GatewayConfig, GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams,
+    IdentityResolver, InteractionState, ModelProviderKind, OwnerMode, OwnerParams,
+    PersonAccountConfig, PersonMappingConfig, PluginConfig, PluginEnvContext, PluginKind,
+    PluginSupervisor, RestartPolicy, RunLog, ValveDoorController, VirtualClock, build_valve_config,
+    build_valve_snapshot, friendly_capability_label, write_default_config,
 };
 use monoharness_protocol::{
     ActionId, ActorId, ApprovalResolveParams, Audience, BodyId, OpaquePayload, Percept, PlaceId,
@@ -2443,6 +2442,95 @@ async fn wave4_catalog_soul_schedule_subscription_and_managed_plugin_locks() {
             .is_some_and(|g| g.contains("App Mono")),
         "{sub_info}"
     );
+
+    h.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interaction_request_accepts_question_alias_choices_and_actionable_errors() {
+    let h = ConciergeHarness::boot(GatewayConfig::default(), None, Vec::new()).await;
+
+    // `kind: "question"` alias + `choices` field alias normalize to a form card.
+    let (outcome, _, body) = h
+        .run_owner_concierge_turn(
+            CAP_INTERACTION_REQUEST,
+            &json!({
+                "kind": "question",
+                "title": "Pilih format",
+                "question": "Mau dibuatkan apa?",
+                "fields": [{
+                    "key": "format",
+                    "label": "Format",
+                    "choices": ["laporan", "ringkasan", "ide"],
+                    "required": true
+                }]
+            }),
+            "ask clarification question with choices",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{body}");
+    assert_eq!(body["status"], "awaiting_user_interaction", "{body}");
+    assert_eq!(body["interaction"]["kind"]["kind"], "form", "{body}");
+    assert_eq!(
+        body["interaction"]["kind"]["fields"][0]["options"],
+        json!(["laporan", "ringkasan", "ide"]),
+        "{body}"
+    );
+    assert_eq!(
+        body["interaction"]["prompt"], "Mau dibuatkan apa?",
+        "{body}"
+    );
+
+    // Top-level `options` shorthand builds a single choice field.
+    let (outcome, _, body) = h
+        .run_owner_concierge_turn(
+            CAP_INTERACTION_REQUEST,
+            &json!({
+                "kind": "question",
+                "title": "Pilih",
+                "prompt": "A atau B?",
+                "options": ["A", "B"]
+            }),
+            "ask clarification with top-level options",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{body}");
+    assert_eq!(
+        body["interaction"]["kind"]["fields"][0]["options"],
+        json!(["A", "B"]),
+        "{body}"
+    );
+
+    // Empty fields returns an actionable refusal instead of opaque EMPTY_FORM.
+    let (outcome, code, body) = h
+        .run_owner_concierge_turn(
+            CAP_INTERACTION_REQUEST,
+            &json!({ "kind": "form", "title": "Empty", "prompt": "?" }),
+            "ask clarification with empty fields",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Refused, "{body}");
+    assert_eq!(code.as_deref(), Some("INVALID_FORM_FIELDS"), "{body}");
+    let msg = body["message"].as_str().unwrap_or("");
+    assert!(msg.contains("fields"), "{body}");
+    assert!(msg.contains("options"), "{body}");
+    assert!(body.get("example").is_some(), "{body}");
+
+    // Unknown kind lists the allowed kinds and the question alias.
+    let (outcome, code, body) = h
+        .run_owner_concierge_turn(
+            CAP_INTERACTION_REQUEST,
+            &json!({ "kind": "weird" }),
+            "ask clarification with weird kind",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Refused, "{body}");
+    assert_eq!(code.as_deref(), Some("INVALID_INTERACTION_KIND"), "{body}");
+    assert!(
+        body["message"].as_str().unwrap_or("").contains("form"),
+        "{body}"
+    );
+    assert!(body.get("example").is_some(), "{body}");
 
     h.shutdown().await;
 }

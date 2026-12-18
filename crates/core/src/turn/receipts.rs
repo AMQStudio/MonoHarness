@@ -214,10 +214,8 @@ pub(super) fn handle_receipt_input<S: Store>(
     if core.state().recalibration_pending {
         flush_recalibration_if_pending(core, &stored, "capability_receipt_change", now, doors)?;
     }
-    let mut effects = handle_receipt_expectations(core, &stored, &receipt, now, doors)?;
-
-    // Wake follow-up reasoning for non-communicative tool receipts carrying output or
-    // refusal/failure diagnostics so the model can synthesize a reply or self-correct.
+    // Tool receipt outcome bookkeeping (error doom-loop streak + bg_status fingerprint
+    // reset) applies to every turn, including logical turns that park and resume.
     let is_non_comm_tool = core
         .state()
         .capability_descriptors
@@ -290,6 +288,19 @@ pub(super) fn handle_receipt_input<S: Store>(
             ReceiptOutcome::Unknown => {}
         }
     }
+
+    let logical_turn = super::logical::for_event(core, &stored)?;
+    let mut effects =
+        handle_receipt_expectations(core, &stored, &receipt, now, doors, logical_turn.is_none())?;
+    if let Some(turn) = &logical_turn {
+        effects.extend(super::logical::settle(
+            turn, core, &stored, &receipt, now, doors,
+        )?);
+        return Ok(effects);
+    }
+
+    // Wake follow-up reasoning for non-communicative tool receipts carrying output or
+    // refusal/failure diagnostics so the model can synthesize a reply or self-correct.
     let has_actionable_feedback = match receipt.outcome {
         ReceiptOutcome::Done => receipt_payload_text.is_some() || was_pending_approval,
         ReceiptOutcome::Refused => true,
@@ -467,7 +478,28 @@ pub(super) fn handle_cancel_action_input<S: Store>(
         h_act: None,
         timestamp_ms: now,
     };
-    handle_receipt_expectations(core, &stored, &synth_receipt, now, doors)
+    let logical_turn = super::logical::for_event(core, &stored)?;
+    let effects = handle_receipt_expectations(
+        core,
+        &stored,
+        &synth_receipt,
+        now,
+        doors,
+        logical_turn.is_none(),
+    )?;
+    if let Some(turn) = logical_turn {
+        turn.record(
+            core,
+            &stored,
+            super::logical::CANCELLED,
+            crate::mini_json::obj(vec![(
+                "reason".into(),
+                crate::mini_json::s("action_cancelled"),
+            )]),
+            now,
+        )?;
+    }
+    Ok(effects)
 }
 
 fn handle_receipt_expectations<S: Store>(
@@ -476,6 +508,7 @@ fn handle_receipt_expectations<S: Store>(
     receipt: &monoharness_protocol::Receipt,
     now: Time,
     doors: &mut dyn Doors,
+    allow_reasoning_wake: bool,
 ) -> Result<Vec<Effect>, CoreError> {
     let mut effects = Vec::new();
 
@@ -758,8 +791,9 @@ fn handle_receipt_expectations<S: Store>(
                     }),
                 );
                 append_and_apply(core, fail_rec)?;
-                let mut wake_effects = wake_reasoning_for_expectation(core, &exp, now, doors)?;
-                effects.append(&mut wake_effects);
+                if allow_reasoning_wake {
+                    effects.extend(wake_reasoning_for_expectation(core, &exp, now, doors)?);
+                }
             }
         }
         ReceiptOutcome::Refused => {
@@ -783,8 +817,9 @@ fn handle_receipt_expectations<S: Store>(
                 }),
             );
             append_and_apply(core, fail_rec)?;
-            let mut wake_effects = wake_reasoning_for_expectation(core, &exp, now, doors)?;
-            effects.append(&mut wake_effects);
+            if allow_reasoning_wake {
+                effects.extend(wake_reasoning_for_expectation(core, &exp, now, doors)?);
+            }
         }
     }
 

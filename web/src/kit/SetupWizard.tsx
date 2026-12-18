@@ -599,7 +599,7 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
         tabIndex={onClose ? -1 : undefined}
         initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}
         transition={{ type: "spring", stiffness: 260, damping: 28 }}
-        className="relative w-full max-w-md rounded-2xl border border-border bg-surface p-6 shadow-xl outline-none"
+        className="relative w-full max-w-md rounded-2xl border border-border bg-surface p-6 shadow-xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {onClose ? (
           <Button type="button" variant="ghost" size="icon-sm" className="absolute right-3 top-3" aria-label={t.close} onClick={onClose}>

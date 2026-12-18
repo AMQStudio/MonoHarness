@@ -36,8 +36,7 @@ use crate::auth::{
 };
 use crate::sse::{
     decode_payload_value, detail_field, event_audience, event_caused_by, event_id_value,
-    event_kind, event_place, messages_from_events, sse_event, turn_reply_texts_in_window,
-    value_text,
+    event_kind, event_place, messages_from_events, sse_event, value_text,
 };
 use crate::turn_registry::{ActiveTurnRegistry, TurnEvent, TurnToolCall, TurnTrace};
 use crate::working_context::{QuestionOption, TurnQuestionItem};
@@ -163,6 +162,17 @@ fn event_timestamp_ms(ev: &Value) -> u64 {
         .or_else(|| ev.get("at_ms"))
         .and_then(Value::as_u64)
         .unwrap_or(0)
+}
+
+fn is_internal_place(place: &str) -> bool {
+    place == CONCIERGE_PLACE
+        || place.starts_with("saas:")
+        || place.starts_with("gateway:")
+        || place.starts_with("system:")
+        || place.starts_with("core:")
+        || place.starts_with("plugin:")
+        || place.starts_with("body:")
+        || place.starts_with("builtin-")
 }
 
 fn soul_from_place(place: &str) -> String {
@@ -323,8 +333,8 @@ pub async fn auth_state_handler(State(s): State<AppState>, headers: HeaderMap) -
     // Hosted mode: identity comes from the service token, never a cookie.
     // This is the native answer to the response consumers used to synthesize.
     if let Some(hosted) = &s.hosted {
-        let identity = crate::hosted::bearer_token(&headers)
-            .and_then(|token| hosted.verify(token).ok());
+        let identity =
+            crate::hosted::bearer_token(&headers).and_then(|token| hosted.verify(token).ok());
         return ok_json(json!({
             "registered": true,
             "authenticated": identity.is_some(),
@@ -984,7 +994,7 @@ pub async fn sessions_list_handler(
         let owns_place = place == format!("web:{soul_id}")
             || place.starts_with(&format!("web:{soul_id}:"))
             || (!place.starts_with("web:") && event_audience(ev).iter().any(|a| a == &soul_id));
-        if owns_place {
+        if owns_place && !is_internal_place(&place) {
             latest_by_place
                 .entry(place.clone())
                 .and_modify(|cur| *cur = (*cur).max(ts))
@@ -992,14 +1002,24 @@ pub async fn sessions_list_handler(
             push(&mut places, &place);
         }
     }
+    let default_place = format!("web:{soul_id}");
     for (place, entry) in &meta.extra {
         let owns_extra = (!place.starts_with("web:") || soul_from_place(place) == soul_id)
+            && !is_internal_place(place)
             && entry.get("soul_id").and_then(Value::as_str) == Some(soul_id.as_str());
-        if owns_extra {
-            push(&mut places, place);
+        if !owns_extra {
+            continue;
         }
+        // Hide empty untitled sessions (duplicate "New chat" rows after reload);
+        // keep the default place and any session that actually has events.
+        let entry_title = entry.get("title").and_then(Value::as_str).unwrap_or("");
+        let untitled = entry_title.is_empty() || entry_title == place.as_str();
+        if !latest_by_place.contains_key(place) && untitled && place != &default_place {
+            continue;
+        }
+        push(&mut places, place);
     }
-    push(&mut places, &format!("web:{soul_id}"));
+    push(&mut places, &default_place);
     let schedules = monoharness_gateway::list_persisted_schedules(&s.data_dir, Some(&soul_id));
     let mut sessions: Vec<Value> = places
         .iter()
@@ -1029,7 +1049,11 @@ pub async fn all_sessions_list_handler(
     State(s): State<AppState>,
     Query(q): Query<Value>,
 ) -> Response {
-    if let Some(soul_id) = q.get("soul_id").and_then(Value::as_str).filter(|v| !v.is_empty()) {
+    if let Some(soul_id) = q
+        .get("soul_id")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+    {
         return sessions_list_handler(State(s), Path(soul_id.to_owned())).await;
     }
     let default_sid = default_soul_id(&s.owner);
@@ -1040,7 +1064,11 @@ pub async fn all_sessions_list_handler(
         .and_then(|v| v.get("souls").and_then(Value::as_array).cloned())
         .map(|arr| {
             arr.iter()
-                .filter_map(|item| item.get("soul_id").and_then(Value::as_str).map(ToOwned::to_owned))
+                .filter_map(|item| {
+                    item.get("soul_id")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -1053,15 +1081,20 @@ pub async fn all_sessions_list_handler(
         if !s.owner.soul_routable_known(&sid) {
             continue;
         }
-        let events = all_events_for_soul(&s.owner, &sid).await.unwrap_or_default();
+        let events = all_events_for_soul(&s.owner, &sid)
+            .await
+            .unwrap_or_default();
         let meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let mut latest_by_place: BTreeMap<String, u64> = BTreeMap::new();
+        let mut event_places: std::collections::HashSet<String> = std::collections::HashSet::new();
         for ev in &events {
             let place = event_place(ev);
             let ts = event_timestamp_ms(ev);
-            if place.starts_with(&format!("web:{sid}"))
-                || (!place.starts_with("web:") && event_audience(ev).iter().any(|a| a == &sid))
+            if !is_internal_place(&place)
+                && (place.starts_with(&format!("web:{sid}"))
+                    || (!place.starts_with("web:") && event_audience(ev).iter().any(|a| a == &sid)))
             {
+                event_places.insert(place.clone());
                 latest_by_place
                     .entry(place)
                     .and_modify(|cur| *cur = (*cur).max(ts))
@@ -1069,11 +1102,19 @@ pub async fn all_sessions_list_handler(
             }
         }
         let default_place = format!("web:{sid}");
-        latest_by_place.entry(default_place).or_insert(0);
+        latest_by_place.entry(default_place.clone()).or_insert(0);
         for (place, entry) in &meta.extra {
-            if entry.get("soul_id").and_then(Value::as_str) == Some(sid.as_str()) {
-                latest_by_place.entry(place.clone()).or_insert(0);
+            if is_internal_place(place)
+                || entry.get("soul_id").and_then(Value::as_str) != Some(sid.as_str())
+            {
+                continue;
             }
+            let entry_title = entry.get("title").and_then(Value::as_str).unwrap_or("");
+            let untitled = entry_title.is_empty() || entry_title == place.as_str();
+            if !event_places.contains(place) && untitled && place != &default_place {
+                continue;
+            }
+            latest_by_place.entry(place.clone()).or_insert(0);
         }
         let schedules = monoharness_gateway::list_persisted_schedules(&s.data_dir, Some(&sid));
         for (place, ts) in latest_by_place {
@@ -1082,13 +1123,7 @@ pub async fn all_sessions_list_handler(
                 let (sched_cnt, alert, unread) =
                     compute_session_bell_fields(&events, &schedules, &place, &sid, read_eid);
                 combined.push(session_obj(
-                    &meta,
-                    &place,
-                    &sid,
-                    ts,
-                    sched_cnt,
-                    alert,
-                    unread,
+                    &meta, &place, &sid, ts, sched_cnt, alert, unread,
                 ));
             }
         }
@@ -1107,10 +1142,7 @@ pub async fn all_sessions_list_handler(
     ok_json(json!({ "sessions": combined }))
 }
 
-pub async fn session_get_handler(
-    State(s): State<AppState>,
-    Path(place): Path<String>,
-) -> Response {
+pub async fn session_get_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
     let Some(soul_id) = resolve_soul_for_place(&s.owner, &place) else {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     };
@@ -1150,24 +1182,22 @@ pub async fn sessions_create_handler(
     if !s.owner.soul_routable_known(&soul_id) {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     }
-    let place = body
+    let explicit_place = body
         .get("place")
         .and_then(Value::as_str)
         .filter(|p| !p.trim().is_empty())
-        .map_or_else(
-            || {
-                format!(
-                    "web:{soul_id}:{}",
-                    crate::auth::random_hex_32()[..8].to_owned()
-                )
-            },
-            ToOwned::to_owned,
-        );
+        .map(ToOwned::to_owned);
+    let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
+    let place = explicit_place.unwrap_or_else(|| {
+        format!(
+            "web:{soul_id}:{}",
+            crate::auth::random_hex_32()[..8].to_owned()
+        )
+    });
     if place.len() > 128 || place.chars().any(char::is_whitespace) {
         return err_json(StatusCode::BAD_REQUEST, "invalid_place");
     }
     let title = body.get("title").and_then(Value::as_str);
-    let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
     let entry = meta.add_session(&soul_id, &place, title);
     ok_json(entry)
 }
@@ -1472,6 +1502,12 @@ fn apply_trace_to_assistant_msg(msg: &mut Value, trace: &TurnTrace) {
     let Some(obj) = msg.as_object_mut() else {
         return;
     };
+    obj.insert("turn_id".into(), json!(trace.turn_id));
+    if !trace.parts.is_empty() {
+        obj.insert("parts".into(), json!(trace.parts));
+        obj.insert("text".into(), json!(trace.assistant_text));
+        obj.insert("content".into(), json!(trace.assistant_text));
+    }
     if !trace.reasoning.is_empty() {
         obj.insert("reasoning".to_owned(), json!(trace.reasoning));
     }
@@ -1570,6 +1606,38 @@ pub(crate) fn merge_traces_into_messages(
             continue;
         }
         let user_msg = messages[i].clone();
+        if let Some(tid) = user_msg["turn_id"].as_str() {
+            let trace = traces.iter().enumerate().find(|(_, t)| t.turn_id == tid);
+            let mut next = i + 1;
+            let mut assistant = None;
+            while let Some(row) = messages.get(next) {
+                if row["turn_id"] != tid {
+                    break;
+                }
+                if row["role"] == "assistant" && assistant.is_none() {
+                    assistant = Some(row.clone());
+                }
+                next += 1;
+            }
+            if let Some((idx, trace)) = trace {
+                used[idx] = true;
+                let mut reply =
+                    assistant.unwrap_or_else(|| synthesized_error_message(trace, place));
+                apply_trace_to_assistant_msg(&mut reply, trace);
+                if trace.error.is_none() {
+                    reply["kind"] = json!("action");
+                }
+                out.push(user_msg);
+                out.push(reply);
+                i = next;
+            } else {
+                // An active/recently evicted turn must never borrow an older
+                // trace just because its prompt happened to be identical.
+                out.push(user_msg);
+                i += 1;
+            }
+            continue;
+        }
         let u_text = messages[i]
             .get("text")
             .and_then(Value::as_str)
@@ -1711,42 +1779,6 @@ pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<Strin
 
 // ---------------------------------------------------------------- chat SSE
 
-fn text_looks_like_interim_preamble(text: &str) -> bool {
-    let trimmed = text.trim();
-    if trimmed.is_empty() || trimmed.len() > 260 {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    trimmed.ends_with("...")
-        || trimmed.ends_with('…')
-        || [
-            "sebentar",
-            "tunggu",
-            "sedang saya",
-            "sedang ku",
-            "saya cek",
-            "saya baca",
-            "saya jalankan",
-            "saya simpan",
-            "saya buatkan",
-            "akan saya",
-            "mari saya",
-            "let me ",
-            "i'll ",
-            "i will ",
-            "checking ",
-            "reading ",
-            "creating ",
-            "running ",
-            "saving ",
-            "working on",
-            "one moment",
-            "just a moment",
-        ]
-        .iter()
-        .any(|m| lower.contains(m))
-}
-
 /// Deduplicates final `chat.speak` texts against already-streamed draft text
 /// so `PreviewEvent::Draft` followed by `PreviewEvent::End` never re-emits
 /// the full reply or near-identical preambles as duplicate deltas.
@@ -1825,10 +1857,13 @@ struct TurnDriver {
     pending_tool_ids: std::collections::HashSet<String>,
     held_tool_ids: std::collections::HashSet<String>,
     action_caps_by_id: std::collections::HashMap<String, String>,
-    awaiting_followup_wake: bool,
-    saw_terminal_step_decision: bool,
-    emitted_texts_count: usize,
-    media_emitted: bool,
+    questions: Arc<crate::working_context::PendingQuestionRegistry>,
+    speeches: BTreeMap<String, String>,
+    spoken: std::collections::HashSet<String>,
+    causal_ids: std::collections::HashSet<u64>,
+    final_spoken: bool,
+    completed: bool,
+    failure: Option<String>,
     /// Media attachment keys (`path`/`handle`/`id`) already emitted this turn, so one
     /// file yields exactly one live card even if its receipt is observed twice.
     emitted_media_keys: std::collections::HashSet<String>,
@@ -1847,362 +1882,438 @@ impl TurnDriver {
             .publish(&self.turn_id, event, now_ms(&self.owner));
     }
 
-    /// Checks the event log window once for newly executed tools/approvals
-    /// (emitting `tool_call`, `tool_result`, `bg_*`, `task_update`, `phase`,
-    /// `approval_requested`) and continues across multi-step tool turns until
-    /// all pending tool calls and follow-up wakes settle.
-    async fn poll_flush_step(&mut self) -> bool {
-        let events = all_events_for_soul(&self.owner, &self.soul_id)
-            .await
-            .unwrap_or_default();
-        let texts = turn_reply_texts_in_window(&events, self.start_total, &self.place);
-        let window = &events[self.start_total.min(events.len())..];
-
-        if window.len() > self.seen_window_events {
-            self.last_activity_at = std::time::Instant::now();
-            for ev in &window[self.seen_window_events..] {
-                match event_kind(ev).to_ascii_lowercase().as_str() {
-                    "wakestarted" | "wake_started" => {
-                        self.awaiting_followup_wake = true;
-                        self.saw_terminal_step_decision = false;
-                    }
-                    "decision" | "thought" | "withheld" | "failure" => {
-                        self.awaiting_followup_wake = false;
-                        self.saw_terminal_step_decision = true;
-                    }
-                    "action" => {
-                        if let Some(cap_id) =
-                            detail_field(ev, "capability_id").and_then(Value::as_str)
-                        {
-                            if cap_id == "working_memory.update" {
-                                if let Some(tasks) = extract_tasks_from_working_memory_payload(
-                                    ev.get("payload"),
-                                ) {
-                                    for t in tasks {
-                                        self.working.upsert_task(t);
-                                    }
-                                    self.publish(TurnEvent::TaskUpdate {
-                                        tasks: self.working.tasks.clone(),
-                                    });
-                                }
-                            } else if cap_id != "chat.speak" {
-                                let action_id = detail_field(ev, "action_id")
-                                    .and_then(Value::as_str)
-                                    .map(ToOwned::to_owned)
-                                    .unwrap_or_else(|| format!("act-{}", event_id_value(ev)));
-                                let args = ev
-                                    .get("payload")
-                                    .cloned()
-                                    .filter(|v| !v.is_null())
-                                    .map(decode_payload_value);
-                                self.action_caps_by_id
-                                    .insert(action_id.clone(), cap_id.to_owned());
-                                self.pending_tool_ids.insert(action_id.clone());
-                                let ui = self.cap_ui_meta.get(cap_id);
-                                if let Some(stored_tc) = self.turns.record_tool_call(
-                                    &self.turn_id,
-                                    TurnToolCall {
-                                        id: action_id,
-                                        name: cap_id.to_owned(),
-                                        args,
-                                        result: None,
-                                        is_error: false,
-                                        status: Some("running".to_owned()),
-                                        plugin_id: ui.map(|u| u.plugin_id.clone()),
-                                        activity_label_i18n: ui
-                                            .and_then(|u| u.activity_label_i18n.clone()),
-                                        completed_label_i18n: ui
-                                            .and_then(|u| u.completed_label_i18n.clone()),
-                                    },
-                                ) {
-                                    self.publish(TurnEvent::ToolCall {
-                                        tool_call: stored_tc,
-                                    });
-                                }
-                                self.publish(TurnEvent::Phase {
-                                    phase: "tool_call".to_owned(),
-                                    tool_name: Some(cap_id.to_owned()),
-                                    attempt: None,
-                                    detail: None,
-                                });
-                            }
-                        }
-                    }
-                    "receipt" => {
-                        let action_id = detail_field(ev, "action_id").and_then(Value::as_str);
-                        let outcome = detail_field(ev, "outcome")
-                            .and_then(Value::as_str)
-                            .unwrap_or("ok");
-                        let is_held = outcome.eq_ignore_ascii_case("held");
-                        if let Some(aid) = action_id {
-                            self.pending_tool_ids.remove(aid);
-                            if is_held {
-                                self.held_tool_ids.insert(aid.to_owned());
-                            } else {
-                                self.held_tool_ids.remove(aid);
-                            }
-                        }
-                        let cap_id = action_id
-                            .and_then(|aid| self.action_caps_by_id.get(aid).cloned())
-                            .or_else(|| {
-                                detail_field(ev, "capability_id")
-                                    .and_then(Value::as_str)
-                                    .map(ToOwned::to_owned)
-                            })
-                            .unwrap_or_default();
-                        let reason_code = detail_field(ev, "reason_code")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let raw_res = detail_field(ev, "detail")
-                            .cloned()
-                            .or_else(|| ev.get("payload").cloned())
-                            .filter(|v| !v.is_null())
-                            .map(decode_payload_value);
-                        if cap_id != "chat.speak" && !cap_id.is_empty() {
-                            let res_val = maybe_spill_tool_result(
-                                &mut self.working,
-                                &self.data_dir,
-                                &self.turn_id,
-                                action_id.unwrap_or("tool"),
-                                &cap_id,
-                                raw_res.clone(),
-                            );
-                            if let Some(updated_tc) = self.turns.update_tool_receipt(
-                                &self.turn_id,
-                                action_id,
-                                outcome,
-                                res_val,
-                            ) {
-                                self.publish(TurnEvent::ToolResult {
-                                    tool_call: updated_tc,
-                                });
-                            }
-                            self.emit_bg_events_from_receipt(&cap_id, raw_res.as_ref());
-                            self.emit_interaction_events_from_receipt(&cap_id, raw_res.as_ref());
-                            if is_held {
-                                self.awaiting_followup_wake = false;
-                                self.publish(TurnEvent::Phase {
-                                    phase: "approval_wait".to_owned(),
-                                    tool_name: Some(cap_id),
-                                    attempt: None,
-                                    detail: None,
-                                });
-                            } else {
-                                if outcome.eq_ignore_ascii_case("done")
-                                    || outcome.eq_ignore_ascii_case("ok")
-                                    || reason_code != "tool_loop_brake"
-                                {
-                                    self.awaiting_followup_wake = true;
-                                }
-                                self.publish(TurnEvent::Phase {
-                                    phase: "waiting_model".to_owned(),
-                                    tool_name: None,
-                                    attempt: None,
-                                    detail: None,
-                                });
-                            }
-                        } else if matches!(cap_id.as_str(), "chat.speak" | "chat.send_media")
-                            && !is_held
-                        {
-                            if cap_id == "chat.send_media"
-                                && (outcome.eq_ignore_ascii_case("done")
-                                    || outcome.eq_ignore_ascii_case("ok"))
-                            {
-                                // Wave 5 anti-"nyicil": a successful send_media is a tool
-                                // receipt like any other — the loop MUST continue to the
-                                // next model step (final summary) instead of closing the
-                                // turn here. Only a later zero-tool-call step exits.
-                                self.awaiting_followup_wake = true;
-                                if let Some(parsed) = raw_res.as_ref().and_then(parse_value_json)
-                                    && let Some(arr) =
-                                        parsed.get("attachments").and_then(Value::as_array)
-                                    && !arr.is_empty()
-                                {
-                                    // Immediate + deduplicated: emit only attachments not
-                                    // already emitted this turn (by path/handle/id), live
-                                    // as soon as the receipt lands.
-                                    let fresh: Vec<Value> = arr
-                                        .iter()
-                                        .filter(|att| {
-                                            let key = att
-                                                .get("path")
-                                                .or_else(|| att.get("handle"))
-                                                .or_else(|| att.get("id"))
-                                                .and_then(Value::as_str)
-                                                .map(str::trim)
-                                                .filter(|s| !s.is_empty());
-                                            match key {
-                                                Some(k) => self.emitted_media_keys.insert(k.to_owned()),
-                                                None => true,
-                                            }
-                                        })
-                                        .cloned()
-                                        .collect();
-                                    if !fresh.is_empty() {
-                                        let caption = fresh
-                                            .iter()
-                                            .filter_map(|a| a.get("caption").and_then(Value::as_str))
-                                            .map(str::trim)
-                                            .find(|s| !s.is_empty())
-                                            .map(ToOwned::to_owned);
-                                        self.media_emitted = true;
-                                        auto_register_binary_deliverables(
-                                            &self.owner,
-                                            &self.soul_id,
-                                            &self.place,
-                                            &fresh,
-                                        );
-                                        self.publish(TurnEvent::Media {
-                                            attachments: fresh,
-                                            caption,
-                                        });
-                                    }
-                                }
-                            } else if cap_id == "chat.send_media"
-                                && (outcome.eq_ignore_ascii_case("refused")
-                                    || outcome.eq_ignore_ascii_case("failed"))
-                            {
-                                self.awaiting_followup_wake = true;
-                            } else {
-                                // chat.speak preamble/final: never blocks follow-up wakes
-                                // on its own; pending tools / follow-up wake state decide.
-                                self.awaiting_followup_wake = false;
-                            }
-                        }
-                    }
-                    "doorverdict" | "door_verdict" => {
-                        let verdict = detail_field(ev, "verdict")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        if verdict.starts_with("hold:") {
-                            if let Some(aid) = detail_field(ev, "action_id").and_then(Value::as_str)
-                            {
-                                self.held_tool_ids.insert(aid.to_owned());
-                            } else {
-                                for aid in &self.pending_tool_ids {
-                                    self.held_tool_ids.insert(aid.clone());
-                                }
-                            }
-                            self.awaiting_followup_wake = false;
-                            self.publish(TurnEvent::Phase {
-                                phase: "approval_wait".to_owned(),
-                                tool_name: None,
-                                attempt: None,
-                                detail: Some(verdict.to_owned()),
-                            });
-                            self.publish(TurnEvent::ApprovalRequested {
-                                action_id: None,
-                                soul_id: self.soul_id.clone(),
-                                place: self.place.clone(),
-                                verdict: Some(verdict.to_owned()),
-                            });
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            self.seen_window_events = window.len();
+    /// Generates an LLM topic title for the session (also on failed/stopped turns so
+    /// they never stay stuck on the raw prompt prefix).
+    fn spawn_titler_if_needed(&self) {
+        if self.place == CONCIERGE_PLACE || self.user_prompt.trim().is_empty() {
+            return;
         }
-
-        // Emit any newly recorded chat.speak segments immediately (preserving ChatGPT-style
-        // conversational preamble before/between tool turns without ending the turn early!).
-        if texts.len() > self.emitted_texts_count {
-            let new_slice = &texts[self.emitted_texts_count..];
-            let deltas = dedup_flush_deltas(
-                new_slice,
-                &self.current_draft,
-                &self.last_emitted_draft,
-                &self.emitted_text,
-            );
-            for delta in deltas {
-                let to_emit = if !self.emitted_text.is_empty()
-                    && !self.emitted_text.ends_with('\n')
-                    && !delta.starts_with('\n')
-                {
-                    format!("\n\n{delta}")
-                } else {
-                    delta
-                };
-                self.emitted_text.push_str(&to_emit);
-                self.publish(TurnEvent::Delta { text: to_emit });
-            }
-            self.emitted_texts_count = texts.len();
+        if self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_manual_title(&self.place)
+        {
+            return;
         }
+        let assistant = (!self.emitted_text.trim().is_empty()).then(|| self.emitted_text.clone());
+        spawn_background_session_titler(
+            Arc::clone(&self.owner),
+            Arc::clone(&self.turns),
+            Arc::clone(&self.sessions),
+            self.turn_id.clone(),
+            self.soul_id.clone(),
+            self.place.clone(),
+            self.user_prompt.clone(),
+            assistant,
+        );
+    }
 
-        let still_working = !self.pending_tool_ids.is_empty()
-            || self.awaiting_followup_wake
-            || !self.current_draft.is_empty();
-        if still_working {
-            return false;
+    fn phase(&self, phase: &str, tool: Option<&str>) {
+        let parked_phase = matches!(
+            phase,
+            "approval_wait" | "waiting_for_question" | "waiting_background"
+        );
+        // A late preview/model phase must not overwrite a parked turn's phase.
+        if !parked_phase && self.turns.is_parked(&self.turn_id) {
+            return;
         }
+        self.publish(TurnEvent::Phase {
+            phase: phase.to_owned(),
+            tool_name: tool.map(str::to_owned),
+            attempt: None,
+            detail: None,
+        });
+    }
 
-        let has_held_approval = !self.held_tool_ids.is_empty();
-        let turn_err = extract_turn_error(window, &self.place);
-        if !texts.is_empty() || self.media_emitted || has_held_approval || turn_err.is_some() {
-            let had_error = texts.is_empty() && !self.media_emitted && !has_held_approval;
-            if had_error {
-                let err = turn_err.unwrap_or_else(|| TurnError::empty_reply(self.place.clone()));
-                err.record(&self.owner, &self.place);
-                let exit_reason = exit_reason_for_error(&err.code);
-                self.publish(TurnEvent::TurnExit {
-                    exit_reason: exit_reason.to_owned(),
-                    detail: Some(err.detail.clone()),
-                });
-                self.publish(TurnEvent::Error {
-                    payload: err.payload(),
-                });
-            } else if has_held_approval {
-                self.publish(TurnEvent::TurnExit {
-                    exit_reason: "awaiting_approval".to_owned(),
-                    detail: None,
-                });
+    fn part(&self, part: Value) {
+        self.publish(TurnEvent::Part {
+            turn_id: self.turn_id.clone(),
+            part,
+        });
+    }
+
+    fn speech(&mut self, id: &str, role: &str, text: &str) {
+        if text.trim().is_empty() || !self.spoken.insert(id.to_owned()) {
+            return;
+        }
+        for delta in dedup_flush_deltas(
+            &[text.to_owned()],
+            &self.current_draft,
+            &self.last_emitted_draft,
+            &self.emitted_text,
+        ) {
+            let suffix = if self.emitted_text.is_empty() || delta.starts_with('\n') {
+                delta
             } else {
-                let exit_reason = if let Some(ref e) = turn_err
-                    && e.code == "doom_loop"
-                {
-                    "doom_loop"
-                } else {
-                    "stop"
-                };
-                self.publish(TurnEvent::TurnExit {
-                    exit_reason: exit_reason.to_owned(),
-                    detail: None,
-                });
+                format!("\n\n{delta}")
+            };
+            self.emitted_text.push_str(&suffix);
+            self.publish(TurnEvent::Delta { text: suffix });
+        }
+        self.part(json!({"kind":"speech","id":format!("speech:{id}"),"role":role,"text":text}));
+        self.last_emitted_draft.clear();
+        self.final_spoken = role == "final";
+    }
+
+    fn tool_action(&mut self, ev: &Value, aid: &str, cap: &str) {
+        self.action_caps_by_id
+            .insert(aid.to_owned(), cap.to_owned());
+        if cap == "chat.speak" {
+            self.speeches
+                .insert(aid.to_owned(), crate::sse::action_text(ev));
+            return;
+        }
+        // A plan/task update is bookkeeping, not new work output: it must not clear
+        // `final_spoken` (a batch with chat.speak + working_memory.update previously
+        // ended with completed=true, final_spoken=false -> empty_reply).
+        if cap == "working_memory.update" {
+            let args = ev.get("payload").cloned().map(decode_payload_value);
+            if let Some(tasks) = extract_tasks_from_working_memory_payload(args.as_ref()) {
+                self.working.tasks.clone_from(&tasks);
+                self.publish(TurnEvent::TaskUpdate { tasks });
             }
-            self.publish(TurnEvent::Done { ok: !had_error });
-            if !had_error
-                && self.place != CONCIERGE_PLACE
-                && !self.user_prompt.trim().is_empty()
+            return;
+        }
+        // Media delivery is rendered as a delivery card from its receipt, not as a
+        // raw tool row; it must not clear a final speech from the same batch.
+        if cap == "chat.send_media" {
+            return;
+        }
+        self.final_spoken = false;
+        // Synchronous actions can finish without a separate asynchronous receipt.
+        if !matches!(cap, "memory.recall" | "artifact.read") {
+            self.pending_tool_ids.insert(aid.to_owned());
+        }
+        let args = ev.get("payload").cloned().map(decode_payload_value);
+        let ui = self.cap_ui_meta.get(cap);
+        let tc = TurnToolCall {
+            id: aid.to_owned(),
+            name: cap.to_owned(),
+            args: self.safe_detail(args),
+            status: Some("running".into()),
+            plugin_id: ui.map(|u| u.plugin_id.clone()),
+            activity_label_i18n: ui.and_then(|u| u.activity_label_i18n.clone()),
+            completed_label_i18n: ui.and_then(|u| u.completed_label_i18n.clone()),
+            ..Default::default()
+        };
+        if let Some(tool_call) = self.turns.record_tool_call(&self.turn_id, tc) {
+            self.publish(TurnEvent::ToolCall { tool_call });
+        }
+        self.phase("tool_call", Some(cap));
+    }
+
+    // Project a bounded set of display fields. Never copy whole request bodies,
+    // credentials, interaction values or binary content into public traces.
+    fn safe_detail(&self, raw: Option<Value>) -> Option<Value> {
+        project_safe_detail(raw, |s| self.owner.runlog().mask(s))
+    }
+
+    fn media(&mut self, result: &Value) {
+        let Some(items) = result["attachments"].as_array() else {
+            return;
+        };
+        let fresh: Vec<_> = items
+            .iter()
+            .filter(|item| {
+                let key = ["path", "handle", "id"]
+                    .iter()
+                    .find_map(|key| item[*key].as_str())
+                    .map_or_else(|| item.to_string(), str::to_owned);
+                self.emitted_media_keys.insert(key)
+            })
+            .cloned()
+            .collect();
+        if fresh.is_empty() {
+            return;
+        }
+        let caption = fresh
+            .iter()
+            .find_map(|a| a["caption"].as_str())
+            .map(str::to_owned);
+        auto_register_binary_deliverables(&self.owner, &self.soul_id, &self.place, &fresh);
+        self.publish(TurnEvent::Media {
+            attachments: fresh,
+            caption,
+        });
+    }
+
+    fn receipt(&mut self, ev: &Value, aid: &str) {
+        let outcome = detail_field(ev, "outcome")
+            .and_then(Value::as_str)
+            .unwrap_or("ok")
+            .to_ascii_lowercase();
+        let Some(cap) = self.action_caps_by_id.get(aid).cloned() else {
+            return;
+        };
+        self.pending_tool_ids.remove(aid);
+        if outcome == "held" {
+            if let Some(tool_call) =
+                self.turns
+                    .update_tool_receipt(&self.turn_id, Some(aid), "held", None)
             {
-                let is_manual = self
-                    .sessions
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .is_manual_title(&self.place);
-                if !is_manual {
-                    spawn_background_session_titler(
-                        Arc::clone(&self.owner),
-                        Arc::clone(&self.turns),
-                        Arc::clone(&self.sessions),
-                        self.turn_id.clone(),
-                        self.soul_id.clone(),
-                        self.place.clone(),
-                        self.user_prompt.clone(),
-                        (!self.emitted_text.trim().is_empty()).then(|| self.emitted_text.clone()),
+                self.publish(TurnEvent::ToolResult { tool_call });
+            }
+            self.hold(aid);
+            return;
+        }
+        self.held_tool_ids.remove(aid);
+        if cap == "chat.speak" {
+            return;
+        }
+        let raw = detail_field(ev, "detail")
+            .filter(|v| !v.is_null())
+            .or_else(|| ev.get("payload"))
+            .cloned()
+            .map(decode_payload_value);
+        let safe = self.safe_detail(raw.clone());
+        let result = maybe_spill_tool_result(
+            &mut self.working,
+            &self.data_dir,
+            &self.turn_id,
+            aid,
+            &cap,
+            safe,
+        );
+        if let Some(tool_call) =
+            self.turns
+                .update_tool_receipt(&self.turn_id, Some(aid), &outcome, result)
+        {
+            self.publish(TurnEvent::ToolResult { tool_call });
+        }
+        self.phase("waiting_model", None);
+        if !matches!(outcome.as_str(), "ok" | "done") {
+            return;
+        }
+        let Some(data) = raw.as_ref().and_then(parse_value_json) else {
+            return;
+        };
+        if cap == "chat.send_media" {
+            self.media(&data);
+        }
+        if cap == "artifact.write"
+            && let Some(id) = data["id"].as_str().filter(|s| !s.is_empty())
+        {
+            self.part(json!({"kind":"artifact","id":format!("artifact:{id}"),
+                "artifact":{"id":id,"title":data["title"],"kind":data["kind"],"mime_type":data["mime_type"]}}));
+        }
+        if data["job_id"].is_string() {
+            let mut job = self
+                .safe_detail(Some(data.clone()))
+                .unwrap_or_else(|| json!({}));
+            for field in ["bg", "running"] {
+                job[field] = data[field].clone();
+            }
+            self.emit_bg_events_from_receipt(Some(&job));
+        }
+        self.emit_interaction_events_from_receipt(&cap, Some(&data));
+    }
+
+    fn hold(&mut self, aid: &str) {
+        if aid.is_empty() || !self.held_tool_ids.insert(aid.to_owned()) {
+            return;
+        }
+        self.phase("approval_wait", None);
+        self.publish(TurnEvent::ApprovalRequested {
+            action_id: Some(aid.to_owned()),
+            soul_id: self.soul_id.clone(),
+            place: self.place.clone(),
+            verdict: None,
+        });
+    }
+
+    fn observe_marker(&mut self, label: &str, data: &Value) {
+        let aid = data["action_id"].as_str().unwrap_or_default();
+        match label {
+            "turn.speech" => {
+                if let Some(text) = self
+                    .speeches
+                    .get(aid)
+                    .cloned()
+                    .or_else(|| data["text"].as_str().map(str::to_owned))
+                {
+                    self.speech(
+                        aid,
+                        data["speech_role"].as_str().unwrap_or("progress"),
+                        &text,
                     );
                 }
             }
-            return true;
+            "turn.waiting_approval" => self.hold(aid),
+            "turn.waiting_background" => self.phase("waiting_background", None),
+            "turn.waiting_question" => {
+                if let (Some(id), Some(prompt)) =
+                    (data["question_id"].as_str(), data["question"].as_str())
+                {
+                    // A receipt-driven interaction card may already be registered with
+                    // richer options; never overwrite it with the marker's summary.
+                    if self.questions.get(id).is_none() {
+                        let question = TurnQuestionItem {
+                            id: id.into(),
+                            header: data["header"].as_str().unwrap_or("").into(),
+                            question: prompt.into(),
+                            options: serde_json::from_value(data["options"].clone())
+                                .unwrap_or_default(),
+                            multiple: data["multiple"].as_bool().unwrap_or(false),
+                            custom: data["custom"].as_bool().unwrap_or(true),
+                            answered: false,
+                            dismissed: false,
+                            answers: None,
+                        };
+                        self.questions.register_card(
+                            &self.soul_id,
+                            &self.place,
+                            &self.turn_id,
+                            question.clone(),
+                        );
+                        self.publish(TurnEvent::QuestionAsked { question });
+                    }
+                }
+                self.phase("waiting_for_question", None);
+            }
+            "turn.question_resolved" => self.phase("waiting_model", None),
+            "turn.background_completed" => {
+                if let Some(id) = data["job_id"].as_str() {
+                    let preview_raw = data["stderr_tail"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| {
+                            data["stdout_tail"]
+                                .as_str()
+                                .filter(|s| !s.trim().is_empty())
+                        });
+                    let output_preview =
+                        preview_raw.map(|s| s.chars().take(240).collect::<String>());
+                    self.publish(TurnEvent::BgExited {
+                        job_id: id.to_owned(),
+                        status: data["job_status"].as_str().map(str::to_owned),
+                        exit_code: data["exit_code"]
+                            .as_i64()
+                            .and_then(|c| i32::try_from(c).ok()),
+                        output_preview,
+                    });
+                }
+                self.phase("waiting_model", None);
+            }
+            "turn.completed" => self.completed = true,
+            "turn.failed" | "turn.cancelled" => {
+                self.failure = Some(data["reason"].as_str().unwrap_or("turn_failed").to_owned())
+            }
+            _ => {}
         }
-        false
     }
 
-    fn emit_bg_events_from_receipt(&mut self, cap_id: &str, raw_res: Option<&Value>) {
+    async fn poll_flush_step(&mut self) -> bool {
+        let Ok(batch) = self
+            .owner
+            .events_since_soul(
+                self.start_total + self.seen_window_events,
+                Some(&self.soul_id),
+            )
+            .await
+        else {
+            return false;
+        };
+        let Some(events) = batch["events"].as_array() else {
+            return false;
+        };
+        self.seen_window_events += events.len();
+        let mut error = None;
+        for ev in events {
+            let kind = event_kind(ev);
+            let aid = detail_field(ev, "action_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if kind == "verdict"
+                && let Some(label) = detail_field(ev, "label").and_then(Value::as_str)
+                && label.starts_with("turn.")
+            {
+                if let Some(data) = ev
+                    .get("payload")
+                    .cloned()
+                    .map(decode_payload_value)
+                    .as_ref()
+                    .and_then(parse_value_json)
+                    && data["turn_id"] == self.turn_id
+                {
+                    self.observe_marker(label, &data);
+                }
+                continue;
+            }
+            let scoped = detail_field(ev, "correlation_id").and_then(Value::as_str);
+            let belongs = scoped == Some(self.turn_id.as_str())
+                || (!aid.is_empty() && self.action_caps_by_id.contains_key(aid))
+                || (scoped.is_none() && event_place(ev) == self.place)
+                || event_caused_by(ev)
+                    .iter()
+                    .any(|id| self.causal_ids.contains(id));
+            if !belongs {
+                continue;
+            }
+            self.causal_ids.insert(event_id_value(ev));
+            self.last_activity_at = std::time::Instant::now();
+            match kind.as_str() {
+                "action" => {
+                    if let Some(cap) = detail_field(ev, "capability_id").and_then(Value::as_str) {
+                        self.tool_action(ev, aid, cap);
+                    }
+                }
+                "receipt" => self.receipt(ev, aid),
+                // Only a model-call failure is terminal here. Withheld/decision
+                // records are intermediate: the logical turn recovers and its
+                // terminal state is signalled by turn.completed / turn.failed.
+                "failure" => {
+                    if let Some(e) = extract_turn_error(std::slice::from_ref(ev), &self.place) {
+                        error = Some(e);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !self.current_draft.is_empty() {
+            return false;
+        }
+        // A structured provider error extracted from the failure event wins
+        // over the generic turn.failed marker reason; classify the marker
+        // reason only when no structured error was found.
+        let failure = self.failure.take();
+        if error.is_none()
+            && let Some(reason) = failure
+        {
+            error = Some(classify_turn_error(&reason));
+        }
+        if !self.completed && error.is_none() {
+            return false;
+        }
+        if self.completed && self.final_spoken && self.pending_tool_ids.is_empty() {
+            self.publish(TurnEvent::TurnExit {
+                exit_reason: "stop".into(),
+                detail: None,
+            });
+            self.publish(TurnEvent::Done { ok: true });
+            self.spawn_titler_if_needed();
+        } else {
+            let err = error.unwrap_or_else(|| TurnError::empty_reply(self.place.clone()));
+            err.record(&self.owner, &self.place);
+            self.publish(TurnEvent::TurnExit {
+                exit_reason: exit_reason_for_error(&err.code).into(),
+                detail: Some(err.detail.clone()),
+            });
+            self.publish(TurnEvent::Error {
+                payload: err.payload(),
+            });
+            self.publish(TurnEvent::Done { ok: false });
+            // Failed/stopped turns still get a proper LLM title instead of the raw prompt prefix.
+            self.spawn_titler_if_needed();
+        }
+        true
+    }
+
+    fn emit_bg_events_from_receipt(&mut self, raw_res: Option<&Value>) {
         let Some(parsed) = raw_res.and_then(parse_value_json) else {
             return;
         };
-        if cap_id == "workspace.run"
-            && parsed.get("bg").and_then(Value::as_bool).unwrap_or(false)
+        if parsed.get("bg").and_then(Value::as_bool).unwrap_or(false)
             && let Some(job_id) = parsed.get("job_id").and_then(Value::as_str)
         {
             let command = parsed
@@ -2213,13 +2324,14 @@ impl TurnDriver {
                 .get("status")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
-            self.working.upsert_bg_task(crate::working_context::BgTaskSummary {
-                job_id: job_id.to_owned(),
-                command: command.clone(),
-                status: status.clone().unwrap_or_else(|| "running".to_owned()),
-                exit_code: None,
-                output_preview: None,
-            });
+            self.working
+                .upsert_bg_task(crate::working_context::BgTaskSummary {
+                    job_id: job_id.to_owned(),
+                    command: command.clone(),
+                    status: status.clone().unwrap_or_else(|| "running".to_owned()),
+                    exit_code: None,
+                    output_preview: None,
+                });
             self.publish(TurnEvent::BgStarted {
                 job_id: job_id.to_owned(),
                 command,
@@ -2227,7 +2339,7 @@ impl TurnDriver {
             });
             return;
         }
-        if matches!(cap_id, "workspace.bg_status" | "workspace.bg_kill")
+        if (parsed.get("running").is_some() || parsed.get("exit_code").is_some())
             && let Some(job_id) = parsed.get("job_id").and_then(Value::as_str)
         {
             let status = parsed
@@ -2244,16 +2356,17 @@ impl TurnDriver {
             let preview_raw = if stderr.is_empty() { stdout } else { stderr };
             let output_preview = (!preview_raw.trim().is_empty())
                 .then(|| preview_raw.chars().take(240).collect::<String>());
-            self.working.upsert_bg_task(crate::working_context::BgTaskSummary {
-                job_id: job_id.to_owned(),
-                command: parsed
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned),
-                status: status.clone(),
-                exit_code,
-                output_preview: output_preview.clone(),
-            });
+            self.working
+                .upsert_bg_task(crate::working_context::BgTaskSummary {
+                    job_id: job_id.to_owned(),
+                    command: parsed
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
+                    status: status.clone(),
+                    exit_code,
+                    output_preview: output_preview.clone(),
+                });
             if status == "running" {
                 self.publish(TurnEvent::BgUpdate {
                     job_id: job_id.to_owned(),
@@ -2291,7 +2404,14 @@ impl TurnDriver {
             "soul_id": self.soul_id,
         }));
         if let Some(question) = interaction_to_turn_question(&sess) {
+            self.questions.register_card(
+                &self.soul_id,
+                &self.place,
+                &self.turn_id,
+                question.clone(),
+            );
             self.publish(TurnEvent::QuestionAsked { question });
+            self.phase("waiting_for_question", None);
         }
     }
 }
@@ -2321,6 +2441,14 @@ fn spawn_background_session_titler(
         let Some(title) = generated else {
             return;
         };
+        // A slow title from an earlier turn must not overwrite a newer topic.
+        if turns
+            .traces_for_place(&place)
+            .last()
+            .is_some_and(|t| t.turn_id != turn_id)
+        {
+            return;
+        }
         let applied = sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -2360,26 +2488,13 @@ fn auto_register_binary_deliverables(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())?;
-            // Inline-vs-artifact distinction (Wave 5): transient inline visuals
-            // (inline mermaid/SVG/interactive HTML/images rendered in the bubble)
-            // stay ephemeral and must NOT be promoted into the Auto artifacts list.
-            // Only genuine durable files (documents, media files, deliverables sent
-            // with presentation=artifact) register as artifacts.
-            let kind = att.get("kind").and_then(Value::as_str).unwrap_or("");
             let presentation = att
                 .get("presentation")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if presentation == "inline"
-                && matches!(kind, "mermaid" | "svg" | "interactive_html" | "image")
-            {
-                return None;
-            }
-            let lower = path.to_ascii_lowercase();
-            let is_deliverable = [".mp3", ".mp4", ".docx", ".pptx", ".xlsx", ".pdf", ".png"]
-                .iter()
-                .any(|ext| lower.ends_with(ext));
-            if !is_deliverable {
+            // Durable paths can be of any type. Explicitly inline previews
+            // and existing artifact references never create another record.
+            if presentation == "inline" || att.get("artifact_id").is_some_and(Value::is_string) {
                 return None;
             }
             let title = att
@@ -2426,35 +2541,72 @@ fn extract_tasks_from_working_memory_payload(
     payload: Option<&Value>,
 ) -> Option<Vec<crate::working_context::WorkingTask>> {
     let parsed = payload.and_then(parse_value_json)?;
-    let steps = parsed.get("plan_steps").and_then(Value::as_array)?;
+    let steps = parsed
+        .get("plan_steps")
+        .or_else(|| parsed.get("plan"))
+        .or_else(|| parsed.get("steps"))
+        .and_then(Value::as_array)?;
     let mut out = Vec::new();
     for (idx, step) in steps.iter().enumerate() {
-        let Some(title) = step
-            .get("label")
-            .or_else(|| step.get("title"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
+        let (title, raw_status, id, detail) = if let Some(text) = step.as_str() {
+            let trimmed = text.trim();
+            let (status, rest) = if let Some(rest) = trimmed.strip_prefix("[x]") {
+                ("done", rest)
+            } else if let Some(rest) = trimmed.strip_prefix("[>]") {
+                ("in_progress", rest)
+            } else if let Some(rest) = trimmed.strip_prefix("[!]") {
+                ("blocked", rest)
+            } else if let Some(rest) = trimmed.strip_prefix("[ ]") {
+                ("pending", rest)
+            } else {
+                ("pending", trimmed)
+            };
+            (rest.trim(), status, None, None)
+        } else {
+            let title = step
+                .get("step")
+                .or_else(|| step.get("label"))
+                .or_else(|| step.get("title"))
+                .or_else(|| step.get("description"))
+                .or_else(|| step.get("task"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let raw_status = step
+                .get("status")
+                .or_else(|| step.get("state"))
+                .and_then(Value::as_str)
+                .unwrap_or("pending");
+            let id = step
+                .get("id")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let detail = step
+                .get("detail")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            (title, raw_status, id, detail)
+        };
+        if title.is_empty() {
             continue;
+        }
+        let status = match raw_status {
+            "failed" | "skipped" => crate::working_context::WorkingTaskStatus::Failed,
+            other => match monoharness_core::PlanStepStatus::from_str_ci(other) {
+                Some(monoharness_core::PlanStepStatus::InProgress) => {
+                    crate::working_context::WorkingTaskStatus::InProgress
+                }
+                Some(monoharness_core::PlanStepStatus::Done) => {
+                    crate::working_context::WorkingTaskStatus::Completed
+                }
+                Some(monoharness_core::PlanStepStatus::Blocked) => {
+                    crate::working_context::WorkingTaskStatus::Blocked
+                }
+                _ => crate::working_context::WorkingTaskStatus::Pending,
+            },
         };
-        let status = match step.get("status").and_then(Value::as_str) {
-            Some("in_progress") => crate::working_context::WorkingTaskStatus::InProgress,
-            Some("done" | "completed") => crate::working_context::WorkingTaskStatus::Completed,
-            Some("failed" | "skipped") => crate::working_context::WorkingTaskStatus::Failed,
-            _ => crate::working_context::WorkingTaskStatus::Pending,
-        };
-        let id = step
-            .get("id")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| format!("step-{}", idx + 1));
-        let detail = step
-            .get("detail")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned);
         out.push(crate::working_context::WorkingTask {
-            id,
+            id: id.unwrap_or_else(|| format!("step-{}", idx + 1)),
             title: title.to_owned(),
             status,
             detail,
@@ -2508,41 +2660,199 @@ fn exit_reason_for_error(code: &str) -> &'static str {
     }
 }
 
+fn project_safe_detail(raw: Option<Value>, mask: impl Fn(&str) -> String) -> Option<Value> {
+    let value = raw?;
+    let parsed = match parse_value_json(&value) {
+        Some(parsed) => parsed,
+        None => {
+            let Value::String(text) = &value else {
+                return None;
+            };
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let preview: String = trimmed.chars().take(400).collect();
+            return Some(json!({ "summary": preview }));
+        }
+    };
+    let mut safe = serde_json::Map::new();
+    let insert_field = |target: &mut serde_json::Map<String, Value>, field: &str, v: &Value| {
+        let display = match v {
+            Value::String(s) => json!(mask(s).chars().take(1000).collect::<String>()),
+            Value::Bool(_) | Value::Number(_) => v.clone(),
+            _ => return,
+        };
+        target.entry(field.to_owned()).or_insert(display);
+    };
+    for field in [
+        "path",
+        "filename",
+        "title",
+        "kind",
+        "status",
+        "exit_code",
+        "duration_ms",
+        "size_bytes",
+        "count",
+        "job_id",
+        "mime_type",
+        "query",
+        "command",
+        "stdout",
+        "stderr",
+        "summary",
+        "error",
+        "source_path",
+        "cwd",
+        "hash",
+        "offset_bytes",
+        "limit_bytes",
+        "offset_line",
+        "limit_lines",
+        "head",
+        "tail",
+        "slug",
+        "name",
+        "description",
+        "source",
+        "scope",
+        "content",
+        "plugin_id",
+        "enabled",
+    ] {
+        if let Some(v) = parsed.get(field) {
+            insert_field(&mut safe, field, v);
+        }
+    }
+    // `skill.read` returns `{ok, skill:{slug,name,description,content,...}}`;
+    // flatten the skill object so the expanded tool card shows what was read
+    // instead of an empty payload.
+    if let Some(skill) = parsed.get("skill").and_then(Value::as_object) {
+        for field in [
+            "slug",
+            "name",
+            "description",
+            "source",
+            "scope",
+            "content",
+            "plugin_id",
+            "enabled",
+        ] {
+            if let Some(v) = skill.get(field) {
+                insert_field(&mut safe, field, v);
+            }
+        }
+    }
+    (!safe.is_empty()).then_some(Value::Object(safe))
+}
+
 fn build_cap_ui_meta_map(state: &AppState) -> std::collections::HashMap<String, CapUiEntry> {
     let mut out = std::collections::HashMap::new();
     let listed = state.owner.plugins_list();
-    let Some(arr) = listed.get("plugins").and_then(Value::as_array) else {
-        return out;
-    };
-    for p in arr {
-        let Some(plugin_id) = p.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        let visual = crate::plugin_ui::resolve_plugin_visual_in_state(state, plugin_id);
-        for (cap_id, meta) in &visual.capability_meta {
-            out.insert(
-                cap_id.clone(),
-                CapUiEntry {
-                    plugin_id: plugin_id.to_owned(),
-                    activity_label_i18n: (!meta.activity_label_i18n.is_empty())
-                        .then(|| meta.activity_label_i18n.clone()),
-                    completed_label_i18n: (!meta.completed_label_i18n.is_empty())
-                        .then(|| meta.completed_label_i18n.clone()),
-                },
-            );
-        }
-        if let Some(caps) = p.get("capabilities").and_then(Value::as_array) {
-            for c in caps {
-                let Some(cap_id) = c.as_str() else {
-                    continue;
-                };
-                out.entry(cap_id.to_owned()).or_insert_with(|| CapUiEntry {
-                    plugin_id: plugin_id.to_owned(),
-                    activity_label_i18n: None,
-                    completed_label_i18n: None,
-                });
+    if let Some(arr) = listed.get("plugins").and_then(Value::as_array) {
+        for p in arr {
+            let Some(plugin_id) = p.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let visual = crate::plugin_ui::resolve_plugin_visual_in_state(state, plugin_id);
+            for (cap_id, meta) in &visual.capability_meta {
+                out.insert(
+                    cap_id.clone(),
+                    CapUiEntry {
+                        plugin_id: plugin_id.to_owned(),
+                        activity_label_i18n: (!meta.activity_label_i18n.is_empty())
+                            .then(|| meta.activity_label_i18n.clone()),
+                        completed_label_i18n: (!meta.completed_label_i18n.is_empty())
+                            .then(|| meta.completed_label_i18n.clone()),
+                    },
+                );
+            }
+            if let Some(caps) = p.get("capabilities").and_then(Value::as_array) {
+                for c in caps {
+                    let Some(cap_id) = c.as_str() else {
+                        continue;
+                    };
+                    out.entry(cap_id.to_owned()).or_insert_with(|| CapUiEntry {
+                        plugin_id: plugin_id.to_owned(),
+                        activity_label_i18n: None,
+                        completed_label_i18n: None,
+                    });
+                }
             }
         }
+    }
+    for (cap_id, activity_en, activity_id, completed_en, completed_id) in [
+        (
+            "skill.read",
+            "Reading skill",
+            "Membaca skill",
+            "Read skill",
+            "Membaca skill",
+        ),
+        (
+            "artifact.read",
+            "Reading artifact",
+            "Membaca artefak",
+            "Read artifact",
+            "Membaca artefak",
+        ),
+        (
+            "system.interaction_request",
+            "Asking for input",
+            "Menanyakan klarifikasi",
+            "Asked for input",
+            "Menanyakan klarifikasi",
+        ),
+        (
+            "system.soul_manage",
+            "Managing assistant",
+            "Mengelola asisten",
+            "Managed assistant",
+            "Mengelola asisten",
+        ),
+        (
+            "system.schedule_manage",
+            "Managing schedule",
+            "Mengelola jadwal",
+            "Managed schedule",
+            "Mengelola jadwal",
+        ),
+        (
+            "system.status_diagnose",
+            "Diagnosing status",
+            "Mendiagnosis status",
+            "Diagnosed status",
+            "Mendiagnosis status",
+        ),
+        (
+            "system.config_inspect",
+            "Inspecting settings",
+            "Memeriksa pengaturan",
+            "Inspected settings",
+            "Memeriksa pengaturan",
+        ),
+        (
+            "system.config_set",
+            "Updating settings",
+            "Memperbarui pengaturan",
+            "Updated settings",
+            "Memperbarui pengaturan",
+        ),
+    ] {
+        out.entry(cap_id.to_owned()).or_insert_with(|| {
+            let mut activity = BTreeMap::new();
+            activity.insert("en".to_owned(), activity_en.to_owned());
+            activity.insert("id".to_owned(), activity_id.to_owned());
+            let mut completed = BTreeMap::new();
+            completed.insert("en".to_owned(), completed_en.to_owned());
+            completed.insert("id".to_owned(), completed_id.to_owned());
+            CapUiEntry {
+                plugin_id: "gateway".to_owned(),
+                activity_label_i18n: Some(activity),
+                completed_label_i18n: Some(completed),
+            }
+        });
     }
     out
 }
@@ -2720,6 +3030,32 @@ fn classify_turn_error(detail: &str) -> TurnError {
         TurnError::new(
             "turn_cancelled",
             "The turn was cancelled before a reply was produced.",
+            detail,
+            status,
+        )
+    } else if has("final_delivery_failed") || has("delivery_refused") || has("delivery refused") {
+        TurnError::new(
+            "delivery_refused",
+            "The reply was produced but delivery was refused.",
+            detail,
+            status,
+        )
+    } else if has("error sending request")
+        || has("connection refused")
+        || has("connection reset")
+        || has("connection closed")
+        || has("unexpected eof")
+    {
+        TurnError::new(
+            "provider_connection_failed",
+            "The connection to the AI provider was interrupted. Retry to continue.",
+            detail,
+            status,
+        )
+    } else if has("no_progress") {
+        TurnError::new(
+            "turn_failed",
+            "The assistant could not make progress on the task.",
             detail,
             status,
         )
@@ -2961,6 +3297,7 @@ fn extract_turn_error(events: &[Value], place: &str) -> Option<TurnError> {
 
 async fn run_turn_driver(mut drv: TurnDriver) {
     let mut max_flush_start: Option<std::time::Instant> = None;
+    let mut parked_exit: Option<String> = None;
     while !drv.finished {
         if !drv.turns.contains_running(&drv.turn_id) {
             drv.finished = true;
@@ -2972,11 +3309,8 @@ async fn run_turn_driver(mut drv: TurnDriver) {
             match tokio::time::timeout(Duration::from_millis(30), preview.recv()).await {
                 Ok(Some(PreviewEvent::Draft { text, .. })) => {
                     let is_fresh_step_draft = drv.current_draft.is_empty();
-                    let suppress_repeat = is_fresh_step_draft
-                        && (crate::sse::is_near_duplicate_text(&drv.emitted_text, &text)
-                            || (!drv.action_caps_by_id.is_empty()
-                                && !drv.emitted_text.trim().is_empty()
-                                && text_looks_like_interim_preamble(&text)));
+                    let suppress_repeat =
+                        is_fresh_step_draft && text.trim() == drv.emitted_text.trim();
                     if suppress_repeat {
                         drv.last_activity_at = std::time::Instant::now();
                         if drv.flushing_started_at.is_some() {
@@ -3011,6 +3345,9 @@ async fn run_turn_driver(mut drv: TurnDriver) {
                     continue;
                 }
                 Ok(Some(PreviewEvent::Reasoning { text, .. })) => {
+                    // Owner decision: show the model's real reasoning in the collapsed
+                    // Thought disclosure. Reasoning is observer-only text, never tool
+                    // payloads or secrets.
                     if !text.is_empty() {
                         drv.publish(TurnEvent::Thinking { text });
                     }
@@ -3078,6 +3415,7 @@ async fn run_turn_driver(mut drv: TurnDriver) {
                         payload: err.payload(),
                     });
                     drv.publish(TurnEvent::Done { ok: false });
+                    drv.spawn_titler_if_needed();
                 }
             }
             continue;
@@ -3091,11 +3429,35 @@ async fn run_turn_driver(mut drv: TurnDriver) {
                 continue;
             }
             let now = std::time::Instant::now();
-            if drv.seen_window_events > prev_seen
-                || !drv.pending_tool_ids.is_empty()
-                || drv.awaiting_followup_wake
-            {
+            if drv.seen_window_events > prev_seen || !drv.pending_tool_ids.is_empty() {
                 drv.flushing_started_at = Some(now);
+            }
+            if let Some(reason) = drv.turns.parked_exit_reason(&drv.turn_id) {
+                // Close the SSE stream at parked states without finalizing the turn:
+                // the registry stays Running so the same turn can be reattached when
+                // approval/question/background work resumes it.
+                if parked_exit.as_deref() != Some(reason.as_str()) {
+                    drv.publish(TurnEvent::TurnExit {
+                        exit_reason: reason.clone(),
+                        detail: None,
+                    });
+                    parked_exit = Some(reason);
+                }
+                max_flush_start = Some(now);
+                drv.flushing_started_at = Some(now);
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                continue;
+            }
+            if let Some(previous_exit_reason) = parked_exit.take() {
+                // The parked turn resumed (approval resolved, question answered, or
+                // background completion arrived): tell clients to reattach the same turn.
+                drv.turns.emit_global(json!({
+                    "type": "turn.resumed",
+                    "turn_id": drv.turn_id.clone(),
+                    "soul_id": drv.soul_id.clone(),
+                    "place": drv.place.clone(),
+                    "previous_exit_reason": previous_exit_reason,
+                }));
             }
             let hard_cap_elapsed =
                 max_flush_start.is_some_and(|s| s.elapsed() >= CHAT_FLUSH_TIMEOUT * 5);
@@ -3121,6 +3483,7 @@ async fn run_turn_driver(mut drv: TurnDriver) {
                     payload: err.payload(),
                 });
                 drv.publish(TurnEvent::Done { ok: false });
+                drv.spawn_titler_if_needed();
                 continue;
             }
             tokio::time::sleep(CHAT_FLUSH_POLL).await;
@@ -3152,6 +3515,7 @@ async fn run_turn_driver(mut drv: TurnDriver) {
                 payload: err.payload(),
             });
             drv.publish(TurnEvent::Done { ok: false });
+            drv.spawn_titler_if_needed();
             continue;
         }
 
@@ -3168,6 +3532,21 @@ struct TurnSseState {
     done: bool,
 }
 
+fn is_park_exit_reason(reason: &str) -> bool {
+    matches!(
+        reason,
+        "awaiting_approval" | "waiting_for_question" | "waiting_background"
+    )
+}
+
+fn sse_event_closes_stream(ev: &TurnEvent) -> bool {
+    matches!(ev, TurnEvent::Done { .. })
+        || matches!(
+            ev,
+            TurnEvent::TurnExit { exit_reason, .. } if is_park_exit_reason(exit_reason)
+        )
+}
+
 fn turn_event_sse_stream(
     initial: Vec<TurnEvent>,
     rx: Option<tokio::sync::broadcast::Receiver<TurnEvent>>,
@@ -3182,7 +3561,7 @@ fn turn_event_sse_stream(
             return None;
         }
         if let Some(ev) = st.initial.pop_front() {
-            if matches!(ev, TurnEvent::Done { .. }) {
+            if sse_event_closes_stream(&ev) {
                 st.done = true;
             }
             return Some((Ok::<Event, Infallible>(ev.to_sse_event()), st));
@@ -3191,7 +3570,7 @@ fn turn_event_sse_stream(
         loop {
             match rx.recv().await {
                 Ok(ev) => {
-                    if matches!(ev, TurnEvent::Done { .. }) {
+                    if sse_event_closes_stream(&ev) {
                         st.done = true;
                     }
                     return Some((Ok::<Event, Infallible>(ev.to_sse_event()), st));
@@ -3318,29 +3697,30 @@ async fn spawn_queued_or_immediate_turn(
     let start_total = all_events_for_soul(&owner, &soul_id)
         .await
         .map_or(0, |e| e.len());
-    let preview = owner.handle().preview().subscribe();
+    state.turns.publish(
+        &turn_id,
+        TurnEvent::Started {
+            turn_id: turn_id.clone(),
+        },
+        started_ms,
+    );
+    let preview = owner.handle().preview().subscribe_for_place(&place);
+    let correlation = turn_id.clone();
     let (tx, result_rx) = tokio::sync::oneshot::channel::<Result<Value, TurnError>>();
     let owner_t = Arc::clone(&owner);
     let place_t = place.clone();
     let soul_t = soul_id.clone();
     let prompt_for_title = text.clone();
     tokio::spawn(async move {
-        let is_default = soul_t == DEFAULT_SOUL_ID;
-        // Wave 5.1 vision carry-over: when the client sent attachment handle
-        // ids, submit them as real percept attachments (chat_turn_submit)
-        // so the recorded event carries attachments deterministically,
-        // regardless of marker-scope resolution in the ingest seam.
-        let res = if !attachment_handle_ids.is_empty() {
-            owner_t
-                .chat_turn_submit(&soul_t, &place_t, &text, &attachment_handle_ids)
-                .await
-        } else if is_default {
-            owner_t.turn_submit(&text, None, Some(&place_t), None).await
-        } else {
-            owner_t
-                .turn_submit_to_soul(&text, None, Some(&place_t), None, &soul_t)
-                .await
-        };
+        let res = owner_t
+            .chat_turn_submit_with_id(
+                &soul_t,
+                &place_t,
+                &text,
+                &attachment_handle_ids,
+                &correlation,
+            )
+            .await;
         let _ = tx.send(res.map_err(|e| turn_error_from_admin(&e)));
     });
     let cap_ui_meta = build_cap_ui_meta_map(&state);
@@ -3364,10 +3744,13 @@ async fn spawn_queued_or_immediate_turn(
         pending_tool_ids: std::collections::HashSet::new(),
         held_tool_ids: std::collections::HashSet::new(),
         action_caps_by_id: std::collections::HashMap::new(),
-        awaiting_followup_wake: false,
-        saw_terminal_step_decision: false,
-        emitted_texts_count: 0,
-        media_emitted: false,
+        questions: Arc::clone(&state.questions),
+        speeches: Default::default(),
+        spoken: Default::default(),
+        causal_ids: Default::default(),
+        final_spoken: false,
+        completed: false,
+        failure: None,
         emitted_media_keys: std::collections::HashSet::new(),
         cap_ui_meta,
         working: crate::working_context::WorkingContext::default(),
@@ -3454,11 +3837,7 @@ pub async fn feedback_handler(
         );
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, &e);
     }
-    crate::hosted::record_telemetry(
-        &s.data_dir,
-        "feedback_recorded",
-        json!({"choice": choice}),
-    );
+    crate::hosted::record_telemetry(&s.data_dir, "feedback_recorded", json!({"choice": choice}));
     ok_json(json!({ "ok": true, "choice": choice }))
 }
 
@@ -3609,22 +3988,35 @@ pub async fn chat_handler(
 }
 
 pub async fn cancel_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
-    let soul = resolve_soul_for_place(&s.owner, &place)
-        .unwrap_or_else(|| soul_from_place(&place));
+    let soul = resolve_soul_for_place(&s.owner, &place).unwrap_or_else(|| soul_from_place(&place));
     if s.owner.soul_routable_known(&soul) {
-        let cancelled = s.turns.cancel_active_for_place(&soul, &place);
-        match s.owner.turn_cancel_soul(Some(&soul)) {
-            Ok(mut v) => {
-                if cancelled
-                    && let Some(obj) = v.as_object_mut()
-                    && !obj.get("cancelled").and_then(Value::as_bool).unwrap_or(false)
-                {
-                    obj.insert("cancelled".to_owned(), json!(true));
-                }
-                ok_json(v)
+        let turn_id = s.turns.active_turn_id_for_place(&soul, &place);
+        if let Some(tid) = &turn_id {
+            for item in s.questions.cancel_for_turn(tid) {
+                s.turns.publish(
+                    tid,
+                    TurnEvent::QuestionAnswered {
+                        id: item.id.clone(),
+                        dismissed: true,
+                        answers: Some(Vec::new()),
+                    },
+                    now_ms(&s.owner),
+                );
             }
-            Err(e) => admin_err(&e),
         }
+        let cancelled = s.turns.cancel_active_for_place(&soul, &place);
+        let reasoning_cancelled = s
+            .owner
+            .turn_cancel_soul(Some(&soul))
+            .ok()
+            .and_then(|v| v.get("cancelled").and_then(Value::as_bool))
+            .unwrap_or(false);
+        if let Some(tid) = &turn_id {
+            // Mark the logical turn terminal so parked approvals, questions or
+            // background jobs cannot wake it after the user stopped it.
+            let _ = s.owner.turn_cancel_by_id(&soul, tid).await;
+        }
+        ok_json(json!({ "cancelled": cancelled || reasoning_cancelled }))
     } else {
         ok_json(s.owner.turn_cancel())
     }
@@ -3636,6 +4028,20 @@ pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<Str
     };
     // Cleanly cancel any lingering active turn on this soul/place before
     // submitting a retry so prior timeouts/stalls never contend for the turn lock.
+    let stale_turn_id = s.turns.active_turn_id_for_place(&soul, &place);
+    if let Some(tid) = &stale_turn_id {
+        for item in s.questions.cancel_for_turn(tid) {
+            s.turns.publish(
+                tid,
+                TurnEvent::QuestionAnswered {
+                    id: item.id.clone(),
+                    dismissed: true,
+                    answers: Some(Vec::new()),
+                },
+                now_ms(&s.owner),
+            );
+        }
+    }
     let cancelled_reg = s.turns.cancel_active_for_place(&soul, &place);
     let cancelled_owner = if s.owner.soul_routable_known(&soul) {
         s.owner
@@ -3650,6 +4056,11 @@ pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<Str
             .and_then(Value::as_bool)
             .unwrap_or(false)
     };
+    if let Some(tid) = &stale_turn_id
+        && s.owner.soul_routable_known(&soul)
+    {
+        let _ = s.owner.turn_cancel_by_id(&soul, tid).await;
+    }
     if cancelled_reg || cancelled_owner {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -3703,11 +4114,7 @@ fn attachment_kind(mime: &str) -> &'static str {
 }
 
 fn sanitize_attachment_filename(raw: &str) -> String {
-    let base = raw
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("upload")
-        .trim();
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("upload").trim();
     let cleaned: String = base
         .chars()
         .filter(|c| !c.is_control() && *c != '"' && *c != '\'')
@@ -3786,15 +4193,13 @@ fn enrich_message_attachments(s: &AppState, messages: &mut [Value]) {
                 continue;
             }
             let cached = meta_map.get(&handle);
-            let stored = store
-                .get_scoped_metadata("web", &handle)
-                .or_else(|| {
-                    if handle.starts_with(&format!("att:{owner_scope}:")) {
-                        store.get_scoped_metadata(&owner_scope, &handle)
-                    } else {
-                        None
-                    }
-                });
+            let stored = store.get_scoped_metadata("web", &handle).or_else(|| {
+                if handle.starts_with(&format!("att:{owner_scope}:")) {
+                    store.get_scoped_metadata(&owner_scope, &handle)
+                } else {
+                    None
+                }
+            });
             let existing_name = obj
                 .get("filename")
                 .and_then(Value::as_str)
@@ -3819,8 +4224,12 @@ fn enrich_message_attachments(s: &AppState, messages: &mut [Value]) {
             {
                 obj.insert("size_bytes".to_owned(), sz.clone());
             }
-            obj.entry("url".to_owned())
-                .or_insert_with(|| json!(format!("/api/attachments/{}", encode_attachment_handle_uri(&handle))));
+            obj.entry("url".to_owned()).or_insert_with(|| {
+                json!(format!(
+                    "/api/attachments/{}",
+                    encode_attachment_handle_uri(&handle)
+                ))
+            });
         }
     }
 }
@@ -4491,8 +4900,12 @@ pub async fn workspace_file_get_handler(
     let place = monoharness_protocol::PlaceId::new(format!("web:{soul_part}"));
     let cfg = s.owner.config_snapshot();
     if let Some(rbac) = &cfg.rbac
-        && let monoharness_valve::RbacDecision::Deny { .. } =
-            rbac.evaluate(&owner_actor, &owner_actor, Some(&place), "workspace.read_binary")
+        && let monoharness_valve::RbacDecision::Deny { .. } = rbac.evaluate(
+            &owner_actor,
+            &owner_actor,
+            Some(&place),
+            "workspace.read_binary",
+        )
     {
         return err_json(StatusCode::FORBIDDEN, "denied");
     }
@@ -4535,26 +4948,27 @@ pub async fn workspace_file_get_handler(
     };
     let total = bytes.len();
 
-    let (status, body_bytes, content_range) =
-        if let Some(range_hdr) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-            match parse_single_byte_range(range_hdr, total) {
-                Ok((start, end)) => (
-                    StatusCode::PARTIAL_CONTENT,
-                    Bytes::copy_from_slice(&bytes[start..=end]),
-                    Some(format!("bytes {start}-{end}/{total}")),
-                ),
-                Err(()) => {
-                    return Response::builder()
-                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
-                        .header(header::CONTENT_RANGE, format!("bytes */{total}"))
-                        .header(header::ACCEPT_RANGES, "bytes")
-                        .body(axum::body::Body::empty())
-                        .unwrap_or_else(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal"));
-                }
+    let (status, body_bytes, content_range) = if let Some(range_hdr) =
+        headers.get(header::RANGE).and_then(|v| v.to_str().ok())
+    {
+        match parse_single_byte_range(range_hdr, total) {
+            Ok((start, end)) => (
+                StatusCode::PARTIAL_CONTENT,
+                Bytes::copy_from_slice(&bytes[start..=end]),
+                Some(format!("bytes {start}-{end}/{total}")),
+            ),
+            Err(()) => {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .body(axum::body::Body::empty())
+                    .unwrap_or_else(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal"));
             }
-        } else {
-            (StatusCode::OK, Bytes::from(bytes), None)
-        };
+        }
+    } else {
+        (StatusCode::OK, Bytes::from(bytes), None)
+    };
 
     let mut builder = Response::builder()
         .status(status)
@@ -5334,7 +5748,11 @@ pub async fn plugins_install_handler(
     {
         Ok(v) => ok_json(v),
         Err(e) if explicit_from_source.is_none() && is_install_404_error(&e) => {
-            match s.owner.marketplace_install(target, version, true, false).await {
+            match s
+                .owner
+                .marketplace_install(target, version, true, false)
+                .await
+            {
                 Ok(mut v) => {
                     if let Some(obj) = v.as_object_mut() {
                         obj.insert("fallback_from_source".to_owned(), json!(true));
@@ -5827,7 +6245,9 @@ pub async fn approval_resolve_handler(
         .find(|p| p.starts_with("web:"))
         .cloned()
         .unwrap_or_else(|| entry.places.first().cloned().unwrap_or_default());
-    let pre_events = all_events_for_soul(&s.owner, &soul_id).await.unwrap_or_default();
+    let pre_events = all_events_for_soul(&s.owner, &soul_id)
+        .await
+        .unwrap_or_default();
     if !place.starts_with("web:")
         && let Some(ev_place) = pre_events.iter().rev().find_map(|ev| {
             let kind = event_kind(ev);
@@ -5844,91 +6264,30 @@ pub async fn approval_resolve_handler(
             soul_id = resolved_soul;
         }
     }
-    let baseline_events_len = if soul_id == DEFAULT_SOUL_ID {
-        pre_events.len()
-    } else {
-        all_events_for_soul(&s.owner, &soul_id)
-            .await
-            .map_or(0, |e| e.len())
-    };
+    let origin = s.turns.pending_origin(&soul_id, "approval", &id);
+    if let Some((sid, p, _)) = &origin {
+        soul_id.clone_from(sid);
+        place.clone_from(p);
+    }
     match s.owner.approvals_resolve(params).await {
         Ok(mut v) => {
-            s.turns.notify_approval_resolved(&soul_id, &place, approved);
-            let applied = v
-                .get("applied")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let mut followup_turn_id: Option<String> = None;
-            if approved && applied && place.starts_with("web:") {
-                let place_guard = s.turns.place_gate(&soul_id, &place).lock_owned().await;
-                let started_ms = now_ms(&s.owner);
-                let (turn_id, _) = s.turns.start_turn_with_prompt(
-                    soul_id.clone(),
-                    place.clone(),
-                    started_ms,
-                    None,
-                    String::new(),
-                );
-                let preview = s.owner.handle().preview().subscribe();
-                let cap_ui_meta = build_cap_ui_meta_map(&s);
-                let now_inst = std::time::Instant::now();
-                let driver = TurnDriver {
-                    turns: Arc::clone(&s.turns),
-                    sessions: Arc::clone(&s.sessions),
-                    turn_id: turn_id.clone(),
-                    owner: Arc::clone(&s.owner),
-                    data_dir: s.data_dir.clone(),
-                    soul_id: soul_id.clone(),
-                    place: place.clone(),
-                    user_prompt: String::new(),
-                    preview: Some(preview),
-                    result_rx: None,
-                    current_draft: String::new(),
-                    last_emitted_draft: String::new(),
-                    emitted_text: String::new(),
-                    start_total: baseline_events_len,
-                    seen_window_events: 0,
-                    pending_tool_ids: std::collections::HashSet::new(),
-                    held_tool_ids: std::collections::HashSet::new(),
-                    action_caps_by_id: std::collections::HashMap::new(),
-                    awaiting_followup_wake: true,
-                    saw_terminal_step_decision: false,
-                    emitted_texts_count: 0,
-                    media_emitted: false,
-                    emitted_media_keys: std::collections::HashSet::new(),
-                    cap_ui_meta,
-                    working: crate::working_context::WorkingContext::default(),
-                    _place_guard: Some(place_guard),
-                    started_at: now_inst,
-                    last_activity_at: now_inst,
-                    flushing_started_at: Some(now_inst),
-                    finished: false,
-                };
-                driver.publish(TurnEvent::Phase {
-                    phase: "tool_call".to_owned(),
-                    tool_name: Some(entry.capability_id.clone()),
-                    attempt: None,
-                    detail: None,
-                });
-                tokio::spawn(run_turn_driver(driver));
+            let followup_turn_id = origin.map(|(_, _, tid)| tid);
+            if let Some(tid) = &followup_turn_id
+                && v["applied"].as_bool().unwrap_or(true)
+            {
+                s.turns.notify_approval_resolved(&soul_id, &place, approved);
+                let status = if approved { "approved" } else { "denied" };
+                s.turns.publish(tid,TurnEvent::Part {turn_id:tid.clone(),part:json!({
+                    "kind":"approval","id":format!("approval:{id}"),"action_id":id,"status":status
+                })}, now_ms(&s.owner));
                 if let Some(obj) = v.as_object_mut() {
-                    obj.insert("ok".to_owned(), json!(true));
-                    obj.insert("action_id".to_owned(), json!(id));
-                    obj.insert("approved".to_owned(), json!(true));
-                    obj.insert("place".to_owned(), json!(place));
-                    obj.insert("turn_id".to_owned(), json!(turn_id));
+                    obj.insert("turn_id".into(), json!(tid));
+                    obj.insert("place".into(), json!(place));
                     obj.insert(
-                        "stream_url".to_owned(),
-                        json!(format!("/api/turns/{turn_id}/stream")),
+                        "stream_url".into(),
+                        json!(format!("/api/turns/{tid}/stream")),
                     );
                 }
-                s.turns.emit_global(json!({
-                    "type": "turn.started",
-                    "turn_id": turn_id,
-                    "soul_id": soul_id,
-                    "place": place,
-                }));
-                followup_turn_id = Some(turn_id);
             }
             s.turns.emit_global(json!({
                 "type": "approval.resolved",
@@ -6047,10 +6406,7 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
                     for ev in events {
                         let place = event_place(ev);
                         let kind = event_kind(ev).to_ascii_lowercase();
-                        if kind == "percept"
-                            && !place.is_empty()
-                            && (!place.starts_with("web:") || st.turns.is_running(sid, &place))
-                        {
+                        if kind == "percept" && !place.is_empty() && !place.starts_with("web:") {
                             derived_events.push(sse_event(
                                 "turn.started",
                                 &json!({
@@ -6109,7 +6465,7 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
                                             "text": text,
                                         }),
                                     ));
-                                    if !batch_has_promise {
+                                    if !batch_has_promise && !place.starts_with("web:") {
                                         derived_events.push(sse_event(
                                             "turn.completed",
                                             &json!({
@@ -6295,12 +6651,11 @@ fn promises_from_events(events: &[Value], soul_id: Option<&str>, now_ms: u64) ->
     for ev in events {
         let kind = event_kind(ev);
         if kind == "expectation_changed" || kind == "expectation_revised" {
-            let target_id = detail_field(ev, "expectation_id").map_or_else(String::new, |v| {
-                match v {
+            let target_id =
+                detail_field(ev, "expectation_id").map_or_else(String::new, |v| match v {
                     Value::Number(_) => v.to_string(),
                     _ => value_text(v),
-                }
-            });
+                });
             if let Some(&idx) = index_by_id.get(&target_id)
                 && let Some(obj) = items.get_mut(idx).and_then(Value::as_object_mut)
             {
@@ -6319,7 +6674,10 @@ fn promises_from_events(events: &[Value], soul_id: Option<&str>, now_ms: u64) ->
                     };
                     obj.insert("status".to_owned(), json!(mapped));
                 }
-                if let Some(cond) = detail_field(ev, "condition").map(value_text).filter(|s| !s.is_empty()) {
+                if let Some(cond) = detail_field(ev, "condition")
+                    .map(value_text)
+                    .filter(|s| !s.is_empty())
+                {
                     obj.insert("condition".to_owned(), json!(cond));
                     obj.insert("text".to_owned(), json!(cond));
                 }
@@ -6430,10 +6788,7 @@ async fn merged_promises(
         for row in rows {
             let mut row = row.clone();
             if let Some(obj) = row.as_object_mut() {
-                let kind_str = obj
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let kind_str = obj.get("kind").and_then(Value::as_str).unwrap_or("");
                 let raw_cond = obj
                     .get("text")
                     .or_else(|| obj.get("condition"))
@@ -6545,10 +6900,7 @@ fn format_schedule_promise_item(sched: &Value, now_ms: u64) -> Option<Value> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(id);
-    let prompt = sched
-        .get("prompt")
-        .and_then(Value::as_str)
-        .unwrap_or(label);
+    let prompt = sched.get("prompt").and_then(Value::as_str).unwrap_or(label);
     let place = sched
         .get("place")
         .and_then(Value::as_str)
@@ -6558,7 +6910,10 @@ fn format_schedule_promise_item(sched: &Value, now_ms: u64) -> Option<Value> {
         .get("soul_id")
         .and_then(Value::as_str)
         .unwrap_or(DEFAULT_SOUL_ID);
-    let next_due_ms = sched.get("next_due_ms").and_then(Value::as_u64).unwrap_or(0);
+    let next_due_ms = sched
+        .get("next_due_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     let status = sched
         .get("status")
         .and_then(Value::as_str)
@@ -6628,9 +6983,7 @@ pub async fn promises_handler(State(s): State<AppState>, Query(q): Query<Value>)
         .and_then(Value::as_str)
         .filter(|v| !v.is_empty())
         .map(ToOwned::to_owned);
-    let include_internal = q
-        .get("include_internal")
-        .is_some_and(value_is_truthy);
+    let include_internal = q.get("include_internal").is_some_and(value_is_truthy);
     let soul_filter = soul_id.as_deref().filter(|sid| *sid != DEFAULT_SOUL_ID);
     let promises = merged_promises(&s, soul_filter, include_internal).await;
     ok_json(json!({
@@ -6646,9 +6999,7 @@ pub async fn jobs_handler(State(s): State<AppState>, Query(q): Query<Value>) -> 
         .and_then(Value::as_str)
         .filter(|v| !v.is_empty())
         .map(ToOwned::to_owned);
-    let include_internal = q
-        .get("include_internal")
-        .is_some_and(value_is_truthy);
+    let include_internal = q.get("include_internal").is_some_and(value_is_truthy);
     let soul_filter = soul_id.as_deref().filter(|sid| *sid != DEFAULT_SOUL_ID);
     let jobs = merged_promises(&s, soul_filter, include_internal).await;
     let schedules = monoharness_gateway::list_persisted_schedules(&s.data_dir, soul_id.as_deref());
@@ -7237,9 +7588,18 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/questions/{id}/reply", post(question_reply_handler))
         .route("/questions/{id}/dismiss", post(question_dismiss_handler))
         .route("/interactions", get(interactions_list_handler))
-        .route("/interactions/{id}/submit", post(interactions_submit_handler))
-        .route("/interactions/{id}/cancel", post(interactions_cancel_handler))
-        .route("/skills", get(skills_list_handler).post(skills_create_handler))
+        .route(
+            "/interactions/{id}/submit",
+            post(interactions_submit_handler),
+        )
+        .route(
+            "/interactions/{id}/cancel",
+            post(interactions_cancel_handler),
+        )
+        .route(
+            "/skills",
+            get(skills_list_handler).post(skills_create_handler),
+        )
         .route(
             "/skills/{slug}",
             get(skills_get_handler)
@@ -7247,7 +7607,10 @@ pub fn api_router(state: AppState) -> Router<AppState> {
                 .delete(skills_delete_handler),
         )
         .route("/skills/learned/{id}/promote", post(skills_promote_handler))
-        .route("/turns/spills/{turn_id}/{file}", get(turn_spill_get_handler))
+        .route(
+            "/turns/spills/{turn_id}/{file}",
+            get(turn_spill_get_handler),
+        )
         .route("/update/check", get(update_check_handler))
         .layer(middleware::from_fn_with_state(state, require_api_auth))
 }
@@ -7266,8 +7629,8 @@ fn interaction_to_turn_question(sess: &InteractionSession) -> Option<TurnQuestio
     let mut custom = true;
     let options = match &sess.kind {
         InteractionKind::Form { fields } => {
-            if fields.len() == 1 && !fields[0].options.is_empty() {
-                fields[0]
+            if let Some(field) = fields.iter().find(|f| !f.options.is_empty()) {
+                field
                     .options
                     .iter()
                     .map(|opt| QuestionOption {
@@ -7276,17 +7639,7 @@ fn interaction_to_turn_question(sess: &InteractionSession) -> Option<TurnQuestio
                     })
                     .collect()
             } else {
-                fields
-                    .iter()
-                    .map(|f| QuestionOption {
-                        label: f.key.clone(),
-                        description: if f.description.trim().is_empty() {
-                            f.label.clone()
-                        } else {
-                            format!("{}: {}", f.label, f.description)
-                        },
-                    })
-                    .collect()
+                Vec::new()
             }
         }
         InteractionKind::LiveStatus { can_confirm, .. } => {
@@ -7400,6 +7753,35 @@ pub async fn interactions_cancel_handler(
     }
 }
 
+async fn resume_question(
+    s: &AppState,
+    resolved: &crate::working_context::ResolvedQuestionRecord,
+) -> Result<(), AdminError> {
+    if resolved.had_waiter || !s.turns.contains_running(&resolved.turn_id) {
+        return Ok(());
+    }
+    s.turns.publish(
+        &resolved.turn_id,
+        TurnEvent::Phase {
+            phase: "waiting_model".into(),
+            tool_name: None,
+            attempt: None,
+            detail: None,
+        },
+        now_ms(&s.owner),
+    );
+    s.owner
+        .chat_turn_submit_with_id(
+            &resolved.soul_id,
+            &resolved.place,
+            &resolved.continuation_text,
+            &[],
+            &resolved.turn_id,
+        )
+        .await?;
+    Ok(())
+}
+
 pub async fn question_reply_handler(
     State(s): State<AppState>,
     Path(id): Path<String>,
@@ -7424,7 +7806,26 @@ pub async fn question_reply_handler(
                 .map(|v| vec![v.to_owned()])
                 .unwrap_or_default()
         });
+    if answers.is_empty() || answers.iter().any(|a| a.len() > 16_384) {
+        return err_json(StatusCode::BAD_REQUEST, "invalid_answer");
+    }
     if let Some(resolved) = s.questions.reply(&id, answers.clone()) {
+        let now = now_ms(&s.owner);
+        if let Some(sess) = s.owner.interactions().get(&id)
+            && sess.state.is_open()
+            && let Some(updated) = s.owner.interactions().complete(
+                &id,
+                "Question answered",
+                Some(json!({ "answers": answers.clone() })),
+                now,
+            )
+        {
+            s.turns.emit_global(json!({
+                "type": "interaction_resolved",
+                "id": id,
+                "interaction": updated,
+            }));
+        }
         s.turns.publish(
             &resolved.turn_id,
             TurnEvent::QuestionAnswered {
@@ -7434,26 +7835,17 @@ pub async fn question_reply_handler(
             },
             now_ms(&s.owner),
         );
-        if !resolved.had_waiter {
-            let owner = Arc::clone(&s.owner);
-            let soul_id = resolved.soul_id.clone();
-            let place = resolved.place.clone();
-            let continuation = resolved.continuation_text.clone();
-            tokio::spawn(async move {
-                if soul_id == DEFAULT_SOUL_ID {
-                    let _ = owner.turn_submit(&continuation, None, Some(&place), None).await;
-                } else {
-                    let _ = owner
-                        .turn_submit_to_soul(&continuation, None, Some(&place), None, &soul_id)
-                        .await;
-                }
-            });
+        if let Err(err) = resume_question(&s, &resolved).await {
+            return admin_err(&err);
         }
         return ok_json(json!({
             "ok": true,
             "id": resolved.item.id,
             "answered": true,
             "answers": resolved.item.answers,
+            "turn_id": resolved.turn_id,
+            "place": resolved.place,
+            "stream_url": format!("/api/turns/{}/stream", resolved.turn_id),
         }));
     }
 
@@ -7467,8 +7859,12 @@ pub async fn question_reply_handler(
         InteractionKind::Form { fields } => {
             if let Some(values_obj) = body.get("values").filter(|v| v.is_object()) {
                 json!({ "id": id, "values": values_obj })
-            } else if fields.len() == 1 {
-                json!({ "id": id, "values": { fields[0].key.clone(): joined } })
+            } else if let Some(field) = fields
+                .iter()
+                .find(|f| !f.options.is_empty())
+                .or_else(|| fields.first())
+            {
+                json!({ "id": id, "values": { field.key.clone(): joined } })
             } else {
                 json!({ "id": id, "values": { "answers": answers } })
             }
@@ -7521,10 +7917,60 @@ pub async fn question_reply_handler(
                     sess.title, joined
                 )
             };
+            // Same-turn resume when the interaction card belongs to a parked logical turn.
+            if let Some((origin_soul, origin_place, origin_turn)) = s
+                .turns
+                .pending_origin(&soul_id, "question", &id)
+                .or_else(|| s.turns.pending_origin_any_soul("question", &id))
+            {
+                s.turns.publish(
+                    &origin_turn,
+                    TurnEvent::QuestionAnswered {
+                        id: id.clone(),
+                        dismissed: false,
+                        answers: Some(answers.clone()),
+                    },
+                    now_ms(&s.owner),
+                );
+                s.turns.publish(
+                    &origin_turn,
+                    TurnEvent::Phase {
+                        phase: "waiting_model".into(),
+                        tool_name: None,
+                        attempt: None,
+                        detail: None,
+                    },
+                    now_ms(&s.owner),
+                );
+                if let Err(err) = s
+                    .owner
+                    .chat_turn_submit_with_id(
+                        &origin_soul,
+                        &origin_place,
+                        &continuation,
+                        &[],
+                        &origin_turn,
+                    )
+                    .await
+                {
+                    return admin_err(&err);
+                }
+                return ok_json(json!({
+                    "ok": true,
+                    "id": id,
+                    "answered": true,
+                    "interaction": res.get("interaction").cloned().unwrap_or(Value::Null),
+                    "turn_id": origin_turn,
+                    "place": origin_place,
+                    "stream_url": format!("/api/turns/{}/stream", origin_turn),
+                }));
+            }
             let owner = Arc::clone(&s.owner);
             tokio::spawn(async move {
                 if soul_id == DEFAULT_SOUL_ID {
-                    let _ = owner.turn_submit(&continuation, None, Some(&place), None).await;
+                    let _ = owner
+                        .turn_submit(&continuation, None, Some(&place), None)
+                        .await;
                 } else {
                     let _ = owner
                         .turn_submit_to_soul(&continuation, None, Some(&place), None, &soul_id)
@@ -7547,6 +7993,18 @@ pub async fn question_dismiss_handler(
     Path(id): Path<String>,
 ) -> Response {
     if let Some(resolved) = s.questions.dismiss(&id) {
+        let now = now_ms(&s.owner);
+        if let Some(sess) = s.owner.interactions().get(&id)
+            && sess.state.is_open()
+            && let Some(updated) = s.owner.interactions().cancel(&id, now)
+        {
+            s.turns.emit_global(json!({
+                "type": "interaction_resolved",
+                "id": id,
+                "cancelled": true,
+                "interaction": updated,
+            }));
+        }
         s.turns.publish(
             &resolved.turn_id,
             TurnEvent::QuestionAnswered {
@@ -7556,13 +8014,27 @@ pub async fn question_dismiss_handler(
             },
             now_ms(&s.owner),
         );
+        if let Err(err) = resume_question(&s, &resolved).await {
+            return admin_err(&err);
+        }
         return ok_json(json!({
             "ok": true,
             "id": resolved.item.id,
             "dismissed": true,
+            "turn_id": resolved.turn_id,
+            "place": resolved.place,
+            "stream_url": format!("/api/turns/{}/stream", resolved.turn_id),
         }));
     }
-    if s.owner.interactions().get(&id).is_some() {
+    if let Some(sess) = s.owner.interactions().get(&id) {
+        let soul_id = sess
+            .soul_id
+            .clone()
+            .unwrap_or_else(|| DEFAULT_SOUL_ID.to_owned());
+        let origin = s
+            .turns
+            .pending_origin(&soul_id, "question", &id)
+            .or_else(|| s.turns.pending_origin_any_soul("question", &id));
         return match s.owner.interactions_cancel(&id) {
             Ok(res) => {
                 s.turns.emit_global(json!({
@@ -7571,6 +8043,52 @@ pub async fn question_dismiss_handler(
                     "cancelled": true,
                     "interaction": res.get("interaction").cloned().unwrap_or(Value::Null),
                 }));
+                if let Some((origin_soul, origin_place, origin_turn)) = origin {
+                    let continuation = format!(
+                        "User dismissed your question \"{}\". Proceed carefully or ask differently if needed.",
+                        sess.title
+                    );
+                    s.turns.publish(
+                        &origin_turn,
+                        TurnEvent::QuestionAnswered {
+                            id: id.clone(),
+                            dismissed: true,
+                            answers: Some(Vec::new()),
+                        },
+                        now_ms(&s.owner),
+                    );
+                    s.turns.publish(
+                        &origin_turn,
+                        TurnEvent::Phase {
+                            phase: "waiting_model".into(),
+                            tool_name: None,
+                            attempt: None,
+                            detail: None,
+                        },
+                        now_ms(&s.owner),
+                    );
+                    if let Err(err) = s
+                        .owner
+                        .chat_turn_submit_with_id(
+                            &origin_soul,
+                            &origin_place,
+                            &continuation,
+                            &[],
+                            &origin_turn,
+                        )
+                        .await
+                    {
+                        return admin_err(&err);
+                    }
+                    return ok_json(json!({
+                        "ok": true,
+                        "id": id,
+                        "dismissed": true,
+                        "turn_id": origin_turn,
+                        "place": origin_place,
+                        "stream_url": format!("/api/turns/{}/stream", origin_turn),
+                    }));
+                }
                 ok_json(json!({
                     "ok": true,
                     "id": id,
@@ -7612,10 +8130,7 @@ pub async fn skills_get_handler(
     }
 }
 
-pub async fn skills_create_handler(
-    State(s): State<AppState>,
-    Json(body): Json<Value>,
-) -> Response {
+pub async fn skills_create_handler(State(s): State<AppState>, Json(body): Json<Value>) -> Response {
     match s.owner.skills_create(&body) {
         Ok(v) => ok_json(v),
         Err(e) => admin_err(&e),
@@ -7690,6 +8205,90 @@ pub async fn turn_spill_get_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn internal_places_are_hidden_from_sidebar_sessions() {
+        assert!(is_internal_place("saas:workspace"));
+        assert!(is_internal_place("gateway:model"));
+        assert!(is_internal_place("system:gateway"));
+        assert!(is_internal_place("core:body_state"));
+        assert!(!is_internal_place("web:soul"));
+        assert!(!is_internal_place("web:soul:abc123"));
+    }
+
+    #[test]
+    fn interaction_question_maps_form_options_not_field_keys() {
+        let sess = InteractionSession {
+            id: "ix-1".to_owned(),
+            title: "Pertanyaan klarifikasi".to_owned(),
+            prompt: "Pilih salah satu".to_owned(),
+            plugin_id: None,
+            kind: InteractionKind::Form {
+                fields: vec![
+                    monoharness_gateway::interactions::InteractionField {
+                        key: "pilihan".to_owned(),
+                        label: "Mau dibuatkan apa?".to_owned(),
+                        description: String::new(),
+                        options: vec![
+                            "laporan".to_owned(),
+                            "ringkasan".to_owned(),
+                            "ide lain".to_owned(),
+                        ],
+                        default_value: None,
+                        required: true,
+                    },
+                    monoharness_gateway::interactions::InteractionField {
+                        key: "ide_lain".to_owned(),
+                        label: "Tulis idemu".to_owned(),
+                        description: String::new(),
+                        options: Vec::new(),
+                        default_value: None,
+                        required: false,
+                    },
+                ],
+            },
+            state: InteractionState::Pending,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            result: None,
+            auto_start_plugin: None,
+            soul_id: None,
+        };
+        let q = interaction_to_turn_question(&sess).expect("question");
+        let labels: Vec<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, vec!["laporan", "ringkasan", "ide lain"]);
+    }
+
+    #[test]
+    fn safe_detail_projects_skill_read_args_and_nested_skill() {
+        let args = project_safe_detail(
+            Some(json!({ "slug": "frontend-interactive" })),
+            str::to_owned,
+        )
+        .expect("args projected");
+        assert_eq!(args["slug"], "frontend-interactive");
+
+        let result = project_safe_detail(
+            Some(json!({
+                "ok": true,
+                "skill": {
+                    "slug": "frontend-interactive",
+                    "name": "Interactive Frontend & Web Apps",
+                    "description": "desc",
+                    "content": "# SOP",
+                    "source": "plugin",
+                    "scope": "global",
+                    "enabled": true
+                }
+            })),
+            str::to_owned,
+        )
+        .expect("result projected");
+        assert_eq!(result["slug"], "frontend-interactive");
+        assert_eq!(result["name"], "Interactive Frontend & Web Apps");
+        assert_eq!(result["content"], "# SOP");
+        assert_eq!(result["enabled"], true);
+    }
 
     #[test]
     fn plugin_status_requires_evidence_for_running() {
@@ -8148,7 +8747,9 @@ mod tests {
             Some("Kerja Rust ownership".to_owned())
         );
         assert_eq!(
-            derive_session_title("[attachment:att_1]\n  Summarize Q3 financial slides  \nSecond line"),
+            derive_session_title(
+                "[attachment:att_1]\n  Summarize Q3 financial slides  \nSecond line"
+            ),
             Some("Summarize Q3 financial slides".to_owned())
         );
     }
@@ -8247,5 +8848,15 @@ mod tests {
             "Sebentar ya, saya mengecek dulu.",
         );
         assert_eq!(deltas, vec!["Selesai, file sudah dibuat.".to_owned()]);
+    }
+
+    #[test]
+    fn classify_turn_error_maps_relay_connection_failure_accurately() {
+        let err = classify_turn_error(
+            "model: model call failed (server): Web stream error\nCause: error sending request for url (http://127.0.0.1:4319/api/relay/chat/completions)",
+        );
+        assert_eq!(err.code, "provider_connection_failed");
+        assert!(err.message.contains("connection"), "{}", err.message);
+        assert!(!err.message.contains("127.0.0.1"), "{}", err.message);
     }
 }

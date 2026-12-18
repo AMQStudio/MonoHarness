@@ -27,10 +27,9 @@ refactors.
 
 ## Code Intelligence Policy
 
-- Prefer local CLI tools over redundant MCP servers (works identically across main agents, subagents, and swarm workers):
-  - **`ast-grep` / `sg` CLI** for structural AST searches, code pattern detection, and structural refactoring.
-  - **`rust-analyzer` CLI** and **`tsc` / `vitest`** for semantic symbol lookup, type checking, diagnostics, and fast test verification.
-  - **`debugmcp` CLI** (DAP) for runtime bugs, crashes, hangs, and state inspection when applicable.
+- **Claude Code** (main agent + subagents): **CodeGraph first** (`codegraph_explore` MCP with `projectPath` = this repo, or `codegraph explore "<query>"` CLI) for understanding/locating code and before every edit, then **`ast-grep`** for structural search and refactoring.
+- **Other harnesses** (Codex, Gemini/Swarm workers, OpenCode, `omp`, Orca workers): **LSP** for semantic lookup and diagnostics — `rust-analyzer` (Rust crates), `typescript-language-server` / `tsc --noEmit` (`web/`, `kit/`) — plus **`ast-grep`** for structural search and refactoring; `codegraph explore` CLI is allowed where installed.
+- All harnesses: **`debugmcp` CLI** (DAP) for runtime bugs, crashes, hangs, and state inspection; `cargo test` / `vitest` for fast verification.
 - Use Context7 for up-to-date library and API documentation.
 - Use Engram to persist architectural decisions, discovered bugs, and verified findings.
 - Prefer targeted semantic and structural queries over indiscriminate file reading.

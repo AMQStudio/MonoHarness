@@ -345,6 +345,7 @@ function CustomBrandSelect({
   }, [open]);
 
   const triggerLogoId = active?.rightLogoId ?? active?.logoId;
+  const triggerText = active?.label ?? placeholder ?? ariaLabel;
   const hasGroupHeaders = options.some((o) => Boolean(o.groupId));
   let lastGroupId: string | undefined;
 
@@ -355,20 +356,22 @@ function CustomBrandSelect({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={listboxId}
-        aria-label={ariaLabel}
+        aria-label={triggerText === ariaLabel ? ariaLabel : `${ariaLabel}: ${triggerText}`}
         title={active?.sublabel ?? active?.label ?? placeholder}
         onClick={() => setOpen(!open)}
         className={cn(
-          "flex w-full items-center gap-2 border border-border bg-surface text-left text-fg transition-colors hover:border-borderstrong focus-visible:border-ring",
+          "flex w-full items-center gap-2 text-left transition-colors",
           focusRing,
           compact
-            ? "h-6 max-w-[260px] rounded-full bg-surface2 px-2 text-[11px]"
-            : "h-9 rounded-lg px-2.5 text-sm",
+            ? "h-7 max-w-[220px] rounded-md px-1.5 text-[12px] text-fg2 hover:bg-surface2 hover:text-fg"
+            : "h-9 rounded-lg border border-border bg-surface px-2.5 text-sm text-fg hover:border-borderstrong focus-visible:border-ring",
         )}
       >
-        {triggerLogoId ? <ProviderLogo id={triggerLogoId} name={active?.rightLogoName ?? active?.label} size={compact ? 13 : 16} /> : null}
-        <span className="min-w-0 truncate">{active?.label ?? placeholder ?? ariaLabel}</span>
-        <ChevronDown className={cn("ml-auto shrink-0 text-mutedfg transition-transform duration-150", compact ? "size-3" : "size-4", open && "rotate-180")} aria-hidden="true" />
+        {triggerLogoId && !compact ? <ProviderLogo id={triggerLogoId} name={active?.rightLogoName ?? active?.label} size={16} /> : null}
+        <span className="min-w-0 truncate">{triggerText}</span>
+        {compact ? null : (
+          <ChevronDown className={cn("ml-auto size-4 shrink-0 text-mutedfg transition-transform duration-150", open && "rotate-180")} aria-hidden="true" />
+        )}
       </button>
 
       {open ? (
@@ -377,8 +380,8 @@ function CustomBrandSelect({
           role="listbox"
           aria-label={ariaLabel}
           className={cn(
-            "mono-pop-in thin-scroll absolute left-0 z-50 max-h-72 overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl",
-            compact ? "bottom-full mb-1 w-max min-w-[260px] max-w-[min(340px,calc(100vw-2rem))]" : "top-full mt-1 w-full min-w-[240px]",
+            "mono-pop-in thin-scroll absolute z-50 max-h-72 overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl",
+            compact ? "bottom-full right-0 mb-1 w-max min-w-[260px] max-w-[min(340px,calc(100vw-2rem))]" : "top-full left-0 mt-1 w-full min-w-[240px]",
           )}
         >
           {options.map((opt) => {
@@ -591,15 +594,12 @@ export function ModelSelect({
           (opt) => opt.value === inheritedModel || normalizeModelId(opt.value) === inheritedNorm,
         )?.value ?? "")
       : value;
-  const triggerLabel =
-    options.find((option) => option.value === effectiveValue)?.label ??
-    (inheritedModel ? formatModelName(inheritedModel, allModels.find((m) => m.id === inheritedModel)?.name) : emptyLabel);
   return (
     <CustomBrandSelect
       value={effectiveValue}
       options={options}
       onChange={onChange}
-      ariaLabel={inheritedModel ? `${ariaLabel}: ${triggerLabel}` : ariaLabel}
+      ariaLabel={ariaLabel}
       placeholder={emptyLabel}
       emptyHint={emptyHint}
       compact={compact}

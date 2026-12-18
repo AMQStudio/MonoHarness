@@ -855,7 +855,7 @@ export function ArtifactSplitPane() {
                   aria-label={t.version}
                   value={activeVersion}
                   onChange={(e) => setViewingVersion(Number(e.target.value))}
-                  className="h-7 rounded-md border border-border bg-surface px-1.5 text-xs text-fg outline-none"
+                  className="h-7 rounded-md border border-border bg-surface px-1.5 text-xs text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {versions.map((v) => (
                     <option key={v.version} value={v.version}>v{v.version}</option>

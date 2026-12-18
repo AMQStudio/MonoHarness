@@ -163,13 +163,6 @@ export interface TurnTaskInfo {
   detail?: string;
 }
 
-export interface TurnTaskInfo {
-  id: string;
-  title: string;
-  status: "pending" | "in_progress" | "completed" | "failed" | string;
-  detail?: string;
-}
-
 export interface TurnQuestionOption {
   label: string;
   description?: string;
@@ -200,10 +193,26 @@ export interface TurnStepInfo {
 
 export type ApprovalState = "awaiting_approval" | "approved" | "denied" | (string & {});
 
+type TurnPartContent =
+  | { kind: "speech"; role: "opening" | "progress" | "final"; text: string }
+  | { kind: "summary"; text: string }
+  | { kind: "tool"; tool_call: ToolCallInfo }
+  | { kind: "tasks"; tasks: TurnTaskInfo[] }
+  | { kind: "job"; job: BgTaskInfo }
+  | { kind: "question"; question: TurnQuestionItem }
+  | { kind: "approval"; action_id: string; status: ApprovalState }
+  | { kind: "artifact"; artifact: Pick<Artifact, "id" | "title" | "kind"> }
+  | { kind: "media"; items: MediaDeliveryItem[] };
+
+export type TurnPart = { id: string; seq: number } & TurnPartContent;
+
 export interface UiMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
+  turn_id?: string;
+  parts?: TurnPart[];
+  preview_text?: string;
   reasoning?: string;
   /** Interleaved chronological steps (preferred over the flat reasoning blob). */
   steps?: TurnStepInfo[];
@@ -211,6 +220,8 @@ export interface UiMessage {
   phase_tool?: string;
   phase_attempt?: number;
   phase_detail?: string;
+  /** ISO time the turn started waiting (approval/question/background); drives the Waiting timer. */
+  waiting_since?: string;
   tool_calls?: ToolCallInfo[];
   bg_tasks?: BgTaskInfo[];
   tasks?: TurnTaskInfo[];
@@ -558,6 +569,12 @@ export interface ActiveTurn {
   is_tombstone?: boolean;
 }
 
+export interface ApprovalResolution {
+  turn_id?: string;
+  place?: string;
+  stream_url?: string;
+}
+
 export interface Delegation {
   id: string;
   from_soul: string;
@@ -568,6 +585,8 @@ export interface Delegation {
 }
 
 export type ChatEvent =
+  | { type: "turn_started"; turn_id: string }
+  | { type: "turn_part"; turn_id: string; part: TurnPart }
   | { type: "delta"; text: string }
   | { type: "reasoning"; text: string }
   | { type: "phase"; phase: PhaseKind; tool_name?: string; attempt?: number; detail?: string }

@@ -204,6 +204,21 @@ fn named_custom_provider_uses_its_own_base_url_and_only_its_own_key() {
 }
 
 #[test]
+fn custom_provider_parses_reasoning_flags() {
+    let c = cfg(
+        "version = 1\n[providers.custom.monosaas-relay]\nbase_url = \"http://127.0.0.1:4319/api/relay\"\ndialect = \"openai_chat\"\nsend_reasoning_body = true\nomit_output_limit_for_reasoning = true\nomit_response_format = true\n[model]\nprovider = \"monosaas-relay\"\nmodel = \"m\"\n",
+    );
+    let entry = c
+        .custom_providers
+        .iter()
+        .find(|e| e.id == "monosaas-relay")
+        .expect("custom entry");
+    assert!(entry.send_reasoning_body);
+    assert!(entry.omit_output_limit_for_reasoning);
+    assert!(entry.omit_response_format);
+}
+
+#[test]
 fn legacy_key_is_never_resolved_for_a_catalog_provider() {
     let secrets = ProviderSecrets {
         model_api_key: Some(SecretString::new("legacy-key")),

@@ -46,7 +46,7 @@ function ModalCard({
         ref={(el) => { panelRef.current = el; }}
         role="dialog" aria-modal="true" aria-labelledby={labelId} tabIndex={-1}
         className={cn(
-          "mono-pop-in relative flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-surface shadow-2xl outline-none sm:rounded-2xl",
+          "mono-pop-in relative flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-surface shadow-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring sm:rounded-2xl",
           wide ? "sm:max-w-4xl" : "sm:max-w-lg",
           className,
         )}

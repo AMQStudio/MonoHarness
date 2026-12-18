@@ -201,8 +201,49 @@
   color: transparent;
   animation: mono-thinking-sweep 2.2s linear infinite;
 }
+@keyframes mono-caret-blink {
+  0%, 45% { opacity: 0.85; }
+  55%, 100% { opacity: 0.15; }
+}
+.mono-streaming-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 3px;
+  vertical-align: -0.15em;
+  border-radius: 999px;
+  background: currentColor;
+  animation: mono-caret-blink 1s ease-in-out infinite;
+}
+@keyframes mono-stream-fade {
+  from { opacity: 0.55; }
+  to { opacity: 1; }
+}
+.aui-md[data-status="running"]:not(.mono-committed-speech *):empty::after,
+.aui-md[data-status="running"]:not(.mono-committed-speech *) > :where(:not(ol):not(ul):not(pre)):last-child::after,
+.aui-md[data-status="running"]:not(.mono-committed-speech *) > pre:last-child code::after,
+.aui-md[data-status="running"]:not(.mono-committed-speech *) > :where(:is(ol, ul):last-child) > :where(li:last-child:not(:has(* > li)))::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 3px;
+  vertical-align: -0.15em;
+  border-radius: 999px;
+  background: var(--fg);
+  animation: mono-caret-blink 1s ease-in-out infinite;
+}
+.aui-md[data-status="running"]:not(.mono-committed-speech *) > :last-child {
+  animation: mono-stream-fade 140ms ease-out;
+}
 @media (prefers-reduced-motion: reduce) {
   .mono-dot-pulse, .mono-orbit-spin, .mono-continuum-breathe, .mono-continuum-flow { animation: none; }
+  .aui-md[data-status="running"]::after,
+  .aui-md[data-status="running"] *::after,
+  .aui-md[data-status="running"] > :last-child,
+  .mono-streaming-caret {
+    animation: none;
+  }
   .mono-thinking-shimmer {
     animation: none;
     background-image: none;
@@ -224,6 +265,14 @@
 
 .no-scrollbar { scrollbar-width: none; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
+
+/* Message actions reveal on hover/focus on pointer desktops; always visible on touch/mobile (U12). */
+@media (hover: hover) and (min-width: 640px) {
+  .mono-hover-actions { opacity: 0; transition: opacity 120ms ease; }
+  .mono-msg:hover .mono-hover-actions,
+  .mono-msg:focus-within .mono-hover-actions,
+  .mono-hover-actions:has([aria-expanded="true"]) { opacity: 1; }
+}
 
 /* 60ms press feedback for icon buttons & pills (see DESIGN.md). */
 .btn-press { transition: transform var(--duration-press) ease-out, background-color 120ms ease, color 120ms ease; }

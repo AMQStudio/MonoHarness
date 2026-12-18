@@ -17,6 +17,7 @@ import type {
 import { contributionVisibilityKey, type ContributionSurface } from "./api/types";
 import { detectLocale, DICTS } from "./i18n";
 import { MAX_ATTACHMENT_BYTES, appendReasoningChunk, dedupeMediaItems, extractUsageResetLabel, isUsageWindowExceeded, isArtifactPresentation, mediaFilePath, normalizeMediaPresentation, sortArtifactsPinnedFirst, sortSessionsRecentFirst } from "./lib/utils";
+import { committedTurnText, isTurnWaiting, upsertTurnPart } from "./lib/turnParts";
 
 /** All contribution surfaces (hide/show toggler + client-side filter). */
 export const CONTRIBUTION_SURFACES: ContributionSurface[] = [
@@ -385,6 +386,17 @@ function appendTextToSteps(m: StepSeedSource, text: string): TurnStepInfo[] | un
   return steps;
 }
 
+/** Merges ordered-turn reasoning safely: replay sends the full text, live sends chunks. */
+export function mergeOrderedReasoning(existing: string | undefined, incoming: string): string {
+  const prev = existing ?? "";
+  if (!incoming) return prev;
+  if (!prev) return incoming;
+  if (incoming === prev) return prev;
+  if (incoming.startsWith(prev)) return incoming;
+  if (prev.endsWith(incoming)) return prev;
+  return appendReasoningChunk(prev, incoming);
+}
+
 function usageWindowFriendlyMessage(locale: "en" | "id", parts: readonly (string | number | undefined | null)[]): string | null {
   if (!isUsageWindowExceeded(parts)) return null;
   const dict = DICTS[locale];
@@ -507,6 +519,7 @@ async function consumeChatStream(
   set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
   get: () => State,
   startedMs = Date.now(),
+  reattachAttempts = 2,
 ) {
   const controller = new AbortController();
   activeAbortController = controller;
@@ -540,27 +553,47 @@ async function consumeChatStream(
   let sawContent = false;
   let sawText = false;
   let committedText = getAssistantMsg()?.text ?? "";
+  let retryFallbackText = "";
   let needsSegmentSeparator = false;
   let sawSoulMutation = false;
-  // Token pacer: coalesce bursty SSE delta/reasoning chunks into patches at
-  // most every 50ms so long answers stream smoothly instead of in bursts.
+  let orderedTurnId = getAssistantMsg()?.parts ? getAssistantMsg()?.turn_id : undefined;
+  let terminal = false;
+  let parkedExit = false;
+  // Token pacer: coalesce bursty SSE delta/reasoning chunks and reveal them on
+  // requestAnimationFrame boundaries (16ms timer fallback) with progressive
+  // slicing so large bursts flow smoothly rather than popping in chunks.
   let bufferedText = "";
   let bufferedReasoning = "";
-  let lastFlushMs = startedMs;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
-  const flushText = () => {
+  let flushRafId: number | null = null;
+  const cancelScheduledFlush = () => {
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-    if (!bufferedText && !bufferedReasoning) return;
-    const textPart = bufferedText;
-    const reasoningPart = bufferedReasoning;
+    if (flushRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(flushRafId);
+      flushRafId = null;
+    }
+  };
+  const takeStreamSlice = (buf: string): [string, string] => {
+    if (buf.length <= 24) return [buf, ""];
+    let cut = Math.min(buf.length, Math.max(12, Math.ceil(buf.length / 4)));
+    // Snap forward slightly to whitespace so words stay intact during reveal.
+    const nextSpace = buf.indexOf(" ", cut);
+    if (nextSpace > cut && nextSpace - cut <= 8) {
+      cut = nextSpace + 1;
+    }
+    return [buf.slice(0, cut), buf.slice(cut)];
+  };
+  const commitBufferParts = (textPart: string, reasoningPart: string) => {
+    if (!textPart && !reasoningPart) return;
     const shouldSeparate = needsSegmentSeparator && Boolean(textPart);
     if (textPart) {
       sawText = true;
       needsSegmentSeparator = false;
     }
-    bufferedText = "";
-    bufferedReasoning = "";
     patchAssistant((m) => {
+      if (m.parts) {
+        return textPart ? { preview_text: (m.preview_text ?? "") + textPart } : {};
+      }
       const withReasoningSteps = reasoningPart ? appendReasoningToSteps(m, reasoningPart) : undefined;
       const stepSource: StepSeedSource = withReasoningSteps
         ? { ...m, steps: withReasoningSteps }
@@ -573,20 +606,62 @@ async function consumeChatStream(
       };
     });
   };
+  const flushText = () => {
+    cancelScheduledFlush();
+    if (!bufferedText && !bufferedReasoning) return;
+    const textPart = bufferedText;
+    const reasoningPart = bufferedReasoning;
+    bufferedText = "";
+    bufferedReasoning = "";
+    commitBufferParts(textPart, reasoningPart);
+  };
+  const scheduleFrameFlush = () => {
+    if (flushTimer !== null || flushRafId !== null) return;
+    const runSlice = () => {
+      flushTimer = null;
+      flushRafId = null;
+      if (!bufferedText && !bufferedReasoning) return;
+      const [textPart, restText] = takeStreamSlice(bufferedText);
+      const [reasoningPart, restReasoning] = takeStreamSlice(bufferedReasoning);
+      bufferedText = restText;
+      bufferedReasoning = restReasoning;
+      commitBufferParts(textPart, reasoningPart);
+      if (bufferedText || bufferedReasoning) {
+        scheduleFrameFlush();
+      }
+    };
+    const canUseRaf =
+      typeof requestAnimationFrame === "function" &&
+      (typeof document === "undefined" || !document.hidden);
+    if (canUseRaf) {
+      flushRafId = requestAnimationFrame(runSlice);
+    } else {
+      flushTimer = setTimeout(runSlice, 16);
+    }
+  };
   const bufferText = (kind: "text" | "reasoning", value: string) => {
+    if (!value) return;
     if (kind === "text") bufferedText += value;
     else bufferedReasoning = appendReasoningChunk(bufferedReasoning, value);
-    const now = Date.now();
-    if (now - lastFlushMs >= 50) {
-      lastFlushMs = now;
-      flushText();
-    } else if (!flushTimer) {
-      flushTimer = setTimeout(() => {
-        flushTimer = null;
-        lastFlushMs = Date.now();
-        flushText();
-      }, Math.max(0, 50 - (now - lastFlushMs)));
+    scheduleFrameFlush();
+  };
+  const restoreRetryFallbackIfNeeded = () => {
+    if (orderedTurnId || receivedError || !retryFallbackText) return;
+    const cur = getAssistantMsg();
+    if (!cur || cur.error) return;
+    const isMissingDraft =
+      !cur.text.trim() ||
+      (cur.text.length <= committedText.length && retryFallbackText.length > committedText.length);
+    if (isMissingDraft) {
+      const restored = dedupePreambleParagraphs(retryFallbackText);
+      const deltaRemainder = restored.slice(committedText.length);
+      sawText = Boolean(restored);
+      patchAssistant((m) => ({
+        text: restored,
+        ...(deltaRemainder ? { steps: appendTextToSteps(m, deltaRemainder) } : {}),
+      }));
     }
+    retryFallbackText = "";
   };
   try {
     for await (const ev of streamFactory(controller.signal)) {
@@ -598,6 +673,7 @@ async function consumeChatStream(
         sawContent = true;
         flushText();
         committedText = getAssistantMsg()?.text ?? committedText;
+        retryFallbackText = "";
         if (sawText) needsSegmentSeparator = true;
         const rawTc = (rawEv.tool_call && typeof rawEv.tool_call === "object" ? rawEv.tool_call : rawEv) as Record<string, unknown>;
         const tc: ToolCallInfo = {
@@ -646,13 +722,82 @@ async function consumeChatStream(
         if (alertText) get().toast("info", alertText.slice(0, 120));
         continue;
       }
-      if (ev.type === "delta") { sawContent = true; bufferText("text", ev.text); }
-      else if (ev.type === "reasoning") { sawContent = true; bufferText("reasoning", ev.text); }
+      if (ev.type === "turn_started" || ev.type === "turn_part") {
+        if (orderedTurnId && orderedTurnId !== ev.turn_id) continue;
+        orderedTurnId = ev.turn_id;
+        if (ev.type === "turn_started") {
+          patchAssistant((m) => ({ turn_id: ev.turn_id, parts: m.parts ?? [] }));
+          continue;
+        }
+        sawContent = true;
+        const part = ev.part;
+        if (part.kind === "speech") {
+          cancelScheduledFlush();
+          bufferedText = "";
+        } else {
+          flushText();
+        }
+        patchAssistant((m) => {
+          const parts = upsertTurnPart(m.parts ?? [], part);
+          return {
+            turn_id: ev.turn_id,
+            parts,
+            text: committedTurnText(parts),
+            ...(part.kind === "speech" ? { preview_text: undefined } : {}),
+          };
+        });
+        if (part.kind === "approval" && (part.status === "pending" || part.status === "awaiting_approval")) {
+          void get().loadApprovals();
+        }
+        if (part.kind === "artifact") void get().loadArtifacts();
+      }
+      else if (ev.type === "delta") {
+        sawContent = true;
+        if (ev.text) retryFallbackText = "";
+        bufferText("text", ev.text);
+      }
+      else if (ev.type === "reasoning") {
+        if (orderedTurnId) {
+          if (ev.text) {
+            sawContent = true;
+            patchAssistant((m) => ({ reasoning: mergeOrderedReasoning(m.reasoning, ev.text) }));
+          }
+        } else {
+          sawContent = true;
+          bufferText("reasoning", ev.text);
+        }
+      }
       else if (ev.type === "phase") {
+        if (orderedTurnId) {
+          if (ev.phase === "retry") {
+            cancelScheduledFlush();
+            bufferedText = "";
+            patchAssistant({ preview_text: undefined });
+          } else {
+            flushText();
+          }
+          patchAssistant((m) => ({
+            phase: ev.phase,
+            phase_tool: ev.tool_name,
+            phase_attempt: ev.attempt,
+            waiting_since: isTurnWaiting(ev.phase) ? (m.waiting_since ?? new Date().toISOString()) : undefined,
+          }));
+          continue;
+        }
         if (ev.phase === "retry") {
           // Discard un-committed preamble/draft text from a failed attempt so
-          // repair-retries never stack duplicate preambles in the bubble.
-          if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+          // repair-retries never stack duplicate preambles in the bubble, while
+          // keeping a fallback copy in case a continuation retry falls back to
+          // attempt 1 without re-emitting deltas.
+          const currentDraftText = appendTurnText(
+            getAssistantMsg()?.text ?? "",
+            bufferedText,
+            needsSegmentSeparator && Boolean(bufferedText),
+          );
+          if (!retryFallbackText && currentDraftText.length > committedText.length) {
+            retryFallbackText = currentDraftText;
+          }
+          cancelScheduledFlush();
           bufferedText = "";
           bufferedReasoning = "";
           sawText = Boolean(committedText);
@@ -701,6 +846,7 @@ async function consumeChatStream(
         sawContent = true;
         flushText();
         committedText = getAssistantMsg()?.text ?? committedText;
+        retryFallbackText = "";
         if (sawText) needsSegmentSeparator = true;
         patchAssistant((m) => ({
           phase: "tool_call",
@@ -713,6 +859,7 @@ async function consumeChatStream(
         sawContent = true;
         flushText();
         committedText = getAssistantMsg()?.text ?? committedText;
+        retryFallbackText = "";
         if (sawText) needsSegmentSeparator = true;
         const lowerName = ev.tool_call.name.toLowerCase();
         if (!ev.tool_call.is_error) {
@@ -816,9 +963,10 @@ async function consumeChatStream(
           const nextQ = ev.question;
           return {
             phase: "waiting_for_question",
-            questions: existing.some((q) => q.id === nextQ.id)
+            ...(m.parts ? {} : { questions: existing.some((q) => q.id === nextQ.id)
               ? existing.map((q) => (q.id === nextQ.id ? { ...q, ...nextQ } : q))
-              : [...existing, nextQ],
+              : [...existing, nextQ] }),
+            ...(m.parts ? patchQuestionEverywhere(m, nextQ.id, nextQ) : {}),
           };
         });
       }
@@ -830,19 +978,16 @@ async function consumeChatStream(
           phase_tool: undefined,
           phase_attempt: undefined,
           phase_detail: undefined,
-          questions: (m.questions ?? []).map((q) =>
-            q.id === ev.question_id
-              ? {
-                  ...q,
-                  answered: !ev.dismissed,
-                  dismissed: Boolean(ev.dismissed),
-                  ...(ev.answers ? { answers: ev.answers } : {}),
-                }
-              : q,
-          ),
+          waiting_since: undefined,
+          ...patchQuestionEverywhere(m, ev.question_id, {
+            answered: !ev.dismissed,
+            dismissed: Boolean(ev.dismissed),
+            ...(ev.answers ? { answers: ev.answers } : {}),
+          }),
         }));
       }
       else if (ev.type === "media") {
+        if (orderedTurnId) continue;
         sawContent = true;
         flushText();
         if (sawText) needsSegmentSeparator = true;
@@ -877,8 +1022,32 @@ async function consumeChatStream(
       }
       else if (ev.type === "turn_exit") {
         flushText();
+        restoreRetryFallbackIfNeeded();
+        if (orderedTurnId && (isTurnWaiting(ev.exit_reason) || ev.exit_reason.startsWith("awaiting_"))) {
+          const phase = ev.exit_reason === "awaiting_approval" ? "approval_wait" : ev.exit_reason;
+          parkedExit = true;
+          patchAssistant({
+            phase,
+            waiting_since: new Date().toISOString(),
+            pending: false,
+            preview_text: undefined,
+            exit_reason: ev.exit_reason,
+            ...(ev.exit_reason === "awaiting_approval" ? { approval_state: "awaiting_approval" as const } : {}),
+          });
+          set((s) => {
+            const nextProc = { ...s.processingPlaces };
+            delete nextProc[place];
+            return { ...streamingPatchFor(s, place, false), processingPlaces: nextProc };
+          });
+          if (ev.exit_reason === "awaiting_approval") {
+            void get().loadApprovals();
+          }
+          continue;
+        }
+        terminal = true;
         patchAssistant((m) => ({
-          text: dedupePreambleParagraphs(m.text),
+          text: m.parts ? committedTurnText(m.parts) : dedupePreambleParagraphs(m.text),
+          preview_text: undefined,
           exit_reason: ev.exit_reason,
           pending: false,
           phase: undefined,
@@ -928,9 +1097,12 @@ async function consumeChatStream(
         });
         get().toast("err", friendly);
       } else if (ev.type === "done") {
+        terminal = true;
         flushText();
+        restoreRetryFallbackIfNeeded();
         patchAssistant((m) => ({
-          text: dedupePreambleParagraphs(m.text),
+          text: m.parts ? committedTurnText(m.parts) : dedupePreambleParagraphs(m.text),
+          preview_text: undefined,
           pending: false,
           phase: undefined,
           phase_tool: undefined,
@@ -942,7 +1114,7 @@ async function consumeChatStream(
       }
     }
   } catch (e) {
-    if (!controller.signal.aborted || !(userCancelledStream || cancelledPlaces.has(place))) {
+    if (!orderedTurnId && (!controller.signal.aborted || !(userCancelledStream || cancelledPlaces.has(place)))) {
       const raw = e instanceof Error ? e.message : "Stream failed";
       const usageFriendly = usageWindowFriendlyMessage(get().resolvedLocale, [raw]);
       const friendly = usageFriendly ?? DICTS[get().resolvedLocale].errorGeneric;
@@ -960,13 +1132,15 @@ async function consumeChatStream(
       get().toast("err", friendly);
     }
   } finally {
-    if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+    cancelScheduledFlush();
     const cancelledByUser = controller.signal.aborted && (userCancelledStream || cancelledPlaces.has(place));
     flushText();
+    if (!cancelledByUser) restoreRetryFallbackIfNeeded();
     const msg = getAssistantMsg();
+    const reconnecting = Boolean(orderedTurnId && !terminal && !cancelledByUser && !receivedError && !parkedExit);
     if (
       !cancelledByUser &&
-      !receivedError &&
+      !receivedError && !orderedTurnId &&
       msg &&
       !msg.text.trim() &&
       !(msg.tool_calls?.length) &&
@@ -991,20 +1165,23 @@ async function consumeChatStream(
     }
     const finished = new Date();
     const finishedMs = finished.getTime();
-    recentlyFinishedStreamAt.set(place, finishedMs);
-    patchAssistant((m) => ({
-      text: dedupePreambleParagraphs(m.text),
-      pending: false,
-      phase: undefined,
-      phase_tool: undefined,
-      phase_attempt: undefined,
-      phase_detail: undefined,
-      finished_at: finished.toISOString(),
-      duration_ms: Math.max(0, finishedMs - startedMs),
-      ...(!m.steps?.length && (m.reasoning || m.tool_calls?.length)
-        ? { steps: seedTurnSteps(m) }
-        : {}),
-    }));
+    if (!reconnecting && !parkedExit) recentlyFinishedStreamAt.set(place, finishedMs);
+    if (!parkedExit) {
+      patchAssistant((m) => reconnecting ? { preview_text: undefined } : ({
+        text: m.parts ? committedTurnText(m.parts) : dedupePreambleParagraphs(m.text),
+        preview_text: undefined,
+        pending: false,
+        phase: undefined,
+        phase_tool: undefined,
+        phase_attempt: undefined,
+        phase_detail: undefined,
+        finished_at: finished.toISOString(),
+        duration_ms: Math.max(0, finishedMs - startedMs),
+        ...(!m.steps?.length && (m.reasoning || m.tool_calls?.length)
+          ? { steps: seedTurnSteps(m) }
+          : {}),
+      }));
+    }
     set((s) => {
       const sessionsBySoul = { ...s.sessionsBySoul };
       for (const k of Object.keys(sessionsBySoul)) {
@@ -1017,7 +1194,7 @@ async function consumeChatStream(
         }
       }
       const nextProcessing = { ...s.processingPlaces };
-      delete nextProcessing[place];
+      if (!reconnecting) delete nextProcessing[place];
       const nextStreaming = { ...s.streamingByPlace };
       delete nextStreaming[place];
       return {
@@ -1025,7 +1202,7 @@ async function consumeChatStream(
         isStreaming: Boolean(s.activePlace && nextStreaming[s.activePlace]),
         processingPlaces: nextProcessing,
         sessionsBySoul,
-        ...(s.activePlace !== place && !cancelledByUser
+        ...(s.activePlace !== place && !cancelledByUser && !reconnecting && !parkedExit
           ? { unreadPlaces: { ...s.unreadPlaces, [place]: (s.unreadPlaces[place] ?? 0) + 1 } }
           : {}),
       };
@@ -1038,12 +1215,26 @@ async function consumeChatStream(
       activeAbortController = null;
       userCancelledStream = false;
     }
+    if (reconnecting && orderedTurnId && reattachAttempts > 0) {
+      const turnId = orderedTurnId;
+      window.setTimeout(() => {
+        if (get().activePlace !== place || selectIsPlaceStreaming(get(), place)) return;
+        void api.getActiveTurns().then((turns) => {
+          const turn = turns.find((candidate) => candidate.turn_id === turnId && candidate.place === place);
+          if (turn) {
+            void reattachActiveTurn(turn, set, get, reattachAttempts - 1);
+          } else {
+            void get().selectSession(place);
+          }
+        }).catch(() => undefined);
+      }, 500);
+    }
     if (!cancelledByUser && sawSoulMutation) {
       void get().loadSoulsAndSessions();
     }
     if (
       !cancelledByUser &&
-      !receivedError &&
+      !receivedError && !reconnecting &&
       msg?.text.trim() &&
       typeof document !== "undefined" &&
       document.hidden
@@ -1142,10 +1333,22 @@ function extractMediaFromToolPayload(payload: unknown): MediaDeliveryItem[] {
     }));
 }
 
+/** Applies a patch to a question in both legacy `questions` and ordered `question` parts. */
+function patchQuestionEverywhere(m: UiMessage, questionId: string, patch: Partial<TurnQuestionItem>): Partial<UiMessage> {
+  return {
+    questions: (m.questions ?? []).map((q) => (q.id === questionId ? { ...q, ...patch } : q)),
+    ...(m.parts
+      ? { parts: m.parts.map((p) => (p.kind === "question" && p.question.id === questionId ? { ...p, question: { ...p.question, ...patch } } : p)) }
+      : {}),
+  };
+}
+
 async function reattachActiveTurn(
   turn: ActiveTurn,
   set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
   get: () => State,
+  reattachAttempts = 2,
+  forceResume = false,
 ) {
   if (typeof api.streamTurn !== "function" || selectIsPlaceStreaming(get(), turn.place)) return;
   let skipped = false;
@@ -1156,6 +1359,25 @@ async function reattachActiveTurn(
       return {};
     }
     const placeMsgs = messagesForPlace(s, turn.place);
+    const original = placeMsgs.find((m) => m.role === "assistant" && m.turn_id === turn.turn_id);
+    if (original) {
+      assistantId = original.id;
+      const resumed = {
+        ...original,
+        pending: true,
+        waiting_since: isTurnWaiting(turn.phase?.phase) ? original.waiting_since : undefined,
+        phase: turn.phase?.phase ?? original.phase ?? "waiting_model",
+        phase_tool: turn.phase?.tool_name,
+        phase_attempt: turn.phase?.attempt,
+        exit_reason: undefined,
+        approval_state: undefined,
+      };
+      placeAssistantCache.set(turn.place, resumed);
+      return {
+        ...patchPlaceMessagesState(s, turn.place, (messages) => messages.map((m) => m.id === assistantId ? resumed : m)),
+        ...streamingPatchFor(s, turn.place, true),
+      };
+    }
     let lastUserIdx = -1;
     let lastAssistantIdx = -1;
     for (let i = 0; i < placeMsgs.length; i += 1) {
@@ -1163,7 +1385,10 @@ async function reattachActiveTurn(
       else if (placeMsgs[i].role === "assistant") lastAssistantIdx = i;
     }
     const tailAssistant = lastAssistantIdx > lastUserIdx ? placeMsgs[lastAssistantIdx] : null;
+    // A resumed (post-answer/approval) turn is known to be running: a hydrated
+    // text-only tail must be replaced by the live ordered bubble, not skip it.
     if (
+      !forceResume &&
       tailAssistant &&
       !tailAssistant.pending &&
       tailAssistant.exit_reason !== "awaiting_approval" &&
@@ -1174,9 +1399,10 @@ async function reattachActiveTurn(
     }
     // Reuse a live pending bubble (preserving its trace/steps) instead of
     // discarding it and minting a second assistant bubble (#8/#15).
-    const pendingTail = tailAssistant && tailAssistant.pending ? tailAssistant : null;
+    const pendingTail = tailAssistant?.pending && !tailAssistant.turn_id ? tailAssistant : null;
     if (pendingTail) assistantId = pendingTail.id;
-    const filtered = placeMsgs.filter((m) => m.id !== assistantId && !m.pending);
+    else if (forceResume && tailAssistant && !tailAssistant.turn_id) assistantId = tailAssistant.id;
+    const filtered = placeMsgs.filter((m) => m.id !== assistantId);
     const nextAssistant: UiMessage = pendingTail
       ? {
           ...pendingTail,
@@ -1215,7 +1441,37 @@ async function reattachActiveTurn(
     set,
     get,
     turn.started_at_ms || Date.now(),
+    reattachAttempts,
   );
+}
+
+function isActiveTurn(turn: ActiveTurn): boolean {
+  return turn.status === "running" || isTurnWaiting(turn.status);
+}
+
+/** Reattaches the same turn after a parked approval/question/background resumes. */
+function attachFollowUpToTurn(
+  turnId: string | undefined,
+  place: string | undefined,
+  set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
+  get: () => State,
+) {
+  if (!place || get().activePlace !== place || typeof api.getActiveTurns !== "function") return;
+  const attach = async (): Promise<boolean> => {
+    if (selectIsPlaceStreaming(get(), place) || get().activePlace !== place) return false;
+    const turns = await api.getActiveTurns().catch(() => [] as ActiveTurn[]);
+    const running = turns.find((t) => t.place === place && (turnId ? t.turn_id === turnId : isActiveTurn(t)));
+    if (running && !selectIsPlaceStreaming(get(), place) && get().activePlace === place) {
+      void reattachActiveTurn(running, set, get, 2, true);
+      return true;
+    }
+    return false;
+  };
+  void attach().then((attached) => {
+    if (!attached) {
+      window.setTimeout(() => { void attach().then((retry) => { if (!retry) window.setTimeout(() => { void attach(); }, 300); }); }, 150);
+    }
+  });
 }
 let toastCounter = 0;
 
@@ -1568,7 +1824,7 @@ export const useStore = create<State>((set, get) => ({
       typeof api.getActiveTurns === "function" ? api.getActiveTurns() : Promise.resolve([] as ActiveTurn[]),
     ]);
     if (activeTurnsRes.status === "fulfilled") {
-      const running = activeTurnsRes.value.filter((t) => t.status === "running");
+      const running = activeTurnsRes.value.filter(isActiveTurn);
       if (running.length > 0) {
         set((s) => {
           const nextProc = { ...s.processingPlaces };
@@ -1608,13 +1864,25 @@ export const useStore = create<State>((set, get) => ({
         const isTurnStart = evType === "turn.started" || evType === "turn_started" || evType === "chat.started";
         const isTurnDone = evType === "turn.completed" || evType === "chat.completed" || evType === "reply" || evType === "action";
         const isPromise = evType.includes("promise") || evType.includes("schedule") || evType.includes("reminder");
-        if (isTurnStart) {
+        if (evType === "turn.resumed") {
+          const resumedTurnId = typeof ev.turn_id === "string" ? ev.turn_id : undefined;
+          if (get().activePlace === evPlace && !selectIsPlaceStreaming(get(), evPlace) && typeof api.getActiveTurns === "function") {
+            void api.getActiveTurns().then((turns) => {
+              const running = turns.find((t) => isActiveTurn(t) && t.place === evPlace &&
+                (!resumedTurnId || t.turn_id === resumedTurnId));
+              if (running && get().activePlace === evPlace && !selectIsPlaceStreaming(get(), evPlace)) {
+                void reattachActiveTurn(running, set, get, 2, true);
+              }
+            }).catch(() => undefined);
+          }
+        } else if (isTurnStart) {
           const lastFinished = recentlyFinishedStreamAt.get(evPlace) ?? 0;
           if (Date.now() - lastFinished > 2000) {
             set((s) => ({ processingPlaces: { ...s.processingPlaces, [evPlace]: true } }));
             if (get().activePlace === evPlace && !selectIsPlaceStreaming(get(), evPlace) && typeof api.getActiveTurns === "function") {
               void api.getActiveTurns().then((turns) => {
-                const running = turns.find((t) => t.status === "running" && t.place === evPlace);
+                const running = turns.find((t) => isActiveTurn(t) && t.place === evPlace &&
+                  (typeof ev.turn_id !== "string" || t.turn_id === ev.turn_id));
                 if (running && get().activePlace === evPlace && !selectIsPlaceStreaming(get(), evPlace)) {
                   void reattachActiveTurn(running, set, get);
                 }
@@ -1853,7 +2121,7 @@ export const useStore = create<State>((set, get) => ({
         if (lastAsstIdx >= 0) {
           const pos = hydrated.length - 1 - lastAsstIdx;
           hydrated = hydrated.map((m, idx) => {
-            if (idx !== pos) return m;
+            if (idx !== pos || m.parts) return m;
             const existing = m.questions ?? [];
             const missing = openQuestions.filter((oq) => !existing.some((eq) => eq.id === oq.id));
             return missing.length > 0 ? { ...m, questions: [...existing, ...missing] } : m;
@@ -1868,11 +2136,14 @@ export const useStore = create<State>((set, get) => ({
       const livePrecedingUser = livePendingIdx >= 0
         ? livePlaceMsgs[livePlaceMsgs.length - 2 - livePendingIdx]
         : undefined;
-      let finalMessages = hydrated;
+      const liveMatch = livePending?.turn_id ? hydrated.find((m) => m.turn_id === livePending.turn_id) : undefined;
+      let finalMessages = liveMatch && livePending && selectIsPlaceStreaming(get(), place)
+        ? hydrated.map((m) => m === liveMatch ? livePending : m)
+        : hydrated;
       if (
         livePending &&
         selectIsPlaceStreaming(get(), place) &&
-        !hydrated.some((m) => m.id === livePending.id) &&
+        !liveMatch && !hydrated.some((m) => m.id === livePending.id) &&
         !hydrated.some((m) => m.role === "assistant" && m.pending)
       ) {
         const prefix =
@@ -1898,7 +2169,7 @@ export const useStore = create<State>((set, get) => ({
       if (get().activePlace === place) {
         if (get().processingPlaces[place] && !selectIsPlaceStreaming(get(), place) && typeof api.getActiveTurns === "function") {
           void api.getActiveTurns().then((turns) => {
-            const running = turns.find((t) => t.status === "running" && t.place === place);
+            const running = turns.find((t) => isActiveTurn(t) && t.place === place);
             if (!running) {
               set((s) => {
                 if (!s.processingPlaces[place]) return {};
@@ -2321,16 +2592,23 @@ export const useStore = create<State>((set, get) => ({
   },
   resolveApproval: async (id, decision) => {
     const approval = get().approvals.find((a) => a.id === id);
-    const targetPlace = approval?.places?.find((p) => p === get().activePlace) ?? approval?.places?.[0] ?? get().activePlace;
+    const approvalPlace = approval?.places?.find((p) => p === get().activePlace) ?? approval?.places?.[0] ?? get().activePlace;
     try {
-      await api.resolveApproval(id, decision);
+      const resolution = await api.resolveApproval(id, decision);
+      const targetPlace = resolution?.place ?? approvalPlace ?? undefined;
       set((s) => {
         const updateApproval = (msgs: UiMessage[]) =>
-          msgs.map((m) =>
-            m.role === "assistant" && (m.approval_state === "awaiting_approval" || m.exit_reason === "awaiting_approval")
+          msgs.map((m) => {
+            if (m.parts) {
+              return {
+                ...m,
+                parts: m.parts.map((part) => part.kind === "approval" && part.action_id === id ? { ...part, status: decision } : part),
+              };
+            }
+            return m.role === "assistant" && (m.approval_state === "awaiting_approval" || m.exit_reason === "awaiting_approval")
               ? { ...m, approval_state: decision }
-              : m,
-          );
+              : m;
+          });
         return {
           approvals: s.approvals.map((a) => (a.id === id ? { ...a, status: decision } : a)),
           // Resolved trace badge flips Awaiting → Approved/Denied in place (#25b).
@@ -2341,22 +2619,8 @@ export const useStore = create<State>((set, get) => ({
       });
       void get().loadApprovals();
       void api.getStatus().then((s) => set({ status: s })).catch(() => undefined);
-      if (decision === "approved" && targetPlace && targetPlace === get().activePlace && typeof api.getActiveTurns === "function") {
-        const attachFollowUp = async () => {
-          if (selectIsPlaceStreaming(get(), targetPlace) || get().activePlace !== targetPlace) return false;
-          const turns = await api.getActiveTurns().catch(() => [] as ActiveTurn[]);
-          const running = turns.find((t) => t.status === "running" && t.place === targetPlace);
-          if (running && !selectIsPlaceStreaming(get(), targetPlace) && get().activePlace === targetPlace) {
-            void reattachActiveTurn(running, set, get);
-            return true;
-          }
-          return false;
-        };
-        void attachFollowUp().then((attached) => {
-          if (!attached) {
-            window.setTimeout(() => { void attachFollowUp(); }, 150);
-          }
-        });
+      if (resolution?.turn_id || decision === "approved") {
+        attachFollowUpToTurn(resolution?.turn_id, targetPlace, set, get);
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Resolve failed";
@@ -2378,7 +2642,8 @@ export const useStore = create<State>((set, get) => ({
   },
   replyQuestion: async (messageId, questionId, answers) => {
     try {
-      await api.replyQuestion(questionId, answers);
+      const resolution = await api.replyQuestion(questionId, answers);
+      let ownerPlace: string | null = null;
       set((s) => {
         const updateQ = (msgs: UiMessage[]) =>
           msgs.map((m) =>
@@ -2387,23 +2652,27 @@ export const useStore = create<State>((set, get) => ({
               : {
                   ...m,
                   ...(m.phase === "waiting_for_question" ? { phase: "waiting_model" } : {}),
-                  questions: (m.questions ?? []).map((q) =>
-                    q.id === questionId ? { ...q, answered: true, dismissed: false, answers } : q,
-                  ),
+                  ...patchQuestionEverywhere(m, questionId, { answered: true, dismissed: false, answers }),
                 },
           );
-        const ownerPlace =
+        ownerPlace =
           (s.activePlace && messagesForPlace(s, s.activePlace).some((m) => m.id === messageId) ? s.activePlace : null) ??
-          Object.keys(s.messagesByPlace).find((p) => s.messagesByPlace[p].some((m) => m.id === messageId));
+          Object.keys(s.messagesByPlace).find((p) => s.messagesByPlace[p].some((m) => m.id === messageId)) ??
+          null;
         return ownerPlace ? patchPlaceMessagesState(s, ownerPlace, updateQ) : { messages: updateQ(s.messages) };
       });
+      const place = resolution?.place ?? ownerPlace ?? undefined;
+      if (resolution?.turn_id || place) {
+        attachFollowUpToTurn(resolution?.turn_id, place, set, get);
+      }
     } catch (e) {
       get().toast("err", e instanceof Error ? e.message : "Failed to submit answer");
     }
   },
   dismissQuestion: async (messageId, questionId) => {
     try {
-      await api.dismissQuestion(questionId);
+      const resolution = await api.dismissQuestion(questionId);
+      let ownerPlace: string | null = null;
       set((s) => {
         const updateQ = (msgs: UiMessage[]) =>
           msgs.map((m) =>
@@ -2412,16 +2681,19 @@ export const useStore = create<State>((set, get) => ({
               : {
                   ...m,
                   ...(m.phase === "waiting_for_question" ? { phase: "waiting_model" } : {}),
-                  questions: (m.questions ?? []).map((q) =>
-                    q.id === questionId ? { ...q, answered: false, dismissed: true } : q,
-                  ),
+                  ...patchQuestionEverywhere(m, questionId, { answered: false, dismissed: true }),
                 },
           );
-        const ownerPlace =
+        ownerPlace =
           (s.activePlace && messagesForPlace(s, s.activePlace).some((m) => m.id === messageId) ? s.activePlace : null) ??
-          Object.keys(s.messagesByPlace).find((p) => s.messagesByPlace[p].some((m) => m.id === messageId));
+          Object.keys(s.messagesByPlace).find((p) => s.messagesByPlace[p].some((m) => m.id === messageId)) ??
+          null;
         return ownerPlace ? patchPlaceMessagesState(s, ownerPlace, updateQ) : { messages: updateQ(s.messages) };
       });
+      const place = resolution?.place ?? ownerPlace ?? undefined;
+      if (resolution?.turn_id || place) {
+        attachFollowUpToTurn(resolution?.turn_id, place, set, get);
+      }
     } catch (e) {
       get().toast("err", e instanceof Error ? e.message : "Failed to skip question");
     }

@@ -52,6 +52,8 @@ discovery = "models_list"
 default_model = ""
 docs_url = ""
 seed_models = []
+send_reasoning_body = true
+omit_output_limit_for_reasoning = true
 
 [[provider]]
 id = "groq"

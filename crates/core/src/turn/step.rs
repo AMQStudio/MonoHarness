@@ -66,6 +66,9 @@ pub(crate) fn execute_turn<S: Store>(
             now,
             doors,
         ),
+        Input::CancelTurn { correlation_id } => {
+            super::logical::cancel_turn(core, &correlation_id, now)
+        }
         Input::ModelResult { request_id, acts } => {
             super::actions::handle_model_result_input(core, request_id, acts, now, doors)
         }
