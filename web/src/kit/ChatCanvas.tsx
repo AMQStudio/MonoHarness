@@ -37,6 +37,7 @@ import { APPROVAL_PRESETS, detectPreset, type ApprovalPreset } from "./approvalM
 import { useConfig } from "./useConfig";
 import { useDictation } from "./useDictation";
 import { Button } from "./ui/button";
+import { Popover } from "./ui/popover";
 import { Skeleton } from "./ui/skeleton";
 
 function useT() {
@@ -226,25 +227,28 @@ function ApprovalModeSelect({
   }
 
   return (
-    <div className="relative inline-flex items-center">
-      <button
-        type="button"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={`${t.approvalModeTitle}: ${labels[activePreset]}`}
-        title={t.approvalModeTitle}
-        onClick={() => onOpenChange(!open)}
-        className={cn(focusRing, COMPOSER_META_BUTTON, "gap-1 rounded-full border border-border px-2.5")}
+    <div className="inline-flex items-center">
+      <Popover
+        open={open}
+        onOpenChange={onOpenChange}
+        side="top"
+        align="end"
+        sideOffset={4}
+        aria-label={t.approvalModeTitle}
+        className="mono-pop-in z-50 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-1 shadow-xl"
+        trigger={
+          <button
+            type="button"
+            aria-haspopup="menu"
+            aria-label={`${t.approvalModeTitle}: ${labels[activePreset]}`}
+            title={t.approvalModeTitle}
+            className={cn(focusRing, COMPOSER_META_BUTTON, "gap-1 rounded-full border border-border px-2.5")}
+          >
+            {icons[activePreset]}
+            <span>{labels[activePreset]}</span>
+          </button>
+        }
       >
-        {icons[activePreset]}
-        <span>{labels[activePreset]}</span>
-      </button>
-      {open ? (
-        <div
-          role="menu"
-          aria-label={t.approvalModeTitle}
-          className="mono-pop-in absolute bottom-full right-0 z-50 mb-1 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-1 shadow-xl"
-        >
           {visible.map((id) => (
             <button
               key={id}
@@ -265,8 +269,7 @@ function ApprovalModeSelect({
               {activePreset === id ? <Check className="mt-0.5 size-3.5 shrink-0 text-accent" aria-hidden="true" /> : null}
             </button>
           ))}
-        </div>
-      ) : null}
+      </Popover>
     </div>
   );
 }
@@ -307,24 +310,27 @@ function EffortSelect({
   const currentLabel = labels[value] ?? value;
 
   return (
-    <div className="relative inline-flex items-center">
-      <button
-        type="button"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={`${t.effort}: ${currentLabel}`}
-        title={t.effort}
-        onClick={() => onOpenChange(!open)}
-        className={cn(focusRing, COMPOSER_META_BUTTON, "rounded-md px-1.5 text-mutedfg")}
+    <div className="inline-flex items-center">
+      <Popover
+        open={open}
+        onOpenChange={onOpenChange}
+        side="top"
+        align="end"
+        sideOffset={4}
+        aria-label={t.effort}
+        className="mono-pop-in thin-scroll z-50 max-h-72 w-64 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl"
+        trigger={
+          <button
+            type="button"
+            aria-haspopup="menu"
+            aria-label={`${t.effort}: ${currentLabel}`}
+            title={t.effort}
+            className={cn(focusRing, COMPOSER_META_BUTTON, "rounded-md px-1.5 text-mutedfg")}
+          >
+            {currentLabel}
+          </button>
+        }
       >
-        {currentLabel}
-      </button>
-      {open ? (
-        <div
-          role="menu"
-          aria-label={t.effort}
-          className="mono-pop-in thin-scroll absolute bottom-full right-0 z-50 mb-1 max-h-72 w-64 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl"
-        >
           {values.map((v) => {
             const selected = v === value;
             return (
@@ -352,8 +358,7 @@ function EffortSelect({
               </button>
             );
           })}
-        </div>
-      ) : null}
+      </Popover>
     </div>
   );
 }
@@ -424,22 +429,6 @@ function UserMessageActions({
   const { isCopied, copyToClipboard } = useCopyToClipboard();
   const mobile = useIsMobileViewport();
   const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [menuOpen]);
   const btn = "inline-flex size-7 items-center justify-center rounded-full text-mutedfg transition-colors hover:bg-surface2 hover:text-fg";
   const hasSecondary = Boolean(onShare || onFork);
   return (
@@ -481,25 +470,21 @@ function UserMessageActions({
           ) : null}
         </>
       ) : hasSecondary ? (
-        <div ref={menuRef} className="relative">
-          <button
-            type="button"
-            className={btn}
-            data-testid="user-toolbar-overflow"
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            aria-label={t.moreActions}
-            title={t.moreActions}
-            onClick={() => setMenuOpen((o) => !o)}
+        <div className="relative">
+          <Popover
+            open={menuOpen}
+            onOpenChange={setMenuOpen}
+            side="top"
+            align="end"
+            sideOffset={4}
+            data-testid="user-toolbar-overflow-menu"
+            className="z-30 min-w-[164px] rounded-xl border border-border bg-surface p-1 shadow-xl"
+            trigger={
+              <button type="button" className={btn} data-testid="user-toolbar-overflow" aria-haspopup="menu" aria-label={t.moreActions} title={t.moreActions}>
+                <MoreHorizontal className="size-3.5" aria-hidden="true" />
+              </button>
+            }
           >
-            <MoreHorizontal className="size-3.5" aria-hidden="true" />
-          </button>
-          {menuOpen ? (
-            <div
-              role="menu"
-              data-testid="user-toolbar-overflow-menu"
-              className="absolute right-0 bottom-full z-30 mb-1 min-w-[164px] rounded-xl border border-border bg-surface p-1 shadow-xl"
-            >
               {onShare ? (
                 <button
                   type="button"
@@ -525,8 +510,7 @@ function UserMessageActions({
                   <span>{t.forkFromHere}</span>
                 </button>
               ) : null}
-            </div>
-          ) : null}
+          </Popover>
         </div>
       ) : null}
     </div>
@@ -2270,20 +2254,20 @@ function ComposerInputArea({
       />
       <div className="flex items-center gap-1">
         <div className="relative shrink-0">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="btn-press"
-            aria-label={t.addMenu}
-            title={t.addMenu}
-            aria-haspopup="menu"
-            aria-expanded={plusOpen}
-            onClick={() => setOpenPopover(plusOpen ? null : "add")}
+          <Popover
+            open={plusOpen}
+            onOpenChange={(o) => setOpenPopover(o ? "add" : null)}
+            side="top"
+            align="start"
+            sideOffset={8}
+            data-testid="composer-plus-menu"
+            className="z-30 w-64 rounded-2xl border border-border bg-surface p-1.5 shadow-2xl"
+            trigger={
+              <Button variant="ghost" size="icon" className="btn-press" aria-label={t.addMenu} title={t.addMenu} aria-haspopup="menu">
+                <Plus className={cn("size-4 transition-transform duration-150", plusOpen && "rotate-45")} />
+              </Button>
+            }
           >
-            <Plus className={cn("size-4 transition-transform duration-150", plusOpen && "rotate-45")} />
-          </Button>
-          {plusOpen ? (
-            <div role="menu" data-testid="composer-plus-menu" className="absolute bottom-full left-0 z-30 mb-2 w-64 rounded-2xl border border-border bg-surface p-1.5 shadow-2xl">
               <button
                 type="button"
                 role="menuitem"
@@ -2346,8 +2330,7 @@ function ComposerInputArea({
                 <Settings className="size-4" aria-hidden="true" />
                 <span className="flex-1">{isManagedMode ? t.manageConnectors : t.managePlugins}</span>
               </button>
-            </div>
-          ) : null}
+          </Popover>
         </div>
         <div className="flex-1" />
         {dictation.supported && dictationEnabled && !isStreaming ? (
@@ -2724,20 +2707,6 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
   const api = useMonoApi();
 
-  useEffect(() => {
-    if (!openPopover) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (composerRootRef.current && !composerRootRef.current.contains(e.target as Node)) setOpenPopover(null);
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpenPopover(null); };
-    window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [openPopover]);
-
   const requestedProviderModelsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     const activeProviders = providers.filter((p) => p.enabled !== false && (p.current || p.configured || p.managed));
@@ -3103,19 +3072,19 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
               {activeSessionTitle ?? activeSoul?.name ?? "Mono"}
             </span>
             <div className="relative shrink-0">
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-haspopup="menu"
-                aria-expanded={titleMenuOpen}
-                aria-label={t.moreActions}
-                title={t.moreActions}
-                onClick={() => setTitleMenuOpen((v) => !v)}
+              <Popover
+                open={titleMenuOpen}
+                onOpenChange={setTitleMenuOpen}
+                side="bottom"
+                align="start"
+                sideOffset={4}
+                className="z-30 w-48 rounded-xl border border-border bg-surface p-1 shadow-xl"
+                trigger={
+                  <Button variant="ghost" size="icon-sm" aria-haspopup="menu" aria-label={t.moreActions} title={t.moreActions}>
+                    <MoreHorizontal className="size-4" />
+                  </Button>
+                }
               >
-                <MoreHorizontal className="size-4" />
-              </Button>
-              {titleMenuOpen ? (
-                <div role="menu" className="absolute left-0 top-full z-30 mt-1 w-48 rounded-xl border border-border bg-surface p-1 shadow-xl">
                   <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" onClick={() => { setTitleMenuOpen(false); startDraftSession(activeSoulId ?? undefined); }}>
                     <Plus className="size-3.5" aria-hidden="true" /> {t.newChat}
                   </button>
@@ -3138,8 +3107,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                       {t.deleteSession}
                     </button>
                   ) : null}
-                </div>
-              ) : null}
+              </Popover>
             </div>
             <span className="ml-auto flex shrink-0 items-center gap-2">
               {/* Online state lives once, in the sidebar footer; the header only speaks up when degraded (U14). */}
@@ -3157,27 +3125,30 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
               scheduleCount={activeSessionScheduleCount}
             />
             <div className="relative shrink-0">
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="btn-press shrink-0"
-                aria-label={t.togglePanel}
-                title={t.togglePanel}
-                aria-haspopup="menu"
-                aria-expanded={panelMenuOpen}
-                aria-pressed={artifactOpen}
-                data-testid="panel-picker-button"
-                onClick={() => setPanelMenuOpen((open) => !open)}
+              <Popover
+                open={panelMenuOpen}
+                onOpenChange={setPanelMenuOpen}
+                side="bottom"
+                align="end"
+                sideOffset={6}
+                aria-label={t.rightPanels}
+                data-testid="panel-picker-menu"
+                className="z-30 min-w-52 rounded-xl border border-border bg-surface p-1.5 shadow-lg"
+                trigger={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="btn-press shrink-0"
+                    aria-label={t.togglePanel}
+                    title={t.togglePanel}
+                    aria-haspopup="menu"
+                    aria-pressed={artifactOpen}
+                    data-testid="panel-picker-button"
+                  >
+                    <PanelRight className="size-4" />
+                  </Button>
+                }
               >
-                <PanelRight className="size-4" />
-              </Button>
-              {panelMenuOpen ? (
-                <div
-                  role="menu"
-                  aria-label={t.rightPanels}
-                  data-testid="panel-picker-menu"
-                  className="absolute right-0 top-full z-30 mt-1.5 min-w-52 rounded-xl border border-border bg-surface p-1.5 shadow-lg"
-                >
                   <p className="px-2 py-1 text-[11px] font-medium text-mutedfg">{t.rightPanels}</p>
                   {(contributions?.right_panels ?? []).map((panel) => (
                     <button
@@ -3213,8 +3184,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                   {(contributions?.right_panels ?? []).length === 0 && !workspaceAvailable ? (
                     <p className="px-2 py-1.5 text-xs text-mutedfg">{t.noResults}</p>
                   ) : null}
-                </div>
-              ) : null}
+              </Popover>
             </div>
           </div>
           {error ? (

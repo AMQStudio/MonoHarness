@@ -18,6 +18,7 @@ import { Modal } from "./Modal";
 import { TimezonePicker } from "./TimezonePicker";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { Popover } from "./ui/popover";
 import { Textarea } from "./ui/textarea";
 
 function useT() {
@@ -755,12 +756,19 @@ export function Sidebar({
             </div>
           ) : null}
           <div className="relative">
+            <Popover
+              open={ownerOpen}
+              onOpenChange={setOwnerOpen}
+              side="top"
+              align="start"
+              sideOffset={8}
+              data-testid="owner-popover"
+              className="mono-pop-in z-40 w-64 rounded-2xl border border-border bg-surface p-2 shadow-2xl"
+              trigger={
             <button
               type="button"
               aria-haspopup="menu"
-              aria-expanded={ownerOpen}
               title={t.profileMenu}
-              onClick={() => setOwnerOpen((v) => !v)}
               className="btn-press flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-colors hover:bg-surface2"
             >
               <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-graphite text-[13px] font-semibold text-paper dark:bg-paper dark:text-carbon" aria-hidden="true">
@@ -771,8 +779,8 @@ export function Sidebar({
               <span className="sr-only">{t.profileMenu}</span>
               <ChevronDown className={cn("size-3.5 shrink-0 text-mutedfg transition-transform", ownerOpen && "rotate-180")} aria-hidden="true" />
             </button>
-            {ownerOpen ? (
-              <div role="menu" data-testid="owner-popover" className="mono-pop-in absolute bottom-full left-0 z-40 mb-2 w-64 rounded-2xl border border-border bg-surface p-2 shadow-2xl">
+              }
+            >
                 <p className="px-2.5 pb-1.5 pt-1 text-sm font-semibold text-fg">{authUsername ?? t.owner}</p>
                 <p className="-mt-1 px-2.5 pb-2 text-xs text-mutedfg">{t.profileMenu}</p>
                 <button
@@ -847,8 +855,7 @@ export function Sidebar({
                 >
                   <LogOut className="size-4" aria-hidden="true" /> {t.logOut}
                 </button>
-              </div>
-            ) : null}
+            </Popover>
           </div>
           {status ? (
             <p className="flex items-center gap-1.5 px-2 pt-1.5 text-xs text-fg2">

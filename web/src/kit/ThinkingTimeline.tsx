@@ -10,6 +10,7 @@ import { appendReasoningChunk, cn, formatElapsedShort } from "../lib/utils";
 import { isTurnActive, statusLine, toolCallOf, type StatusLine } from "../lib/turnParts";
 export { appendReasoningChunk };
 import { Button } from "./ui/button";
+import { Popover } from "./ui/popover";
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
@@ -300,22 +301,6 @@ export function MessageToolbar({
   const mobile = useIsMobileViewport();
   const [feedback, setFeedback] = useState<"a" | "b" | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [menuOpen]);
   const vote = (choice: "a" | "b") => {
     const previous = feedback;
     setFeedback(choice);
@@ -410,26 +395,21 @@ export function MessageToolbar({
           ) : null}
         </>
       ) : hasSecondary ? (
-        <div ref={menuRef} className="relative">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            data-testid="message-toolbar-overflow"
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            aria-label={t.moreActions}
-            title={t.moreActions}
-            onClick={() => setMenuOpen((o) => !o)}
+        <div className="relative">
+          <Popover
+            open={menuOpen}
+            onOpenChange={setMenuOpen}
+            side="top"
+            align="start"
+            sideOffset={4}
+            data-testid="message-toolbar-overflow-menu"
+            className="z-30 min-w-[164px] rounded-xl border border-border bg-surface p-1 shadow-xl"
+            trigger={
+              <Button variant="ghost" size="icon-sm" data-testid="message-toolbar-overflow" aria-haspopup="menu" aria-label={t.moreActions} title={t.moreActions}>
+                <MoreHorizontal className="size-3.5" aria-hidden="true" />
+              </Button>
+            }
           >
-            <MoreHorizontal className="size-3.5" aria-hidden="true" />
-          </Button>
-          {menuOpen ? (
-            <div
-              role="menu"
-              data-testid="message-toolbar-overflow-menu"
-              className="absolute bottom-full left-0 z-30 mb-1 min-w-[164px] rounded-xl border border-border bg-surface p-1 shadow-xl"
-            >
               {onShare ? (
                 <button
                   type="button"
@@ -467,8 +447,7 @@ export function MessageToolbar({
                   <span>{t.regenerate}</span>
                 </button>
               ) : null}
-            </div>
-          ) : null}
+          </Popover>
         </div>
       ) : null}
       {when ? <span className="ml-1 text-[11px]" title={createdAt}>{when}</span> : null}
