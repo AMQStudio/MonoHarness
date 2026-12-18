@@ -199,6 +199,15 @@ Pemetaan: `send_reasoning_body` -> `nested_reasoning`;
 -> kirim/tidak `parallel_tool_calls`. Payload dibentuk DI AWAL dari flag,
 bukan dilonggarkan setelah galat 400.
 
+Pemetaan nama (task 0.1): registry `nested_reasoning` = `GenAiModelConfig::send_reasoning_body`,
+`response_format` = `!omit_response_format`, `parallel_tool_calls` = `parallel_tool_calls`,
+`retry.honor_x_should_retry` / `retry.honor_retry_after` = field config bernama sama,
+`retry.backoff_base_ms` = basis `RetryBudget`. Flag `CatalogEntry` lama tetap sampai cutover gateway.
+Implementasi D5: `GenAiModelProvider::with_registry` memasang `ServiceTargetResolver` genai
+pada klien; `request.model` membawa nama rute (`alias` atau `alias#N`); resolusi per attempt
+(reload di tengah satu panggilan paling jauh memengaruhi attempt berikutnya). Penyimpan snapshot
+memakai `RwLock<Arc<Registry>>` (`RegistryHandle`), bukan `arc-swap`, agar tanpa dependensi baru.
+
 `apply_compat_level` level 1 (membuang `tools`, `tool_choice`,
 `reasoning_effort`) DIHAPUS. Eskalasi 400/422 DIHAPUS total (tanpa flag `adaptive`). Saat provider
 menolak request (400/422), sistem gagal dengan galat `InvalidRequest`

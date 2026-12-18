@@ -54,6 +54,30 @@ Per-turn metrics (`turn.metrics`):
 - New operator route `GET /api/turns/metrics?since=<ms>[&soul_id=][&place=]` (NDJSON, owner auth,
   not proxied by MonoSaaS). New `PreviewEvent::ModelCall` on the preview hub.
 
+Model registry (`model-alias-provider-registry`):
+
+- **HTTP 400/422 auto-escalation removed.** `compat_level` (0-3), `MAX_COMPAT_LEVEL`,
+  `compat_fallback_on_400` and the 400/422 "strip native tools and retry" path are gone. A
+  provider rejection now fails the call as the new `ProviderFailureClass::InvalidRequest`
+  (`invalid_request`, HTTP 400) naming the provider, the rejected field and the flag to change; the
+  payload is never rewritten, and `tools` / `reasoning_effort` are never dropped silently. Wire
+  shape comes only from declared flags (`send_reasoning_body`, `omit_response_format`,
+  `output_limit_param`, `omit_output_limit_for_reasoning`, `parallel_tool_calls`). Plain 4xx
+  (`400`/`422`) used to classify as `invalid_output` and now classify as `invalid_request`.
+- **Hand-rolled `OpenAiModelProvider` / `OpenAiModelConfig` deleted** (`model/openai.rs`, about
+  2.3k lines); every OpenAI-compatible call goes through `GenAiModelProvider` (genai 0.7). The
+  provider-agnostic settings types moved to `model/common.rs`. The lab uses the same provider.
+  `usage_paths` (custom usage JSON paths) are no longer applied; token usage is read by genai
+  (`prompt_tokens_details.cached_tokens` and `completion_tokens_details.reasoning_tokens`, `null`
+  when absent). `OpenAiTelemetrySnapshot` is replaced by `GenAiTelemetrySnapshot`
+  (`retries_total`, `rate_limit_hits`).
+- **New `models.toml` registry** (`docs/model-registry.md`, `models.example.toml`): immutable model
+  aliases, ordered routes, per-provider behavior flags, `models.lock` identity guard and
+  `monoharness registry check`. The registry reader, validation, atomic reload and genai
+  `ServiceTargetResolver` are in `monoharness-reason`; **the gateway still reads the legacy
+  `[providers.custom.*]`, `[model] provider/name`, `[model.fallback].targets` and
+  `[models.preferences]` keys until the cutover lands** (see the change's `tasks.md`).
+
 ### Added
 
 - **`[web] dictation`** (default `true`): admins can hide the composer microphone (browser speech recognition, no server cost). Exposed to the web as `web.dictation` in `GET /api/config`; the mic stays visible while loading or when unknown.

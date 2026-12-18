@@ -14,7 +14,7 @@ use monoharness_lab::reason_seam::embed::{
     EmbedInput, Embedder, EmbeddingGemma2Config, EmbeddingGemma2Embedder, LocalEmbedSidecar,
 };
 use monoharness_lab::reason_seam::model::{
-    OpenAiModelConfig, OpenAiModelProvider, ReasoningEffort,
+    GenAiDialect, GenAiModelConfig, GenAiModelProvider, ReasoningEffort,
 };
 use monoharness_lab::reason_seam::secrets::SecretString;
 use monoharness_lab::{
@@ -1088,14 +1088,14 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
         .as_deref()
         .and_then(extract_endpoint_host);
 
-    let live_probe_provider: Option<OpenAiModelProvider> = if live {
+    let live_probe_provider: Option<GenAiModelProvider> = if live {
         if let Some(ep) = &resolved_model_endpoint {
             let key = model_api_key_env
                 .as_deref()
                 .and_then(|v| env::var(v).ok())
                 .map(SecretString::new)
                 .or_else(|| provider_secrets.model_api_key.clone());
-            let mut cfg = OpenAiModelConfig::new(ep, key);
+            let mut cfg = GenAiModelConfig::new(GenAiDialect::OpenAiChat, ep, key);
             if let Some(prof) = loaded_profile.as_ref() {
                 apply_run_profile_to_openai_config(&mut cfg, prof, false)?;
             }
@@ -1105,23 +1105,23 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             cfg.extra_headers = extra_headers.clone();
             cfg.user_agent = Some(lab_ua.clone());
             cfg.max_retries = 5;
-            cfg.compat_fallback_on_400 = true;
+
             cfg.default_timeout_ms = 90_000;
-            Some(OpenAiModelProvider::new(cfg)?)
+            Some(GenAiModelProvider::new(cfg)?)
         } else {
             None
         }
     } else {
         None
     };
-    let live_judge_provider: Option<OpenAiModelProvider> = if live {
+    let live_judge_provider: Option<GenAiModelProvider> = if live {
         if let Some(ep) = &resolved_judge_endpoint {
             let key = judge_api_key_env
                 .as_deref()
                 .and_then(|v| env::var(v).ok())
                 .map(SecretString::new)
                 .or_else(|| provider_secrets.model_api_key.clone());
-            let mut cfg = OpenAiModelConfig::new(ep, key);
+            let mut cfg = GenAiModelConfig::new(GenAiDialect::OpenAiChat, ep, key);
             if let Some(prof) = loaded_profile.as_ref() {
                 apply_run_profile_to_openai_config(&mut cfg, prof, false)?;
             }
@@ -1131,9 +1131,9 @@ fn run_benchmark_cmd(args: &[String]) -> Result<ExitCode, String> {
             cfg.extra_headers = extra_headers;
             cfg.user_agent = Some(lab_ua);
             cfg.max_retries = 5;
-            cfg.compat_fallback_on_400 = true;
+
             cfg.default_timeout_ms = 90_000;
-            Some(OpenAiModelProvider::new(cfg)?)
+            Some(GenAiModelProvider::new(cfg)?)
         } else {
             None
         }
@@ -2388,7 +2388,7 @@ fn run_report_cmd(args: &[String]) -> Result<ExitCode, String> {
 }
 
 fn apply_run_profile_to_openai_config(
-    cfg: &mut OpenAiModelConfig,
+    cfg: &mut GenAiModelConfig,
     prof: &monoharness_lab::memory::RunProfile,
     include_headers: bool,
 ) -> Result<(), String> {
@@ -2398,13 +2398,6 @@ fn apply_run_profile_to_openai_config(
     }
     cfg.output_limits = prof.output_limits.clone();
     cfg.output_limit_param = prof.output_limit_param.clone();
-    cfg.usage_paths = monoharness_lab::reason_seam::model::UsageFieldPaths {
-        input_tokens: prof.usage_paths.input_tokens.clone(),
-        output_tokens: prof.usage_paths.output_tokens.clone(),
-        cached_tokens: prof.usage_paths.cached_tokens.clone(),
-        reasoning_tokens: prof.usage_paths.reasoning_tokens.clone(),
-        ..Default::default()
-    };
     if include_headers {
         cfg.extra_headers = prof
             .headers
@@ -2537,11 +2530,11 @@ fn run_smoke_id_cmd(args: &[String]) -> Result<ExitCode, String> {
         let secrets = datasets::load_lab_provider_secrets(secrets_path.as_deref())
             .map_err(|e| e.to_string())?;
         let key = secrets.model_api_key.clone();
-        let mut cfg = OpenAiModelConfig::new(&prof.endpoint_url, key);
+        let mut cfg = GenAiModelConfig::new(GenAiDialect::OpenAiChat, &prof.endpoint_url, key);
         apply_run_profile_to_openai_config(&mut cfg, &prof, true)?;
-        cfg.compat_fallback_on_400 = true;
+
         cfg.default_timeout_ms = 60_000;
-        let prov = OpenAiModelProvider::new(cfg)?;
+        let prov = GenAiModelProvider::new(cfg)?;
         (
             Some(std::sync::Arc::new(prov)
                 as std::sync::Arc<

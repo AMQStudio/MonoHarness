@@ -58,6 +58,8 @@ pub enum Commands {
     Pair(PairArgs),
     /// Manage secrets in `secrets.toml` (`list`, `set`, `unset`) without printing secret values.
     Secret(SecretArgs),
+    /// Validate a `models.toml` model registry and its committed `models.lock`.
+    Registry(RegistryArgs),
     /// Check for or install the latest MonoHarness release (`mono update`).
     Update(UpdateArgs),
     /// Manage background OS service definitions (`install`, `uninstall`, `status`, `print`).
@@ -447,6 +449,25 @@ pub struct PairArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct RegistryArgs {
+    #[command(subcommand)]
+    pub action: RegistrySubcommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RegistrySubcommand {
+    /// Validate the registry and fail when an alias identity differs from `models.lock`
+    /// (the `registry-lock-check` CI gate).
+    Check {
+        /// Path to `models.toml` (the lock is the sibling `models.lock`).
+        path: PathBuf,
+        /// Append aliases missing from the lock; existing fingerprints are never rewritten.
+        #[arg(long)]
+        write_lock: bool,
+    },
+}
+
+#[derive(Debug, Args)]
 pub struct SecretArgs {
     #[command(subcommand)]
     pub action: SecretSubcommand,
@@ -718,6 +739,7 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
         Some(Commands::Secret(args)) => {
             commands::secret::cmd_secret(config_opt, json_mode, args, out)
         }
+        Some(Commands::Registry(args)) => commands::registry::cmd_registry(json_mode, args, out),
         Some(Commands::Update(args)) => commands::update::cmd_update(json_mode, args, out, err),
         Some(Commands::Service(args)) => {
             commands::service::cmd_service(config_opt, json_mode, args, out)
