@@ -1,6 +1,4 @@
 mod attachment_tests;
-mod catalog_admin_tests;
-mod catalog_provider_tests;
 mod concierge_tests;
 mod gateway_tests;
 mod governance_tests;
@@ -13,6 +11,7 @@ mod plugins_and_commands_tests;
 mod prequeue_tool_rag_tests;
 mod preview_tests;
 mod receipt_tests;
+mod registry_admin_tests;
 mod runtime_hardening_tests;
 mod soul_isolation_tests;
 mod webui_first_tests;

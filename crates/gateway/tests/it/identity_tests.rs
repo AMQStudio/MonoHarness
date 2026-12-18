@@ -334,7 +334,7 @@ async fn gateway_waist2_percept_emit_resolves_canonical_kappa_actors() {
     let clock = std::sync::Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let secrets = ProviderSecrets::default();
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = monoharness_gateway::ModelProviderKind::Scripted;
+
     cfg.persons.push(PersonMappingConfig {
         actor_id: ActorId::new("per_owner"),
         name: None,
@@ -606,7 +606,7 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
     }
 
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = monoharness_gateway::ModelProviderKind::Scripted;
+
     cfg.runtime.burst_debounce_ms = 0;
     cfg.persons = vec![PersonMappingConfig {
         actor_id: ActorId::new("per_owner"),
@@ -964,7 +964,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     cfg.soul.name = "Mono".to_owned();
     cfg.soul.language = "id".to_owned();
     cfg.soul.timezone = "Asia/Jakarta".to_owned();
-    cfg.model.provider = monoharness_gateway::ModelProviderKind::Scripted;
+
     cfg.model.model = "gpt-4o-mini".to_owned();
     cfg.runtime.burst_debounce_ms = 0;
     cfg.persons = vec![PersonMappingConfig {
@@ -1284,7 +1284,7 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
         data_dir: Some(tmp.path().to_path_buf()),
         ..GatewayConfig::default()
     };
-    cfg.model.provider = monoharness_gateway::ModelProviderKind::Scripted;
+
     cfg.runtime.burst_debounce_ms = 0;
     cfg.persons = vec![
         PersonMappingConfig {

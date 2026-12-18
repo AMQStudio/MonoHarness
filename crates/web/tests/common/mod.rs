@@ -84,9 +84,49 @@ pub struct Env {
     pub csrf: String,
 }
 
-pub fn ollama_config(base: &str, extra_config: &str) -> String {
+/// Registry served by the fake provider at `base`: one keyless provider (`ollama`) and the
+/// aliases the web tests select. Written once per `base` under the target tmp dir so every
+/// config can point at it by absolute path.
+fn write_registry(base: &str) -> std::path::PathBuf {
+    let mut text = format!(
+        "schema = 1\n[providers.ollama]\ndialect = \"openai_chat\"\nbase_url = \"{base}/v1\"\nkeyless = true\nnested_reasoning = false\nresponse_format = true\nnamed_tool_choice = false\nparallel_tool_calls = false\nretry = {{ max_retries = 0, backoff_base_ms = 0, honor_x_should_retry = true, honor_retry_after = true }}\n"
+    );
+    for alias in ["alpha", "beta", "gamma"] {
+        text.push_str(&format!(
+            "[models.{alias}]\ndisplay_name = \"Model {alias}\"\nfamily = \"{alias}\"\nroutes = [{{ provider = \"ollama\", model = \"up-{alias}\" }}]\n"
+        ));
+    }
+    text.push_str("[models.retired-model]\ndisplay_name = \"Retired\"\nretired = true\nretired_message = \"use alpha\"\nroutes = [{ provider = \"ollama\", model = \"up-old\" }]\n");
+    let sum: u64 = base
+        .bytes()
+        .fold(5381, |h, b| h.wrapping_mul(33) ^ u64::from(b));
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("web-registry-{sum:x}.toml"));
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+        std::fs::write(&path, text).expect("write registry");
+    }
+    path
+}
+
+/// Config whose registry holds one keyed provider (`cerebras`, env var never set) and alias
+/// `llama-small`: the provider is unconfigured until a key is saved.
+pub fn keyed_config() -> String {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-registry-keyed.toml");
+    std::fs::write(
+        &path,
+        "schema = 1\n[providers.cerebras]\ndialect = \"openai_chat\"\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key_env = \"MONO_TEST_CEREBRAS_KEY_NEVER_SET\"\nnested_reasoning = false\nresponse_format = true\nnamed_tool_choice = false\nparallel_tool_calls = false\nretry = { max_retries = 0, backoff_base_ms = 0, honor_x_should_retry = true, honor_retry_after = true }\n[models.llama-small]\ndisplay_name = \"Llama Small\"\nroutes = [{ provider = \"cerebras\", model = \"llama3.1-8b\" }]\n",
+    )
+    .expect("write keyed registry");
     format!(
-        "version = 1\n[model]\nprovider = \"ollama\"\nmodel = \"alpha\"\n[model.provider_options]\nbase_url = \"{base}/v1\"\n[providers]\nenabled = [\"ollama\"]\n{extra_config}"
+        "version = 1\n[registry]\npath = \"{}\"\n[model]\nalias = \"llama-small\"\n",
+        path.display()
+    )
+}
+
+pub fn ollama_config(base: &str, extra_config: &str) -> String {
+    let registry = write_registry(base);
+    format!(
+        "version = 1\n[registry]\npath = \"{}\"\n[model]\nalias = \"alpha\"\n{extra_config}",
+        registry.display()
     )
 }
 

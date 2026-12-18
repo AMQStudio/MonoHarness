@@ -7,8 +7,8 @@ use std::sync::Arc;
 use monoharness_core::{CoreConfig, MemStore, NoopDoors};
 use monoharness_gateway::{
     CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayOwner, GatewayRuntime,
-    GatewaySeams, ModelProviderKind, OwnerMode, OwnerParams, PersonMappingConfig, PluginEnvContext,
-    PluginSupervisor, RestartPolicy, RunLog, SystemClock, open_attachment_seam,
+    GatewaySeams, OwnerMode, OwnerParams, PersonMappingConfig, PluginEnvContext, PluginSupervisor,
+    RestartPolicy, RunLog, SystemClock, open_attachment_seam,
 };
 use monoharness_protocol::ActorId;
 use monoharness_reason::{
@@ -137,7 +137,7 @@ async fn boot(
     provider: Arc<dyn ModelProvider>,
 ) -> (GatewayRuntime, Arc<GatewayOwner>) {
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock".to_owned();
     cfg.data_dir = Some(dir.to_path_buf());
     cfg.runtime.burst_debounce_ms = 0;

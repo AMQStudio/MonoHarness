@@ -843,7 +843,7 @@ fn collect_non_empty_toml_keys(
 #[cfg(test)]
 mod crlf_tests {
     use super::*;
-    use monoharness_reason::model::catalog::{Dialect, custom_entry};
+    use monoharness_reason::model::catalog;
 
     #[test]
     fn env_secrets_trim_crlf_and_ascii_whitespace() {
@@ -857,12 +857,8 @@ mod crlf_tests {
             }
         };
         let loaded = load_gateway_secrets(None, env).expect("load env secrets");
-        let mut entry = custom_entry(
-            "test_provider",
-            "https://example.invalid/v1",
-            Dialect::GenerateContentApi,
-            false,
-        );
+        let mut entry = catalog::entries()[0].clone();
+        entry.id = "test_provider".to_owned();
         entry.api_key_env = vec!["TEST_PROVIDER_API_KEY".to_owned()];
         let prov_key = loaded
             .providers

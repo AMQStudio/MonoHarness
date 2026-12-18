@@ -262,25 +262,12 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
     let no_ctrl_or_traversal = |s: &str, max: usize| {
         !s.is_empty() && s.len() <= max && !s.contains("..") && !s.chars().any(char::is_control)
     };
-    let model_ok = |s: &str| {
-        if !wellformed(s, 128, "._/-:") || s.matches(':').count() > 1 {
-            return false;
-        }
-        let mut parts = s.split('/');
-        let (Some(org), Some(rest), None) = (parts.next(), parts.next(), parts.next()) else {
-            return false;
-        };
-        if org.is_empty()
-            || org == "."
-            || org == ".."
-            || rest.is_empty()
-            || rest == "."
-            || rest == ".."
-        {
-            return false;
-        }
-        let model_part = rest.split(':').next().unwrap_or("");
-        !model_part.is_empty() && model_part != "." && model_part != ".."
+    let alias_ok = |s: &str| {
+        s.len() <= 128
+            && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && s.chars().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-')
+            })
     };
     let tz_ok = |s: &str| wellformed(s, 64, "/_+-") && jiff::tz::TimeZone::get(s.trim()).is_ok();
     let soul_section_ok = |map: &serde_json::Map<String, Value>| {
@@ -304,25 +291,8 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
     };
     let model_section_ok = |map: &serde_json::Map<String, Value>| {
         map.iter().all(|(k, val)| match (k.as_str(), val) {
-            ("provider", Value::Null) => true,
-            ("provider", Value::String(s)) => wellformed(s, 64, "._/-"),
-            ("model", Value::Null) => true,
-            ("model", Value::String(s)) => {
-                no_ctrl_or_traversal(s, 128) && wellformed(s, 128, "._/-:")
-            }
-            ("provider_options", Value::Null) => true,
-            ("provider_options", Value::Object(po)) => {
-                po.iter().all(|(pk, pv)| match (pk.as_str(), pv) {
-                    ("base_url", Value::Null) => true,
-                    ("base_url", Value::String(s)) => {
-                        no_ctrl_or_traversal(s, 512)
-                            && (s.starts_with("https://") || s.starts_with("http://"))
-                    }
-                    ("dialect", Value::Null) => true,
-                    ("dialect", Value::String(s)) => s == "openai_chat" || s == "messages_api",
-                    _ => false,
-                })
-            }
+            ("alias", Value::Null) => true,
+            ("alias", Value::String(s)) => alias_ok(s),
             ("daily_token_budget", Value::Null) => true,
             ("daily_token_budget", Value::Number(n)) => n.as_u64().is_some(),
             ("max_output_tokens", Value::Null) => true,
@@ -377,39 +347,8 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
                     && (pv.is_null()
                         || pv.as_object().is_some_and(|po| {
                             po.iter().all(|(ok, ov)| match (ok.as_str(), ov) {
-                                ("provider", Value::Null) => true,
-                                ("provider", Value::String(s)) => wellformed(s, 64, "._/-"),
-                                ("model", Value::Null) => true,
-                                ("model", Value::String(s)) => {
-                                    no_ctrl_or_traversal(s, 128) && wellformed(s, 128, "._/-:")
-                                }
-                                _ => false,
-                            })
-                        }))
-            }),
-            _ => false,
-        })
-    };
-    let providers_section_ok = |map: &serde_json::Map<String, Value>| {
-        map.iter().all(|(k, val)| match (k.as_str(), val) {
-            ("enabled", Value::Null) => true,
-            ("enabled", Value::Array(items)) => {
-                items.len() <= 32
-                    && items
-                        .iter()
-                        .all(|v| v.as_str().is_some_and(|s| wellformed(s, 64, "._-")))
-            }
-            ("custom", Value::Null) => true,
-            ("custom", Value::Object(cm)) => cm.iter().all(|(cid, cv)| {
-                wellformed(cid, 64, "._-")
-                    && (cv.is_null()
-                        || cv.as_object().is_some_and(|co| {
-                            co.iter().all(|(ck, cval)| match (ck.as_str(), cval) {
-                                ("base_url", Value::String(s)) => no_ctrl_or_traversal(s, 512),
-                                ("dialect", Value::String(s)) => {
-                                    s == "openai_chat" || s == "messages_api"
-                                }
-                                ("keyless", Value::Bool(_)) => true,
+                                ("alias", Value::Null) => true,
+                                ("alias", Value::String(s)) => alias_ok(s),
                                 _ => false,
                             })
                         }))
@@ -515,16 +454,14 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
                     ("display_name", Value::String(s)) => wellformed(s, 64, " -_'"),
                     ("language", Value::String(s)) => s == "en" || s == "id",
                     ("timezone", Value::String(s)) => tz_ok(s),
-                    ("model", Value::String(s)) => model_ok(s),
+                    ("model", Value::String(s)) => alias_ok(s),
                     ("model", Value::Object(m)) => model_section_ok(m),
-                    ("provider", Value::String(s)) => wellformed(s, 64, "._/-"),
                     ("seed", Value::Number(n)) => n.as_u64().is_some(),
                     ("soul", Value::Object(m)) => soul_section_ok(m),
                     ("instructions", Value::Null) => true,
                     ("instructions", Value::String(s)) => valid_instructions(s),
                     ("limits", Value::Null) => true,
                     ("limits", Value::Object(m)) => limits_section_ok(m),
-                    ("providers", Value::Object(m)) => providers_section_ok(m),
                     ("valve", Value::Object(m)) => valve_section_ok(m),
                     ("rbac", Value::Object(m)) => rbac_section_ok(m),
                     ("plugins", Value::Array(items)) => {
@@ -2767,13 +2704,13 @@ mod tests {
         assert_eq!(bad.code, -32602);
         let bad2 = reg.create_soul(&json!({"soul_id": "bot-a", "idempotency_key": "k2", "config_patch": {"plugins": "chat"}}), "owner", true, 3000).expect_err("non-array plugins must reject");
         assert_eq!(bad2.code, -32602);
-        let ok = reg.create_soul(&json!({"soul_id": "bot-a", "idempotency_key": "k3", "config_patch": {"plugins": ["chat-speak"], "model": "meta/muse-ember-1.1:free"}}), "owner", true, 4000).expect("valid plugins config");
+        let ok = reg.create_soul(&json!({"soul_id": "bot-a", "idempotency_key": "k3", "config_patch": {"plugins": ["chat-speak"], "model": "alias-a"}}), "owner", true, 4000).expect("valid plugins config");
         assert_eq!(ok["config"]["plugins"], json!(["chat-speak"]));
-        let alt = reg.create_soul(&json!({"soul_id": "bot-b", "idempotency_key": "k4", "config_patch": {"model": "openai/gpt-4o"}}), "owner", true, 5000).expect("explicit authorized alternate model");
-        assert_eq!(alt["config"]["model"], "openai/gpt-4o");
+        let alt = reg.create_soul(&json!({"soul_id": "bot-b", "idempotency_key": "k4", "config_patch": {"model": "alias-b"}}), "owner", true, 5000).expect("explicit alias pin");
+        assert_eq!(alt["config"]["model"], "alias-b");
         let bad_model = reg.create_soul(&json!({"soul_id": "bot-c", "idempotency_key": "k5", "config_patch": {"model": "../etc/passwd"}}), "owner", true, 6000).expect_err("path-like model must reject");
         assert_eq!(bad_model.code, -32602);
-        let bad_model2 = reg.create_soul(&json!({"soul_id": "bot-c", "idempotency_key": "k6", "config_patch": {"model": "noslash"}}), "owner", true, 7000).expect_err("slashless model must reject");
+        let bad_model2 = reg.create_soul(&json!({"soul_id": "bot-c", "idempotency_key": "k6", "config_patch": {"model": "vendor/model:tag"}}), "owner", true, 7000).expect_err("upstream-style id must reject: only aliases are stored");
         assert_eq!(bad_model2.code, -32602);
 
         // Nested TUI Settings & Model Picker merge-patches succeed, merge cleanly, and redact secrets.
@@ -2784,11 +2721,7 @@ mod tests {
                     "expected_epoch": 1,
                     "idempotency_key": "upd-1",
                     "config_patch": {
-                        "model": {
-                            "provider": "openai",
-                            "model": "gpt-4o",
-                            "provider_options": { "base_url": null }
-                        }
+                        "model": { "alias": "alias-c" }
                     }
                 }),
                 "owner",
@@ -2797,8 +2730,7 @@ mod tests {
             )
             .expect("nested model picker patch succeeds");
         assert_eq!(model_patch_ok["epoch"], 2);
-        assert_eq!(model_patch_ok["config"]["model"]["provider"], "openai");
-        assert_eq!(model_patch_ok["config"]["model"]["model"], "gpt-4o");
+        assert_eq!(model_patch_ok["config"]["model"]["alias"], "alias-c");
         assert_eq!(
             model_patch_ok["config"]["plugins"],
             json!(["chat-speak"]),
@@ -2836,7 +2768,7 @@ mod tests {
             "<redacted>"
         );
         assert_eq!(
-            settings_patch_ok["config"]["model"]["model"], "gpt-4o",
+            settings_patch_ok["config"]["model"]["alias"], "alias-c",
             "merge patch must preserve model when updating soul/valve/plugins"
         );
 

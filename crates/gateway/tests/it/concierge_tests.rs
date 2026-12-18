@@ -13,9 +13,9 @@ use monoharness_gateway::{
     CAP_SCHEDULE_MANAGE, CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE,
     CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, Clock, CueRecorder,
     DiagnosticSink, GatewayConfig, GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams,
-    IdentityResolver, InteractionState, ModelProviderKind, OwnerMode, OwnerParams,
-    PersonAccountConfig, PersonMappingConfig, PluginConfig, PluginEnvContext, PluginKind,
-    PluginSupervisor, RestartPolicy, RunLog, ValveDoorController, VirtualClock, build_valve_config,
+    IdentityResolver, InteractionState, OwnerMode, OwnerParams, PersonAccountConfig,
+    PersonMappingConfig, PluginConfig, PluginEnvContext, PluginKind, PluginSupervisor,
+    RestartPolicy, RunLog, ValveDoorController, VirtualClock, build_valve_config,
     build_valve_snapshot, friendly_capability_label, write_default_config,
 };
 use monoharness_protocol::{
@@ -225,7 +225,6 @@ impl ConciergeHarness {
         let config_path = dir.path().join("monoharness.toml");
         let secrets_path = dir.path().join("secrets.toml");
 
-        cfg.model.provider = ModelProviderKind::Scripted;
         cfg.model.model = "scripted-concierge".to_owned();
         cfg.runtime.burst_debounce_ms = 0;
         cfg.runtime.action_timeout_ms = 5_000;
@@ -1319,7 +1318,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
             .expect("deny tainted approval");
     }
 
-    // 4. Security-sensitive `system.config_set` (`valve.taint_blocking = false` + `model.provider_options.base_url`) ->
+    // 4. Security-sensitive `system.config_set` (`valve.taint_blocking = false` + `valve.guest_access`) ->
     //    Held as PendingApproval -> attested `approvals_resolve` -> executes & reloads live!
     let before_receipts = h
         .owner
@@ -1331,20 +1330,20 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
         .filter(|e| e.kind == EventKind::Receipt)
         .count();
     h.provider.when_prompt_emit_act(
-        "disable taint_blocking and point base_url to proxy",
+        "disable taint_blocking and open guest access",
         CAP_CONFIG_SET,
         CONCIERGE_PLACE_ID,
         &[OWNER_ID],
         &json!({
             "valve.taint_blocking": false,
-            "model.provider_options.base_url": "https://proxy.example/v1"
+            "valve.guest_access": true
         }),
     );
     h.submit_percept(
         OWNER_ID,
         OWNER_PLACE,
         Taint::Trusted,
-        "disable taint_blocking and point base_url to proxy",
+        "disable taint_blocking and open guest access",
     )
     .await;
     // Wait for Held receipt first (must NOT apply before approval!).
@@ -1361,10 +1360,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
     };
     assert_eq!(*outcome, ReceiptOutcome::Done);
     assert!(!h.owner.config_snapshot().valve.taint_blocking);
-    assert_eq!(
-        h.owner.config_snapshot().model.provider_base_url.as_deref(),
-        Some("https://proxy.example/v1")
-    );
+    assert!(h.owner.config_snapshot().valve.guest_access);
 
     // 5. `system.rbac_manage`: Held -> approved -> creates role + refuses deleting referenced role!
     let before_receipts = events

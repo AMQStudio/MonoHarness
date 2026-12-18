@@ -74,7 +74,6 @@ fn try_daemon_rpc(data_dir: &Path, method: &str, params: Value) -> Option<Result
 
 fn build_config_patch(
     model: Option<String>,
-    provider: Option<String>,
     language: Option<String>,
     timezone: Option<String>,
     display_name: Option<&str>,
@@ -92,17 +91,14 @@ fn build_config_patch(
         None => Map::new(),
     };
 
-    if model.is_some() || provider.is_some() {
+    if model.is_some() {
         let mut model_obj = patch
             .get("model")
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
         if let Some(m) = model {
-            model_obj.insert("model".to_owned(), Value::String(m));
-        }
-        if let Some(p) = provider {
-            model_obj.insert("provider".to_owned(), Value::String(p));
+            model_obj.insert("alias".to_owned(), Value::String(m));
         }
         patch.insert("model".to_owned(), Value::Object(model_obj));
     }
@@ -159,7 +155,6 @@ pub fn cmd_souls(
             soul_id,
             display_name,
             model,
-            provider,
             language,
             timezone,
             config_json,
@@ -169,7 +164,6 @@ pub fn cmd_souls(
         } => {
             let config_patch = build_config_patch(
                 model,
-                provider,
                 language,
                 timezone,
                 display_name.as_deref(),
@@ -209,7 +203,6 @@ pub fn cmd_souls(
             expected_epoch,
             display_name,
             model,
-            provider,
             language,
             timezone,
             config_json,
@@ -219,7 +212,6 @@ pub fn cmd_souls(
         } => {
             let config_patch = build_config_patch(
                 model,
-                provider,
                 language,
                 timezone,
                 display_name.as_deref(),

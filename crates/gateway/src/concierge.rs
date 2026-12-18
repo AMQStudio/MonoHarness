@@ -746,16 +746,8 @@ fn render_inspected_setting(
             if effective_key.contains('<') {
                 let mut entries = Vec::new();
                 if effective_key == "providers.<id>.api_key" {
-                    let active_key = cfg
-                        .model
-                        .catalog_provider
-                        .as_deref()
-                        .map(|id| format!("providers.{id}.api_key"));
                     for (k, p) in presence {
-                        if k.starts_with("providers.")
-                            && k.ends_with(".api_key")
-                            && (p.configured || active_key.as_deref() == Some(k.as_str()))
-                        {
+                        if k.starts_with("providers.") && k.ends_with(".api_key") && p.configured {
                             entries.push(json!({
                                 "key": k,
                                 "configured": p.configured,
@@ -980,8 +972,7 @@ async fn handle_status_diagnose(owner: &GatewayOwner) -> (ReceiptOutcome, Option
             "timezone": cfg.soul.timezone,
         },
         "model": {
-            "provider": cfg.model.catalog_provider.as_deref().unwrap_or_else(|| cfg.model.provider.as_str()),
-            "model": cfg.model.model,
+            "alias": cfg.model.model,
         },
     }))
 }
@@ -4438,26 +4429,17 @@ async fn handle_schedule_manage(
 async fn handle_subscription_info(owner: &GatewayOwner) -> (ReceiptOutcome, Option<String>, Value) {
     let cfg = owner.config_snapshot();
     let usage = owner.usage_get();
-    let active_provider = cfg
-        .model
-        .catalog_provider
-        .clone()
-        .unwrap_or_else(|| cfg.model.provider.as_str().to_owned());
-    let providers_summary = owner
-        .providers_list()
-        .ok()
+    let listed = owner.providers_list().ok();
+    let active_provider = listed
+        .as_ref()
+        .and_then(|v| v.pointer("/current/provider").cloned())
+        .unwrap_or(Value::Null);
+    let providers_summary = listed
         .and_then(|v| v.get("providers").cloned())
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
         .into_iter()
-        .filter(|p| p.get("enabled").and_then(Value::as_bool) == Some(true))
-        .filter_map(|p| {
-            Some(json!({
-                "id": p.get("id")?.clone(),
-                "display_name": p.get("display_name").cloned().unwrap_or(Value::Null),
-                "managed": p.get("managed").and_then(Value::as_bool).unwrap_or(false),
-            }))
-        })
+        .filter_map(|p| Some(json!({ "id": p.get("id")?.clone() })))
         .collect::<Vec<_>>();
     done(json!({
         "ok": true,
@@ -4466,7 +4448,7 @@ async fn handle_subscription_info(owner: &GatewayOwner) -> (ReceiptOutcome, Opti
         "active_provider": active_provider,
         "active_model": cfg.model.model,
         "daily_token_budget": cfg.model.daily_token_budget,
-        "enabled_providers": providers_summary,
+        "providers": providers_summary,
         "usage": usage,
         "guidance": "Subscription, plan, quota, and billing settings are strictly read-only here. Please open Account / Usage in App Mono to view billing details, change plans, or manage top-ups.",
     }))

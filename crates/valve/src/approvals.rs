@@ -394,7 +394,7 @@ pub fn is_concierge_mutating_capability(capability_id: &str) -> bool {
 /// Owner Approval (`PendingApproval`) when modified by the agent.
 ///
 /// Safe non-endpoint preferences (e.g. `soul.name`, `soul.language`, `soul.timezone`,
-/// `model.model`, `model.temperature`, `model.daily_token_budget`, `model.max_output_tokens`,
+/// `model.alias`, `model.temperature`, `model.daily_token_budget`, `model.max_output_tokens`,
 /// `model.output_limits.*`, `valve.quiet_hours`, `runtime.*`) return `false`.
 /// Security controls, endpoints, subprocesses, RBAC/people/plugin tables, secrets, and
 /// any unknown/unrecognized keys return `true` (fail-closed).
@@ -411,7 +411,7 @@ pub fn is_security_sensitive_config_key(key: &str) -> bool {
             | "soul.language"
             | "soul.timezone"
             | "soul.seed"
-            | "model.model"
+            | "model.alias"
             | "model.temperature"
             | "model.reasoning_effort"
             | "model.daily_token_budget"
@@ -465,7 +465,7 @@ pub fn is_security_sensitive_config_key(key: &str) -> bool {
         && let Some((purpose, field)) = rest.rsplit_once('.')
         && !purpose.is_empty()
         && !purpose.contains('.')
-        && field == "model"
+        && field == "alias"
     {
         return false;
     }

@@ -7,7 +7,7 @@ use monoharness_core::{
 };
 use monoharness_gateway::{
     BodyRouter, Clock, CueRecorder, DiagnosticSink, GatewayConfig, GatewayError, GatewayOptions,
-    GatewayRuntime, GatewaySeams, IngressQueue, LogLevel, ModelProviderKind, VirtualClock,
+    GatewayRuntime, GatewaySeams, IngressQueue, LogLevel, VirtualClock,
 };
 use monoharness_protocol::{
     Action, ActionId, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityId, EventId,
@@ -174,7 +174,7 @@ impl ModelProvider for GatedProvider {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn burst_on_same_place_records_all_percepts_and_serializes_coalesced_followup_wake() {
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "gated-mock".to_owned();
     cfg.runtime.model_timeout_ms = 10_000;
 
@@ -352,7 +352,7 @@ async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "gated-mock".to_owned();
     cfg.runtime.model_timeout_ms = 10_000;
     cfg.runtime.burst_debounce_ms = 2_500;
@@ -604,7 +604,7 @@ async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn burst_across_different_places_or_audiences_does_not_coalesce() {
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "gated-mock".to_owned();
     cfg.runtime.model_timeout_ms = 10_000;
 
@@ -791,7 +791,7 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
     let day1_ts = 100 * 86_400_000 + 10_000;
 
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "budget-mock".to_owned();
     cfg.model.daily_token_budget = 1_000;
 

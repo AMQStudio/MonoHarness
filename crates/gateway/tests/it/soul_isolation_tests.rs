@@ -11,9 +11,9 @@ use monoharness_gateway::governance::{
 };
 use monoharness_gateway::{
     BodyTransportConfig, Clock, CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions,
-    GatewayOwner, GatewayRuntime, GatewaySeams, ModelProviderKind, OwnerMode, OwnerParams,
-    PersonMappingConfig, PluginConfig, PluginEnvContext, PluginKind, PluginSupervisor,
-    RestartPolicy, RunLog, SystemClock,
+    GatewayOwner, GatewayRuntime, GatewaySeams, OwnerMode, OwnerParams, PersonMappingConfig,
+    PluginConfig, PluginEnvContext, PluginKind, PluginSupervisor, RestartPolicy, RunLog,
+    SystemClock,
 };
 use monoharness_protocol::{
     Action, ActionId, ActorId, ApprovalResolveParams, Audience, BodyId, CURRENT_PROTOCOL_VERSION,
@@ -214,7 +214,7 @@ async fn boot_inner_full(
     secrets_path: Option<std::path::PathBuf>,
 ) -> (GatewayRuntime, Arc<GatewayOwner>) {
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock".to_owned();
     cfg.data_dir = Some(dir.to_path_buf());
     cfg.plugins = plugins;
@@ -262,7 +262,7 @@ async fn boot_live_valve(
     provider: Arc<dyn ModelProvider>,
 ) -> (GatewayRuntime, Arc<GatewayOwner>) {
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock".to_owned();
     cfg.data_dir = Some(dir.to_path_buf());
     cfg.runtime.burst_debounce_ms = 0;
@@ -536,7 +536,7 @@ async fn scoped_subscriptions_refuse_non_default_soul() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn differing_model_pin_routes_to_soul_and_fails_closed_without_key() {
+async fn differing_model_pin_routes_to_soul() {
     let dir = test_dir();
     let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
     let provider = Arc::new(CapturingProvider {
@@ -548,7 +548,7 @@ async fn differing_model_pin_routes_to_soul_and_fails_closed_without_key() {
         .souls_create(&json!({
             "soul_id": "bot-pin",
             "idempotency_key": "pin-1",
-            "config_patch": {"model": {"model": "custom-soul-pin-model"}}
+            "config_patch": {"model": {"alias": "custom-soul-pin-model"}}
         }))
         .expect("create bot-pin with alternate model");
     let before = rt
@@ -587,39 +587,6 @@ async fn differing_model_pin_routes_to_soul_and_fails_closed_without_key() {
         );
     }
 
-    // Missing credentials for a paid provider override must fail closed with ZERO
-    // silent fallback to the default soul's model/provider.
-    owner
-        .souls_create(&json!({
-            "soul_id": "bot-nokey",
-            "idempotency_key": "pin-nokey",
-            "config_patch": {"model": {"provider": "anthropic", "model": "claude-sonnet-4-20250514"}}
-        }))
-        .expect("create bot-nokey");
-    let p_nokey = chat_percept(
-        "cli:terminal",
-        "per_owner",
-        &["per_owner", "bot-nokey"],
-        "bot-nokey",
-        "nokey turn",
-        1_000_050,
-    );
-    let err = rt
-        .handle()
-        .submit_and_wait_to_soul("bot-nokey", Input::Percept(Box::new(p_nokey)))
-        .await
-        .expect_err("missing provider key must fail closed without default fallback");
-    assert!(
-        format!("{err:?}").contains("failed closed"),
-        "unexpected refusal: {err:?}"
-    );
-    {
-        let reqs = captured.lock().expect("captured");
-        assert!(
-            !reqs.iter().any(|r| r.model == "claude-sonnet-4-20250514"),
-            "unauthenticated provider must never invoke fallback provider"
-        );
-    }
     rt.shutdown().await;
 }
 

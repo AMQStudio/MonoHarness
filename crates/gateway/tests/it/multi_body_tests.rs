@@ -4,7 +4,7 @@ use monoharness_core::{CoreConfig, EventDetail, EventKind, MemStore, NoopDoors};
 use monoharness_gateway::{
     BodyPluginConfig, BodyTransportConfig, CueRecorder, DiagnosticSink, DoorsAdapter,
     GatewayConfig, GatewayHandle, GatewayOptions, GatewayRuntime, GatewaySeams, LogLevel,
-    ModelProviderKind, VirtualClock,
+    VirtualClock,
 };
 use monoharness_protocol::{
     Action, ActionExecuteParams, ActionExecuteResult, ActionId, ActorId, Audience,
@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 
 fn test_gateway_config() -> GatewayConfig {
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock-gpt".to_owned();
     cfg.runtime.action_timeout_ms = 500;
     cfg.runtime.hook_timeout_ms = 500;

@@ -104,76 +104,85 @@ fn speak_reply(place: &str, text: &str) -> ScriptedReply {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn models_empty_cache_refresh_and_test_warming() {
-    // Empty cache: a plain GET must discover live instead of returning [].
+async fn models_endpoint_lists_aliases_and_never_upstream_ids() {
     let env = boot().await;
-    let r = json_req(
-        "GET",
-        "/api/providers/ollama/models",
-        &json!({}),
-        &env,
-        false,
+    let (status, body) = call(
+        &env.app,
+        json_req("GET", "/api/models", &json!({}), &env, false),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    let models = v["models"].as_array().expect("models");
+    let alpha = models
+        .iter()
+        .find(|m| m["alias"] == "alpha")
+        .expect("alpha");
+    assert_eq!(alpha["display_name"], json!("Model alpha"), "{body}");
+    assert_eq!(alpha["current"], json!(true), "{body}");
+    let retired = models
+        .iter()
+        .find(|m| m["alias"] == "retired-model")
+        .expect("retired");
+    assert_eq!(retired["retired"], json!(true), "{body}");
+    assert_eq!(retired["retired_message"], json!("use alpha"), "{body}");
+    assert!(
+        !body.contains("up-alpha") && !body.contains("127.0.0.1"),
+        "upstream leaked: {body}"
     );
-    let (status, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let v: Value = serde_json::from_str(&body).expect("json");
-    assert_eq!(v["models"][0]["id"], json!("alpha"), "{body}");
-    assert!(v["fetched_at_ms"].as_u64().is_some_and(|n| n > 0), "{body}");
 
-    // Explicit refresh also discovers live.
-    let r = json_req(
-        "GET",
-        "/api/providers/ollama/models?refresh=1",
-        &json!({}),
+    // Selecting an alias goes through config.apply and is reflected as `current`.
+    let patch = json_req(
+        "PATCH",
+        "/api/config",
+        &json!({ "model": { "alias": "beta" } }),
         &env,
-        false,
+        true,
     );
-    let (status, body) = call(&env.app, r).await;
+    let (status, body) = call(&env.app, patch).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, body) = call(
+        &env.app,
+        json_req("GET", "/api/models", &json!({}), &env, false),
+    )
+    .await;
     let v: Value = serde_json::from_str(&body).expect("json");
-    assert_eq!(v["models"][0]["id"], json!("alpha"), "{body}");
-    assert_eq!(v["cached"], json!(false), "{body}");
-    drop(env.rt);
+    let current: Vec<&str> = v["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["current"] == true)
+        .filter_map(|m| m["alias"].as_str())
+        .collect();
+    assert_eq!(current, vec!["beta"], "{body}");
 
-    // Fresh boot: connection test reports model_count and warms the cache,
-    // so the next plain GET is served from cache (cached=true).
-    let env = boot().await;
-    let r = json_req("POST", "/api/providers/ollama/test", &json!({}), &env, true);
-    let (status, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let v: Value = serde_json::from_str(&body).expect("json");
-    assert_eq!(v["ok"], json!(true), "{body}");
-    assert_eq!(v["model_count"], json!(1), "{body}");
-
-    let r = json_req(
-        "GET",
-        "/api/providers/ollama/models",
-        &json!({}),
+    // A retired alias is refused and the previous selection stays live.
+    let bad = json_req(
+        "PATCH",
+        "/api/config",
+        &json!({ "model": { "alias": "retired-model" } }),
         &env,
-        false,
+        true,
     );
-    let (status, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let v: Value = serde_json::from_str(&body).expect("json");
-    assert_eq!(v["cached"], json!(true), "{body}");
-    assert_eq!(v["models"][0]["id"], json!("alpha"), "{body}");
+    let (status, body) = call(&env.app, bad).await;
+    assert_ne!(status, StatusCode::OK, "{body}");
 
-    // Providers list carries configured/current/key_set/logged_in/model_count.
-    let r = json_req("GET", "/api/providers", &json!({}), &env, false);
-    let (status, body) = call(&env.app, r).await;
+    // Providers: the registry's provider with key state, never key material.
+    let (status, body) = call(
+        &env.app,
+        json_req("GET", "/api/providers", &json!({}), &env, false),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let v: Value = serde_json::from_str(&body).expect("json");
     let row = v["providers"]
         .as_array()
-        .expect("providers")
+        .unwrap()
         .iter()
-        .find(|p| p["id"] == json!("ollama"))
-        .expect("ollama row");
-    assert_eq!(row["configured"], json!(true), "{body}");
-    assert_eq!(row["current"], json!(true), "{body}");
+        .find(|p| p["id"] == "ollama")
+        .expect("row");
+    assert_eq!(row["keyless"], json!(true), "{body}");
     assert_eq!(row["logged_in"], json!(true), "{body}");
-    assert!(row.get("key_set").is_some(), "{body}");
-    assert_eq!(row["model_count"], json!(1), "{body}");
     drop(env.rt);
 }
 

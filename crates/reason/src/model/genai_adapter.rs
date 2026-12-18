@@ -600,18 +600,23 @@ impl GenAiModelProvider {
         let retries_ref = std::sync::Arc::clone(&retries_delta);
         let rate_limits_ref = std::sync::Arc::clone(&rate_limits_delta);
 
+        let task_headers = ctx.resolved_headers.clone();
         rt.handle().spawn(async move {
-            let result = execute_request_async(
-                ctx,
-                request_owned,
-                timeout_ms,
-                wants_streaming,
-                wants_activity,
-                &tx,
-                &retries_ref,
-                &rate_limits_ref,
-            )
-            .await;
+            let result = REQUEST_HEADERS
+                .scope(
+                    task_headers,
+                    execute_request_async(
+                        ctx,
+                        request_owned,
+                        timeout_ms,
+                        wants_streaming,
+                        wants_activity,
+                        &tx,
+                        &retries_ref,
+                        &rate_limits_ref,
+                    ),
+                )
+                .await;
             let _ = tx.send(StreamBridgeMsg::Done(result));
         });
 
@@ -1275,6 +1280,13 @@ fn call_spec(
     (ModelSpec::Target(target), request.model.clone())
 }
 
+tokio::task_local! {
+    /// Resolved extra and conversation headers of the request being executed. genai applies a
+    /// client-wide resolver to every target and an `AuthData::RequestOverride` replaces all
+    /// other headers, so the resolver reads them from the executing task instead.
+    static REQUEST_HEADERS: Vec<(String, String)>;
+}
+
 /// Everything needed to address one endpoint, independent of where it was configured.
 struct TargetSpec<'a> {
     dialect: GenAiDialect,
@@ -1353,13 +1365,14 @@ fn registry_target_resolver(binding: RegistryBinding) -> ServiceTargetResolver {
                 .as_deref()
                 .and_then(|env| (binding.keys)(&route.provider, env));
             let base = normalize_base_url(dialect, &route.base_url);
+            let headers = REQUEST_HEADERS.try_with(Clone::clone).unwrap_or_default();
             Ok(service_target(
                 &TargetSpec {
                     dialect,
                     base_no_slash: &base,
                     api_key: key.as_ref(),
                     key_header: None,
-                    headers: &[],
+                    headers: &headers,
                 },
                 &route.upstream_model,
                 false,

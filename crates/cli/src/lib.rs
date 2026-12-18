@@ -524,12 +524,9 @@ pub enum SoulsSubcommand {
         /// Human-readable display name.
         #[arg(long)]
         display_name: Option<String>,
-        /// Pin a per-soul model identifier.
+        /// Pin a per-soul model alias.
         #[arg(long)]
         model: Option<String>,
-        /// Pin a per-soul catalog provider or `scripted`.
-        #[arg(long)]
-        provider: Option<String>,
         /// Override notice/response language (`en` or `id`).
         #[arg(long)]
         language: Option<String>,
@@ -559,8 +556,6 @@ pub enum SoulsSubcommand {
         display_name: Option<String>,
         #[arg(long)]
         model: Option<String>,
-        #[arg(long)]
-        provider: Option<String>,
         #[arg(long)]
         language: Option<String>,
         #[arg(long)]

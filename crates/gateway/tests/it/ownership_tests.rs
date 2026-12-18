@@ -13,9 +13,9 @@ use monoharness_core::{
 use monoharness_gateway::{
     AdminClient, AdminServer, BodyTransportConfig, Clock, CueRecorder, DiagnosticSink,
     DoorController, FirstOutcome, GatewayConfig, GatewayHandle, GatewayOptions, GatewayOwner,
-    GatewayRuntime, GatewaySeams, LockError, ModelProviderKind, OwnerMode, OwnerParams,
-    PluginConfig, PluginEnvContext, PluginKind, PluginState, PluginSupervisor, RestartPolicy,
-    RunLog, RunLogLevel, SystemClock, VirtualClock, acquire_data_dir_lock, acquire_plugin_lock,
+    GatewayRuntime, GatewaySeams, LockError, OwnerMode, OwnerParams, PluginConfig,
+    PluginEnvContext, PluginKind, PluginState, PluginSupervisor, RestartPolicy, RunLog,
+    RunLogLevel, SystemClock, VirtualClock, acquire_data_dir_lock, acquire_plugin_lock,
 };
 use monoharness_protocol::{
     Action, ActorId, Audience, CURRENT_PROTOCOL_VERSION, OpaquePayload, Percept, PlaceId, Time,
@@ -58,7 +58,7 @@ fn plugin(id: &str, deps: &[&str], args: &[&str]) -> PluginConfig {
 
 fn test_config() -> GatewayConfig {
     let mut cfg = GatewayConfig::default();
-    cfg.model.provider = ModelProviderKind::Scripted;
+
     cfg.model.model = "mock".to_owned();
     cfg.runtime.hook_timeout_ms = 3_000;
     cfg.runtime.model_timeout_ms = 20_000;
@@ -294,7 +294,7 @@ async fn admin_socket_is_0600_replaces_stale_socket_and_answers_status_and_unkno
     assert_eq!(status["owner"]["pid"], json!(std::process::id()));
     assert_eq!(status["owner"]["mode"], json!("serve"));
     assert_eq!(status["data_dir"], json!(dir.path().display().to_string()));
-    assert_eq!(status["provider"], json!("scripted"));
+    assert!(status["registry"].is_null());
     assert!(status["plugins"].as_array().unwrap().is_empty());
     assert_eq!(status["queue_depth"], json!(0));
 
@@ -774,8 +774,7 @@ mode = \"enforcing\" # keep this note
 max_chain_wakes = 8
 
 [model]
-provider = \"scripted\"
-model = \"mock\"
+alias = \"mock\"
 ";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -832,7 +831,7 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
 
     // Provider settings trigger live provider reload without restart_required.
     let report = owner
-        .config_apply(&json!({ "model": { "model": "other" } }))
+        .config_apply(&json!({ "model": { "alias": "other" } }))
         .await
         .unwrap();
     assert!(report.provider && !report.valve);
@@ -1082,7 +1081,7 @@ async fn turn_cancel_records_one_failure_discards_the_late_result_and_replays_id
     );
 
     // Silence unused-import lints for helper types used only in other tests.
-    let _ = (RunLogLevel::Info, ModelProviderKind::Scripted);
+    let _ = RunLogLevel::Info;
     booted.rt.shutdown().await;
 }
 
