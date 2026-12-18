@@ -157,7 +157,7 @@ Konvensi verifikasi (berlaku di setiap task):
 
 ## 7. P7 — UI hybrid dari parts
 
-- [ ] 7.1 `segments(parts)` murni + header "Worked for Xs" / header per
+- [x] 7.1 `segments(parts)` murni + header "Worked for Xs" / header per
       segmen, collapsed default, sembunyikan tool duplikat
       (`system.interaction_request`, `chat.send_media`). Verifikasi: vitest
       table test `segments` + e2e live==reload.

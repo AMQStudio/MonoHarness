@@ -179,10 +179,18 @@ export function isTurnHalted(message: Pick<UiMessage, "status" | "pending" | "er
 }
 
 /** Tool rows represented by a dedicated card elsewhere in the turn (Ask card, media card). */
-const CARD_BACKED_TOOLS = new Set(["system.interaction_request", "chat.send_media"]);
+function cardBackedSteps(parts: readonly TurnPart[]): Map<string, Set<number>> {
+  const questions = new Set<number>();
+  const media = new Set<number>();
+  for (const part of parts) {
+    if (part.kind === "question") questions.add(part.step);
+    if (part.kind === "media" && part.items.length > 0) media.add(part.step);
+  }
+  return new Map([["system.interaction_request", questions], ["chat.send_media", media]]);
+}
 
-export function isToolRowVisible(name: string): boolean {
-  return !CARD_BACKED_TOOLS.has(name);
+function isToolRowVisible(part: Of<"tool">, cardSteps: ReadonlyMap<string, Set<number>>): boolean {
+  return part.state !== "completed" || Boolean(part.is_error) || !cardSteps.get(part.name)?.has(part.step);
 }
 
 /** Latest task list of the open place's active turn (pinned above the composer). */
@@ -217,11 +225,12 @@ function phaseOf(view: TurnView, activity: TurnActivity | undefined): Pick<UiMes
 
 function stepsOf(parts: readonly TurnPart[]): TurnStepInfo[] {
   const byStep = new Map<number, TurnStepInfo>();
+  const cardSteps = cardBackedSteps(parts);
   for (const part of parts) {
     if (part.kind !== "reasoning" && part.kind !== "tool") continue;
     const step = byStep.get(part.step) ?? { id: `step-${part.step}`, index: part.step };
     if (part.kind === "reasoning") step.reasoning = [step.reasoning, part.text].filter(Boolean).join("\n\n");
-    else if (isToolRowVisible(part.name)) step.tool_calls = [...(step.tool_calls ?? []), toolCallOf(part)];
+    else if (isToolRowVisible(part, cardSteps)) step.tool_calls = [...(step.tool_calls ?? []), toolCallOf(part)];
     byStep.set(part.step, step);
   }
   return [...byStep.values()];
@@ -313,7 +322,7 @@ export type TurnSegment =
   | { type: "activity"; parts: TurnPart[]; counts: ToolCounts; summary?: string; t0: number; t1?: number }
   | { type: "content"; part: TurnPart };
 
-const ACTIVITY_KINDS = new Set(["reasoning", "tool", "job", "retry"]);
+const ACTIVITY_KINDS = new Set(["reasoning", "tool", "job", "retry", "summary"]);
 
 function isActivityPart(part: TurnPart): boolean {
   if (part.kind === "notice") return part.level !== "error";
@@ -324,8 +333,8 @@ export function countTools(parts: readonly TurnPart[]): ToolCounts {
   const counts: ToolCounts = { ok: 0, failed: 0, running: 0 };
   for (const p of parts) {
     if (p.kind !== "tool") continue;
-    if (p.state === "completed") counts.ok += 1;
-    else if (p.state === "error" || p.state === "denied" || p.state === "cancelled") counts.failed += 1;
+    if (p.state === "completed" && !p.is_error) counts.ok += 1;
+    else if (p.is_error || p.state === "error" || p.state === "denied" || p.state === "cancelled") counts.failed += 1;
     else counts.running += 1;
   }
   return counts;
@@ -334,6 +343,7 @@ export function countTools(parts: readonly TurnPart[]): ToolCounts {
 /** Groups consecutive activity parts between content parts into collapsible segments. */
 export function segments(parts: readonly TurnPart[]): TurnSegment[] {
   const out: TurnSegment[] = [];
+  const cardSteps = cardBackedSteps(parts);
   let run: TurnPart[] = [];
   const flush = () => {
     if (run.length === 0) return;
@@ -350,7 +360,8 @@ export function segments(parts: readonly TurnPart[]): TurnSegment[] {
     run = [];
   };
   for (const part of parts) {
-    if (part.kind === "metrics" || part.kind === "summary" || part.kind === "tasks") continue;
+    if (part.kind === "metrics" || (part.kind === "tool" && !isToolRowVisible(part, cardSteps))) continue;
+    if (part.kind === "speech" && !isVisibleSpeech(part)) continue;
     if (isActivityPart(part)) run.push(part);
     else {
       flush();

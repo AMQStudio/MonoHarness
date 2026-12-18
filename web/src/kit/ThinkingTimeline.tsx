@@ -1,13 +1,13 @@
 import { useReducedMotion } from "motion/react";
-import { Check, ChevronDown, Copy, GitBranch, Globe, MoreHorizontal, RotateCcw, Share2, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Check, Copy, GitBranch, Globe, MoreHorizontal, RotateCcw, Share2, ThumbsDown, ThumbsUp } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { DICTS, type Dictionary } from "../i18n";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { api } from "../api/client";
 import type { PluginInfo, ToolCallInfo, TurnView, UiMessage } from "../api/types";
 import { useStore } from "../store";
-import { appendReasoningChunk, cn, formatElapsedShort, normalizeReasoningSpacing } from "../lib/utils";
-import { isTurnActive, statusLine, thoughtDurationMs, toolCallOf, type StatusLine } from "../lib/turnParts";
+import { appendReasoningChunk, cn, formatElapsedShort } from "../lib/utils";
+import { isTurnActive, statusLine, toolCallOf, type StatusLine } from "../lib/turnParts";
 export { appendReasoningChunk };
 import { Button } from "./ui/button";
 
@@ -220,17 +220,13 @@ function useNow(active: boolean): number {
   return now;
 }
 
-/**
- * The turn's one status line (active turns) or its "Thought for" disclosure (finished turns).
- * Both are pure functions of the message's `(status, parts, activity)`.
- */
-export function OrderedTurnThought({ message, summary }: { message: UiMessage; summary?: string }) {
+export function OrderedTurnThought({ message }: { message: UiMessage }) {
   const t = useT();
   const locale = useStore((s) => s.resolvedLocale);
   const plugins = useStore((s) => s.plugins);
   const reducedMotion = useReducedMotion();
   const active = isTurnActive(message);
-  const now = useNow(active && !summary);
+  const now = useNow(active);
   const view: TurnView = {
     status: message.status ?? (message.pending ? "running" : "completed"),
     reason: message.park_reason,
@@ -242,17 +238,10 @@ export function OrderedTurnThought({ message, summary }: { message: UiMessage; s
   const activity = message.activity ?? (Number.isFinite(startedMs)
     ? { kind: "model" as const, label_key: "activity.thinking", since_ms: startedMs, last_event_ms: now }
     : undefined);
-  const line = !summary && active ? statusLine(view, activity, now) : null;
-  const tools = (message.parts ?? []).flatMap((part) => part.kind === "tool" ? [toolCallOf(part)] : []);
-  const toolCount = tools.length;
-  const summaryLine = summary || (toolCount > 0 ? t.toolActivitySummary.replace("{n}", String(toolCount)) : "");
-  const reasoning = message.reasoning?.trim() ?? "";
-  // "Thought for" sums model time only: waiting on the user never counts (U6).
-  const thoughtMs = thoughtDurationMs(message.parts ?? []);
-  const label = thoughtMs <= 0 ? t.thought : t.thoughtFor.replace("{n}", String(Math.max(1, Math.round(thoughtMs / 1000))));
-
+  const line = active ? statusLine(view, activity, now) : null;
   if (line) {
-    const activeTool = line.args.tool ? tools.findLast((tool) => tool.name === line.args.tool) : undefined;
+    const tool = message.parts?.findLast((p) => p.kind === "tool" && p.name === line.args.tool);
+    const activeTool = tool?.kind === "tool" ? toolCallOf(tool) : undefined;
     const toolLabel = activeTool ? toolStepLabel(activeTool, plugins, locale) : undefined;
     const waiting = line.icon === "wait";
     return (
@@ -265,28 +254,9 @@ export function OrderedTurnThought({ message, summary }: { message: UiMessage; s
       </div>
     );
   }
-  if (active && !summary) return null;
-  if (!summaryLine && !reasoning) return null;
-  return (
-    <details data-testid="reasoning-block" className="group text-[13px] text-mutedfg">
-      <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md px-1 py-0.5 hover:bg-surface2/50 hover:text-fg [&::-webkit-details-marker]:hidden">
-        <ContinuumStaticEmblem />
-        <span>{message.pending ? t.thought : label}</span>
-        <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />
-      </summary>
-      <div data-testid="thought-trace" className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words border-l border-border/60 pl-3 text-xs">
-        {reasoning ? (
-          <p data-testid="thought-reasoning">{normalizeReasoningSpacing(reasoning)}</p>
-        ) : summaryLine ? (
-          <p>{summaryLine}</p>
-        ) : null}
-      </div>
-    </details>
-  );
+  return null;
 }
 
-/** One tool call as a plain one-line step label inside expanded Thought:
- * `› <localized label>` — no icon, border, chip, or payload dump. */
 export function useIsMobileViewport(): boolean {
   const [mobile, setMobile] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"

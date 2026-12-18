@@ -2,7 +2,8 @@ import { Check, ChevronDown, CircleSlash, FileText, Loader2, X } from "lucide-re
 import { useState, type ReactNode } from "react";
 import type { BgTaskInfo, ToolCallInfo, TurnTaskInfo } from "../api/types";
 import { DICTS, type Dictionary } from "../i18n";
-import { cn } from "../lib/utils";
+import { cn, formatElapsedShort, normalizeReasoningSpacing } from "../lib/utils";
+import { jobOf, thoughtDurationMs, toolCallOf, type TurnSegment } from "../lib/turnParts";
 import { useStore } from "../store";
 import { toolStepLabel, useIsMobileViewport } from "./ThinkingTimeline";
 import { Button } from "./ui/button";
@@ -273,40 +274,48 @@ function ToolPayloadView({ label, value, t }: { label: string; value: unknown; t
   );
 }
 
-export function TurnToolGroup({ tools }: { tools: ToolCallInfo[] }) {
-  const locale = useStore((s) => s.resolvedLocale);
-  const t = DICTS[locale];
-  if (tools.length === 0) return null;
-  // Per-state counts straight from the closed tool state (never the total as "failed", T33).
-  const counts = { completed: 0, failed: 0, running: 0 };
-  for (const tool of tools) {
-    const tone = statusTone(tool.is_error ? "failed" : tool.status);
-    if (tone === "done") counts.completed += 1;
-    else if (tone === "failed" || tone === "stopped") counts.failed += 1;
-    else counts.running += 1;
-  }
+type Activity = Extract<TurnSegment, { type: "activity" }>;
+
+export function ActivityGroup({ segment, mode }: { segment: Activity; mode: "single" | "per-segment" }) {
+  const t = DICTS[useStore((s) => s.resolvedLocale)];
+  const { parts, counts, t0, t1, summary } = segment;
+  const total = counts.ok + counts.failed + counts.running;
+  const thought = thoughtDurationMs(parts);
+  const duration = t1 == null ? "" : formatElapsedShort(Math.max(1, Math.round(Math.max(t1 - t0, thought) / 1000)));
+  const label = summary || (mode === "per-segment" && total > 0 ? t.toolActivity : "");
+  const testId = total ? "turn-tool-group" : parts.some((p) => p.kind === "reasoning") ? "reasoning-block" : "turn-activity";
+  const title = duration ? t.workedFor.replace("{duration}", duration) : t.liveProgressTitle;
   const summaryStatus = [
-    counts.completed > 0 ? `${counts.completed} ✓` : "",
+    counts.ok > 0 ? `${counts.ok} ✓` : "",
     counts.failed > 0 ? `${counts.failed} ✕` : "",
     counts.running > 0 ? `${counts.running} ⟳` : "",
   ].filter(Boolean).join(" · ");
   const summaryLabel = [
-    counts.completed > 0 ? `${counts.completed} ${t.activityCompleted}` : "",
+    counts.ok > 0 ? `${counts.ok} ${t.activityCompleted}` : "",
     counts.failed > 0 ? `${counts.failed} ${t.activityFailed}` : "",
     counts.running > 0 ? `${counts.running} ${t.activityRunning}` : "",
   ].filter(Boolean).join(", ");
   return (
-    <details data-testid="turn-tool-group" className="group text-xs text-mutedfg">
+    <details data-testid={testId} className="group text-xs text-mutedfg">
       <summary className="flex w-fit max-w-full cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-1 hover:bg-surface2/50 hover:text-fg [&::-webkit-details-marker]:hidden">
         <ChevronDown className="size-3.5 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
-        <span className="font-medium text-fg2">{t.toolActivity}</span>
-        <span className="tabular-nums text-mutedfg">· {tools.length}</span>
-        <span aria-live="polite" aria-label={summaryLabel} className="tabular-nums">{summaryStatus}</span>
+        <span className="max-w-full truncate font-medium text-fg2">{label || title}</span>
+        {duration && label ? <span>· {duration}</span> : null}
+        {total > Math.max(counts.ok, counts.failed, counts.running) && <span className="tabular-nums">· {total}</span>}
+        {total > 0 && <span aria-live="polite" aria-label={summaryLabel} className="tabular-nums">· {summaryStatus}</span>}
       </summary>
       <div className="mt-0.5 space-y-0.5 border-l border-border/60 pl-2">
-        {tools.map((tool) => (
-          <TurnToolActivity key={tool.id} tool={tool} />
-        ))}
+        {thought > 0 && <span>{t.thoughtFor.replace("{n}", String(Math.max(1, Math.round(thought / 1000))))}</span>}
+        {parts.map((part) => {
+          switch (part.kind) {
+            case "tool": return <TurnToolActivity key={part.id} tool={toolCallOf(part)} />;
+            case "reasoning": return <p key={part.id} data-testid="thought-reasoning" className="max-h-80 overflow-auto whitespace-pre-wrap break-words">{normalizeReasoningSpacing(part.text)}</p>;
+            case "job": return <div key={part.id} data-part-id={part.id} data-part-kind={part.kind} data-part-status={part.status}><TurnJobCard job={jobOf(part)} /></div>;
+            case "retry": return <p key={part.id} data-part-id={part.id} data-part-kind={part.kind} data-part-status={part.status} data-testid="turn-retry-note">{t.phaseRetry.replace("{n}", String(part.attempt))}</p>;
+            case "notice": return <p key={part.id}>{part.text}</p>;
+            default: return null;
+          }
+        })}
       </div>
     </details>
   );
@@ -435,7 +444,7 @@ export function TurnJobCard({ job }: { job: BgTaskInfo }) {
   const t = DICTS[useStore((s) => s.resolvedLocale)];
   const status = job.exit_code && job.status === "exited" ? "failed" : job.status;
   return (
-    <section aria-label={t.backgroundJobTitle} data-testid="background-job-card" data-job-id={job.id} className="space-y-1 rounded-xl border border-border bg-surface2/40 px-3 py-2 text-xs">
+    <div role="group" aria-label={t.backgroundJobTitle} data-testid="background-job-card" data-job-id={job.id} className="space-y-1 rounded-xl border border-border bg-surface2/40 px-3 py-2 text-xs">
       <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
         <p className="font-semibold text-fg">{t.backgroundJobTitle}</p>
         <span aria-live="polite" className="tabular-nums text-mutedfg">{activityStatus(status, t)}</span>
@@ -444,14 +453,14 @@ export function TurnJobCard({ job }: { job: BgTaskInfo }) {
       {job.output_preview ? (
         <pre
           tabIndex={0}
-          role="region"
+          role="group"
           aria-label={t.backgroundJobOutput}
           className="thin-scroll max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md font-mono text-mutedfg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {sanitizeToolText(job.output_preview)}
         </pre>
       ) : null}
-    </section>
+    </div>
   );
 }
 
