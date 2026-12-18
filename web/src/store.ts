@@ -1095,7 +1095,7 @@ async function consumeChatStream(
           ...(ev.upstream_status !== undefined ? { error_upstream_status: ev.upstream_status } : {}),
           ...(ev.detail ? { error_detail: ev.detail } : {}),
         });
-        get().toast("err", friendly);
+        notifyTurnError(get, place, friendly);
       } else if (ev.type === "done") {
         terminal = true;
         flushText();
@@ -1129,7 +1129,7 @@ async function consumeChatStream(
         ...(usageFriendly ? { error_code: "usage_window_exceeded" } : {}),
         error_detail: raw,
       });
-      get().toast("err", friendly);
+      notifyTurnError(get, place, friendly);
     }
   } finally {
     cancelScheduledFlush();
@@ -1151,7 +1151,7 @@ async function consumeChatStream(
     ) {
       const fallback = DICTS[get().resolvedLocale].errorGeneric;
       patchAssistant({ error: fallback, error_code: "empty_reply", error_detail: "No response was received from the provider or tool loop." });
-      get().toast("err", fallback);
+      notifyTurnError(get, place, fallback);
     } else if (cancelledByUser && msg) {
       const hasAnyProgress = Boolean(
         msg.text.trim() || msg.reasoning?.trim() || msg.tool_calls?.length || msg.bg_tasks?.length || msg.tasks?.length,
@@ -1341,6 +1341,11 @@ function patchQuestionEverywhere(m: UiMessage, questionId: string, patch: Partia
       ? { parts: m.parts.map((p) => (p.kind === "question" && p.question.id === questionId ? { ...p, question: { ...p.question, ...patch } } : p)) }
       : {}),
   };
+}
+
+/** Turn errors render inline on the assistant message; only toast when that chat is not on screen. */
+function notifyTurnError(get: () => State, place: string, text: string) {
+  if (get().activePlace !== place) get().toast("err", text);
 }
 
 async function reattachActiveTurn(
