@@ -153,7 +153,7 @@ check_dep_diff() {  # $1 = file, $2 = old list, $3 = new list
     [[ -n "$entry" ]] || continue
     name="${entry%%$'\t'*}"; name="${name#*:}"
     dep_allowed "$name" || fail "dependency added/changed outside --allow-deps in $1: $name"
-  done < <(comm -13 <(printf '%s' "$2") <(printf '%s' "$3"))
+  done < <(LC_ALL=C comm -13 <(printf '%s\n' "$2" | LC_ALL=C sort -u) <(printf '%s\n' "$3" | LC_ALL=C sort -u))
 }
 while IFS= read -r f; do
   [[ -n "$f" ]] || continue
