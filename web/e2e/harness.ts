@@ -344,12 +344,11 @@ export async function checkA11y(page: Page, testInfo: TestInfo): Promise<void> {
   expect.soft(blocking, "new serious/critical axe violations").toEqual([]);
 }
 
-/** Visual baseline of the viewport; only live-clock text (wait timer, thought duration) is masked. */
+/** Visual baseline of the viewport; only live-clock text (wait timer, timestamps) is masked. */
 export async function expectScreenshot(page: Page, name: string): Promise<void> {
   await expect(page).toHaveScreenshot(`${name}.png`, {
     mask: [
       page.getByTestId("waiting-elapsed"),
-      page.locator("[data-testid=reasoning-block] > summary"),
       page.locator("time"),
     ],
   });

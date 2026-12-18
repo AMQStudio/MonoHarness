@@ -588,7 +588,7 @@ export const id: Dictionary = {
   waitingBackgroundJob: "Menunggu tugas latar belakang…",
   waitingLabel: "Menunggu",
   turnPlanTitle: "Progres tugas",
-  toolActivitySummary: "Langkah alat: {n}",
+  workedFor: "Bekerja selama {duration}",
   toolInput: "Masukan",
   toolOutput: "Hasil",
   toolCommand: "Perintah",

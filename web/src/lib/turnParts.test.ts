@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { TurnEnvelope, TurnView } from "../api/types";
+import type { TurnEnvelope, TurnPart, TurnView } from "../api/types";
 import {
   applyDelta, applyEnvelope, applyFrame, canonicalJson, emptyView, foldTurn, headerMode, segments, statusLine,
   thoughtDurationMs,
@@ -96,6 +96,32 @@ describe("status line and segments are pure functions of the view", () => {
     expect(segs[0]).toMatchObject({ type: "activity", counts: { ok: 5, failed: 1, running: 0 } });
     expect(headerMode(segs)).toBe("per-segment");
     expect(headerMode(segments(parts.slice(0, 2)))).toBe("single");
+  });
+
+  it.each(["system.interaction_request", "chat.send_media"])("hides %s only when a card exists in the same step", (name) => {
+    const base = { seq: 1, step: 1, status: "done", t0: 100, t1: 1100 } as const;
+    const tool: TurnPart = { ...base, id: "tool:a", kind: "tool", name, state: "completed", call_id: "a" };
+    const card: TurnPart = name === "system.interaction_request"
+      ? { ...base, id: "question:a", kind: "question", state: "answered", question: { id: "a", header: "Choose", question: "Which one?", options: [] } }
+      : { ...base, id: "media:1", kind: "media", items: [{ kind: "document" }] };
+    const timeline = segments([
+      tool,
+      { ...base, id: "s", kind: "summary", text: "Checked files" },
+      { ...base, id: "r", kind: "reasoning", text: "Inspect" },
+      { ...base, id: "t", kind: "tasks", tasks: [] },
+      { ...base, id: "n", kind: "notice", level: "warn", text: "Delayed" },
+      card,
+    ]);
+    expect(timeline).toMatchObject([
+      { type: "activity", summary: "Checked files", counts: { ok: 0 }, parts: [{ id: "s" }, { id: "r" }] },
+      { type: "content", part: { id: "t" } },
+      { type: "activity", parts: [{ id: "n" }] },
+      { type: "content", part: { id: card.id } },
+    ]);
+    expect(headerMode(timeline)).toBe("per-segment");
+    expect(segments([tool])).toMatchObject([{ type: "activity", counts: { ok: 1 } }]);
+    expect(segments([tool, { ...card, step: 2 }])[0]).toMatchObject({ type: "activity", counts: { ok: 1 } });
+    expect(segments([{ ...tool, state: "error" }, card])[0]).toMatchObject({ type: "activity", counts: { failed: 1 } });
   });
 
   it("thought duration sums reasoning model_ms and ignores the waiting time between", () => {
