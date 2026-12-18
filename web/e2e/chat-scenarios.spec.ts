@@ -112,6 +112,8 @@ test.describe("chat turn tapes", () => {
     await expect(card).toBeVisible({ timeout: 10_000 });
     await expect(card.getByRole("button", { name: "Retry" })).toBeVisible();
     await waitTurnSettled(page);
+    // The error is already on screen as the inline card: no duplicate toast.
+    await expect(page.getByTestId("toast")).toHaveCount(0);
 
     await expectScreenshot(page, "provider-error");
     await checkA11y(page, testInfo);
