@@ -2888,3 +2888,25 @@ fn runtime_model_max_retries_defaults_to_two_and_wires_to_both_dialects() {
     gc_srv.join().unwrap();
     assert_eq!(gc_hits.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
+
+#[test]
+fn web_dictation_defaults_on_and_parses_off() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (cfg_path, sec_path) = (tmp.path().join("c.toml"), tmp.path().join("s.toml"));
+    let default = monoharness_gateway::parse_config_str("version = 1\n", &cfg_path, &sec_path)
+        .expect("default config parses");
+    assert!(default.web.dictation);
+    let off = monoharness_gateway::parse_config_str(
+        "version = 1\n[web]\ndictation = false\n",
+        &cfg_path,
+        &sec_path,
+    )
+    .expect("web.dictation = false parses");
+    assert!(!off.web.dictation);
+    let bad = monoharness_gateway::parse_config_str(
+        "version = 1\n[web]\ndictation = \"no\"\n",
+        &cfg_path,
+        &sec_path,
+    );
+    assert!(bad.is_err());
+}
