@@ -1,11 +1,12 @@
 import { Bell, CalendarClock } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
 import { cn, focusRing } from "../lib/utils";
 import { isInternalExpectationFragment } from "../api/client";
 import { useMonoApi } from "./MonoClientProvider";
 import { Button } from "./ui/button";
+import { Popover } from "./ui/popover";
 
 interface NormalizedReminderItem {
   id: string;
@@ -60,7 +61,6 @@ export function SchedulesButton({
     typeof Notification !== "undefined" ? Notification.permission : "unsupported",
   );
   const [extraPromises, setExtraPromises] = useState<Record<string, unknown>[]>([]);
-  const rootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -68,20 +68,6 @@ export function SchedulesButton({
     if (typeof api.getPromises === "function") {
       void api.getPromises().then(setExtraPromises).catch(() => undefined);
     }
-    const onDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
   }, [open, loadJobs, api]);
 
   const items = useMemo<NormalizedReminderItem[]>(() => {
@@ -126,18 +112,25 @@ export function SchedulesButton({
   );
 
   return (
-    <div ref={rootRef} className="relative inline-flex shrink-0 items-center">
-      {variant === "header" ? (
+    <div className="relative inline-flex shrink-0 items-center">
+      <Popover
+        open={open}
+        onOpenChange={setOpen}
+        side="bottom"
+        align={align === "left" ? "start" : "end"}
+        sideOffset={6}
+        aria-label={t.schedulesMenuTitle}
+        data-testid="session-schedules-menu"
+        className="mono-pop-in z-50 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-2 shadow-xl"
+        trigger={variant === "header" ? (
         <Button
           type="button"
           variant="ghost"
           size="icon-sm"
           data-testid="session-schedules-trigger"
           aria-haspopup="menu"
-          aria-expanded={open}
           aria-label={t.schedulesMenuTitle}
           title={t.schedulesMenuTitle}
-          onClick={() => setOpen((v) => !v)}
           className="relative"
         >
           <Bell className={cn("size-4", hasAlert ? "fill-current text-ok" : "text-fg2")} aria-hidden="true" />
@@ -152,13 +145,9 @@ export function SchedulesButton({
           type="button"
           data-testid={variant === "bell-solid" ? "session-schedule-bell-solid" : "session-schedule-bell-outline"}
           aria-haspopup="menu"
-          aria-expanded={open}
           aria-label={variant === "bell-solid" ? t.promiseUpdate : t.schedulesMenuTitle}
           title={variant === "bell-solid" ? t.promiseUpdate : t.schedulesMenuTitle}
-          onClick={(e) => {
-            e.stopPropagation();
-            setOpen((v) => !v);
-          }}
+          onClick={(e) => e.stopPropagation()}
           className={cn(
             focusRing,
             "inline-flex size-5 shrink-0 items-center justify-center rounded hover:bg-surface2",
@@ -173,16 +162,7 @@ export function SchedulesButton({
           />
         </button>
       )}
-      {open ? (
-        <div
-          role="menu"
-          aria-label={t.schedulesMenuTitle}
-          data-testid="session-schedules-menu"
-          className={cn(
-            "mono-pop-in absolute top-full z-50 mt-1.5 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-2 shadow-xl",
-            align === "left" ? "left-0" : "right-0",
-          )}
-        >
+      >
           <div className="mb-1.5 flex items-center gap-1.5 border-b border-border px-1.5 pb-1.5 text-xs font-semibold text-fg">
             <CalendarClock className="size-3.5 text-mutedfg" aria-hidden="true" />
             <span>{t.schedulesMenuTitle}</span>
@@ -236,8 +216,7 @@ export function SchedulesButton({
               )}
             </div>
           ) : null}
-        </div>
-      ) : null}
+      </Popover>
     </div>
   );
 }

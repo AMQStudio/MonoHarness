@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
 import { cn, focusRing } from "../lib/utils";
+import { Popover } from "./ui/popover";
 
 const FALLBACK_TIMEZONES = [
   "UTC",
@@ -104,8 +105,6 @@ export function TimezonePicker({
   const [query, setQuery] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [autoDetectedTz, setAutoDetectedTz] = useState<string | null>(null);
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const listboxId = useId();
   const autoDetectedRef = useRef(false);
 
@@ -133,24 +132,6 @@ export function TimezonePicker({
     }
   }, [autoDetect, value, onChange]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKey);
-    const focusTimer = setTimeout(() => searchInputRef.current?.focus(), 10);
-    return () => {
-      clearTimeout(focusTimer);
-      window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) {
@@ -176,16 +157,23 @@ export function TimezonePicker({
   const activePreview = formatTimezoneTime(activeTz, nowMs);
 
   return (
-    <div ref={rootRef} className={cn("relative", className)}>
+    <div className={cn("relative", className)}>
+      <Popover
+        open={open}
+        onOpenChange={setOpen}
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        role={undefined}
+        className="mono-pop-in z-50 w-[var(--radix-popover-trigger-width)] min-w-[280px] rounded-xl border border-border bg-surface p-2 shadow-xl"
+        trigger={
       <button
         type="button"
         disabled={disabled}
         aria-haspopup="listbox"
-        aria-expanded={open}
         aria-controls={listboxId}
         aria-label={ariaLabel ?? t.timezone}
         data-testid="timezone-picker-trigger"
-        onClick={() => setOpen((v) => !v)}
         className={cn(
           "flex h-9 w-full items-center gap-2 rounded-lg border border-border bg-surface px-2.5 text-left text-sm text-fg transition-colors hover:border-borderstrong disabled:cursor-not-allowed disabled:opacity-60",
           focusRing,
@@ -203,13 +191,11 @@ export function TimezonePicker({
         </span>
         <ChevronDown className={cn("size-4 shrink-0 text-mutedfg transition-transform duration-150", open && "rotate-180")} aria-hidden="true" />
       </button>
-
-      {open ? (
-        <div className="mono-pop-in absolute left-0 top-full z-50 mt-1 w-full min-w-[280px] rounded-xl border border-border bg-surface p-2 shadow-xl">
+        }
+      >
           <div className="relative mb-2">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-mutedfg" aria-hidden="true" />
             <input
-              ref={searchInputRef}
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -260,8 +246,7 @@ export function TimezonePicker({
               })
             )}
           </ul>
-        </div>
-      ) : null}
+      </Popover>
     </div>
   );
 }
