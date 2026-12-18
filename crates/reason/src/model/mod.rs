@@ -15,27 +15,30 @@ use crate::parse::{
 };
 
 pub mod catalog;
+pub mod common;
 pub mod discovery;
 pub mod genai_adapter;
 pub mod generate_content;
 pub mod messages;
-pub mod openai;
+pub mod registry;
 pub mod scripted;
 pub(crate) mod sse;
 
 pub use catalog::{CatalogEntry, Dialect, DiscoveryMode};
+pub use common::{
+    DEFAULT_OUTPUT_LIMIT_PARAM, DEFAULT_STREAM_IDLE_TIMEOUT_MS, ExtraHeaderValue,
+    MAX_STREAM_TOTAL_CAP_MS, OutputLimitProfile, PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS,
+    ReasoningEffort, UsageFieldPaths, supported_efforts_for_model, validate_extra_header_name,
+};
 pub use discovery::{
     DiscoveryError, EffortRegistry, ModelEffortMeta, ModelInfo, ModelList, lookup_in_registry,
     parse_models_dev_registry, read_effort_registry_cache, refresh_effort_registry_if_stale,
 };
-pub use genai_adapter::{GenAiDialect, GenAiModelConfig, GenAiModelProvider};
+pub use genai_adapter::{
+    GenAiDialect, GenAiModelConfig, GenAiModelProvider, GenAiTelemetrySnapshot, KeyLookup,
+};
 pub use generate_content::{GenerateContentModelConfig, GenerateContentModelProvider};
 pub use messages::{MessagesModelConfig, MessagesModelProvider};
-pub use openai::{
-    DEFAULT_OUTPUT_LIMIT_PARAM, ExtraHeaderValue, OpenAiModelConfig, OpenAiModelProvider,
-    OutputLimitProfile, PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS, ReasoningEffort, UsageFieldPaths,
-    supported_efforts_for_model, validate_extra_header_name,
-};
 pub use scripted::{ScriptedModelProvider, ScriptedReply};
 
 /// Message role inside a [`ModelRequest`].
@@ -284,6 +287,8 @@ pub enum ProviderFailureClass {
     Timeout,
     Server,
     InvalidOutput,
+    /// The provider rejected the request itself (HTTP 400/422); never retried or rewritten.
+    InvalidRequest,
 }
 
 impl ProviderFailureClass {
@@ -296,6 +301,7 @@ impl ProviderFailureClass {
             Self::Timeout => "timeout",
             Self::Server => "server",
             Self::InvalidOutput => "invalid_output",
+            Self::InvalidRequest => "invalid_request",
         }
     }
 }
@@ -488,6 +494,7 @@ pub trait ModelProvider: Send + Sync {
 pub(crate) const fn classify_http_status(code: u16) -> ProviderFailureClass {
     match code {
         401 | 403 => ProviderFailureClass::Authentication,
+        400 | 422 => ProviderFailureClass::InvalidRequest,
         429 => ProviderFailureClass::RateLimit,
         408 | 504 => ProviderFailureClass::Timeout,
         500..=599 => ProviderFailureClass::Server,
@@ -523,23 +530,23 @@ fn random_u64() -> u64 {
     RandomState::new().hash_one(seq)
 }
 
-/// Computes an AWS-style full-jitter delay in `0..=min(30_000, 500 * 2^(attempt-1))` ms.
+/// Computes an AWS-style full-jitter delay in `0..=min(30_000, base * 2^(attempt-1))` ms.
 #[must_use]
-pub(crate) fn full_jitter_backoff_ms(attempt: u32) -> u64 {
-    let cap_ms = backoff_cap_ms(attempt);
+pub(crate) fn full_jitter_backoff_with_base_ms(attempt: u32, base_ms: u64) -> u64 {
+    let cap_ms = backoff_cap_with_base_ms(attempt, base_ms);
     if cap_ms == 0 {
         return 0;
     }
     random_u64() % (cap_ms + 1)
 }
 
-/// Exponential backoff ceiling `min(30_000, 500 * 2^(attempt-1))` ms for 1-based retry `attempt`.
+/// Exponential backoff ceiling `min(30_000, base * 2^(attempt-1))` ms for 1-based retry `attempt`.
 #[must_use]
-pub(crate) const fn backoff_cap_ms(attempt: u32) -> u64 {
+pub(crate) const fn backoff_cap_with_base_ms(attempt: u32, base_ms: u64) -> u64 {
     let raw_exp = attempt.saturating_sub(1);
     let exp = if raw_exp < 16 { raw_exp } else { 16 };
     let shift = 1_u64 << exp;
-    let raw = RETRY_BASE_DELAY_MS.saturating_mul(shift);
+    let raw = base_ms.saturating_mul(shift);
     if raw < RETRY_MAX_DELAY_MS {
         raw
     } else {
@@ -637,6 +644,7 @@ pub(crate) struct RetryBudget {
     deadline: std::time::Instant,
     max_retries: u32,
     retries_used: u32,
+    backoff_base_ms: u64,
 }
 
 impl RetryBudget {
@@ -647,7 +655,15 @@ impl RetryBudget {
             deadline: start + std::time::Duration::from_millis(timeout_ms),
             max_retries,
             retries_used: 0,
+            backoff_base_ms: RETRY_BASE_DELAY_MS,
         }
+    }
+
+    /// Overrides the exponential backoff base delay (provider-declared `backoff_base_ms`).
+    #[must_use]
+    pub(crate) const fn with_backoff_base_ms(mut self, base_ms: u64) -> Self {
+        self.backoff_base_ms = base_ms;
+        self
     }
 
     /// Remaining wall-clock timeout budget before `deadline`.
@@ -688,7 +704,9 @@ impl RetryBudget {
     /// Returns `false` if no retry is allowed within `max_retries` or remaining `timeout_ms`.
     pub(crate) fn wait_for_retry(&mut self, retry_after_ms: Option<u64>) -> bool {
         let now = std::time::Instant::now();
-        let Some(delay) = self.next_delay_with(retry_after_ms, now, full_jitter_backoff_ms) else {
+        let Some(delay) = self.next_delay_with(retry_after_ms, now, |n| {
+            full_jitter_backoff_with_base_ms(n, self.backoff_base_ms)
+        }) else {
             return false;
         };
         if !delay.is_zero() {
@@ -708,7 +726,9 @@ impl RetryBudget {
         retry_after_ms: Option<u64>,
     ) -> Option<std::time::Duration> {
         let now = std::time::Instant::now();
-        self.next_delay_with(retry_after_ms, now, full_jitter_backoff_ms)
+        self.next_delay_with(retry_after_ms, now, |n| {
+            full_jitter_backoff_with_base_ms(n, self.backoff_base_ms)
+        })
     }
 
     /// Records a retry attempt once the async sleep completed while budget remains.
@@ -1332,15 +1352,15 @@ mod tests {
 
     #[test]
     fn backoff_cap_and_full_jitter_stay_within_bounds() {
-        assert_eq!(backoff_cap_ms(1), 500);
-        assert_eq!(backoff_cap_ms(2), 1_000);
-        assert_eq!(backoff_cap_ms(3), 2_000);
-        assert_eq!(backoff_cap_ms(7), 30_000);
-        assert_eq!(backoff_cap_ms(50), 30_000);
+        assert_eq!(backoff_cap_with_base_ms(1, RETRY_BASE_DELAY_MS), 500);
+        assert_eq!(backoff_cap_with_base_ms(2, RETRY_BASE_DELAY_MS), 1_000);
+        assert_eq!(backoff_cap_with_base_ms(3, RETRY_BASE_DELAY_MS), 2_000);
+        assert_eq!(backoff_cap_with_base_ms(7, RETRY_BASE_DELAY_MS), 30_000);
+        assert_eq!(backoff_cap_with_base_ms(50, RETRY_BASE_DELAY_MS), 30_000);
 
         for attempt in 1..=10 {
-            let cap = backoff_cap_ms(attempt);
-            let jitter = full_jitter_backoff_ms(attempt);
+            let cap = backoff_cap_with_base_ms(attempt, RETRY_BASE_DELAY_MS);
+            let jitter = full_jitter_backoff_with_base_ms(attempt, RETRY_BASE_DELAY_MS);
             assert!(
                 jitter <= cap,
                 "attempt {attempt}: jitter {jitter} exceeded cap {cap}"

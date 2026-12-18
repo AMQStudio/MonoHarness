@@ -8,22 +8,22 @@ Konvensi verifikasi:
 
 ## 0. Sinkron dengan perbaikan Palepale paralel
 
-- [ ] 0.1 Samakan nama flag dengan perbaikan sempit (nested reasoning, response_format, `X-Should-Retry`, `run-parity.sh` + `PALEPALE_API_TEST`); catat pemetaan di `design.md` D7. Verifikasi: diff review, tanpa kode.
+- [x] 0.1 Samakan nama flag dengan perbaikan sempit (nested reasoning, response_format, `X-Should-Retry`, `run-parity.sh` + `PALEPALE_API_TEST`); catat pemetaan di `design.md` D7. Verifikasi: diff review, tanpa kode.
 
 ## 1. Skema dan loader registry (Rust)
 
-- [ ] 1.1 Fixture kontrak `crates/gateway/tests/fixtures/model-registry/{valid,unknown-provider,missing-key,dup-alias,redefined-alias,override-forbidden}.toml` + `expected.json`. Verifikasi: `cargo test -p monoharness-gateway model_registry_fixtures_parse`.
-- [ ] 1.2 Tipe `Registry`, `ProviderDef`, `ModelDef`, `RouteDef`, `RegistryError` + parser strict (`deny_unknown_fields`, tolak `api_key` literal). Verifikasi: `cargo test -p monoharness-gateway registry_rejects_literal_key`.
-- [ ] 1.3 `resolve_route` murni (rute > model > provider). Verifikasi: `cargo test -p monoharness-gateway resolve_route_precedence_table`.
-- [ ] 1.4 Validasi load D8 + `models.lock` yang di-commit (immutabilitas alias, retired, floating) dan perintah/CI check `registry-lock-check` yang gagal bila sidik jari berubah. Verifikasi: `cargo test -p monoharness-gateway registry_validation_ lock_fingerprint_change_fails`.
+- [x] 1.1 Fixture kontrak `crates/gateway/tests/fixtures/model-registry/{valid,unknown-provider,missing-key,dup-alias,redefined-alias,override-forbidden}.toml` + `expected.json`. Verifikasi: `cargo test -p monoharness-gateway model_registry_fixtures_parse`.
+- [x] 1.2 Tipe `Registry`, `ProviderDef`, `ModelDef`, `RouteDef`, `RegistryError` + parser strict (`deny_unknown_fields`, tolak `api_key` literal). Verifikasi: `cargo test -p monoharness-gateway registry_rejects_literal_key`.
+- [x] 1.3 `resolve_route` murni (rute > model > provider). Verifikasi: `cargo test -p monoharness-gateway resolve_route_precedence_table`.
+- [x] 1.4 Validasi load D8 + `models.lock` yang di-commit (immutabilitas alias, retired, floating) dan perintah/CI check `registry-lock-check` yang gagal bila sidik jari berubah. Verifikasi: `cargo test -p monoharness-gateway registry_validation_ lock_fingerprint_change_fails`. Perintah CI: `monoharness registry check <models.toml>` (`--write-lock` hanya menambah alias baru).
 - [ ] 1.5 Daftarkan kunci di `config_keys.rs` / `config_schema.rs`; hapus `[providers.custom.*]`, `[model.fallback].targets`, `ModelPreference` per `<provider>/<model>`. Verifikasi: `cargo test -p monoharness-gateway config_schema`.
 
 ## 2. Wiring runtime (Rust)
 
-- [ ] 2.1 `ServiceTargetResolver` genai di `genai_adapter.rs` (ganti `build_service_target`), registry via `ArcSwap`. Verifikasi: `cargo test -p monoharness-reason resolver_maps_alias_to_target`.
+- [x] 2.1 `ServiceTargetResolver` genai di `genai_adapter.rs` (ganti `build_service_target`), registry via `ArcSwap`. Verifikasi: `cargo test -p monoharness-reason resolver_maps_alias_to_target`.
 - [ ] 2.2 `ModelRoutes`/`LiveRoutes` (`provider.rs`) berbasis alias + rute berurutan; breaker per `(provider, upstream_model)`. Verifikasi: `cargo test -p monoharness-gateway route_failover_same_alias_only`.
-- [ ] 2.3 Honor `X-Should-Retry`/`Retry-After` via flag retry. Verifikasi: `cargo test -p monoharness-reason should_retry_header_honored`.
-- [ ] 2.4 Hapus `apply_compat_level`/`MAX_COMPAT_LEVEL`; bentuk payload dari flag; tanpa eskalasi 400/422, galat `InvalidRequest` menyebut provider, field ditolak, dan flag. Verifikasi: `cargo test -p monoharness-reason bad_request_never_drops_tools`.
+- [x] 2.3 Honor `X-Should-Retry`/`Retry-After` via flag retry. Verifikasi: `cargo test -p monoharness-reason should_retry_header_honored`.
+- [x] 2.4 Hapus `apply_compat_level`/`MAX_COMPAT_LEVEL`; bentuk payload dari flag; tanpa eskalasi 400/422, galat `InvalidRequest` menyebut provider, field ditolak, dan flag. Verifikasi: `cargo test -p monoharness-reason bad_request_never_drops_tools`.
 - [ ] 2.5 `config.reload` swap atomik + `ReloadReport`. Verifikasi: `cargo test -p monoharness-gateway reload_registry_atomic`.
 - [ ] 2.6 Usage/purpose/soul/sesi menyimpan alias + rute aktual. Verifikasi: `cargo test -p monoharness-gateway usage_records_alias_and_route`.
 

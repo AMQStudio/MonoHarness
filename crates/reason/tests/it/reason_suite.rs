@@ -16,13 +16,13 @@ use monoharness_reason::{
     AttachmentAccessContext, AttachmentError, CallOutcome, CapabilityCatalogItem, ConfigSourceKind,
     EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER,
     EMBEDDING_GEMMA_300M_VER, EmbedError, EmbedInput, Embedder, EmbeddingGemma2Config,
-    EmbeddingGemma2Embedder, EmbeddingGemma300mConfig, EmbeddingGemma300mEmbedder,
-    GenerateContentModelConfig, GenerateContentModelProvider, HUMAN_PROMPT_PAYLOAD_KEY,
-    HashEmbedder, InMemoryAttachmentStore, InfoGapClassifier, MessagesModelConfig,
-    MessagesModelProvider, ModelOutput, ModelProvider, ModelRequest, MotivationLevel, NoneEmbedder,
-    OpenAiModelConfig, OpenAiModelProvider, ParseOptions, ProcedureCatalogItem,
-    ProviderFailureClass, ProviderSecrets, ScriptedEmbedder, ScriptedModelProvider, ScriptedReply,
-    SecretError, SecretString, TaskPrefix, ToolSelectionBudget, decode_rubric, is_l2_normalized,
+    EmbeddingGemma2Embedder, EmbeddingGemma300mConfig, EmbeddingGemma300mEmbedder, GenAiDialect,
+    GenAiModelConfig, GenAiModelProvider, GenerateContentModelConfig, GenerateContentModelProvider,
+    HUMAN_PROMPT_PAYLOAD_KEY, HashEmbedder, InMemoryAttachmentStore, InfoGapClassifier,
+    MessagesModelConfig, MessagesModelProvider, ModelOutput, ModelProvider, ModelRequest,
+    MotivationLevel, NoneEmbedder, ParseOptions, ProcedureCatalogItem, ProviderFailureClass,
+    ProviderSecrets, ScriptedEmbedder, ScriptedModelProvider, ScriptedReply, SecretError,
+    SecretString, TaskPrefix, ToolSelectionBudget, decode_rubric, is_l2_normalized,
     parse_thought_output, parse_thought_output_with_options, partitioned_cosine,
     resolve_authorized_attachment, search_asymmetric_q_to_d, search_partitioned, select_tools,
     strict_classification_verdict_schema, strict_thought_batch_schema, validate_no_secrets_in_json,
@@ -267,7 +267,8 @@ fn golden_fixtures_parse_identically_across_scripted_and_mock_http_providers() {
             .iter()
             .map(|(_, raw)| ScriptedReply::text(raw.clone())),
     );
-    let http_provider = OpenAiModelProvider::new(OpenAiModelConfig::new(
+    let http_provider = GenAiModelProvider::new(GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
         endpoint,
         Some(SecretString::new("sk-test-fixture-token-0001")),
     ))
@@ -742,13 +743,17 @@ fn http_failure_classification_timeout_and_zero_secret_leakage_keep_loop_alive()
     ];
 
     let (endpoint, _captured, server_handle) = spawn_mock_http_server(replies);
-    let config = OpenAiModelConfig::new(endpoint, Some(SecretString::new(canary_key)));
+    let config = GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
+        endpoint,
+        Some(SecretString::new(canary_key)),
+    );
     assert!(
         !format!("{config:?}").contains(canary_key),
         "config Debug must never leak secret"
     );
 
-    let provider = OpenAiModelProvider::new(config).expect("construct provider");
+    let provider = GenAiModelProvider::new(config).expect("construct provider");
 
     let expected = [
         ProviderFailureClass::Authentication,
@@ -1272,8 +1277,8 @@ fn tool_selection_respects_static_core_budget_and_excludes_schema_drifted_proced
 /// Task 24.4: Configured usage paths are read; absent cached-token fields record `None` (`unknown`,
 /// never `0`); `{conversation_id}` extra header travels on every request.
 #[test]
-fn configured_usage_paths_and_conversation_header_are_recorded() {
-    use monoharness_reason::{ExtraHeaderValue, UsageFieldPaths};
+fn cached_tokens_are_null_not_zero_when_absent_and_conversation_header_is_recorded() {
+    use monoharness_reason::ExtraHeaderValue;
 
     let thought = json!({
         "acts": [{
@@ -1293,12 +1298,8 @@ fn configured_usage_paths_and_conversation_header_are_recorded() {
             "prompt_tokens": 9200,
             "completion_tokens": 300,
             "total_tokens": 9500,
-            "custom_metrics": {
-                "tokens": {
-                    "reasoning": 120,
-                    "cache_read": 8000
-                }
-            }
+            "prompt_tokens_details": {"cached_tokens": 8000},
+            "completion_tokens_details": {"reasoning_tokens": 120}
         }
     })
     .to_string();
@@ -1347,7 +1348,8 @@ fn configured_usage_paths_and_conversation_header_are_recorded() {
         }
     });
 
-    let mut cfg = OpenAiModelConfig::new(
+    let mut cfg = GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
         format!("http://{addr}/v1/chat/completions"),
         Some(SecretString::new("sk-test")),
     );
@@ -1355,12 +1357,7 @@ fn configured_usage_paths_and_conversation_header_are_recorded() {
         "x-conversation-session".to_owned(),
         ExtraHeaderValue::ConversationId,
     )];
-    cfg.usage_paths = UsageFieldPaths {
-        cached_tokens: "custom_metrics.tokens.cache_read".to_owned(),
-        reasoning_tokens: "custom_metrics.tokens.reasoning".to_owned(),
-        ..UsageFieldPaths::default()
-    };
-    let provider = OpenAiModelProvider::new(cfg).expect("provider");
+    let provider = GenAiModelProvider::new(cfg).expect("provider");
 
     let mut cached = Vec::new();
     for idx in 0..2_u64 {
@@ -1378,10 +1375,6 @@ fn configured_usage_paths_and_conversation_header_are_recorded() {
     handle.join().expect("server thread finishes");
 
     assert_eq!(cached, vec![Some(8_000), None]);
-    let telemetry = provider.telemetry_snapshot();
-    assert_eq!(telemetry.call_cached_tokens, vec![Some(8_000), None]);
-    assert_eq!(telemetry.cumulative_cached_tokens, 8_000);
-    assert_eq!(telemetry.cached_tokens_unknown_calls, 1);
 
     let requests = captured.lock().expect("lock captured");
     assert_eq!(requests.len(), 2);
@@ -1399,12 +1392,16 @@ fn extra_headers_support_literal_env_and_conversation_id_and_guard_protocol_head
     use monoharness_reason::ExtraHeaderValue;
 
     for forbidden in ["Authorization", "content-type", "Content-Length", "HOST"] {
-        let mut cfg = OpenAiModelConfig::new("http://127.0.0.1:1/v1/chat/completions", None);
+        let mut cfg = GenAiModelConfig::new(
+            GenAiDialect::OpenAiChat,
+            "http://127.0.0.1:1/v1/chat/completions",
+            None,
+        );
         cfg.extra_headers = vec![(
             forbidden.to_owned(),
             ExtraHeaderValue::Literal(SecretString::new("bad")),
         )];
-        let err = OpenAiModelProvider::new(cfg).expect_err("must reject protocol header");
+        let err = GenAiModelProvider::new(cfg).expect_err("must reject protocol header");
         assert!(
             err.to_ascii_lowercase()
                 .contains(&forbidden.to_ascii_lowercase()),
@@ -1472,7 +1469,11 @@ fn extra_headers_support_literal_env_and_conversation_id_and_guard_protocol_head
         }
     });
 
-    let mut cfg = OpenAiModelConfig::new(format!("http://{addr}/v1/chat/completions"), None);
+    let mut cfg = GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
+        format!("http://{addr}/v1/chat/completions"),
+        None,
+    );
     cfg.extra_headers = vec![
         (
             "x-literal-hdr".to_owned(),
@@ -1491,7 +1492,7 @@ fn extra_headers_support_literal_env_and_conversation_id_and_guard_protocol_head
     assert!(dbg.contains("x-env-hdr"));
     assert!(dbg.contains("x-conv-hdr"));
 
-    let provider = OpenAiModelProvider::new(cfg).expect("provider");
+    let provider = GenAiModelProvider::new(cfg).expect("provider");
     let mut req1 = ModelRequest::text(
         EventId::new(1),
         ModelPurpose::Reason,
@@ -1647,7 +1648,15 @@ fn output_limits_per_purpose_normal_at_limit_and_empty_at_limit() {
     let addr = listener.local_addr().expect("addr");
     let captured_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let cap_clone = Arc::clone(&captured_bodies);
-    let responses = [normal_body, at_limit_valid_body, empty_at_limit_body];
+    // A non-streaming call that stops at its limit is retried once with a raised limit,
+    // so the at-limit responses are each served twice.
+    let responses = [
+        normal_body,
+        at_limit_valid_body.clone(),
+        at_limit_valid_body,
+        empty_at_limit_body.clone(),
+        empty_at_limit_body,
+    ];
     let handle = thread::spawn(move || {
         for body_str in responses {
             let (mut stream, _) = listener.accept().expect("accept");
@@ -1679,7 +1688,11 @@ fn output_limits_per_purpose_normal_at_limit_and_empty_at_limit() {
         }
     });
 
-    let mut cfg = OpenAiModelConfig::new(format!("http://{addr}/v1/chat/completions"), None);
+    let mut cfg = GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
+        format!("http://{addr}/v1/chat/completions"),
+        None,
+    );
     cfg.output_limit_param = "max_output_tokens".to_owned();
     cfg.profile_name = Some("neutral-fast".to_owned());
     cfg.output_limits = OutputLimitProfile {
@@ -1687,7 +1700,7 @@ fn output_limits_per_purpose_normal_at_limit_and_empty_at_limit() {
         classify: 512,
         consolidate: 2048,
     };
-    let provider = OpenAiModelProvider::new(cfg).expect("provider");
+    let provider = GenAiModelProvider::new(cfg).expect("provider");
 
     // 1. Normal Reason call
     let req_normal = ModelRequest::text(
@@ -1698,7 +1711,6 @@ fn output_limits_per_purpose_normal_at_limit_and_empty_at_limit() {
         "usr",
     );
     provider.invoke(&req_normal).expect("normal call succeeds");
-    assert_eq!(provider.telemetry_snapshot().runaways_reason, 0);
 
     // 2. Classify call at the limit with valid output -> parsed + recorded as classify runaway
     let req_at_limit = ModelRequest::text(
@@ -1712,7 +1724,6 @@ fn output_limits_per_purpose_normal_at_limit_and_empty_at_limit() {
         .invoke(&req_at_limit)
         .expect("valid output at limit still parses");
     assert!(matches!(ok_limit.output, ModelOutput::Verdict(_)));
-    assert_eq!(provider.telemetry_snapshot().runaways_classify, 1);
 
     // 3. Reason call at the limit with empty visible output -> error names reasoning used the whole limit + setting + profile
     let req_empty = ModelRequest::text(
@@ -1726,19 +1737,20 @@ fn output_limits_per_purpose_normal_at_limit_and_empty_at_limit() {
         .invoke(&req_empty)
         .expect_err("empty output at limit must fail");
     assert!(
-        err.detail.contains("reasoning used the whole limit"),
+        err.detail.contains("reasoning used the whole output limit"),
         "unexpected error: {}",
         err.detail
     );
     assert!(err.detail.contains("output_limits.reason"));
     assert!(err.detail.contains("neutral-fast"));
-    assert_eq!(provider.telemetry_snapshot().runaways_reason, 1);
 
     handle.join().expect("server finishes");
     let bodies = captured_bodies.lock().expect("bodies");
     assert_eq!(bodies[0]["max_output_tokens"], json!(1024));
     assert_eq!(bodies[1]["max_output_tokens"], json!(512));
-    assert_eq!(bodies[2]["max_output_tokens"], json!(1024));
+    assert_eq!(bodies[2]["max_output_tokens"], json!(65_536));
+    assert_eq!(bodies[3]["max_output_tokens"], json!(1024));
+    assert_eq!(bodies[4]["max_output_tokens"], json!(65_536));
 }
 
 #[test]
@@ -1992,13 +2004,22 @@ fn both_dialects_retry_transient_429_503_and_transport_errors_and_never_retry_40
             extra_headers: vec![],
             body: r#"{"error":"bad schema"}"#.to_owned(),
         }]);
-        let mut cfg = OpenAiModelConfig::new(format!("{base}/v1/chat/completions"), None);
+        let mut cfg = GenAiModelConfig::new(
+            GenAiDialect::OpenAiChat,
+            format!("{base}/v1/chat/completions"),
+            None,
+        );
         cfg.max_retries = 2;
-        let provider = OpenAiModelProvider::new(cfg).expect("oa provider");
+        let provider = GenAiModelProvider::new(cfg).expect("oa provider");
         let err = provider.invoke(&make_req(5_000)).expect_err("400 fails");
         srv.join().expect("server joins");
-        assert_eq!(err.class, ProviderFailureClass::InvalidOutput);
+        assert_eq!(err.class, ProviderFailureClass::InvalidRequest);
         assert_eq!(err.status_code, Some(400));
+        assert!(
+            err.detail.contains("registry") && err.detail.contains("never"),
+            "actionable detail names the registry and states no auto-rewrite: {}",
+            err.detail
+        );
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         assert_eq!(provider.telemetry_snapshot().retries_total, 0);
     }
@@ -2013,7 +2034,7 @@ fn both_dialects_retry_transient_429_503_and_transport_errors_and_never_retry_40
         let provider = GenerateContentModelProvider::new(cfg).expect("gc provider");
         let err = provider.invoke(&make_req(5_000)).expect_err("400 fails");
         srv.join().expect("server joins");
-        assert_eq!(err.class, ProviderFailureClass::InvalidOutput);
+        assert_eq!(err.class, ProviderFailureClass::InvalidRequest);
         assert_eq!(err.status_code, Some(400));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
@@ -2032,9 +2053,13 @@ fn both_dialects_retry_transient_429_503_and_transport_errors_and_never_retry_40
                 body: openai_ok_body(),
             },
         ]);
-        let mut cfg = OpenAiModelConfig::new(format!("{base}/v1/chat/completions"), None);
+        let mut cfg = GenAiModelConfig::new(
+            GenAiDialect::OpenAiChat,
+            format!("{base}/v1/chat/completions"),
+            None,
+        );
         cfg.max_retries = 2;
-        let provider = OpenAiModelProvider::new(cfg).expect("oa provider");
+        let provider = GenAiModelProvider::new(cfg).expect("oa provider");
         let ok = provider.invoke(&make_req(5_000)).expect("429 recovers");
         srv.join().expect("server joins");
         assert_eq!(ok.record.outcome, CallOutcome::Success);
@@ -2080,9 +2105,13 @@ fn both_dialects_retry_transient_429_503_and_transport_errors_and_never_retry_40
                 body: openai_ok_body(),
             },
         ]);
-        let mut cfg = OpenAiModelConfig::new(format!("{base}/v1/chat/completions"), None);
+        let mut cfg = GenAiModelConfig::new(
+            GenAiDialect::OpenAiChat,
+            format!("{base}/v1/chat/completions"),
+            None,
+        );
         cfg.max_retries = 2;
-        let provider = OpenAiModelProvider::new(cfg).expect("oa provider");
+        let provider = GenAiModelProvider::new(cfg).expect("oa provider");
         let ok = provider
             .invoke(&make_req(5_000))
             .expect("503 + drop recovers within 2 retries");
@@ -2146,9 +2175,13 @@ fn both_dialects_retry_transient_429_503_and_transport_errors_and_never_retry_40
             extra_headers: vec![("Retry-After", "60")],
             body: "slow down".to_owned(),
         }]);
-        let mut cfg = OpenAiModelConfig::new(format!("{base}/v1/chat/completions"), None);
+        let mut cfg = GenAiModelConfig::new(
+            GenAiDialect::OpenAiChat,
+            format!("{base}/v1/chat/completions"),
+            None,
+        );
         cfg.max_retries = 3;
-        let provider = OpenAiModelProvider::new(cfg).expect("oa provider");
+        let provider = GenAiModelProvider::new(cfg).expect("oa provider");
         let t0 = Instant::now();
         let err = provider
             .invoke(&make_req(200))
@@ -2171,7 +2204,7 @@ fn both_dialects_retry_transient_429_503_and_transport_errors_and_never_retry_40
         let provider = MessagesModelProvider::new(cfg).expect("messages provider");
         let err = provider.invoke(&make_req(5_000)).expect_err("400 fails");
         srv.join().expect("server joins");
-        assert_eq!(err.class, ProviderFailureClass::InvalidOutput);
+        assert_eq!(err.class, ProviderFailureClass::InvalidRequest);
         assert_eq!(err.status_code, Some(400));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }

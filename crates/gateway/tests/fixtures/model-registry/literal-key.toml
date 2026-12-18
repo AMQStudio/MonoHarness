@@ -1,0 +1,57 @@
+schema = 1
+
+[defaults.provider.retry]
+max_retries = 2
+backoff_base_ms = 500
+honor_x_should_retry = true
+honor_retry_after = true
+
+[providers.alpha]
+dialect = "openai_chat"
+base_url = "https://alpha.example/v1"
+api_key_env = "ALPHA_API_KEY"
+api_key = "sk-not-allowed"
+nested_reasoning = false
+response_format = false
+named_tool_choice = false
+parallel_tool_calls = false
+output_limit_param = "max_tokens"
+
+[providers.beta]
+dialect = "openai_chat"
+base_url = "https://beta.example/api/v1"
+api_key_env = "BETA_API_KEY"
+nested_reasoning = true
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+
+[providers.local]
+dialect = "openai_chat"
+base_url = "http://127.0.0.1:11434/v1"
+keyless = true
+nested_reasoning = false
+response_format = true
+named_tool_choice = false
+parallel_tool_calls = false
+
+[models."deepseek-v4.1-flash-1214"]
+display_name = "DeepSeek V4.1 Flash"
+family = "deepseek-v4.1-flash"
+efforts = ["off", "low", "medium", "high"]
+max_output = 16384
+capabilities = { reasoning = true, tools = true }
+routes = [
+  { provider = "alpha", model = "deepseek-v4.1-flash-1214" },
+  { provider = "beta", model = "deepseek/deepseek-v4.1-flash-1214", max_output = 8192, nested_reasoning = false },
+]
+
+[models."deepseek-flash-latest"]
+floating = true
+display_name = "DeepSeek Flash (latest)"
+routes = [{ provider = "alpha", model = "deepseek-flash-latest" }]
+
+[models."legacy-model-0901"]
+retired = true
+retired_message = "Retired; use deepseek-v4.1-flash-1214."
+routes = [{ provider = "alpha", model = "legacy-model-0901" }]

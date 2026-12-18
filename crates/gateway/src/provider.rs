@@ -277,7 +277,6 @@ fn build_catalog_provider(
         cfg.output_limit_param = param.clone();
     }
     cfg.profile_name = Some(config.model.model.clone());
-    cfg.compat_fallback_on_400 = entry.dialect == Dialect::OpenAiChat;
 
     let mut headers: Vec<(String, monoharness_reason::ExtraHeaderValue)> = entry
         .extra_headers
@@ -300,7 +299,7 @@ fn build_catalog_provider(
     Ok(Arc::new(provider))
 }
 
-/// Builds the configured [`ModelProvider`] (`scripted` or stateless `OpenAiModelProvider`).
+/// Builds the configured [`ModelProvider`] (`scripted` or a genai-backed `GenAiModelProvider`).
 ///
 /// For `scripted`, an empty [`ScriptedModelProvider`] is returned when callers don't inject one
 /// directly via [`GatewayModelExecutor::with_provider`].
@@ -4302,7 +4301,9 @@ mod tests {
                 ProviderFailureClass::RateLimit => Some(429),
                 ProviderFailureClass::Timeout => Some(504),
                 ProviderFailureClass::Server => Some(503),
-                ProviderFailureClass::InvalidOutput => Some(400),
+                ProviderFailureClass::InvalidOutput | ProviderFailureClass::InvalidRequest => {
+                    Some(400)
+                }
             },
             detail: detail.to_owned(),
             failed_wake: None,

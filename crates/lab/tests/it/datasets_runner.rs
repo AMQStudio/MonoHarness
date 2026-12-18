@@ -21,7 +21,7 @@ use monoharness_lab::{
 use monoharness_protocol::{ActorId, Audience, PlaceId, VisibleScope};
 use monoharness_reason::embed::{Embedder, ScriptedEmbedder};
 use monoharness_reason::model::{
-    ModelOutput, ModelProvider, ModelRequest, OpenAiModelConfig, OpenAiModelProvider,
+    GenAiDialect, GenAiModelConfig, GenAiModelProvider, ModelOutput, ModelProvider, ModelRequest,
     ScriptedModelProvider, ScriptedReply,
 };
 use serde_json::Value;
@@ -964,8 +964,12 @@ fn capa_live_judge_uses_rust_openai_provider_secrets_cost_guard_and_substitution
     .unwrap();
     let secrets = load_lab_provider_secrets(Some(&secrets_path)).unwrap();
     let judge_ep = secrets.model_endpoint.as_deref().unwrap_or(&endpoint_url);
-    let judge_prov =
-        OpenAiModelProvider::new(OpenAiModelConfig::new(judge_ep, secrets.model_api_key)).unwrap();
+    let judge_prov = GenAiModelProvider::new(GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
+        judge_ep,
+        secrets.model_api_key,
+    ))
+    .unwrap();
 
     // Seed verified CAPA fixture (2 episodes in test.json so CostGuard can be tested cleanly).
     let registry = standard_benchmark_registry();
@@ -1098,7 +1102,7 @@ fn capa_live_judge_uses_rust_openai_provider_secrets_cost_guard_and_substitution
         &CoreConfig::default(),
         &opts,
     )
-    .expect("live CAPA with Rust OpenAiModelProvider must succeed");
+    .expect("live CAPA with Rust GenAiModelProvider must succeed");
     let row = rep
         .scorecard
         .iter()
@@ -1333,16 +1337,24 @@ fn task_10_2_and_10_3_and_10_5_live_options_embedder_and_report_parity() {
         Box::new(monoharness_lab::datasets::CapaScorer),
     );
 
-    let mut soul_cfg = OpenAiModelConfig::new(&endpoint_url, Some(SecretString::new("k-soul")));
+    let mut soul_cfg = GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
+        &endpoint_url,
+        Some(SecretString::new("k-soul")),
+    );
     soul_cfg.reasoning_effort = Some(ReasoningEffort::Medium);
     soul_cfg.extra_headers = vec![(
         "x-session-id".to_owned(),
         monoharness_lab::reason_seam::model::ExtraHeaderValue::ConversationId,
     )];
     soul_cfg.user_agent = Some("monoharness-lab/0.1.0".to_owned());
-    let soul_prov = OpenAiModelProvider::new(soul_cfg).unwrap();
+    let soul_prov = GenAiModelProvider::new(soul_cfg).unwrap();
 
-    let mut judge_cfg = OpenAiModelConfig::new(&endpoint_url, Some(SecretString::new("k-judge")));
+    let mut judge_cfg = GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
+        &endpoint_url,
+        Some(SecretString::new("k-judge")),
+    );
     judge_cfg.reasoning_effort = Some(ReasoningEffort::High);
     judge_cfg.extra_headers = vec![(
         "x-session-id".to_owned(),
@@ -1351,7 +1363,7 @@ fn task_10_2_and_10_3_and_10_5_live_options_embedder_and_report_parity() {
         )),
     )];
     judge_cfg.user_agent = Some("monoharness-lab/0.1.0".to_owned());
-    let judge_prov = OpenAiModelProvider::new(judge_cfg).unwrap();
+    let judge_prov = GenAiModelProvider::new(judge_cfg).unwrap();
 
     let mut scripted_emb = ScriptedEmbedder::new("egemma2-256", 256);
     scripted_emb.set_fallback(Ok(vec![1.0; 256]));

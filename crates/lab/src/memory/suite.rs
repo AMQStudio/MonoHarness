@@ -12,7 +12,9 @@ use monoharness_protocol::{
     CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, OpaquePayload,
 };
 use monoharness_reason::embed::Embedder;
-use monoharness_reason::model::{ModelProvider, OpenAiModelConfig, OpenAiModelProvider};
+use monoharness_reason::model::{
+    GenAiDialect, GenAiModelConfig, GenAiModelProvider, ModelProvider,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::LabError;
@@ -736,7 +738,7 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
     let live_provider = if let Some(p) = &opts.probe_provider {
         Some(Arc::clone(p))
     } else if let Some(endpoint) = &opts.provider_endpoint {
-        let mut cfg = OpenAiModelConfig::new(endpoint.clone(), None);
+        let mut cfg = GenAiModelConfig::new(GenAiDialect::OpenAiChat, endpoint.clone(), None);
         cfg.reasoning_effort = Some(
             profile_effort
                 .parse()
@@ -746,11 +748,11 @@ pub fn run_memory_suite(opts: &MemorySuiteOptions) -> Result<MemorySuiteOutcome,
         cfg.output_limit_param = profile_limit_param.clone();
         cfg.profile_name = opts.profile.as_ref().map(|p| p.name.clone());
         cfg.user_agent = Some(format!("monoharness-lab/{}", env!("CARGO_PKG_VERSION")));
-        cfg.compat_fallback_on_400 = true;
+
         cfg.max_retries = 0;
         cfg.default_timeout_ms = 600_000;
         Some(
-            Arc::new(OpenAiModelProvider::new(cfg).map_err(LabError::Protocol)?)
+            Arc::new(GenAiModelProvider::new(cfg).map_err(LabError::Protocol)?)
                 as Arc<dyn ModelProvider>,
         )
     } else {
