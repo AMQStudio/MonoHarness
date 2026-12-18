@@ -164,7 +164,7 @@ Konvensi verifikasi (berlaku di setiap task):
 - [x] 7.2 Kartu task dipin di atas composer selama turn aktif; pindah ke
       posisi alur saat terminal. Verifikasi: vitest + e2e reload-mid-turn
       (kartu tetap dipin) + screenshot desktop/mobile.
-- [ ] 7.3 Part `artifact` dengan `inline` (metadata generik) + render inline
+- [x] 7.3 Part `artifact` dengan `inline` (metadata generik) + render inline
       sandbox (validasi `origin`+`source`) + kartu kecil; hapus efek samping
       `loadArtifacts()` di handler stream. Verifikasi: vitest + e2e
       `artifact-inline` + cek Sonar S2819.

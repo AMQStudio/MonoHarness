@@ -25,7 +25,7 @@ import { BrandSymbol } from "./Brand";
 import { BotAvatar } from "./BotAvatar";
 import { DeleteChatModal } from "./DeleteChatModal";
 import { Modal } from "./Modal";
-import { InlineDiagram } from "./InlineDiagram";
+import { InlineDiagram, SandboxedHtmlPreview } from "./InlineDiagram";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { SchedulesButton } from "./SchedulesMenu";
 import { MessageToolbar, OrderedTurnThought, SourcePills, useElapsedSeconds, useIsMobileViewport } from "./ThinkingTimeline";
@@ -688,6 +688,25 @@ function AssetIcon({ name, mime }: { name: string; mime?: string }) {
   return <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />;
 }
 
+function isHtmlMedia(item: MediaDeliveryItem) {
+  const mime = item.mime_type?.toLowerCase();
+  return mime === "text/html" || mime === "image/svg+xml" || item.kind === "interactive_html" || item.kind === "svg"
+    || /\.(html?|svg)$/i.test(item.filename || item.title || item.path || "");
+}
+
+function DeliveredHtml({ src, title }: { src: string; title: string }) {
+  const [code, setCode] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch(src, { signal: controller.signal, mode: "same-origin", redirect: "error" })
+      .then((response) => response.ok ? response.text() : "")
+      .then((html) => { if (!controller.signal.aborted) setCode(html); })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [src]);
+  return code ? <SandboxedHtmlPreview title={title} code={code} autoResize /> : null;
+}
+
 function AssistantMediaList({
   messageId,
   items,
@@ -731,67 +750,24 @@ function AssistantMediaList({
         const downloadHref =
           item.path && !isMockApi() && typeof api.workspaceFileUrl === "function"
             ? api.workspaceFileUrl(item.path, { soulId: activeSoulId ?? undefined, pluginId: workspacePluginId, download: true })
-            : src;
+            : item.content && !item.handle ? `data:text/plain;charset=utf-8,${encodeURIComponent(item.content)}` : src;
         const key = item.id || item.path || resolvedHandle || item.blob_ref || `${idx}-${label}`;
 
-        const isMermaid =
-          (item.kind === "mermaid" || lowerLabel.endsWith(".mmd") || lowerLabel.endsWith(".mermaid")) &&
-          isArtifactPresentation(item) === false &&
-          Boolean(item.content);
-        if (isMermaid) {
-          return (
-            <div key={key} className="space-y-1">
-              <InlineDiagram kind="mermaid" code={item.content!} />
-              {item.caption ? <p className="text-xs text-mutedfg">{item.caption}</p> : null}
-            </div>
-          );
-        }
-
-        const isInlineInteractive =
-          (item.kind === "interactive_html" ||
-            item.kind === "svg" ||
-            lowerLabel.endsWith(".html") ||
-            lowerLabel.endsWith(".htm") ||
-            lowerLabel.endsWith(".svg")) &&
-          isArtifactPresentation(item) === false &&
-          Boolean(item.content);
-        if (isInlineInteractive) {
-          const inlineCode =
-            item.kind === "svg" && !/^\s*<!doctype|^\s*<html/i.test(item.content!)
-              ? `<!doctype html><html><body style="margin:0;display:flex;justify-content:center;align-items:center">${item.content!}</body></html>`
-              : item.content!;
-          const htmlKey = `${messageId}:media:${key}`;
+        const mermaid = item.kind === "mermaid" || lowerLabel.endsWith(".mmd") || lowerLabel.endsWith(".mermaid");
+        const isHtml = isHtmlMedia(item);
+        if ((isHtml || mermaid) && !isArtifactPresentation(item) && item.content && !mediaFilePath(item)) {
+          const svg = item.kind === "svg" && !/^\s*(?:<!doctype|<html)/i.test(item.content);
           return (
             <div key={key} className="space-y-1.5" data-testid="media-inline-interactive">
               <InlineDiagram
-                kind="html"
-                code={inlineCode}
-                deferred={!isInlineHtmlActive(htmlKey)}
+                kind={mermaid ? "mermaid" : "html"}
+                code={svg ? `<div style="display:flex;justify-content:center">${item.content}</div>` : item.content}
+                deferred={!mermaid && !isInlineHtmlActive(`${messageId}:media:${key}`)}
               />
-              <div className="flex flex-wrap items-center gap-1.5">
-                {previewPath ? (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => openWorkspaceFilePreview({ path: previewPath, name: label, mime: item.mime_type })}
-                  >
-                    <Eye className="size-3" aria-hidden="true" />
-                    {t.expandPreview}
-                  </Button>
-                ) : null}
-                {downloadHref ? (
-                  <a
-                    href={downloadHref}
-                    download={label}
-                    className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 text-xs text-fg2 hover:bg-surface2 hover:text-fg"
-                  >
-                    <Download className="size-3" aria-hidden="true" />
-                    {t.download}
-                  </a>
-                ) : null}
-                {item.caption ? <span className="text-xs text-mutedfg">{item.caption}</span> : null}
-              </div>
+              {downloadHref && <a href={downloadHref} download={label} className="inline-flex items-center gap-1 text-xs text-fg2 hover:text-fg">
+                <Download className="size-3" aria-hidden="true" />{t.download}
+              </a>}
+              {item.caption && <p className="text-xs text-mutedfg">{item.caption}</p>}
             </div>
           );
         }
@@ -889,32 +865,25 @@ function AssistantMediaList({
 
         // Artifact presentation routes to the artifact pane; a workspace
         // path always wins (full path, N4) over inline content previews.
-        const saveArtifact = () => {
-          const filePath = mediaFilePath(item);
-          if (filePath) {
-            openWorkspaceFilePreview({ path: filePath, name: label, mime: item.mime_type });
-          } else if (item.content) {
-            const kind =
-              item.kind === "mermaid" ? "mermaid"
-                : item.kind === "svg" ? "svg"
-                  : lowerLabel.endsWith(".html") || lowerLabel.endsWith(".htm") || item.kind === "interactive_html" ? "html"
-                    : "markdown";
-            void createArtifactFromCode(item.content, kind, label, { open: true, origin: "manual" });
-          }
-        };
         const saveToArtifactsAction = () => {
           if (!item.content) return;
-          const kind =
-            item.kind === "mermaid" ? "mermaid"
-              : item.kind === "svg" ? "svg"
-                : lowerLabel.endsWith(".html") || lowerLabel.endsWith(".htm") || item.kind === "interactive_html" ? "html"
-                  : "markdown";
+          const kind = item.kind === "mermaid" ? "mermaid" : item.kind === "svg" ? "svg" : isHtml ? "html" : "markdown";
           void createArtifactFromCode(item.content, kind, label, { open: true, origin: "manual" });
         };
+        const filePath = mediaFilePath(item);
+        const previewSrc = item.handle ? api.attachmentUrl(item.handle) : filePath
+          ? api.workspaceFileUrl(filePath, { soulId: activeSoulId ?? undefined, pluginId: workspacePluginId }) : undefined;
+        const saveArtifact = filePath
+          ? () => openWorkspaceFilePreview({ path: filePath, name: label, mime: item.mime_type })
+          : saveToArtifactsAction;
 
         return (
+          <div key={key} className="space-y-2">
+          {mermaid && item.content && <InlineDiagram kind="mermaid" code={item.content} compactHeader />}
+          {isHtml && (item.content
+            ? <SandboxedHtmlPreview autoResize title={label} code={item.content} />
+            : previewSrc && <DeliveredHtml key={previewSrc} src={previewSrc} title={label} />)}
           <div
-            key={key}
             data-testid="media-artifact-card"
             data-presentation="artifact"
             className="flex flex-wrap items-center gap-2.5 rounded-xl border border-border bg-surface2/60 px-3 py-2.5"
@@ -928,7 +897,7 @@ function AssistantMediaList({
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
-              {item.path || item.content ? (
+              {filePath || item.content ? (
                 <Button type="button" size="xs" variant="outline" onClick={saveArtifact}>
                   <Eye className="size-3" aria-hidden="true" />
                   {t.preview}
@@ -952,6 +921,7 @@ function AssistantMediaList({
                 </a>
               ) : null}
             </div>
+          </div>
           </div>
         );
       })}
@@ -1509,9 +1479,9 @@ function OrderedAssistantParts({
       case "tasks":
         return <div key={part.id} {...partAttrs(part)}><TurnTaskCard tasks={part.tasks} halted={isTurnHalted(message)} /></div>;
       case "artifact":
-        return <div key={part.id} {...partAttrs(part)}><LinkedArtifactCard artifact={{ id: part.artifact_id, title: part.title }} /></div>;
+        return <div key={part.id} {...partAttrs(part)}><LinkedArtifactCard artifact={part} /></div>;
       case "media":
-        return <div key={part.id} {...partAttrs(part)}><AssistantMediaList messageId={`${message.id}:${part.id}`} items={part.items} isInlineHtmlActive={isInlineHtmlActive} /></div>;
+        return <div key={part.id} {...partAttrs(part)}><AssistantMediaList messageId={message.id} items={part.items} isInlineHtmlActive={isInlineHtmlActive} /></div>;
       case "question":
         return <div key={part.id} {...partAttrs(part)}><TurnQuestionCard messageId={message.id} item={questionOf(part)} /></div>;
       case "approval":
@@ -2857,16 +2827,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
       if (m.media?.length) {
         for (let j = m.media.length - 1; j >= 0 && keys.length < 4; j -= 1) {
           const item = m.media[j];
-          const lower = (item.filename || item.title || item.path || "").toLowerCase();
-          const isHtmlLike =
-            (item.kind === "interactive_html" ||
-              item.kind === "svg" ||
-              lower.endsWith(".html") ||
-              lower.endsWith(".htm") ||
-              lower.endsWith(".svg")) &&
-            isArtifactPresentation(item) === false &&
-            Boolean(item.content);
-          if (isHtmlLike) {
+          if (isHtmlMedia(item) && !isArtifactPresentation(item) && item.content && !mediaFilePath(item)) {
             const k = item.id || item.path || item.handle || item.id || item.blob_ref || `${j}-${item.filename || item.title || ""}`;
             keys.push(`${m.id}:media:${k}`);
           }

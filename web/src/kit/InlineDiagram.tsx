@@ -7,7 +7,7 @@ import { useStore } from "../store";
 import { useIsDark } from "./Brand";
 
 const INLINE_HTML_CSP =
-  `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https: blob: data:; style-src 'unsafe-inline' https: data:; img-src https: data: blob:; font-src https: data:; connect-src https: data: blob:; media-src https: data: blob:; worker-src blob:;">`;
+  `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'unsafe-inline' blob: https://unpkg.com https://cdn.jsdelivr.net; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:;">`;
 
 /** Strips leading/trailing triple-backtick fences (e.g. ```mermaid ... ```) in linear time. */
 export function stripCodeFences(raw: string): string {
@@ -81,22 +81,9 @@ export function buildSandboxedHtmlDoc(
 </script>`
     : "";
   const baseStyle = `<style>html,body{margin:0;padding:12px;${autoResize ? "height:auto;min-height:0;" : "min-height:100%;"}font-family:system-ui,-apple-system,sans-serif;background:${dark ? "#141413" : "#ffffff"};color:${dark ? "#faf9f6" : "#111111"};}</style>`;
-  if (/<head[^>]*>/i.test(rawCode)) {
-    let doc = rawCode.replace(/<head([^>]*)>/i, `<head$1>${INLINE_HTML_CSP}`);
-    if (autoResizeStyle) {
-      doc = /<\/head>/i.test(doc)
-        ? doc.replace(/<\/head>/i, `${autoResizeStyle}</head>`)
-        : `${autoResizeStyle}${doc}`;
-    }
-    if (resizeScript) {
-      doc = /<\/body>/i.test(doc)
-        ? doc.replace(/<\/body>/i, `${resizeScript}</body>`)
-        : `${doc}${resizeScript}`;
-    }
-    return doc;
-  }
-  if (/^\s*<!doctype|^\s*<html/i.test(rawCode)) {
-    return `${INLINE_HTML_CSP}${autoResizeStyle}${rawCode}${resizeScript}`;
+  // Put policy before all untrusted markup, even a spoofed or missing <head>.
+  if (/^\s*(?:<!doctype|<html|<head)/i.test(rawCode)) {
+    return `<!doctype html>${INLINE_HTML_CSP}${autoResizeStyle}${rawCode}${resizeScript}`;
   }
   return `<!doctype html><html><head>${INLINE_HTML_CSP}${baseStyle}${autoResizeStyle}</head><body>${rawCode}${resizeScript}</body></html>`;
 }
@@ -127,7 +114,7 @@ export const SandboxedHtmlPreview = memo(function SandboxedHtmlPreview({
   useEffect(() => {
     if (!autoResize) return;
     const onMsg = (ev: MessageEvent) => {
-      if (ev.origin !== "null" && ev.origin !== window.location.origin) return;
+      if (ev.origin !== "null") return;
       if (!iframeRef.current?.contentWindow || ev.source !== iframeRef.current.contentWindow) return;
       const d = ev.data as { type?: string; id?: string; height?: number } | null;
       if (d?.type === "mono:diagram_height" && d.id === frameId && typeof d.height === "number" && Number.isFinite(d.height)) {
@@ -149,6 +136,7 @@ export const SandboxedHtmlPreview = memo(function SandboxedHtmlPreview({
       title={title}
       data-testid={testId}
       sandbox="allow-scripts"
+      loading="lazy"
       referrerPolicy="no-referrer"
       srcDoc={srcDoc}
       style={autoResize ? { height: frameHeight, minHeight: 160 } : undefined}
@@ -229,9 +217,9 @@ export const InlineDiagram = memo(function InlineDiagram({
   return (
     <div
       data-testid={`inline-diagram-${kind}`}
-      className="my-3 overflow-hidden rounded-xl border border-border bg-surface shadow-xs"
+      className="my-3 min-w-0 overflow-hidden"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface2/60 px-3 py-1.5 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-xs">
         <div className="flex items-center gap-1" role="tablist" aria-label={title}>
           <button
             type="button"
