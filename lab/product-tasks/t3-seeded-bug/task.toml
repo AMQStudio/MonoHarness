@@ -1,0 +1,5 @@
+id = "T3"
+prompt = "Fix the failing test for order totals. Only edit the file containing the bug. Run the tests."
+timeout_s = 180
+max_cost_usd = 0.10
+max_model_calls = 25

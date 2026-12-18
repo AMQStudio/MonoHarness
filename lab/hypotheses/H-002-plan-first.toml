@@ -1,0 +1,18 @@
+id = "H-002"
+claim = "Planning first improves success over no planning instruction."
+system = "monoharness"
+status = "blocked"
+reason = "Needs a generic plan-first prompting config key in a separate change."
+tasks = ["T1", "T2", "T3"]
+seeds = [1, 2, 3, 4, 5]
+profile = "lab/profiles/palepale-deepseek-v4.1-flash-1214-medium.toml"
+
+[variants.A]
+config = {}
+[variants.B]
+config = {}
+
+[[success]]
+metric = "success"
+kind = "non_inferiority"
+margin = 0.05

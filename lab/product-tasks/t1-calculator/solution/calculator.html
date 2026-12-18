@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Calculator</title>
+<output>0</output>
+<script>
+const screen = document.querySelector("output")
+let left = 0, operation, replace = true
+for (const key of "0123456789+-×÷=C") {
+  const button = document.createElement("button")
+  button.textContent = key
+  button.onclick = () => {
+    if (key === "C") {
+      screen.value = "0"
+      operation = undefined
+    } else if (Number.isInteger(Number(key))) {
+      screen.value = replace ? key : screen.value + key
+      replace = false
+      return
+    } else {
+      const right = Number(screen.value)
+      if (operation) screen.value = String({"+":left+right,"-":left-right,"×":left*right,"÷":left/right}[operation])
+      left = Number(screen.value)
+      operation = key === "=" ? undefined : key
+    }
+    replace = true
+  }
+  document.body.append(button)
+}
+</script></html>

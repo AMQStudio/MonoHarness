@@ -258,5 +258,47 @@ class StatelessHealthTests(unittest.TestCase):
         self.assertEqual(resp["supported_pillars"], ["execution"])
 
 
+class ProductAdapters(unittest.TestCase):
+    def test_offline_preparation(self):
+        import json
+        from pathlib import Path
+
+        for slug, version, name, key in [
+            ("opencode_cli", "opencode v2.6.0", "opencode.json", "provider"),
+            ("pi_cli", "1.10.0", "models.json", "providers"),
+        ]:
+            cli = load_adapter(slug)
+            with tempfile.TemporaryDirectory() as state, mock.patch("shutil.which") as which, \
+                    mock.patch("subprocess.run") as probe:
+                args = (state, "http://127.0.0.1:8000/v1/chat/completions", "test", "do work")
+                which.return_value = None
+                self.assertEqual(cli.prepare(*args)["status"], "unavailable")
+                probe.assert_not_called()
+                which.return_value = "/fake/agent"
+                for invalid in ["", "0.1", version + "-dev"]:
+                    probe.return_value.stdout = invalid
+                    self.assertEqual(cli.prepare(*args)["status"], "unavailable")
+                probe.return_value.stdout = version
+                plan = cli.prepare(*args)
+                self.assertEqual(plan["status"], "ready")
+                self.assertEqual(plan["env"]["HOME"], state)
+                self.assertEqual(plan["argv"][-1], "do work")
+                self.assertIn("medium", " ".join(plan["argv"]))
+                provider = json.loads((Path(state) / name).read_text())[key]["lab"]
+                self.assertIn("http://127.0.0.1:8000/v1", str(provider))
+                self.assertTrue(all(c.args[0] == ["/fake/agent", "--version"] for c in probe.call_args_list))
+
+    def test_ndjson_usage(self):
+        for slug, event in [
+            ("opencode_cli", '{"type":"step_finish","part":{"tokens":{"input":3,"cache":{"read":2},"output":4}}}'),
+            ("pi_cli", '{"type":"message_end","message":{"role":"assistant","usage":{"input":3,"cacheRead":2,"output":4}}}'),
+        ]:
+            cli = load_adapter(slug)
+            result = cli.parse([event, '{"type":"message_end","message":{"role":"user"}}', event])
+            self.assertEqual((result["input"], result["cache_read"], result["output"]), (6, 4, 8))
+            self.assertEqual(result["unknown"], ["reasoning", "cost_usd"])
+            self.assertIsNone(cli.parse([])["input"])
+
+
 if __name__ == "__main__":
     unittest.main()

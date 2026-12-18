@@ -1,0 +1,24 @@
+id = "H-001"
+claim = "Effort medium mempertahankan tingkat sukses effort max pada tugas produk dengan latensi p50 ≥40% lebih rendah."
+status = "proposed"            # proposed | blocked | running | accepted | rejected | inconclusive
+system = "monoharness"
+tasks = ["T1", "T2", "T3"]
+seeds = [1, 2, 3, 4, 5]        # ukuran sampel = |tasks| × |seeds| pasangan
+profile = "lab/profiles/palepale-deepseek-v4.1-flash-1214-medium.toml"
+
+[variants.A]                   # baseline
+config = { "model.reasoning_effort" = "max" }
+[variants.B]                   # treatment
+config = { "model.reasoning_effort" = "medium" }
+
+[[success]]                    # semua kriteria harus terpenuhi
+metric = "success"             # rata-rata biner per pasangan
+kind = "non_inferiority"
+margin = 0.05                  # B - A > -margin dengan batas bawah CI95
+[[success]]
+metric = "wall_ms_p50"
+kind = "relative_reduction"
+threshold = 0.40
+
+[judge]                        # opsional, tidak dipakai T1–T3
+enabled = false
