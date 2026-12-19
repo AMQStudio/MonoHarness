@@ -1178,7 +1178,6 @@ pub fn restart_required_keys(old: &GatewayConfig, new_cfg: &GatewayConfig) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::EmbedBackendKind;
     use serde_json::json;
     use std::collections::BTreeSet;
 
@@ -1285,18 +1284,23 @@ mod tests {
 
     #[test]
     fn restart_required_keys_matches_apply_mode_parity() {
-        let old = GatewayConfig::default();
+        let parse = |toml: &str| {
+            crate::config::parse_config_str(
+                toml,
+                std::path::Path::new("m.toml"),
+                std::path::Path::new("s.toml"),
+            )
+            .expect("parses")
+        };
+        let old = parse("version = 1\n");
 
-        let mut live_only = old.clone();
-        live_only.soul.name = "Nova".to_owned();
-        live_only.soul.language = "id".to_owned();
-        live_only.soul.timezone = "Asia/Jakarta".to_owned();
-        live_only.model.model = "alias-5".to_owned();
-        live_only.model.daily_token_budget = 250_000;
-        live_only.valve.mode = "partial".to_owned();
-        live_only.valve.quiet_hours = true;
-        live_only.valve.quiet_hours_start = Some("22:00".to_owned());
-        live_only.valve.quiet_hours_end = Some("06:00".to_owned());
+        let live_only = parse(concat!(
+            "version = 1\n",
+            "[soul]\nname = \"Nova\"\nlanguage = \"id\"\ntimezone = \"Asia/Jakarta\"\n",
+            "[model]\nalias = \"alias-5\"\ndaily_token_budget = 250000\n",
+            "[valve]\nmode = \"partial\"\nquiet_hours = true\n",
+            "quiet_hours_start = \"22:00\"\nquiet_hours_end = \"06:00\"\n",
+        ));
         assert_eq!(live_only.valve.quiet_start_hour(), Some(22));
         assert_eq!(live_only.valve.quiet_end_hour(), Some(6));
         assert!(restart_required_keys(&old, &live_only).is_empty());
@@ -1306,11 +1310,13 @@ mod tests {
             assert!(!desc.security_sensitive);
         }
 
-        let mut restart_cfg = old.clone();
-        restart_cfg.soul.seed = 42;
-        restart_cfg.runtime.action_timeout_ms = 45_000;
-        restart_cfg.embed.backend = EmbedBackendKind::None;
-        restart_cfg.identity.link_challenge_ttl_s = 300;
+        let restart_cfg = parse(concat!(
+            "version = 1\n",
+            "[soul]\nseed = 42\n",
+            "[runtime]\naction_timeout_ms = 45000\n",
+            "[embed]\nbackend = \"none\"\n",
+            "[identity]\nlink_challenge_ttl_s = 300\n",
+        ));
         assert_eq!(
             restart_required_keys(&old, &restart_cfg),
             vec![
