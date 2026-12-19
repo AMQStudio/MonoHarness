@@ -1,5 +1,16 @@
-//! Shared registry/config fixtures: the one place that knows the `models.toml` and
-//! `[registry]`/`[model]` shapes, so a schema change touches this file only.
+//! Shared registry, config and runtime fixtures: the one place that knows the `models.toml`
+//! and `[registry]`/`[model]` shapes, the test `GatewayConfig` and how a test gateway starts,
+//! so a schema or startup change touches this file only.
+
+use std::sync::Arc;
+
+use monoharness_core::{CoreConfig, MemStore, NoopDoors};
+use monoharness_gateway::{
+    Clock, CueRecorder, DiagnosticSink, DoorController, DoorsAdapter, GatewayConfig,
+    GatewayOptions, GatewayRuntime, GatewaySeams, VirtualClock,
+};
+use monoharness_protocol::Time;
+use monoharness_reason::{ModelProvider, ProviderSecrets, ScriptedModelProvider};
 
 /// `[providers.<id>]` with every required flag and a no-retry policy.
 /// `api_key_env = None` makes the provider keyless.
@@ -39,15 +50,6 @@ pub fn config_text(alias: &str, extra: &str) -> String {
     )
 }
 
-use std::sync::Arc;
-
-use monoharness_core::{CoreConfig, MemStore};
-use monoharness_gateway::{
-    Clock, CueRecorder, DiagnosticSink, DoorController, GatewayConfig, GatewayOptions,
-    GatewayRuntime, GatewaySeams,
-};
-use monoharness_reason::{ModelProvider, ProviderSecrets};
-
 /// Runtime options with test defaults: fresh diagnostics and cues, default seams, no plugin
 /// paths. Override single fields with struct update syntax (`..runtime_options(..)`).
 pub fn runtime_options(
@@ -83,4 +85,43 @@ pub async fn start_runtime<D: DoorController + 'static>(
     )
     .await
     .expect("start gateway")
+}
+
+/// Default config that selects model alias `alias`.
+pub fn mock_config(alias: &str) -> GatewayConfig {
+    let mut cfg = GatewayConfig::default();
+    cfg.model.model = alias.to_owned();
+    cfg
+}
+
+/// Config with short action, hook and model timeouts for tests that drive mock bodies.
+pub fn test_gateway_config() -> GatewayConfig {
+    let mut cfg = mock_config("mock-gpt");
+    cfg.runtime.action_timeout_ms = 500;
+    cfg.runtime.hook_timeout_ms = 500;
+    cfg.runtime.model_timeout_ms = 5_000;
+    cfg
+}
+
+/// Starts [`test_gateway_config`] on a virtual clock with an empty scripted provider and no
+/// doors; returns the clock and the diagnostics sink the runtime writes to.
+pub async fn start_test_gateway() -> (GatewayRuntime, Arc<VirtualClock>, DiagnosticSink) {
+    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
+    let secrets = ProviderSecrets::default();
+    let diagnostics = DiagnosticSink::new(&secrets);
+    let rt = start_runtime(
+        test_gateway_config(),
+        &secrets,
+        DoorsAdapter(NoopDoors),
+        GatewayOptions {
+            diagnostics: diagnostics.clone(),
+            ..runtime_options(
+                &secrets,
+                clock.clone(),
+                Some(Arc::new(ScriptedModelProvider::new())),
+            )
+        },
+    )
+    .await;
+    (rt, clock, diagnostics)
 }

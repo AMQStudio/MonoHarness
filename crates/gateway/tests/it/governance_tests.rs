@@ -1,7 +1,7 @@
 //! Governance and observability backend (change `tui-governance-observability`): approvals,
 //! people/links, policy, events, activity and Lab jobs over the owner's admin methods.
 
-use crate::fixtures::runtime_options;
+use crate::fixtures::{mock_config, runtime_options};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -148,12 +148,10 @@ struct Env {
 
 async fn boot(seed: impl FnOnce(&mut MemStore) + Send + 'static, with_valve: bool) -> Env {
     let dir = test_dir();
-    let mut cfg = GatewayConfig {
+    let cfg = GatewayConfig {
         data_dir: Some(dir.path().to_path_buf()),
-        ..Default::default()
+        ..mock_config("mock")
     };
-
-    cfg.model.model = "mock".to_owned();
     let secrets = monoharness_reason::ProviderSecrets::default();
     let mac_key = resolve_approval_mac_key(&Default::default());
 

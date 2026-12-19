@@ -1,4 +1,4 @@
-use crate::fixtures::runtime_options;
+use crate::fixtures::{mock_config, runtime_options};
 use std::collections::BTreeMap;
 
 use monoharness_gateway::{
@@ -935,13 +935,12 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     let tmp = TempDir::new().expect("temp dir");
     let mut cfg = GatewayConfig {
         data_dir: Some(tmp.path().to_path_buf()),
-        ..GatewayConfig::default()
+        ..mock_config("gpt-4o-mini")
     };
     cfg.soul.name = "Mono".to_owned();
     cfg.soul.language = "id".to_owned();
     cfg.soul.timezone = "Asia/Jakarta".to_owned();
 
-    cfg.model.model = "gpt-4o-mini".to_owned();
     cfg.runtime.burst_debounce_ms = 0;
     cfg.persons = vec![PersonMappingConfig {
         actor_id: ActorId::new("per_owner"),

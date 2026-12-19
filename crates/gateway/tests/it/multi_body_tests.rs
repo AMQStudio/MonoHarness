@@ -1,10 +1,10 @@
-use crate::fixtures::{runtime_options, start_runtime};
+use crate::fixtures::{runtime_options, start_runtime, start_test_gateway, test_gateway_config};
 use std::sync::Arc;
 
 use monoharness_core::{EventDetail, EventKind, NoopDoors};
 use monoharness_gateway::{
-    BodyPluginConfig, BodyTransportConfig, DiagnosticSink, DoorsAdapter, GatewayConfig,
-    GatewayHandle, GatewayOptions, GatewayRuntime, LogLevel, VirtualClock,
+    BodyPluginConfig, BodyTransportConfig, DiagnosticSink, DoorsAdapter, GatewayHandle,
+    GatewayOptions, LogLevel, VirtualClock,
 };
 use monoharness_protocol::{
     Action, ActionExecuteParams, ActionExecuteResult, ActionId, ActorId, Audience,
@@ -21,37 +21,6 @@ use tokio::io::{
 };
 use tokio::net::UnixListener;
 use tokio::sync::mpsc;
-
-fn test_gateway_config() -> GatewayConfig {
-    let mut cfg = GatewayConfig::default();
-
-    cfg.model.model = "mock-gpt".to_owned();
-    cfg.runtime.action_timeout_ms = 500;
-    cfg.runtime.hook_timeout_ms = 500;
-    cfg.runtime.model_timeout_ms = 5_000;
-    cfg
-}
-
-async fn start_test_gateway() -> (GatewayRuntime, Arc<VirtualClock>, DiagnosticSink) {
-    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
-    let secrets = ProviderSecrets::default();
-    let diagnostics = DiagnosticSink::new(&secrets);
-    let rt = start_runtime(
-        test_gateway_config(),
-        &secrets,
-        DoorsAdapter(NoopDoors),
-        GatewayOptions {
-            diagnostics: diagnostics.clone(),
-            ..runtime_options(
-                &secrets,
-                clock.clone(),
-                Some(Arc::new(ScriptedModelProvider::new())),
-            )
-        },
-    )
-    .await;
-    (rt, clock, diagnostics)
-}
 
 fn make_percept(actor: &str, place: &str, ts_ms: u64, payload: &[u8]) -> Percept {
     let mut p = Percept::minimal(
