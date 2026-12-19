@@ -48,11 +48,7 @@ async fn auto_register_preset(
     });
     let patch = json!({ "plugins": { pid: entry } });
     owner.config_apply(&patch).await.ok()?;
-    owner
-        .config_snapshot()
-        .effective_plugins()
-        .into_iter()
-        .find(|p| p.id == pid)
+    owner.effective_plugins().into_iter().find(|p| p.id == pid)
 }
 
 pub(super) async fn handle_plugin_manage(
@@ -67,8 +63,7 @@ pub(super) async fn handle_plugin_manage(
     let action = extract_action_str(&args).unwrap_or("list");
     let plugin_id = extract_plugin_id_arg(&args);
 
-    let cfg = owner.config_snapshot();
-    let configured = cfg.effective_plugins();
+    let configured = owner.effective_plugins();
 
     match action {
         "discover" => {
@@ -228,12 +223,9 @@ pub(super) async fn handle_plugin_manage(
             });
             match owner.config_apply(&patch).await {
                 Ok(report) => {
-                    let updated_cfg = owner.config_snapshot();
                     let env_ctx = owner.plugin_env_context();
-                    let (ready, setup_steps) = if let Some(pcfg) = updated_cfg
-                        .effective_plugins()
-                        .into_iter()
-                        .find(|p| p.id == pid)
+                    let (ready, setup_steps) = if let Some(pcfg) =
+                        owner.effective_plugins().into_iter().find(|p| p.id == pid)
                     {
                         let r = crate::readiness::probe_plugin_setup(&pcfg, &env_ctx).await;
                         let steps = r.effective_setup_steps(pid);

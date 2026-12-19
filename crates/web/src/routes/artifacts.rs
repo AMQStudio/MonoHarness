@@ -468,8 +468,7 @@ pub async fn workspace_file_get_handler(
     let owner_actor = s.owner.owner_actor().clone();
     let soul_part = soul_id.as_deref().unwrap_or("soul");
     let place = monoharness_protocol::PlaceId::new(format!("web:{soul_part}"));
-    let cfg = s.owner.config_snapshot();
-    if let Some(rbac) = &cfg.rbac
+    if let Some(rbac) = s.owner.rbac_config()
         && let monoharness_valve::RbacDecision::Deny { .. } = rbac.evaluate(
             &owner_actor,
             &owner_actor,

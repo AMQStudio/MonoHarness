@@ -10,14 +10,14 @@ impl GatewayOwner {
             .map_err(|e| AdminError::server(e.to_string()))?;
         let mut out = catalog.to_query_value();
         let install_root = crate::marketplace::plugin_install_root();
-        let cfg = self.config_snapshot();
+        let declared = self.declared_plugins();
         let online_plugins: Vec<Value> = crate::plugin_presets::all_plugin_presets()
             .into_iter()
             .filter_map(|p| {
                 let repo = crate::marketplace::official_release_repo(&p.id)?;
                 let discovered = installed_or_builtin_binary(&install_root, &p);
-                let configured = cfg.plugins.iter().any(|cp| cp.id == p.id);
-                let enabled = cfg.plugins.iter().any(|cp| cp.id == p.id && cp.enabled);
+                let configured = declared.iter().any(|cp| cp.id == p.id);
+                let enabled = declared.iter().any(|cp| cp.id == p.id && cp.enabled);
                 let icon_svg = self
                     .plugin_visual_metadata(&p.id, &[])
                     .icon_svg
@@ -66,8 +66,7 @@ impl GatewayOwner {
                 };
                 let install_root = crate::marketplace::plugin_install_root();
                 let discovered = installed_or_builtin_binary(&install_root, &preset);
-                let cfg = self.config_snapshot();
-                let configured = cfg.plugins.iter().any(|cp| cp.id == preset.id);
+                let configured = self.declared_plugins().iter().any(|cp| cp.id == preset.id);
                 Ok(json!({
                     "schema_version": catalog.schema_version,
                     "catalog_version": catalog.catalog_version,
@@ -151,8 +150,7 @@ impl GatewayOwner {
             .unwrap_or_default();
         let needs_setup = preset_opt.is_some_and(|p| p.needs_pairing || !p.secret_hints.is_empty());
         let existing_enabled = self
-            .config_snapshot()
-            .plugins
+            .declared_plugins()
             .into_iter()
             .find(|p| p.id == plugin_id)
             .map(|p| p.enabled);

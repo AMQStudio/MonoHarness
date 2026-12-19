@@ -56,18 +56,14 @@ pub(super) async fn handle_plugin_config(
                     }
                 }
             }
-            let config_schema = if let Some(pcfg) = owner
-                .config_snapshot()
-                .effective_plugins()
-                .into_iter()
-                .find(|p| p.id == pid)
-            {
-                crate::readiness::probe_plugin_setup(&pcfg, &env_ctx)
-                    .await
-                    .config_schema
-            } else {
-                None
-            };
+            let config_schema =
+                if let Some(pcfg) = owner.effective_plugins().into_iter().find(|p| p.id == pid) {
+                    crate::readiness::probe_plugin_setup(&pcfg, &env_ctx)
+                        .await
+                        .config_schema
+                } else {
+                    None
+                };
             done(json!({
                 "ok": true,
                 "action": "inspect",

@@ -302,8 +302,8 @@ impl GatewayOwner {
     ) -> Result<(), AdminError> {
         self.require_soul_known(soul_id)?;
         if Self::is_default_soul(soul_id) {
-            let cfg = self.config_snapshot();
-            let existing = cfg.plugins.iter().find(|p| p.id == id);
+            let declared = self.declared_plugins();
+            let existing = declared.iter().find(|p| p.id == id);
             let missing_command = existing.is_none_or(|p| {
                 matches!(
                     &p.transport,

@@ -334,7 +334,6 @@ pub async fn rbac_get_handler(State(s): State<AppState>, Query(q): Query<Value>)
             };
             let plugin_ids: Vec<String> = s
                 .owner
-                .config_snapshot()
                 .effective_plugins()
                 .iter()
                 .filter(|p| p.enabled)
@@ -401,11 +400,10 @@ fn rbac_config_patch(state: &AppState, rbac: &Value) -> Result<Value, String> {
         }
     }
     if let Some(actor_roles) = rbac.get("actor_roles").and_then(Value::as_object) {
-        let cfg = state.owner.config_snapshot();
+        let known_persons = state.owner.persons();
         // PersonMappingConfig is Deserialize-only; project the fields the
         // [[persons]] TOML parser reads.
-        let mut persons: Vec<Value> = cfg
-            .persons
+        let mut persons: Vec<Value> = known_persons
             .iter()
             .map(|p| {
                 json!({

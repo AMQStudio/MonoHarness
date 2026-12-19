@@ -27,17 +27,17 @@ impl GatewayOwner {
     }
 
     fn default_soul_config_merged(&self, rec_cfg: Option<&Value>) -> Value {
-        let cfg = self.config_snapshot();
+        let (soul, model) = (self.soul_settings(), self.model_settings());
         let mut out = serde_json::Map::new();
         let mut soul_map = serde_json::Map::new();
-        if !cfg.soul.timezone.trim().is_empty() {
-            soul_map.insert("timezone".to_owned(), json!(cfg.soul.timezone));
+        if !soul.timezone.trim().is_empty() {
+            soul_map.insert("timezone".to_owned(), json!(soul.timezone));
         }
-        if !cfg.soul.language.trim().is_empty() {
-            soul_map.insert("language".to_owned(), json!(cfg.soul.language));
+        if !soul.language.trim().is_empty() {
+            soul_map.insert("language".to_owned(), json!(soul.language));
         }
-        if !cfg.soul.name.trim().is_empty() {
-            soul_map.insert("name".to_owned(), json!(cfg.soul.name));
+        if !soul.name.trim().is_empty() {
+            soul_map.insert("name".to_owned(), json!(soul.name));
         }
         if let Some(src_soul) = rec_cfg
             .and_then(|c| c.get("soul"))
@@ -54,10 +54,10 @@ impl GatewayOwner {
         }
 
         let mut model_map = serde_json::Map::new();
-        if !cfg.model.model.trim().is_empty() {
-            model_map.insert("model".to_owned(), json!(cfg.model.model));
+        if !model.model.trim().is_empty() {
+            model_map.insert("model".to_owned(), json!(model.model));
         }
-        if let Some(effort) = cfg.model.reasoning_effort {
+        if let Some(effort) = model.reasoning_effort {
             model_map.insert("reasoning_effort".to_owned(), json!(effort.as_str()));
         }
         if let Some(src_model) = rec_cfg
