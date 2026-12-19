@@ -1,8 +1,8 @@
 //! Standalone black-box Waist-1 / Waist-2 conformance TCK runner (`monoharness-conformance`).
-//!
-//! Executes Body TCK checks (`B-MUST-01..07`, `B-SHOULD-01..03`, `B-MAY-01`) over real
-//! NDJSON `stdio` JSON-RPC 2.0 against a spawned child body without in-memory shortcuts,
-//! emitting deterministic `compatibility.json` reports.
+//! Runs Body TCK checks (`B-MUST-01..07`, `B-SHOULD-01..03`, `B-MAY-01`) over real NDJSON `stdio`
+//! JSON-RPC 2.0 against a spawned child body; writes deterministic `compatibility.json` reports.
+//! May call `core`, `protocol`, `store`. Invariants: black box only, no in-memory shortcuts; no
+//! runtime crate depends on it.
 
 #![forbid(unsafe_code)]
 
