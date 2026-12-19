@@ -68,7 +68,7 @@ allowed() {
 }
 is_test_path() {
   case "$1" in
-    */tests/*|tests/*|*/e2e/*|*.test.ts|*.test.tsx|*.spec.ts|*_test.rs|*/test_*.py) return 0 ;;
+    */tests/*|tests/*|*/test-utils/*|*/e2e/*|*.test.ts|*.test.tsx|*.spec.ts|*_test.rs|*/test_*.py) return 0 ;;
   esac
   return 1
 }
