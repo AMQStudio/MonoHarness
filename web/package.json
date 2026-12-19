@@ -14,8 +14,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "test:e2e": "playwright test",
-    "test:e2e:update": "playwright test --update-snapshots"
+    "test:e2e": "bash scripts/e2e.sh",
+    "test:e2e:update": "bash scripts/e2e.sh --update-snapshots"
   },
   "dependencies": {
     "@assistant-ui/react": "0.15.40",

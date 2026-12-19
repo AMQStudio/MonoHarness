@@ -212,12 +212,12 @@ run_web() {
     npm run lint
     TZ=UTC npm run test
     npm run build
-    # Deterministic real-browser UI harness (tape-replayed backend, no LLM).
-    # Reuses the dist/ just built; skipped when the pinned Chromium is absent.
-    if node -e "const {chromium}=require('@playwright/test');process.exit(require('fs').existsSync(chromium.executablePath())?0:1)" 2>/dev/null; then
+    # Deterministic real-browser UI harness (tape-replayed backend, no LLM), run in the
+    # pinned Playwright image (web/scripts/e2e.sh) so screenshots match CI. Reuses dist/.
+    if command -v podman >/dev/null 2>&1 || command -v docker >/dev/null 2>&1; then
       E2E_SKIP_BUILD=1 E2E_OUT_DIR=dist E2E_PORT=4318 TZ=UTC npm run test:e2e -- --reporter=line
     else
-      echo "SKIP web e2e: Playwright Chromium not installed (run: npx playwright install chromium)"
+      echo "SKIP web e2e: podman or docker not installed (the GitHub Web E2E job still runs it)"
     fi
   )
 }
