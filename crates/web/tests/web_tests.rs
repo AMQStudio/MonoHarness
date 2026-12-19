@@ -2897,3 +2897,38 @@ async fn turn_failure_trace_persists_across_reload_and_regenerate_recovers() {
 
     drop(env.rt);
 }
+
+/// The boot token signs one browser in. A leaked boot URL (terminal history, the process
+/// list) used again must not mint another owner session; it lands on the Login screen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn boot_token_signs_in_only_once() {
+    let env = boot().await;
+    let (status, _, body) = call(
+        &env.app,
+        bare_json_req(
+            "POST",
+            "/api/auth/register",
+            &json!({ "username": "owner", "password": "correct horse battery" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let boot_url = format!("/auth/boot?t={}", env.state.auth.boot_token());
+    let (status, headers, _) = call(&env.app, req("GET", &boot_url)).await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert!(
+        session_cookie_value(&headers).contains("mono_session="),
+        "the first exchange signs the CLI-opened browser in"
+    );
+
+    for _ in 0..2 {
+        let (status, headers, _) = call(&env.app, req("GET", &boot_url)).await;
+        assert_eq!(status, StatusCode::FOUND);
+        assert!(
+            headers.get("set-cookie").is_none(),
+            "a spent boot token must not issue another session: {headers:?}"
+        );
+    }
+    drop(env.rt);
+}
