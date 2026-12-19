@@ -1,23 +1,14 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { MotionConfig } from "motion/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat, extractReferencedWorkspaceAssets, friendlyUsageWindowMessage } from "./ChatCanvas";
 import { defaultApiClient } from "./client";
-import { MonoClientProvider } from "./MonoClientProvider";
 import { DICTS } from "../i18n";
 import { extractUsageResetLabel, isArtifactPresentation, isKnownEffort, mediaPreviewPath, normalizeMediaPresentation } from "../lib/utils";
 import { selectIsPlaceStreaming, useStore } from "../store";
 import { completedTurn, ev, frames, streamOf } from "../test-utils/turnFrames";
 import { setMonoApiClient, type MonoApiClient } from "./client";
 import type { AttachmentInfo, TurnEnvelope, UiMessage } from "../api/types";
-
-function wrap(ui: React.ReactNode) {
-  return render(
-    <MotionConfig reducedMotion="user">
-      <MonoClientProvider>{ui}</MonoClientProvider>
-    </MotionConfig>,
-  );
-}
+import { renderWithStore, chatStoreState } from "../test-utils/render";
 
 type AnyEvent = TurnEnvelope;
 
@@ -53,39 +44,6 @@ function installFakeClient(extra: Record<string, unknown> = {}) {
     ...extra,
   };
   setMonoApiClient(fake as unknown as MonoApiClient);
-}
-
-function resetStoreForRender(messages: UiMessage[]) {
-  useStore.setState({
-    souls: [{ id: "soul", name: "Mono", instructions: "", is_default: true, timezone: "Asia/Jakarta", effort: "max" }],
-    sessionsBySoul: { soul: [{ place: "web:recent", soul_id: "soul", title: "Recent thread", last_activity_ms: 5000 }] },
-    activeSoulId: "soul",
-    activePlace: "web:recent",
-    loadingSessionPlace: null,
-    initialLoading: false,
-    messages,
-    models: [{ alias: "muse-ember-1.1", display_name: "Muse Ember 1.1", supports_reasoning: true, efforts: ["low", "medium", "high"], floating: false, retired: false, current: true }],
-    plugins: [{ id: "workspace", name: "Workspace", status: "running", enabled: true }],
-    workspaceArtifactsEnabled: true,
-    artifacts: [],
-    selectedArtifact: null,
-    artifactOpen: false,
-    previewWorkspaceFile: null,
-    pendingAttachments: [],
-    pendingArtifactRefs: [],
-    streamingByPlace: {},
-    isStreaming: false,
-    settingsOpen: false,
-    resolvedLocale: "en",
-    localeSetting: "en",
-    composerModel: "",
-    composerEffort: "medium",
-    composerEffortTouched: false,
-    auth: { registered: true, authenticated: true, username: "Owner" },
-    status: { version: "0.1.0", csrf_token: "tok", default_soul_id: "soul", needs_setup: false, gateway_online: true, pending_approvals: 0 },
-    approvals: [],
-    toasts: [],
-  });
 }
 
 beforeEach(() => {
@@ -173,9 +131,6 @@ describe("Wave 5 #7: per-session concurrent streaming", () => {
   });
 });
 
-
-
-
 describe("Wave 5 #18/#12/N4: one file card, immediate + full-path Preview", () => {
   const xlsxMessage: UiMessage = {
     id: "m-av", role: "assistant", text: "Media ready.", pending: false,
@@ -199,8 +154,8 @@ describe("Wave 5 #18/#12/N4: one file card, immediate + full-path Preview", () =
   });
 
   it("renders exactly one artifact card and Preview keeps the full path", async () => {
-    resetStoreForRender([{ id: "u1", role: "user", text: "Buatkan anggaran" }, xlsxMessage]);
-    wrap(<Chat />);
+    useStore.setState(chatStoreState([{ id: "u1", role: "user", text: "Buatkan anggaran" }, xlsxMessage]));
+    renderWithStore(<Chat />);
     const cards = await screen.findAllByTestId("media-artifact-card");
     expect(cards).toHaveLength(1);
     expect(screen.queryAllByTestId("inline-asset-card")).toHaveLength(0);
@@ -257,12 +212,9 @@ describe("Wave 5 N8: usage-window friendly error", () => {
 
 describe("Wave 5.1: no progress/task cards; loop status line; total-turn timer; static icons", () => {
 
-
-
-
   function renderStreamingChat() {
     const started = new Date(Date.now() - 5200).toISOString();
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "Check USD to IDR rate" },
       {
         id: "a1", role: "assistant", text: "Baik, saya cek dulu.", pending: true,
@@ -270,7 +222,7 @@ describe("Wave 5.1: no progress/task cards; loop status line; total-turn timer; 
         tool_calls: [{ id: "tc-web", name: "web.search", args: { query: "USD IDR" } }],
         bg_tasks: [{ id: "bg-1", command: "fetch-rates", status: "running" }],
       },
-    ]);
+    ]));
     useStore.setState({
       isStreaming: true,
       plugins: [{
@@ -279,9 +231,8 @@ describe("Wave 5.1: no progress/task cards; loop status line; total-turn timer; 
         capability_meta: { "web.search": { activity_label_i18n: { en: "Searching the web" }, completed_label_i18n: { en: "Searched the web" } } },
       }],
     });
-    return wrap(<Chat />);
+    return renderWithStore(<Chat />);
   }
-
 
   it("(d) decorative streaming indicators carry no animate-pulse (skeletons only)", () => {
     const { container } = renderStreamingChat();
@@ -302,7 +253,6 @@ describe("Wave 5.1: no progress/task cards; loop status line; total-turn timer; 
       expect(el.closest('[data-slot="skeleton"]') ?? el.closest('[data-testid="chat-loading-skeleton"]')).not.toBeNull();
     }
   });
-
 
   it("a soul_manage tool finishing during a chat stream refreshes souls/sessions without reload (#3)", async () => {
     let soulsCalls = 0;
@@ -325,14 +275,14 @@ describe("Wave 5.1: no progress/task cards; loop status line; total-turn timer; 
 describe("Wave 5 clarification: INLINE stays out of Auto, ARTIFACT enters Auto", () => {
   it("inline HTML/mermaid blocks render in chat but never auto-create artifacts", async () => {
     const createSpy = vi.spyOn(defaultApiClient, "createArtifact");
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "show a cube" },
       {
         id: "a-inline", role: "assistant", text: "```html\n<!doctype html><html><body><h1>Cube</h1></body></html>\n```", pending: false,
         media: [{ id: "m1", kind: "interactive_html", presentation: "inline", content: "<!doctype html><html><body><p>sim</p></body></html>" }],
       },
-    ]);
-    wrap(<Chat />);
+    ]));
+    renderWithStore(<Chat />);
     expect(await screen.findAllByTestId("inline-html-iframe")).toHaveLength(2);
     expect(createSpy).not.toHaveBeenCalled();
     expect(useStore.getState().artifacts).toEqual([]);
@@ -355,11 +305,11 @@ describe("Wave 5.1 markdown renderer: GFM tables and math render in chat", () =>
       "",
       "$$\\sum_{i=1}^{n} i$$",
     ].join("\n");
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "show table and formula" },
       { id: "a1", role: "assistant", text: md, pending: false, duration_ms: 1000 },
-    ]);
-    const { container } = wrap(<Chat />);
+    ]));
+    const { container } = renderWithStore(<Chat />);
     expect(screen.getByRole("table")).toBeInTheDocument();
     expect(screen.getByText("Stimulus")).toBeInTheDocument();
     expect(screen.getByText("Response")).toBeInTheDocument();

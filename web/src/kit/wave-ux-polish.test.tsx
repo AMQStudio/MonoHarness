@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "./ChatCanvas";
@@ -9,14 +9,7 @@ import { Sidebar } from "./MultiBotSidebar";
 import { ScopedSettings } from "./ScopedSettings";
 import { defaultApiClient } from "./client";
 import { useStore } from "../store";
-
-function wrap(ui: React.ReactNode) {
-  return render(
-    <MotionConfig reducedMotion="user">
-      <MonoClientProvider>{ui}</MonoClientProvider>
-    </MotionConfig>,
-  );
-}
+import { renderWithStore } from "../test-utils/render";
 
 beforeEach(() => {
   localStorage.clear();
@@ -105,7 +98,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
   });
 
   it("Item #2: model picker and ModelTab list registry aliases with their display names", async () => {
-    const { unmount } = wrap(<Chat />);
+    const { unmount } = renderWithStore(<Chat />);
     fireEvent.click(screen.getByRole("button", { name: /^Model/i }));
     const listbox = await screen.findByRole("listbox", { name: /^Model/i });
     expect(within(listbox).getByText("Mono Fast")).toBeInTheDocument();
@@ -114,7 +107,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     unmount();
 
     useStore.setState({ settingsOpen: true, settingsScope: "global", settingsTab: "model" });
-    wrap(<ScopedSettings />);
+    renderWithStore(<ScopedSettings />);
     const row = await screen.findByTestId("model-alias-mono-fast");
     expect(row).toHaveAttribute("aria-checked", "true");
     expect(row.querySelector(".lucide-folder")).toBeNull();
@@ -134,7 +127,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     }));
     try {
       useStore.setState({ sidebarCollapsed: true, mobileSidebarOpen: false });
-      const { rerender } = wrap(<Sidebar />);
+      const { rerender } = renderWithStore(<Sidebar />);
       const aside = screen.getByTestId("sidebar");
       expect(aside.style.width).toBe("min(85vw, 300px)");
       expect(aside.className).toContain("-translate-x-full");
@@ -167,7 +160,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     expect(doc).toContain("html,body{height:auto!important;min-height:0!important;}");
     expect(doc).toContain("getBoundingClientRect");
 
-    wrap(<InlineDiagram kind="html" code="<div>Hi</div>" />);
+    renderWithStore(<InlineDiagram kind="html" code="<div>Hi</div>" />);
     const frame = screen.getByTestId("inline-html-iframe") as HTMLIFrameElement;
     expect(frame.style.height).toBe("240px");
     expect(frame.style.minHeight).toBe("160px");
@@ -207,7 +200,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
       versions: [{ version: 1, content: "<p>first</p>" }] };
     useStore.setState({ artifacts: [saved], workspaceArtifactsEnabled: true });
     vi.spyOn(defaultApiClient, "getArtifact").mockResolvedValue(saved);
-    wrap(<LinkedArtifactCard artifact={{ kind: "artifact", artifact_kind: "html", artifact_id: saved.id, version: 1,
+    renderWithStore(<LinkedArtifactCard artifact={{ kind: "artifact", artifact_kind: "html", artifact_id: saved.id, version: 1,
       id: "artifact:diagram", status: "done", seq: 1, step: 1, t0: 1, title: saved.title, inline: { mime: "text/html", eligible: true } }} />);
     const frame = await screen.findByTestId("inline-html-iframe");
     expect(frame.getAttribute("srcdoc")).toContain("<p>first</p>");
@@ -229,7 +222,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
       config_schema: [{ key: "enabled", type: "boolean", label: { en: "Enabled" }, default: true }],
     });
 
-    const { unmount } = wrap(<ScopedSettings />);
+    const { unmount } = renderWithStore(<ScopedSettings />);
     const tablist = screen.getAllByRole("tablist")[1];
     expect(within(tablist).getByRole("tab", { name: /^Connectors$/i })).toBeInTheDocument();
     expect(within(tablist).queryByRole("tab", { name: /AI Providers/i })).not.toBeInTheDocument();
@@ -278,7 +271,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
         },
       ],
     });
-    wrap(<Chat />);
+    renderWithStore(<Chat />);
 
     const alert = await screen.findByTestId("chat-inline-error");
     expect(alert).toHaveTextContent(/model is currently unavailable/i);
@@ -300,7 +293,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
   });
 
   it("Item #13: hierarchical @ composer menu shows Artifacts > category row and drills down with search and Back/ArrowLeft", async () => {
-    wrap(<Chat />);
+    renderWithStore(<Chat />);
     const input = (await screen.findByPlaceholderText(/Message Mono/i)) as HTMLTextAreaElement;
     input.focus();
 
@@ -347,7 +340,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
       settingsScope: "mono",
       settingsTab: "valve",
     });
-    const managedRender = wrap(<ScopedSettings />);
+    const managedRender = renderWithStore(<ScopedSettings />);
     expect(screen.getByText("Quiet hours")).toBeInTheDocument();
     expect(screen.queryByTestId("approval-mode-yolo")).not.toBeInTheDocument();
     expect(screen.queryByTestId("approval-mode-auto")).not.toBeInTheDocument();
@@ -360,7 +353,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
       settingsScope: "mono",
       settingsTab: "valve",
     });
-    const localRender = wrap(<ScopedSettings />);
+    const localRender = renderWithStore(<ScopedSettings />);
     expect(screen.getByText("Approval mode")).toBeInTheDocument();
     expect(screen.getByTestId("approval-mode-yolo")).toBeInTheDocument();
     expect(screen.getByTestId("approval-mode-auto")).toBeInTheDocument();
@@ -380,7 +373,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
       composerEffort: "medium",
     });
 
-    const chatRender = wrap(<Chat />);
+    const chatRender = renderWithStore(<Chat />);
     expect(screen.queryByRole("button", { name: /^Thinking depth/i })).not.toBeInTheDocument();
 
     act(() => {
@@ -426,7 +419,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
         { id: "u-only", role: "user", text: "[attachment:att:per_owner:doc9]" },
       ],
     });
-    const chatRender = wrap(<Chat />);
+    const chatRender = renderWithStore(<Chat />);
     expect(screen.queryByText(/\[attachment:/)).not.toBeInTheDocument();
     expect(screen.getByText(/Look at this/)).toBeInTheDocument();
     const imgs = await screen.findAllByTestId("user-attachment-image");
@@ -458,7 +451,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
       isStreaming: false,
       toasts: [],
     });
-    const chatRender = wrap(<Chat />);
+    const chatRender = renderWithStore(<Chat />);
 
     fireEvent.click(screen.getByRole("button", { name: /Copy message/i }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("Describe"));
@@ -499,7 +492,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
       ],
       composerModel: "old-disabled-model",
     });
-    const chatRender = wrap(<Chat />);
+    const chatRender = renderWithStore(<Chat />);
     await waitFor(() => expect(useStore.getState().composerModel).toBe("glm-5.3"));
     const modelBtn = screen.getByRole("button", { name: /^Model/i });
     fireEvent.click(modelBtn);

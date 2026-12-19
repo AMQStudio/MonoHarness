@@ -1,24 +1,15 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MotionConfig } from "motion/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, normArtifact, normProvider, parseEnvelope } from "../api/client";
 import { ArtifactSplitPane } from "./ArtifactSplitPane";
 import { Chat } from "./ChatCanvas";
 import { Modal } from "./Modal";
-import { MonoClientProvider } from "./MonoClientProvider";
 import { QuickSearch } from "./QuickSearch";
 import { ScopedSettings } from "./ScopedSettings";
 import { defaultApiClient } from "./client";
 import { useStore } from "../store";
-
-function wrap(ui: React.ReactNode) {
-  return render(
-    <MotionConfig reducedMotion="user">
-      <MonoClientProvider>{ui}</MonoClientProvider>
-    </MotionConfig>,
-  );
-}
+import { renderWithStore } from "../test-utils/render";
 
 beforeEach(() => {
   localStorage.clear();
@@ -105,7 +96,7 @@ describe("artifact normalization (audit #5)", () => {
         artifacts: [],
         artifactOpen: true,
       });
-      wrap(<ArtifactSplitPane />);
+      renderWithStore(<ArtifactSplitPane />);
       expect(await screen.findByText(/Original/)).toBeInTheDocument();
       fireEvent.change(screen.getByLabelText(/Revise/i), { target: { value: "Make it revised" } });
       fireEvent.click(screen.getByRole("button", { name: /^Revise$/i }));
@@ -133,7 +124,7 @@ describe("structured SSE errors (audit #4)", () => {
         { id: "a1", role: "assistant", text: "", error: "Request failed", error_code: "upstream_429", error_upstream_status: 429, error_detail: "rate limited: retry after 30s" },
       ],
     });
-    wrap(<Chat />);
+    renderWithStore(<Chat />);
     const alert = await screen.findByTestId("chat-inline-error");
     expect(alert).toHaveTextContent(/Request failed/i);
     expect(within(alert).getByText(/Technical details/i)).toBeInTheDocument();
@@ -166,7 +157,7 @@ describe("composer popovers and mentions (audit #6, #8)", () => {
     useStore.setState({
       models: [{ alias: "gpt-4o-2024", display_name: "GPT-4o", floating: false, retired: false, current: true }],
     });
-    wrap(<Chat />);
+    renderWithStore(<Chat />);
     fireEvent.click(await screen.findByRole("button", { name: /^Add$/i }));
     expect(await screen.findByTestId("composer-plus-menu")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^Model:/i }));
@@ -180,7 +171,7 @@ describe("composer popovers and mentions (audit #6, #8)", () => {
     useStore.setState({
       plugins: [{ id: "plugin-whatsapp", name: "WhatsApp", status: "stopped", enabled: true }],
     });
-    wrap(<Chat />);
+    renderWithStore(<Chat />);
     const input = await screen.findByPlaceholderText(/Message Mono/i) as HTMLTextAreaElement;
     input.focus();
     fireEvent.change(input, { target: { value: "Ask @", selectionStart: 5 } });
@@ -199,7 +190,7 @@ describe("settings search (audit #11)", () => {
 
   it("shows cross-tab matches with a tab badge and jumps to that tab", async () => {
     useStore.setState({ settingsOpen: true, settingsScope: "global", settingsTab: "appearance", settingsQuery: "tokens" });
-    wrap(<ScopedSettings />);
+    renderWithStore(<ScopedSettings />);
     const results = await screen.findByTestId("settings-search-results");
     expect(within(results).getByText(/Max output tokens/i)).toBeInTheDocument();
     expect(within(results).getAllByText(/AI Model/i).length).toBeGreaterThan(0);
@@ -222,7 +213,7 @@ describe("modal focus (audit #9)", () => {
         </div>
       );
     }
-    wrap(<Harness />);
+    renderWithStore(<Harness />);
     const launch = screen.getByRole("button", { name: /Launch dialog/i });
     launch.focus();
     fireEvent.click(launch);
@@ -241,7 +232,7 @@ describe("plugins tab (audit #15)", () => {
     const spy = vi.spyOn(defaultApiClient, "listPlugins").mockResolvedValue(pluginList);
     try {
       useStore.setState({ plugins: pluginList, settingsOpen: true, settingsScope: "global", settingsTab: "plugins" });
-      wrap(<ScopedSettings />);
+      renderWithStore(<ScopedSettings />);
       const nameEl = await screen.findByText("WhatsApp");
       expect(screen.getByRole("button", { name: /^Restart$/i })).toBeDisabled();
       // Generic pairing gate: shown because the plugin declares a pairing
@@ -263,7 +254,7 @@ describe("plugins tab (audit #15)", () => {
     ]);
     try {
       useStore.setState({ plugins: [], marketplace: [], settingsOpen: true, settingsScope: "global", settingsTab: "plugins" });
-      wrap(<ScopedSettings />);
+      renderWithStore(<ScopedSettings />);
       expect(await screen.findByText("Telegram")).toBeInTheDocument();
       expect(screen.getByText(/^Installed$/i)).toBeInTheDocument();
       const catalogCard = screen.getByText("Telegram").closest("div[class*=\"rounded-xl\"]") as HTMLElement;
@@ -278,7 +269,7 @@ describe("plugins tab (audit #15)", () => {
 describe("command palette (audit #12)", () => {
   it("hides settings schema rows until a query is typed", async () => {
     useStore.setState({ quickSearchOpen: true, settingsQuery: "" });
-    wrap(<QuickSearch />);
+    renderWithStore(<QuickSearch />);
     const input = await screen.findByPlaceholderText(/Search chats, settings/i);
     expect(screen.queryByText(/Max output tokens/i)).not.toBeInTheDocument();
     fireEvent.change(input, { target: { value: "tokens" } });
