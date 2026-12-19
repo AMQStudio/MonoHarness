@@ -10,8 +10,8 @@ import { BrandSymbol } from "./Brand";
 import { BotAvatar } from "./BotAvatar";
 import { DeleteChatModal } from "./DeleteChatModal";
 import { SchedulesButton } from "./SchedulesMenu";
-import { useElapsedSeconds } from "./ThinkingTimeline";
-import { activeTurnTasks, isVisibleSpeech, toolCallsOf } from "../lib/turnParts";
+import { toolStepLabel, useElapsedSeconds } from "./ThinkingTimeline";
+import { activeTurnTasks, isVisibleSpeech, runningPartOf, toolCallOf, toolCallsOf } from "../lib/turnParts";
 import { TurnTaskCard } from "./TurnActivity";
 import { ModelSelect } from "./ProviderBrand";
 import { Button } from "./ui/button";
@@ -112,7 +112,13 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   const isStreaming = useStore((s) => selectIsPlaceStreaming(s, s.activePlace));
   // Task list of the open place's active turn, docked above the composer.
   const pinnedTasks = useMemo(() => activeTurnTasks(messages), [messages]);
-  const streamingStartedAt = [...messages].reverse().find((m) => m.pending)?.started_at;
+  const streamingMessage = [...messages].reverse().find((m) => m.pending);
+  const runningPart = runningPartOf(streamingMessage?.parts);
+  const streamingStartedMs = streamingMessage?.started_at ? Date.parse(streamingMessage.started_at) : Number.NaN;
+  const sinceMs = runningPart && runningPart.t0 > 0
+    ? (Number.isFinite(streamingStartedMs) ? Math.max(streamingStartedMs, runningPart.t0) : runningPart.t0)
+    : (Number.isFinite(streamingStartedMs) ? streamingStartedMs : undefined);
+  const streamingStartedAt = sinceMs != null ? new Date(sinceMs).toISOString() : undefined;
   const streamingElapsedSec = useElapsedSeconds(streamingStartedAt, undefined, isStreaming);
   const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
   let committedAnnouncement = "";
@@ -474,6 +480,8 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
       setResolvingApprovalId(null);
     }
   }
+
+  const streamingToolLabel = runningPart?.kind === "tool" ? toolStepLabel(toolCallOf(runningPart), plugins, resolvedLocale) : undefined;
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -942,7 +950,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                   </div>
                   {isStreaming ? (
                     <p className="mt-1.5 px-2 text-[11px] tabular-nums text-mutedfg" aria-live="polite">
-                      {t.thinkingLabel} · {streamingElapsedSec ?? 0}s
+                      {streamingToolLabel ?? t.thinkingLabel} · {streamingElapsedSec ?? 0}s
                     </p>
                   ) : null}
                 </div>

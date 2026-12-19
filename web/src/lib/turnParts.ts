@@ -120,6 +120,13 @@ export function canonicalJson(value: unknown): string {
 
 type Of<K extends TurnPart["kind"]> = Extract<TurnPart, { kind: K }>;
 
+/** The round in progress: the last reasoning part still streaming or tool still running. */
+export function runningPartOf(parts: TurnPart[] | undefined): TurnPart | undefined {
+  return parts?.findLast((p) =>
+    (p.kind === "reasoning" && p.status === "running") ||
+    (p.kind === "tool" && (p.state === "running" || p.state === "pending" || p.state === "awaiting_approval")));
+}
+
 export function toolCallOf(part: Of<"tool">): ToolCallInfo {
   return {
     id: part.call_id,

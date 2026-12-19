@@ -135,4 +135,5 @@ Web sign-in:
 
 ### Added
 
+- Reasoning now renders as one collapsible block per model round, each timed from its own start.
 - **`[web] dictation`** (default `true`): admins can hide the composer microphone (browser speech recognition, no server cost). Exposed to the web as `web.dictation` in `GET /api/config`; the mic stays visible while loading or when unknown.
