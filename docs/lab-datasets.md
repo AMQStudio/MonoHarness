@@ -1,6 +1,6 @@
 # MonoHarness Lab External Datasets Workflow
 
-This guide documents the provenance-pinned, license-gated workflow for external benchmark datasets in `monoharness-lab`, aligned with [`openspec/specs/benchmark-datasets/spec.md`](../openspec/specs/benchmark-datasets/spec.md) (archived from [`openspec/changes/archive/2026-12-13-lab-datasets/`](../openspec/changes/archive/2026-12-13-lab-datasets/proposal.md)) and [`research/findings/2026-11-17-run-3.md`](../research/findings/2026-11-17-run-3.md).
+This guide documents the provenance-pinned, license-gated workflow for external benchmark datasets in `monoharness-lab`, aligned with [`openspec/specs/benchmark-datasets/spec.md`](../openspec/specs/benchmark-datasets/spec.md) (archived from [`openspec/changes/archive/2026-12-13-lab-datasets/`](../openspec/changes/archive/2026-12-13-lab-datasets/proposal.md)) and the Run-3 research notes (`research/`).
 
 ## 1. Overview & Two Execution Lanes
 

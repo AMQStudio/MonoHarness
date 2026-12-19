@@ -207,6 +207,9 @@ def check_docs_and_hygiene(errors: list[str]) -> None:
             if not href or href.startswith(("http://", "https://", "mailto:")):
                 continue
             target = (path.parent / href).resolve()
+            # research/ is free-form scratch space: docs may mention it but never pin its files.
+            if target.is_relative_to(ROOT / "research"):
+                continue
             if not target.exists():
                 errors.append(f"[DOCS] Broken relative link in {rel}: ({href})")
 
