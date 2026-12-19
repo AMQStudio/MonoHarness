@@ -1,0 +1,287 @@
+//! Approval list/resolve and delegation routes.
+use super::*;
+
+/// Derives `(soul_id, soul_name)` for a pending approval: the soul encoded in
+/// a `web:<soul>:...` place or audience wins, else the default soul. The
+/// display name resolves from the soul registry (`souls.list`).
+fn approval_soul(owner: &GatewayOwner, places: &[String], audience: &[String]) -> (String, String) {
+    let names: BTreeMap<String, String> = owner
+        .souls_list()
+        .ok()
+        .and_then(|v| v.get("souls").and_then(Value::as_array).cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|row| {
+            Some((
+                row.get("soul_id")?.as_str()?.to_owned(),
+                row.get("display_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("soul")
+                    .to_owned(),
+            ))
+        })
+        .collect();
+    let mut soul_id: Option<String> = places.iter().find_map(|p| {
+        p.strip_prefix("web:")
+            .map(|rest| rest.split(':').next().unwrap_or(""))
+            .filter(|s| !s.is_empty() && names.contains_key(*s))
+            .map(ToOwned::to_owned)
+    });
+    if soul_id.is_none() {
+        soul_id = audience
+            .iter()
+            .find(|a| names.contains_key(a.as_str()))
+            .cloned();
+    }
+    let soul_id = soul_id.unwrap_or_else(|| default_soul_id(owner));
+    let soul_name = names
+        .get(&soul_id)
+        .cloned()
+        .unwrap_or_else(|| soul_id.clone());
+    (soul_id, soul_name)
+}
+
+/// Extracts the agent-written natural-language permission question
+/// (`human_prompt`) from a JSON-object action payload, when present.
+fn approval_human_prompt(canonical_payload_utf8: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(canonical_payload_utf8).ok()?;
+    trimmed_str(value.as_object()?, "human_prompt")
+}
+
+pub(super) async fn all_pending_approvals(
+    state: &AppState,
+) -> Result<Vec<monoharness_gateway::governance::PendingApprovalEntry>, AdminError> {
+    let owner = &state.owner;
+    let mut entries = owner.approvals_pending().await?;
+    let mut seen: HashSet<String> = entries.iter().map(|e| e.action_id.clone()).collect();
+    if let Ok(souls_val) = owner.souls_list()
+        && let Some(souls) = souls_val.get("souls").and_then(Value::as_array)
+    {
+        for item in souls {
+            let Some(sid) = item
+                .get("soul_id")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && *s != DEFAULT_SOUL_ID)
+            else {
+                continue;
+            };
+            if let Ok(extra) = owner.approvals_pending_for_soul(sid).await {
+                for e in extra {
+                    if seen.insert(e.action_id.clone()) {
+                        entries.push(e);
+                    }
+                }
+            }
+        }
+    }
+    let now_ms = owner.handle().clock().now().as_millis();
+    let live_ids: Option<HashSet<String>> = owner
+        .handle()
+        .live_pending_approval_ids()
+        .await
+        .map(|ids| ids.into_iter().collect());
+    let stale_ids = state
+        .stale_approvals
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    entries.retain(|e| {
+        if stale_ids.contains(&e.action_id) {
+            return false;
+        }
+        if e.expires_at_ms > 0 && now_ms > e.expires_at_ms {
+            return false;
+        }
+        if let Some(ref live) = live_ids {
+            return live.contains(&e.action_id);
+        }
+        true
+    });
+    Ok(entries)
+}
+
+pub(super) fn parse_approval_decision(body: &Value) -> Result<bool, &'static str> {
+    if let Some(v) = body.get("approved").and_then(Value::as_bool) {
+        return Ok(v);
+    }
+    if let Some(v) = body.get("approve").and_then(Value::as_bool) {
+        return Ok(v);
+    }
+    if let Some(dec) = body.get("decision").and_then(Value::as_str) {
+        return match dec.trim().to_ascii_lowercase().as_str() {
+            "approve" | "approved" | "allow" | "yes" | "true" => Ok(true),
+            "deny" | "denied" | "reject" | "rejected" | "no" | "false" => Ok(false),
+            _ => Err("invalid_approval_decision"),
+        };
+    }
+    Ok(false)
+}
+
+pub async fn approvals_list_handler(State(s): State<AppState>) -> Response {
+    match all_pending_approvals(&s).await {
+        Ok(entries) => {
+            let list: Vec<Value> = entries
+                .iter()
+                .map(|e| {
+                    let (soul_id, soul_name) = approval_soul(&s.owner, &e.places, &e.audience);
+                    json!({
+                        "id": e.action_id, "action_id": e.action_id,
+                        "capability_id": e.capability_id, "places": e.places,
+                        "audience": e.audience, "taint": e.taint,
+                        "state_epoch": e.state_epoch, "h_act": e.h_act,
+                        "reason_code": e.reason_code, "requester": e.requester,
+                        "origin": e.origin, "timestamp_ms": e.timestamp_ms,
+                        "expires_at_ms": e.expires_at_ms,
+                        "soul_id": soul_id, "soul_name": soul_name,
+                        "human_prompt": approval_human_prompt(&e.canonical_payload_utf8),
+                    })
+                })
+                .collect();
+            ok_json(json!({ "approvals": list, "pending": list }))
+        }
+        Err(e) => admin_err(&e),
+    }
+}
+
+pub async fn approval_resolve_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let approved = match parse_approval_decision(&body) {
+        Ok(v) => v,
+        Err(code) => return err_json(StatusCode::BAD_REQUEST, code),
+    };
+    let entries = match all_pending_approvals(&s).await {
+        Ok(v) => v,
+        Err(e) => return admin_err(&e),
+    };
+    let Some(entry) = entries.iter().find(|e| e.action_id == id) else {
+        return err_json(StatusCode::NOT_FOUND, "approval_not_found");
+    };
+    let h_act = body
+        .get("h_act")
+        .and_then(Value::as_str)
+        .unwrap_or(&entry.h_act)
+        .to_owned();
+    let state_epoch = body
+        .get("state_epoch")
+        .and_then(Value::as_u64)
+        .unwrap_or(entry.state_epoch);
+    let secrets =
+        match monoharness_gateway::load_approval_secrets(Some(s.owner.secrets_path()), |k| {
+            std::env::var(k).ok()
+        }) {
+            Ok(v) => v,
+            Err(e) => return admin_err(&AdminError::server(e.to_string())),
+        };
+    let mac_key = monoharness_gateway::resolve_approval_mac_key(&secrets);
+    let action_id = monoharness_protocol::ActionId::new(&id);
+    let h_act_typed = monoharness_protocol::HAct::new(&h_act);
+    let resolved_at_ms = s.owner.handle().clock().now();
+    let signature = monoharness_valve::sign_approval_resolution(
+        &mac_key,
+        &action_id,
+        &h_act_typed,
+        state_epoch,
+        approved,
+        resolved_at_ms,
+    );
+    let params = monoharness_protocol::ApprovalResolveParams {
+        headers: Waist2Headers::new(format!("web-{}", &crate::auth::random_hex_32()[..16])),
+        action_id,
+        h_act: h_act_typed,
+        state_epoch,
+        approved,
+        resolver: s.owner.owner_actor().clone(),
+        resolved_at_ms,
+        signature: Some(signature),
+        out_of_band_channel: true,
+    };
+    let (mut soul_id, _) = approval_soul(&s.owner, &entry.places, &entry.audience);
+    let mut place = entry
+        .places
+        .iter()
+        .find(|p| p.starts_with("web:"))
+        .cloned()
+        .unwrap_or_else(|| entry.places.first().cloned().unwrap_or_default());
+    let pre_events = all_events_for_soul(&s.owner, &soul_id)
+        .await
+        .unwrap_or_default();
+    if !place.starts_with("web:")
+        && let Some(ev_place) = pre_events.iter().rev().find_map(|ev| {
+            let kind = event_kind(ev);
+            if !matches!(kind.as_str(), "receipt" | "action") {
+                return None;
+            }
+            let aid = detail_field(ev, "action_id").and_then(Value::as_str)?;
+            let evp = event_place(ev);
+            (aid == id && evp.starts_with("web:")).then(|| evp.to_owned())
+        })
+    {
+        place = ev_place;
+        if let Some(resolved_soul) = resolve_soul_for_place(&s.owner, &place) {
+            soul_id = resolved_soul;
+        }
+    }
+    let origin = s.turns.pending_origin(&soul_id, "approval", &id);
+    if let Some((sid, p, _)) = &origin {
+        soul_id.clone_from(sid);
+        place.clone_from(p);
+    }
+    match s.owner.approvals_resolve(params).await {
+        Ok(mut v) => {
+            let followup_turn_id = origin.map(|(_, _, tid)| tid);
+            if let Some(tid) = &followup_turn_id
+                && v["applied"].as_bool().unwrap_or(true)
+            {
+                s.turns.publish(
+                    tid,
+                    TurnEvent::ApprovalResolved {
+                        action_id: id.clone(),
+                        approved,
+                    },
+                    now_ms(&s.owner),
+                );
+                s.turns
+                    .notify_approval_resolved(&soul_id, &place, approved, now_ms(&s.owner));
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("turn_id".into(), json!(tid));
+                    obj.insert("place".into(), json!(place));
+                    obj.insert(
+                        "stream_url".into(),
+                        json!(format!("/api/turns/{tid}/stream")),
+                    );
+                }
+            }
+            s.turns.emit_global(json!({
+                "type": "approval.resolved",
+                "action_id": id,
+                "approved": approved,
+                "soul_id": soul_id,
+                "place": place,
+                "turn_id": followup_turn_id,
+            }));
+            ok_json(v)
+        }
+        Err(e) => {
+            if e.message.contains("unknown_or_settled_action") || e.message.contains("expired_ttl")
+            {
+                s.stale_approvals
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .insert(id);
+                return err_code_json(StatusCode::GONE, "approval_stale", &e.message);
+            }
+            admin_err(&e)
+        }
+    }
+}
+
+pub async fn delegations_handler(State(s): State<AppState>) -> Response {
+    match s.owner.delegations_list(&json!({ "limit": 50 })) {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
