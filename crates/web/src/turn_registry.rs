@@ -140,6 +140,7 @@ pub struct ModelCallSample {
     pub cost_source: Option<CostSource>,
     pub model_alias: String,
     pub provider_route: String,
+    pub upstream_model: String,
     pub effort: Option<String>,
 }
 
@@ -684,6 +685,7 @@ impl TurnRecord {
         if let Some(last) = self.calls.last() {
             m.model_alias.clone_from(&last.model_alias);
             m.provider_route.clone_from(&last.provider_route);
+            m.upstream_model.clone_from(&last.upstream_model);
             m.effort.clone_from(&last.effort);
         }
         for part in &self.view.parts {
@@ -2074,6 +2076,7 @@ mod tests {
             cost_source: cost.map(|_| CostSource::PriceTable),
             model_alias: "alpha".into(),
             provider_route: "custom".into(),
+            upstream_model: "vendor/alpha-up".into(),
             effort: Some("high".into()),
         })
     }
@@ -2167,9 +2170,10 @@ mod tests {
             (
                 metrics.model_alias.as_str(),
                 metrics.provider_route.as_str(),
+                metrics.upstream_model.as_str(),
                 metrics.effort.as_deref()
             ),
-            ("alpha", "custom", Some("high"))
+            ("alpha", "custom", "vendor/alpha-up", Some("high"))
         );
         // Live view and reload agree on the metrics part.
         let live = view_of(&reg, &tid);

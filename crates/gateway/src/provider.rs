@@ -4,7 +4,7 @@
 use crate::sync_util::{UnpoisonedMutexExt, UnpoisonedRwLockExt, try_send_bounded};
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -36,7 +36,10 @@ pub(crate) struct PersistedModelUsage {
     pub timestamp_ms: u64,
     pub purpose: String,
     pub provider: String,
+    /// Model alias the call was made for.
     pub model: String,
+    /// Upstream model id of the route that served the call.
+    pub upstream_model: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,8 +56,7 @@ pub(crate) fn emit_persisted_usage(
     soul_id: Option<&str>,
     now: Time,
     purpose: ModelPurpose,
-    provider: &str,
-    model: &str,
+    used: &UsedRoute,
     usage: Option<monoharness_reason::TokenUsage>,
 ) {
     let Some(tx) = sink else {
@@ -72,8 +74,9 @@ pub(crate) fn emit_persisted_usage(
         PersistedModelUsage {
             timestamp_ms: now.as_millis(),
             purpose: purpose_name(purpose).to_owned(),
-            provider: provider.to_owned(),
-            model: model.to_owned(),
+            provider: used.provider.clone(),
+            model: used.alias.clone(),
+            upstream_model: used.upstream_model.clone(),
             input_tokens: u.input_tokens,
             output_tokens: u.output_tokens,
             cached_tokens: u.cached_tokens,
@@ -109,10 +112,10 @@ struct DailyBudgetState {
     utc_day: u64,
     used_tokens: u64,
     daily_limit: u64,
-    usage: BTreeMap<(&'static str, String, String), UsageCounts>,
+    usage: BTreeMap<(&'static str, UsedRoute), UsageCounts>,
 }
 
-/// Calls and tokens of one `(purpose, provider, model)` today.
+/// Calls and tokens of one `(purpose, route)` today.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UsageCounts {
     pub calls: u64,
@@ -120,13 +123,25 @@ pub struct UsageCounts {
     pub output_tokens: u64,
 }
 
+/// The route that actually served a call: registry provider id, model alias and the upstream
+/// model id of that route.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UsedRoute {
+    pub provider: String,
+    pub alias: String,
+    pub upstream_model: String,
+}
+
 /// One row of [`DailyBudgetTracker::usage_snapshot`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageRow {
     pub purpose: &'static str,
-    /// Catalog provider id (or the legacy provider kind).
+    /// Registry provider id of the serving route.
     pub provider: String,
+    /// Model alias.
     pub model: String,
+    /// Upstream model id of the serving route.
+    pub upstream_model: String,
     pub counts: UsageCounts,
 }
 
@@ -173,15 +188,14 @@ impl DailyBudgetTracker {
         &self,
         now: Time,
         purpose: ModelPurpose,
-        provider: &str,
-        model: &str,
+        used: &UsedRoute,
         usage: Option<monoharness_reason::TokenUsage>,
     ) -> (u64, u64) {
         let out = self.record_tokens(now, usage.map_or(0, |u| u.total_tokens));
         let mut st = self.state.lock_unpoisoned("daily budget lock");
         let c = st
             .usage
-            .entry((purpose_name(purpose), provider.to_owned(), model.to_owned()))
+            .entry((purpose_name(purpose), used.clone()))
             .or_default();
         c.calls += 1;
         if let Some(u) = usage {
@@ -197,7 +211,7 @@ impl DailyBudgetTracker {
         st.daily_limit = daily_limit.max(1);
     }
 
-    /// Today's usage per `(purpose, provider, model)`.
+    /// Today's usage per `(purpose, provider, alias, upstream model)`.
     #[must_use]
     pub fn usage_snapshot(&self, now: Time) -> Vec<UsageRow> {
         let mut st = self.state.lock_unpoisoned("daily budget lock");
@@ -209,10 +223,11 @@ impl DailyBudgetTracker {
         }
         st.usage
             .iter()
-            .map(|((purpose, provider, model), counts)| UsageRow {
+            .map(|((purpose, used), counts)| UsageRow {
                 purpose,
-                provider: provider.clone(),
-                model: model.clone(),
+                provider: used.provider.clone(),
+                model: used.alias.clone(),
+                upstream_model: used.upstream_model.clone(),
                 counts: *counts,
             })
             .collect()
@@ -323,6 +338,12 @@ struct RouteSpec {
     provider: Arc<dyn ModelProvider>,
     model: String,
     label: String,
+    /// Upstream model id of the route (the route's own `model`).
+    upstream_model: String,
+    /// Registry capability: the route's model is declared to reason.
+    reasoning: bool,
+    /// Registry context window of the route's model, when declared.
+    context_window: Option<u64>,
     fallbacks: Vec<RouteSpec>,
 }
 
@@ -343,6 +364,9 @@ impl ModelRoutes {
             provider: Arc::clone(&provider),
             model: model.to_owned(),
             label: SCRIPTED_LABEL.to_owned(),
+            upstream_model: model.to_owned(),
+            reasoning: false,
+            context_window: None,
             fallbacks: Vec::new(),
         };
         let purposes = config
@@ -369,6 +393,9 @@ impl ModelRoutes {
             .into_iter()
             .map(|(label, model, provider)| RouteSpec {
                 provider,
+                upstream_model: model.clone(),
+                reasoning: false,
+                context_window: None,
                 model,
                 label,
                 fallbacks: Vec::new(),
@@ -419,12 +446,23 @@ fn alias_route(
     if let Some(message) = &def.retired_message {
         return Err(fail(format!("model alias '{alias}' is retired: {message}")));
     }
-    let mut routes = def.routes.iter().enumerate().map(|(idx, r)| RouteSpec {
-        provider: Arc::clone(provider),
-        model: route_model_name(alias, idx),
-        label: r.provider.clone(),
-        fallbacks: Vec::new(),
-    });
+    let mut routes = (0..def.routes.len())
+        .map(|idx| {
+            let r = registry
+                .resolve_route(alias, idx)
+                .map_err(|e| fail(e.to_string()))?;
+            Ok(RouteSpec {
+                provider: Arc::clone(provider),
+                model: route_model_name(alias, idx),
+                label: r.provider,
+                upstream_model: r.upstream_model,
+                reasoning: r.capabilities.reasoning == Some(true),
+                context_window: r.context_window,
+                fallbacks: Vec::new(),
+            })
+        })
+        .collect::<Result<Vec<_>, ProviderInitError>>()?
+        .into_iter();
     let mut main = routes
         .next()
         .ok_or_else(|| fail(format!("model alias '{alias}' has no routes")))?;
@@ -478,7 +516,20 @@ struct Route {
     provider: BlockingSafeProvider,
     model: String,
     label: String,
+    upstream_model: String,
+    reasoning: bool,
+    context_window: Option<u64>,
     fallbacks: Vec<Route>,
+}
+
+impl Route {
+    fn used(&self) -> UsedRoute {
+        UsedRoute {
+            provider: self.label.clone(),
+            alias: alias_of_route(&self.model),
+            upstream_model: self.upstream_model.clone(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -496,6 +547,9 @@ impl LiveRoutes {
                 provider: BlockingSafeProvider(Arc::new(ProviderSlot(Some(r.provider)))),
                 model: r.model,
                 label: r.label,
+                upstream_model: r.upstream_model,
+                reasoning: r.reasoning,
+                context_window: r.context_window,
                 fallbacks: r.fallbacks.into_iter().map(wrap).collect(),
             }
         }
@@ -739,7 +793,13 @@ impl LiveModel {
         Arc::clone(&self.routes.lock_unpoisoned("live model lock"))
     }
 
-    /// Provider label (catalog id) currently used for `purpose`.
+    /// Registry context window of the route currently used for `purpose`.
+    #[must_use]
+    pub fn context_window_for(&self, purpose: ModelPurpose) -> Option<u64> {
+        self.snapshot().route(purpose).context_window
+    }
+
+    /// Provider label (registry provider id) currently used for `purpose`.
     #[must_use]
     pub fn label_for(&self, purpose: ModelPurpose) -> String {
         self.snapshot().route(purpose).label.clone()
@@ -836,7 +896,7 @@ impl LiveModel {
         );
         let metered: Arc<dyn ModelProvider> = Arc::new(MeteredModelProvider {
             inner,
-            route_label: r.label.clone(),
+            used: r.used(),
             budget,
             diagnostics,
             clock,
@@ -848,7 +908,7 @@ impl LiveModel {
 
 struct MeteredModelProvider {
     inner: Arc<dyn ModelProvider>,
-    route_label: String,
+    used: UsedRoute,
     budget: DailyBudgetTracker,
     diagnostics: DiagnosticSink,
     clock: Arc<dyn Clock>,
@@ -864,20 +924,15 @@ impl MeteredModelProvider {
         let now = self.clock.now();
         match res {
             Ok(success) => {
-                let _ = self.budget.record_call(
-                    now,
-                    request.purpose,
-                    &self.route_label,
-                    &request.model,
-                    success.record.usage,
-                );
+                let _ =
+                    self.budget
+                        .record_call(now, request.purpose, &self.used, success.record.usage);
                 emit_persisted_usage(
                     self.usage_tx.as_ref(),
                     None,
                     now,
                     request.purpose,
-                    &self.route_label,
-                    &request.model,
+                    &self.used,
                     success.record.usage,
                 );
                 self.diagnostics.record_model_call(success.record.clone());
@@ -887,8 +942,7 @@ impl MeteredModelProvider {
                     let _ = self.budget.record_call(
                         now,
                         request.purpose,
-                        &self.route_label,
-                        &request.model,
+                        &self.used,
                         failure.record.usage,
                     );
                     emit_persisted_usage(
@@ -896,8 +950,7 @@ impl MeteredModelProvider {
                         None,
                         now,
                         request.purpose,
-                        &self.route_label,
-                        &request.model,
+                        &self.used,
                         failure.record.usage,
                     );
                 }
@@ -1185,7 +1238,6 @@ pub(crate) struct RenderRuntimeConfig {
     pub valve_mode: String,
     pub valve_guest_access: bool,
     pub valve_toggles: BTreeMap<String, bool>,
-    pub model_cache_dir: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
     pub reasoning_effort: Option<monoharness_reason::ReasoningEffort>,
     pub temperature: Option<f32>,
@@ -1221,10 +1273,6 @@ impl RenderRuntimeConfig {
         valve_toggles.insert("proactive_cap".to_owned(), config.valve.proactive_cap);
         valve_toggles.insert("quiet_hours".to_owned(), config.valve.quiet_hours);
         valve_toggles.insert("taint_blocking".to_owned(), config.valve.taint_blocking);
-        let model_cache_dir = config
-            .data_dir
-            .as_ref()
-            .map(|d| d.join("cache").join("models"));
         Self {
             soul_name: config.soul.name.clone(),
             soul_language: config.soul.language.clone(),
@@ -1237,7 +1285,6 @@ impl RenderRuntimeConfig {
             valve_mode: config.valve.mode.clone(),
             valve_guest_access: config.valve.guest_access,
             valve_toggles,
-            model_cache_dir,
             data_dir: config.data_dir.clone(),
             reasoning_effort: config.model.reasoning_effort,
             temperature: config.model.temperature,
@@ -1291,60 +1338,6 @@ pub(crate) fn resolve_body_display_label(
         return cfg_name.to_owned();
     }
     crate::capabilities::friendly_plugin_label(stripped, None)
-}
-
-/// Looks up a discovered `ModelInfo.context_length` from the local on-disk discovery cache
-/// without making any network request.
-pub(crate) fn lookup_cached_model_context_window(
-    cache_dir: Option<&Path>,
-    provider_label: &str,
-    model_id: &str,
-) -> Option<u64> {
-    let dir = cache_dir?;
-    let list = monoharness_reason::model::discovery::read_cache(dir, provider_label)?;
-    list.models
-        .iter()
-        .find(|m| m.id == model_id)
-        .and_then(|m| m.context_length)
-}
-
-/// Whether cached discovery explicitly says `(provider_label, model_id)` supports reasoning.
-/// True only on an explicit `supports_reasoning == true` in the per-provider cache or in the
-/// models.dev effort registry; any miss or error is false (never publish raw reasoning
-/// for an unknown model).
-pub(crate) fn cached_model_supports_reasoning(
-    cache_dir: Option<&Path>,
-    provider_label: &str,
-    model_id: &str,
-) -> bool {
-    let Some(dir) = cache_dir else {
-        return false;
-    };
-    if let Some(list) = monoharness_reason::model::discovery::read_cache(dir, provider_label)
-        && let Some(info) = list.models.iter().find(|m| m.id == model_id)
-    {
-        return info.supports_reasoning == Some(true);
-    }
-    if let Some(registry) = monoharness_reason::model::discovery::read_effort_registry_cache(dir) {
-        if let Some(meta) = monoharness_reason::model::discovery::lookup_in_registry(
-            &registry,
-            Some(provider_label),
-            model_id,
-        ) {
-            return meta.supports_reasoning;
-        }
-        // `lookup_in_registry` skips a provider entry that is reasoning-only with no
-        // efforts; check the exact maps directly so an explicit true is not lost.
-        let bare = model_id.trim().to_ascii_lowercase();
-        let pid = provider_label.trim().to_ascii_lowercase();
-        if let Some(meta) = registry.by_provider_model.get(&format!("{pid}/{bare}")) {
-            return meta.supports_reasoning;
-        }
-        if let Some(meta) = registry.by_model.get(&bare) {
-            return meta.supports_reasoning;
-        }
-    }
-    false
 }
 
 fn encode_hex_bytes(bytes: &[u8]) -> String {
@@ -1478,9 +1471,6 @@ impl GatewayModelExecutor {
     pub(crate) fn reload_render_config(&self, config: &GatewayConfig) {
         let mut next = RenderRuntimeConfig::from_config(config);
         let mut guard = self.render_cfg.write_unpoisoned("render cfg lock");
-        if next.model_cache_dir.is_none() {
-            next.model_cache_dir = guard.model_cache_dir.clone();
-        }
         if next.data_dir.is_none() {
             next.data_dir = guard.data_dir.clone();
         }
@@ -1491,9 +1481,6 @@ impl GatewayModelExecutor {
     pub(crate) fn set_soul_render_config(&self, soul_id: &str, config: &GatewayConfig) {
         let mut next = RenderRuntimeConfig::from_config(config);
         let base_guard = self.render_cfg.read_unpoisoned("render cfg lock");
-        if next.model_cache_dir.is_none() {
-            next.model_cache_dir = base_guard.model_cache_dir.clone();
-        }
         if next.data_dir.is_none() {
             next.data_dir = base_guard.data_dir.clone();
         }
@@ -2155,11 +2142,7 @@ impl GatewayModelExecutor {
             }
             rt_snap.provider_id = Some(provider_label.clone());
             rt_snap.model_id = Some(model_name.clone());
-            rt_snap.model_context_window = lookup_cached_model_context_window(
-                rcfg.model_cache_dir.as_deref(),
-                &provider_label,
-                &model_name,
-            );
+            rt_snap.model_context_window = route.context_window;
             rt_snap.reasoning_effort = rcfg.reasoning_effort.map(|e| e.as_str().to_owned());
             let (used, limit) = self.budget.snapshot(self.clock.now());
             rt_snap.daily_tokens_used = Some(used);
@@ -2357,20 +2340,17 @@ impl GatewayModelExecutor {
             );
         }
         // A draft preview is offered for a reasoning call triggered at the preview hub's own
-        // place or a `web:` place while a listener is present, when cached discovery says the
+        // place or a `web:` place while a listener is present, when the registry declares the
         // model supports reasoning OR the profile explicitly configures reasoning effort.
         if purpose == ModelPurpose::Reason
             && self.preview.is_active()
             && plan.place.as_ref().is_some_and(|p| {
                 p.as_str() == self.preview.place() || p.as_str().starts_with("web:")
             })
-            && (cached_model_supports_reasoning(
-                rcfg.model_cache_dir.as_deref(),
-                route.label.as_str(),
-                route.model.as_str(),
-            ) || rcfg
-                .reasoning_effort
-                .is_some_and(|e| e != monoharness_reason::ReasoningEffort::Off))
+            && (route.reasoning
+                || rcfg
+                    .reasoning_effort
+                    .is_some_and(|e| e != monoharness_reason::ReasoningEffort::Off))
             && let Some(place) = plan.place.as_ref()
         {
             self.preview.mark_eligible_for(
@@ -2476,7 +2456,7 @@ impl GatewayModelExecutor {
             .expect("provider present before drop");
         let provider_name = provider_ref.provider_name().to_owned();
         let started_at = self.clock.now();
-        let used_route_label = route.label.clone();
+        let used_route = route.used();
         let fallback_targets = route.fallbacks.clone();
 
         let wait_place =
@@ -2537,7 +2517,6 @@ impl GatewayModelExecutor {
             });
         }
         let soul_id_for_worker = soul_id.clone();
-        let model_for_worker = model.clone();
         let stream_activity = Arc::new(tokio::sync::Notify::new());
         let preview_streaming = preview.is_some();
         let stream_activity_worker = preview_streaming.then(|| Arc::clone(&stream_activity));
@@ -2579,12 +2558,10 @@ impl GatewayModelExecutor {
                     wall_start,
                     timeout_ms,
                     &meter,
-                    &route.label,
-                    &model_for_worker,
+                    &route.used(),
                 );
                 WorkerOutcome {
-                    used_provider_label: route.label,
-                    used_model: alias_of_route(&model_for_worker),
+                    used: route.used(),
                     first_failure_reason: repair_reason,
                     result: outcome,
                 }
@@ -2632,8 +2609,7 @@ impl GatewayModelExecutor {
                         let _ = budget_for_worker.record_call(
                             late_now,
                             purpose,
-                            &worker_outcome.used_provider_label,
-                            &worker_outcome.used_model,
+                            &worker_outcome.used,
                             success.record.usage,
                         );
                         emit_persisted_usage(
@@ -2641,8 +2617,7 @@ impl GatewayModelExecutor {
                             soul_id_for_worker.as_deref(),
                             late_now,
                             purpose,
-                            &worker_outcome.used_provider_label,
-                            &worker_outcome.used_model,
+                            &worker_outcome.used,
                             success.record.usage,
                         );
                     }
@@ -2650,8 +2625,7 @@ impl GatewayModelExecutor {
                         let _ = budget_for_worker.record_call(
                             late_now,
                             purpose,
-                            &worker_outcome.used_provider_label,
-                            &worker_outcome.used_model,
+                            &worker_outcome.used,
                             failure.record.usage,
                         );
                         emit_persisted_usage(
@@ -2659,8 +2633,7 @@ impl GatewayModelExecutor {
                             soul_id_for_worker.as_deref(),
                             late_now,
                             purpose,
-                            &worker_outcome.used_provider_label,
-                            &worker_outcome.used_model,
+                            &worker_outcome.used,
                             failure.record.usage,
                         );
                     }
@@ -2728,7 +2701,7 @@ impl GatewayModelExecutor {
                     );
                     publish_model_call(
                         call_hub.as_ref(),
-                        &used_route_label,
+                        &used_route,
                         call_effort.as_deref(),
                         &ModelCallRecord {
                             request_id,
@@ -2780,8 +2753,7 @@ impl GatewayModelExecutor {
                 })
             }
             Ok(worker_outcome) => {
-                let used_label = worker_outcome.used_provider_label;
-                let used_model = worker_outcome.used_model;
+                let used = worker_outcome.used;
                 if let Some(redacted_reason) = worker_outcome.first_failure_reason {
                     self.diagnostics.log(
                         self.clock.now(),
@@ -2794,26 +2766,21 @@ impl GatewayModelExecutor {
                     Ok(success) => {
                         let now = self.clock.now();
                         let tokens = success.record.usage.map_or(0, |u| u.total_tokens);
-                        let (_used, _limit) = self.budget.record_call(
-                            now,
-                            purpose,
-                            &used_label,
-                            &used_model,
-                            success.record.usage,
-                        );
+                        let (_used, _limit) =
+                            self.budget
+                                .record_call(now, purpose, &used, success.record.usage);
                         emit_persisted_usage(
                             self.usage_tx.as_ref(),
                             soul_id.as_deref(),
                             now,
                             purpose,
-                            &used_label,
-                            &used_model,
+                            &used,
                             success.record.usage,
                         );
                         self.diagnostics.record_model_call(success.record.clone());
                         publish_model_call(
                             call_hub.as_ref(),
-                            &used_label,
+                            &used,
                             call_effort.as_deref(),
                             &success.record,
                             true,
@@ -2824,8 +2791,8 @@ impl GatewayModelExecutor {
                             "gateway.model",
                             &format!(
                                 "model call ok provider={} model={} purpose={:?} tokens={} cached={:?} latency_ms={}",
-                                used_label,
-                                used_model,
+                                used.provider,
+                                used.alias,
                                 success.record.purpose,
                                 tokens,
                                 success.record.usage.and_then(|u| u.cached_tokens),
@@ -2846,20 +2813,15 @@ impl GatewayModelExecutor {
                     Err(failure) => {
                         let now = self.clock.now();
                         if failure.record.usage.is_some() {
-                            let _ = self.budget.record_call(
-                                now,
-                                purpose,
-                                &used_label,
-                                &used_model,
-                                failure.record.usage,
-                            );
+                            let _ =
+                                self.budget
+                                    .record_call(now, purpose, &used, failure.record.usage);
                             emit_persisted_usage(
                                 self.usage_tx.as_ref(),
                                 soul_id.as_deref(),
                                 now,
                                 purpose,
-                                &used_label,
-                                &used_model,
+                                &used,
                                 failure.record.usage,
                             );
                         }
@@ -2867,7 +2829,7 @@ impl GatewayModelExecutor {
                         record.model = self.diagnostics.redact(&record.model);
                         publish_model_call(
                             call_hub.as_ref(),
-                            &used_label,
+                            &used,
                             call_effort.as_deref(),
                             &record,
                             false,
@@ -2930,7 +2892,7 @@ impl GatewayModelExecutor {
 /// Publishes the per-call usage event to the place-scoped preview hub (no-op without a listener).
 fn publish_model_call(
     hub: Option<&crate::preview::PreviewHub>,
-    route: &str,
+    used: &UsedRoute,
     effort: Option<&str>,
     record: &ModelCallRecord,
     ok: bool,
@@ -2940,8 +2902,9 @@ fn publish_model_call(
     };
     hub.publish(&crate::preview::PreviewEvent::ModelCall {
         request_id: record.request_id.as_u64(),
-        provider_route: route.to_owned(),
-        model: record.model.clone(),
+        provider_route: used.provider.clone(),
+        model: used.alias.clone(),
+        upstream_model: used.upstream_model.clone(),
         effort: effort.map(ToOwned::to_owned),
         latency_ms: record.latency_ms,
         ok,
@@ -2955,8 +2918,7 @@ fn publish_model_call(
 }
 
 struct WorkerOutcome {
-    used_provider_label: String,
-    used_model: String,
+    used: UsedRoute,
     first_failure_reason: Option<String>,
     result: Result<ModelCallSuccess, ModelCallFailure>,
 }
@@ -3013,25 +2975,19 @@ struct AttemptMeterCtx<'a> {
 
 fn meter_failed_repair_attempt(
     meter: &AttemptMeterCtx<'_>,
-    route_label: &str,
-    model: &str,
+    used: &UsedRoute,
     first_err: &ModelCallFailure,
 ) -> String {
     let attempt1_now = meter.clock.now();
-    let _ = meter.budget.record_call(
-        attempt1_now,
-        meter.purpose,
-        route_label,
-        model,
-        first_err.record.usage,
-    );
+    let _ = meter
+        .budget
+        .record_call(attempt1_now, meter.purpose, used, first_err.record.usage);
     emit_persisted_usage(
         meter.usage_tx,
         meter.soul_id,
         attempt1_now,
         meter.purpose,
-        route_label,
-        model,
+        used,
         first_err.record.usage,
     );
     let mut record = *first_err.record.clone();
@@ -3341,8 +3297,7 @@ fn invoke_target_with_repair(
     wall_start: std::time::Instant,
     timeout_ms: u64,
     meter: &AttemptMeterCtx<'_>,
-    route_label: &str,
-    model: &str,
+    used: &UsedRoute,
 ) -> (Option<String>, Result<ModelCallSuccess, ModelCallFailure>) {
     let attempt1 = invoke_once_with_preview(
         provider,
@@ -3377,8 +3332,7 @@ fn invoke_target_with_repair(
                         detail: Some("repairing structured output".to_owned()),
                     });
                 }
-                let redacted_reason =
-                    meter_failed_repair_attempt(meter, route_label, model, &first_err);
+                let redacted_reason = meter_failed_repair_attempt(meter, used, &first_err);
                 let repair_req = build_repair_request(req, &first_err, fw, remaining_ms);
                 let attempt2 = reject_plain_text_fallback(
                     invoke_once_with_preview(
@@ -3418,8 +3372,7 @@ fn invoke_target_with_repair(
                         detail: Some("retrying structured output format".to_owned()),
                     });
                 }
-                let redacted_reason =
-                    meter_failed_repair_attempt(meter, route_label, model, &first_err);
+                let redacted_reason = meter_failed_repair_attempt(meter, used, &first_err);
                 let repair_req = build_repair_request(req, &first_err, fw, remaining_ms);
                 let attempt2 = reject_plain_text_fallback(
                     invoke_once_with_preview(
@@ -3619,8 +3572,7 @@ fn execute_with_failover(
                 wall_start,
                 timeout_ms,
                 meter,
-                &cand_route.label,
-                &cand_route.model,
+                &cand_route.used(),
             );
 
             match outcome {
@@ -3637,8 +3589,7 @@ fn execute_with_failover(
                         );
                     }
                     return WorkerOutcome {
-                        used_provider_label: cand_route.label.clone(),
-                        used_model: alias_of_route(&cand_route.model),
+                        used: cand_route.used(),
                         first_failure_reason: repair_reason,
                         result: Ok(success),
                     };
@@ -3646,8 +3597,7 @@ fn execute_with_failover(
                 Err(failure) => {
                     if !CircuitBreakerRegistry::is_transient_failure(failure.class) {
                         return WorkerOutcome {
-                            used_provider_label: cand_route.label.clone(),
-                            used_model: alias_of_route(&cand_route.model),
+                            used: cand_route.used(),
                             first_failure_reason: repair_reason,
                             result: Err(failure),
                         };
@@ -3673,8 +3623,7 @@ fn execute_with_failover(
                         );
                     }
                     last_failure = Some(WorkerOutcome {
-                        used_provider_label: cand_route.label.clone(),
-                        used_model: alias_of_route(&cand_route.model),
+                        used: cand_route.used(),
                         first_failure_reason: repair_reason,
                         result: Err(failure),
                     });
@@ -3714,8 +3663,7 @@ fn execute_with_failover(
             strict_schema: true,
         };
         WorkerOutcome {
-            used_provider_label: primary_route.label.clone(),
-            used_model: alias_of_route(&primary_route.model),
+            used: primary_route.used(),
             first_failure_reason: None,
             result: Err(ModelCallFailure {
                 class: ProviderFailureClass::Server,
@@ -3964,6 +3912,7 @@ pub fn conversation_id_for(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn preview_idle_timeout_is_longer_for_reasoning_calls() {
@@ -4038,104 +3987,66 @@ mod tests {
     }
 
     #[test]
-    fn cached_model_supports_reasoning_requires_explicit_true() {
-        let dir = std::env::temp_dir().join(format!(
-            "monoharness-reasoning-gate-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        std::fs::create_dir_all(&dir).expect("temp cache dir");
-        std::fs::write(
-            dir.join("custom-relay.json"),
-            r#"{"models":[{"id":"meta/muse-ember-1.1:free","supports_reasoning":true},{"id":"plain/model","supports_reasoning":false},{"id":"unknown/model"}],"fetched_at_ms":1}"#,
-        )
-        .expect("write model list fixture");
-        assert!(cached_model_supports_reasoning(
-            Some(&dir),
-            "custom-relay",
-            "meta/muse-ember-1.1:free"
-        ));
-        assert!(!cached_model_supports_reasoning(
-            Some(&dir),
-            "custom-relay",
-            "plain/model"
-        ));
-        assert!(!cached_model_supports_reasoning(
-            Some(&dir),
-            "custom-relay",
-            "unknown/model"
-        ));
-        assert!(!cached_model_supports_reasoning(
-            Some(&dir),
-            "missing-provider",
-            "meta/muse-ember-1.1:free"
-        ));
-        assert!(!cached_model_supports_reasoning(
-            None,
-            "custom-relay",
-            "meta/muse-ember-1.1:free"
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn route_capabilities_and_usage_route_come_from_the_registry() {
+        let registry = Registry::parse(include_str!("../tests/fixtures/model-registry/valid.toml"))
+            .expect("valid fixture");
+        let provider: Arc<dyn ModelProvider> = Arc::new(ScriptedModelProvider::new());
+        let twin = registry
+            .aliases()
+            .find(|m| m.routes.len() == 2 && m.retired_message.is_none())
+            .expect("alias with two routes");
+        let main = alias_route(&provider, &registry, &twin.alias).expect("route");
+        assert!(main.reasoning, "explicit capability reasoning = true");
+        assert_eq!(main.fallbacks.len(), 1);
+        let second = registry.resolve_route(&twin.alias, 1).expect("route 1");
+        assert_eq!(main.fallbacks[0].label, second.provider);
+        assert_eq!(main.fallbacks[0].upstream_model, second.upstream_model);
+        let floating = registry.aliases().find(|m| m.floating).expect("floating");
+        let plain = alias_route(&provider, &registry, &floating.alias).expect("route");
+        assert!(
+            !plain.reasoning,
+            "undeclared capability never counts as reasoning"
+        );
     }
 
     #[test]
-    fn reload_render_config_preserves_model_cache_dir_when_data_dir_omitted() {
-        let dir = std::env::temp_dir().join(format!(
-            "monoharness-reload-cache-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let cache_dir = dir.join("cache").join("models");
-        std::fs::create_dir_all(&cache_dir).expect("temp cache dir");
-        std::fs::write(
-            cache_dir.join("monosaas-relay.json"),
-            r#"{"models":[{"id":"meta/muse-ember-1.1:free","supports_reasoning":true}],"fetched_at_ms":1}"#,
-        )
-        .expect("write model list fixture");
-
-        let cfg = GatewayConfig {
-            data_dir: Some(dir.clone()),
-            ..GatewayConfig::default()
+    fn usage_records_alias_and_route() {
+        let used = UsedRoute {
+            provider: "beta".to_owned(),
+            alias: "m-alias".to_owned(),
+            upstream_model: "vendor/m-upstream".to_owned(),
         };
-        let clock = Arc::new(crate::SystemClock::new());
-        let exec = GatewayModelExecutor::with_routes(
-            test_routes("meta/muse-ember-1.1:free"),
-            &cfg,
-            DailyBudgetTracker::new(clock.now(), 0),
-            crate::DiagnosticSink::new(&ProviderSecrets::default()),
-            crate::CueRecorder::new(),
-            clock,
+        let usage = Some(monoharness_reason::TokenUsage {
+            input_tokens: 7,
+            output_tokens: 3,
+            cached_tokens: None,
+            reasoning_tokens: None,
+            total_tokens: 10,
+        });
+        let now = Time::from_millis(1_000);
+        let tracker = DailyBudgetTracker::new(now, 1_000);
+        tracker.record_call(now, ModelPurpose::Reason, &used, usage);
+        let rows = tracker.usage_snapshot(now);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (
+                rows[0].provider.as_str(),
+                rows[0].model.as_str(),
+                rows[0].upstream_model.as_str()
+            ),
+            ("beta", "m-alias", "vendor/m-upstream")
         );
-
-        let mut reloaded_cfg = GatewayConfig {
-            data_dir: None,
-            ..GatewayConfig::default()
-        };
-        reloaded_cfg.soul.timezone = "Asia/Jakarta".to_owned();
-        exec.reload_render_config(&reloaded_cfg);
-
-        let guard = exec.render_cfg.read_unpoisoned("render cfg lock");
-        assert_eq!(guard.soul_timezone, "Asia/Jakarta");
-        assert_eq!(guard.model_cache_dir.as_deref(), Some(cache_dir.as_path()));
-        assert!(
-            cached_model_supports_reasoning(
-                guard.model_cache_dir.as_deref(),
-                "scripted",
-                "meta/muse-ember-1.1:free"
-            ) || cached_model_supports_reasoning(
-                guard.model_cache_dir.as_deref(),
-                "monosaas-relay",
-                "meta/muse-ember-1.1:free"
-            )
+        let (tx, mut rx) = mpsc::channel(4);
+        emit_persisted_usage(Some(&tx), None, now, ModelPurpose::Reason, &used, usage);
+        let persisted = rx.try_recv().expect("persisted usage");
+        assert_eq!(
+            (
+                persisted.provider.as_str(),
+                persisted.model.as_str(),
+                persisted.upstream_model.as_str()
+            ),
+            ("beta", "m-alias", "vendor/m-upstream")
         );
-        drop(guard);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

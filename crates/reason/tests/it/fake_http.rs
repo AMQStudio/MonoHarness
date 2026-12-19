@@ -108,14 +108,6 @@ impl Drop for FakeServer {
     }
 }
 
-/// A loopback URL nothing listens on (connection refused).
-pub fn closed_port_url() -> String {
-    let l = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let addr = l.local_addr().expect("addr");
-    drop(l);
-    format!("http://{addr}")
-}
-
 fn handle_conn(
     mut stream: TcpStream,
     handler: &(dyn Fn(&Captured) -> Reply + Send + Sync),

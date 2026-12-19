@@ -2000,6 +2000,7 @@ impl TurnDriver {
         let PreviewEvent::ModelCall {
             provider_route,
             model,
+            upstream_model,
             effort,
             latency_ms,
             usage,
@@ -2022,6 +2023,7 @@ impl TurnDriver {
             cost_source: cost_usd.map(|_| CostSource::PriceTable),
             model_alias: model.clone(),
             provider_route: provider_route.clone(),
+            upstream_model: upstream_model.clone(),
             effort: effort.clone(),
         }));
     }

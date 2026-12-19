@@ -938,25 +938,6 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     }
 
     let tmp = TempDir::new().expect("temp dir");
-    let cache_dir = tmp.path().join("cache").join("models");
-    std::fs::create_dir_all(&cache_dir).expect("create model cache dir");
-    let cached_models = serde_json::json!({
-        "models": [
-            {
-                "id": "gpt-4o-mini",
-                "display_name": "GPT-4o Mini",
-                "context_length": 128000
-            }
-        ],
-        "fetched_at_ms": 1700000000000u64,
-        "stale": false
-    });
-    std::fs::write(
-        cache_dir.join("scripted.json"),
-        serde_json::to_string(&cached_models).unwrap(),
-    )
-    .expect("write model cache");
-
     let mut cfg = GatewayConfig {
         data_dir: Some(tmp.path().to_path_buf()),
         ..GatewayConfig::default()
@@ -1063,7 +1044,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     assert_eq!(prompts.lock().unwrap().len(), 1);
 
     // 2. Owner asks on body-chat (ch:dm:2): recalled segment MUST carry place=mx:dm:1 [Matrix],
-    //    actor name Muqsith, role context, Asia/Jakarta local time, and cached ctx_window=128000.
+    //    actor name Muqsith, role context, Asia/Jakarta local time.
     let mut ch_p = Percept::minimal(
         ActorId::new("chat:user:42"),
         PlaceId::new("ch:dm:2"),
@@ -1102,10 +1083,6 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     assert!(
         owner_prompt.contains("local_now:") && owner_prompt.contains("Asia/Jakarta"),
         "owner wake must render Asia/Jakarta local wall-clock:\n{owner_prompt}"
-    );
-    assert!(
-        owner_prompt.contains("ctx_window=128000"),
-        "owner [RUNTIME] must surface cached ModelInfo.context_length:\n{owner_prompt}"
     );
     assert!(
         owner_prompt.contains("connected_bodies: [Chat, Matrix]"),
@@ -1234,7 +1211,6 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     let owner_status = &replies[0];
     assert!(
         owner_status.contains("Status: Mono")
-            && owner_status.contains("konteks: 128000")
             && owner_status.contains("Asia/Jakarta")
             && owner_status.contains("Anggaran harian:")
             && owner_status.contains("Matrix"),
@@ -1252,8 +1228,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
         guest_status.contains("Status: Mono (aktif)")
             && guest_status.contains("Peran: guest")
             && !guest_status.contains("Anggaran harian:")
-            && !guest_status.contains("Matrix")
-            && !guest_status.contains("128000"),
+            && !guest_status.contains("Matrix"),
         "guest /status leaked owner telemetry:\n{guest_status}"
     );
     let guest_context = &replies[3];

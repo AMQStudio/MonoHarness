@@ -119,9 +119,10 @@ fn resolve_route_precedence_table() {
         [models.m]
         nested_reasoning = false
         max_output = 100
+        context_window = 1000
         routes = [
           { provider = "p", model = "up-0" },
-          { provider = "p", model = "up-1", nested_reasoning = true, max_output = 5 },
+          { provider = "p", model = "up-1", nested_reasoning = true, max_output = 5, context_window = 2000 },
         ]
     "#;
     let reg = Registry::parse(src).unwrap();
@@ -131,6 +132,10 @@ fn resolve_route_precedence_table() {
     assert!(!r0.flags.nested_reasoning && r1.flags.nested_reasoning);
     assert!(r0.flags.response_format && r0.flags.parallel_tool_calls);
     assert_eq!((r0.max_output, r1.max_output), (Some(100), Some(5)));
+    assert_eq!(
+        (r0.context_window, r1.context_window),
+        (Some(1000), Some(2000))
+    );
     assert!(!r0.retry.honor_retry_after && r0.retry.honor_x_should_retry);
     assert_eq!(r1.upstream_model, "up-1");
     assert_eq!(parse_route_model_name(&route_model_name("m", 1)), ("m", 1));

@@ -13,8 +13,6 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::model::catalog::CatalogEntry;
-
 /// Collects `providers.<id>.api_key` entries from a flattened secrets map.
 fn provider_keys_from_flat_map(flat: &BTreeMap<String, String>) -> BTreeMap<String, SecretString> {
     flat.iter()
@@ -357,30 +355,6 @@ impl ProviderSecrets {
         }
     }
 
-    /// Resolves the API key for catalog provider `entry`.
-    ///
-    /// Lookup order: `[providers.<id>] api_key` -> the entry's env names (via `env`). A key is
-    /// only ever resolved for the provider it belongs to; the legacy `model_api_key` is never
-    /// used (it is migrated to a per-provider key on load).
-    #[must_use]
-    pub fn api_key_for<F>(&self, entry: &CatalogEntry, env: F) -> Option<SecretString>
-    where
-        F: Fn(&str) -> Option<String>,
-    {
-        if let Some(k) = self.provider_keys.get(&entry.id).filter(|k| !k.is_empty()) {
-            return Some(k.clone());
-        }
-        for name in &entry.api_key_env {
-            if let Some(v) = env(name)
-                .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty())
-            {
-                return Some(SecretString::new(v));
-            }
-        }
-        None
-    }
-
     /// Loads secrets and endpoints from a separate dedicated secrets file (JSON object or `KEY=VALUE` lines).
     pub fn from_secrets_file(path: &Path) -> Result<Self, SecretError> {
         let raw = std::fs::read_to_string(path).map_err(|err| SecretError::Io {
@@ -648,34 +622,6 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect()
-    }
-
-    #[test]
-    fn provider_key_lookup_order_secrets_then_env_never_legacy() {
-        let entry = crate::model::catalog::find("groq").expect("entry");
-        let env = |name: &str| (name == "GROQ_API_KEY").then(|| "env-key".to_owned());
-        let no_env = |_: &str| None;
-
-        let all = ProviderSecrets::from_flat_map(&flat(&[
-            ("providers.groq.api_key", "file-key"),
-            ("model_api_key", "legacy-key"),
-        ]));
-        assert_eq!(all.api_key_for(entry, env).unwrap().expose(), "file-key");
-
-        let legacy_only = ProviderSecrets::from_flat_map(&flat(&[("model_api_key", "legacy-key")]));
-        assert_eq!(
-            legacy_only.api_key_for(entry, env).unwrap().expose(),
-            "env-key"
-        );
-        assert!(legacy_only.api_key_for(entry, no_env).is_none());
-        assert!(
-            ProviderSecrets::default()
-                .api_key_for(entry, no_env)
-                .is_none()
-        );
-
-        let local = crate::model::catalog::find("lm-studio").expect("lm-studio");
-        assert!(legacy_only.api_key_for(local, no_env).is_none());
     }
 
     #[test]

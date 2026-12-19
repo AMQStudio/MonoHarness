@@ -762,21 +762,7 @@ where
     };
     out.insert("attestation_key".to_owned(), attest_presence);
 
-    // Catalog provider API keys
-    for entry in monoharness_reason::model::catalog::entries() {
-        let key = format!("providers.{}.api_key", entry.id);
-        let in_env = entry.api_key_env.iter().any(|e| env_present(e));
-        let presence = if in_env {
-            SecretPresence::from_source("env")
-        } else if file_keys.contains(&key) {
-            SecretPresence::from_source("secrets_file")
-        } else {
-            SecretPresence::none()
-        };
-        out.insert(key, presence);
-    }
-
-    // Any extra `[providers.<id>].api_key` or `[env].<NAME>` keys present in `secrets.toml`
+    // `[providers.<id>].api_key` or `[env].<NAME>` keys present in `secrets.toml`
     for k in &file_keys {
         if k.starts_with("providers.") && k.ends_with(".api_key") {
             out.entry(k.clone())
@@ -843,13 +829,11 @@ fn collect_non_empty_toml_keys(
 #[cfg(test)]
 mod crlf_tests {
     use super::*;
-    use monoharness_reason::model::catalog;
 
     #[test]
     fn env_secrets_trim_crlf_and_ascii_whitespace() {
         let env = |name: &str| -> Option<String> {
             match name {
-                "TEST_PROVIDER_API_KEY" => Some("prov-secret-123\r\n".to_owned()),
                 "MONOHARNESS_MODEL_API_KEY" => Some("  sk-model-456\r".to_owned()),
                 "MONOHARNESS_ATTACHMENT_MASTER_KEY" => Some("attach-key-789\r\n".to_owned()),
                 "MONOHARNESS_APPROVAL_ATTESTATION_KEY" => Some("\tapprove-key-000\r\n".to_owned()),
@@ -857,14 +841,6 @@ mod crlf_tests {
             }
         };
         let loaded = load_gateway_secrets(None, env).expect("load env secrets");
-        let mut entry = catalog::entries()[0].clone();
-        entry.id = "test_provider".to_owned();
-        entry.api_key_env = vec!["TEST_PROVIDER_API_KEY".to_owned()];
-        let prov_key = loaded
-            .providers
-            .api_key_for(&entry, env)
-            .expect("provider key resolved");
-        assert_eq!(prov_key.expose(), "prov-secret-123");
         assert_eq!(
             loaded.providers.model_api_key.as_ref().map(|s| s.expose()),
             Some("sk-model-456")

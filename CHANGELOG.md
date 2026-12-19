@@ -98,6 +98,15 @@ Model registry (`model-alias-provider-registry`):
   `models.discover` and `providers.test` admin methods, `soul create --provider`, and the setup
   `provider` pin (setup now takes `alias`). `model.model` in the Valve non-sensitive key list is
   now `model.alias`; `registry.path` is security sensitive.
+- **Usage and turn metrics record the serving route.** Usage rows (`usage.get`, persisted
+  `ModelCall` events) and the `turn.metrics` part / preview `ModelCall` event carry the alias
+  (`model`), the registry `provider` and the new `upstream_model` of the route that actually served
+  the call. The built-in provider catalog (`catalog.toml`), the `/models` discovery cache and the
+  models.dev effort registry are removed: preview eligibility for reasoning drafts reads the
+  route's `capabilities.reasoning`, and the context window comes from the new optional
+  `context_window` (model or route override) in `models.toml`. The secret presence map no longer
+  lists built-in provider ids and `ProviderSecrets::api_key_for` / `supported_efforts_for_model`
+  were deleted.
 - **Fix:** extra and conversation headers (`[model.extra_headers]`) were dropped for keyless
   registry routes (genai replaces all headers when an `AuthData::RequestOverride` is used); the
   resolver now reads the per-request headers from the executing task.

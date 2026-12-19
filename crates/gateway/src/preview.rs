@@ -409,6 +409,8 @@ pub enum PreviewEvent {
         provider_route: String,
         /// Requested model alias.
         model: String,
+        /// Upstream model id of the route that served the call.
+        upstream_model: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
         latency_ms: u64,

@@ -183,6 +183,7 @@ pub struct TurnMetrics {
     pub cost_source: Option<CostSource>,
     pub model_alias: String,
     pub provider_route: String,
+    pub upstream_model: String,
     pub effort: Option<String>,
 }
 

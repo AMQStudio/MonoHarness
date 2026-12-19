@@ -91,42 +91,6 @@ impl FromStr for ReasoningEffort {
     }
 }
 
-/// Returns the explicit [`ReasoningEffort`] levels supported by a model (excluding `"auto"`),
-/// driven strictly by live discovery metadata (provider `/models` or the cached `models.dev`
-/// registry) with zero hardcoded model tables.
-///
-/// Priority:
-/// 1. Explicit `advertised_efforts` discovered from `/models` or the live registry (parsed & deduped).
-/// 2. Explicit `supports_reasoning == Some(false)` -> empty (`[]`).
-/// 3. Conservative fallback `[Low, Medium, High]` when offline / unadvertised (never guessing `xhigh` or `max`).
-#[must_use]
-pub fn supported_efforts_for_model(
-    advertised_efforts: Option<&[String]>,
-    supports_reasoning: Option<bool>,
-) -> Vec<ReasoningEffort> {
-    if let Some(list) = advertised_efforts {
-        let mut out = Vec::new();
-        for raw in list {
-            if let Ok(eff) = raw.parse::<ReasoningEffort>()
-                && !out.contains(&eff)
-            {
-                out.push(eff);
-            }
-        }
-        if !out.is_empty() {
-            return out;
-        }
-    }
-    if supports_reasoning == Some(false) {
-        return Vec::new();
-    }
-    vec![
-        ReasoningEffort::Low,
-        ReasoningEffort::Medium,
-        ReasoningEffort::High,
-    ]
-}
-
 /// Protocol headers that extra headers must never override (`model-providers` spec).
 const PROTOCOL_FORBIDDEN_HEADERS: &[&str] =
     &["authorization", "content-type", "content-length", "host"];

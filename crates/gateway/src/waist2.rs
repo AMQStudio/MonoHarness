@@ -636,11 +636,9 @@ impl BodyRouter {
         let (_, model_id) = handles
             .live_model
             .route_for(monoharness_core::ModelPurpose::Reason);
-        let model_context_window = crate::provider::lookup_cached_model_context_window(
-            rcfg.model_cache_dir.as_deref(),
-            &provider_id,
-            &model_id,
-        );
+        let model_context_window = handles
+            .live_model
+            .context_window_for(monoharness_core::ModelPurpose::Reason);
         let (daily_tokens_used, daily_token_limit) = handles.budget.snapshot(self.clock.now());
         let body_display_names = self.body_display_names();
         let mut labels: BTreeSet<String> = BTreeSet::new();

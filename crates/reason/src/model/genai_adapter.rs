@@ -20,12 +20,11 @@ use genai::webc::{Error as WebcError, StreamTimeout};
 use genai::{Client, Error as GenaiError, Headers, ModelIden, ModelSpec, ServiceTarget, WebConfig};
 use serde_json::{Value, json};
 
-use crate::model::catalog::{self, Dialect};
 use crate::model::common::{
     DEFAULT_OUTPUT_LIMIT_PARAM, DEFAULT_STREAM_IDLE_TIMEOUT_MS, MAX_STREAM_TOTAL_CAP_MS,
 };
 use crate::model::registry::{
-    RegistryError, RegistryHandle, ResolvedRoute, parse_route_model_name,
+    Dialect, RegistryError, RegistryHandle, ResolvedRoute, parse_route_model_name,
 };
 use crate::model::{
     ActLikeContent, CallOutcome, ExtraHeaderValue, MessagePart, MessageRole, ModelCallFailure,
@@ -71,17 +70,12 @@ impl GenAiDialect {
         }
     }
 
-    fn to_adapter_kind(self) -> AdapterKind {
-        let catalog_dialect = match self {
-            Self::OpenAiChat => return AdapterKind::OpenAI,
-            Self::MessagesApi => Dialect::MessagesApi,
-            Self::GenerateContentApi => Dialect::GenerateContentApi,
-        };
-        catalog::entries()
-            .iter()
-            .find(|e| e.dialect == catalog_dialect)
-            .and_then(|e| AdapterKind::from_lower_str(&e.id))
-            .unwrap_or(AdapterKind::OpenAI)
+    const fn to_adapter_kind(self) -> AdapterKind {
+        match self {
+            Self::OpenAiChat => AdapterKind::OpenAI,
+            Self::MessagesApi => AdapterKind::Anthropic,
+            Self::GenerateContentApi => AdapterKind::Gemini,
+        }
     }
 }
 

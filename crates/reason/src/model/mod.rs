@@ -14,9 +14,7 @@ use crate::parse::{
     parse_thought_output_with_options, salvage_embedded_acts,
 };
 
-pub mod catalog;
 pub mod common;
-pub mod discovery;
 pub mod genai_adapter;
 pub mod generate_content;
 pub mod messages;
@@ -24,21 +22,17 @@ pub mod registry;
 pub mod scripted;
 pub(crate) mod sse;
 
-pub use catalog::{CatalogEntry, Dialect, DiscoveryMode};
 pub use common::{
     DEFAULT_OUTPUT_LIMIT_PARAM, DEFAULT_STREAM_IDLE_TIMEOUT_MS, ExtraHeaderValue,
     MAX_STREAM_TOTAL_CAP_MS, OutputLimitProfile, PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS,
-    ReasoningEffort, UsageFieldPaths, supported_efforts_for_model, validate_extra_header_name,
-};
-pub use discovery::{
-    DiscoveryError, EffortRegistry, ModelEffortMeta, ModelInfo, ModelList, lookup_in_registry,
-    parse_models_dev_registry, read_effort_registry_cache, refresh_effort_registry_if_stale,
+    ReasoningEffort, UsageFieldPaths, validate_extra_header_name,
 };
 pub use genai_adapter::{
     GenAiDialect, GenAiModelConfig, GenAiModelProvider, GenAiTelemetrySnapshot, KeyLookup,
 };
 pub use generate_content::{GenerateContentModelConfig, GenerateContentModelProvider};
 pub use messages::{MessagesModelConfig, MessagesModelProvider};
+pub use registry::Dialect;
 pub use scripted::{ScriptedModelProvider, ScriptedReply};
 
 /// Message role inside a [`ModelRequest`].
