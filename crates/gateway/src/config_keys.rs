@@ -333,7 +333,7 @@ mod tests {
         let default_cfg =
             parse_config_str("version = 1\n", Path::new("m.toml"), Path::new("s.toml"))
                 .expect("default parses");
-        let defaults = build_valve_config(&default_cfg);
+        let defaults = build_valve_config(default_cfg.policy_sections());
         assert!(defaults.cedar_enabled);
         assert!(defaults.line2_enabled);
         assert!(defaults.taint_blocking_enabled);
@@ -366,7 +366,7 @@ mod tests {
         )
         .expect("custom toggles parse");
 
-        let vc = build_valve_config(&custom_cfg);
+        let vc = build_valve_config(custom_cfg.policy_sections());
         assert!(!vc.cedar_enabled);
         assert!(!vc.line2_enabled);
         assert!(!vc.taint_blocking_enabled);
@@ -377,7 +377,11 @@ mod tests {
         assert!(!vc.proactive_cap_enabled);
 
         let owner = ActorId::new("per_owner");
-        let snap = build_valve_snapshot(&custom_cfg, &owner, Time::from_millis(1_000));
+        let snap = build_valve_snapshot(
+            custom_cfg.policy_sections(),
+            &owner,
+            Time::from_millis(1_000),
+        );
         assert_eq!(snap.owner_actor_id, Some(owner.clone()));
         assert_eq!(
             snap.recipient_timezones.get(&owner).map(String::as_str),

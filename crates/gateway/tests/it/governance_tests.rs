@@ -272,7 +272,7 @@ async fn approvals_list_shows_adapter_hold_and_equals_the_cli_function() {
     let direct = pending_approvals(
         &events,
         &ActorId::new("per_owner"),
-        &build_valve_config(&GatewayConfig::default()),
+        &build_valve_config(GatewayConfig::default().policy_sections()),
         resolve_approval_mac_key(&Default::default()),
     );
     assert_eq!(serde_json::to_value(&direct).unwrap(), got["approvals"]);
@@ -723,10 +723,11 @@ async fn config_apply_valve_rule_toggles_hot_reload_live_valve_and_policy_get() 
     .expect("cold config parses");
     let owner = ActorId::new("per_owner");
     // Use 00:00:01 UTC so quiet hours (23:00-07:00 UTC) are deterministically active when enabled.
-    let mut cold_snap = build_valve_snapshot(&cold_cfg, &owner, Time::from_millis(1_000));
+    let mut cold_snap =
+        build_valve_snapshot(cold_cfg.policy_sections(), &owner, Time::from_millis(1_000));
     cold_snap.active_recipient = Some(owner.clone());
     let cold_valve = tokio::task::block_in_place(|| {
-        Valve::with_default_policies(build_valve_config(&cold_cfg), cold_snap)
+        Valve::with_default_policies(build_valve_config(cold_cfg.policy_sections()), cold_snap)
     })
     .expect("cold valve");
     let mut cold_controller = ValveDoorController::new(cold_valve);
@@ -769,7 +770,7 @@ async fn config_apply_valve_rule_toggles_hot_reload_live_valve_and_policy_get() 
     // Confirm `ValveDoorController::reload_valve` directly flips live enforcement on the next
     // Context door pass.
     let updated_cfg = env.owner.config_snapshot();
-    assert!(cold_controller.reload_valve(&GatewayConfig::default()));
+    assert!(cold_controller.reload_valve(GatewayConfig::default().policy_sections()));
     let mut plan_default = ContextPlan::default();
     let _ = cold_controller.context(&mut plan_default);
     assert!(
@@ -795,7 +796,7 @@ async fn config_apply_valve_rule_toggles_hot_reload_live_valve_and_policy_get() 
             .is_some()
     );
 
-    assert!(cold_controller.reload_valve(&updated_cfg));
+    assert!(cold_controller.reload_valve(updated_cfg.policy_sections()));
     let mut plan_reloaded = ContextPlan::default();
     let _ = cold_controller.context(&mut plan_reloaded);
     assert!(
@@ -841,7 +842,7 @@ accounts = [{ body_id = "body-tg", account_id = "owner@tg" }]
     let cfg =
         monoharness_gateway::load_config_file(&cfg_path, &env.dir.path().join("secrets.toml"))
             .expect("cfg");
-    env.handle.router().apply_config(&cfg);
+    env.handle.router().apply_config(cfg.policy_sections());
     let owner2 = Arc::new(GatewayOwner::new(OwnerParams {
         handle: env.handle.clone(),
         supervisor: PluginSupervisor::new(

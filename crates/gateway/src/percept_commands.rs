@@ -9,7 +9,7 @@ use monoharness_valve::{RbacConfig, agent_converse_permitted};
 use serde_json::Value;
 
 use crate::commands::{CommandOutcome, CommandRegistry, SlashData};
-use crate::config::GatewayConfig;
+use crate::config::PolicySections;
 
 /// Facts the command handler needs, refreshed whenever `[[person]]`, RBAC or `[valve]` change.
 #[derive(Debug, Clone, Default)]
@@ -43,7 +43,7 @@ pub struct CommandRuntimeSnapshot {
 impl CommandContext {
     /// Builds the context from a parsed configuration.
     #[must_use]
-    pub fn from_config(cfg: &GatewayConfig) -> Self {
+    pub fn from_config(cfg: PolicySections<'_>) -> Self {
         let owner = cfg
             .persons
             .iter()

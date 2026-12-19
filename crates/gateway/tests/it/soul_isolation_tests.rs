@@ -267,9 +267,13 @@ async fn boot_live_valve(
         roles: vec![],
     }];
     let clock = Arc::new(SystemClock::new());
-    let mut snap = build_valve_snapshot(&cfg, &ActorId::new("per_owner"), clock.now());
+    let mut snap = build_valve_snapshot(
+        cfg.policy_sections(),
+        &ActorId::new("per_owner"),
+        clock.now(),
+    );
     snap.known_actors.insert(ActorId::new("soul"));
-    let valve_cfg = build_valve_config(&cfg);
+    let valve_cfg = build_valve_config(cfg.policy_sections());
     let valve = tokio::task::spawn_blocking(move || {
         monoharness_valve::Valve::with_default_policies(valve_cfg, snap)
     })
@@ -1218,7 +1222,7 @@ async fn approval_resolve_routes_to_origin_soul_and_collision_refused() {
         .souls_create(&json!({"soul_id": "bot-b", "idempotency_key": "ar-2"}))
         .expect("create bot-b");
 
-    let valve_cfg = build_valve_config(&GatewayConfig::default());
+    let valve_cfg = build_valve_config(GatewayConfig::default().policy_sections());
     let owner_actor = ActorId::new("per_owner");
     let pendings_for = |sid: &str| {
         let events = soul_store_events(dir.path(), sid);

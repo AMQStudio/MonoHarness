@@ -15,7 +15,7 @@ use monoharness_valve::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::config::GatewayConfig;
+use crate::config::PolicySections;
 use crate::waist2::BodyRouter;
 
 /// One pending approval as listed by the CLI and by `approvals.list`.
@@ -164,7 +164,7 @@ pub fn resolve_place_plugin(
 
 /// Valve configuration the CLI, TUI, and admin methods derive from the gateway config.
 #[must_use]
-pub fn build_valve_config(cfg: &GatewayConfig) -> ValveConfig {
+pub fn build_valve_config(cfg: PolicySections<'_>) -> ValveConfig {
     let mut out = ValveConfig {
         mode: match cfg.valve.mode.as_str() {
             "partial" => ValveMode::Partial,
@@ -180,7 +180,7 @@ pub fn build_valve_config(cfg: &GatewayConfig) -> ValveConfig {
         quiet_hours_enabled: cfg.valve.quiet_hours,
         proactive_cap_enabled: cfg.valve.proactive_cap,
         max_chain_wakes: cfg.valve.max_chain_wakes,
-        daily_token_budget: cfg.model.daily_token_budget,
+        daily_token_budget: cfg.daily_token_budget,
         rbac: cfg.rbac.clone(),
         guest_access: cfg.valve.guest_access,
         ..ValveConfig::default()
@@ -198,7 +198,7 @@ pub fn build_valve_config(cfg: &GatewayConfig) -> ValveConfig {
 /// all configured `[[person]]` actors, and their `recipient_timezones` from `cfg.soul.timezone`.
 #[must_use]
 pub fn build_valve_snapshot(
-    cfg: &GatewayConfig,
+    cfg: PolicySections<'_>,
     owner_actor: &ActorId,
     now: monoharness_protocol::Time,
 ) -> monoharness_valve::ValveSnapshot {
@@ -214,7 +214,7 @@ pub fn build_valve_snapshot(
             .recipient_timezones
             .insert(owner_actor.clone(), tz.to_owned());
     }
-    for person in &cfg.persons {
+    for person in cfg.persons {
         snapshot.known_actors.insert(person.actor_id.clone());
         if !tz.is_empty() {
             snapshot
@@ -227,7 +227,7 @@ pub fn build_valve_snapshot(
 
 /// The owner actor named by `[[person]] is_owner`, or `per_owner`.
 #[must_use]
-pub fn owner_actor_from_cfg(cfg: Option<&GatewayConfig>) -> ActorId {
+pub fn owner_actor_from_cfg(cfg: Option<PolicySections<'_>>) -> ActorId {
     cfg.and_then(|c| c.persons.iter().find(|p| p.is_owner))
         .map(|p| p.actor_id.clone())
         .unwrap_or_else(|| ActorId::new("per_owner"))
