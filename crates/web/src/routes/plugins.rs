@@ -15,7 +15,7 @@ pub(super) fn plugin_status(state: &str, pid: Option<u32>, body_connected: bool)
 }
 
 /// A string field of `obj`, trimmed, when it is present and not blank.
-fn trimmed_str(obj: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
+pub(super) fn trimmed_str(obj: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
     let value = obj.get(key).and_then(Value::as_str).map(str::trim);
     value.filter(|v| !v.is_empty()).map(ToOwned::to_owned)
 }
