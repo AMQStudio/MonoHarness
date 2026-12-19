@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { loadTape, TapeBackend } from "./harness";
+import { loadTape, openChat } from "./harness";
 
 // Task 3.2 (model-alias-provider-registry): the composer picker selects registry aliases, the
 // choice is pinned on the soul and survives a reload, and no upstream model id is ever sent.
@@ -21,29 +21,26 @@ const PROVIDERS = {
 /** Tape backend plus a soul store that keeps `config.model.alias` across reloads. */
 async function openWithRegistry(page: Page) {
   const tape = loadTape("two-questions");
-  const backend = new TapeBackend(page, tape);
-  await backend.install();
   const writes: Record<string, unknown>[] = [];
   let pinned: string | null = null;
   const soulRow = () => ({ id: tape.soul.id, name: tape.soul.name, is_default: true, config: { model: pinned ? { alias: pinned } : {} } });
-  // Registered after install(): these handlers take precedence over the tape defaults.
-  await page.route("**/api/models", (route) => route.fulfill({ json: MODELS }));
-  await page.route("**/api/providers", (route) => route.fulfill({ json: PROVIDERS }));
-  await page.route("**/api/souls**", async (route) => {
-    const req = route.request();
-    const path = new URL(req.url()).pathname;
-    if (req.method() === "PATCH" && path.endsWith(`/api/souls/${encodeURIComponent(tape.soul.id)}`)) {
-      const body = req.postDataJSON() as Record<string, unknown>;
-      writes.push(body);
-      const cfg = (body.config_patch ?? {}) as { model?: { alias?: string } };
-      pinned = cfg.model?.alias ?? pinned;
-      return route.fulfill({ json: soulRow() });
-    }
-    if (req.method() === "GET" && path.endsWith("/api/souls")) return route.fulfill({ json: [soulRow()] });
-    return route.fallback();
+  const backend = await openChat(page, tape, async () => {
+    await page.route("**/api/models", (route) => route.fulfill({ json: MODELS }));
+    await page.route("**/api/providers", (route) => route.fulfill({ json: PROVIDERS }));
+    await page.route("**/api/souls**", async (route) => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+      if (req.method() === "PATCH" && path.endsWith(`/api/souls/${encodeURIComponent(tape.soul.id)}`)) {
+        const body = req.postDataJSON() as Record<string, unknown>;
+        writes.push(body);
+        const cfg = (body.config_patch ?? {}) as { model?: { alias?: string } };
+        pinned = cfg.model?.alias ?? pinned;
+        return route.fulfill({ json: soulRow() });
+      }
+      if (req.method() === "GET" && path.endsWith("/api/souls")) return route.fulfill({ json: [soulRow()] });
+      return route.fallback();
+    });
   });
-  await page.goto("/");
-  await expect(page.getByTestId("app-shell")).toBeVisible();
   return { backend, writes };
 }
 
