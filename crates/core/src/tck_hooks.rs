@@ -89,7 +89,7 @@ pub struct TckHarness {
 }
 
 impl TckHarness {
-    /// Opens a deterministic V2 harness over `MemStore`.
+    /// Opens a deterministic harness over `MemStore`.
     pub fn open(config: CoreConfig) -> Result<Self, CoreError> {
         let core = Core::open(MemStore::new(), config)?;
         Ok(Self {
@@ -229,7 +229,7 @@ impl TckHarness {
     }
 }
 
-/// Runs a deterministic V2 single-loop neutral fallback probe.
+/// Runs a deterministic single-loop neutral fallback probe.
 pub fn run_neutral_fallback_probe(config: &CoreConfig) -> Result<TckNeutralRunReport, CoreError> {
     let cfg = config.clone();
     let mut h = TckHarness::open(cfg)?;

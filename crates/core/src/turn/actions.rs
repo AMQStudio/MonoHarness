@@ -1198,12 +1198,12 @@ pub(super) fn handle_model_result_input<S: Store>(
                     continue;
                 }
 
-                // Guard 4b (relaxed, Wave 5): a friendly `chat.speak` preamble may
+                // Guard 4b (relaxed): a friendly `chat.speak` preamble may
                 // always accompany tool acts or precede a `PendingApproval` in the
                 // same batch, so the user is never left staring at silence or a bare
                 // approval bar. The turn loop still continues on tool receipts and
                 // only exits on a step with zero new tool calls (or approval/stop),
-                // so an early preamble can no longer end the turn prematurely.
+                // so an early preamble cannot end the turn prematurely.
 
                 // Guard 5: `[0, 20]` confidence + `1-5` motivation bars & `P_rc` report control (7.4)
                 if capability_id.as_str() != "memory.recall"
@@ -1483,7 +1483,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                             .map(str::to_owned)
                     })
                     .flatten();
-                // Wave 5: no brake on successful calls. Identical or ping-pong tool
+                // No brake on successful calls. Identical or ping-pong tool
                 // calls that previously succeeded (or are still in flight) always
                 // dispatch — reading several skills/files in a row is normal work.
                 // The only remaining guard stops a capability after >= 5 consecutive

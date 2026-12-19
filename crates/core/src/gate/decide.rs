@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::event::DecisionOutcome;
 use crate::rng::SeededRng;
 
-/// Canonical reason recorded on a Slim Core V2 gate decision.
+/// Canonical reason recorded on a gate decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DecisionReason {
@@ -97,7 +97,7 @@ pub struct DecisionTrace {
     pub reason: DecisionReason,
 }
 
-/// Outcome of evaluating the V2 gate for one percept or backlog chunk.
+/// Outcome of evaluating the gate for one percept or backlog chunk.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GateOutcome {
     pub outcome: DecisionOutcome,

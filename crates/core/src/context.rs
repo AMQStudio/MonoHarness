@@ -669,7 +669,7 @@ pub struct ValveSelfSnapshot {
     pub opaque_tags: Vec<String>,
 }
 
-/// Typed extension-point row for V2 Self-Guide sections rendered by `crates/reason/src/render.rs`.
+/// Typed extension-point row for Self-Guide sections rendered by `crates/reason/src/render.rs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelfGuideTemplateEntry {
     pub stable_id: &'static str,
@@ -677,7 +677,7 @@ pub struct SelfGuideTemplateEntry {
     pub summary_tag: &'static str,
 }
 
-/// V2 deterministic self-guide sections rendered without tunable constants.
+/// Deterministic self-guide sections rendered without tunable constants.
 #[must_use]
 pub fn self_guide_template_table() -> [SelfGuideTemplateEntry; 3] {
     [

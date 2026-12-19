@@ -308,8 +308,6 @@ pub fn run_recall<S: Store>(
         }
     }
 
-    // Step 3 (V1 cognitive map) pruned in Slim Core V2.
-
     // Bounded in-memory fallback ONLY when the store returned zero vector candidates
     // (e.g. a mock Store without a vector index or in-memory test fixtures), never
     // bypassing `recall_vector_top_k` when store vectors are populated.

@@ -1,6 +1,6 @@
 //! Trace-Pinned deterministic replay from verified snapshots + log tail (`tasks.md` 4.4).
 //!
-//! Slim Core V2 replay reconstructs [`CoreState`] from a verified snapshot (or empty state) and
+//! Replay reconstructs [`CoreState`] from a verified snapshot (or empty state) and
 //! applies all subsequent log records in [`LogSeq`] order, verifying every recorded
 //! [`EventKind::Decision`] trace (`outcome`, `reason`, `probability`, and `draw`).
 
