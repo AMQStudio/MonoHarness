@@ -465,32 +465,6 @@ impl CoreState {
             .then_some(candidate)
     }
 
-    /// Returns `true` when dispatching `fp` in `place` would violate the anti-loop detector:
-    /// identical fingerprint repeated `>= 3` times OR `A -> B -> A -> B` ping-pong (`len >= 4`).
-    ///
-    /// Retained for snapshot compatibility and diagnostics only: Wave 5 removed the
-    /// successful-call brake from the turn pipeline, so this no longer gates dispatch.
-    #[must_use]
-    #[allow(dead_code)]
-    pub(crate) fn would_trip_tool_loop(&self, place: &PlaceId, fp: &ToolCallFingerprint) -> bool {
-        let Some(window) = self.recent_tool_fingerprints.get(place) else {
-            return false;
-        };
-        let identical_prior = window.iter().filter(|existing| *existing == fp).count();
-        if identical_prior >= 2 {
-            return true;
-        }
-        if window.len() >= 3 {
-            let prev1 = &window[window.len() - 1];
-            let prev2 = &window[window.len() - 2];
-            let prev3 = &window[window.len() - 3];
-            if fp == prev2 && prev1 == prev3 && fp != prev1 {
-                return true;
-            }
-        }
-        false
-    }
-
     /// Number of identical prior fingerprints for `fp` in `place`'s recent ring.
     #[must_use]
     pub(crate) fn identical_tool_fingerprint_count(
