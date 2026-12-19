@@ -1484,3 +1484,118 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
     rt.shutdown().await;
     let _ = body_task.await;
 }
+
+/// A body account that is not registered cannot speak under an id the gateway reserves for the
+/// owner (`per_owner` fallback), a person (`per_*`) or an internal actor (`soul`, `core`): the
+/// percept is recorded under a guest pseudonym. An ordinary unregistered account keeps its id.
+#[tokio::test]
+async fn unregistered_body_account_claiming_a_reserved_actor_is_recorded_as_a_guest() {
+    use monoharness_core::EventKind;
+
+    let secrets = ProviderSecrets::default();
+    let rt = GatewayRuntime::start(
+        GatewayConfig::default(),
+        &secrets,
+        || Ok(monoharness_core::MemStore::new()),
+        monoharness_core::CoreConfig::default(),
+        monoharness_core::NoopDoors,
+        GatewayOptions {
+            clock: std::sync::Arc::new(VirtualClock::new(Time::from_millis(3_000_000))),
+            provider: Some(std::sync::Arc::new(ScriptedModelProvider::new())),
+            diagnostics: monoharness_gateway::DiagnosticSink::new(&secrets),
+            cues: monoharness_gateway::CueRecorder::new(),
+            seams: monoharness_gateway::GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+
+    let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
+    let (gw_read, gw_write) = tokio::io::split(gw_stream);
+    let (body_read, mut body_write) = tokio::io::split(body_stream);
+    let (emit_tx, mut emit_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let body_task = tokio::spawn(async move {
+        let mut lines = TokioBufReader::new(body_read).lines();
+        loop {
+            let out = tokio::select! {
+                line = lines.next_line() => {
+                    let Ok(Some(line)) = line else { break };
+                    let Ok(req) = serde_json::from_str::<Waist2Request<Value>>(&line) else { continue };
+                    if req.method != Waist2Method::BodyDiscover {
+                        continue;
+                    }
+                    let res = BodyDiscoverResult {
+                        body_id: BodyId::new("body-ext"),
+                        protocol_version: CURRENT_PROTOCOL_VERSION,
+                        capabilities: vec![],
+                        places: vec![PlaceId::new("ext:dm:1")],
+                    };
+                    serde_json::to_string(&Waist2Response::ok(req.id, res)).unwrap()
+                }
+                Some(out) = emit_rx.recv() => out,
+            };
+            let _ = body_write.write_all(out.as_bytes()).await;
+            let _ = body_write.write_all(b"\n").await;
+            let _ = body_write.flush().await;
+        }
+    });
+    handle
+        .connect_ndjson_body(gw_read, gw_write, Some(BodyId::new("body-ext")))
+        .await
+        .expect("connect body");
+
+    let claims = ["per_owner", "soul", "core", "ext:user:7"];
+    for (i, actor) in claims.iter().enumerate() {
+        let mut p = Percept::minimal(
+            ActorId::new(*actor),
+            PlaceId::new("ext:dm:1"),
+            Audience::new([ActorId::new(*actor), ActorId::new("soul")]),
+            Time::from_millis(3_000_010 + i as u64),
+            OpaquePayload::from_bytes(format!("claim-{actor}").as_bytes()),
+        );
+        p.addressees = vec![ActorId::new("soul")];
+        let req = Waist2Request::new(
+            Some(monoharness_protocol::RpcId::Int(i as i64 + 1)),
+            Waist2Method::PerceptEmit,
+            PerceptEmitParams::from_percept(Waist2Headers::new(format!("claim-{i}")), p),
+        );
+        emit_tx.send(serde_json::to_string(&req).unwrap()).unwrap();
+    }
+
+    let mut recorded = BTreeMap::new();
+    for _ in 0..200 {
+        let events = handle.read_events().await.expect("read events");
+        recorded = events
+            .iter()
+            .filter(|e| e.kind == EventKind::Percept)
+            .filter_map(|e| {
+                let text = String::from_utf8(e.payload.as_bytes().to_vec()).ok()?;
+                let claimed = text.strip_prefix("claim-")?.to_owned();
+                Some((claimed, e.actor.as_str().to_owned()))
+            })
+            .collect::<BTreeMap<String, String>>();
+        if recorded.len() == claims.len() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        recorded.len(),
+        claims.len(),
+        "every percept recorded: {recorded:?}"
+    );
+    for reserved in ["per_owner", "soul", "core"] {
+        let actor = &recorded[reserved];
+        assert!(
+            actor.starts_with("guest_"),
+            "a body claiming `{reserved}` must be recorded as a guest, got `{actor}`"
+        );
+    }
+    assert_eq!(recorded["ext:user:7"], "ext:user:7");
+
+    body_task.abort();
+    rt.shutdown().await;
+}

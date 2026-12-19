@@ -390,7 +390,6 @@ impl TurnDriver {
             .iter()
             .find_map(|a| a["caption"].as_str())
             .map(str::to_owned);
-        auto_register_binary_deliverables(&self.owner, &self.soul_id, &self.place, &fresh);
         let _ = caption;
         let n = self.media_parts;
         self.media_parts += 1;

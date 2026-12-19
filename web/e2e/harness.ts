@@ -349,6 +349,14 @@ function knownA11y(rule: string, target: string): string | undefined {
 
 /** axe scan: attach every violation, fail only on new serious/critical nodes. */
 export async function checkA11y(page: Page, testInfo: TestInfo): Promise<void> {
+  // Motion's fades keep running under reducedMotion (it only drops transform/layout), so an
+  // element that just appeared can sit at a fraction of its opacity and fail color-contrast.
+  // Jump every finite animation to its end state before scanning; endless ones are left alone.
+  await page.evaluate(() => {
+    for (const animation of document.getAnimations()) {
+      if (Number.isFinite(Number(animation.effect?.getComputedTiming().endTime))) animation.finish();
+    }
+  });
   const results = await new AxeBuilder({ page }).include("[data-testid=app-shell]").analyze();
   const nodes = results.violations.flatMap((v) => v.nodes.map((n) => ({
     impact: v.impact ?? "?", rule: v.id, target: `${n.target.join(" ")} ${n.html.slice(0, 160)}`,

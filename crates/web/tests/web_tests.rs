@@ -85,7 +85,7 @@ async fn boot_flow_sets_cookie_and_injects_csrf_meta() {
         bare_json_req(
             "POST",
             "/api/auth/register",
-            &json!({ "username": "owner", "password": "correct horse battery" }),
+            &json!({ "username": "owner", "password": "correct horse battery", "boot_token": env.state.auth.boot_token() }),
         ),
     )
     .await;
@@ -430,7 +430,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
     let mut r = bare_json_req(
         "POST",
         "/api/auth/register",
-        &json!({ "username": "owner", "password": "correct horse battery" }),
+        &json!({ "username": "owner", "password": "correct horse battery", "boot_token": env.state.auth.boot_token() }),
     );
     r.headers_mut()
         .insert("host", "evil.example".parse().expect("host"));
@@ -444,7 +444,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
         bare_json_req(
             "POST",
             "/api/auth/register",
-            &json!({ "username": "owner", "password": "short" }),
+            &json!({ "username": "owner", "password": "short", "boot_token": env.state.auth.boot_token() }),
         ),
     )
     .await;
@@ -456,7 +456,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
         bare_json_req(
             "POST",
             "/api/auth/register",
-            &json!({ "username": "owner", "password": "correct horse battery" }),
+            &json!({ "username": "owner", "password": "correct horse battery", "boot_token": env.state.auth.boot_token() }),
         ),
     )
     .await;
@@ -483,7 +483,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
         bare_json_req(
             "POST",
             "/api/auth/register",
-            &json!({ "username": "other", "password": "password1234" }),
+            &json!({ "username": "other", "password": "password1234", "boot_token": env.state.auth.boot_token() }),
         ),
     )
     .await;
@@ -1082,7 +1082,7 @@ async fn persisted_sessions_survive_restart_and_logout_revokes_permanently() {
         bare_json_req(
             "POST",
             "/api/auth/register",
-            &json!({ "username": "owner", "password": "correct horse battery" }),
+            &json!({ "username": "owner", "password": "correct horse battery", "boot_token": _state1.auth.boot_token() }),
         ),
     )
     .await;
@@ -1232,7 +1232,7 @@ async fn status_and_setup_status_distinguish_owner_registration_and_provider_set
         bare_json_req(
             "POST",
             "/api/auth/register",
-            &json!({ "username": "owner", "password": "correct horse battery" }),
+            &json!({ "username": "owner", "password": "correct horse battery", "boot_token": state.auth.boot_token() }),
         ),
     )
     .await;
@@ -2882,5 +2882,233 @@ async fn turn_failure_trace_persists_across_reload_and_regenerate_recovers() {
         "retry should recover cleanly: {retry_body}"
     );
 
+    drop(env.rt);
+}
+
+/// The boot token signs one browser in. A leaked boot URL (terminal history, the process
+/// list) used again must not mint another owner session; it lands on the Login screen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn boot_token_signs_in_only_once() {
+    let env = boot().await;
+    let (status, _, body) = call(
+        &env.app,
+        bare_json_req(
+            "POST",
+            "/api/auth/register",
+            &json!({
+                "username": "owner",
+                "password": "correct horse battery",
+                "boot_token": env.state.auth.boot_token(),
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let boot_url = format!("/auth/boot?t={}", env.state.auth.boot_token());
+    let (status, headers, _) = call(&env.app, req("GET", &boot_url)).await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert!(
+        session_cookie_value(&headers).contains("mono_session="),
+        "the first exchange signs the CLI-opened browser in"
+    );
+
+    for _ in 0..2 {
+        let (status, headers, _) = call(&env.app, req("GET", &boot_url)).await;
+        assert_eq!(status, StatusCode::FOUND);
+        assert!(
+            headers.get("set-cookie").is_none(),
+            "a spent boot token must not issue another session: {headers:?}"
+        );
+    }
+    drop(env.rt);
+}
+
+/// Files the app serves from its own origin are untrusted content: an uploaded SVG (which can
+/// carry script) or any workspace file opened as a document must run sandboxed, not with the
+/// owner's session. Before, only workspace files typed html/svg were sandboxed and uploads
+/// never were.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn served_uploads_and_workspace_files_are_sandboxed() {
+    let env = boot().await;
+    let boundary = "XSVGBOUNDARY";
+    let payload = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"chart.svg\"\r\nContent-Type: image/svg+xml\r\n\r\n<svg xmlns=\"http://www.w3.org/2000/svg\"><script>fetch('/api/auth/state')</script></svg>\r\n--{boundary}--\r\n"
+    );
+    let r = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/attachments")
+        .header("host", "127.0.0.1:4173")
+        .header("cookie", &env.cookie)
+        .header("x-mono-csrf", &env.csrf)
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(payload))
+        .expect("request");
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let uploaded: Value = serde_json::from_str(&body).expect("upload json");
+    let handle = uploaded["handle"].as_str().expect("handle").to_owned();
+
+    let csp_of = |headers: &HeaderMap| {
+        headers
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok())
+            .map(ToOwned::to_owned)
+    };
+    let r = json_req(
+        "GET",
+        &format!("/api/attachments/{handle}"),
+        &json!({}),
+        &env,
+        false,
+    );
+    let (status, headers, _) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(csp_of(&headers).as_deref(), Some("sandbox"), "uploaded SVG");
+
+    register_fake_workspace_body(Arc::clone(&env.state.owner));
+    let r = json_req(
+        "GET",
+        "/api/workspace/file?path=videos%2Fdemo.mp4",
+        &json!({}),
+        &env,
+        false,
+    );
+    let (status, headers, _) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        csp_of(&headers).as_deref(),
+        Some("sandbox"),
+        "workspace file"
+    );
+    drop(env.rt);
+}
+
+/// Audit S5: a file the model sends with `chat.send_media` is shown in the chat, but is never
+/// written to the workspace artifacts behind the action door (no event, no receipt).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sent_media_is_not_saved_as_an_artifact_outside_the_action_door() {
+    use monoharness_protocol::{BlobPutParams, OpaquePayload, Waist2Headers};
+
+    let place = "web:soul";
+    let media = json!({
+        "attachments": [{ "kind": "document", "path": "exports/report.pdf", "presentation": "artifact" }]
+    })
+    .to_string();
+    let send = json!({"acts":[{"act":"act","capability_id":"chat.send_media","places":[place],"people":[],"motivation":4,"confidence_0_20":15,"used_ids":[],"payload":media}]}).to_string();
+    let speak = json!({"acts":[{"act":"act","capability_id":"chat.speak","places":[place],"people":[],"motivation":4,"confidence_0_20":15,"used_ids":[],"payload":"Here is the report."}]}).to_string();
+    let provider = Arc::new(monoharness_reason::ScriptedModelProvider::from_replies([
+        monoharness_reason::ScriptedReply::text(send),
+        monoharness_reason::ScriptedReply::text(speak),
+    ]));
+    let base = serve_fake();
+    let toml_text = ollama_config(&base, "[valve]\npending_approval = false\n");
+    let dir = tempfile::Builder::new()
+        .prefix("web-s5-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir");
+    let cfg: GatewayConfig =
+        parse_config_str(&toml_text, Path::new("monoharness.toml"), Path::new("."))
+            .expect("parse config");
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    common_register_fake_workspace_body(
+        Arc::clone(&env.state.owner),
+        &["artifact.list", "artifact.write", "workspace.export_blob"],
+    );
+    let bytes = b"%PDF-1.4 report".to_vec();
+    let staged = env
+        .state
+        .owner
+        .handle()
+        .attachment_store_for_root(&env.state.data_dir)
+        .expect("the gateway owns the attachment store")
+        .lock()
+        .unwrap()
+        .put_staged_blob(
+            Some("web"),
+            BlobPutParams {
+                headers: Waist2Headers::new("s5-test"),
+                sha256: monoharness_gateway::sha256_hex(&bytes),
+                byte_len: bytes.len() as u64,
+                inline_bytes: Some(OpaquePayload::from_bytes(bytes)),
+            },
+            env.state.owner.handle().clock().now(),
+        )
+        .expect("stage export");
+    common::stage_workspace_export("exports/report.pdf", &staged.blob_ref);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !env
+            .state
+            .owner
+            .has_live_capability("workspace.export_blob", None)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("workspace body must come up");
+
+    let req = json_req(
+        "POST",
+        "/api/sessions/web%3Asoul/chat",
+        &json!({ "text": "send me the report" }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("report.pdf"),
+        "the media card must reach the chat: {body}"
+    );
+
+    // The old auto-registration wrote the artifact on a spawned task; give it time to show.
+    for _ in 0..30 {
+        let (status, _, list) = call(
+            &env.app,
+            json_req("GET", "/api/artifacts", &json!({}), &env, false),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        let v: Value = serde_json::from_str(&list).expect("list json");
+        assert_eq!(
+            v["artifacts"],
+            json!([]),
+            "sent media must not become an artifact: {list}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    drop(env.rt);
+}
+
+/// Before the owner exists, only the browser the boot link opened (or a caller holding the
+/// boot token) may create the owner account: another local user who finds the port cannot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn owner_registration_needs_the_boot_link() {
+    let env = boot().await;
+    let creds = json!({ "username": "owner", "password": "correct horse battery" });
+    let (status, _, body) = call(
+        &env.app,
+        bare_json_req("POST", "/api/auth/register", &creds),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("boot_link_required"), "{body}");
+
+    // The boot link sets the setup cookie; the same browser can then register.
+    let boot_url = format!("/auth/boot?t={}", env.state.auth.boot_token());
+    let (status, headers, _) = call(&env.app, req("GET", &boot_url)).await;
+    assert_eq!(status, StatusCode::FOUND);
+    let setup = session_cookie_value(&headers);
+    let setup = setup.split(';').next().unwrap_or_default().to_owned();
+    assert!(setup.starts_with("mono_setup="), "{setup}");
+    let mut r = bare_json_req("POST", "/api/auth/register", &creds);
+    r.headers_mut()
+        .insert("cookie", setup.parse().expect("cookie"));
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     drop(env.rt);
 }

@@ -580,31 +580,22 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(pane.className).not.toContain("sm:static");
     });
 
-    it("Appendix C #18: installPlugin retries with from_source: true when prebuilt release asset returns 404", async () => {
+    it("Appendix C #18 (revised for audit G12): installPlugin never retries from source when the prebuilt release returns 404", async () => {
       localStorage.removeItem("mono_mock_api");
       const payloads: Array<Record<string, unknown>> = [];
-      let callCount = 0;
       vi.stubGlobal("fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
-        callCount += 1;
         payloads.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
-        if (callCount === 1) {
-          return new Response(JSON.stringify({ message: "404 Not Found" }), {
-            status: 404,
-            headers: { "content-type": "application/json" },
-          });
-        }
-        return new Response(JSON.stringify({ ok: true }), {
-          status: 200,
+        return new Response(JSON.stringify({ message: "404 Not Found" }), {
+          status: 404,
           headers: { "content-type": "application/json" },
         });
       });
 
       try {
-        await defaultApiClient.installPlugin({ id: "mono-whatsapp", repo: "AMQStudio/mono-whatsapp" });
-        expect(payloads).toEqual([
-          { id: "mono-whatsapp", repo: "AMQStudio/mono-whatsapp" },
-          { id: "mono-whatsapp", repo: "AMQStudio/mono-whatsapp", from_source: true },
-        ]);
+        await expect(
+          defaultApiClient.installPlugin({ id: "mono-whatsapp", repo: "AMQStudio/mono-whatsapp" }),
+        ).rejects.toThrow();
+        expect(payloads).toEqual([{ id: "mono-whatsapp", repo: "AMQStudio/mono-whatsapp" }]);
       } finally {
         vi.unstubAllGlobals();
         localStorage.setItem("mono_mock_api", "1");

@@ -28,7 +28,7 @@ use monoharness_valve::{default_test_approval_mac_key, sign_approval_resolution}
 use serde_json::json;
 use tempfile::TempDir;
 
-use crate::fake_plugin_bin;
+use crate::{fake_plugin_bin, settled_events};
 
 fn soul_store_events(dir: &std::path::Path, sid: &str) -> Vec<EventRecord> {
     let store = SegmentedStore::open(StoreConfig::new(dir.join("souls").join(sid)))
@@ -419,12 +419,7 @@ async fn turn_submit_unknown_soul_refused_both_forms_registered_routes() {
     let mut client = monoharness_gateway::AdminClient::connect(dir.path())
         .await
         .expect("connect");
-    let before = rt
-        .handle()
-        .read_events()
-        .await
-        .expect("events before")
-        .len();
+    let before = settled_events(&rt.handle()).await.len();
     let text_err = client
         .call(
             "turn.submit",
@@ -548,12 +543,7 @@ async fn differing_model_pin_routes_to_soul() {
             "config_patch": {"model": {"alias": "custom-soul-pin-model"}}
         }))
         .expect("create bot-pin with alternate model");
-    let before = rt
-        .handle()
-        .read_events()
-        .await
-        .expect("events before")
-        .len();
+    let before = settled_events(&rt.handle()).await.len();
     let p_pin = chat_percept(
         "cli:terminal",
         "per_owner",
@@ -618,12 +608,7 @@ async fn tombstoned_live_bundle_refused_no_fallback() {
     owner
         .souls_delete(&json!({"soul_id": "bot-a", "expected_epoch": epoch}))
         .expect("delete bot-a");
-    let before = rt
-        .handle()
-        .read_events()
-        .await
-        .expect("events before")
-        .len();
+    let before = settled_events(&rt.handle()).await.len();
     let p2 = chat_percept(
         "cli:terminal",
         "per_owner",
@@ -695,12 +680,7 @@ async fn spoofed_addressee_refused_and_place_binding_routes() {
     owner
         .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "spoof-1", "config_patch": {"places": ["ext:dm:9"]}}))
         .expect("create bot-a bound to ext:dm:9");
-    let before = rt
-        .handle()
-        .read_events()
-        .await
-        .expect("events before")
-        .len();
+    let before = settled_events(&rt.handle()).await.len();
     // Untagged percept impersonating bot-a at an unbound place: refused,
     // never recorded in Mono's log.
     let spoof = chat_percept(
@@ -2020,4 +2000,90 @@ async fn live_memory_forget_adhoc_unconfigured_person_succeeds() {
         Some(0),
         "ad-hoc facts must be erased: {facts}"
     );
+}
+
+/// A capability lookup without a soul means the default soul. A body bound to another soul is
+/// never the fallback, so an owner route that omits `soul_id` (for example
+/// `GET /api/workspace/file`) cannot read another soul's workspace.
+#[tokio::test]
+async fn capability_lookup_without_a_soul_never_reaches_another_souls_body() {
+    use monoharness_protocol::{
+        BodyDiscoverResult, CapabilityDescriptor, CapabilityFlags, CapabilitySchemaHash,
+        Waist2Method, Waist2Request, Waist2Response,
+    };
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let secrets = ProviderSecrets::default();
+    let rt = GatewayRuntime::start(
+        GatewayConfig::default(),
+        &secrets,
+        || Ok(MemStore::new()),
+        CoreConfig::default(),
+        NoopDoors,
+        GatewayOptions {
+            clock: Arc::new(SystemClock),
+            provider: Some(Arc::new(ScriptedModelProvider::new())),
+            diagnostics: monoharness_gateway::DiagnosticSink::new(&secrets),
+            cues: monoharness_gateway::CueRecorder::new(),
+            seams: monoharness_gateway::GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+
+    let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
+    let (gw_read, gw_write) = tokio::io::split(gw_stream);
+    let (body_read, mut body_write) = tokio::io::split(body_stream);
+    let body_task = tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(body_read).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(req) = serde_json::from_str::<Waist2Request<serde_json::Value>>(&line) else {
+                continue;
+            };
+            if req.method != Waist2Method::BodyDiscover {
+                continue;
+            }
+            let place = PlaceId::new("workspace:bot-a");
+            let res = BodyDiscoverResult {
+                body_id: BodyId::new("plugin-workspace-bot-a"),
+                protocol_version: CURRENT_PROTOCOL_VERSION,
+                capabilities: vec![CapabilityDescriptor {
+                    id: CapabilityId::new("workspace.read_binary"),
+                    description: "read a workspace file".to_owned(),
+                    places: vec![place.clone()],
+                    flags: CapabilityFlags::default(),
+                    typical_latency_ms: 10,
+                    capability_schema_hash: CapabilitySchemaHash::new("h-ws"),
+                    sensed_effect: None,
+                }],
+                places: vec![place],
+            };
+            let mut out = serde_json::to_string(&Waist2Response::ok(req.id, res)).unwrap();
+            out.push('\n');
+            let _ = body_write.write_all(out.as_bytes()).await;
+            let _ = body_write.flush().await;
+        }
+    });
+    handle
+        .connect_ndjson_body_for_soul(
+            gw_read,
+            gw_write,
+            Some(BodyId::new("plugin-workspace-bot-a")),
+            Some("bot-a".to_owned()),
+        )
+        .await
+        .expect("connect soul-bound body");
+
+    let router = handle.router();
+    assert!(router.has_live_capability("workspace.read_binary", Some("bot-a")));
+    assert!(
+        !router.has_live_capability("workspace.read_binary", None),
+        "a request without soul_id must not reach the workspace bound to soul bot-a"
+    );
+
+    body_task.abort();
+    rt.shutdown().await;
 }

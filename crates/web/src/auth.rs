@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,6 +23,9 @@ use sha2::Sha256;
 
 /// Cookie carrying the session id.
 pub const SESSION_COOKIE: &str = "mono_session";
+/// Cookie the boot link sets before the owner exists; it proves the register request comes
+/// from the browser the boot link opened.
+pub const SETUP_COOKIE: &str = "mono_setup";
 /// Header mutating `/api/*` requests must present with the CSRF token.
 pub const CSRF_HEADER: &str = "x-mono-csrf";
 /// Default lifetime for persisted owner web sessions (30 days in seconds).
@@ -67,6 +70,8 @@ struct SessionStore {
 #[derive(Debug)]
 pub struct AuthState {
     boot_token: String,
+    /// Set once the boot token has signed a browser in; the token is single-use.
+    boot_token_spent: AtomicBool,
     session_id: String,
     csrf_token: String,
     sessions: Mutex<SessionStore>,
@@ -98,6 +103,7 @@ impl AuthState {
         );
         Self {
             boot_token: random_hex_32(),
+            boot_token_spent: AtomicBool::new(false),
             session_id,
             csrf_token,
             sessions: Mutex::new(SessionStore {
@@ -340,6 +346,24 @@ impl AuthState {
         )
     }
 
+    /// `Set-Cookie` value the boot link sets before registration (see [`SETUP_COOKIE`]).
+    #[must_use]
+    pub fn setup_cookie_value(&self) -> String {
+        format!(
+            "{SETUP_COOKIE}={}; HttpOnly; SameSite=Strict; Path=/api/auth; Max-Age=3600",
+            self.boot_token
+        )
+    }
+
+    /// `true` when a register request proves it came through the boot link: the setup cookie
+    /// the link set, or the boot token itself (for scripts that read the printed boot URL).
+    #[must_use]
+    pub fn proves_boot_link(&self, cookie_header: Option<&str>, body_token: Option<&str>) -> bool {
+        cookie_value(cookie_header, SETUP_COOKIE)
+            .or(body_token)
+            .is_some_and(|t| ct_eq(t, &self.boot_token))
+    }
+
     /// `Set-Cookie` value clearing the session cookie (logout).
     #[must_use]
     pub fn clear_cookie_value() -> String {
@@ -359,6 +383,17 @@ impl AuthState {
     #[must_use]
     pub fn boot_token(&self) -> &str {
         &self.boot_token
+    }
+
+    /// Claims the boot token's single sign-in. Returns `false` once a browser has already
+    /// been signed in with it, so a leaked boot URL cannot open another owner session.
+    pub fn claim_boot_sign_in(&self) -> bool {
+        !self.boot_token_spent.swap(true, Ordering::SeqCst)
+    }
+
+    /// Gives the boot sign-in back when issuing its session failed.
+    pub fn release_boot_sign_in(&self) {
+        self.boot_token_spent.store(false, Ordering::SeqCst);
     }
 
     #[must_use]
@@ -459,10 +494,18 @@ pub fn is_loopback_host(host: &str) -> bool {
 /// Extracts the `mono_session` cookie value, if present.
 #[must_use]
 pub fn session_cookie(cookie_header: Option<&str>) -> Option<&str> {
+    cookie_value(cookie_header, SESSION_COOKIE)
+}
+
+/// Extracts the value of cookie `name`, if present.
+fn cookie_value<'a>(cookie_header: Option<&'a str>, name: &str) -> Option<&'a str> {
     let header = cookie_header?;
     for part in header.split(';') {
         let part = part.trim();
-        if let Some(v) = part.strip_prefix("mono_session=") {
+        if let Some(v) = part
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
             return Some(v.trim());
         }
     }
@@ -740,11 +783,25 @@ impl OwnerAuth {
         Ok(creds)
     }
 
+    /// Takes one slot of the per-minute login budget before the password is
+    /// checked, so attempts running in parallel cannot all pass the limit check
+    /// before any of them is counted. The slot stays as a failure unless the
+    /// attempt succeeds.
+    fn reserve_attempt(&self) -> bool {
+        let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        self.prune_failures(&mut failures);
+        if failures.len() >= MAX_FAILED_LOGINS_PER_MINUTE {
+            return false;
+        }
+        failures.push_back(Instant::now());
+        true
+    }
+
     /// Verifies a login attempt in constant time (including for unknown
-    /// usernames, which still pay a PBKDF2 round). Records failures for
-    /// rate limiting and clears them on success.
+    /// usernames, which still pay a PBKDF2 round). Counts every attempt
+    /// against the rate limit before checking it, and clears the count on success.
     pub fn verify(&self, username: &str, password: &str) -> Result<(), AuthError> {
-        if self.rate_limited() {
+        if !self.reserve_attempt() {
             return Err(AuthError::RateLimited);
         }
         let creds = self
@@ -758,7 +815,6 @@ impl OwnerAuth {
                 &[0u8; PASSWORD_SALT_BYTES],
                 PBKDF2_ITERATIONS,
             );
-            self.record_failure();
             return Err(AuthError::BadCredentials);
         };
         let salt = hex_decode(&creds.salt_hex).unwrap_or_default();
@@ -772,16 +828,8 @@ impl OwnerAuth {
                 .clear();
             Ok(())
         } else {
-            self.record_failure();
             Err(AuthError::BadCredentials)
         }
-    }
-
-    fn record_failure(&self) {
-        self.failures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push_back(Instant::now());
     }
 }
 
@@ -944,6 +992,38 @@ mod tests {
             reloaded.verify("owner", "correct horse battery"),
             Err(AuthError::RateLimited)
         ));
+    }
+
+    /// Parallel wrong-password attempts cannot outrun the limiter: at most the
+    /// per-minute budget of them reaches the password check.
+    #[test]
+    fn parallel_login_burst_is_capped_by_the_rate_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = std::sync::Arc::new(OwnerAuth::load(dir.path()));
+        auth.register("owner", "correct horse battery")
+            .expect("register");
+        let attempts = MAX_FAILED_LOGINS_PER_MINUTE * 3;
+        let start = std::sync::Arc::new(std::sync::Barrier::new(attempts));
+        let handles: Vec<_> = (0..attempts)
+            .map(|_| {
+                let auth = std::sync::Arc::clone(&auth);
+                let start = std::sync::Arc::clone(&start);
+                std::thread::spawn(move || {
+                    start.wait();
+                    auth.verify("owner", "wrong password")
+                })
+            })
+            .collect();
+        let checked = handles
+            .into_iter()
+            .map(|h| h.join().expect("join"))
+            .filter(|r| matches!(r, Err(AuthError::BadCredentials)))
+            .count();
+        assert!(
+            checked <= MAX_FAILED_LOGINS_PER_MINUTE,
+            "{checked} parallel attempts reached the password check, budget is {MAX_FAILED_LOGINS_PER_MINUTE}"
+        );
+        assert!(auth.rate_limited());
     }
 
     #[test]

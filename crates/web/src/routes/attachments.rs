@@ -238,6 +238,23 @@ pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipar
     err_json(StatusCode::BAD_REQUEST, "missing_file_field")
 }
 
+/// Files served from the app origin (uploads, model output, workspace files) are untrusted
+/// content: whatever their declared type (SVG, XML, HTML or a type the client chose), a
+/// document opened from them runs sandboxed, in an opaque origin without the owner's session.
+/// PDF is left out because browsers do not render a PDF under a sandbox policy, and its
+/// viewer runs no page script.
+pub(super) fn sandbox_served_file(
+    builder: axum::http::response::Builder,
+    mime: &str,
+) -> axum::http::response::Builder {
+    let essence = mime.split(';').next().unwrap_or_default().trim();
+    if essence.eq_ignore_ascii_case("application/pdf") {
+        builder
+    } else {
+        builder.header(header::CONTENT_SECURITY_POLICY, "sandbox")
+    }
+}
+
 pub async fn attachment_get_handler(
     State(s): State<AppState>,
     Path(raw_handle): Path<String>,
@@ -291,6 +308,7 @@ pub async fn attachment_get_handler(
                 .header(header::CONTENT_TYPE, &mime)
                 .header("x-content-type-options", "nosniff")
                 .header(header::CONTENT_LENGTH, data.len().to_string());
+            builder = sandbox_served_file(builder, &mime);
             if let Some(ref fname) = filename {
                 let disp = if mime.starts_with("image/")
                     || mime.starts_with("audio/")
