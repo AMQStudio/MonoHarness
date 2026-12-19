@@ -257,9 +257,14 @@ export class TapeBackend {
 
 /* ---------------------------------------------------------------- page helpers */
 
-export async function openChat(page: Page, tape: Tape): Promise<TapeBackend> {
+/**
+ * Serves `tape`, opens the app and waits for the shell. `routes` registers extra handlers after
+ * the tape's, so they take precedence over its defaults.
+ */
+export async function openChat(page: Page, tape: Tape, routes?: () => Promise<void>): Promise<TapeBackend> {
   const backend = new TapeBackend(page, tape);
   await backend.install();
+  await routes?.();
   await page.goto("/");
   await expect(page.getByTestId("app-shell")).toBeVisible();
   return backend;
