@@ -166,13 +166,9 @@ async fn api_requires_session_loopback_host_and_csrf() {
     let (status, _, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK);
     let v: Value = serde_json::from_str(&body).expect("status json");
+    // The full status shape is locked by tests/golden_api.rs; this test only proves the
+    // cookie-authenticated request reaches it with this session's CSRF token.
     assert_eq!(v["csrf_token"], json!(env.csrf));
-    assert_eq!(v["default_soul_id"], json!("soul"));
-    assert_eq!(v["gateway_online"], json!(true));
-    assert_eq!(v["registered"], json!(false));
-    assert_eq!(v["owner_registered"], json!(false));
-    assert_eq!(v["provider_configured"], json!(true));
-    assert_eq!(v["needs_setup"], json!(false));
     drop(env.rt);
 }
 
