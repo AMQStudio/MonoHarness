@@ -1,3 +1,4 @@
+use crate::fixtures::{runtime_options, start_runtime};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -399,24 +400,17 @@ async fn same_thread_core_ownership_serializes_concurrent_submissions() {
     let max_seen = Arc::clone(&doors.max_seen);
     let door_calls = Arc::clone(&doors.calls);
 
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         DoorsAdapter(doors),
-        GatewayOptions {
-            clock: clock.clone(),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(
+            &secrets,
+            clock.clone(),
+            Some(Arc::new(ScriptedModelProvider::new())),
+        ),
     )
-    .await
-    .expect("start gateway");
+    .await;
 
     let handle = rt.handle();
     let mut joins = Vec::new();
@@ -508,24 +502,13 @@ async fn next_due_timer_fires_tick_and_noop_tick_records_nothing() {
         ScriptedReply::text(followup_reply),
     ]);
 
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         NoopDoors,
-        GatewayOptions {
-            clock: clock.clone(),
-            provider: Some(Arc::new(scripted)),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(&secrets, clock.clone(), Some(Arc::new(scripted))),
     )
-    .await
-    .expect("start gateway");
+    .await;
 
     let handle = rt.handle();
 
@@ -656,24 +639,16 @@ async fn crash_and_timeout_settle_once_as_unknown_while_sibling_runs_and_late_re
     ]);
 
     let diagnostics = DiagnosticSink::new(&secrets);
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         NoopDoors,
         GatewayOptions {
-            clock: clock.clone(),
-            provider: Some(Arc::new(scripted)),
             diagnostics: diagnostics.clone(),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
+            ..runtime_options(&secrets, clock.clone(), Some(Arc::new(scripted)))
         },
     )
-    .await
-    .expect("start gateway");
+    .await;
 
     let handle = rt.handle();
 
@@ -938,24 +913,13 @@ async fn slow_model_call_does_not_block_percept_ingress() {
         release: Arc::clone(&release),
     });
 
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         NoopDoors,
-        GatewayOptions {
-            clock: clock.clone(),
-            provider: Some(provider),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(&secrets, clock.clone(), Some(provider)),
     )
-    .await
-    .expect("start gateway");
+    .await;
 
     let handle = rt.handle();
 
@@ -1228,24 +1192,16 @@ async fn mock_http_provider_sends_store_false_tracks_usage_and_redacts_canary_on
 
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let diagnostics = DiagnosticSink::new(&env.secrets);
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         env.config,
         &env.secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         NoopDoors,
         GatewayOptions {
-            clock: clock.clone(),
-            provider: None,
             diagnostics: diagnostics.clone(),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
+            ..runtime_options(&env.secrets, clock.clone(), None)
         },
     )
-    .await
-    .expect("start gateway");
+    .await;
 
     let handle = rt.handle();
     for i in 0..3_u64 {
@@ -1376,24 +1332,13 @@ async fn scripted_provider_drives_full_loop_offline_via_body() {
 
     let scripted = ScriptedModelProvider::from_replies([ScriptedReply::text(act_reply)]);
 
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         NoopDoors,
-        GatewayOptions {
-            clock: clock.clone(),
-            provider: Some(Arc::new(scripted)),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(&secrets, clock.clone(), Some(Arc::new(scripted))),
     )
-    .await
-    .expect("start gateway");
+    .await;
 
     let handle = rt.handle();
     let (body_task, body_ctrl) = spawn_ndjson_mock_body(
@@ -1595,24 +1540,21 @@ async fn hanging_hook_times_out_under_hook_timeout_ms_without_stalling_loop() {
     let mut seams = GatewaySeams::default();
     seams.hooks.push(Arc::new(HangingHook));
 
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         NoopDoors,
         GatewayOptions {
-            clock: clock.clone(),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
             diagnostics: diagnostics.clone(),
-            cues: CueRecorder::new(),
             seams,
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
+            ..runtime_options(
+                &secrets,
+                clock.clone(),
+                Some(Arc::new(ScriptedModelProvider::new())),
+            )
         },
     )
-    .await
-    .expect("start gateway");
+    .await;
 
     let handle = rt.handle();
     let (_body_task, body_ctrl) = spawn_ndjson_mock_body(
@@ -1682,15 +1624,11 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
         &ProviderSecrets::default(),
         || Ok(MemStore::new()),
         NoopDoors,
-        GatewayOptions {
-            clock: Arc::new(VirtualClock::new(Time::from_millis(1_000))),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
-            diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(
+            &ProviderSecrets::default(),
+            Arc::new(VirtualClock::new(Time::from_millis(1_000))),
+            Some(Arc::new(ScriptedModelProvider::new())),
+        ),
     )
     .await
     .expect("start gateway with configured core_config");
@@ -1717,15 +1655,11 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
         &ProviderSecrets::default(),
         || Ok(MemStore::new()),
         NoopDoors,
-        GatewayOptions {
-            clock: Arc::new(VirtualClock::new(Time::from_millis(1_000))),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
-            diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(
+            &ProviderSecrets::default(),
+            Arc::new(VirtualClock::new(Time::from_millis(1_000))),
+            Some(Arc::new(ScriptedModelProvider::new())),
+        ),
     )
     .await
     {
@@ -1751,15 +1685,11 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
         &ProviderSecrets::default(),
         || Ok(MemStore::new()),
         NoopDoors,
-        GatewayOptions {
-            clock: Arc::new(VirtualClock::new(Time::from_millis(1_000))),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
-            diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(
+            &ProviderSecrets::default(),
+            Arc::new(VirtualClock::new(Time::from_millis(1_000))),
+            Some(Arc::new(ScriptedModelProvider::new())),
+        ),
     )
     .await
     {
@@ -1785,15 +1715,11 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
         &ProviderSecrets::default(),
         || Ok(MemStore::new()),
         NoopDoors,
-        GatewayOptions {
-            clock: Arc::new(VirtualClock::new(Time::from_millis(1_000))),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
-            diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(
+            &ProviderSecrets::default(),
+            Arc::new(VirtualClock::new(Time::from_millis(1_000))),
+            Some(Arc::new(ScriptedModelProvider::new())),
+        ),
     )
     .await
     {
@@ -2089,10 +2015,7 @@ fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once(
             || Ok(MemStore::new()),
             core_cfg,
             ValveDoorController::new(valve),
-            GatewayOptions { clock: clock.clone(),
-            provider: Some(scripted),
-            diagnostics: DiagnosticSink::default(),
-            cues: CueRecorder::default(), seams: GatewaySeams::default(), plugin_secrets_path: None, plugin_config_dir: None },
+            runtime_options(&ProviderSecrets::default(), clock.clone(), Some(scripted)),
         )
         .await
         .expect("start gateway");
@@ -2312,10 +2235,7 @@ fn waist2_attested_oob_body_approval_resolve_deny_and_restart_replay() {
             || Ok(MemStore::new()),
             core_cfg,
             ValveDoorController::new(valve),
-            GatewayOptions { clock: clock.clone(),
-            provider: Some(scripted),
-            diagnostics: DiagnosticSink::default(),
-            cues: CueRecorder::default(), seams: GatewaySeams::default(), plugin_secrets_path: None, plugin_config_dir: None },
+            runtime_options(&ProviderSecrets::default(), clock.clone(), Some(scripted)),
         )
         .await
         .expect("start gateway");
@@ -2774,15 +2694,11 @@ async fn config_loaded_carries_configured_daily_token_budget() {
         &ProviderSecrets::default(),
         || Ok(MemStore::new()),
         NoopDoors,
-        GatewayOptions {
-            clock: Arc::new(VirtualClock::new(Time::from_millis(1_000))),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
-            diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(
+            &ProviderSecrets::default(),
+            Arc::new(VirtualClock::new(Time::from_millis(1_000))),
+            Some(Arc::new(ScriptedModelProvider::new())),
+        ),
     )
     .await
     .expect("start gateway");

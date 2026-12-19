@@ -1,3 +1,4 @@
+use crate::fixtures::{runtime_options, start_runtime};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -5,11 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use monoharness_core::{CoreConfig, EventDetail, EventKind, MemStore, NoopDoors};
+use monoharness_core::{EventDetail, EventKind, NoopDoors};
 use monoharness_gateway::{
-    Clock, CueRecorder, DiagnosticSink, EmbedBackendKind, GatewayConfig, GatewayOptions,
-    GatewayRuntime, GatewaySeams, PreQueueService, ToolRagIndex, VirtualClock,
-    build_embedder_from_config, build_embedder_from_config_async,
+    Clock, DiagnosticSink, EmbedBackendKind, GatewayConfig, GatewayOptions, GatewaySeams,
+    PreQueueService, ToolRagIndex, VirtualClock, build_embedder_from_config,
+    build_embedder_from_config_async,
 };
 use monoharness_protocol::{
     ActorId, Audience, BodyDiscoverParams, BodyDiscoverResult, BodyId, CURRENT_PROTOCOL_VERSION,
@@ -255,24 +256,21 @@ async fn run_percept_through_gateway_with_embedder(
         ..Default::default()
     };
 
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         NoopDoors,
         GatewayOptions {
-            clock: clock.clone(),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
             diagnostics: diagnostics.clone(),
-            cues: CueRecorder::new(),
             seams,
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
+            ..runtime_options(
+                &secrets,
+                clock.clone(),
+                Some(Arc::new(ScriptedModelProvider::new())),
+            )
         },
     )
-    .await
-    .expect("start gateway");
+    .await;
 
     let handle = rt.handle();
     let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);

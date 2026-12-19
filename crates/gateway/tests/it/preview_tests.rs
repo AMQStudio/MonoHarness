@@ -2,16 +2,12 @@
 //! reaches only the TUI subscription, never a fake adapter body, is never an event, and the
 //! delivered `chat.speak` and the recorded log are identical to a non-streamed run.
 
+use crate::fixtures::{runtime_options, start_runtime};
 use std::sync::Arc;
 use std::time::Duration;
 
-use monoharness_core::{
-    CoreConfig, EventDetail, EventKind, MemStore, NoopDoors, ReplayMode, Store,
-};
-use monoharness_gateway::{
-    CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayRuntime, GatewaySeams,
-    PreviewEnd, PreviewEvent, VirtualClock,
-};
+use monoharness_core::{EventDetail, EventKind, MemStore, NoopDoors, ReplayMode, Store};
+use monoharness_gateway::{GatewayConfig, GatewayRuntime, PreviewEnd, PreviewEvent, VirtualClock};
 use monoharness_protocol::{
     ActionExecuteParams, ActorId, Audience, OpaquePayload, Percept, PlaceId, Time,
 };
@@ -89,24 +85,13 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
         ))])
         .with_stream_pacing(12, 1),
     );
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         NoopDoors,
-        GatewayOptions {
-            clock: clock.clone(),
-            provider: Some(provider.clone()),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(&secrets, clock.clone(), Some(provider.clone())),
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
 
     let (tui_task, tui_ctrl) = spawn_ndjson_mock_body(
@@ -322,24 +307,13 @@ async fn stack(provider: Arc<ScriptedModelProvider>) -> Stack {
     cfg.data_dir = Some(dir.path().to_path_buf());
     cfg.runtime.model_timeout_ms = 20_000;
     cfg.runtime.burst_debounce_ms = 0;
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg.clone(),
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         NoopDoors,
-        GatewayOptions {
-            clock: Arc::new(SystemClock::new()),
-            provider: Some(provider),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(&secrets, Arc::new(SystemClock::new()), Some(provider)),
     )
-    .await
-    .expect("start");
+    .await;
     let handle = rt.handle();
     let log = RunLog::new(
         Arc::clone(handle.clock()),
