@@ -1,15 +1,10 @@
 name: CodeQL (Rust)
 
+# Rust CodeQL takes ~14 min on hosted runners, so it runs on main and weekly, not on PRs.
+# PRs still get cargo-audit, cargo-deny, gitleaks, CodeQL JS/Python and SonarCloud.
+
 on:
   push:
-    branches: [main]
-    paths:
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/codeql.yml"
-      - ".github/codeql/**"
-  pull_request:
     branches: [main]
     paths:
       - "crates/**"
