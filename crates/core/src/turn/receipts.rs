@@ -146,7 +146,10 @@ pub(super) fn handle_receipt_input<S: Store>(
     // A tool's output is content from outside (a web page, a file, a plugin) whatever the
     // trust of the turn that asked for it, so a receipt that carries it never inherits the
     // owner's Trusted taint: actions it leads to go through the taint quarantine.
+    // The gateway's own `system.*` tools report only its own state (settings, souls,
+    // plan, status), so their receipts are not outside content and do not taint.
     let carries_tool_output = receipt.detail.as_deref().is_some_and(|d| !d.is_empty())
+        && !is_gateway_state_capability(receipt.capability_id.as_str())
         && !core
             .state()
             .capability_descriptors
@@ -913,4 +916,19 @@ fn maybe_record_working_memory_from_receipt<S: Store>(
     );
     append_and_apply(core, wm_ev)?;
     Ok(())
+}
+
+/// Capabilities of the built-in gateway concierge that report only the gateway's own
+/// state. Their receipts never carry content from other people, the web, files or plugins.
+/// The plugin catalog (third-party repository text) and schedules (text others may have
+/// asked for) are left out on purpose: they can carry outside content.
+const GATEWAY_STATE_CAPABILITIES: &[&str] = &[
+    "system.config_inspect",
+    "system.status_diagnose",
+    "system.subscription_info",
+    "system.soul_manage",
+];
+
+fn is_gateway_state_capability(capability_id: &str) -> bool {
+    GATEWAY_STATE_CAPABILITIES.contains(&capability_id)
 }
