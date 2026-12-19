@@ -1525,46 +1525,20 @@ pub fn upload_modality_slot_for_mime(mime: &str) -> Option<ModalitySlot> {
     }
 }
 
-static REGISTERED_ATTACHMENT_STORES: std::sync::OnceLock<Mutex<Vec<Arc<Mutex<AttachmentStore>>>>> =
-    std::sync::OnceLock::new();
-
-fn registered_stores() -> &'static Mutex<Vec<Arc<Mutex<AttachmentStore>>>> {
-    REGISTERED_ATTACHMENT_STORES.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-/// Registers the process-wide custody store opened via [`open_attachment_seam`].
-/// The gateway is a single-lock-holder process; consumers select their store
-/// by `data_dir` root via [`attachment_store_for_root`] so parallel test
-/// gateways never cross-attach a foreign store.
-pub fn register_attachment_store(store: Arc<Mutex<AttachmentStore>>) {
-    let root = store
-        .lock_unpoisoned("attachment store lock")
-        .root_dir()
-        .to_path_buf();
-    let mut stores = registered_stores().lock_unpoisoned("attachment store registry lock");
-    stores.retain(|existing| {
-        existing.lock_unpoisoned("attachment store lock").root_dir() != root.as_path()
-    });
-    stores.push(store);
-}
-
-/// Returns the most recently registered custody store, if any.
+/// Returns the custody store behind the attachment seam in `seams` when it is rooted at
+/// `data_dir`; the seam that opened the store is its only owner.
 #[must_use]
-pub fn registered_attachment_store() -> Option<Arc<Mutex<AttachmentStore>>> {
-    registered_stores()
-        .lock_unpoisoned("attachment store registry lock")
-        .last()
-        .cloned()
-}
-
-/// Returns the registered custody store rooted at `data_dir`, if any.
-#[must_use]
-pub fn attachment_store_for_root(data_dir: &Path) -> Option<Arc<Mutex<AttachmentStore>>> {
-    let stores = registered_stores().lock_unpoisoned("attachment store registry lock");
-    stores
-        .iter()
-        .find(|store| store.lock_unpoisoned("attachment store lock").root_dir() == data_dir)
-        .cloned()
+pub(crate) fn seam_store_for_root(
+    seams: &crate::seams::GatewaySeams,
+    data_dir: &Path,
+) -> Option<Arc<Mutex<AttachmentStore>>> {
+    let store = seams
+        .attachments
+        .as_ref()?
+        .lock_unpoisoned("attachment seam lock")
+        .custody_store()?;
+    let rooted_here = store.lock_unpoisoned("attachment store lock").root_dir() == data_dir;
+    rooted_here.then_some(store)
 }
 
 /// Opens a persistent [`AttachmentStore`] under `data_dir` and wraps it in a
@@ -1591,7 +1565,6 @@ pub fn open_attachment_seam(
 
     let store = AttachmentStore::open(data_dir, master_key)?;
     let bridge = GatewayAttachmentBridge::new(Arc::new(Mutex::new(store)), clock);
-    register_attachment_store(Arc::clone(bridge.store()));
     Ok(Arc::new(Mutex::new(bridge)))
 }
 
@@ -1632,6 +1605,10 @@ fn load_or_create_local_master_key(
 }
 
 impl AttachmentCustodySeam for GatewayAttachmentBridge {
+    fn custody_store(&self) -> Option<Arc<Mutex<AttachmentStore>>> {
+        Some(Arc::clone(&self.store))
+    }
+
     fn ingest_percept_attachments(
         &mut self,
         _body_id: &BodyId,

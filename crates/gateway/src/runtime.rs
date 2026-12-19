@@ -477,6 +477,15 @@ pub struct GatewayHandle {
 }
 
 impl GatewayHandle {
+    /// The attachment custody store rooted at `data_dir`, owned by this gateway's attachment seam.
+    #[must_use]
+    pub fn attachment_store_for_root(
+        &self,
+        data_dir: &std::path::Path,
+    ) -> Option<Arc<Mutex<crate::attachments::AttachmentStore>>> {
+        crate::attachments::seam_store_for_root(&self.seams, data_dir)
+    }
+
     /// Attaches the live [`crate::supervisor::PluginSupervisor`] so owner-scoped `[RUNTIME]`
     /// prompt cards include live plugin states and zero-secret readiness reasons.
     pub fn attach_plugin_supervisor(&self, supervisor: crate::supervisor::PluginSupervisor) {
@@ -1291,7 +1300,7 @@ impl GatewayRuntime {
         }
         model_exec.attach_router(router.clone());
         if let Some(dir) = config.data_dir.as_ref()
-            && let Some(store) = crate::attachments::attachment_store_for_root(dir)
+            && let Some(store) = crate::attachments::seam_store_for_root(&seams_for_handle, dir)
         {
             model_exec.attach_attachment_store(store);
         }

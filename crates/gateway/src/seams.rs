@@ -101,6 +101,11 @@ pub trait AttachmentCustodySeam: Send + Sync {
         event_ids: &[EventId],
         actor_ids: &[ActorId],
     ) -> Result<(), SeamError>;
+
+    /// The custody store behind this seam, when it keeps one (owner chat and web uploads use it).
+    fn custody_store(&self) -> Option<Arc<Mutex<crate::attachments::AttachmentStore>>> {
+        None
+    }
 }
 
 /// Seam for task `4.5`: pre-queue `EmbeddingGemma 2` (`256d`) and hybrid `Tool RAG` indexing.
