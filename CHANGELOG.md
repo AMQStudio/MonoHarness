@@ -118,10 +118,15 @@ Model registry (`model-alias-provider-registry`):
   and store only the alias: picking one in the composer pins `model.alias` on the active soul, so
   it survives a reload. Settings -> AI Providers is a read-only view of the registry providers
   with key state (saved / from environment / missing / keyless) plus the write-only key field.
-  Removed from the WebUI: custom providers, provider enable toggles, connection tests, model
+  Removed from the WebUI: custom providers, connection tests, model
   discovery/refresh, per-model "show in selector" and default-effort preferences, the hand-written
   purpose routing / fallback targets form (purposes and `[registry.fallback]` stay in the schema
   form), and the setup wizard's "Test connection" (the button is now "Save & start").
+- **Registry providers carry `enabled` (`provider-presets-and-discovery`).**
+  `enabled = false` on `[providers.<id>]` in `models.toml` (default `true`) switches the provider
+  off: it is never routed, requires no key, and aliases served only by disabled providers disappear
+  from `GET /api/models` and the model picker. `PATCH /api/providers/{id}` `{enabled}` writes the
+  flag and `GET /api/providers` reports it. Registries without the key behave as before.
 - **Fix:** extra and conversation headers (`[model.extra_headers]`) were dropped for keyless
   registry routes (genai replaces all headers when an `AuthData::RequestOverride` is used); the
   resolver now reads the per-request headers from the executing task.
@@ -158,4 +163,17 @@ Web sign-in:
 - Reasoning now renders as one collapsible block per model round, each timed from its own start.
 - **Waiting-for-provider status.** Before the first reasoning or reply token of a model call, the chat status line says "Waiting for the provider…" with the running time instead of "Thinking".
 - **Reasoning discipline in the system prompt.** Models are told to keep reasoning to a brief plan and to write code and artifacts directly through tools.
+- **Provider presets and "Add provider"** (`provider-presets-and-discovery`): embedded presets for
+  the 22 cloud providers of the pre-registry catalog (OpenAI, Anthropic, Google Gemini,
+  OpenRouter, Groq, Mistral, xAI, DeepSeek, Together, Fireworks, Cerebras, DeepInfra, NVIDIA NIM,
+  Moonshot, Z.AI, MiniMax, DashScope, Hugging Face, SambaNova, Novita, OpenCode Go/Zen), the
+  keyless local providers (Ollama, LM Studio, llama.cpp, vLLM) and Palepale — 27 in total —
+  listed by `GET /api/providers/presets`. `POST /api/providers` `{preset_id, api_key?}` writes
+  `[providers.<id>]` into `models.toml` (existing content and comments kept, nothing written when
+  the provider already exists) and stores the key in `secrets.toml`. `POST /api/providers`
+  `{custom: {...}}` adds a user-defined provider (slug id, dialect select, `https://` base_url
+  or loopback `http://`, optional key env/key, flags defaulting to `false`) through the same
+  path. Settings -> AI Providers gains the Add provider flow (searchable Cloud/Local preset
+  groups, custom-provider form) and a per-provider on/off switch backed by the registry
+  `enabled` key (see Breaking changes).
 - **`[web] dictation`** (default `true`): admins can hide the composer microphone (browser speech recognition, no server cost). Exposed to the web as `web.dictation` in `GET /api/config`; the mic stays visible while loading or when unknown.
