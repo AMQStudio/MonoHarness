@@ -1,9 +1,9 @@
 import { FileArchive, FileCode, FileText, Film, Music, Table2 } from "lucide-react";
 import { cn } from "../lib/utils";
 
-export type AttachmentKindCategory = "pdf" | "code" | "sheet" | "video" | "audio" | "archive" | "doc" | "file";
+type AttachmentKindCategory = "pdf" | "code" | "sheet" | "video" | "audio" | "archive" | "doc" | "file";
 
-export const ATTACHMENT_EXT_MAP: Record<string, AttachmentKindCategory> = {
+const ATTACHMENT_EXT_MAP: Record<string, AttachmentKindCategory> = {
   pdf: "pdf",
   ts: "code", tsx: "code", js: "code", jsx: "code", py: "code", rs: "code", go: "code", java: "code",
   c: "code", cpp: "code", h: "code", sh: "code", json: "code", yaml: "code", yml: "code", toml: "code",
@@ -15,7 +15,7 @@ export const ATTACHMENT_EXT_MAP: Record<string, AttachmentKindCategory> = {
   doc: "doc", docx: "doc", odt: "doc", rtf: "doc", md: "doc", txt: "doc",
 };
 
-export const ATTACHMENT_CATEGORY_META: Record<AttachmentKindCategory, { typeLabel: string; badgeClass: string }> = {
+const ATTACHMENT_CATEGORY_META: Record<AttachmentKindCategory, { typeLabel: string; badgeClass: string }> = {
   pdf: { typeLabel: "PDF", badgeClass: "bg-red-500/15 text-red-600 dark:text-red-400" },
   code: { typeLabel: "Code", badgeClass: "bg-violet-500/15 text-violet-600 dark:text-violet-400" },
   sheet: { typeLabel: "Spreadsheet", badgeClass: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" },

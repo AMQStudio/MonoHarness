@@ -10,7 +10,7 @@ export interface WorkspaceAssetRef {
   inlineContent?: string;
 }
 
-export const DELIVERABLE_ASSET_EXTS = new Set([
+const DELIVERABLE_ASSET_EXTS = new Set([
   "mp4", "webm", "mov", "m4v", "mp3", "wav", "ogg", "m4a", "flac", "aac",
   "png", "jpg", "jpeg", "gif", "webp", "avif", "svg",
   "pdf", "docx", "pptx", "xlsx", "xls", "ods", "csv", "tsv",
@@ -19,7 +19,7 @@ export const DELIVERABLE_ASSET_EXTS = new Set([
 
 export const INLINE_PREVIEWABLE_ASSET_EXTS = new Set(["HTML", "HTM", "SVG", "MMD", "MERMAID"]);
 
-export function normalizeWorkspaceAssetPath(rawPath: string): string | null {
+function normalizeWorkspaceAssetPath(rawPath: string): string | null {
   let cleaned = rawPath.trim();
   if (!cleaned || cleaned.length > 320) return null;
   if (cleaned.startsWith("./")) cleaned = cleaned.slice(2);
