@@ -44,8 +44,8 @@ Alih-alih klaim generik ("punya memori", "punya jadwal"), ini **12 skenario nyat
 
 ### Case 7 — Ingat Konteks Lintas Bahasa (Indonesia ↔ Inggris) & Tahan Revisi Fakta
 - **Masalah di agent biasa:** Kamu cerita dalam bahasa Inggris minggu lalu (*"I prefer morning standups at 08:30"*), minggu ini bertanya dalam bahasa Indonesia (*"Jam berapa biasanya aku rapat pagi?"*), lalu berubah pikiran (*"Mulai bulan depan pindah ke jam 10:00"*). Pencarian keyword biasa gagal lintas bahasa, dan RAG biasa sering masih menjawab 08:30 karena potongan lama skornya tinggi.
-- **Skenario nyata di MonoHarness:** **Memory v4 Hybrid Recall** (BM25/FTS5 + **EmbeddingGemma 2** multibahasa lokal, zero hardcoded stopword) menemukan memori lintas bahasa secara akurat, dan **Chronological Context + Beliefs/STALE revision** memprioritaskan keputusan terbaru (10:00) atas fakta lama (08:30).
-- **Mekanisme yang bekerja bersama:** `Memory v4 Hybrid Recall` + `EmbeddingGemma 2` + `Chronological Context` + `Beliefs & Credence`.
+- **Skenario nyata di MonoHarness:** **Hybrid Memory Recall** (BM25/FTS5 + **EmbeddingGemma 2** multibahasa lokal, zero hardcoded stopword) menemukan memori lintas bahasa secara akurat, dan **Chronological Context + Beliefs/STALE revision** memprioritaskan keputusan terbaru (10:00) atas fakta lama (08:30).
+- **Mekanisme yang bekerja bersama:** `Hybrid Memory Recall` + `EmbeddingGemma 2` + `Chronological Context` + `Beliefs & Credence`.
 
 ### Case 8 — Tamu / Klien Menghubungi Bot-mu di WhatsApp/Telegram Tanpa Bisa Membajak Sistem
 - **Masalah di agent biasa:** Kalau bot dihubungkan ke WhatsApp/Telegram, orang luar yang mengirim chat bisa mencoba memicu tool atau mengorek data pemilik.
@@ -104,7 +104,7 @@ MonoHarness menyelesaikan keenam masalah itu dengan **48 mekanisme terstruktur**
 | :-: | :--- | :--- | :--- | :---: | :---: | :--- |
 | 4 | **Deterministic Event Loop & Queue** | `loop::{mod, queue}`, `turn` | Menghilangkan *race condition* dan perilaku acak saat banyak pesan/event masuk bersamaan. | ✅ 130/130 | ✅ W5 + Stage 2 Live | Esensial |
 | 5 | **Chronological Context Assembly** | `context`, `turn::context_emit` | Menyusun riwayat secara kronologis dan bersih agar LLM tidak bingung membedakan fakta lama vs keputusan terbaru. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 6 | **Memory v4 Hybrid Recall & Recollection** | `recall` | Menggabungkan pencarian kata kunci (BM25/FTS5) + semantik multibahasa (EmbeddingGemma 2) agar agent tetap ingat obrolan minggu lalu meski pengguna memakai bahasa/istilah berbeda (ID/EN). | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 6 | **Hybrid Memory Recall & Recollection** | `recall` | Menggabungkan pencarian kata kunci (BM25/FTS5) + semantik multibahasa (EmbeddingGemma 2) agar agent tetap ingat obrolan minggu lalu meski pengguna memakai bahasa/istilah berbeda (ID/EN). | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
 | 7 | **Spreading Activation** | `activation` | Memunculkan memori terkait secara asosiatif (ingat topik A ikut memanggil konteks B yang relevan) tanpa harus memuat seluruh database ke prompt. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
 | 8 | **Event-Sourced Working Memory & Compaction** | `working_memory` | Menjaga tugas coding/riset panjang (puluhan–ratusan turn) tetap utuh tanpa kehilangan state file/keputusan ketika context window dipadatkan (*compaction*). | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
 | 9 | **Skills & Sleep Consolidation** | `consolidation::{skills, episodes}`, `apply_sleep` | Mengubah pengalaman/kesalahan berulang menjadi *procedural skill* permanen saat fase konsolidasi (*sleep*) sehingga agent makin pintar dan hemat token dari hari ke hari tanpa retraining model. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
