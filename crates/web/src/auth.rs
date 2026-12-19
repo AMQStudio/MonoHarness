@@ -23,6 +23,9 @@ use sha2::Sha256;
 
 /// Cookie carrying the session id.
 pub const SESSION_COOKIE: &str = "mono_session";
+/// Cookie the boot link sets before the owner exists; it proves the register request comes
+/// from the browser the boot link opened.
+pub const SETUP_COOKIE: &str = "mono_setup";
 /// Header mutating `/api/*` requests must present with the CSRF token.
 pub const CSRF_HEADER: &str = "x-mono-csrf";
 /// Default lifetime for persisted owner web sessions (30 days in seconds).
@@ -343,6 +346,24 @@ impl AuthState {
         )
     }
 
+    /// `Set-Cookie` value the boot link sets before registration (see [`SETUP_COOKIE`]).
+    #[must_use]
+    pub fn setup_cookie_value(&self) -> String {
+        format!(
+            "{SETUP_COOKIE}={}; HttpOnly; SameSite=Strict; Path=/api/auth; Max-Age=3600",
+            self.boot_token
+        )
+    }
+
+    /// `true` when a register request proves it came through the boot link: the setup cookie
+    /// the link set, or the boot token itself (for scripts that read the printed boot URL).
+    #[must_use]
+    pub fn proves_boot_link(&self, cookie_header: Option<&str>, body_token: Option<&str>) -> bool {
+        cookie_value(cookie_header, SETUP_COOKIE)
+            .or(body_token)
+            .is_some_and(|t| ct_eq(t, &self.boot_token))
+    }
+
     /// `Set-Cookie` value clearing the session cookie (logout).
     #[must_use]
     pub fn clear_cookie_value() -> String {
@@ -473,10 +494,18 @@ pub fn is_loopback_host(host: &str) -> bool {
 /// Extracts the `mono_session` cookie value, if present.
 #[must_use]
 pub fn session_cookie(cookie_header: Option<&str>) -> Option<&str> {
+    cookie_value(cookie_header, SESSION_COOKIE)
+}
+
+/// Extracts the value of cookie `name`, if present.
+fn cookie_value<'a>(cookie_header: Option<&'a str>, name: &str) -> Option<&'a str> {
     let header = cookie_header?;
     for part in header.split(';') {
         let part = part.trim();
-        if let Some(v) = part.strip_prefix("mono_session=") {
+        if let Some(v) = part
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
             return Some(v.trim());
         }
     }
