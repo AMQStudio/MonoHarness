@@ -85,7 +85,7 @@ async fn boot_flow_sets_cookie_and_injects_csrf_meta() {
         bare_json_req(
             "POST",
             "/api/auth/register",
-            &json!({ "username": "owner", "password": "correct horse battery" }),
+            &json!({ "username": "owner", "password": "correct horse battery", "boot_token": env.state.auth.boot_token() }),
         ),
     )
     .await;
@@ -434,7 +434,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
     let mut r = bare_json_req(
         "POST",
         "/api/auth/register",
-        &json!({ "username": "owner", "password": "correct horse battery" }),
+        &json!({ "username": "owner", "password": "correct horse battery", "boot_token": env.state.auth.boot_token() }),
     );
     r.headers_mut()
         .insert("host", "evil.example".parse().expect("host"));
@@ -448,7 +448,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
         bare_json_req(
             "POST",
             "/api/auth/register",
-            &json!({ "username": "owner", "password": "short" }),
+            &json!({ "username": "owner", "password": "short", "boot_token": env.state.auth.boot_token() }),
         ),
     )
     .await;
@@ -460,7 +460,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
         bare_json_req(
             "POST",
             "/api/auth/register",
-            &json!({ "username": "owner", "password": "correct horse battery" }),
+            &json!({ "username": "owner", "password": "correct horse battery", "boot_token": env.state.auth.boot_token() }),
         ),
     )
     .await;
@@ -487,7 +487,7 @@ async fn owner_auth_register_login_logout_and_rate_limit() {
         bare_json_req(
             "POST",
             "/api/auth/register",
-            &json!({ "username": "other", "password": "password1234" }),
+            &json!({ "username": "other", "password": "password1234", "boot_token": env.state.auth.boot_token() }),
         ),
     )
     .await;
@@ -1086,7 +1086,7 @@ async fn persisted_sessions_survive_restart_and_logout_revokes_permanently() {
         bare_json_req(
             "POST",
             "/api/auth/register",
-            &json!({ "username": "owner", "password": "correct horse battery" }),
+            &json!({ "username": "owner", "password": "correct horse battery", "boot_token": _state1.auth.boot_token() }),
         ),
     )
     .await;
@@ -1236,7 +1236,7 @@ async fn status_and_setup_status_distinguish_owner_registration_and_provider_set
         bare_json_req(
             "POST",
             "/api/auth/register",
-            &json!({ "username": "owner", "password": "correct horse battery" }),
+            &json!({ "username": "owner", "password": "correct horse battery", "boot_token": state.auth.boot_token() }),
         ),
     )
     .await;
@@ -2908,7 +2908,11 @@ async fn boot_token_signs_in_only_once() {
         bare_json_req(
             "POST",
             "/api/auth/register",
-            &json!({ "username": "owner", "password": "correct horse battery" }),
+            &json!({
+                "username": "owner",
+                "password": "correct horse battery",
+                "boot_token": env.state.auth.boot_token(),
+            }),
         ),
     )
     .await;
@@ -3087,5 +3091,32 @@ async fn sent_media_is_not_saved_as_an_artifact_outside_the_action_door() {
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+
+/// Before the owner exists, only the browser the boot link opened (or a caller holding the
+/// boot token) may create the owner account: another local user who finds the port cannot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn owner_registration_needs_the_boot_link() {
+    let env = boot().await;
+    let creds = json!({ "username": "owner", "password": "correct horse battery" });
+    let (status, _, body) = call(
+        &env.app,
+        bare_json_req("POST", "/api/auth/register", &creds),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("boot_link_required"), "{body}");
+
+    // The boot link sets the setup cookie; the same browser can then register.
+    let boot_url = format!("/auth/boot?t={}", env.state.auth.boot_token());
+    let (status, headers, _) = call(&env.app, req("GET", &boot_url)).await;
+    assert_eq!(status, StatusCode::FOUND);
+    let setup = session_cookie_value(&headers);
+    let setup = setup.split(';').next().unwrap_or_default().to_owned();
+    assert!(setup.starts_with("mono_setup="), "{setup}");
+    let mut r = bare_json_req("POST", "/api/auth/register", &creds);
+    r.headers_mut()
+        .insert("cookie", setup.parse().expect("cookie"));
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     drop(env.rt);
 }

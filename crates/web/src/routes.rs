@@ -386,10 +386,25 @@ fn hosted_mode_reject(s: &AppState) -> Option<Response> {
     })
 }
 
-/// `POST /api/auth/register`: first-visit owner registration (409 once taken).
-pub async fn auth_register_handler(State(s): State<AppState>, Json(body): Json<Value>) -> Response {
+/// `POST /api/auth/register`: first-visit owner registration (409 once taken). Only the
+/// browser the boot link opened (setup cookie) or a caller holding the boot token may
+/// register, so another local user cannot claim the owner account first.
+pub async fn auth_register_handler(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     if let Some(resp) = hosted_mode_reject(&s) {
         return resp;
+    }
+    let cookie_header = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+    let body_token = body.get("boot_token").and_then(Value::as_str);
+    if !s.auth.proves_boot_link(cookie_header, body_token) {
+        return err_code_json(
+            StatusCode::FORBIDDEN,
+            "boot_link_required",
+            "open the WebUI link printed in the terminal to create the owner account",
+        );
     }
     let (username, password) = match extract_credentials(&body) {
         Ok(pair) => pair,
