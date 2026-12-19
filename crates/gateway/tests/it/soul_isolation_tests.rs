@@ -3,7 +3,7 @@
 //! with their own doors, unknown souls and foreign task ids must not leak,
 //! unregistered-soul turns refuse before enqueue, registry survives restart.
 
-use crate::fixtures::runtime_options;
+use crate::fixtures::{mock_config, runtime_options};
 use std::sync::Arc;
 
 use monoharness_core::{CoreConfig, EventRecord, Input, MemStore, NoopDoors, Store};
@@ -208,9 +208,8 @@ async fn boot_inner_full(
     plugins: Vec<PluginConfig>,
     secrets_path: Option<std::path::PathBuf>,
 ) -> (GatewayRuntime, Arc<GatewayOwner>) {
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock");
 
-    cfg.model.model = "mock".to_owned();
     cfg.data_dir = Some(dir.to_path_buf());
     cfg.plugins = plugins;
     cfg.runtime.burst_debounce_ms = 0;
@@ -256,9 +255,8 @@ async fn boot_live_valve(
     dir: &std::path::Path,
     provider: Arc<dyn ModelProvider>,
 ) -> (GatewayRuntime, Arc<GatewayOwner>) {
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock");
 
-    cfg.model.model = "mock".to_owned();
     cfg.data_dir = Some(dir.to_path_buf());
     cfg.runtime.burst_debounce_ms = 0;
     cfg.persons = vec![PersonMappingConfig {

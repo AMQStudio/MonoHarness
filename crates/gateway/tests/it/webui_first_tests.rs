@@ -2,14 +2,14 @@
 //! deterministic delegation completion, instructions wiring, multimodal
 //! attachment pass-through, and owner chat place/history helpers.
 
-use crate::fixtures::runtime_options;
+use crate::fixtures::{mock_config, runtime_options};
 use std::sync::Arc;
 
 use monoharness_core::{CoreConfig, MemStore, NoopDoors};
 use monoharness_gateway::{
-    GatewayConfig, GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, OwnerMode,
-    OwnerParams, PersonMappingConfig, PluginEnvContext, PluginSupervisor, RestartPolicy, RunLog,
-    SystemClock, open_attachment_seam,
+    GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, OwnerMode, OwnerParams,
+    PersonMappingConfig, PluginEnvContext, PluginSupervisor, RestartPolicy, RunLog, SystemClock,
+    open_attachment_seam,
 };
 use monoharness_protocol::ActorId;
 use monoharness_reason::{
@@ -137,9 +137,8 @@ async fn boot(
     dir: &std::path::Path,
     provider: Arc<dyn ModelProvider>,
 ) -> (GatewayRuntime, Arc<GatewayOwner>) {
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock");
 
-    cfg.model.model = "mock".to_owned();
     cfg.data_dir = Some(dir.to_path_buf());
     cfg.runtime.burst_debounce_ms = 0;
     // Bot-to-bot delegation percepts arrive with the sender soul as actor;

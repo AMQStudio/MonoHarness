@@ -1,7 +1,7 @@
 //! Gateway ownership: data-dir lock, admin socket, plugin supervision, config.apply and
 //! turn cancel (change `tui-foundation`, tasks 1.2, 2.1-2.5, 4.1-4.3).
 
-use crate::fixtures::{runtime_options, start_runtime};
+use crate::fixtures::{mock_config, runtime_options, start_runtime};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -56,9 +56,8 @@ fn plugin(id: &str, deps: &[&str], args: &[&str]) -> PluginConfig {
 }
 
 fn test_config() -> GatewayConfig {
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock");
 
-    cfg.model.model = "mock".to_owned();
     cfg.runtime.hook_timeout_ms = 3_000;
     cfg.runtime.model_timeout_ms = 20_000;
     cfg
