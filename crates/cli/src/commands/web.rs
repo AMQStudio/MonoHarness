@@ -6,8 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use monoharness_gateway::{
-    AdminServer, Clock, GatewayOwner, LockError, OwnerMode, OwnerParams, PluginEnvContext,
-    PluginSupervisor, RestartPolicy, RunLog, acquire_data_dir_lock, load_or_init_gateway_env,
+    AdminServer, LockError, PluginEnvContext, acquire_data_dir_lock, load_or_init_gateway_env,
     load_plugin_env_secrets,
 };
 use monoharness_protocol::ActorId;
@@ -15,7 +14,9 @@ use monoharness_reason::{ModelProvider, ScriptedModelProvider};
 use monoharness_web::{AppState, AuthState, WebConfig};
 
 use crate::WebArgs;
-use crate::common::{BootGatewayParams, BootedGateway, boot_gateway_runtime};
+use crate::common::{
+    BootGatewayParams, BootedGateway, boot_gateway_runtime, start_owner, wait_for_shutdown,
+};
 
 fn open_browser(url: &str) {
     // Skip in SSH/headless sessions: the printed URL is the fallback.
@@ -31,25 +32,6 @@ fn open_browser(url: &str) {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
     let _ = spawned;
-}
-
-async fn wait_for_web_shutdown() {
-    let ctrl_c = tokio::signal::ctrl_c();
-    #[cfg(unix)]
-    let sigterm = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut sig) => {
-                let _ = sig.recv().await;
-            }
-            Err(_) => std::future::pending::<()>().await,
-        }
-    };
-    #[cfg(not(unix))]
-    let sigterm = std::future::pending::<()>();
-    tokio::select! {
-        _ = ctrl_c => {}
-        _ = sigterm => {}
-    }
 }
 
 pub(crate) fn cmd_web(
@@ -141,32 +123,16 @@ pub(crate) fn cmd_web(
             plugin_env,
         };
         let handle = runtime.handle();
-        let clock_dyn: Arc<dyn Clock> = clock;
-        let runlog = RunLog::new(
-            Arc::clone(&clock_dyn),
-            handle.diagnostics().clone(),
-            Some(RunLog::default_file(&store_dir)),
-        );
-        runlog.attach_diagnostics(handle.diagnostics());
-        let supervisor = PluginSupervisor::new(
-            handle.clone(),
+        let (supervisor, owner) = start_owner(
+            &handle,
+            &loaded,
             env_ctx,
-            Arc::clone(&clock_dyn),
-            runlog.clone(),
-            RestartPolicy::default(),
+            clock,
             loaded.config.effective_plugins(),
-        );
-        let owner = Arc::new(GatewayOwner::new(OwnerParams {
-            handle: handle.clone(),
-            supervisor: supervisor.clone(),
-            runlog: runlog.clone(),
-            mode: OwnerMode::Serve,
-            config: cfg,
-            config_path: loaded.paths.config_path.clone(),
-            secrets_path: loaded.paths.secrets_path.clone(),
-            data_dir: store_dir.clone(),
+            &store_dir,
+            cfg,
             owner_actor,
-        }));
+        );
         let admin = AdminServer::start(&data_dir_lock, &store_dir, Arc::clone(&owner))
             .await
             .map_err(|e| format!("failed to serve the admin socket: {e}"))?;
@@ -208,7 +174,7 @@ pub(crate) fn cmd_web(
         if !no_open {
             open_browser(&web.boot_url);
         }
-        wait_for_web_shutdown().await;
+        wait_for_shutdown(None, None).await;
         web.shutdown().await;
         supervisor.shutdown().await;
         admin.shutdown();
