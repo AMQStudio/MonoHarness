@@ -182,7 +182,7 @@ export interface TurnQuestionItem {
 
 export type PhaseKind = "reasoning" | "tool_call" | "retry" | "waiting_model" | "waiting_for_question" | (string & {});
 
-/** One chronological step of a turn: thought → its tool calls (Wave 5 #21). */
+/** One chronological step of a turn: thought → its tool calls. */
 export interface TurnStepInfo {
   id: string;
   index?: number;

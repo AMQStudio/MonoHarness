@@ -349,7 +349,7 @@ export function extractUsageResetLabel(raw: string | undefined | null): string |
 }
 
 /**
- * Media presentation mechanisms (owner clarification, Wave 5):
+ * Media presentation mechanisms:
  * - `inline`: rendered live inside the chat bubble only; never enters the
  *   Artifacts Auto list.
  * - `artifact`: durable artifact delivered for the artifact pane.
