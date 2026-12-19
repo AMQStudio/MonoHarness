@@ -231,7 +231,8 @@ pub fn purpose_from_name(name: &str) -> Option<ModelPurpose> {
     }
 }
 
-/// Route chain of `alias`: route 0 is primary, the rest are its ordered failover routes.
+/// Route chain of `alias`: the first enabled route is primary, the rest are its ordered
+/// failover routes. Routes of disabled providers are skipped entirely.
 fn alias_route(
     provider: &Arc<dyn ModelProvider>,
     registry: &Registry,
@@ -252,6 +253,11 @@ fn alias_route(
         return Err(fail(format!("model alias '{alias}' is retired: {message}")));
     }
     let mut routes = (0..def.routes.len())
+        .filter(|&idx| {
+            registry
+                .provider(&def.routes[idx].provider)
+                .is_some_and(|p| p.enabled)
+        })
         .map(|idx| {
             let r = registry
                 .resolve_route(alias, idx)
@@ -268,9 +274,11 @@ fn alias_route(
         })
         .collect::<Result<Vec<_>, ProviderInitError>>()?
         .into_iter();
-    let mut main = routes
-        .next()
-        .ok_or_else(|| fail(format!("model alias '{alias}' has no routes")))?;
+    let mut main = routes.next().ok_or_else(|| {
+        fail(format!(
+            "model alias '{alias}' has no enabled routes (every provider is disabled)"
+        ))
+    })?;
     main.fallbacks = routes.collect();
     Ok(main)
 }

@@ -971,12 +971,14 @@ impl GatewayOwner {
                 "key_source": if from_secrets { Some("secrets") } else if from_env { Some("env") } else { None },
                 "logged_in": key_set || keyless,
                 "current": current.as_deref() == Some(p.id.as_str()),
+                "enabled": p.enabled,
             })
         }).collect();
         Ok(json!({ "current": { "provider": current, "model": model }, "providers": providers }))
     }
 
-    /// `models.list`: the registry's aliases for pickers, retired ones included and flagged:
+    /// `models.list`: the registry's aliases for pickers, retired ones included and flagged
+    /// (aliases whose every provider is disabled are hidden):
     /// `{models:[{alias, display_name, efforts, supports_reasoning, floating, retired,
     /// retired_message, current}]}`. Upstream model ids and routes are never exposed.
     pub fn models_list(&self) -> Value {
@@ -986,8 +988,18 @@ impl GatewayOwner {
         };
         let models: Vec<Value> = registry
             .aliases()
+            .filter(|m| {
+                m.routes
+                    .iter()
+                    .any(|r| registry.provider(&r.provider).is_some_and(|p| p.enabled))
+            })
             .map(|m| {
-                let first = registry.resolve_route(&m.alias, 0).ok();
+                let first_idx = m
+                    .routes
+                    .iter()
+                    .position(|r| registry.provider(&r.provider).is_some_and(|p| p.enabled))
+                    .unwrap_or(0);
+                let first = registry.resolve_route(&m.alias, first_idx).ok();
                 json!({
                     "alias": m.alias,
                     "display_name": m.display_name,
@@ -1040,6 +1052,204 @@ impl GatewayOwner {
             AdminError::server(format!("key saved but provider rebuild failed: {e}"))
         })?;
         Ok(json!({ "ok": true, "provider_rebuilt": true }))
+    }
+
+    /// `providers.presets`: the embedded provider presets with whether each id is
+    /// already in the registry: `{presets:[{id,display_name,dialect,added}]}`.
+    #[must_use]
+    pub fn providers_presets(&self) -> Value {
+        let added: std::collections::BTreeSet<String> = self
+            .registry_view()
+            .iter()
+            .flat_map(Registry::providers)
+            .map(|p| p.id.clone())
+            .collect();
+        json!({
+            "presets": crate::provider_presets::provider_presets()
+                .iter()
+                .map(|p| json!({
+                    "id": p.id,
+                    "display_name": p.display_name,
+                    "dialect": p.dialect,
+                    "keyless": p.keyless(),
+                    "added": added.contains(&p.id),
+                }))
+                .collect::<Vec<_>>()
+        })
+    }
+
+    fn registry_path(&self) -> Result<PathBuf, AdminError> {
+        self.config
+            .lock_unpoisoned("owner config lock")
+            .registry
+            .path
+            .clone()
+            .ok_or_else(|| {
+                AdminError::server(
+                    "no model registry configured: set [registry] path to a models.toml \
+                     (see docs/model-registry.md)",
+                )
+            })
+    }
+
+    async fn rebuild_routes(&self) -> Result<(), AdminError> {
+        let cfg = self.config.lock_unpoisoned("owner config lock").clone();
+        let fresh = self.load_secrets()?;
+        self.handle.set_provider_secrets(&fresh);
+        self.handle.rebuild_model(&cfg, &fresh).await.map_err(|e| {
+            AdminError::server(format!("registry saved but provider rebuild failed: {e}"))
+        })
+    }
+
+    /// `providers.add` `{preset_id, api_key?}`: writes `[providers.<id>]` from the
+    /// preset into the live `models.toml` with `toml_edit` (existing content and
+    /// comments kept), optionally stores the key through `secrets.set`, and
+    /// rebuilds the live routes. Nothing is written when the provider already
+    /// exists, the key is invalid (checked before any write, with the same
+    /// rule as `secrets.set`), or the resulting registry does not validate;
+    /// when storing the key fails, the previous registry content is restored.
+    /// The key is never echoed back or logged.
+    pub async fn provider_add_from_preset(
+        &self,
+        preset_id: &str,
+        api_key: Option<&str>,
+    ) -> Result<Value, AdminError> {
+        let preset = crate::provider_presets::find_provider_preset(preset_id).ok_or_else(|| {
+            AdminError::invalid_params(format!("unknown provider preset '{preset_id}'"))
+        })?;
+        self.add_provider_table(&preset, api_key).await
+    }
+
+    /// `providers.add` `{custom}`: validates the custom provider (slug id,
+    /// dialect, `https://` or loopback `http://` base_url, key rule) and then
+    /// follows the same atomic write path as a preset. Nothing is written on
+    /// error. The key is never echoed back or logged.
+    pub async fn provider_add_custom(
+        &self,
+        spec: &crate::provider_presets::CustomProvider,
+    ) -> Result<Value, AdminError> {
+        let preset = crate::provider_presets::validate_custom_provider(spec)
+            .map_err(AdminError::invalid_params)?;
+        self.add_provider_table(&preset, spec.api_key.as_deref())
+            .await
+    }
+
+    async fn add_provider_table(
+        &self,
+        preset: &crate::provider_presets::ProviderPreset,
+        api_key: Option<&str>,
+    ) -> Result<Value, AdminError> {
+        if let Some(key) = api_key {
+            let key = key.trim();
+            if key.is_empty() || key.chars().any(char::is_control) {
+                return Err(AdminError::invalid_params(
+                    "api_key must be a non-empty single line",
+                ));
+            }
+        }
+        let path = self.registry_path()?;
+        let previous = match std::fs::read_to_string(&path) {
+            Ok(raw) => Some(raw),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(AdminError::server(format!(
+                    "failed to read registry {}: {e}",
+                    path.display()
+                )));
+            }
+        };
+        let raw = previous
+            .clone()
+            .unwrap_or_else(|| "schema = 1\n".to_owned());
+        let mut doc: toml_edit::DocumentMut = raw.parse().map_err(|e| {
+            AdminError::server(format!(
+                "registry {} is not valid TOML: {e}",
+                path.display()
+            ))
+        })?;
+        crate::provider_presets::add_preset_to_document(&mut doc, preset)
+            .map_err(AdminError::invalid_params)?;
+        let candidate = doc.to_string();
+        Registry::parse(&candidate).map_err(|e| {
+            AdminError::invalid_params(format!("preset '{}' is invalid: {e}", preset.id))
+        })?;
+        crate::provider_presets::write_file_atomic(&path, &candidate).map_err(|e| {
+            AdminError::server(format!("failed to write registry {}: {e}", path.display()))
+        })?;
+        match api_key {
+            Some(key) => {
+                if let Err(e) = self.secrets_set(&preset.id, key).await {
+                    // The key could not be stored: put the registry back so a
+                    // failed add leaves nothing behind.
+                    match &previous {
+                        Some(content) => {
+                            let _ = crate::provider_presets::write_file_atomic(&path, content);
+                        }
+                        None => {
+                            let _ = std::fs::remove_file(&path);
+                        }
+                    }
+                    return Err(e);
+                }
+            }
+            None => self.rebuild_routes().await?,
+        }
+        Ok(json!({ "ok": true, "provider": preset.id }))
+    }
+
+    /// `providers.set_enabled` `{id, enabled}`: writes `enabled` on
+    /// `[providers.<id>]` in the live `models.toml` with `toml_edit`, validates
+    /// the result, and rebuilds the live routes so a disabled provider is no
+    /// longer routed. Disabling the provider of the current `[model] alias`
+    /// still succeeds; the result then carries `current_model_unroutable` and
+    /// the route rebuild is skipped (the previous routes stay in place).
+    pub async fn provider_set_enabled(
+        &self,
+        provider_id: &str,
+        enabled: bool,
+    ) -> Result<Value, AdminError> {
+        let known = self
+            .registry_view()
+            .is_some_and(|r| r.provider(provider_id).is_some());
+        if !known {
+            return Err(AdminError::invalid_params(format!(
+                "unknown provider '{provider_id}' (not in the registry)"
+            )));
+        }
+        let path = self.registry_path()?;
+        let raw = std::fs::read_to_string(&path).map_err(|e| {
+            AdminError::server(format!("failed to read registry {}: {e}", path.display()))
+        })?;
+        let mut doc: toml_edit::DocumentMut = raw.parse().map_err(|e| {
+            AdminError::server(format!(
+                "registry {} is not valid TOML: {e}",
+                path.display()
+            ))
+        })?;
+        crate::provider_presets::set_provider_enabled_in_document(&mut doc, provider_id, enabled)
+            .map_err(AdminError::invalid_params)?;
+        let candidate = doc.to_string();
+        let registry = Registry::parse(&candidate).map_err(|e| {
+            AdminError::invalid_params(format!("resulting registry is invalid: {e}"))
+        })?;
+        let current_alias = self.model_settings().model;
+        let current_model_unroutable = registry.model(&current_alias).is_some_and(|m| {
+            m.routes
+                .iter()
+                .all(|r| registry.provider(&r.provider).is_some_and(|p| !p.enabled))
+        });
+        crate::provider_presets::write_file_atomic(&path, &candidate).map_err(|e| {
+            AdminError::server(format!("failed to write registry {}: {e}", path.display()))
+        })?;
+        if !current_model_unroutable {
+            self.rebuild_routes().await?;
+        }
+        Ok(json!({
+            "ok": true,
+            "provider": provider_id,
+            "enabled": enabled,
+            "current_model_unroutable": current_model_unroutable,
+        }))
     }
 
     /// `secrets.set` `{env, value}` or `{key, value}`: writes `[env] <NAME>` (plugin environment)

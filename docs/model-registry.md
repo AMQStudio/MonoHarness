@@ -23,9 +23,40 @@ Contract fixtures shared with the TypeScript reader live in
 | `parallel_tool_calls` | Send `parallel_tool_calls: true` with native tools |
 | `retry.max_retries`, `retry.backoff_base_ms`, `retry.honor_x_should_retry`, `retry.honor_retry_after` | Retry policy |
 | `output_limit_param`, `omit_output_limit_for_reasoning` | Optional output-limit shaping |
+| `enabled` | Optional, default `true`. `false` switches the provider off: it is never routed, requires no key, and aliases served only by disabled providers are hidden from the model picker |
 
 `[defaults.provider]` may supply flags and `retry.*` for providers that omit them; it must be
 written explicitly, there are no silent code defaults. `api_key` (a literal key) is rejected.
+`enabled` is per-provider only (it is not inherited from `[defaults.provider]`).
+
+## Provider presets
+
+The gateway embeds provider presets as data (`provider_presets.toml` in the gateway crate,
+loaded with `include_str!`): 27 presets — the cloud providers of the pre-registry catalog
+(OpenAI, Anthropic, Google Gemini, OpenRouter, Groq, Mistral, xAI, DeepSeek, Together,
+Fireworks, Cerebras, DeepInfra, NVIDIA NIM, Moonshot, Z.AI, MiniMax, DashScope, Hugging Face,
+SambaNova, Novita, OpenCode Go, OpenCode Zen), the keyless local providers (Ollama, LM Studio,
+llama.cpp, vLLM) and Palepale. Each preset carries an id, a display name, `dialect`, `base_url`,
+`api_key_env` (absent for keyless providers, written as `keyless = true`), the behavior flags
+and the retry policy a `[providers.<id>]` table needs; there is no provider-specific code.
+Discovery metadata from the old catalog (`discovery`, `key_header`, `extra_headers`,
+`discovery_url`, `model_id_prefix`, `default_model`) stays preset-only and is not written to
+the registry.
+
+- `GET /api/providers/presets` lists the presets (`id`, `display_name`, `dialect`, `keyless`, `added`).
+- `POST /api/providers` with `{preset_id, api_key?}` writes `[providers.<id>]` from the preset
+  into the live `models.toml` (existing content and comments are kept), stores `api_key` in
+  `secrets.toml` through the usual key path, re-validates the registry and rebuilds the live
+  routes. When the provider already exists or the result is invalid, nothing is written.
+- `POST /api/providers` with `{custom: {id, display_name?, dialect, base_url, api_key_env?,
+  api_key?, nested_reasoning?, response_format?, named_tool_choice?, parallel_tool_calls?,
+  output_limit_param?, omit_output_limit_for_reasoning?}}` adds a user-defined provider through
+  the same path. The id must be a slug (`[a-z0-9-]+`) and unique, the dialect one of the three
+  registry dialects, and `base_url` must be `https://` (`http://` only for loopback
+  `127.0.0.1`/`localhost`/`::1`); an `api_key` requires `api_key_env`. Flag defaults are all
+  `false`; without `api_key_env` the provider is written keyless.
+- `PATCH /api/providers/<id>` with `{enabled}` writes the flag the same way and rebuilds the
+  routes. `GET /api/providers` reports `enabled` per provider.
 
 ## Models (settings are optional)
 
@@ -51,7 +82,8 @@ and `api_key_env` can only be set on a provider (`override_not_allowed`).
 `unknown_provider`, `missing_key_env` (names the env var, never a value), `duplicate_alias`,
 `renamed_or_redefined_alias`, `retired_without_message`, `floating_unmarked`, `empty_routes`,
 `bad_alias_charset`, `override_not_allowed`, `missing_required_provider_field`, `literal_key`,
-`unsupported_schema`, `parse`; at request time `unknown_alias`, `retired_alias`.
+`unsupported_schema`, `parse`; at request time `unknown_alias`, `retired_alias`,
+`provider_disabled`.
 
 ## Provider rejections
 
