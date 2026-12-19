@@ -1,4 +1,4 @@
-use crate::fixtures::{runtime_options, start_runtime};
+use crate::fixtures::{mock_config, runtime_options, start_runtime};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -46,9 +46,8 @@ fn make_percept(actor: &str, place: &str, audience: &[&str], ts_ms: u64, body: &
 }
 
 fn default_test_config() -> GatewayConfig {
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock-gpt");
 
-    cfg.model.model = "mock-gpt".to_owned();
     cfg.runtime.action_timeout_ms = 500;
     cfg.runtime.hook_timeout_ms = 200;
     cfg.runtime.model_timeout_ms = 5_000;
