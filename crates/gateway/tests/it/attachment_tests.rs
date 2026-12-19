@@ -484,7 +484,21 @@ async fn gateway_waist2_strips_inline_media_and_handles_oob_blob_put_get() {
     let tmp = TempDir::new().unwrap();
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let secrets = ProviderSecrets::default();
-    let cfg = GatewayConfig::default();
+    // The body's account is registered as `per_alice`; an unregistered account claiming a
+    // `per_*` id would be pseudonymized as a guest.
+    let cfg = GatewayConfig {
+        persons: vec![monoharness_gateway::PersonMappingConfig {
+            actor_id: ActorId::new("per_alice"),
+            name: None,
+            is_owner: false,
+            roles: Vec::new(),
+            accounts: vec![monoharness_gateway::PersonAccountConfig {
+                body_id: BodyId::new("body-media"),
+                account_id: "per_alice".to_owned(),
+            }],
+        }],
+        ..Default::default()
+    };
 
     let store = Arc::new(Mutex::new(
         AttachmentStore::open(

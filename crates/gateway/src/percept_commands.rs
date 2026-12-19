@@ -63,6 +63,15 @@ impl CommandContext {
     fn is_registered(&self, actor: &ActorId) -> bool {
         self.owner.as_ref() == Some(actor) || self.registered.contains(actor)
     }
+
+    /// `true` when an unregistered body account claims an id the gateway reserves for the owner,
+    /// a registered person (`per_*`) or an internal actor (`soul`, `core`). Such an account is a
+    /// guest and must never be trusted under the id it claims.
+    #[must_use]
+    pub fn is_reserved_actor(&self, actor: &ActorId) -> bool {
+        let id = actor.as_str();
+        id == "soul" || id == "core" || id.starts_with("per_") || self.is_registered(actor)
+    }
 }
 
 /// The text of a percept payload: `{"text": ...}` JSON or plain UTF-8; `None` for media etc.
