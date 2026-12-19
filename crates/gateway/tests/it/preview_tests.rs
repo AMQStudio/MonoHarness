@@ -2,12 +2,12 @@
 //! reaches only the TUI subscription, never a fake adapter body, is never an event, and the
 //! delivered `chat.speak` and the recorded log are identical to a non-streamed run.
 
-use crate::fixtures::{runtime_options, start_runtime};
+use crate::fixtures::{mock_config, runtime_options, start_runtime};
 use std::sync::Arc;
 use std::time::Duration;
 
 use monoharness_core::{EventDetail, EventKind, MemStore, NoopDoors, ReplayMode, Store};
-use monoharness_gateway::{GatewayConfig, GatewayRuntime, PreviewEnd, PreviewEvent, VirtualClock};
+use monoharness_gateway::{GatewayRuntime, PreviewEnd, PreviewEvent, VirtualClock};
 use monoharness_protocol::{
     ActionExecuteParams, ActorId, Audience, OpaquePayload, Percept, PlaceId, Time,
 };
@@ -63,9 +63,8 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
     let t0 = 3_000_000_u64;
     let clock = Arc::new(VirtualClock::new(Time::from_millis(t0)));
     let secrets = ProviderSecrets::default();
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock");
 
-    cfg.model.model = "mock".to_owned();
     // Scripted routes declare no registry capability: a configured effort makes drafts eligible.
     cfg.model.reasoning_effort = Some(monoharness_reason::ReasoningEffort::Low);
     let data_dir = tempfile::Builder::new()
@@ -299,9 +298,8 @@ async fn stack(provider: Arc<ScriptedModelProvider>) -> Stack {
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
         .expect("tempdir");
     let secrets = ProviderSecrets::default();
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock");
 
-    cfg.model.model = "mock".to_owned();
     // Scripted routes declare no registry capability: a configured effort makes drafts eligible.
     cfg.model.reasoning_effort = Some(monoharness_reason::ReasoningEffort::Low);
     cfg.data_dir = Some(dir.path().to_path_buf());
