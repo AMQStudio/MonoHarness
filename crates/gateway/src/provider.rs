@@ -31,6 +31,8 @@ use crate::logging::{DiagnosticSink, LogLevel};
 use crate::runtime::IngressQueue;
 mod usage;
 pub use self::usage::*;
+mod circuit;
+pub use self::circuit::*;
 
 /// Errors constructing a [`ModelProvider`] from Gateway configuration and secrets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -358,175 +360,6 @@ impl LiveRoutes {
 
     fn route(&self, purpose: ModelPurpose) -> &Route {
         self.purposes.get(&purpose).unwrap_or(&self.main)
-    }
-}
-
-/// Circuit-breaker state for one `(provider_id, model_id)` endpoint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CircuitState {
-    Closed,
-    Open { opened_at: Time },
-    HalfOpen,
-}
-
-/// Pre-call evaluation result from [`CircuitBreakerRegistry::before_call`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CircuitCheck {
-    Allowed,
-    HalfOpenProbe { transitioned: bool },
-    OpenBlocked,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct CircuitEntry {
-    state: CircuitState,
-    consecutive_failures: u32,
-}
-
-/// Thread-safe circuit-breaker registry keyed by `(provider_id, model_id)`.
-#[derive(Debug, Clone, Default)]
-pub struct CircuitBreakerRegistry {
-    entries: Arc<Mutex<BTreeMap<(String, String), CircuitEntry>>>,
-}
-
-impl CircuitBreakerRegistry {
-    /// Creates an empty [`CircuitBreakerRegistry`].
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Returns `true` when `class` is a transient provider/transport failure eligible for
-    /// backoff retry, circuit breaking, and fallback (`RateLimit`, `Timeout`, `Server`).
-    /// Non-transient errors (`Authentication`, `InvalidOutput`) fail closed.
-    #[must_use]
-    pub const fn is_transient_failure(class: ProviderFailureClass) -> bool {
-        matches!(
-            class,
-            ProviderFailureClass::RateLimit
-                | ProviderFailureClass::Timeout
-                | ProviderFailureClass::Server
-        )
-    }
-
-    /// Computes bounded exponential backoff with deterministic `blake3` jitter.
-    #[must_use]
-    pub fn deterministic_backoff_ms(
-        backoff_base_ms: u64,
-        attempt: u32,
-        request_id: EventId,
-        target_index: usize,
-    ) -> u64 {
-        if backoff_base_ms == 0 {
-            return 0;
-        }
-        let mult = 1_u64.checked_shl(attempt.min(10)).unwrap_or(1024);
-        let exp = backoff_base_ms.saturating_mul(mult).min(30_000);
-        let jitter_bound = (backoff_base_ms / 4).max(1);
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(&request_id.as_u64().to_le_bytes());
-        hasher.update(&attempt.to_le_bytes());
-        hasher.update(&(target_index as u64).to_le_bytes());
-        let hash = hasher.finalize();
-        let raw_jitter = u64::from_le_bytes(hash.as_bytes()[..8].try_into().expect("8 bytes"));
-        let jitter = raw_jitter % jitter_bound;
-        exp.saturating_add(jitter).min(30_000)
-    }
-
-    /// Current [`CircuitState`] for `(provider_id, model_id)` (`Closed` when unseen).
-    #[must_use]
-    pub fn state(&self, provider_id: &str, model_id: &str) -> CircuitState {
-        let guard = self.entries.lock_unpoisoned("circuit breaker lock");
-        guard
-            .get(&(provider_id.to_owned(), model_id.to_owned()))
-            .map_or(CircuitState::Closed, |e| e.state)
-    }
-
-    /// Snapshot of all tracked circuits keyed by `(provider_id, model_id)`.
-    #[must_use]
-    pub fn snapshot(&self) -> BTreeMap<(String, String), CircuitState> {
-        let guard = self.entries.lock_unpoisoned("circuit breaker lock");
-        guard.iter().map(|(k, v)| (k.clone(), v.state)).collect()
-    }
-
-    /// Resets a circuit back to `Closed` with zero failures.
-    pub fn reset(&self, provider_id: &str, model_id: &str) {
-        let mut guard = self.entries.lock_unpoisoned("circuit breaker lock");
-        guard.remove(&(provider_id.to_owned(), model_id.to_owned()));
-    }
-
-    /// Evaluates whether `(provider_id, model_id)` may be called at `now`, transitioning
-    /// `Open -> HalfOpen` once `cooldown_secs` has elapsed.
-    pub fn before_call(
-        &self,
-        provider_id: &str,
-        model_id: &str,
-        now: Time,
-        cooldown_secs: u64,
-    ) -> CircuitCheck {
-        let mut guard = self.entries.lock_unpoisoned("circuit breaker lock");
-        let key = (provider_id.to_owned(), model_id.to_owned());
-        let Some(entry) = guard.get_mut(&key) else {
-            return CircuitCheck::Allowed;
-        };
-        match entry.state {
-            CircuitState::Closed => CircuitCheck::Allowed,
-            CircuitState::HalfOpen => CircuitCheck::HalfOpenProbe {
-                transitioned: false,
-            },
-            CircuitState::Open { opened_at } => {
-                let cooldown_ms = cooldown_secs.saturating_mul(1_000);
-                if now.saturating_sub_ms(opened_at) >= cooldown_ms {
-                    entry.state = CircuitState::HalfOpen;
-                    CircuitCheck::HalfOpenProbe { transitioned: true }
-                } else {
-                    CircuitCheck::OpenBlocked
-                }
-            }
-        }
-    }
-
-    /// Records a successful call, closing the circuit and resetting `consecutive_failures`.
-    /// Returns `true` if the circuit recovered from `Open` or `HalfOpen` back to `Closed`.
-    pub fn record_success(&self, provider_id: &str, model_id: &str) -> bool {
-        let mut guard = self.entries.lock_unpoisoned("circuit breaker lock");
-        let key = (provider_id.to_owned(), model_id.to_owned());
-        let Some(entry) = guard.get_mut(&key) else {
-            return false;
-        };
-        let was_degraded = !matches!(entry.state, CircuitState::Closed);
-        entry.state = CircuitState::Closed;
-        entry.consecutive_failures = 0;
-        was_degraded
-    }
-
-    /// Records a transient failure (`RateLimit`, `Timeout`, `Server`), opening the circuit
-    /// when `HalfOpen` or when `consecutive_failures >= failure_threshold`.
-    /// Returns `true` when the call transitioned the circuit into `Open`.
-    pub fn record_transient_failure(
-        &self,
-        provider_id: &str,
-        model_id: &str,
-        now: Time,
-        failure_threshold: u32,
-    ) -> bool {
-        let mut guard = self.entries.lock_unpoisoned("circuit breaker lock");
-        let key = (provider_id.to_owned(), model_id.to_owned());
-        let entry = guard.entry(key).or_insert(CircuitEntry {
-            state: CircuitState::Closed,
-            consecutive_failures: 0,
-        });
-        entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
-        let threshold = failure_threshold.max(1);
-        let should_open = matches!(entry.state, CircuitState::HalfOpen)
-            || entry.consecutive_failures >= threshold;
-        if should_open {
-            let newly_opened = !matches!(entry.state, CircuitState::Open { .. });
-            entry.state = CircuitState::Open { opened_at: now };
-            newly_opened
-        } else {
-            false
-        }
     }
 }
 
@@ -1302,38 +1135,32 @@ impl GatewayModelExecutor {
             .write_unpoisoned("attachment store lock") = Some(store);
     }
 
-    /// Test-seam override for a soul's free-text instructions (production reads the registry).
-    #[allow(dead_code)] // test seam; production resolves from the registry
-    pub(crate) fn set_soul_instructions(&self, soul_id: &str, instructions: Option<String>) {
+    /// Applies `update` to `soul_id`'s render config (the default assistant's own config, or
+    /// the per-soul entry, created from defaults when missing).
+    fn update_render_cfg(&self, soul_id: &str, update: impl FnOnce(&mut RenderRuntimeConfig)) {
         if soul_id == crate::souls::DEFAULT_SOUL_ID {
-            self.render_cfg
-                .write_unpoisoned("render cfg lock")
-                .soul_instructions = instructions;
+            update(&mut self.render_cfg.write_unpoisoned("render cfg lock"));
         } else {
             let mut map = self
                 .soul_render_cfgs
                 .write_unpoisoned("soul render cfg lock");
-            map.entry(soul_id.to_owned())
-                .or_insert_with(|| RenderRuntimeConfig::from_config(&GatewayConfig::default()))
-                .soul_instructions = instructions;
+            update(
+                map.entry(soul_id.to_owned())
+                    .or_insert_with(|| RenderRuntimeConfig::from_config(&GatewayConfig::default())),
+            );
         }
+    }
+
+    /// Test-seam override for a soul's free-text instructions (production reads the registry).
+    #[allow(dead_code)] // test seam; production resolves from the registry
+    pub(crate) fn set_soul_instructions(&self, soul_id: &str, instructions: Option<String>) {
+        self.update_render_cfg(soul_id, |cfg| cfg.soul_instructions = instructions);
     }
 
     /// Test-seam override for a soul's concurrent-turn cap (production reads the registry).
     #[allow(dead_code)] // test seam; production resolves from the registry
     pub(crate) fn set_soul_max_concurrent_turns(&self, soul_id: &str, limit: Option<u32>) {
-        if soul_id == crate::souls::DEFAULT_SOUL_ID {
-            self.render_cfg
-                .write_unpoisoned("render cfg lock")
-                .soul_max_concurrent_turns = limit;
-        } else {
-            let mut map = self
-                .soul_render_cfgs
-                .write_unpoisoned("soul render cfg lock");
-            map.entry(soul_id.to_owned())
-                .or_insert_with(|| RenderRuntimeConfig::from_config(&GatewayConfig::default()))
-                .soul_max_concurrent_turns = limit;
-        }
+        self.update_render_cfg(soul_id, |cfg| cfg.soul_max_concurrent_turns = limit);
     }
 
     /// Effective soul instructions: explicit override first, then the souls registry
