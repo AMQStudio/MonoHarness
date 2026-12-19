@@ -129,6 +129,10 @@ Config parser (`monoharness.toml`):
   before a bad value or an unsupported `version`. Valid configs, defaults and every other error
   are unchanged.
 
+Web sign-in:
+
+- **Registering from the boot link's browser spends the boot link.** When the owner account is created through the setup cookie, that browser is already signed in, so a later visit to the same boot URL no longer issues another owner session. A script that registers with `boot_token` in the body still leaves the link's one sign-in for the browser it opens.
+
 ### Added
 
 - **`[web] dictation`** (default `true`): admins can hide the composer microphone (browser speech recognition, no server cost). Exposed to the web as `web.dictation` in `GET /api/config`; the mic stays visible while loading or when unknown.
