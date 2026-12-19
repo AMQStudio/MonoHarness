@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -67,6 +67,8 @@ struct SessionStore {
 #[derive(Debug)]
 pub struct AuthState {
     boot_token: String,
+    /// Set once the boot token has signed a browser in; the token is single-use.
+    boot_token_spent: AtomicBool,
     session_id: String,
     csrf_token: String,
     sessions: Mutex<SessionStore>,
@@ -98,6 +100,7 @@ impl AuthState {
         );
         Self {
             boot_token: random_hex_32(),
+            boot_token_spent: AtomicBool::new(false),
             session_id,
             csrf_token,
             sessions: Mutex::new(SessionStore {
@@ -359,6 +362,17 @@ impl AuthState {
     #[must_use]
     pub fn boot_token(&self) -> &str {
         &self.boot_token
+    }
+
+    /// Claims the boot token's single sign-in. Returns `false` once a browser has already
+    /// been signed in with it, so a leaked boot URL cannot open another owner session.
+    pub fn claim_boot_sign_in(&self) -> bool {
+        !self.boot_token_spent.swap(true, Ordering::SeqCst)
+    }
+
+    /// Gives the boot sign-in back when issuing its session failed.
+    pub fn release_boot_sign_in(&self) {
+        self.boot_token_spent.store(false, Ordering::SeqCst);
     }
 
     #[must_use]
