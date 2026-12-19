@@ -1,6 +1,6 @@
-//! `monoharness` CLI library implementing `web`, `serve`, `log`, `replay`, `approvals`,
-//! `link`, `conformance`, `inspector`, `plugin`, `pair`, `secret`, `update`, `service`, and
-//! `export-learning` against `gateway`, `valve`, and `conformance`.
+//! `monoharness` CLI library: `web`, `serve`, `log`, `replay`, `approvals`, `link`, `conformance`,
+//! `inspector`, `plugin`, `pair`, `secret`, `update`, `service` and `export-learning`.
+//! May call every workspace crate except `lab`. Invariant: no workspace crate depends on it.
 
 #![forbid(unsafe_code)]
 
