@@ -634,8 +634,8 @@ async fn tombstoned_live_bundle_refused_no_fallback() {
         .await;
     let err = res.expect_err("tombstoned soul must refuse even with a previously live bundle");
     assert!(
-        format!("{err:?}").contains("tombstoned"),
-        "unexpected refusal: {err:?}"
+        err.to_string().contains("tombstoned"),
+        "unexpected refusal: {err}"
     );
     let after = rt.handle().read_events().await.expect("events after").len();
     assert_eq!(before, after, "refused turn must not land on default soul");

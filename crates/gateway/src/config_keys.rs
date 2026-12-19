@@ -333,14 +333,15 @@ mod tests {
         let default_cfg =
             parse_config_str("version = 1\n", Path::new("m.toml"), Path::new("s.toml"))
                 .expect("default parses");
-        assert!(default_cfg.valve.cedar_abac);
-        assert!(default_cfg.valve.line2_scope);
-        assert!(default_cfg.valve.taint_blocking);
-        assert!(default_cfg.valve.pending_approval);
-        assert!(default_cfg.valve.budget_guard);
-        assert!(!default_cfg.valve.chain_brake);
-        assert!(!default_cfg.valve.quiet_hours);
-        assert!(default_cfg.valve.proactive_cap);
+        let defaults = build_valve_config(&default_cfg);
+        assert!(defaults.cedar_enabled);
+        assert!(defaults.line2_enabled);
+        assert!(defaults.taint_blocking_enabled);
+        assert!(defaults.pending_approval_enabled);
+        assert!(defaults.budget_guard_enabled);
+        assert!(!defaults.chain_brake_enabled);
+        assert!(!defaults.quiet_hours_enabled);
+        assert!(defaults.proactive_cap_enabled);
 
         let custom_cfg = parse_config_str(
             concat!(

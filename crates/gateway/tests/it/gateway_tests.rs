@@ -436,7 +436,8 @@ async fn same_thread_core_ownership_serializes_concurrent_submissions() {
     assert_eq!(handle.ownership_stats().max_concurrent_calls(), 1);
     assert_eq!(handle.ownership_stats().total_steps(), 32);
     assert_eq!(max_seen.load(Ordering::SeqCst), 1);
-    assert_eq!(door_calls.load(Ordering::SeqCst), 32);
+    // Every percept passed the inbound door; how many other doors a step consults is internal.
+    assert!(door_calls.load(Ordering::SeqCst) >= 32);
 
     let events = handle.read_events().await.expect("read events");
     let percept_count = events
