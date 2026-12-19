@@ -1073,6 +1073,69 @@ async fn turn_cancel_records_one_failure_discards_the_late_result_and_replays_id
     booted.rt.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn model_call_recorded_on_cancel() {
+    let entered = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
+    let provider = Arc::new(SlowProvider {
+        delay: Duration::from_millis(1_500),
+        entered: Arc::clone(&entered),
+        finished: Arc::clone(&finished),
+    });
+    let booted = boot_with(NoopDoors, Some(provider)).await;
+    let handle = booted.handle.clone();
+    let log = runlog_for(&handle);
+    let sup = supervisor(
+        &handle,
+        test_dir().path(),
+        Arc::new(SystemClock::new()),
+        &log,
+        vec![],
+    );
+    let dir = test_dir();
+    let owner = GatewayOwner::new(OwnerParams {
+        handle: handle.clone(),
+        supervisor: sup,
+        runlog: log.clone(),
+        mode: OwnerMode::Serve,
+        config: test_config(),
+        config_path: dir.path().join("monoharness.toml"),
+        secrets_path: dir.path().join("secrets.toml"),
+        data_dir: dir.path().to_path_buf(),
+        owner_actor: ActorId::new("per_owner"),
+    });
+
+    handle
+        .submit_and_wait(Input::Percept(Box::new(percept("hello"))))
+        .await
+        .expect("percept");
+    wait_until("model call in flight", || {
+        entered.load(Ordering::SeqCst) && handle.in_flight_model_calls() == 1
+    })
+    .await;
+    assert_eq!(owner.turn_cancel(), json!({ "cancelled": true }));
+
+    // The cancelled call leaves a `model_call` record while the provider is still blocking.
+    let t0 = std::time::Instant::now();
+    let record = loop {
+        let events = handle.read_events().await.unwrap();
+        if let Some(ev) = events.iter().find(|e| e.kind == EventKind::ModelCall) {
+            break serde_json::from_slice::<Value>(ev.payload.as_bytes()).expect("json payload");
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "cancelled call must be recorded promptly"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert!(!finished.load(Ordering::SeqCst), "provider still blocking");
+    assert_eq!(record["outcome"], json!("cancelled"), "{record}");
+    assert_eq!(record["purpose"], json!("reason"), "{record}");
+    assert!(record["latency_ms"].is_u64(), "{record}");
+    assert!(record["request_id"].is_u64(), "{record}");
+    booted.rt.shutdown().await;
+}
+
 // ---------------------------------------------------------------- 2.7 / 2.8 admin extras
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

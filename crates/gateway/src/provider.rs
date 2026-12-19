@@ -75,7 +75,7 @@ fn build_registry_provider(
     };
     let handle = Arc::new(RegistryHandle::new(registry));
     let mut cfg = GenAiModelConfig::new(GenAiDialect::OpenAiChat, "", None);
-    cfg.default_timeout_ms = config.runtime.model_timeout_ms.max(1);
+    cfg.default_timeout_ms = effective_model_timeout_ms(config.runtime.model_timeout_ms);
     cfg.max_retries = config.runtime.model_max_retries;
     cfg.output_limits = config.model.output_limits.clone();
     cfg.output_limit_param = config.model.output_limit_param.clone();
@@ -93,6 +93,24 @@ fn build_registry_provider(
     )
     .map_err(|detail| ProviderInitError { detail })?;
     Ok(Some((Arc::new(provider), handle.snapshot())))
+}
+
+/// Model timeout used by the executor: the configured limit, or [`NO_TIME_LIMIT_MS`] when
+/// `runtime.model_timeout_ms` is `0` (no limit).
+fn effective_model_timeout_ms(configured_ms: u64) -> u64 {
+    if configured_ms == 0 {
+        monoharness_reason::NO_TIME_LIMIT_MS
+    } else {
+        configured_ms
+    }
+}
+
+/// The `reasoning_effort` value the adapter sends for `used`'s upstream model.
+fn wire_effort(
+    effort: Option<monoharness_reason::ReasoningEffort>,
+    used: &UsedRoute,
+) -> Option<String> {
+    effort.map(|e| monoharness_reason::shape_reasoning(&used.upstream_model, e).effort)
 }
 
 /// Builds the configured [`ModelProvider`]: the registry-backed provider when `[registry]
@@ -569,7 +587,7 @@ impl MeteredModelProvider {
                     now,
                     request.purpose,
                     &self.used,
-                    success.record.usage,
+                    &CallSummary::from_record(&success.record),
                 );
                 self.diagnostics.record_model_call(success.record.clone());
             }
@@ -581,15 +599,15 @@ impl MeteredModelProvider {
                         &self.used,
                         failure.record.usage,
                     );
-                    emit_persisted_usage(
-                        self.usage_tx.as_ref(),
-                        None,
-                        now,
-                        request.purpose,
-                        &self.used,
-                        failure.record.usage,
-                    );
                 }
+                emit_persisted_usage(
+                    self.usage_tx.as_ref(),
+                    None,
+                    now,
+                    request.purpose,
+                    &self.used,
+                    &CallSummary::from_record(&failure.record),
+                );
                 let mut record = *failure.record.clone();
                 record.model = self.diagnostics.redact(&record.model);
                 self.diagnostics.record_model_call(record);
@@ -671,9 +689,43 @@ struct InFlightCall {
     cancelled: tokio::sync::Notify,
     /// Origin soul for owner-cancel routing (internal tag, never from wire).
     soul_id: Option<String>,
+    started: std::time::Instant,
+    /// Milliseconds from `started` to the first streamed token; [`Self::NO_TOKEN`] until then.
+    first_token_ms: AtomicU64,
+    /// Characters of reasoning streamed so far.
+    reasoning_chars: AtomicU64,
 }
 
 impl InFlightCall {
+    const NO_TOKEN: u64 = u64::MAX;
+
+    /// Notes that a content or reasoning token arrived (the first one fixes time-to-first-token).
+    fn note_token(&self) {
+        let ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX - 1);
+        let _ = self.first_token_ms.compare_exchange(
+            Self::NO_TOKEN,
+            ms,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    fn note_reasoning(&self, chars: usize) {
+        self.note_token();
+        self.reasoning_chars
+            .fetch_add(chars as u64, Ordering::Relaxed);
+    }
+
+    fn first_token_ms(&self) -> Option<u64> {
+        Some(self.first_token_ms.load(Ordering::Acquire)).filter(|ms| *ms != Self::NO_TOKEN)
+    }
+
+    /// Rough token count of the reasoning streamed so far (4 characters per token).
+    fn reasoning_tokens_estimate(&self) -> Option<u64> {
+        let chars = self.reasoning_chars.load(Ordering::Relaxed);
+        (chars > 0).then(|| chars.div_ceil(4))
+    }
+
     fn is_claimed(&self) -> bool {
         self.claimed.load(Ordering::Acquire)
     }
@@ -720,6 +772,9 @@ impl TurnRegistry {
             claimed: AtomicBool::new(false),
             cancelled: tokio::sync::Notify::new(),
             soul_id,
+            started: std::time::Instant::now(),
+            first_token_ms: AtomicU64::new(InFlightCall::NO_TOKEN),
+            reasoning_chars: AtomicU64::new(0),
         });
         self.calls
             .lock_unpoisoned("turn registry lock")
@@ -1054,7 +1109,7 @@ impl GatewayModelExecutor {
     ) -> Self {
         Self {
             live: LiveModel::new(routes),
-            timeout_ms: config.runtime.model_timeout_ms,
+            timeout_ms: effective_model_timeout_ms(config.runtime.model_timeout_ms),
             max_output_tokens: config.model.max_output_tokens,
             temperature: config.model.temperature,
             working_cue_ms: config.runtime.working_cue_ms,
@@ -2091,10 +2146,20 @@ impl GatewayModelExecutor {
             .map(|place| self.preview.publisher_for_place(place.as_str()));
         // Place-scoped publisher for the per-call usage event (same eligibility as phases).
         let call_hub = phase_hub.clone();
-        let call_effort = req
+        let effort_enum = req
             .reasoning_effort
-            .or_else(|| self.configured_reasoning_effort())
-            .map(|e| e.wire_str().to_owned());
+            .or_else(|| self.configured_reasoning_effort());
+        let call_effort = wire_effort(effort_enum, &used_route);
+        let on_cancel = || {
+            self.record_cancelled(
+                &call,
+                &used_route,
+                call_effort.clone(),
+                purpose,
+                soul_id.as_deref(),
+                started_at,
+            );
+        };
         if let Some(hub) = &phase_hub {
             hub.publish(&crate::preview::PreviewEvent::Phase {
                 request_id: request_id.as_u64(),
@@ -2192,40 +2257,28 @@ impl GatewayModelExecutor {
             } else {
                 // Account for any upstream tokens already spent before timeout/cancel.
                 let late_now = clock.now();
-                match &worker_outcome.result {
-                    Ok(success) => {
-                        let _ = budget_for_worker.record_call(
-                            late_now,
-                            purpose,
-                            &worker_outcome.used,
-                            success.record.usage,
-                        );
-                        emit_persisted_usage(
-                            usage_tx_for_worker.as_ref(),
-                            soul_id_for_worker.as_deref(),
-                            late_now,
-                            purpose,
-                            &worker_outcome.used,
-                            success.record.usage,
-                        );
-                    }
-                    Err(failure) if failure.record.usage.is_some() => {
-                        let _ = budget_for_worker.record_call(
-                            late_now,
-                            purpose,
-                            &worker_outcome.used,
-                            failure.record.usage,
-                        );
-                        emit_persisted_usage(
-                            usage_tx_for_worker.as_ref(),
-                            soul_id_for_worker.as_deref(),
-                            late_now,
-                            purpose,
-                            &worker_outcome.used,
-                            failure.record.usage,
-                        );
-                    }
-                    Err(_) => {}
+                let (record, usage) = match &worker_outcome.result {
+                    Ok(success) => (&success.record, success.record.usage),
+                    Err(failure) => (&*failure.record, failure.record.usage),
+                };
+                if usage.is_some() {
+                    let _ = budget_for_worker.record_call(
+                        late_now,
+                        purpose,
+                        &worker_outcome.used,
+                        usage,
+                    );
+                    emit_persisted_usage(
+                        usage_tx_for_worker.as_ref(),
+                        soul_id_for_worker.as_deref(),
+                        late_now,
+                        purpose,
+                        &worker_outcome.used,
+                        &CallSummary::from_record(record).with_progress(
+                            &call_for_worker,
+                            wire_effort(effort_enum, &worker_outcome.used),
+                        ),
+                    );
                 }
                 diagnostics.log(
                     late_now,
@@ -2239,7 +2292,17 @@ impl GatewayModelExecutor {
             }
         });
 
-        let waited = if preview_streaming {
+        let waited = if timeout_ms >= monoharness_reason::NO_TIME_LIMIT_MS {
+            // No time limit: only a result or the user's Stop ends the wait.
+            tokio::select! {
+                biased;
+                () = call.cancelled.notified() => {
+                    on_cancel();
+                    return None;
+                }
+                res = &mut res_rx => Ok(res),
+            }
+        } else if preview_streaming {
             let total_cap_ms = timeout_ms.saturating_mul(3).clamp(timeout_ms, 600_000);
             let idle_ms = preview_idle_timeout_ms(timeout_ms, total_cap_ms, reasoning_active);
             let hard_deadline = started_at.saturating_add_ms(total_cap_ms);
@@ -2247,7 +2310,10 @@ impl GatewayModelExecutor {
             loop {
                 tokio::select! {
                     biased;
-                    () = call.cancelled.notified() => return None,
+                    () = call.cancelled.notified() => {
+                        on_cancel();
+                        return None;
+                    }
                     res = &mut res_rx => break Ok(res),
                     () = stream_activity.notified() => {
                         deadline = self
@@ -2269,7 +2335,10 @@ impl GatewayModelExecutor {
         } else {
             tokio::select! {
                 biased;
-                () = call.cancelled.notified() => return None,
+                () = call.cancelled.notified() => {
+                    on_cancel();
+                    return None;
+                }
                 res = run_with_clock_timeout(self.clock.as_ref(), timeout_ms, &mut res_rx) => {
                     res.map_err(|_| TimeoutReason::Deadline { timeout_ms })
                 }
@@ -2287,20 +2356,30 @@ impl GatewayModelExecutor {
                         reason,
                         started_at,
                     );
+                    let timeout_record = ModelCallRecord {
+                        request_id,
+                        purpose,
+                        provider: String::new(),
+                        model,
+                        usage: None,
+                        latency_ms: self.clock.now().saturating_sub_ms(started_at),
+                        outcome: CallOutcome::Failed(ProviderFailureClass::Timeout),
+                        strict_schema: true,
+                    };
+                    emit_persisted_usage(
+                        self.usage_tx.as_ref(),
+                        soul_id.as_deref(),
+                        self.clock.now(),
+                        purpose,
+                        &used_route,
+                        &CallSummary::from_record(&timeout_record)
+                            .with_progress(&call, call_effort.clone()),
+                    );
                     publish_model_call(
                         call_hub.as_ref(),
                         &used_route,
                         call_effort.as_deref(),
-                        &ModelCallRecord {
-                            request_id,
-                            purpose,
-                            provider: String::new(),
-                            model,
-                            usage: None,
-                            latency_ms: self.clock.now().saturating_sub_ms(started_at),
-                            outcome: CallOutcome::Failed(ProviderFailureClass::Timeout),
-                            strict_schema: true,
-                        },
+                        &timeout_record,
                         false,
                     );
                     return Some(input);
@@ -2308,7 +2387,10 @@ impl GatewayModelExecutor {
                 // Lost the claim: either the owner cancelled, or the worker just delivered.
                 tokio::select! {
                     biased;
-                    () = call.cancelled.notified() => return None,
+                    () = call.cancelled.notified() => {
+                        on_cancel();
+                        return None;
+                    }
                     res = &mut res_rx => res,
                 }
             }
@@ -2357,19 +2439,21 @@ impl GatewayModelExecutor {
                         let (_used, _limit) =
                             self.budget
                                 .record_call(now, purpose, &used, success.record.usage);
+                        let effort = wire_effort(effort_enum, &used);
                         emit_persisted_usage(
                             self.usage_tx.as_ref(),
                             soul_id.as_deref(),
                             now,
                             purpose,
                             &used,
-                            success.record.usage,
+                            &CallSummary::from_record(&success.record)
+                                .with_progress(&call, effort.clone()),
                         );
                         self.diagnostics.record_model_call(success.record.clone());
                         publish_model_call(
                             call_hub.as_ref(),
                             &used,
-                            call_effort.as_deref(),
+                            effort.as_deref(),
                             &success.record,
                             true,
                         );
@@ -2404,21 +2488,23 @@ impl GatewayModelExecutor {
                             let _ =
                                 self.budget
                                     .record_call(now, purpose, &used, failure.record.usage);
-                            emit_persisted_usage(
-                                self.usage_tx.as_ref(),
-                                soul_id.as_deref(),
-                                now,
-                                purpose,
-                                &used,
-                                failure.record.usage,
-                            );
                         }
+                        let effort = wire_effort(effort_enum, &used);
+                        emit_persisted_usage(
+                            self.usage_tx.as_ref(),
+                            soul_id.as_deref(),
+                            now,
+                            purpose,
+                            &used,
+                            &CallSummary::from_record(&failure.record)
+                                .with_progress(&call, effort.clone()),
+                        );
                         let mut record = *failure.record.clone();
                         record.model = self.diagnostics.redact(&record.model);
                         publish_model_call(
                             call_hub.as_ref(),
                             &used,
-                            call_effort.as_deref(),
+                            effort.as_deref(),
                             &record,
                             false,
                         );
@@ -2438,6 +2524,48 @@ impl GatewayModelExecutor {
                 }
             }
         }
+    }
+
+    /// Persists the `model_call` record of a call the user stopped: elapsed time, time to first
+    /// token and the reasoning streamed so far (estimated, the provider reports none).
+    fn record_cancelled(
+        &self,
+        call: &InFlightCall,
+        used: &UsedRoute,
+        effort: Option<String>,
+        purpose: ModelPurpose,
+        soul_id: Option<&str>,
+        started_at: Time,
+    ) {
+        let now = self.clock.now();
+        let latency_ms = now.saturating_sub_ms(started_at);
+        let summary = CallSummary {
+            request_id: call.request_id.as_u64(),
+            end: CallEnd::Cancelled,
+            latency_ms,
+            usage: None,
+            first_token_ms: None,
+            effort: None,
+            reasoning_estimate: None,
+        }
+        .with_progress(call, effort);
+        emit_persisted_usage(
+            self.usage_tx.as_ref(),
+            soul_id,
+            now,
+            purpose,
+            used,
+            &summary,
+        );
+        self.diagnostics.log(
+            now,
+            LogLevel::Info,
+            "gateway.model",
+            &format!(
+                "model call {} cancelled after {latency_ms}ms (first token: {:?} ms)",
+                call.request_id, summary.first_token_ms
+            ),
+        );
     }
 
     fn timeout_failure(
@@ -2644,7 +2772,16 @@ mod tests {
             ("beta", "m-alias", "vendor/m-upstream")
         );
         let (tx, mut rx) = mpsc::channel(4);
-        emit_persisted_usage(Some(&tx), None, now, ModelPurpose::Reason, &used, usage);
+        let summary = CallSummary {
+            request_id: 1,
+            end: CallEnd::Done,
+            latency_ms: 5,
+            usage,
+            first_token_ms: None,
+            effort: None,
+            reasoning_estimate: None,
+        };
+        emit_persisted_usage(Some(&tx), None, now, ModelPurpose::Reason, &used, &summary);
         let persisted = rx.try_recv().expect("persisted usage");
         assert_eq!(
             (

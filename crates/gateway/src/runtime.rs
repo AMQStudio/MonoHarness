@@ -4450,7 +4450,11 @@ fn seed_budget_from_events(budget: &DailyBudgetTracker, events: &[EventRecord], 
         let Ok(rec) = serde_json::from_slice::<PersistedModelUsage>(ev.payload.as_bytes()) else {
             continue;
         };
-        if rec.timestamp_ms / 86_400_000 != today {
+        // Cancelled calls never entered the live tracker; failed calls without tokens did not either.
+        if rec.timestamp_ms / 86_400_000 != today
+            || rec.outcome == "cancelled"
+            || (rec.outcome == "failed" && rec.total_tokens == 0)
+        {
             continue;
         }
         let purpose = purpose_from_name(&rec.purpose).unwrap_or(ModelPurpose::Reason);
@@ -4458,7 +4462,7 @@ fn seed_budget_from_events(budget: &DailyBudgetTracker, events: &[EventRecord], 
             input_tokens: rec.input_tokens,
             output_tokens: rec.output_tokens,
             cached_tokens: rec.cached_tokens,
-            reasoning_tokens: None,
+            reasoning_tokens: rec.reasoning_tokens,
             total_tokens: rec.total_tokens,
         };
         let _ = budget.record_call(
