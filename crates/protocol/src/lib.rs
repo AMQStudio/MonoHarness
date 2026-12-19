@@ -1,8 +1,8 @@
-//! MonoHarness Waist 1 and Waist 2 protocol contracts.
-//!
-//! `monoharness-protocol` defines the six Waist 1 domain facts (actor, place, audience,
-//! event, capability, receipt), version compatibility rules, reasoning thought acts,
-//! and Waist 2 JSON-RPC 2.0 envelopes/errors without IO or transport dependencies.
+//! Waist 1 and Waist 2 contracts: the six domain facts (actor, place, audience, event,
+//! capability, receipt), version compatibility, thought acts, JSON-RPC 2.0 envelopes and errors.
+//! May call: no other workspace crate; no IO or transport.
+//! Invariants: small, generic and stable; changes only additively and only by the owner. A fact
+//! that does not make sense for every kind of body does not belong here.
 
 #![forbid(unsafe_code)]
 
