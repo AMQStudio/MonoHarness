@@ -42,8 +42,8 @@ Instead of generic claims ("has memory", "has a scheduler"), here are **12 concr
 
 ### Case 7 — Cross-Lingual Recall (English ↔ Indonesian) & Belief Revision
 - **Why ordinary agents fail:** You say in English last week (*"I prefer morning standups at 08:30"*), ask in Indonesian this week (*"Jam berapa rapat pagi saya?"*), then update it (*"Move it to 10:00 starting next month"*). Keyword search misses across languages, and naive RAG still returns 08:30.
-- **MonoHarness in action:** **Memory v4 Hybrid Recall** (corpus BM25/FTS5 + local multilingual **EmbeddingGemma 2**, zero hardcoded stopwords) retrieves across languages, and **Chronological Context + Beliefs/STALE revision** supersedes 08:30 with 10:00.
-- **Mechanisms working together:** `Memory v4 Hybrid Recall` + `EmbeddingGemma 2` + `Chronological Context` + `Beliefs & Credence`.
+- **MonoHarness in action:** **Hybrid Memory Recall** (corpus BM25/FTS5 + local multilingual **EmbeddingGemma 2**, zero hardcoded stopwords) retrieves across languages, and **Chronological Context + Beliefs/STALE revision** supersedes 08:30 with 10:00.
+- **Mechanisms working together:** `Hybrid Memory Recall` + `EmbeddingGemma 2` + `Chronological Context` + `Beliefs & Credence`.
 
 ### Case 8 — Guests Messaging Your WhatsApp/Telegram Bot Safely
 - **Why ordinary agents fail:** Connecting a bot to WhatsApp/Telegram exposes your local tools and files to anyone who texts your number.
@@ -90,7 +90,7 @@ Instead of generic claims ("has memory", "has a scheduler"), here are **12 concr
 | :-: | :--- | :--- | :---: | :---: | :--- | :--- |
 | 4 | **Deterministic Event Loop & Queue** | `loop::{mod, queue}`, `turn` | ✅ 130/130 | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
 | 5 | **Chronological Context Assembly** | `context`, `turn::context_emit` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
-| 6 | **Memory v4 Hybrid Recall & Recollection** | `recall` | ✅ Pass | ✅ W5 + Stage 2 Live (Real EmbeddingGemma 2 + Zero Boot Panic) | Essential | 🔴 High |
+| 6 | **Hybrid Memory Recall & Recollection** | `recall` | ✅ Pass | ✅ W5 + Stage 2 Live (Real EmbeddingGemma 2 + Zero Boot Panic) | Essential | 🔴 High |
 | 7 | **Spreading Activation** | `activation` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
 | 8 | **Event-Sourced Working Memory & Compaction** | `working_memory` (63 KB) | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High (`compactbench`) |
 | 9 | **Skills & Sleep Consolidation** | `consolidation::{skills, episodes}`, `apply_sleep` | ✅ Pass | ✅ W5 + W3 (`export-learning` byte-identical) | Essential | 🔴 High (`skilllearnbench`) |

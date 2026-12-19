@@ -1,12 +1,12 @@
-# Memory v4, Long-Horizon Working Memory & Lossless Compaction
+# Memory, Long-Horizon Working Memory & Lossless Compaction
 
 > Source of truth: in `monoharness-core`, the `recall::engine`, `activation`, `working_memory`, `turn::context_emit`, `turn::sleep_and_beliefs`, `consolidation::fade` and `state::snapshot` modules; the `monoharness-store` crate (and its `text` module); `render` and `parse` in `monoharness-reason`.
 
-This contract covers MonoHarness's **Memory v4** hybrid retrieval pipeline, **out-of-the-box Long-Horizon Coding Working Memory**, and **lossless technical & episodic compaction**.
+This contract covers MonoHarness's hybrid memory retrieval pipeline, **out-of-the-box Long-Horizon Coding Working Memory**, and **lossless technical & episodic compaction**.
 
 ---
 
-## 1. Memory v4 Hybrid Recall (`run_recall`)
+## 1. Hybrid Recall (`run_recall`)
 
 All recall filtering executes strictly **before** scoring (`VisibleScope`, `Δ_NI = 0`). Candidate scoring in `recall::engine` in `monoharness-core` combines bounded Petrov (2006) recency, semantic vector cosine, Reciprocal Rank Fusion (RRF) over visible vector and BM25 ranks, importance, and optional wake-context affinity:
 
