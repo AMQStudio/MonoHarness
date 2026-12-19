@@ -216,7 +216,7 @@ impl GatewayOwner {
     pub fn new(p: OwnerParams) -> Self {
         p.handle.attach_plugin_supervisor(p.supervisor.clone());
         let secrets_digest = secrets_toml_digest(&p.secrets_path);
-        let registry_seen = crate::model_registry::read_registry(&p.config);
+        let registry_seen = crate::model_registry::read_registry(&p.config.registry);
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
         let souls_registry = crate::souls::SoulRegistry::load(
@@ -630,8 +630,9 @@ impl GatewayOwner {
         if let Some(live) = self.handle().seams().identity.as_deref() {
             return f(live);
         }
+        let (identity, persons) = self.with_config(|c| (c.identity.clone(), c.persons.clone()));
         let fallback =
-            crate::governance::links::open_resolver(&self.config_snapshot(), self.data_dir())
+            crate::governance::links::open_resolver(&identity, &persons, self.data_dir())
                 .map_err(AdminError::server)?;
         f(&fallback)
     }
@@ -908,7 +909,9 @@ impl GatewayOwner {
     }
 
     fn registry_view(&self) -> Option<Registry> {
-        crate::model_registry::read_registry(&self.config.lock_unpoisoned("owner config lock"))
+        crate::model_registry::read_registry(
+            &self.config.lock_unpoisoned("owner config lock").registry,
+        )
     }
 
     /// `providers.list`: `{current:{provider,model}, providers:[{id,label,dialect,keyless,
@@ -1642,7 +1645,7 @@ impl GatewayOwner {
                 "provider",
                 &format!("provider rebuilt: alias {}", new_cfg.model.model),
             );
-            if let Some(next) = crate::model_registry::read_registry(&new_cfg) {
+            if let Some(next) = crate::model_registry::read_registry(&new_cfg.registry) {
                 let previous = self
                     .registry_seen
                     .lock_unpoisoned("registry seen lock")

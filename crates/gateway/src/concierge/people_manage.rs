@@ -24,7 +24,7 @@ pub(super) async fn handle_people_manage(
 
     match action {
         "list" => match owner
-            .with_identity_resolver(|resolver| Ok(links::link_list_json(&cfg, resolver)))
+            .with_identity_resolver(|resolver| Ok(links::link_list_json(&cfg.persons, resolver)))
         {
             Ok(list) => done(json!({ "ok": true, "action": "list", "people": list })),
             Err(err) => failed("PEOPLE_LIST_FAILED", err.message),

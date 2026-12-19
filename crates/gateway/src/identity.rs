@@ -17,7 +17,7 @@ use std::sync::{Arc, RwLock};
 use monoharness_protocol::{ActorId, BodyId, PrincipalLink, PrincipalLinkStatus, Time};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{GatewayConfig, IdentityConfig, PersonMappingConfig};
+use crate::config::{IdentityConfig, PersonMappingConfig};
 
 /// Domain separation prefix for canonical `per_` actor ID derivation.
 pub const ACTOR_ID_DOMAIN_PREFIX: &[u8] = b"monoharness.actor.v1";
@@ -398,14 +398,6 @@ impl IdentityResolver {
         Ok(Self {
             inner: Arc::new(RwLock::new(inner)),
         })
-    }
-
-    /// Constructs an [`IdentityResolver`] from a parsed [`GatewayConfig`].
-    pub fn from_gateway_config(
-        config: &GatewayConfig,
-        log_path: Option<PathBuf>,
-    ) -> Result<Self, IdentityError> {
-        Self::new(config.identity.clone(), &config.persons, log_path)
     }
 
     /// Reconstructs an [`IdentityResolver`] purely by replaying an append-only event stream.

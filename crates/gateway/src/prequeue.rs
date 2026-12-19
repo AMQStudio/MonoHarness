@@ -21,7 +21,7 @@ use monoharness_reason::{
 
 use crate::attachments::AttachmentStore;
 use crate::clock::{Clock, run_with_clock_timeout};
-use crate::config::{EmbedBackendKind, GatewayConfig};
+use crate::config::{EmbedBackendKind, EmbedConfig};
 use crate::logging::{DiagnosticSink, LogLevel};
 
 /// Errors constructing a pre-queue [`Embedder`] from Gateway configuration and secrets.
@@ -69,12 +69,11 @@ fn effective_gemma2_model_ver(raw: &str) -> String {
     }
 }
 
-/// Builds the configured pre-queue [`Embedder`] from [`GatewayConfig`] and [`ProviderSecrets`].
+/// Builds the configured pre-queue [`Embedder`] from `[embed]` and [`ProviderSecrets`].
 pub fn build_embedder_from_config(
-    config: &GatewayConfig,
+    e: &EmbedConfig,
     secrets: &ProviderSecrets,
 ) -> Result<Arc<dyn Embedder>, EmbedInitError> {
-    let e = &config.embed;
     match e.backend {
         EmbedBackendKind::None => Ok(Arc::new(NoneEmbedder)),
         EmbedBackendKind::Hash => Ok(Arc::new(HashEmbedder::with_model_ver(
@@ -172,16 +171,16 @@ pub fn build_embedder_from_config(
 
 /// Async-safe wrapper running `reqwest::blocking::Client` construction on `spawn_blocking`.
 pub async fn build_embedder_from_config_async(
-    config: &GatewayConfig,
+    embed: &EmbedConfig,
     secrets: &ProviderSecrets,
 ) -> Result<Arc<dyn Embedder>, EmbedInitError> {
     if matches!(
-        config.embed.backend,
+        embed.backend,
         EmbedBackendKind::None | EmbedBackendKind::Hash
     ) {
-        return build_embedder_from_config(config, secrets);
+        return build_embedder_from_config(embed, secrets);
     }
-    let cfg = config.clone();
+    let cfg = embed.clone();
     let sec = secrets.clone();
     tokio::task::spawn_blocking(move || build_embedder_from_config(&cfg, &sec))
         .await

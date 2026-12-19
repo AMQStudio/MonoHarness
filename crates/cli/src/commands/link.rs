@@ -19,12 +19,12 @@ pub(crate) fn cmd_link(
 ) -> Result<u8, String> {
     let (cfg_opt, paths) = load_paths(config_path)?;
     let cfg = cfg_opt.unwrap_or_default();
-    let resolver = open_resolver(&cfg, &paths.data_dir)?;
+    let resolver = open_resolver(&cfg.identity, &cfg.persons, &paths.data_dir)?;
     let now = SystemClock::new().now();
 
     match args.action {
         LinkSubcommand::List => {
-            let list = link_list_json(&cfg, &resolver);
+            let list = link_list_json(&cfg.persons, &resolver);
             if json_mode {
                 write_json_pretty(out, &list)?;
             } else {

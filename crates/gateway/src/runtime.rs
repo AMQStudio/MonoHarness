@@ -1237,15 +1237,16 @@ impl GatewayRuntime {
                 .data_dir
                 .as_ref()
                 .map(|d| d.join("identity_events.jsonl"));
-            let resolver = IdentityResolver::from_gateway_config(&config, log_path)
-                .map_err(|e| GatewayError::ProviderInit(e.to_string()))?;
+            let resolver =
+                IdentityResolver::new(config.identity.clone(), &config.persons, log_path)
+                    .map_err(|e| GatewayError::ProviderInit(e.to_string()))?;
             options.seams.identity = Some(Arc::new(resolver));
         }
 
         if options.seams.pre_queue_service.is_none()
             && config.embed.backend != EmbedBackendKind::None
         {
-            let embedder = build_embedder_from_config_async(&config, secrets)
+            let embedder = build_embedder_from_config_async(&config.embed, secrets)
                 .await
                 .map_err(|e| GatewayError::ProviderInit(e.to_string()))?;
             let service = Arc::new(PreQueueService::new(

@@ -8,7 +8,7 @@ use monoharness_reason::model::genai_adapter::KeyLookup;
 use monoharness_reason::model::registry::{Registry, RegistryError};
 use monoharness_reason::{ProviderSecrets, SecretString};
 
-use crate::config::GatewayConfig;
+use crate::config::RegistryConfig;
 
 fn key_value(secrets: &ProviderSecrets, provider: &str, env_name: &str) -> Option<SecretString> {
     if let Some(k) = secrets
@@ -38,10 +38,10 @@ pub fn key_lookup(secrets: &ProviderSecrets) -> KeyLookup {
 /// # Errors
 /// Any [`RegistryError`] (unknown provider, missing key env, redefined alias, ...).
 pub fn load_registry(
-    config: &GatewayConfig,
+    registry: &RegistryConfig,
     secrets: &ProviderSecrets,
 ) -> Result<Option<Registry>, RegistryError> {
-    let Some(path) = config.registry.path.as_deref() else {
+    let Some(path) = registry.path.as_deref() else {
         return Ok(None);
     };
     Registry::load(path, &|provider, env_name| {
@@ -54,7 +54,7 @@ pub fn load_registry(
 /// views (model and provider lists, reload diffs). `None` when unset or unreadable; the live
 /// provider validates strictly on load and reload.
 #[must_use]
-pub fn read_registry(config: &GatewayConfig) -> Option<Registry> {
-    let src = std::fs::read_to_string(config.registry.path.as_deref()?).ok()?;
+pub fn read_registry(registry: &RegistryConfig) -> Option<Registry> {
+    let src = std::fs::read_to_string(registry.path.as_deref()?).ok()?;
     Registry::parse(&src).ok()
 }

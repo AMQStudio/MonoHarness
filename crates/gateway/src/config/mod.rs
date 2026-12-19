@@ -879,7 +879,7 @@ impl LoadedGatewayEnv {
                 secrets_path: self.paths.secrets_path.display().to_string(),
             });
         }
-        match crate::model_registry::load_registry(&self.config, &self.secrets) {
+        match crate::model_registry::load_registry(&self.config.registry, &self.secrets) {
             Ok(Some(_)) => Ok(()),
             Ok(None) => Err(ConfigError::MissingRegistry {
                 config_path: self.paths.config_path.display().to_string(),
