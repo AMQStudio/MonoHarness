@@ -1712,3 +1712,61 @@ async fn turn_metrics_export_ndjson_since() {
     assert_eq!(anon_status, StatusCode::UNAUTHORIZED);
     drop(env.rt);
 }
+
+/// Audit G12: when no prebuilt release exists, install must not silently fall back to cloning
+/// the repository and building it (which runs its build scripts). The owner opts in with
+/// `from_source: true`; without it the 404 comes back with that hint.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[allow(unsafe_code)]
+async fn plugin_install_without_a_release_never_builds_from_source() {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let requests: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let seen = Arc::clone(&requests);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]);
+            seen.lock()
+                .unwrap()
+                .push(head.lines().next().unwrap_or_default().to_owned());
+            let _ = stream.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    let src_dir = tempfile::tempdir().expect("src dir");
+    // SAFETY: nextest runs each test in its own process; these variables only point the
+    // marketplace at the local 404 server above.
+    unsafe {
+        std::env::set_var("MONO_PLUGIN_GITHUB_API_BASE", &base);
+        std::env::set_var("MONO_PLUGIN_GITHUB_DOWNLOAD_BASE", &base);
+        std::env::set_var("MONO_PLUGIN_GIT_BASE_URL", &base);
+        std::env::set_var("MONO_PLUGIN_SRC_DIR", src_dir.path());
+    }
+
+    let env = boot().await;
+    let r = json_req(
+        "POST",
+        "/api/plugins/install",
+        &json!({ "repo": "someone/mono-sample" }),
+        &env,
+        true,
+    );
+    let (status, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(
+        body.contains("from_source"),
+        "the 404 names the opt-in: {body}"
+    );
+    let requests = requests.lock().unwrap().clone();
+    assert!(
+        requests.iter().all(|line| !line.contains(".git")),
+        "no clone may be attempted without from_source: {requests:?}"
+    );
+    drop(env.rt);
+}

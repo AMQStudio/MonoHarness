@@ -1428,21 +1428,9 @@ export const api = {
       mockPlugins.push({ id: body.id ?? body.repo ?? "plugin-custom", name: body.id ?? body.repo ?? "Custom plugin", status: "stopped", enabled: true });
       return;
     }
-    try {
-      await request("/api/plugins/install", post(body));
-    } catch (e) {
-      const status = (e as { status?: number } | null)?.status;
-      const msg = e instanceof Error ? e.message : "";
-      if (
-        body.from_source === undefined &&
-        Boolean(body.repo || body.id) &&
-        (status === 404 || /404|not found|no release|asset/i.test(msg))
-      ) {
-        await request("/api/plugins/install", post({ ...body, from_source: true }));
-        return;
-      }
-      throw e;
-    }
+    // Building from source runs the plugin's own build scripts, so it is never a silent retry:
+    // a missing prebuilt release surfaces as an error and the owner opts in with from_source.
+    await request("/api/plugins/install", post(body));
   },
   async pluginAction(id: string, action: "start" | "stop" | "restart" | "enable" | "disable", soulId?: string): Promise<void> {
     if (isMockApi()) {
