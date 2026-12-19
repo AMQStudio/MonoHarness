@@ -2932,3 +2932,66 @@ async fn boot_token_signs_in_only_once() {
     }
     drop(env.rt);
 }
+
+/// Files the app serves from its own origin are untrusted content: an uploaded SVG (which can
+/// carry script) or any workspace file opened as a document must run sandboxed, not with the
+/// owner's session. Before, only workspace files typed html/svg were sandboxed and uploads
+/// never were.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn served_uploads_and_workspace_files_are_sandboxed() {
+    let env = boot().await;
+    let boundary = "XSVGBOUNDARY";
+    let payload = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"chart.svg\"\r\nContent-Type: image/svg+xml\r\n\r\n<svg xmlns=\"http://www.w3.org/2000/svg\"><script>fetch('/api/auth/state')</script></svg>\r\n--{boundary}--\r\n"
+    );
+    let r = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/attachments")
+        .header("host", "127.0.0.1:4173")
+        .header("cookie", &env.cookie)
+        .header("x-mono-csrf", &env.csrf)
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(payload))
+        .expect("request");
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let uploaded: Value = serde_json::from_str(&body).expect("upload json");
+    let handle = uploaded["handle"].as_str().expect("handle").to_owned();
+
+    let csp_of = |headers: &HeaderMap| {
+        headers
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok())
+            .map(ToOwned::to_owned)
+    };
+    let r = json_req(
+        "GET",
+        &format!("/api/attachments/{handle}"),
+        &json!({}),
+        &env,
+        false,
+    );
+    let (status, headers, _) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(csp_of(&headers).as_deref(), Some("sandbox"), "uploaded SVG");
+
+    register_fake_workspace_body(Arc::clone(&env.state.owner));
+    let r = json_req(
+        "GET",
+        "/api/workspace/file?path=videos%2Fdemo.mp4",
+        &json!({}),
+        &env,
+        false,
+    );
+    let (status, headers, _) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        csp_of(&headers).as_deref(),
+        Some("sandbox"),
+        "workspace file"
+    );
+    drop(env.rt);
+}
