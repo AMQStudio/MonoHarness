@@ -711,6 +711,17 @@ pub struct GatewayConfig {
     pub registry: RegistryConfig,
 }
 
+/// The config sections the valve policy, its snapshot and the command context are built from.
+#[derive(Debug, Clone, Copy)]
+pub struct PolicySections<'a> {
+    pub valve: &'a ValveSectionConfig,
+    pub rbac: &'a Option<RbacConfig>,
+    pub persons: &'a [PersonMappingConfig],
+    pub soul: &'a SoulConfig,
+    /// `[model] daily_token_budget`.
+    pub daily_token_budget: u64,
+}
+
 impl Default for GatewayConfig {
     fn default() -> Self {
         Self {
@@ -734,6 +745,18 @@ impl Default for GatewayConfig {
 }
 
 impl GatewayConfig {
+    /// The sections the valve policy and the command context read.
+    #[must_use]
+    pub fn policy_sections(&self) -> PolicySections<'_> {
+        PolicySections {
+            valve: &self.valve,
+            rbac: &self.rbac,
+            persons: &self.persons,
+            soul: &self.soul,
+            daily_token_budget: self.model.daily_token_budget,
+        }
+    }
+
     /// Projects non-secret `GatewayConfig` fields into a canonical JSON tree keyed by
     /// `monoharness.toml` dotted paths (used by generic schema default extraction,
     /// `restart_required_keys` diffing, concierge inspection, and TUI value lookup).

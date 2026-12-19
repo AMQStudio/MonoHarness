@@ -13,8 +13,9 @@ use monoharness_core::{
 use monoharness_gateway::{
     AdminClient, AdminServer, BodyTransportConfig, Clock, DoorController, FirstOutcome,
     GatewayConfig, GatewayHandle, GatewayOwner, GatewayRuntime, LockError, OwnerMode, OwnerParams,
-    PluginConfig, PluginEnvContext, PluginKind, PluginState, PluginSupervisor, RestartPolicy,
-    RunLog, RunLogLevel, SystemClock, VirtualClock, acquire_data_dir_lock, acquire_plugin_lock,
+    PluginConfig, PluginEnvContext, PluginKind, PluginState, PluginSupervisor, PolicySections,
+    RestartPolicy, RunLog, RunLogLevel, SystemClock, VirtualClock, acquire_data_dir_lock,
+    acquire_plugin_lock,
 };
 use monoharness_protocol::{
     Action, ActorId, Audience, CURRENT_PROTOCOL_VERSION, OpaquePayload, Percept, PlaceId, Time,
@@ -747,7 +748,7 @@ impl Doors for ReloadProbe {
 }
 
 impl DoorController for ReloadProbe {
-    fn reload_valve(&mut self, config: &GatewayConfig) -> bool {
+    fn reload_valve(&mut self, config: PolicySections<'_>) -> bool {
         self.modes.lock().unwrap().push(config.valve.mode.clone());
         true
     }

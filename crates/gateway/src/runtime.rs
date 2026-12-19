@@ -1327,7 +1327,7 @@ impl GatewayRuntime {
         let (control_tx, control_rx) = mpsc::channel(DEFAULT_BOUNDED_QUEUE_CAP);
         router.set_control_tx(control_tx.clone());
         router.set_command_context(crate::percept_commands::CommandContext::from_config(
-            &config,
+            config.policy_sections(),
         ));
         let promises_snapshot: Arc<Mutex<Vec<PromiseListItem>>> = Arc::new(Mutex::new(Vec::new()));
         router.set_command_runtime(crate::waist2::CommandRuntimeHandles {
@@ -2323,7 +2323,7 @@ impl<D: DoorController> DoorController for DoorsSlot<D> {
             DoorsSlot::Extra(d) => d.take_pending_approval_events(),
         }
     }
-    fn reload_valve(&mut self, config: &crate::config::GatewayConfig) -> bool {
+    fn reload_valve(&mut self, config: crate::config::PolicySections<'_>) -> bool {
         match self {
             DoorsSlot::Global(d) => d.reload_valve(config),
             DoorsSlot::Extra(d) => d.reload_valve(config),
@@ -3036,10 +3036,11 @@ async fn ensure_soul_bundle<S: Store>(
     }
     // Policy-bundle verification block_on()s a solver runtime internally, so
     // construction must run on a blocking thread (same pattern as cli/common.rs).
-    let owner_actor = crate::governance::owner_actor_from_cfg(Some(&eff_cfg));
-    let mut snapshot = crate::governance::build_valve_snapshot(&eff_cfg, &owner_actor, args.now);
+    let owner_actor = crate::governance::owner_actor_from_cfg(Some(eff_cfg.policy_sections()));
+    let mut snapshot =
+        crate::governance::build_valve_snapshot(eff_cfg.policy_sections(), &owner_actor, args.now);
     snapshot.known_actors.insert(ActorId::new(target));
-    let valve_cfg = crate::governance::build_valve_config(&eff_cfg);
+    let valve_cfg = crate::governance::build_valve_config(eff_cfg.policy_sections());
     let valve = tokio::task::spawn_blocking(move || {
         monoharness_valve::Valve::with_default_policies(valve_cfg, snapshot)
     })
@@ -3478,10 +3479,10 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             false
         }
         ControlCommand::ReloadValve { config, reply } => {
-            let mut applied = ctx.doors.reload_valve(&config);
+            let mut applied = ctx.doors.reload_valve(config.policy_sections());
             ctx.soul_language = config.soul.language.clone();
             ctx.model_exec.reload_render_config(&config);
-            ctx.router.apply_config(&config);
+            ctx.router.apply_config(config.policy_sections());
             ctx.base_config = *config.clone();
             ctx.plugin_configs = config.plugins.clone();
             ctx.plugin_rbac_enabled = config.rbac.is_some();
@@ -3504,7 +3505,7 @@ async fn handle_control_routed<S: Store, D: DoorController>(
                             &eff_cfg.soul.timezone,
                             Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
                         );
-                        applied |= doors.reload_valve(&eff_cfg);
+                        applied |= doors.reload_valve(eff_cfg.policy_sections());
                         ctx.model_exec.set_soul_render_config(sid, &eff_cfg);
                         ctx.soul_languages
                             .insert(sid.clone(), eff_cfg.soul.language.clone());
@@ -4167,10 +4168,10 @@ fn handle_control_command<S: Store, D: DoorController>(
             false
         }
         ControlCommand::ReloadValve { config, reply } => {
-            let applied = ctx.doors.reload_valve(&config);
+            let applied = ctx.doors.reload_valve(config.policy_sections());
             ctx.soul_language = config.soul.language.clone();
             ctx.model_exec.reload_render_config(&config);
-            ctx.router.apply_config(&config);
+            ctx.router.apply_config(config.policy_sections());
             ctx.base_config = *config;
             let _ = reply.send(applied);
             false

@@ -218,7 +218,7 @@ pub(crate) fn cmd_inspector(
 ) -> Result<u8, String> {
     let (cfg_opt, paths) = load_paths(config_path)?;
     let cfg = cfg_opt.unwrap_or_default();
-    let report = policy_report(&cfg)?;
+    let report = policy_report(cfg.policy_sections())?;
 
     let mut trace_events = Vec::new();
     if paths.data_dir.exists()

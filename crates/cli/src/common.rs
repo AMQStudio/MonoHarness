@@ -204,9 +204,13 @@ where
     D: DoorController + 'static,
     F: FnOnce(ValveDoorController) -> D,
 {
-    let owner_actor = owner_actor_from_cfg(Some(&loaded.config));
-    let valve_cfg = build_valve_config(&loaded.config);
-    let mut snapshot = build_valve_snapshot(&loaded.config, &owner_actor, SystemClock::new().now());
+    let owner_actor = owner_actor_from_cfg(Some(loaded.config.policy_sections()));
+    let valve_cfg = build_valve_config(loaded.config.policy_sections());
+    let mut snapshot = build_valve_snapshot(
+        loaded.config.policy_sections(),
+        &owner_actor,
+        SystemClock::new().now(),
+    );
     let tz = loaded.config.soul.timezone.trim();
     for actor in params.known_actors {
         if !tz.is_empty() {

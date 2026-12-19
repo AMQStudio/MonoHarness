@@ -676,9 +676,9 @@ impl BodyRouter {
 
     /// Applies an edited configuration live: `[[person]]` account mappings (identity) and the
     /// command facts (owner, RBAC, guest access).
-    pub fn apply_config(&self, config: &crate::config::GatewayConfig) {
+    pub fn apply_config(&self, config: crate::config::PolicySections<'_>) {
         if let Some(identity) = &self.seams.identity {
-            identity.reload_persons(&config.persons);
+            identity.reload_persons(config.persons);
         }
         self.set_command_context(CommandContext::from_config(config));
     }

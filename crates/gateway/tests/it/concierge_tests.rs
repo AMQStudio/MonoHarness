@@ -333,8 +333,8 @@ impl ConciergeHarness {
         let now = clock.now();
         let owner_actor = ActorId::new(OWNER_ID);
         let mac_key = default_test_approval_mac_key();
-        let valve_cfg = build_valve_config(&cfg);
-        let mut snap = build_valve_snapshot(&cfg, &owner_actor, now);
+        let valve_cfg = build_valve_config(cfg.policy_sections());
+        let mut snap = build_valve_snapshot(cfg.policy_sections(), &owner_actor, now);
         snap.known_actors.insert(ActorId::new("soul"));
         snap.known_actors.insert(ActorId::new(ADMIN_ID));
         let mut valve =

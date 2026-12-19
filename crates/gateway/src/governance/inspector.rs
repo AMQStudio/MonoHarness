@@ -3,7 +3,7 @@
 use monoharness_valve::{DEFAULT_CEDAR_POLICIES, PolicyBundle, SymccProofReport, ValveReasonTag};
 use serde::Serialize;
 
-use crate::config::{GatewayConfig, ValveRuleToggles};
+use crate::config::{PolicySections, ValveRuleToggles};
 
 use super::approvals::build_valve_config;
 
@@ -98,7 +98,7 @@ pub struct RbacSummary {
 ///
 /// # Errors
 /// Returns the policy-verification error text.
-pub fn policy_report(cfg: &GatewayConfig) -> Result<PolicyReport, String> {
+pub fn policy_report(cfg: PolicySections<'_>) -> Result<PolicyReport, String> {
     let valve_cfg = build_valve_config(cfg);
     // The SMT proof of the default bundle is expensive and independent of the config: compute
     // it once per process. (`default_verified` blocks on its own runtime, so callers inside

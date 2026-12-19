@@ -335,7 +335,7 @@ pub async fn governance_call(
         }
         "policy.get" | "policy.inspect" => {
             let cfg = soul_config(owner, params)?;
-            let report = tokio::task::spawn_blocking(move || policy_report(&cfg))
+            let report = tokio::task::spawn_blocking(move || policy_report(cfg.policy_sections()))
                 .await
                 .map_err(|e| AdminError::server(format!("policy task failed: {e}")))?
                 .map_err(AdminError::server)?;

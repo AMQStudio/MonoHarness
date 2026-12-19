@@ -156,8 +156,11 @@ pub(crate) fn cmd_approvals(
 ) -> Result<u8, String> {
     let sub = args.action.unwrap_or(ApprovalsSubcommand::List);
     let (cfg, paths) = load_paths(config_path)?;
-    let owner_actor = owner_actor_from_cfg(cfg.as_ref());
-    let valve_cfg = cfg.as_ref().map(build_valve_config).unwrap_or_default();
+    let owner_actor = owner_actor_from_cfg(cfg.as_ref().map(|c| c.policy_sections()));
+    let valve_cfg = cfg
+        .as_ref()
+        .map(|c| build_valve_config(c.policy_sections()))
+        .unwrap_or_default();
     let approval_secrets =
         load_approval_secrets(Some(&paths.secrets_path), |k| std::env::var(k).ok())
             .map_err(|e| e.to_string())?;

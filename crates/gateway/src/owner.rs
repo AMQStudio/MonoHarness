@@ -552,7 +552,7 @@ impl GatewayOwner {
             cache.entries = crate::governance::pending_approvals_with_router_for_soul(
                 &events,
                 &self.owner_actor,
-                &crate::governance::build_valve_config(&cfg),
+                &crate::governance::build_valve_config(cfg.policy_sections()),
                 mac_key,
                 Some(self.handle.router()),
                 &b2p,

@@ -90,7 +90,7 @@ pub trait DoorController: Doors + Send {
     /// Hot-reloads door settings (Valve mode, chain-wake cap, budget, RBAC) from a freshly
     /// validated `config`; takes effect for the next door evaluation. Returns `true` when a
     /// Valve was reloaded.
-    fn reload_valve(&mut self, _config: &crate::config::GatewayConfig) -> bool {
+    fn reload_valve(&mut self, _config: crate::config::PolicySections<'_>) -> bool {
         false
     }
 
@@ -337,7 +337,7 @@ impl DoorController for ValveDoorController {
     fn has_live_approval_manager(&self) -> bool {
         true
     }
-    fn reload_valve(&mut self, config: &crate::config::GatewayConfig) -> bool {
+    fn reload_valve(&mut self, config: crate::config::PolicySections<'_>) -> bool {
         use monoharness_valve::ValveMode;
         let mut next = self.valve.config().clone();
         next.mode = match config.valve.mode.as_str() {
@@ -362,7 +362,7 @@ impl DoorController for ValveDoorController {
             .unwrap_or(monoharness_valve::QUIET_END_HOUR);
         next.proactive_cap_enabled = config.valve.proactive_cap;
         next.max_chain_wakes = config.valve.max_chain_wakes;
-        next.daily_token_budget = config.model.daily_token_budget;
+        next.daily_token_budget = config.daily_token_budget;
         next.rbac = config.rbac.clone();
         next.guest_access = config.valve.guest_access;
         self.valve.set_config(next);
@@ -374,7 +374,7 @@ impl DoorController for ValveDoorController {
             snap.recipient_timezones.remove(&gone);
         }
         let tz = config.soul.timezone.trim();
-        for person in &config.persons {
+        for person in config.persons {
             snap.known_actors.insert(person.actor_id.clone());
             self.config_persons.insert(person.actor_id.clone());
             if !tz.is_empty() {

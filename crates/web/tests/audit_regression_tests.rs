@@ -942,8 +942,8 @@ async fn approval_resolve_endpoint_signs_oob_and_succeeds() {
     let approval_secrets =
         load_approval_secrets(Some(&secrets_path), |_| None).expect("approval secrets");
     let mac_key = resolve_approval_mac_key(&approval_secrets);
-    let valve_cfg = build_valve_config(&cfg);
-    let mut snap = build_valve_snapshot(&cfg, &owner_actor, now);
+    let valve_cfg = build_valve_config(cfg.policy_sections());
+    let mut snap = build_valve_snapshot(cfg.policy_sections(), &owner_actor, now);
     snap.known_actors.insert(ActorId::new("soul"));
     let mut valve = tokio::task::block_in_place(|| Valve::with_default_policies(valve_cfg, snap))
         .expect("build valve");
@@ -1095,8 +1095,8 @@ async fn stale_or_expired_approvals_filtered_from_list_and_resolve() {
     let approval_secrets =
         load_approval_secrets(Some(&secrets_path), |_| None).expect("approval secrets");
     let mac_key = resolve_approval_mac_key(&approval_secrets);
-    let valve_cfg = build_valve_config(&cfg);
-    let mut snap = build_valve_snapshot(&cfg, &owner_actor, now);
+    let valve_cfg = build_valve_config(cfg.policy_sections());
+    let mut snap = build_valve_snapshot(cfg.policy_sections(), &owner_actor, now);
     snap.known_actors.insert(ActorId::new("soul"));
     let mut valve = tokio::task::block_in_place(|| Valve::with_default_policies(valve_cfg, snap))
         .expect("build valve");
