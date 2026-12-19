@@ -120,6 +120,15 @@ Model registry (`model-alias-provider-registry`):
   registry routes (genai replaces all headers when an `AuthData::RequestOverride` is used); the
   resolver now reads the per-request headers from the executing task.
 
+Config parser (`monoharness.toml`):
+
+- **Wrong-type errors read differently.** The parser now reads the file with serde, so a value of
+  the wrong type (for example `version = "1"`, `soul = 3` or `budget_guard = "yes"`) is reported
+  as `invalid TOML in '<path>'` with the line, the column and what was expected, instead of
+  `config key '<key>' has wrong type`. A config with several mistakes may now report a wrong type
+  before a bad value or an unsupported `version`. Valid configs, defaults and every other error
+  are unchanged.
+
 ### Added
 
 - **`[web] dictation`** (default `true`): admins can hide the composer microphone (browser speech recognition, no server cost). Exposed to the web as `web.dictation` in `GET /api/config`; the mic stays visible while loading or when unknown.

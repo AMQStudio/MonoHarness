@@ -3,8 +3,13 @@ missing required config key 'version'
 MissingField { key: "version" }
 
 ## version_not_integer
-config key 'version' has wrong type (expected integer)
-InvalidType { key: "version", expected: "integer" }
+invalid TOML in 'monoharness.toml': TOML parse error at line 1, column 11
+  |
+1 | version = "1"
+  |           ^^^
+invalid type: string "1", expected i64
+
+Parse { path: "monoharness.toml", detail: "TOML parse error at line 1, column 11\n  |\n1 | version = \"1\"\n  |           ^^^\ninvalid type: string \"1\", expected i64\n" }
 
 ## unsupported_version
 unsupported monoharness.toml version 2 (supported version is 1)
@@ -44,8 +49,13 @@ config key 'soul.seed' value -3 is out of valid range 0..=9223372036854775807
 OutOfRange { key: "soul.seed", value: "-3", range: "0..=9223372036854775807" }
 
 ## soul_not_table
-config key 'soul' has wrong type (expected table)
-InvalidType { key: "soul", expected: "table" }
+invalid TOML in 'monoharness.toml': TOML parse error at line 2, column 8
+  |
+2 | soul = 3
+  |        ^
+invalid type: integer `3`, expected a table
+
+Parse { path: "monoharness.toml", detail: "TOML parse error at line 2, column 8\n  |\n2 | soul = 3\n  |        ^\ninvalid type: integer `3`, expected a table\n" }
 
 ## hook_timeout_zero
 config key 'runtime.hook_timeout_ms' value 0 is out of valid range 1..=60000
@@ -104,8 +114,13 @@ config key 'valve.quiet_hours_start' value '25:00' is invalid (expected HH:MM or
 InvalidValue { key: "valve.quiet_hours_start", value: "25:00", expected: "HH:MM or hour 0..=23 (e.g. \"22:00\")" }
 
 ## valve_bool_type
-config key 'valve.budget_guard' has wrong type (expected boolean)
-InvalidType { key: "valve.budget_guard", expected: "boolean" }
+invalid TOML in 'monoharness.toml': TOML parse error at line 3, column 16
+  |
+3 | budget_guard = "yes"
+  |                ^^^^^
+invalid type: string "yes", expected a boolean
+
+Parse { path: "monoharness.toml", detail: "TOML parse error at line 3, column 16\n  |\n3 | budget_guard = \"yes\"\n  |                ^^^^^\ninvalid type: string \"yes\", expected a boolean\n" }
 
 ## bad_embed_backend
 config key 'embed.backend' value 'magic' is invalid (expected 'none', 'hash', 'embeddinggemma2_http', 'embeddinggemma2_stdio', 'embeddinggemma2_remote', or 'openai_compatible')
@@ -140,8 +155,13 @@ config key 'plugins.p.transport' value 'tcp' is invalid (expected 'stdio' or 'un
 InvalidValue { key: "plugins.p.transport", value: "tcp", expected: "'stdio' or 'unix_socket'" }
 
 ## bodies_not_array
-config key 'bodies' has wrong type (expected array of tables [[bodies]])
-InvalidType { key: "bodies", expected: "array of tables [[bodies]]" }
+invalid TOML in 'monoharness.toml': TOML parse error at line 2, column 10
+  |
+2 | bodies = 3
+  |          ^
+invalid type: integer `3`, expected a sequence
+
+Parse { path: "monoharness.toml", detail: "TOML parse error at line 2, column 10\n  |\n2 | bodies = 3\n  |          ^\ninvalid type: integer `3`, expected a sequence\n" }
 
 ## bad_role_base
 config key 'roles.r.base' value 'god' is invalid (expected 'guest', 'member', 'trusted', 'admin', or 'owner')
