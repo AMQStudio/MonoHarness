@@ -7,7 +7,7 @@ import { extractUsageResetLabel, isArtifactPresentation, isKnownEffort, mediaPre
 import { selectIsPlaceStreaming, useStore } from "../store";
 import { completedTurn, ev, frames, streamOf } from "../test-utils/turnFrames";
 import { setMonoApiClient, type MonoApiClient } from "./client";
-import type { AttachmentInfo, TurnEnvelope, UiMessage } from "../api/types";
+import type { AttachmentInfo, ToolCallInfo, TurnEnvelope, UiMessage } from "../api/types";
 import { renderWithStore, chatStoreState } from "../test-utils/render";
 
 type AnyEvent = TurnEnvelope;
@@ -138,14 +138,14 @@ describe("Wave 5 #18/#12/N4: one file card, immediate + full-path Preview", () =
       { id: "m1", kind: "document", filename: "anggaran.xlsx", path: "docs-audit3/anggaran.xlsx", presentation: "artifact" },
       { id: "m2", kind: "document", filename: "anggaran.xlsx", path: "docs-audit3/anggaran.xlsx", presentation: "artifact" },
     ],
-    tool_calls: [
-      { id: "tc-w", name: "workspace.write_binary", args: { path: "docs-audit3/anggaran.xlsx" }, result: { path: "docs-audit3/anggaran.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size_bytes: 4907 } },
-      { id: "tc-s", name: "chat.send_media", result: { path: "docs-audit3/anggaran.xlsx", filename: "anggaran.xlsx" } },
-    ],
   };
+  const xlsxToolCalls: ToolCallInfo[] = [
+    { id: "tc-w", name: "workspace.write_binary", args: { path: "docs-audit3/anggaran.xlsx" }, result: { path: "docs-audit3/anggaran.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size_bytes: 4907 } },
+    { id: "tc-s", name: "chat.send_media", result: { path: "docs-audit3/anggaran.xlsx", filename: "anggaran.xlsx" } },
+  ];
 
   it("extractReferencedWorkspaceAssets excludes chat.send_media and msg.media files", () => {
-    expect(extractReferencedWorkspaceAssets("", xlsxMessage.tool_calls, [], xlsxMessage.media)).toEqual([]);
+    expect(extractReferencedWorkspaceAssets("", xlsxToolCalls, [], xlsxMessage.media)).toEqual([]);
     expect(extractReferencedWorkspaceAssets("", [{ id: "t", name: "chat.send_media", result: { path: "docs-audit3/anggaran.xlsx" } }])).toEqual([]);
     expect(normalizeMediaPresentation("artifact")).toBe("artifact");
     expect(normalizeMediaPresentation("other")).toBeUndefined();
@@ -219,8 +219,6 @@ describe("Wave 5.1: no progress/task cards; loop status line; total-turn timer; 
       {
         id: "a1", role: "assistant", text: "Baik, saya cek dulu.", pending: true,
         phase: "tool_call", phase_tool: "web.search", started_at: started,
-        tool_calls: [{ id: "tc-web", name: "web.search", args: { query: "USD IDR" } }],
-        bg_tasks: [{ id: "bg-1", command: "fetch-rates", status: "running" }],
       },
     ]));
     useStore.setState({

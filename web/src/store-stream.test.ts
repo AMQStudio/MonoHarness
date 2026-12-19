@@ -274,8 +274,8 @@ describe("cross-session isolation", () => {
     const msgsA = stateB.messagesByPlace["web:soul:a"] ?? [];
     const asstA = msgsA.find((m) => m.role === "assistant");
     expect(asstA?.text).toContain("Once upon a time in Session A...");
-    expect(asstA?.tool_calls?.[0]?.name).toBe("workspace.read_binary");
-    expect(asstA?.reasoning).toContain("Plotting Session A chapters.");
+    expect(asstA?.parts?.find((p) => p.kind === "tool")).toMatchObject({ name: "workspace.read_binary" });
+    expect(asstA?.parts?.flatMap((p) => (p.kind === "reasoning" ? [p.text] : [])).join("\n\n")).toContain("Plotting Session A chapters.");
   });
 
   it("retry keeps committed speech and shows the retry part; the draft is not duplicated", async () => {
@@ -328,7 +328,7 @@ describe("single open stream per turn (HITL does not close the stream)", () => {
     const parked = useStore.getState().messages.find((m) => m.role === "assistant");
     expect(parked?.phase).toBe("approval_wait");
     expect(parked?.pending).toBe(false);
-    expect(parked?.reasoning).toContain("Step one.");
+    expect(parked?.parts?.flatMap((p) => (p.kind === "reasoning" ? [p.text] : [])).join("\n\n")).toContain("Step one.");
     expect(useStore.getState().streamingByPlace["web:test-place"]).toBeUndefined();
     release!();
     await send;
