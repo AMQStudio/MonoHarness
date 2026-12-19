@@ -182,15 +182,6 @@ export interface TurnQuestionItem {
 
 export type PhaseKind = "reasoning" | "tool_call" | "retry" | "waiting_model" | "waiting_for_question" | (string & {});
 
-/** One chronological step of a turn: thought → its tool calls (Wave 5 #21). */
-export interface TurnStepInfo {
-  id: string;
-  index?: number;
-  reasoning?: string;
-  text?: string;
-  tool_calls?: ToolCallInfo[];
-}
-
 export type ApprovalState = "awaiting_approval" | "approved" | "denied" | (string & {});
 
 export type PartStatus = "running" | "done" | "error" | "incomplete";
@@ -312,13 +303,6 @@ export interface UiMessage {
   preview_text?: string;
   /** Latest `turn.activity` (live only; never persisted). */
   activity?: TurnActivity;
-  /** Selector-derived views of `parts` (see `deriveMessageFields`); never written independently. */
-  reasoning?: string;
-  steps?: TurnStepInfo[];
-  tool_calls?: ToolCallInfo[];
-  bg_tasks?: BgTaskInfo[];
-  tasks?: TurnTaskInfo[];
-  questions?: TurnQuestionItem[];
   phase?: PhaseKind;
   phase_tool?: string;
   phase_attempt?: number;

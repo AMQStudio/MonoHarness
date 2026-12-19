@@ -29,7 +29,7 @@ import { InlineDiagram, SandboxedHtmlPreview } from "./InlineDiagram";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { SchedulesButton } from "./SchedulesMenu";
 import { MessageToolbar, OrderedTurnThought, SourcePills, useElapsedSeconds, useIsMobileViewport } from "./ThinkingTimeline";
-import { activeTurnTasks, changedFiles, isTurnActive, isTurnHalted, headerMode, isVisibleSpeech, segments, questionOf } from "../lib/turnParts";
+import { activeTurnTasks, changedFiles, isTurnActive, isTurnHalted, headerMode, isVisibleSpeech, segments, questionOf, toolCallsOf } from "../lib/turnParts";
 import { LinkedArtifactCard, TurnTaskCard, ActivityGroup, TurnChangesCard } from "./TurnActivity";
 import { ModelSelect } from "./ProviderBrand";
 import { useMonoApi } from "./MonoClientProvider";
@@ -1579,7 +1579,7 @@ const MessageItem: FC = memo(function MessageItem() {
   const isLast = actions.isLastAssistant(String(message.id));
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
   const assets = useMemo(
-    () => (workspaceAvailable && raw && !raw.parts ? extractReferencedWorkspaceAssets(text, raw.tool_calls, raw.attachments, raw.media) : []),
+    () => (workspaceAvailable && raw && !raw.parts ? extractReferencedWorkspaceAssets(text, undefined, raw.attachments, raw.media) : []),
     [workspaceAvailable, raw, text],
   );
   const previewBlocks = useMemo(
@@ -2789,7 +2789,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
         }
       }
       if (keys.length < 4 && !m.pending) {
-        const refs = extractReferencedWorkspaceAssets(m.text, m.tool_calls, m.attachments, m.media);
+        const refs = extractReferencedWorkspaceAssets(m.text, toolCallsOf(m.parts ?? []), m.attachments, m.media);
         for (let j = refs.length - 1; j >= 0 && keys.length < 4; j -= 1) {
           const a = refs[j];
           if (a.inlineContent && (a.ext === "HTML" || a.ext === "HTM" || a.ext === "SVG")) {
