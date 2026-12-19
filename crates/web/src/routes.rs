@@ -1452,21 +1452,30 @@ pub async fn session_patch_handler(
     ok_json(json!({ "place": place, "title": title }))
 }
 
+/// `?delete_files=1|true|yes` on `DELETE /api/sessions/{place}`.
+#[derive(serde::Deserialize)]
+pub struct SessionDeleteQuery {
+    delete_files: Option<String>,
+}
+
+/// Optional JSON body `{ "delete_files": true }` on the same route; anything else means `false`.
+#[derive(serde::Deserialize)]
+struct SessionDeleteBody {
+    #[serde(default)]
+    delete_files: bool,
+}
+
 pub async fn session_delete_handler(
     State(s): State<AppState>,
     Path(place): Path<String>,
-    Query(q): Query<Value>,
+    Query(q): Query<SessionDeleteQuery>,
     body: Bytes,
 ) -> Response {
-    let delete_files_query = q.get("delete_files").is_some_and(|v| match v {
-        Value::Bool(b) => *b,
-        Value::String(s) => matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes"),
-        _ => false,
-    });
-    let delete_files_body = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|v| v.get("delete_files").and_then(Value::as_bool))
-        .unwrap_or(false);
+    let delete_files_query = q
+        .delete_files
+        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let delete_files_body = serde_json::from_slice::<SessionDeleteBody>(&body)
+        .is_ok_and(|b| b.delete_files);
     let delete_files = delete_files_query || delete_files_body;
     let soul = soul_from_place(&place);
     if delete_files
