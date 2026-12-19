@@ -4,7 +4,6 @@
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use monoharness_gateway::{
     AdminServer, Clock, GatewayOwner, LockError, OwnerMode, OwnerParams, PluginEnvContext,
@@ -209,13 +208,12 @@ pub(crate) fn cmd_web(
         if !no_open {
             open_browser(&web.boot_url);
         }
-        let _ = Duration::from_secs(0);
         wait_for_web_shutdown().await;
         web.shutdown().await;
         supervisor.shutdown().await;
         admin.shutdown();
         runtime.shutdown().await;
-        if !matches!(owner.owner_actor().as_str(), "") {
+        if !owner.owner_actor().as_str().is_empty() {
             let _ = writeln!(err, "monoharness web shut down cleanly");
             let _ = err.flush();
         }

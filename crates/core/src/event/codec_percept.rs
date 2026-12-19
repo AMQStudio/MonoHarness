@@ -4,8 +4,6 @@
 use super::*;
 use crate::gate::{DecisionReason, DecisionTrace};
 use crate::recall::MemoryBasis;
-#[allow(unused_imports)]
-use core::fmt;
 use monoharness_protocol::{
     ActorId, CapabilityId, CapabilitySchemaHash, ChannelId, CorrelationId, DomainId, EmbeddingTag,
     EventId, FModal, ModalitySlot, OrientScore, PlaceId, TaggedEmbedding, Taint, Time,

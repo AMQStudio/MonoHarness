@@ -3,8 +3,6 @@
 /// Historical domain transition kind preserved strictly for wire tag `31` log decoding.
 use super::*;
 use crate::config::{CURRENT_CORE_CONFIG_VERSION, CoreConfig};
-#[allow(unused_imports)]
-use core::fmt;
 use monoharness_protocol::{
     ActorId, Audience, CapabilityId, DeclassToken, EventId, OwnerSigned, PlaceId, Time,
 };

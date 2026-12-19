@@ -1260,63 +1260,6 @@ impl SoulRegistry {
             .filter(|s| s.state == "registered" || s.state == "active")
     }
 
-    #[allow(dead_code)]
-    fn check_grant(
-        &self,
-        grant_id: Option<&str>,
-        bot: &str,
-        operation: &str,
-        now_ms: u64,
-    ) -> Result<Option<String>, AdminError> {
-        match grant_id {
-            None => Err(err(
-                ERR_SOUL_FORBIDDEN,
-                "grant required for bot soul management".to_owned(),
-            )),
-            Some(gid) => {
-                let g = self
-                    .grants
-                    .get(gid)
-                    .ok_or_else(|| err(ERR_GRANT_STALE, format!("unknown grant {gid}")))?;
-                if g.revoked
-                    || g.issued_by != "owner"
-                    || now_ms >= g.expires_at_ms
-                    || g.bot_soul_id != bot
-                    || !g.operations.iter().any(|o| o == operation)
-                {
-                    return Err(err(
-                        ERR_GRANT_STALE,
-                        format!("grant {gid} does not cover {operation} for {bot}"),
-                    ));
-                }
-                if operation == "create" && g.max_creates > 0 && g.creates_used >= g.max_creates {
-                    return Err(err(
-                        ERR_SOUL_BOUND,
-                        format!("grant {gid} create cap reached"),
-                    ));
-                }
-                if operation == "create" && g.rate_per_hour > 0 {
-                    let recent = self
-                        .grant_create_times
-                        .get(gid)
-                        .map(|ts| {
-                            ts.iter()
-                                .filter(|t| now_ms.saturating_sub(**t) < 3_600_000)
-                                .count()
-                        })
-                        .unwrap_or(0);
-                    if recent as u64 >= g.rate_per_hour {
-                        return Err(err(
-                            ERR_SOUL_BOUND,
-                            format!("grant {gid} create rate bound reached"),
-                        ));
-                    }
-                }
-                Ok(Some(gid.to_owned()))
-            }
-        }
-    }
-
     pub fn create_soul(
         &mut self,
         p: &Value,

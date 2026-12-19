@@ -3,8 +3,6 @@
 use super::codec_percept::{decode_tagged_embeddings_bin, encode_tagged_embeddings_bin};
 /// Historical domain transition kind preserved strictly for wire tag `31` log decoding.
 use super::*;
-#[allow(unused_imports)]
-use core::fmt;
 use monoharness_protocol::{
     ActionId, ActorId, BodyId, BodyStatus, CapabilityDescriptor, CapabilityFlags, CapabilityId,
     CapabilitySchemaHash, CatchupPolicy, ChannelId, CorrelationId, DomainId, EventId, ExpectKind,
