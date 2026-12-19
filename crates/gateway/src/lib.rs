@@ -1,8 +1,8 @@
-//! `monoharness-gateway`: single-owner async Tokio runtime bridging Waist-2 bodies,
-//! versioned configuration, isolated secrets, stateless model providers, canonical
-//! `κ(b, a)` identity linking, scope-keyed `BLAKE3` attachment custody, pre-queue
-//! `EmbeddingGemma 2` + `Tool RAG` indexing, and honest `R-47` lifecycle cues into
-//! synchronous [`monoharness_core::Core`].
+//! Single-owner async Tokio runtime around [`monoharness_core::Core`]: Waist-2 bodies, versioned
+//! config, isolated secrets, model providers, identity links, attachment custody, pre-queue index.
+//! May call `core`, `protocol`, `reason`, `store`, `valve`.
+//! Invariants: one queue, one consumer; record first, then act; knows no platform; keeps what must
+//! survive a restart as events, never in process memory; the valve runs in every door.
 
 // `deny` (not `forbid`) so the single audited pre-exec sandbox registration
 // in supervisor.rs can opt in with a local `#[allow(unsafe_code)]`.
