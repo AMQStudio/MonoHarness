@@ -103,6 +103,54 @@ pub async fn config_patch_handler(
     }
 }
 
+/// `GET /api/providers/presets`: embedded provider presets with whether each is already added.
+pub async fn providers_presets_handler(State(s): State<AppState>) -> Response {
+    ok_json(s.owner.providers_presets())
+}
+
+/// `POST /api/providers` `{preset_id, api_key?}`: add a preset provider to the
+/// registry (and store the key when given). The key is never echoed back.
+pub async fn providers_add_handler(State(s): State<AppState>, Json(body): Json<Value>) -> Response {
+    if let Some(custom) = body.get("custom") {
+        let spec: monoharness_gateway::provider_presets::CustomProvider =
+            match serde_json::from_value(custom.clone()) {
+                Ok(spec) => spec,
+                Err(_) => return err_json(StatusCode::BAD_REQUEST, "invalid_custom_provider"),
+            };
+        return match s.owner.provider_add_custom(&spec).await {
+            Ok(v) => ok_json(v),
+            Err(e) => admin_err(&e),
+        };
+    }
+    let Some(preset_id) = body.get("preset_id").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "missing_preset_id");
+    };
+    let api_key = match body.get("api_key") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(api_key)) => Some(api_key.as_str()),
+        Some(_) => return err_json(StatusCode::BAD_REQUEST, "invalid_api_key"),
+    };
+    match s.owner.provider_add_from_preset(preset_id, api_key).await {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+/// `PATCH /api/providers/{id}` `{enabled}`: switch a registry provider on or off.
+pub async fn provider_enabled_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
+        return err_json(StatusCode::BAD_REQUEST, "missing_enabled");
+    };
+    match s.owner.provider_set_enabled(&id, enabled).await {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
 /// `GET /api/providers`: the registry's providers with key state (never key material).
 pub async fn providers_list_handler(State(s): State<AppState>) -> Response {
     match s.owner.providers_list() {

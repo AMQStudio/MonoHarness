@@ -33,6 +33,7 @@ pub mod plugins;
 pub mod prequeue;
 pub mod preview;
 pub mod provider;
+pub mod provider_presets;
 pub mod readiness;
 pub mod runlog;
 pub mod runtime;
