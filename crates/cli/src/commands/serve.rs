@@ -2,11 +2,9 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use monoharness_gateway::{
-    AdminServer, Clock, GatewayOwner, LockError, OwnerMode, OwnerParams, PluginConfig,
-    PluginEnvContext, PluginKind, PluginState, PluginSupervisor, RestartPolicy, RunLog,
+    AdminServer, LockError, PluginConfig, PluginEnvContext, PluginKind, PluginState,
     acquire_data_dir_lock, load_plugin_env_secrets, resolve_plugin_boot_order,
 };
 use monoharness_protocol::{ActorId, BodyId};
@@ -16,8 +14,8 @@ use tokio::sync::oneshot;
 
 use crate::ServeArgs;
 use crate::common::{
-    BootGatewayParams, BootedGateway, boot_gateway_runtime, load_ready_gateway_env,
-    write_json_pretty,
+    BootGatewayParams, BootedGateway, boot_gateway_runtime, load_ready_gateway_env, start_owner,
+    wait_for_shutdown, write_json_pretty,
 };
 
 /// Per-plugin startup outcome reported by `monoharness serve`.
@@ -66,45 +64,6 @@ fn select_plugins(
         .filter(|p| filter.iter().any(|id| id == &p.id))
         .cloned()
         .collect())
-}
-
-async fn wait_for_shutdown(exit_after_ms: Option<u64>, shutdown_rx: Option<oneshot::Receiver<()>>) {
-    let ctrl_c = tokio::signal::ctrl_c();
-
-    #[cfg(unix)]
-    let sigterm = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut sig) => {
-                let _ = sig.recv().await;
-            }
-            Err(_) => std::future::pending::<()>().await,
-        }
-    };
-    #[cfg(not(unix))]
-    let sigterm = std::future::pending::<()>();
-
-    let timer = async move {
-        match exit_after_ms {
-            Some(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
-            None => std::future::pending::<()>().await,
-        }
-    };
-
-    let hook = async move {
-        match shutdown_rx {
-            Some(rx) => {
-                let _ = rx.await;
-            }
-            None => std::future::pending::<()>().await,
-        }
-    };
-
-    tokio::select! {
-        _ = ctrl_c => {}
-        _ = sigterm => {}
-        _ = timer => {}
-        _ = hook => {}
-    }
 }
 
 pub(crate) fn cmd_serve(
@@ -228,32 +187,16 @@ pub fn run_serve_with_provider(
         };
 
         let handle = runtime.handle();
-        let clock_dyn: Arc<dyn Clock> = clock;
-        let runlog = RunLog::new(
-            Arc::clone(&clock_dyn),
-            handle.diagnostics().clone(),
-            Some(RunLog::default_file(&store_dir)),
-        );
-        runlog.attach_diagnostics(handle.diagnostics());
-        let supervisor = PluginSupervisor::new(
-            handle.clone(),
+        let (supervisor, owner) = start_owner(
+            &handle,
+            &loaded,
             env_ctx,
-            clock_dyn,
-            runlog.clone(),
-            RestartPolicy::default(),
+            clock,
             selected_plugins.clone(),
-        );
-        let owner = Arc::new(GatewayOwner::new(OwnerParams {
-            handle: handle.clone(),
-            supervisor: supervisor.clone(),
-            runlog: runlog.clone(),
-            mode: OwnerMode::Serve,
-            config: cfg,
-            config_path: loaded.paths.config_path.clone(),
-            secrets_path: loaded.paths.secrets_path.clone(),
-            data_dir: store_dir.clone(),
+            &store_dir,
+            cfg,
             owner_actor,
-        }));
+        );
         // Serve the owner-only admin socket so a TUI can attach (and detach) at will.
         let admin = AdminServer::start(&data_dir_lock, &store_dir, Arc::clone(&owner))
             .await

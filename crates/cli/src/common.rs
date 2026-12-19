@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use monoharness_gateway::{
     Clock, CueRecorder, DiagnosticSink, DoorController, EmbedBackendKind, GatewayConfig,
-    GatewayOptions, GatewayRuntime, GatewaySeams, LoadedGatewayEnv, ResolvedPaths, SystemClock,
-    ValveDoorController, load_approval_secrets, load_or_init_gateway_env, resolve_approval_mac_key,
-    resolve_paths,
+    GatewayHandle, GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, LoadedGatewayEnv,
+    OwnerMode, OwnerParams, PluginConfig, PluginEnvContext, PluginSupervisor, ResolvedPaths,
+    RestartPolicy, RunLog, SystemClock, ValveDoorController, load_approval_secrets,
+    load_or_init_gateway_env, resolve_approval_mac_key, resolve_paths,
 };
 use monoharness_protocol::ActorId;
 use monoharness_reason::{LocalEmbedSidecar, ModelProvider};
@@ -286,4 +287,88 @@ where
         clock,
         _embed_sidecar: embed_sidecar,
     })
+}
+
+/// Starts the run log, the plugin supervisor for `plugins` and the gateway owner over a
+/// booted runtime.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start_owner(
+    handle: &GatewayHandle,
+    loaded: &LoadedGatewayEnv,
+    env_ctx: PluginEnvContext,
+    clock: Arc<dyn Clock>,
+    plugins: Vec<PluginConfig>,
+    store_dir: &Path,
+    cfg: GatewayConfig,
+    owner_actor: ActorId,
+) -> (PluginSupervisor, Arc<GatewayOwner>) {
+    let runlog = RunLog::new(
+        Arc::clone(&clock),
+        handle.diagnostics().clone(),
+        Some(RunLog::default_file(store_dir)),
+    );
+    runlog.attach_diagnostics(handle.diagnostics());
+    let supervisor = PluginSupervisor::new(
+        handle.clone(),
+        env_ctx,
+        clock,
+        runlog.clone(),
+        RestartPolicy::default(),
+        plugins,
+    );
+    let owner = Arc::new(GatewayOwner::new(OwnerParams {
+        handle: handle.clone(),
+        supervisor: supervisor.clone(),
+        runlog,
+        mode: OwnerMode::Serve,
+        config: cfg,
+        config_path: loaded.paths.config_path.clone(),
+        secrets_path: loaded.paths.secrets_path.clone(),
+        data_dir: store_dir.to_path_buf(),
+        owner_actor,
+    }));
+    (supervisor, owner)
+}
+
+/// Waits for Ctrl-C, SIGTERM, the optional `exit_after_ms` timer or the optional shutdown hook.
+pub(crate) async fn wait_for_shutdown(
+    exit_after_ms: Option<u64>,
+    shutdown_rx: Option<tokio::sync::oneshot::Receiver<()>>,
+) {
+    let ctrl_c = tokio::signal::ctrl_c();
+
+    #[cfg(unix)]
+    let sigterm = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                let _ = sig.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let sigterm = std::future::pending::<()>();
+
+    let timer = async move {
+        match exit_after_ms {
+            Some(ms) => tokio::time::sleep(std::time::Duration::from_millis(ms)).await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+
+    let hook = async move {
+        match shutdown_rx {
+            Some(rx) => {
+                let _ = rx.await;
+            }
+            None => std::future::pending::<()>().await,
+        }
+    };
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = sigterm => {}
+        _ = timer => {}
+        _ = hook => {}
+    }
 }
