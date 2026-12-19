@@ -1,6 +1,6 @@
 //! Model providers, `ContextPlan` + `[SELF_GUIDE]` prompt rendering, strict output parsing,
-//! embedders, secrets isolation, `A-14` dialogue-act gap classification, blind attachment
-//! resolution, and tool selection for MonoHarness (`monoharness-reason`).
+//! embedders, secrets isolation, dialogue-act gap classification, attachments and tool selection.
+//! May call `core`, `protocol`. Invariant: language is understood by the model, not by word lists.
 
 #![forbid(unsafe_code)]
 
