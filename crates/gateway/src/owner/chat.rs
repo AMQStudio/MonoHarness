@@ -244,8 +244,10 @@ impl GatewayOwner {
                 crate::attachments::MAX_UPLOAD_ATTACHMENT_BYTES
             )));
         }
-        let store =
-            crate::attachments::attachment_store_for_root(&self.data_dir).ok_or_else(|| {
+        let store = self
+            .handle
+            .attachment_store_for_root(&self.data_dir)
+            .ok_or_else(|| {
                 AdminError::server("attachment custody store unavailable for this data dir")
             })?;
         let now = self.handle.clock().now();
@@ -337,8 +339,10 @@ impl GatewayOwner {
         }
         let mut handles = Vec::new();
         if !attachment_handle_ids.is_empty() {
-            let store =
-                crate::attachments::attachment_store_for_root(&self.data_dir).ok_or_else(|| {
+            let store = self
+                .handle
+                .attachment_store_for_root(&self.data_dir)
+                .ok_or_else(|| {
                     AdminError::server("attachment custody store unavailable for this data dir")
                 })?;
             let guard = store.lock_unpoisoned("attachment store lock");

@@ -9,7 +9,7 @@ impl GatewayOwner {
     /// promote to permanent custody. Without a registered store this is a no-op.
     fn ingest_turn_attachments(&self, percept: &mut Percept) -> Result<(), AdminError> {
         use crate::seams::AttachmentCustodySeam;
-        let Some(store) = crate::attachments::attachment_store_for_root(&self.data_dir) else {
+        let Some(store) = self.handle.attachment_store_for_root(&self.data_dir) else {
             return Ok(());
         };
         let mut bridge =

@@ -7,9 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use monoharness_gateway::{
-    AttachmentMasterKey, AttachmentStore, GatewayOwner, attachment_store_for_root,
-};
+use monoharness_gateway::{AttachmentMasterKey, AttachmentStore, GatewayOwner};
 use serde_json::Value;
 
 pub mod artifacts;
@@ -68,11 +66,11 @@ pub struct AppState {
 impl AppState {
     /// Opens the local stores under the gateway data dir and bundles state.
     ///
-    /// Reuses the gateway-registered custody store for this data dir when one
-    /// exists (the `monoharness web` boot registers it first), so uploads are
+    /// Reuses the gateway's custody store for this data dir when its attachment
+    /// seam has one (the `monoharness web` boot wires it first), so uploads are
     /// encrypted under the persisted master key and resolvable by gateway
     /// tools (`blob/get`, promotion). Falls back to a freshly opened store
-    /// with an ephemeral master key only when no seam was registered (tests).
+    /// with an ephemeral master key only when no seam store is wired (tests).
     ///
     /// # Panics
     /// Panics only if the OS RNG is unavailable (token generation), the
@@ -85,14 +83,17 @@ impl AppState {
         data_dir: PathBuf,
         dev_proxy: Option<String>,
     ) -> Self {
-        let store = attachment_store_for_root(&data_dir).unwrap_or_else(|| {
-            let master = AttachmentMasterKey::generate_ephemeral().unwrap_or_else(|_| {
-                AttachmentMasterKey::from_secret_str("monoharness-web-ephemeral")
+        let store = owner
+            .handle()
+            .attachment_store_for_root(&data_dir)
+            .unwrap_or_else(|| {
+                let master = AttachmentMasterKey::generate_ephemeral().unwrap_or_else(|_| {
+                    AttachmentMasterKey::from_secret_str("monoharness-web-ephemeral")
+                });
+                Arc::new(Mutex::new(AttachmentStore::open(&data_dir, master).expect(
+                    "attachment custody store must open under the gateway data dir",
+                )))
             });
-            Arc::new(Mutex::new(AttachmentStore::open(&data_dir, master).expect(
-                "attachment custody store must open under the gateway data dir",
-            )))
-        });
         // Virtual in-process body declaring `chat.speak` and `chat.send_media` for `web:*`
         // places: without it Core refuses web replies when no TUI body is connected.
         web_body::register_web_body_with_attachments(Arc::clone(&owner), Some(Arc::clone(&store)));

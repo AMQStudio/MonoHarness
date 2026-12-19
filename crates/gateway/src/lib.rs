@@ -51,8 +51,8 @@ pub use admin::{
 pub use attachments::{
     AttachmentCustodyError, AttachmentMasterKey, AttachmentStore, DEFAULT_CUSTODY_TTL_MS,
     GatewayAttachmentBridge, HardForgetAttachmentReport, MAX_UPLOAD_ATTACHMENT_BYTES,
-    STAGING_TTL_MS, ScopedAttachmentBlobReader, attachment_store_for_root, open_attachment_seam,
-    sha256_hex, upload_modality_slot_for_mime,
+    STAGING_TTL_MS, ScopedAttachmentBlobReader, open_attachment_seam, sha256_hex,
+    upload_modality_slot_for_mime,
 };
 pub use capabilities::{
     CAPABILITY_CACHE_FILENAME, CapabilityCache, friendly_capability_label,
