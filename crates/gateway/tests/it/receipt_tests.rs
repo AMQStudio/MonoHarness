@@ -1,12 +1,12 @@
 //! A refusal recorded by the core consumes its action id, so the next action's terminal
 //! receipt is not a duplicate (`duplicate terminal receipt for action 'act-N'`).
 
-use crate::fixtures::{runtime_options, start_runtime};
+use crate::fixtures::{mock_config, runtime_options, start_runtime};
 use std::sync::Arc;
 use std::time::Duration;
 
 use monoharness_core::{EventDetail, NoopDoors};
-use monoharness_gateway::{DiagnosticSink, GatewayConfig, GatewayOptions, VirtualClock};
+use monoharness_gateway::{DiagnosticSink, GatewayOptions, VirtualClock};
 use monoharness_protocol::{
     ActorId, Audience, OpaquePayload, Percept, PlaceId, ReceiptOutcome, Time,
 };
@@ -48,9 +48,8 @@ fn percept(text: &str, ts: u64) -> Percept {
 
 #[tokio::test]
 async fn a_refused_action_does_not_make_the_next_receipt_a_duplicate() {
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock");
 
-    cfg.model.model = "mock".to_owned();
     cfg.runtime.action_timeout_ms = 2_000;
     cfg.runtime.burst_debounce_ms = 0;
     let secrets = ProviderSecrets::default();

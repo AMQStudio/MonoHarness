@@ -2,7 +2,7 @@
 //! whether the agent wakes, gateway slash commands answer without the model, and guests are
 //! recognised again after a restart because they are rebuilt from the event log.
 
-use crate::fixtures::{runtime_options, start_runtime};
+use crate::fixtures::{mock_config, runtime_options, start_runtime};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -91,9 +91,8 @@ fn percept(text: &str) -> Percept {
 }
 
 async fn start(rbac: &RbacConfig) -> (GatewayRuntime, GatewayHandle) {
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock");
 
-    cfg.model.model = "mock".to_owned();
     cfg.runtime.action_timeout_ms = 2_000;
     cfg.runtime.burst_debounce_ms = 0;
     cfg.rbac = Some(rbac.clone());
@@ -289,9 +288,8 @@ async fn guest_facts_are_rebuilt_from_events_after_a_restart() {
 #[tokio::test]
 async fn guest_with_agent_converse_wakes_the_agent_and_gets_a_reply() {
     let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "chat.speak"]);
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock");
 
-    cfg.model.model = "mock".to_owned();
     cfg.runtime.action_timeout_ms = 2_000;
     cfg.runtime.burst_debounce_ms = 0;
     cfg.rbac = Some(rbac.clone());
@@ -504,9 +502,8 @@ fn spawn_mock_body_with_caps(
 #[tokio::test]
 async fn guest_dm_with_28_capabilities_and_no_embed_model_wakes_and_delivers_reply() {
     let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "chat.speak"]);
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock");
 
-    cfg.model.model = "mock".to_owned();
     cfg.embed.backend = EmbedBackendKind::None;
     cfg.runtime.action_timeout_ms = 2_000;
     cfg.runtime.burst_debounce_ms = 0;
@@ -795,9 +792,8 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
     );
     cache.save(dir.path());
 
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock");
 
-    cfg.model.model = "mock".to_owned();
     cfg.plugins = vec![
         PluginConfig {
             id: "whatsapp".to_owned(),
@@ -1130,9 +1126,8 @@ alias = "mock"
 #[tokio::test]
 async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_normalized() {
     let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE]);
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock");
 
-    cfg.model.model = "mock".to_owned();
     cfg.runtime.action_timeout_ms = 2_000;
     cfg.valve.guest_access = false;
     cfg.rbac = Some(rbac.clone());
@@ -1225,9 +1220,8 @@ async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_no
 #[tokio::test]
 async fn working_cue_dispatches_chat_typing_and_tool_routes_by_capability() {
     let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "chat.*", "web.search"]);
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock");
 
-    cfg.model.model = "mock".to_owned();
     cfg.runtime.action_timeout_ms = 2_000;
     cfg.runtime.working_cue_ms = 50;
     cfg.runtime.progress_note_ms = 500;
@@ -1329,9 +1323,8 @@ async fn working_cue_dispatches_chat_typing_and_tool_routes_by_capability() {
 #[tokio::test]
 async fn model_failure_delivers_user_visible_fallback_on_external_chat_place() {
     let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "chat.speak"]);
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock");
 
-    cfg.model.model = "mock".to_owned();
     cfg.runtime.action_timeout_ms = 2_000;
     cfg.runtime.burst_debounce_ms = 0;
     cfg.rbac = Some(rbac.clone());
@@ -1386,9 +1379,8 @@ async fn direct_reply_and_typing_action_ids_are_unique_across_restarts() {
         monoharness_protocol::ActionExecuteParams,
     ) {
         let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "chat.speak"]);
-        let mut cfg = GatewayConfig::default();
+        let mut cfg = mock_config("mock");
 
-        cfg.model.model = "mock".to_owned();
         cfg.runtime.action_timeout_ms = 2_000;
         cfg.rbac = Some(rbac.clone());
 
@@ -1523,9 +1515,8 @@ async fn direct_reply_and_typing_action_ids_are_unique_across_restarts() {
 async fn people_recent_reverse_resolves_pseudonymized_whatsapp_guest() {
     let dir = tempfile::tempdir().expect("tempdir");
     let rbac = guest_rbac(&[]);
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock");
 
-    cfg.model.model = "mock".to_owned();
     cfg.runtime.burst_debounce_ms = 0;
     cfg.rbac = Some(rbac.clone());
 
@@ -1615,7 +1606,7 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
 
     let dir = tempfile::tempdir().expect("tempdir");
     let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE]);
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("mock-model");
     cfg.soul.name = "Mono".to_owned();
     cfg.soul.language = "id".to_owned();
     cfg.soul.timezone = "Asia/Jakarta".to_owned();
@@ -1623,7 +1614,6 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
     cfg.valve.guest_access = true;
     cfg.valve.quiet_hours = true;
 
-    cfg.model.model = "mock-model".to_owned();
     cfg.runtime.burst_debounce_ms = 0;
     cfg.rbac = Some(rbac.clone());
     let plugin_cfg = PluginConfig {

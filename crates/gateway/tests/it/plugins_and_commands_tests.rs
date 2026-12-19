@@ -1,14 +1,13 @@
-use crate::fixtures::{runtime_options, start_runtime};
+use crate::fixtures::{runtime_options, start_test_gateway};
 use std::sync::Arc;
 
-use monoharness_core::{CoreConfig, EventDetail, MemStore, NoopDoors};
+use monoharness_core::{CoreConfig, EventDetail, MemStore};
 use monoharness_gateway::{
     ApprovalPromptRequest, BodyTransportConfig, CAPABILITY_APPROVAL_PROMPT, Clock, CommandOutcome,
-    CommandRegistry, CommandSpec, DiagnosticSink, DoorsAdapter, GatewayConfig, GatewayOptions,
-    GatewayRuntime, GatewaySeams, IdentityResolver, IdentitySeam, LogLevel, PluginConfig,
-    PluginEnvContext, PluginKind, SecretsLoadError, ValveDoorController, VirtualClock,
-    build_plugin_env, load_plugin_env_secrets, load_provider_secrets, parse_config_str,
-    resolve_plugin_boot_order,
+    CommandRegistry, CommandSpec, GatewayOptions, GatewayRuntime, GatewaySeams, IdentityResolver,
+    IdentitySeam, LogLevel, PluginConfig, PluginEnvContext, PluginKind, SecretsLoadError,
+    ValveDoorController, VirtualClock, build_plugin_env, load_plugin_env_secrets,
+    load_provider_secrets, parse_config_str, resolve_plugin_boot_order,
 };
 use monoharness_protocol::{
     ActionExecuteParams, ActionExecuteResult, ActorId, ApprovalResolveParams,
@@ -29,37 +28,6 @@ use tokio::io::{
     AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader as TokioBufReader,
 };
 use tokio::sync::mpsc;
-
-fn test_gateway_config() -> GatewayConfig {
-    let mut cfg = GatewayConfig::default();
-
-    cfg.model.model = "mock-gpt".to_owned();
-    cfg.runtime.action_timeout_ms = 500;
-    cfg.runtime.hook_timeout_ms = 500;
-    cfg.runtime.model_timeout_ms = 5_000;
-    cfg
-}
-
-async fn start_test_gateway() -> (GatewayRuntime, Arc<VirtualClock>, DiagnosticSink) {
-    let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
-    let secrets = ProviderSecrets::default();
-    let diagnostics = DiagnosticSink::new(&secrets);
-    let rt = start_runtime(
-        test_gateway_config(),
-        &secrets,
-        DoorsAdapter(NoopDoors),
-        GatewayOptions {
-            diagnostics: diagnostics.clone(),
-            ..runtime_options(
-                &secrets,
-                clock.clone(),
-                Some(Arc::new(ScriptedModelProvider::new())),
-            )
-        },
-    )
-    .await;
-    (rt, clock, diagnostics)
-}
 
 #[test]
 fn parses_unified_plugins_roles_places_person_roles_and_legacy_bodies() {

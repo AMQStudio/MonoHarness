@@ -1,4 +1,4 @@
-use crate::fixtures::{runtime_options, start_runtime};
+use crate::fixtures::{mock_config, runtime_options, start_runtime};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -172,9 +172,8 @@ impl ModelProvider for GatedProvider {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn burst_on_same_place_records_all_percepts_and_serializes_coalesced_followup_wake() {
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("gated-mock");
 
-    cfg.model.model = "gated-mock".to_owned();
     cfg.runtime.model_timeout_ms = 10_000;
 
     let provider = Arc::new(GatedProvider::new(
@@ -343,9 +342,8 @@ async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_
     };
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("gated-mock");
 
-    cfg.model.model = "gated-mock".to_owned();
     cfg.runtime.model_timeout_ms = 10_000;
     cfg.runtime.burst_debounce_ms = 2_500;
     cfg.runtime.burst_max_wait_ms = 8_000;
@@ -588,9 +586,8 @@ async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn burst_across_different_places_or_audiences_does_not_coalesce() {
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("gated-mock");
 
-    cfg.model.model = "gated-mock".to_owned();
     cfg.runtime.model_timeout_ms = 10_000;
 
     let provider = Arc::new(GatedProvider::new(
@@ -768,9 +765,8 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
     let store_dir = tmp.path().join("store");
     let day1_ts = 100 * 86_400_000 + 10_000;
 
-    let mut cfg = GatewayConfig::default();
+    let mut cfg = mock_config("budget-mock");
 
-    cfg.model.model = "budget-mock".to_owned();
     cfg.model.daily_token_budget = 1_000;
 
     let invalid_act = json!({
