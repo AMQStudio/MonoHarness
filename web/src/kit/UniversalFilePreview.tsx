@@ -47,6 +47,12 @@ const CODE_EXTS = new Set([
   "c", "cpp", "h", "hpp", "cs", "php", "swift", "kt", "vue", "svelte", "log", "env", "ini", "conf",
 ]);
 
+const PDF_SIGNATURE = [0x25, 0x50, 0x44, 0x46]; // "%PDF"
+
+function hasPdfSignature(bytes: Uint8Array): boolean {
+  return PDF_SIGNATURE.every((byte, i) => bytes[i] === byte);
+}
+
 export function classifyPreviewKind(name: string, mime = ""): PreviewKind {
   const lowerMime = mime.toLowerCase().split(";")[0]?.trim() ?? "";
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
@@ -262,7 +268,13 @@ export function UniversalFilePreview({
       setBlobUrl(null);
       return;
     }
-    const blob = new Blob([effectiveBytes], { type: mime || "application/octet-stream" });
+    // A blob URL carries the app's origin, so a PDF preview must never become a blob the browser renders as a page.
+    if (kind === "pdf" && !hasPdfSignature(effectiveBytes)) {
+      setBlobUrl(null);
+      return;
+    }
+    const blobType = kind === "pdf" ? "application/pdf" : mime || "application/octet-stream";
+    const blob = new Blob([effectiveBytes], { type: blobType });
     const url = URL.createObjectURL(blob);
     setBlobUrl(url);
     return () => {
