@@ -5355,9 +5355,29 @@ mod tests {
         let role2 = &eff2.rbac.expect("rbac present").roles["member"];
         assert_eq!(role2.allow.len(), 2);
         assert!(role2.deny.is_empty());
-        assert!(capability_pattern_covers("chat.*", "chat.speak"));
-        assert!(capability_pattern_covers("chat.*", "chat.*"));
-        assert!(!capability_pattern_covers("chat.speak", "chat.*"));
-        assert!(!capability_pattern_covers("chat.*", "tool.shell"));
+
+        // A soul allow pattern keeps a role entry only when it covers the whole entry: a
+        // wildcard keeps itself and its narrower entries, an exact id never keeps a wildcard.
+        let narrowed = |role_allow: &[&str], soul_allow: &[&str]| {
+            let mut cfg = base.clone();
+            if let Some(rbac) = cfg.rbac.as_mut() {
+                rbac.roles.get_mut("member").expect("member").allow =
+                    role_allow.iter().map(|s| (*s).to_owned()).collect();
+            }
+            let (eff, _) = apply_soul_config_overlay(
+                &cfg,
+                "bot-a",
+                "Bot A",
+                &serde_json::json!({ "rbac": { "allow": soul_allow } }),
+            )
+            .expect("overlay");
+            eff.rbac.expect("rbac present").roles["member"]
+                .allow
+                .clone()
+        };
+        assert_eq!(narrowed(&["chat.speak"], &["chat.*"]), vec!["chat.speak"]);
+        assert_eq!(narrowed(&["chat.*"], &["chat.*"]), vec!["chat.*"]);
+        assert!(narrowed(&["chat.*"], &["chat.speak"]).is_empty());
+        assert!(narrowed(&["tool.shell"], &["chat.*"]).is_empty());
     }
 }
