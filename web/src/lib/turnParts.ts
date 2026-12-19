@@ -81,7 +81,7 @@ export function applyEnvelope(view: TurnView, env: TurnEnvelope): TurnView {
 }
 
 export function foldTurn(envs: readonly TurnEnvelope[]): TurnView {
-  return envs.reduce(applyEnvelope, emptyView());
+  return envs.reduce((view, env) => applyEnvelope(view, env), emptyView());
 }
 
 /** Live-only: extends (or creates) the in-flight draft part. The next upsert is authoritative. */

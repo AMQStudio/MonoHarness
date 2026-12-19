@@ -10,6 +10,9 @@ import { useStore } from "../store";
 import { toolStepLabel, useIsMobileViewport } from "./ThinkingTimeline";
 import { Button } from "./ui/button";
 
+/** Keyboard users must be able to focus and scroll overflowing output regions. */
+const SCROLLABLE_TAB_INDEX = 0;
+
 type StatusTone = "done" | "failed" | "stopped" | "blocked" | "pending" | "running";
 
 function statusTone(status: string | undefined): StatusTone {
@@ -454,7 +457,7 @@ export function TurnJobCard({ job }: { job: BgTaskInfo }) {
       {job.command ? <ClampedPre text={sanitizeToolText(job.command)} className="text-fg2" /> : null}
       {job.output_preview ? (
         <pre
-          tabIndex={0}
+          tabIndex={SCROLLABLE_TAB_INDEX}
           role="group"
           aria-label={t.backgroundJobOutput}
           className="thin-scroll max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md font-mono text-mutedfg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
