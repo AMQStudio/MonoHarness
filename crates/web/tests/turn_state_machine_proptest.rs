@@ -115,7 +115,9 @@ struct ActiveModel {
     user_text: String,
     rx: Receiver<TurnEnvelope>,
     received: Vec<TurnEnvelope>,
+    /// Distinct tool calls published so far: a repeated call id updates the same tool part.
     tools: usize,
+    tool_call_ids: BTreeSet<u8>,
 }
 
 impl ActiveModel {
@@ -283,7 +285,7 @@ proptest! {
                     let place = place_for(soul_idx, place_slot);
                     let (turn_id, rx) = reg.start_turn_with_prompt(soul.clone(), place.clone(), clock_ms, None, prompt.clone());
                     assert!(reg.is_running(&soul, &place));
-                    let mut model = ActiveModel { turn_id, soul_id: soul.clone(), user_text: prompt, rx, received: Vec::new(), tools: 0 };
+                    let mut model = ActiveModel { turn_id, soul_id: soul.clone(), user_text: prompt, rx, received: Vec::new(), tools: 0, tool_call_ids: BTreeSet::new() };
                     assert_fold_equivalences(&reg, &mut model);
                     active_by_key.insert((soul, place), model);
                 }
@@ -321,7 +323,9 @@ proptest! {
                             result: Some(json!({ "ok": !is_error })),
                             is_error,
                         }, clock_ms);
-                        model.tools += 1;
+                        if model.tool_call_ids.insert(tool_idx) {
+                            model.tools += 1;
+                        }
                         assert_fold_equivalences(&reg, model);
                     }
                 }
