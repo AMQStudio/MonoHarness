@@ -1,6 +1,6 @@
 import { segments } from "../lib/turnParts";
 import { ActivityGroup } from "./TurnActivity";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArtifactSplitPane, buildProjectSrcDoc } from "./ArtifactSplitPane";
@@ -21,14 +21,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
-
-function wrap(ui: React.ReactNode) {
-  return render(
-    <MotionConfig reducedMotion="user">
-      <MonoClientProvider>{ui}</MonoClientProvider>
-    </MotionConfig>,
-  );
-}
+import { renderWithStore } from "../test-utils/render";
 
 beforeEach(() => {
   localStorage.clear();
@@ -79,14 +72,12 @@ describe("Wave 3-5 WebUI features", () => {
   it("#1 & #5: drag-drop hint has proper padding inside rounded-[28px] and ThinkingTimeline renders waiting_model pill", () => {
     const sampleArt = { id: "a1", title: "Spec", kind: "markdown", content: "# Spec", current_version: 1 };
     useStore.setState({ artifacts: [sampleArt] });
-    wrap(
-      <>
-        <Chat />
-        <OrderedTurnThought
-          message={{ id: "a-wait", role: "assistant", text: "", pending: true, status: "running", started_at: new Date(Date.now() - 2000).toISOString(), phase: "waiting_model" }}
-        />
-      </>,
-    );
+    renderWithStore(<>
+      <Chat />
+      <OrderedTurnThought
+        message={{ id: "a-wait", role: "assistant", text: "", pending: true, status: "running", started_at: new Date(Date.now() - 2000).toISOString(), phase: "waiting_model" }}
+      />
+    </>);
 
     const dropzone = screen.getByTestId("chat-composer-dropzone");
     const dt = {
@@ -151,7 +142,7 @@ describe("Wave 3-5 WebUI features", () => {
     const saveCfgSpy = vi.spyOn(defaultApiClient, "savePluginConfig").mockResolvedValue();
 
     useStore.setState({ plugins: pluginsFixture, settingsOpen: true, settingsScope: "global", settingsTab: "plugins" });
-    wrap(<ScopedSettings />);
+    renderWithStore(<ScopedSettings />);
 
     // Managed plugin: ONLY Settings button
     const wsCard = await screen.findByTestId("plugin-card-workspace");
@@ -203,7 +194,7 @@ describe("Wave 3-5 WebUI features", () => {
     const patchSpy = vi.spyOn(defaultApiClient, "patchConfig").mockResolvedValue({});
     useStore.setState({ providers: providersFixture, settingsOpen: true, settingsScope: "global", settingsTab: "providers" });
 
-    const { unmount } = wrap(<ScopedSettings />);
+    const { unmount } = renderWithStore(<ScopedSettings />);
     const openrouter = await screen.findByTestId("provider-card-openrouter");
     expect(openrouter).toHaveTextContent("Key saved");
     expect(openrouter).toHaveTextContent("Key from environment");
@@ -233,7 +224,7 @@ describe("Wave 3-5 WebUI features", () => {
         { alias: "old-model", display_name: "Old Model", floating: false, retired: true, retired_message: "use gpt-4o-2024", current: false },
       ],
     });
-    wrap(<Chat />);
+    renderWithStore(<Chat />);
     fireEvent.click(screen.getByRole("button", { name: /^Model/i }));
     const listbox = await screen.findByRole("listbox", { name: /^Model/i });
     expect(within(listbox).queryByText("Old Model")).not.toBeInTheDocument();
@@ -251,7 +242,7 @@ describe("Wave 3-5 WebUI features", () => {
         return { ...realResolvedOptions.call(this), timeZone: "Asia/Jakarta" };
       });
     try {
-      const { unmount } = wrap(<TimezonePicker value="UTC" onChange={onChange} autoDetect />);
+      const { unmount } = renderWithStore(<TimezonePicker value="UTC" onChange={onChange} autoDetect />);
       expect(onChange).toHaveBeenCalledWith("Asia/Jakarta");
       fireEvent.click(screen.getByTestId("timezone-picker-trigger"));
       const search = await screen.findByTestId("timezone-search");
@@ -265,7 +256,7 @@ describe("Wave 3-5 WebUI features", () => {
     }
 
     // Mounted in NewBotModal & AppearanceTab
-    const { unmount: unmountBot } = wrap(<NewBotModal open onClose={() => undefined} />);
+    const { unmount: unmountBot } = renderWithStore(<NewBotModal open onClose={() => undefined} />);
     expect(screen.getByTestId("timezone-picker-trigger")).toBeInTheDocument();
     unmountBot();
 
@@ -277,7 +268,7 @@ describe("Wave 3-5 WebUI features", () => {
       expect(joined).not.toMatch(/MonoSaaS|WebUI|\bSaaS\b/i);
     }
 
-    wrap(<Sidebar />);
+    renderWithStore(<Sidebar />);
     expect(screen.getByRole("button", { name: "Workspace" })).toBeInTheDocument();
   });
 
@@ -329,7 +320,7 @@ describe("Wave 3-5 WebUI features", () => {
       selectedArtifact: projectArtifact,
       artifacts: [projectArtifact],
     });
-    wrap(<ArtifactSplitPane />);
+    renderWithStore(<ArtifactSplitPane />);
 
     expect(await screen.findByTestId("project-file-tree")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /game\.js/i }));
@@ -356,11 +347,9 @@ describe("Wave 3-5 WebUI features", () => {
   });
 
   it("Bug & Gap 3: the status line hides model slugs, uses the brand loader, and the finished Thought is a clean disclosure", () => {
-    const { rerender } = wrap(
-      <OrderedTurnThought
-        message={{ id: "a-run", role: "assistant", text: "", pending: true, status: "running", started_at: new Date(Date.now() - 1000).toISOString(), phase: "waiting_model", phase_detail: "meta/muse-ember-1.1:free" } as UiMessage}
-      />,
-    );
+    const { rerender } = renderWithStore(<OrderedTurnThought
+      message={{ id: "a-run", role: "assistant", text: "", pending: true, status: "running", started_at: new Date(Date.now() - 1000).toISOString(), phase: "waiting_model", phase_detail: "meta/muse-ember-1.1:free" } as UiMessage}
+    />);
     const line = screen.getByTestId("ordered-turn-status");
     expect(line).not.toHaveTextContent("meta/muse-ember-1.1:free");
     // Brandkit Mono Continuum SVG infinity ribbon instead of 4-dot carnival
@@ -382,7 +371,7 @@ describe("Wave 3-5 WebUI features", () => {
   });
 
   it("Bug & Gap 3: clicking bot row starts New Chat draft even with existing sessions", async () => {
-    wrap(<Sidebar />);
+    renderWithStore(<Sidebar />);
     expect(useStore.getState().activePlace).toBe("web:recent");
     fireEvent.click(screen.getByRole("button", { name: /^Mono/i }));
     expect(useStore.getState().activeSoulId).toBe("soul");
@@ -456,7 +445,7 @@ describe("Wave 3-5 WebUI features", () => {
     rogue.id = "dmermaid-test";
     document.body.appendChild(rogue);
 
-    wrap(<InlineDiagram kind="mermaid" code={"```mermaid\ninvalid %%% syntax\n```"} />);
+    renderWithStore(<InlineDiagram kind="mermaid" code={"```mermaid\ninvalid %%% syntax\n```"} />);
     await waitFor(() => expect(screen.getByTestId("mermaid-fallback")).toBeInTheDocument(), { timeout: 2000 });
     // Fallback renders cleanly inline without leaking bomb SVG into document.body
     expect(document.body.textContent).not.toContain("Syntax error in text");
@@ -471,12 +460,10 @@ describe("Wave 3-5 WebUI features", () => {
       current_version: 1,
     };
     useStore.setState({ artifactOpen: true, selectedArtifact: htmlArt, artifacts: [htmlArt] });
-    wrap(
-      <>
-        <InlineDiagram kind="html" code={htmlArt.content} />
-        <ArtifactSplitPane />
-      </>,
-    );
+    renderWithStore(<>
+      <InlineDiagram kind="html" code={htmlArt.content} />
+      <ArtifactSplitPane />
+    </>);
     const inlineFrame = screen.getByTestId("inline-html-iframe");
     const artifactFrame = screen.getByTestId("artifact-html-iframe");
     expect(inlineFrame.getAttribute("sandbox")).toBe("allow-scripts");
@@ -497,15 +484,13 @@ describe("Wave 3-5 WebUI features", () => {
       "```ts",
       "const partial = true;",
     ].join("\n");
-    const { container } = wrap(
-      <div className="md">
-        <MarkdownErrorBoundary fallback={trickyMd}>
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={sharedMarkdownElements}>
-            {trickyMd}
-          </ReactMarkdown>
-        </MarkdownErrorBoundary>
-      </div>,
-    );
+    const { container } = renderWithStore(<div className="md">
+      <MarkdownErrorBoundary fallback={trickyMd}>
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={sharedMarkdownElements}>
+          {trickyMd}
+        </ReactMarkdown>
+      </MarkdownErrorBoundary>
+    </div>);
     expect(container.querySelector("table")).toBeInTheDocument();
     expect(container.querySelector("a[href='https://example.com']")).toHaveAttribute("rel", "noopener noreferrer");
     expect(container.querySelector("a[href^='javascript:']")).toBeNull();
@@ -537,7 +522,7 @@ describe("Wave 3-5 WebUI features", () => {
     createArtSpy.mockRestore();
 
     // 2. Composer + menu closes when focusing/clicking into chat textarea
-    const { unmount } = wrap(<Chat />);
+    const { unmount } = renderWithStore(<Chat />);
     fireEvent.click(await screen.findByRole("button", { name: /^Add$/i }));
     expect(await screen.findByTestId("composer-plus-menu")).toBeInTheDocument();
     const textarea = screen.getByPlaceholderText(/Message/i);
@@ -569,7 +554,7 @@ describe("Wave 3-5 WebUI features", () => {
         { alias: "muse-ember-1.1", display_name: "Muse Ember 1.1 (Free)", supports_reasoning: true, efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], floating: false, retired: false, current: true },
       ],
     });
-    const chatRender = wrap(<Chat />);
+    const chatRender = renderWithStore(<Chat />);
     // Drop hint removed from composer bar
     expect(screen.queryByText(/Drop files to attach, or paste images/i)).not.toBeInTheDocument();
 
@@ -587,11 +572,9 @@ describe("Wave 3-5 WebUI features", () => {
     chatRender.unmount();
 
     // 2. Brandkit ThinkingTimeline SVG infinity ribbon + seamless shimmer
-    const tl = wrap(
-      <OrderedTurnThought
-        message={{ id: "a-run", role: "assistant", text: "", pending: true, status: "running", started_at: new Date().toISOString() }}
-      />,
-    );
+    const tl = renderWithStore(<OrderedTurnThought
+      message={{ id: "a-run", role: "assistant", text: "", pending: true, status: "running", started_at: new Date().toISOString() }}
+    />);
     const loader = screen.getByTestId("continuum-loader");
     expect(loader.querySelector("svg path")).toBeTruthy();
     expect(screen.getByTestId("ordered-turn-status").querySelector(".mono-thinking-shimmer")).toBeTruthy();
@@ -653,7 +636,7 @@ describe("Wave 3-5 WebUI features", () => {
       size_bytes: 15,
     });
     useStore.setState({ activeSoulId: "soul" });
-    const filesRender = wrap(<WorkspaceFilesPanel workspacePluginId="workspace" />);
+    const filesRender = renderWithStore(<WorkspaceFilesPanel workspacePluginId="workspace" />);
     const srcFolderBtn = await screen.findByRole("button", { name: /^src\b/i });
     // Clicking Rename on readme.md does NOT trigger row preview
     fireEvent.click(screen.getByRole("button", { name: /Rename: readme\.md/i }));

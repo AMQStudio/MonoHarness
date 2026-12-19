@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArtifactSplitPane } from "./ArtifactSplitPane";
@@ -14,14 +14,7 @@ import { RuntimeHub } from "./settings/RuntimeHub";
 import { defaultApiClient } from "./client";
 import { MAX_ATTACHMENT_BYTES, sortArtifactsPinnedFirst, sortSessionsRecentFirst } from "../lib/utils";
 import { useStore } from "../store";
-
-function wrap(ui: React.ReactNode) {
-  return render(
-    <MotionConfig reducedMotion="user">
-      <MonoClientProvider>{ui}</MonoClientProvider>
-    </MotionConfig>,
-  );
-}
+import { renderWithStore } from "../test-utils/render";
 
 beforeEach(() => {
   localStorage.clear();
@@ -78,7 +71,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     const spy = vi.spyOn(defaultApiClient, "listMessages").mockImplementation(
       () => new Promise((r) => { resolveMessages = r; }),
     );
-    wrap(<Chat />);
+    renderWithStore(<Chat />);
     const switchPromise = useStore.getState().selectSession("web:old", "soul");
     expect(await screen.findByTestId("chat-loading-skeleton")).toBeInTheDocument();
     expect(screen.queryByText("Help me plan my day")).not.toBeInTheDocument();
@@ -94,7 +87,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       activity: { kind: "retrying", label_key: "activity.retrying", since_ms: now - 4000, last_event_ms: now },
       extra: { started_at: new Date(now - 4000).toISOString() },
     });
-    const { rerender } = wrap(<OrderedTurnThought message={retryMsg} />);
+    const { rerender } = renderWithStore(<OrderedTurnThought message={retryMsg} />);
     expect(screen.getByTestId("continuum-loader")).toBeInTheDocument();
     const retryBar = screen.getByTestId("ordered-turn-status");
     expect(retryBar).toHaveTextContent(/Retrying \(#2\)…/);
@@ -119,7 +112,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
 
   it("A4-b: Delete chat uses a modal dialog with scheduled-task notice and delete-files checkbox", async () => {
     const spy = vi.spyOn(defaultApiClient, "deleteSession").mockResolvedValueOnce(undefined);
-    wrap(<Sidebar />);
+    renderWithStore(<Sidebar />);
     const row = screen.getByText("Recent thread").closest("div") as HTMLElement;
     fireEvent.contextMenu(row, { clientX: 80, clientY: 80 });
     const menu = await screen.findByTestId("sidebar-context-menu");
@@ -140,7 +133,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       soul_id: "sushi",
       title: "New chat",
     });
-    wrap(<Sidebar />);
+    renderWithStore(<Sidebar />);
     fireEvent.click(screen.getByRole("button", { name: /New chat with this assistant: Sushi/i }));
     expect(createSpy).not.toHaveBeenCalled();
     expect(useStore.getState().activeSoulId).toBe("sushi");
@@ -148,7 +141,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
   });
 
   it("A8: InlineDiagram renders sandboxed HTML iframe inline with strict CSP and no allow-same-origin", () => {
-    wrap(<InlineDiagram kind="html" code="<!doctype html><html><body><h1>Chart</h1></body></html>" />);
+    renderWithStore(<InlineDiagram kind="html" code="<!doctype html><html><body><h1>Chart</h1></body></html>" />);
     const frame = screen.getByTestId("inline-html-iframe");
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
@@ -178,7 +171,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       selectedArtifact: null,
       artifacts: sortArtifactsPinnedFirst(initialArtifacts),
     });
-    wrap(<ArtifactSplitPane />);
+    renderWithStore(<ArtifactSplitPane />);
     await screen.findByText("Pinned Spec");
     const listText = document.body.textContent ?? "";
     expect(listText.indexOf("Pinned Spec")).toBeLessThan(listText.indexOf("Auto Notes"));
@@ -207,13 +200,13 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       processingPlaces: { "web:recent": true },
       promiseAlertsByPlace: { "web:old": true },
     });
-    wrap(<Sidebar />);
+    renderWithStore(<Sidebar />);
     expect(screen.getByLabelText("Processing in background")).toBeInTheDocument();
     expect(screen.getByLabelText("Scheduled update")).toBeInTheDocument();
   });
 
   it("B2 & B3: Effort dropdown shows descriptions without icons filtered by model; Approval mode shows icons + descriptions", async () => {
-    wrap(<Chat />);
+    renderWithStore(<Chat />);
     const effortBtn = screen.getByRole("button", { name: /Thinking depth/i });
     fireEvent.click(effortBtn);
     const effortMenu = await screen.findByRole("menu", { name: /Thinking depth/i });
@@ -228,7 +221,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
 
   it("B4: collapsed sidebar shows only Mono logo and expand chevron (hides footerSlot and P profile button)", () => {
     useStore.setState({ sidebarCollapsed: true });
-    wrap(<Sidebar footerSlot={<div data-testid="consumer-footer">Operator</div>} />);
+    renderWithStore(<Sidebar footerSlot={<div data-testid="consumer-footer">Operator</div>} />);
     expect(screen.getByRole("button", { name: /Expand sidebar/i })).toBeInTheDocument();
     expect(screen.queryByTestId("consumer-footer")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Owner profile/i })).not.toBeInTheDocument();
@@ -242,7 +235,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     const listed = await defaultApiClient.listModels();
     vi.spyOn(defaultApiClient, "listModels").mockResolvedValue([...listed, glm53]);
     useStore.setState({ settingsOpen: true, settingsScope: "soul", settingsTab: "soul" });
-    const { unmount } = wrap(<ScopedSettings />);
+    const { unmount } = renderWithStore(<ScopedSettings />);
     const stats = await screen.findByTestId("soul-memory-stats");
     expect(stats).toHaveTextContent("128 events");
     expect(stats).toHaveTextContent("42 facts");
@@ -258,14 +251,14 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     expect(saveSpy.mock.calls[0]?.[0]).toEqual({ model: { alias: "glm-5.3" } });
     unmount();
 
-    wrap(<RuntimeHub />);
+    renderWithStore(<RuntimeHub />);
     fireEvent.click(await screen.findByRole("tab", { name: /Update checker/i }));
     const ver = await screen.findByText("v0.1.0");
     expect(ver.querySelector("svg")?.getAttribute("class")).toContain("text-fg");
   });
 
   it("B9: non-Mono bot without avatar renders deterministic GitHub-style identicon SVG", () => {
-    wrap(<BotAvatar soul={{ id: "sushi", name: "Sushi", is_default: false }} size={32} />);
+    renderWithStore(<BotAvatar soul={{ id: "sushi", name: "Sushi", is_default: false }} size={32} />);
     const svg = screen.getByTestId("bot-identicon");
     expect(svg.querySelectorAll("rect").length).toBeGreaterThan(0);
   });
@@ -286,7 +279,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       return { handle: "att:web:ok", filename: "doc.pptx", mime_type: "application/vnd.ms-powerpoint", size_bytes: 100, kind: "file" };
     });
 
-    wrap(<Chat />);
+    renderWithStore(<Chat />);
     const smallFile = new File(["ok"], "doc.pptx", { type: "application/vnd.ms-powerpoint" });
     useStore.getState().addPendingFiles([smallFile]);
     const retryBtn = await screen.findByRole("button", { name: /^Retry$/i });
@@ -329,12 +322,10 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       pendingArtifactRefs: [],
     });
 
-    wrap(
-      <>
-        <Chat />
-        <ArtifactSplitPane />
-      </>,
-    );
+    renderWithStore(<>
+      <Chat />
+      <ArtifactSplitPane />
+    </>);
 
     const row = await screen.findByTestId("artifact-row-art-drag-1");
     const storeMap = new Map<string, string>();
@@ -384,7 +375,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
         { id: "a2", role: "assistant", text: "Streaming...", pending: true },
       ],
     });
-    wrap(<Chat />);
+    renderWithStore(<Chat />);
     const toolbars = screen.getAllByTestId("message-toolbar");
     expect(toolbars).toHaveLength(1);
     expect(within(toolbars[0]).getAllByRole("button", { name: /Copy/i })).toHaveLength(1);
@@ -405,7 +396,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
         },
       ],
     });
-    wrap(<Chat />);
+    renderWithStore(<Chat />);
     expect(screen.queryByTestId("global-approval-banner")).toBeNull();
     const bar = await screen.findByTestId("composer-approval-bar");
     expect(bar).toHaveTextContent("Sushi");
@@ -422,7 +413,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       ],
       rbac: { roles: ["owner", "guest"], fallback_role: "guest" },
     });
-    wrap(<RuntimeHub />);
+    renderWithStore(<RuntimeHub />);
     fireEvent.click(screen.getByRole("tab", { name: /Safety rules/i }));
     expect(await screen.findByText(/Cedar · enforcing/i)).toBeInTheDocument();
     expect(screen.getByText("default_cedar_rule_01_permit")).toBeInTheDocument();
