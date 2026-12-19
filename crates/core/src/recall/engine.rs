@@ -191,6 +191,44 @@ pub fn partition_recalled_and_cited(
     (recalled_only, cited_from_recalled)
 }
 
+/// The best `limit` BM25 text candidates the query's scope may see. `fetch(n)` returns the
+/// store's best `n` matches; hidden matches never use up the limit, so the result does not depend
+/// on items the asker may not see. The fetch widens until `limit` visible hits are found or the
+/// store has no more matches.
+fn visible_text_hits<S: Store>(
+    store: &S,
+    state: &CoreState,
+    query: &RecallQuery,
+    now_ms: Time,
+    limit: usize,
+    fetch: impl Fn(usize) -> Result<Vec<(EventId, f64)>, crate::StoreError>,
+) -> Result<Vec<(EventId, f64)>, CoreError> {
+    let mut want = limit;
+    loop {
+        let hits = fetch(want)?;
+        let exhausted = hits.len() < want;
+        let mut visible = Vec::with_capacity(limit);
+        for (eid, score) in hits {
+            let seen = resolve_memory_entry(store, state, eid)?.is_some_and(|entry| {
+                !entry.erased
+                    && query
+                        .visible_scope
+                        .allows(&entry.audience, Some(entry.event_id), now_ms)
+            });
+            if seen {
+                visible.push((eid, score));
+                if visible.len() == limit {
+                    return Ok(visible);
+                }
+            }
+        }
+        if exhausted || want == usize::MAX {
+            return Ok(visible);
+        }
+        want = want.saturating_mul(4);
+    }
+}
+
 /// Executes hybrid memory recall strictly through the [`Store`] port and `CoreState` projections,
 /// enforcing pre-Step-5 `VisibleScope` projection BEFORE FOK, ranking, top-k, or use recording.
 pub fn run_recall<S: Store>(
@@ -279,7 +317,9 @@ pub fn run_recall<S: Store>(
             }
         });
     if let Some(ref q_text) = explicit_query_str {
-        let text_hits = store.candidates_by_query_text(q_text, query.query_event_id, text_limit)?;
+        let text_hits = visible_text_hits(store, state, query, now_ms, text_limit, |want| {
+            store.candidates_by_query_text(q_text, query.query_event_id, want)
+        })?;
         for (eid, bm25_score) in text_hits {
             if Some(eid) == query.query_event_id {
                 continue;
@@ -293,8 +333,9 @@ pub fn run_recall<S: Store>(
             }
         }
     } else if let Some(q_id) = query.query_event_id {
-        let text_hits =
-            store.candidates_by_text_partitioned_scored(q_id, active_tag, text_limit)?;
+        let text_hits = visible_text_hits(store, state, query, now_ms, text_limit, |want| {
+            store.candidates_by_text_partitioned_scored(q_id, active_tag, want)
+        })?;
         for (eid, bm25_score) in text_hits {
             if eid != q_id {
                 candidate_ids.insert(eid);
@@ -1383,6 +1424,59 @@ mod tests {
             res.recalled_event_ids,
             vec![EventId::new(2), EventId::new(1)],
             "BM25+vector dual-match must outrank slightly higher vector-only match, and private #3 must be excluded"
+        );
+    }
+
+    /// Text candidates are filtered by visibility before the top-k cut: items another audience
+    /// owns must not fill the BM25 slots and push a visible match out (recall results must not
+    /// depend on data the asker may not see).
+    #[test]
+    fn hidden_text_matches_do_not_crowd_out_a_visible_match() {
+        let mut store = MemStore::new();
+        let mut state = CoreState::new();
+        let aud = Audience::new([ActorId::new("alice"), ActorId::new("soul")]);
+        let priv_aud = Audience::new([ActorId::new("bob_private"), ActorId::new("soul")]);
+        let mut items: Vec<(&str, &Audience)> =
+            vec![("ceramic pottery kiln glaze private note", &priv_aud); 6];
+        items.push(("ceramic class on tuesday", &aud));
+
+        let mut visible_id = None;
+        for (idx, (text, item_aud)) in items.into_iter().enumerate() {
+            let ts = Time::from_millis(1_000 + idx as u64);
+            let rec = EventRecord::new_root(
+                EventKind::Percept,
+                ts,
+                ActorId::new("alice"),
+                PlaceId::new("room:main"),
+                item_aud.clone(),
+                OriginActor::new(ActorId::new("alice")),
+                Taint::Trusted,
+                Default::default(),
+                monoharness_protocol::OpaquePayload::from_bytes(text.as_bytes()),
+                Vec::new(),
+                None,
+            );
+            let eid = store.append(rec).unwrap();
+            if item_aud == &aud {
+                visible_id = Some(eid);
+            }
+            let mut entry = make_entry(eid.as_u64(), &["alice", "soul"], 0.0);
+            entry.audience = item_aud.clone();
+            entry.embeddings = Vec::new();
+            state.upsert_memory_entry(entry);
+        }
+
+        let mut q = RecallQuery::new(VisibleScope::new(aud, Some(PlaceId::new("room:main"))));
+        q.query_text = Some("ceramic pottery kiln".to_owned());
+        let cfg = CoreConfig {
+            recall_text_top_k: 3,
+            ..CoreConfig::default()
+        };
+        let res = run_recall(&store, &state, &q, Time::from_millis(5_000), &cfg).unwrap();
+        assert_eq!(
+            res.recalled_event_ids,
+            vec![visible_id.expect("visible item")],
+            "the visible match must be recalled even when hidden items match better"
         );
     }
 }
