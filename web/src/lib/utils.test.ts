@@ -16,21 +16,21 @@ describe("platform shortcut hints", () => {
 });
 
 describe("effortOptionsForModel", () => {
-  it("returns ONLY advertised supported_efforts canonicalized without adding off/extra levels", () => {
+  it("returns ONLY advertised efforts canonicalized without adding off/extra levels", () => {
     expect(
-      effortOptionsForModel({ supported_efforts: ["LOW", "Extra High", "max", "low"] }, "low"),
+      effortOptionsForModel({ efforts: ["LOW", "Extra High", "max", "low"] }, "low"),
     ).toEqual(["low", "xhigh", "max"]);
     expect(
-      effortOptionsForModel({ supports_reasoning: true, supported_efforts: ["off", "low", "medium", "high"] }, "medium"),
+      effortOptionsForModel({ supports_reasoning: true, efforts: ["off", "low", "medium", "high"] }, "medium"),
     ).toEqual(["off", "low", "medium", "high"]);
   });
 
   it("returns empty array when supports_reasoning is false even if current is set", () => {
     expect(effortOptionsForModel({ supports_reasoning: false }, "medium")).toEqual([]);
-    expect(effortOptionsForModel({ supports_reasoning: false, supported_efforts: ["low"] }, "xhigh")).toEqual([]);
+    expect(effortOptionsForModel({ supports_reasoning: false, efforts: ["low"] }, "xhigh")).toEqual([]);
   });
 
-  it("defaults to low/medium/high when supports_reasoning is true without supported_efforts", () => {
+  it("defaults to low/medium/high when supports_reasoning is true without efforts", () => {
     expect(effortOptionsForModel({ supports_reasoning: true }, "medium")).toEqual([
       "low",
       "medium",

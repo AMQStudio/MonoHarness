@@ -75,23 +75,8 @@ beforeEach(() => {
     processingPlaces: {},
     unreadPlaces: {},
     promiseAlertsByPlace: {},
-    providers: [
-      {
-        id: "openrouter",
-        name: "OpenRouter",
-        configured: true,
-        enabled: true,
-        current: true,
-        current_model: "meta/muse-ember-1.1:free",
-        models: [
-          {
-            id: "meta/muse-ember-1.1:free",
-            name: "Muse Ember 1.1 (Free)",
-            supports_reasoning: true,
-            supported_efforts: ["low", "medium", "high"],
-          },
-        ],
-      },
+    models: [
+      { alias: "muse-ember-1.1", display_name: "Muse Ember 1.1 (Free)", supports_reasoning: true, efforts: ["low", "medium", "high"], floating: false, retired: false, current: true },
     ],
     plugins: [{ id: "plugin-workspace", name: "Workspace", status: "running", enabled: true }],
     workspaceArtifactsEnabled: true,
@@ -678,7 +663,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(effortOptionsForModel({ supports_reasoning: false }, "medium")).toEqual([]);
       expect(
         effortOptionsForModel(
-          { supports_reasoning: true, supported_efforts: ["low", "extra_high"] },
+          { supports_reasoning: true, efforts: ["low", "extra_high"] },
           "low",
         ),
       ).toEqual(["low", "xhigh"]);
@@ -871,7 +856,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
     it("5. loadSoulsAndSessions hydrates composerEffort from active soul effort (max) instead of staying medium", async () => {
       vi.spyOn(defaultApiClient, "listSouls").mockResolvedValue([
-        { id: "soul", name: "Mono", instructions: "", is_default: true, model: "meta/muse-ember-1.1:free", effort: "max" },
+        { id: "soul", name: "Mono", instructions: "", is_default: true, model: "muse-ember-1.1", effort: "max" },
       ]);
       vi.spyOn(defaultApiClient, "listSessions").mockResolvedValue([
         { place: "web:recent", soul_id: "soul", title: "Recent", last_activity_ms: 5000 },
@@ -1372,28 +1357,13 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       ]);
       vi.spyOn(defaultApiClient, "listSessions").mockResolvedValue([]);
       vi.spyOn(defaultApiClient, "getConfig").mockResolvedValue({
-        model: { model: "openai/o3", reasoning_effort: "max" },
+        model: { alias: "o3", reasoning_effort: "max" },
       });
       useStore.setState({
         composerEffort: "medium",
         composerEffortTouched: false,
-        providers: [
-          {
-            id: "openai",
-            name: "OpenAI",
-            configured: true,
-            enabled: true,
-            current: true,
-            current_model: "openai/o3",
-            models: [
-              {
-                id: "openai/o3",
-                name: "o3",
-                supports_reasoning: true,
-                supported_efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-              },
-            ],
-          },
+        models: [
+          { alias: "o3", display_name: "o3", supports_reasoning: true, efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], floating: false, retired: false, current: true },
         ],
       });
 
@@ -1978,7 +1948,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       vi.spyOn(defaultApiClient, "listDelegations").mockResolvedValue([]);
       vi.spyOn(defaultApiClient, "listJobs").mockResolvedValue([]);
       vi.spyOn(defaultApiClient, "listProviders").mockResolvedValue([]);
-      vi.spyOn(defaultApiClient, "getModelPreferences").mockResolvedValue({} as never);
+      vi.spyOn(defaultApiClient, "listModels").mockResolvedValue([]);
       vi.spyOn(defaultApiClient, "listPlugins").mockResolvedValue([]);
       vi.spyOn(defaultApiClient, "listArtifactsState").mockResolvedValue({ artifacts: [], workspacePluginEnabled: false });
       vi.spyOn(defaultApiClient, "listPluginContributions").mockResolvedValue({

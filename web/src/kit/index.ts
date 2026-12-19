@@ -61,8 +61,8 @@ export {
 export type {
   Approval, Artifact, ArtifactBundleFile, ArtifactPreviewInfo, ArtifactPreviewSummary, ArtifactVersion,
   AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, Delegation, GlobalEvent, LocaleSetting,
-  MarketplaceEntry, ModelPreference, ModelPreferencesMap, PluginConfigField, PluginContribution,
-  PluginContributions, PluginInfo, ProviderInfo, ProviderModel, RbacState, ResetMode, ResolvedLocale,
+  AliasModel, MarketplaceEntry, PluginConfigField, PluginContribution,
+  PluginContributions, PluginInfo, ProviderInfo, RbacState, ResetMode, ResolvedLocale,
   Session, SettingDescriptor, SetupStatus, Soul, StatusResponse, ThemeSetting, ToolCallInfo, UiMessage,
   WorkspaceFileEntry,
 } from "../api/types";
