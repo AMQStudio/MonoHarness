@@ -28,7 +28,7 @@ use monoharness_valve::{default_test_approval_mac_key, sign_approval_resolution}
 use serde_json::json;
 use tempfile::TempDir;
 
-use crate::fake_plugin_bin;
+use crate::{fake_plugin_bin, settled_events};
 
 fn soul_store_events(dir: &std::path::Path, sid: &str) -> Vec<EventRecord> {
     let store = SegmentedStore::open(StoreConfig::new(dir.join("souls").join(sid)))
@@ -422,12 +422,7 @@ async fn turn_submit_unknown_soul_refused_both_forms_registered_routes() {
     let mut client = monoharness_gateway::AdminClient::connect(dir.path())
         .await
         .expect("connect");
-    let before = rt
-        .handle()
-        .read_events()
-        .await
-        .expect("events before")
-        .len();
+    let before = settled_events(&rt.handle()).await.len();
     let text_err = client
         .call(
             "turn.submit",
@@ -551,12 +546,7 @@ async fn differing_model_pin_routes_to_soul() {
             "config_patch": {"model": {"alias": "custom-soul-pin-model"}}
         }))
         .expect("create bot-pin with alternate model");
-    let before = rt
-        .handle()
-        .read_events()
-        .await
-        .expect("events before")
-        .len();
+    let before = settled_events(&rt.handle()).await.len();
     let p_pin = chat_percept(
         "cli:terminal",
         "per_owner",
@@ -621,12 +611,7 @@ async fn tombstoned_live_bundle_refused_no_fallback() {
     owner
         .souls_delete(&json!({"soul_id": "bot-a", "expected_epoch": epoch}))
         .expect("delete bot-a");
-    let before = rt
-        .handle()
-        .read_events()
-        .await
-        .expect("events before")
-        .len();
+    let before = settled_events(&rt.handle()).await.len();
     let p2 = chat_percept(
         "cli:terminal",
         "per_owner",
@@ -698,12 +683,7 @@ async fn spoofed_addressee_refused_and_place_binding_routes() {
     owner
         .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "spoof-1", "config_patch": {"places": ["ext:dm:9"]}}))
         .expect("create bot-a bound to ext:dm:9");
-    let before = rt
-        .handle()
-        .read_events()
-        .await
-        .expect("events before")
-        .len();
+    let before = settled_events(&rt.handle()).await.len();
     // Untagged percept impersonating bot-a at an unbound place: refused,
     // never recorded in Mono's log.
     let spoof = chat_percept(
