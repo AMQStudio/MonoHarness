@@ -20,7 +20,7 @@ pub(super) async fn handle_rbac_manage(
         );
     };
 
-    let (rbac, known_persons) = (owner.rbac_config(), owner.persons());
+    let (rbac, known_persons) = owner.rbac_and_persons();
 
     match action {
         "upsert_role" | "create_role" | "update_role" => {

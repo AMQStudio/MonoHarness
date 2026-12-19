@@ -609,6 +609,16 @@ impl GatewayOwner {
         self.with_config(|cfg| cfg.plugins.clone())
     }
 
+    /// Read role definitions and assignments from the same config revision.
+    pub(crate) fn rbac_and_persons(
+        &self,
+    ) -> (
+        Option<monoharness_valve::RbacConfig>,
+        Vec<crate::config::PersonMappingConfig>,
+    ) {
+        self.with_config(|cfg| (cfg.rbac.clone(), cfg.persons.clone()))
+    }
+
     /// Role, place and permission rules, when the config defines any.
     #[must_use]
     pub fn rbac_config(&self) -> Option<monoharness_valve::RbacConfig> {
