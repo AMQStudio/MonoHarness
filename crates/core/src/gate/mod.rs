@@ -1,4 +1,4 @@
-//! Slim Core V2 appraisal gate: deterministic commitments, bounded backlog chunking,
+//! Appraisal gate: deterministic commitments, bounded backlog chunking,
 //! and shared helper types.
 
 pub mod backlog;

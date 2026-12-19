@@ -1,5 +1,5 @@
-//! Compact deterministic structural configuration replacing V1's 184-field `Prior`
-//! and 22-mechanism `Switches`/`registry.rs`.
+//! Compact deterministic structural and safety configuration of the core: a few
+//! operational fields with validated defaults.
 
 use core::fmt;
 
@@ -36,7 +36,7 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// Compact V2 deterministic structural & safety configuration (`~23` operational fields).
+/// Compact deterministic structural & safety configuration (`~23` operational fields).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CoreConfig {

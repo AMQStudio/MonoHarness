@@ -255,7 +255,7 @@ impl From<QueueOverflow> for CoreError {
     }
 }
 
-/// Sans-IO deterministic state machine driving the Slim Core V2 cognitive loop.
+/// Sans-IO deterministic state machine driving the cognitive loop.
 #[derive(Debug)]
 pub struct Core<S: Store> {
     store: S,

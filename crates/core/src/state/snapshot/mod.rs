@@ -1,4 +1,4 @@
-//! Deterministic binary snapshot serialization for Slim Core V2 [`CoreState`], organized
+//! Deterministic binary snapshot serialization for [`CoreState`], organized
 //! into `core`, `books`, and `tail` domain codecs with bit-identical `MGSN` framing.
 
 mod books;

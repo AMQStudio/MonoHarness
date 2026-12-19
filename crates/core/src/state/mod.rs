@@ -1,4 +1,4 @@
-//! Slim Core V2 projection state rebuilt deterministically from the canonical event log.
+//! Projection state rebuilt deterministically from the canonical event log.
 //!
 //! Retains all deterministic books (`BeliefBook`, `ExpectationBook`, `EpisodeBook`, `SkillBook`,
 //! `PerceptionLedger`, `MemoryEntry` index).
@@ -241,7 +241,7 @@ impl Default for CoreState {
 }
 
 impl CoreState {
-    /// Creates an empty initial V2 projection state.
+    /// Creates an empty initial projection state.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -506,7 +506,7 @@ impl CoreState {
 
     /// Returns the repeated `reason_code` if `(capability_id, target)` failed/refused `>= 5`
     /// times consecutively with the same error code (OpenCode-style `ERR_EDIT_FAILED` doom-loop guard).
-    /// Successful calls never trip this guard (Wave 5): only identical failing receipts count.
+    /// Successful calls never trip this guard: only identical failing receipts count.
     #[must_use]
     pub(crate) fn would_trip_error_doom_loop(
         &self,
@@ -962,7 +962,7 @@ pub(crate) fn encode_actor_facts_from_msg(facts: &monoharness_protocol::ActorFac
 }
 
 /// Decodes a canonical `EventKind::ActorFacts` payload into [`ActorFactsEntry`],
-/// defaulting `automated_peer` to `false` for legacy pre-Wave-B payloads.
+/// defaulting `automated_peer` to `false` for payloads written without it.
 pub fn decode_actor_facts_entry(
     bytes: &[u8],
 ) -> Result<ActorFactsEntry, crate::event::EventFormatError> {

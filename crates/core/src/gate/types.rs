@@ -1,4 +1,4 @@
-//! Deterministic gate helper types preserved in Slim Core V2 (`FrozenDialogueActHead`,
+//! Deterministic gate helper types (`FrozenDialogueActHead`,
 //! `CandidateMemory`, `ExpectationCue`, `PlaceHistoryEntry`, `OpenWait`, `PromiseSummary`).
 
 use std::collections::BTreeMap;
