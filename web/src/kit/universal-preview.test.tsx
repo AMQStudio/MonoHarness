@@ -11,6 +11,7 @@ import { UniversalFilePreview, classifyPreviewKind, parseDelimitedTable } from "
 import { WorkspaceFilesPanel } from "./WorkspaceFilesPanel";
 import { defaultApiClient } from "./client";
 import { renderWithStore } from "../test-utils/render";
+import { mockApi } from "../test-utils/mockApi";
 
 // Warm the lazy viewer chunks once so per-test findBy* never races cold dynamic imports under CI load.
 beforeAll(async () => {
@@ -322,14 +323,18 @@ describe("UniversalFilePreview & Asset Cards", () => {
   });
 
   it("extracts and renders Claude.ai-style Inline Asset Cards with Preview and 1-Click Download", async () => {
-    const readSpy = vi.spyOn(defaultApiClient, "workspaceReadBinary").mockResolvedValue({
-      path: "renders/promo.mp4",
-      size_bytes: 12,
-      mime: "video/mp4",
-      content_base64: btoa("fake-mp4-bytes"),
+    const readSpy = mockApi({
+      workspaceReadBinary: {
+        path: "renders/promo.mp4",
+        size_bytes: 12,
+        mime: "video/mp4",
+        content_base64: btoa("fake-mp4-bytes"),
+      },
+    }).workspaceReadBinary;
+    mockApi({
+      workspaceListDir: { path: "", entries: [] },
+      listArtifactsState: { artifacts: [], workspacePluginEnabled: true },
     });
-    vi.spyOn(defaultApiClient, "workspaceListDir").mockResolvedValue({ path: "", entries: [] });
-    vi.spyOn(defaultApiClient, "listArtifactsState").mockResolvedValue({ artifacts: [], workspacePluginEnabled: true });
 
     const extracted = extractReferencedWorkspaceAssets(
       "Saved `reports/summary.docx` and skipped https://docs.amqs.net/guide.html and unbacked `phantom/not-created.mp4`",

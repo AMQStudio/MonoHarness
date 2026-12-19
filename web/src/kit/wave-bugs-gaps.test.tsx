@@ -15,6 +15,7 @@ import { defaultApiClient } from "./client";
 import { MAX_ATTACHMENT_BYTES, sortArtifactsPinnedFirst, sortSessionsRecentFirst } from "../lib/utils";
 import { useStore } from "../store";
 import { renderWithStore } from "../test-utils/render";
+import { mockApi } from "../test-utils/mockApi";
 
 beforeEach(() => {
   localStorage.clear();
@@ -128,11 +129,13 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
   });
 
   it("A6 & B8: per-bot + opens an ephemeral draft without persisting empty chats until first message", async () => {
-    const createSpy = vi.spyOn(defaultApiClient, "createSession").mockResolvedValue({
-      place: "web:sushi-draft-1",
-      soul_id: "sushi",
-      title: "New chat",
-    });
+    const createSpy = mockApi({
+      createSession: {
+        place: "web:sushi-draft-1",
+        soul_id: "sushi",
+        title: "New chat",
+      },
+    }).createSession;
     renderWithStore(<Sidebar />);
     fireEvent.click(screen.getByRole("button", { name: /New chat with this assistant: Sushi/i }));
     expect(createSpy).not.toHaveBeenCalled();
@@ -155,7 +158,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       { id: "a-auto", title: "Auto Notes", kind: "markdown", content: "# auto", current_version: 1, pinned: false, origin: "auto" as const, updated_at_ms: 2000 },
       { id: "a-pin", title: "Pinned Spec", kind: "markdown", content: "# pin", current_version: 1, pinned: true, origin: "manual" as const, updated_at_ms: 1000 },
     ];
-    vi.spyOn(defaultApiClient, "listArtifactsState").mockResolvedValue({ artifacts: initialArtifacts, workspacePluginEnabled: true });
+    mockApi({ listArtifactsState: { artifacts: initialArtifacts, workspacePluginEnabled: true } });
     const patchSpy = vi.spyOn(defaultApiClient, "patchArtifact").mockImplementation(async (id, patch) => ({
       id,
       title: patch.title ?? "Auto Notes",
@@ -165,7 +168,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       pinned: patch.pinned ?? true,
       origin: "auto",
     }));
-    const delSpy = vi.spyOn(defaultApiClient, "deleteArtifact").mockResolvedValue(undefined);
+    const delSpy = mockApi({ deleteArtifact: undefined }).deleteArtifact;
     useStore.setState({
       artifactOpen: true,
       selectedArtifact: null,
@@ -228,7 +231,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
   });
 
   it("B6 & B7: SoulTab renders real embeddings stats, ModelTab saves nested model section, and v0.1.0 icon uses text-fg", async () => {
-    const saveSpy = vi.spyOn(defaultApiClient, "patchConfig").mockResolvedValue({});
+    const saveSpy = mockApi({ patchConfig: {} }).patchConfig;
     useStore.setState({ settingsOpen: true, settingsScope: "soul", settingsTab: "soul" });
     const { unmount } = renderWithStore(<ScopedSettings />);
     const stats = await screen.findByTestId("soul-memory-stats");
@@ -301,18 +304,22 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       pinned: false,
       origin: "manual" as const,
     };
-    vi.spyOn(defaultApiClient, "listArtifactsState").mockResolvedValue({
-      artifacts: [sampleArt],
-      workspacePluginEnabled: true,
+    mockApi({
+      listArtifactsState: {
+        artifacts: [sampleArt],
+        workspacePluginEnabled: true,
+      },
     });
-    const createArtSpy = vi.spyOn(defaultApiClient, "createArtifact").mockResolvedValue({
-      id: "art-dropped-2",
-      title: "notes.md",
-      kind: "markdown",
-      content: "# Dropped",
-      current_version: 1,
-      origin: "manual",
-    });
+    const createArtSpy = mockApi({
+      createArtifact: {
+        id: "art-dropped-2",
+        title: "notes.md",
+        kind: "markdown",
+        content: "# Dropped",
+        current_version: 1,
+        origin: "manual",
+      },
+    }).createArtifact;
     useStore.setState({
       artifactOpen: true,
       selectedArtifact: null,
@@ -404,12 +411,14 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
   });
 
   it("RuntimeHub policy tab renders PolicyReport { valve_mode, rules, rbac } shape", async () => {
-    vi.spyOn(defaultApiClient, "getPolicy").mockResolvedValue({
-      valve_mode: "enforcing",
-      rules: [
-        { id: "default_cedar_rule_01_permit", kind: "permit", source: "permit(principal, action, resource);" },
-      ],
-      rbac: { roles: ["owner", "guest"], fallback_role: "guest" },
+    mockApi({
+      getPolicy: {
+        valve_mode: "enforcing",
+        rules: [
+          { id: "default_cedar_rule_01_permit", kind: "permit", source: "permit(principal, action, resource);" },
+        ],
+        rbac: { roles: ["owner", "guest"], fallback_role: "guest" },
+      },
     });
     renderWithStore(<RuntimeHub />);
     fireEvent.click(screen.getByRole("tab", { name: /Safety rules/i }));

@@ -24,6 +24,7 @@ import { displaySessionTitle } from "../lib/utils";
 import { mockConfig } from "../api/mock";
 import { useStore } from "../store";
 import { renderWithStore } from "../test-utils/render";
+import { mockApi } from "../test-utils/mockApi";
 
 beforeEach(() => {
   localStorage.clear();
@@ -531,15 +532,17 @@ describe("PluginIcon, humanization, and SetupWizard carousel", () => {
       status: "running",
       enabled: true,
     };
-    const spy = vi.spyOn(defaultApiClient, "listPlugins").mockResolvedValue([customPlugin]);
-    const mktSpy = vi.spyOn(defaultApiClient, "listMarketplace").mockResolvedValue([
-      {
-        id: "alpha-sensor",
-        name: "Alpha Sensor",
-        display_name: "Alpha Sensor",
-        icon_url: "/api/plugins/alpha-sensor/icon",
-      },
-    ]);
+    const spy = mockApi({ listPlugins: [customPlugin] }).listPlugins;
+    const mktSpy = mockApi({
+      listMarketplace: [
+        {
+          id: "alpha-sensor",
+          name: "Alpha Sensor",
+          display_name: "Alpha Sensor",
+          icon_url: "/api/plugins/alpha-sensor/icon",
+        },
+      ],
+    }).listMarketplace;
     try {
       useStore.setState({
         plugins: [customPlugin],
