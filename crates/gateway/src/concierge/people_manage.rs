@@ -20,8 +20,7 @@ pub(super) async fn handle_people_manage(
         );
     };
 
-    let persons_now = owner.persons();
-    let rbac_now = owner.rbac_config();
+    let (rbac_now, persons_now) = owner.rbac_and_persons();
 
     match action {
         "list" => match owner
