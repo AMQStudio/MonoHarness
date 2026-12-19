@@ -29,7 +29,7 @@ export function isHtmlMedia(item: MediaDeliveryItem) {
     || /\.(html?|svg)$/i.test(item.filename || item.title || item.path || "");
 }
 
-export function DeliveredHtml({ src, title }: { src: string; title: string }) {
+function DeliveredHtml({ src, title }: { src: string; title: string }) {
   const [code, setCode] = useState("");
   useEffect(() => {
     const controller = new AbortController();

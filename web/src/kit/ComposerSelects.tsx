@@ -7,7 +7,7 @@ import { Popover } from "./ui/popover";
 import { useT } from "./useT";
 
 /** Quiet text trigger shared by the composer meta row (model · effort · approval). */
-export const COMPOSER_META_BUTTON = "inline-flex h-7 items-center text-[12px] text-fg2 transition-colors hover:bg-surface2 hover:text-fg";
+const COMPOSER_META_BUTTON = "inline-flex h-7 items-center text-[12px] text-fg2 transition-colors hover:bg-surface2 hover:text-fg";
 
 /** Composer approval-mode dropdown: the three non-strict presets with distinct icons + short descriptions. */
 export function ApprovalModeSelect({
