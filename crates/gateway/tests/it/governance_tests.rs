@@ -914,10 +914,14 @@ accounts = [{ body_id = "body-tg", account_id = "owner@tg" }]
 
     // Result equals the CLI helper on the same identity log.
     let cfg = owner2.config_snapshot();
-    let resolver =
-        monoharness_gateway::governance::links::open_resolver(&cfg, env.dir.path()).unwrap();
+    let resolver = monoharness_gateway::governance::links::open_resolver(
+        &cfg.identity,
+        &cfg.persons,
+        env.dir.path(),
+    )
+    .unwrap();
     assert_eq!(
-        monoharness_gateway::governance::links::link_list_json(&cfg, &resolver)["active_links"],
+        monoharness_gateway::governance::links::link_list_json(&cfg.persons, &resolver)["active_links"],
         people["active_links"]
     );
 

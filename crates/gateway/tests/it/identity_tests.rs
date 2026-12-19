@@ -116,7 +116,8 @@ accounts = [
     assert!(!parsed.identity.retroactive_merge);
     assert_eq!(parsed.identity.link_challenge_ttl_s, 600);
 
-    let resolver = IdentityResolver::from_gateway_config(&parsed, None).expect("init resolver");
+    let resolver = IdentityResolver::new(parsed.identity.clone(), &parsed.persons, None)
+        .expect("init resolver");
     const { assert!(!HEURISTIC_MERGE_ENABLED) };
     assert!(HEURISTIC_MERGE_THRESHOLD_MU.is_infinite());
     const { assert!(OWNER_ESCALATION_GUARD) };
@@ -142,7 +143,8 @@ fn bilateral_challenge_ttl_attempts_no_raw_secrets_retroactive_isolation_and_rep
 
     let cfg = GatewayConfig::default();
     let resolver =
-        IdentityResolver::from_gateway_config(&cfg, Some(log_path.clone())).expect("resolver");
+        IdentityResolver::new(cfg.identity.clone(), &cfg.persons, Some(log_path.clone()))
+            .expect("resolver");
 
     let body_a = BodyId::new("body-matrix");
     let acct_a = "@alice:matrix.org";
@@ -249,8 +251,9 @@ fn bilateral_challenge_ttl_attempts_no_raw_secrets_retroactive_isolation_and_rep
     let resolved_before = resolver.resolve_stream(raw_stream.iter().map(|(b, a)| (b, *a)));
 
     // Restart from disk log:
-    let restarted = IdentityResolver::from_gateway_config(&cfg, Some(log_path.clone()))
-        .expect("reload from disk");
+    let restarted =
+        IdentityResolver::new(cfg.identity.clone(), &cfg.persons, Some(log_path.clone()))
+            .expect("reload from disk");
     let resolved_after_restart = restarted.resolve_stream(raw_stream.iter().map(|(b, a)| (b, *a)));
     assert_eq!(resolved_before, resolved_after_restart);
 
@@ -292,7 +295,8 @@ fn owner_escalation_guard_refuses_unconfirmed_link_and_never_elevates_linked_acc
         roles: Vec::new(),
     });
 
-    let resolver = IdentityResolver::from_gateway_config(&cfg, None).expect("resolver");
+    let resolver =
+        IdentityResolver::new(cfg.identity.clone(), &cfg.persons, None).expect("resolver");
     let cli_body = BodyId::new("body-cli");
     let ext_body = BodyId::new("body-chat");
     let ext_acct = "untrusted-user";
@@ -347,8 +351,9 @@ async fn gateway_waist2_percept_emit_resolves_canonical_kappa_actors() {
         roles: Vec::new(),
     });
 
-    let resolver =
-        std::sync::Arc::new(IdentityResolver::from_gateway_config(&cfg, None).expect("resolver"));
+    let resolver = std::sync::Arc::new(
+        IdentityResolver::new(cfg.identity.clone(), &cfg.persons, None).expect("resolver"),
+    );
     let seams = GatewaySeams {
         identity: Some(resolver.clone()),
         ..Default::default()
@@ -631,7 +636,9 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
     });
     let secrets = ProviderSecrets::default();
     let clock = Arc::new(VirtualClock::new(Time::from_millis(2_000_000)));
-    let resolver = Arc::new(IdentityResolver::from_gateway_config(&cfg, None).expect("resolver"));
+    let resolver = Arc::new(
+        IdentityResolver::new(cfg.identity.clone(), &cfg.persons, None).expect("resolver"),
+    );
     let seams = GatewaySeams {
         identity: Some(resolver),
         ..Default::default()
@@ -982,7 +989,9 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     });
     let secrets = ProviderSecrets::default();
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_796_442_137_000)));
-    let resolver = Arc::new(IdentityResolver::from_gateway_config(&cfg, None).expect("resolver"));
+    let resolver = Arc::new(
+        IdentityResolver::new(cfg.identity.clone(), &cfg.persons, None).expect("resolver"),
+    );
     let seams = GatewaySeams {
         identity: Some(resolver),
         ..Default::default()

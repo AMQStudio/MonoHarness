@@ -855,7 +855,8 @@ account_id = "tg:user:123"
             .to_string(),
         )]));
 
-        let id_resolver = Arc::new(IdentityResolver::from_gateway_config(&cfg, None).expect("id"));
+        let id_resolver =
+            Arc::new(IdentityResolver::new(cfg.identity.clone(), &cfg.persons, None).expect("id"));
         let runtime = GatewayRuntime::start(
             cfg,
             &ProviderSecrets::default(),

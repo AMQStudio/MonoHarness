@@ -196,8 +196,9 @@ pub async fn governance_call(
         }
         "people.list" => {
             let cfg = soul_config(owner, params)?;
-            let mut list = owner
-                .with_identity_resolver(|resolver| Ok(links::link_list_json(&cfg, resolver)))?;
+            let mut list = owner.with_identity_resolver(|resolver| {
+                Ok(links::link_list_json(&cfg.persons, resolver))
+            })?;
             let roles = |actor: &str| -> Vec<String> {
                 cfg.rbac
                     .as_ref()

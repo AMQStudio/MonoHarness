@@ -342,8 +342,9 @@ impl ConciergeHarness {
                 .expect("build default valve");
         valve.set_approval_attestation_key(mac_key);
 
-        let resolver = IdentityResolver::from_gateway_config(
-            &cfg,
+        let resolver = IdentityResolver::new(
+            cfg.identity.clone(),
+            &cfg.persons,
             Some(dir.path().join("identity_events.jsonl")),
         )
         .expect("identity resolver");

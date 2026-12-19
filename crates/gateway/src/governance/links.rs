@@ -4,7 +4,7 @@
 use monoharness_protocol::BodyId;
 use serde_json::{Value, json};
 
-use crate::config::GatewayConfig;
+use crate::config::{IdentityConfig, PersonMappingConfig};
 use crate::identity::{IdentityError, IdentityResolver};
 use monoharness_protocol::Time;
 
@@ -16,16 +16,21 @@ pub const IDENTITY_LOG_FILENAME: &str = "identity_events.jsonl";
 /// # Errors
 /// Returns the resolver initialisation error text.
 pub fn open_resolver(
-    cfg: &GatewayConfig,
+    identity: &IdentityConfig,
+    persons: &[PersonMappingConfig],
     data_dir: &std::path::Path,
 ) -> Result<IdentityResolver, String> {
-    IdentityResolver::from_gateway_config(cfg, Some(data_dir.join(IDENTITY_LOG_FILENAME)))
-        .map_err(|e| format!("failed to initialize identity resolver: {e}"))
+    IdentityResolver::new(
+        identity.clone(),
+        persons,
+        Some(data_dir.join(IDENTITY_LOG_FILENAME)),
+    )
+    .map_err(|e| format!("failed to initialize identity resolver: {e}"))
 }
 
 /// `link list --json`: `{configured_persons, active_links}`.
 #[must_use]
-pub fn link_list_json(cfg: &GatewayConfig, resolver: &IdentityResolver) -> Value {
+pub fn link_list_json(persons: &[PersonMappingConfig], resolver: &IdentityResolver) -> Value {
     let active: Vec<Value> = resolver
         .active_links()
         .into_iter()
@@ -41,8 +46,7 @@ pub fn link_list_json(cfg: &GatewayConfig, resolver: &IdentityResolver) -> Value
             })
         })
         .collect();
-    let configured: Vec<Value> = cfg
-        .persons
+    let configured: Vec<Value> = persons
         .iter()
         .map(|p| {
             json!({

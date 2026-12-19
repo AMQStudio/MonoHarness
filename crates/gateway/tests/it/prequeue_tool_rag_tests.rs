@@ -155,7 +155,7 @@ fn embedding_gemma2_sidecar_http_and_stdio_and_config_builder_produce_tagged_256
     cfg.embed.endpoint_url = Some(endpoint);
     cfg.embed.timeout_ms = 2_000;
 
-    let embedder = build_embedder_from_config(&cfg, &ProviderSecrets::default()).unwrap();
+    let embedder = build_embedder_from_config(&cfg.embed, &ProviderSecrets::default()).unwrap();
     assert_eq!(embedder.model_ver(), Some(EMBEDDING_GEMMA_2_VER));
     assert_eq!(embedder.dim_d(), Some(EMBEDDING_GEMMA_2_DIM));
 
@@ -223,7 +223,7 @@ fn embedding_gemma2_sidecar_http_and_stdio_and_config_builder_produce_tagged_256
     let mut cfg1 = GatewayConfig::default();
     cfg1.embed.backend = EmbedBackendKind::EmbeddingGemma2Remote;
     cfg1.embed.endpoint_url = Some(ep1);
-    let rem = build_embedder_from_config(&cfg1, &ProviderSecrets::default()).unwrap();
+    let rem = build_embedder_from_config(&cfg1.embed, &ProviderSecrets::default()).unwrap();
     let _ = rem.embed(&EmbedInput::query("ping")).unwrap().unwrap();
     assert_eq!(hits1.load(Ordering::SeqCst), 1);
     j1.join().unwrap();
@@ -388,9 +388,10 @@ async fn embedder_timeout_and_500_outage_record_diagnostics_and_forward_vectorle
     hang_cfg.embed.model_path = Some(model_file.clone());
     hang_cfg.embed.endpoint_url = Some(ep_hang);
     hang_cfg.embed.timeout_ms = 2_000;
-    let hang_embedder = build_embedder_from_config_async(&hang_cfg, &ProviderSecrets::default())
-        .await
-        .unwrap();
+    let hang_embedder =
+        build_embedder_from_config_async(&hang_cfg.embed, &ProviderSecrets::default())
+            .await
+            .unwrap();
     let (events, recs) =
         run_percept_through_gateway_with_embedder(hang_embedder, 100, b"outage test").await;
     assert_eq!(
@@ -423,9 +424,10 @@ async fn embedder_timeout_and_500_outage_record_diagnostics_and_forward_vectorle
     err_cfg.embed.model_path = Some(model_file);
     err_cfg.embed.endpoint_url = Some(ep_err);
     err_cfg.embed.timeout_ms = 2_000;
-    let err_embedder = build_embedder_from_config_async(&err_cfg, &ProviderSecrets::default())
-        .await
-        .unwrap();
+    let err_embedder =
+        build_embedder_from_config_async(&err_cfg.embed, &ProviderSecrets::default())
+            .await
+            .unwrap();
     let (events2, recs2) =
         run_percept_through_gateway_with_embedder(err_embedder, 500, b"500 test").await;
     assert_eq!(err_hits.load(Ordering::SeqCst), 1, "no retry storm on 500");
@@ -701,7 +703,7 @@ fn embedding_gemma2_http_endpoint_url_initializes_and_embeds_without_model_path(
     )
     .expect("parse embed config without model_path");
     assert!(cfg.embed.model_path.is_none());
-    let emb1 = build_embedder_from_config(&cfg, &ProviderSecrets::default())
+    let emb1 = build_embedder_from_config(&cfg.embed, &ProviderSecrets::default())
         .expect("embeddinggemma2_http with endpoint_url must succeed without model_path");
     let out1 = emb1
         .embed(&EmbedInput::query("endpoint without model_path"))
@@ -720,7 +722,7 @@ fn embedding_gemma2_http_endpoint_url_initializes_and_embeds_without_model_path(
         embed_endpoint: Some(endpoint),
         ..ProviderSecrets::default()
     };
-    let emb2 = build_embedder_from_config(&cfg_env, &secrets)
+    let emb2 = build_embedder_from_config(&cfg_env.embed, &secrets)
         .expect("embeddinggemma2_http with secrets.embed_endpoint must succeed without model_path");
     let out2 = emb2
         .embed(&EmbedInput::document("env endpoint without model_path"))
@@ -758,7 +760,7 @@ async fn http_embedder_init_and_embed_inside_tokio_runtime_do_not_panic() {
         .unwrap_or_else(|e| panic!("parse {backend} embed config: {e}"));
 
         // Sync construction directly on the async test thread.
-        let emb = build_embedder_from_config(&cfg, &ProviderSecrets::default())
+        let emb = build_embedder_from_config(&cfg.embed, &ProviderSecrets::default())
             .unwrap_or_else(|e| panic!("sync-construct {backend} embedder in tokio runtime: {e}"));
         let result = emb.embed(&EmbedInput::document("hello from tokio runtime"));
         assert!(
@@ -768,7 +770,7 @@ async fn http_embedder_init_and_embed_inside_tokio_runtime_do_not_panic() {
         drop(emb);
 
         // Async construction path (spawn_blocking inside the helper).
-        let emb_async = build_embedder_from_config_async(&cfg, &ProviderSecrets::default())
+        let emb_async = build_embedder_from_config_async(&cfg.embed, &ProviderSecrets::default())
             .await
             .unwrap_or_else(|e| panic!("async-construct {backend} embedder in tokio runtime: {e}"));
         let result = emb_async.embed(&EmbedInput::document("hello again"));

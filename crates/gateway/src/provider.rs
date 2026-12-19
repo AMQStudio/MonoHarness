@@ -65,8 +65,10 @@ fn build_registry_provider(
     secrets: &ProviderSecrets,
 ) -> Result<Option<RegistryProvider>, ProviderInitError> {
     let Some(registry) =
-        crate::model_registry::load_registry(config, secrets).map_err(|e| ProviderInitError {
-            detail: e.to_string(),
+        crate::model_registry::load_registry(&config.registry, secrets).map_err(|e| {
+            ProviderInitError {
+                detail: e.to_string(),
+            }
         })?
     else {
         return Ok(None);
