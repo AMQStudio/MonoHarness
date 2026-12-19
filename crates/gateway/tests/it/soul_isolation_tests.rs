@@ -2004,3 +2004,89 @@ async fn live_memory_forget_adhoc_unconfigured_person_succeeds() {
         "ad-hoc facts must be erased: {facts}"
     );
 }
+
+/// A capability lookup without a soul means the default soul. A body bound to another soul is
+/// never the fallback, so an owner route that omits `soul_id` (for example
+/// `GET /api/workspace/file`) cannot read another soul's workspace.
+#[tokio::test]
+async fn capability_lookup_without_a_soul_never_reaches_another_souls_body() {
+    use monoharness_protocol::{
+        BodyDiscoverResult, CapabilityDescriptor, CapabilityFlags, CapabilitySchemaHash,
+        Waist2Method, Waist2Request, Waist2Response,
+    };
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let secrets = ProviderSecrets::default();
+    let rt = GatewayRuntime::start(
+        GatewayConfig::default(),
+        &secrets,
+        || Ok(MemStore::new()),
+        CoreConfig::default(),
+        NoopDoors,
+        GatewayOptions {
+            clock: Arc::new(SystemClock),
+            provider: Some(Arc::new(ScriptedModelProvider::new())),
+            diagnostics: DiagnosticSink::new(&secrets),
+            cues: CueRecorder::new(),
+            seams: GatewaySeams::default(),
+            plugin_secrets_path: None,
+            plugin_config_dir: None,
+        },
+    )
+    .await
+    .expect("start gateway");
+    let handle = rt.handle();
+
+    let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
+    let (gw_read, gw_write) = tokio::io::split(gw_stream);
+    let (body_read, mut body_write) = tokio::io::split(body_stream);
+    let body_task = tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(body_read).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(req) = serde_json::from_str::<Waist2Request<serde_json::Value>>(&line) else {
+                continue;
+            };
+            if req.method != Waist2Method::BodyDiscover {
+                continue;
+            }
+            let place = PlaceId::new("workspace:bot-a");
+            let res = BodyDiscoverResult {
+                body_id: BodyId::new("plugin-workspace-bot-a"),
+                protocol_version: CURRENT_PROTOCOL_VERSION,
+                capabilities: vec![CapabilityDescriptor {
+                    id: CapabilityId::new("workspace.read_binary"),
+                    description: "read a workspace file".to_owned(),
+                    places: vec![place.clone()],
+                    flags: CapabilityFlags::default(),
+                    typical_latency_ms: 10,
+                    capability_schema_hash: CapabilitySchemaHash::new("h-ws"),
+                    sensed_effect: None,
+                }],
+                places: vec![place],
+            };
+            let mut out = serde_json::to_string(&Waist2Response::ok(req.id, res)).unwrap();
+            out.push('\n');
+            let _ = body_write.write_all(out.as_bytes()).await;
+            let _ = body_write.flush().await;
+        }
+    });
+    handle
+        .connect_ndjson_body_for_soul(
+            gw_read,
+            gw_write,
+            Some(BodyId::new("plugin-workspace-bot-a")),
+            Some("bot-a".to_owned()),
+        )
+        .await
+        .expect("connect soul-bound body");
+
+    let router = handle.router();
+    assert!(router.has_live_capability("workspace.read_binary", Some("bot-a")));
+    assert!(
+        !router.has_live_capability("workspace.read_binary", None),
+        "a request without soul_id must not reach the workspace bound to soul bot-a"
+    );
+
+    body_task.abort();
+    rt.shutdown().await;
+}
