@@ -97,7 +97,7 @@ describe("Wave 3-5 WebUI features", () => {
     expect(hint.className).toContain("pb-1");
 
     const pillText = screen.getByTestId("ordered-turn-status");
-    expect(pillText).toHaveTextContent(/Thinking\s*·\s*\d+s/);
+    expect(pillText).toHaveTextContent(/Waiting for the provider…\s*·\s*\d+s/);
     expect(pillText.querySelector(".mono-thinking-shimmer")).toBeTruthy();
   });
 

@@ -2524,3 +2524,78 @@ fn surface_style_adapts_by_channel_without_changing_static_prefix() {
             .contains("surface_style: channel=messaging depth=concise")
     );
 }
+
+/// Prints the size of each prompt section and keeps a greeting turn under budget.
+/// Run with `--nocapture` to see the breakdown.
+#[test]
+fn system_prompt_budget() {
+    use monoharness_reason::{estimate_prompt_tokens, native_tool_name, native_tool_parameters};
+
+    /// Token budget for the rendered context of a greeting turn (tools excluded).
+    const GREETING_CONTEXT_BUDGET_TOKENS: usize = 6_000;
+    /// One generic native tool definition (name, description and parameter schema).
+    const TOOL_DEFINITION_BUDGET_TOKENS: usize = 400;
+
+    let extras = RenderExtras {
+        native_tool_calling: true,
+        ..RenderExtras::default()
+    };
+    let rendered = render_context_plan_with(&sample_plan(true, None), &extras);
+    let tokens = |s: &str| estimate_prompt_tokens(s);
+
+    let anchor_start = rendered.static_prefix.find("[ANCHOR]").expect("anchor");
+    let anchor_end = rendered
+        .static_prefix
+        .find("[/ANCHOR]")
+        .expect("anchor end")
+        + 9;
+    let anchor = &rendered.static_prefix[anchor_start..anchor_end];
+    let rest_of_prefix = rendered.static_prefix.replace(anchor, "");
+    let tool_def = format!(
+        "{} {}",
+        native_tool_name("workspace.write"),
+        native_tool_parameters()
+    );
+
+    let sections = [
+        ("anchor and output contract", tokens(anchor)),
+        ("capabilities and self guide", tokens(&rest_of_prefix)),
+        ("  of which self guide", rendered.self_guide_tokens),
+        ("dynamic context", tokens(&rendered.dynamic_context)),
+        ("one generic tool definition", tokens(&tool_def)),
+    ];
+    for (name, count) in &sections {
+        eprintln!("system prompt section: {name:<40} {count:>6} tokens");
+    }
+    let total = tokens(&rendered.full_prompt);
+    eprintln!("system prompt total (greeting, tools excluded): {total} tokens");
+
+    assert!(
+        total <= GREETING_CONTEXT_BUDGET_TOKENS,
+        "greeting context is {total} tokens, budget {GREETING_CONTEXT_BUDGET_TOKENS}"
+    );
+    assert!(
+        sections[4].1 <= TOOL_DEFINITION_BUDGET_TOKENS,
+        "a generic tool definition is {} tokens, budget {TOOL_DEFINITION_BUDGET_TOKENS}",
+        sections[4].1
+    );
+}
+
+#[test]
+fn reason_prompt_keeps_code_out_of_reasoning() {
+    for native_tool_calling in [true, false] {
+        let extras = RenderExtras {
+            native_tool_calling,
+            ..RenderExtras::default()
+        };
+        let prompt = render_context_plan_with(&sample_plan(false, None), &extras).full_prompt;
+        assert!(
+            prompt.contains("keep your reasoning to a brief plan"),
+            "native_tool_calling={native_tool_calling}"
+        );
+        assert!(
+            prompt.contains("Never draft code, documents, or artifacts inside your reasoning"),
+            "native_tool_calling={native_tool_calling}"
+        );
+    }
+}
