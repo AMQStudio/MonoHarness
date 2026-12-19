@@ -191,10 +191,16 @@ pub fn partition_recalled_and_cited(
     (recalled_only, cited_from_recalled)
 }
 
+/// The widest text fetch is this many times the limit. Widening stops there even when fewer than
+/// `limit` visible hits were found, so a query whose matches are mostly hidden cannot make one
+/// recall scan the whole text index.
+const MAX_TEXT_FETCH_FACTOR: usize = 16;
+
 /// The best `limit` BM25 text candidates the query's scope may see. `fetch(n)` returns the
 /// store's best `n` matches; hidden matches never use up the limit, so the result does not depend
-/// on items the asker may not see. The fetch widens until `limit` visible hits are found or the
-/// store has no more matches.
+/// on items the asker may not see. The fetch widens (x4) until `limit` visible hits are found, the
+/// store has no more matches, or the fetch reaches `MAX_TEXT_FETCH_FACTOR` times the limit; then
+/// it returns the visible hits found so far.
 fn visible_text_hits<S: Store>(
     store: &S,
     state: &CoreState,
@@ -203,6 +209,7 @@ fn visible_text_hits<S: Store>(
     limit: usize,
     fetch: impl Fn(usize) -> Result<Vec<(EventId, f64)>, crate::StoreError>,
 ) -> Result<Vec<(EventId, f64)>, CoreError> {
+    let max_want = limit.saturating_mul(MAX_TEXT_FETCH_FACTOR);
     let mut want = limit;
     loop {
         let hits = fetch(want)?;
@@ -222,10 +229,10 @@ fn visible_text_hits<S: Store>(
                 }
             }
         }
-        if exhausted || want == usize::MAX {
+        if exhausted || want >= max_want {
             return Ok(visible);
         }
-        want = want.saturating_mul(4);
+        want = want.saturating_mul(4).min(max_want);
     }
 }
 
@@ -1477,6 +1484,32 @@ mod tests {
             res.recalled_event_ids,
             vec![visible_id.expect("visible item")],
             "the visible match must be recalled even when hidden items match better"
+        );
+    }
+
+    /// The widening text fetch stops at `MAX_TEXT_FETCH_FACTOR` times the limit: when every match
+    /// is hidden, recall returns what it found instead of scanning the whole index.
+    #[test]
+    fn text_fetch_widening_stops_at_the_cap() {
+        let store = MemStore::new();
+        let state = CoreState::new();
+        let aud = Audience::new([ActorId::new("alice"), ActorId::new("soul")]);
+        let q = RecallQuery::new(VisibleScope::new(aud, Some(PlaceId::new("room:main"))));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let hits = visible_text_hits(&store, &state, &q, Time::from_millis(5_000), 3, |want| {
+            asked.borrow_mut().push(want);
+            // An index that always has more matches, none of them visible to the asker.
+            Ok((0..want)
+                .map(|i| (EventId::new(10_000 + i as u64), 1.0))
+                .collect())
+        })
+        .unwrap();
+        assert!(hits.is_empty());
+        let asked = asked.into_inner();
+        assert_eq!(
+            asked,
+            vec![3, 12, 48],
+            "fetch widens x4 and stops at 16x the limit"
         );
     }
 }
