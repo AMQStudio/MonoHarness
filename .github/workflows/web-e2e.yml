@@ -1,0 +1,61 @@
+name: Web E2E (Playwright)
+
+# Replays recorded tapes against the production web bundle in Chromium (4 projects:
+# desktop/mobile x dark/light), including screenshot baselines, axe and live == reload.
+# No monoharness binary or model is needed (see web/e2e/README.md).
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "web/**"
+      - ".github/workflows/web-e2e.yml"
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - ".github/workflows/web-e2e.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  playwright:
+    name: Web E2E (Playwright replay, screenshots, axe)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies and Chromium
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+
+      - name: Run Playwright replay suite
+        working-directory: web
+        env:
+          CI: "1"
+          TZ: UTC
+        run: npm run test:e2e
+
+      - name: Upload report and diffs on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: playwright-report
+          path: |
+            web/playwright-report
+            web/test-results/e2e
+          retention-days: 7

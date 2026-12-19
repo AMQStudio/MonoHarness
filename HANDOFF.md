@@ -57,6 +57,8 @@ The gate needs `../mono-sdk` next to the checkout; symlink it if it is missing. 
 
 JS test suites run with `TZ=UTC`.
 
+If your environment cannot run Playwright (no Chromium download), run the gate with `--quick` plus `TZ=UTC bash scripts/ci-local.sh --full` and say so in the PR body. The **Web E2E (Playwright)** GitHub job runs the same replay suite (screenshots, axe, live == reload) on every PR that touches `web/`; a web PR is only accepted once that job is green.
+
 ## 5. PR rules
 
 - **One task = one PR**, small and reviewable: ideally < 800 changed lines, never mixing tasks.
