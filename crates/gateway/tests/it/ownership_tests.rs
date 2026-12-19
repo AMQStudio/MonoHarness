@@ -1,21 +1,20 @@
 //! Gateway ownership: data-dir lock, admin socket, plugin supervision, config.apply and
 //! turn cancel (change `tui-foundation`, tasks 1.2, 2.1-2.5, 4.1-4.3).
 
+use crate::fixtures::{runtime_options, start_runtime};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use monoharness_core::{
-    ContextPlan, CoreConfig, DoorDecision, Doors, EventKind, Input, MemStore, NoopDoors,
-    ReplayMode, Store,
+    ContextPlan, DoorDecision, Doors, EventKind, Input, MemStore, NoopDoors, ReplayMode, Store,
 };
 use monoharness_gateway::{
-    AdminClient, AdminServer, BodyTransportConfig, Clock, CueRecorder, DiagnosticSink,
-    DoorController, FirstOutcome, GatewayConfig, GatewayHandle, GatewayOptions, GatewayOwner,
-    GatewayRuntime, GatewaySeams, LockError, OwnerMode, OwnerParams, PluginConfig,
-    PluginEnvContext, PluginKind, PluginState, PluginSupervisor, RestartPolicy, RunLog,
-    RunLogLevel, SystemClock, VirtualClock, acquire_data_dir_lock, acquire_plugin_lock,
+    AdminClient, AdminServer, BodyTransportConfig, Clock, DoorController, FirstOutcome,
+    GatewayConfig, GatewayHandle, GatewayOwner, GatewayRuntime, LockError, OwnerMode, OwnerParams,
+    PluginConfig, PluginEnvContext, PluginKind, PluginState, PluginSupervisor, RestartPolicy,
+    RunLog, RunLogLevel, SystemClock, VirtualClock, acquire_data_dir_lock, acquire_plugin_lock,
 };
 use monoharness_protocol::{
     Action, ActorId, Audience, CURRENT_PROTOCOL_VERSION, OpaquePayload, Percept, PlaceId, Time,
@@ -75,24 +74,13 @@ async fn boot_with<D: DoorController + 'static>(
     provider: Option<Arc<dyn ModelProvider>>,
 ) -> Booted {
     let secrets = ProviderSecrets::default();
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         test_config(),
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         doors,
-        GatewayOptions {
-            clock: Arc::new(SystemClock::new()),
-            provider,
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(&secrets, Arc::new(SystemClock::new()), provider),
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
     Booted { rt, handle }
 }

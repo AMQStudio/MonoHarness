@@ -1,22 +1,23 @@
 //! End-to-end integration tests for the built-in Gateway config concierge body
 //! (`builtin-concierge`, Tasks 3.1–3.4 of OpenSpec Change `agent-config-concierge`).
 
+use crate::fixtures::{runtime_options, start_runtime};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use monoharness_core::{CoreConfig, EventDetail, EventKind, EventRecord, Input, LogSeq, MemStore};
+use monoharness_core::{EventDetail, EventKind, EventRecord, Input, LogSeq};
 use monoharness_gateway::{
     BodyTransportConfig, CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_INTERACTION_REQUEST,
     CAP_PEOPLE_MANAGE, CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE,
     CAP_SCHEDULE_MANAGE, CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE,
-    CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, Clock, CueRecorder,
-    DiagnosticSink, GatewayConfig, GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams,
-    IdentityResolver, InteractionState, OwnerMode, OwnerParams, PersonAccountConfig,
-    PersonMappingConfig, PluginConfig, PluginEnvContext, PluginKind, PluginSupervisor,
-    RestartPolicy, RunLog, ValveDoorController, VirtualClock, build_valve_config,
-    build_valve_snapshot, friendly_capability_label, write_default_config,
+    CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, Clock, GatewayConfig,
+    GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, IdentityResolver, InteractionState,
+    OwnerMode, OwnerParams, PersonAccountConfig, PersonMappingConfig, PluginConfig,
+    PluginEnvContext, PluginKind, PluginSupervisor, RestartPolicy, RunLog, ValveDoorController,
+    VirtualClock, build_valve_config, build_valve_snapshot, friendly_capability_label,
+    write_default_config,
 };
 use monoharness_protocol::{
     ActionId, ActorId, ApprovalResolveParams, Audience, BodyId, OpaquePayload, Percept, PlaceId,
@@ -355,24 +356,16 @@ impl ConciergeHarness {
         let provider = Arc::new(QueueScriptedProvider::new(Arc::clone(&captured)));
         let secrets = ProviderSecrets::default();
 
-        let rt = GatewayRuntime::start(
+        let rt = start_runtime(
             cfg.clone(),
             &secrets,
-            || Ok(MemStore::new()),
-            CoreConfig::default(),
             ValveDoorController::new(valve),
             GatewayOptions {
-                clock: clock.clone(),
-                provider: Some(provider.clone()),
-                diagnostics: DiagnosticSink::new(&secrets),
-                cues: CueRecorder::new(),
                 seams,
-                plugin_secrets_path: None,
-                plugin_config_dir: None,
+                ..runtime_options(&secrets, clock.clone(), Some(provider.clone()))
             },
         )
-        .await
-        .expect("start gateway runtime");
+        .await;
 
         let handle = rt.handle();
         let runlog = RunLog::new(

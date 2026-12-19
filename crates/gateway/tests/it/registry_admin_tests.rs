@@ -2,6 +2,7 @@
 //! same-alias route failover, per-purpose aliases, key admin, usage per alias and the alias
 //! model list (fake local servers only; no network, no paid calls).
 
+use crate::fixtures::{runtime_options, start_runtime};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
@@ -10,12 +11,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use monoharness_core::{ContextPlan, CoreConfig, MemStore, ModelPurpose, NoopDoors};
+use monoharness_core::{ContextPlan, MemStore, ModelPurpose, NoopDoors};
 use monoharness_gateway::{
     CueRecorder, DailyBudgetTracker, DiagnosticSink, GatewayConfig, GatewayModelExecutor,
-    GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, OwnerMode, OwnerParams,
-    PluginEnvContext, PluginSupervisor, RestartPolicy, RunLog, SystemClock, build_model_routes,
-    build_provider_from_config, parse_config_str,
+    GatewayOwner, GatewayRuntime, OwnerMode, OwnerParams, PluginEnvContext, PluginSupervisor,
+    RestartPolicy, RunLog, SystemClock, build_model_routes, build_provider_from_config,
+    parse_config_str,
 };
 use monoharness_protocol::{ActorId, Audience, OpaquePayload, Percept, PlaceId, Time};
 use monoharness_reason::{ProviderSecrets, SecretString};
@@ -186,24 +187,13 @@ async fn boot_with(base: &str, second: Option<&str>, text: &str) -> Env {
     std::fs::write(&config_path, text).unwrap();
     let cfg = parse_in(dir.path(), text);
     let secrets = ProviderSecrets::default();
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg.clone(),
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         NoopDoors,
-        GatewayOptions {
-            clock: Arc::new(SystemClock::new()),
-            provider: None,
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(&secrets, Arc::new(SystemClock::new()), None),
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
     let log = RunLog::new(
         Arc::clone(handle.clock()),

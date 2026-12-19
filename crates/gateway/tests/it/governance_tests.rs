@@ -1,6 +1,7 @@
 //! Governance and observability backend (change `tui-governance-observability`): approvals,
 //! people/links, policy, events, activity and Lab jobs over the owner's admin methods.
 
+use crate::fixtures::runtime_options;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,10 +13,9 @@ use monoharness_gateway::governance::{
     activity_rows, build_valve_config, pending_approvals, plugin_for_place,
 };
 use monoharness_gateway::{
-    AdminClient, AdminServer, CueRecorder, DiagnosticSink, DoorController, GatewayConfig,
-    GatewayHandle, GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, OwnerMode,
-    OwnerParams, PluginEnvContext, PluginSupervisor, RestartPolicy, RunLog, SystemClock,
-    ValveDoorController, acquire_data_dir_lock, resolve_approval_mac_key,
+    AdminClient, AdminServer, DoorController, GatewayConfig, GatewayHandle, GatewayOwner,
+    GatewayRuntime, OwnerMode, OwnerParams, PluginEnvContext, PluginSupervisor, RestartPolicy,
+    RunLog, SystemClock, ValveDoorController, acquire_data_dir_lock, resolve_approval_mac_key,
 };
 use monoharness_protocol::{
     Action, ActionId, ActorId, ApprovalResolveParams, Audience, CapabilityId, OpaquePayload,
@@ -161,15 +161,7 @@ async fn boot(seed: impl FnOnce(&mut MemStore) + Send + 'static, with_valve: boo
     seed(&mut seeded);
     let events = seeded.read_in_order(None, usize::MAX).expect("read seed");
 
-    let options = || GatewayOptions {
-        clock: Arc::new(SystemClock::new()),
-        provider: None,
-        diagnostics: DiagnosticSink::new(&secrets),
-        cues: CueRecorder::new(),
-        seams: GatewaySeams::default(),
-        plugin_secrets_path: None,
-        plugin_config_dir: None,
-    };
+    let options = || runtime_options(&secrets, Arc::new(SystemClock::new()), None);
     let rt = if with_valve {
         let now = Time::from_millis(now_ms());
         let owner_actor = ActorId::new("per_owner");

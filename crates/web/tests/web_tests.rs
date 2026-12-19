@@ -2105,16 +2105,7 @@ async fn cluster_b_sessions_place_alias_soul_provider_pin_models_and_concierge_n
         monoharness_reason::ScriptedReply::text(set_quiet_hours_act),
         monoharness_reason::ScriptedReply::text(speak_quiet_hours_act),
     ]);
-    let dir = tempfile::Builder::new()
-        .prefix("web-clusterb-")
-        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
-        .expect("tempdir");
-    std::fs::write(dir.path().join("monoharness.toml"), &toml_text)
-        .expect("write monoharness.toml");
-    let cfg: GatewayConfig =
-        parse_config_str(&toml_text, Path::new("monoharness.toml"), Path::new("."))
-            .expect("parse config");
-    let env = common::finish_boot(cfg, dir, Some(Arc::new(scripted))).await;
+    let env = boot_from_toml(toml_text, "web-clusterb-", Some(Arc::new(scripted))).await;
 
     // #16: GET /api/sessions and GET /api/sessions/web:mono resolve cleanly.
     let (status, _, body) = call(

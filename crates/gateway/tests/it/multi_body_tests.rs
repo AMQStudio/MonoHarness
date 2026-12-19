@@ -1,10 +1,10 @@
+use crate::fixtures::{runtime_options, start_runtime};
 use std::sync::Arc;
 
-use monoharness_core::{CoreConfig, EventDetail, EventKind, MemStore, NoopDoors};
+use monoharness_core::{EventDetail, EventKind, NoopDoors};
 use monoharness_gateway::{
-    BodyPluginConfig, BodyTransportConfig, CueRecorder, DiagnosticSink, DoorsAdapter,
-    GatewayConfig, GatewayHandle, GatewayOptions, GatewayRuntime, GatewaySeams, LogLevel,
-    VirtualClock,
+    BodyPluginConfig, BodyTransportConfig, DiagnosticSink, DoorsAdapter, GatewayConfig,
+    GatewayHandle, GatewayOptions, GatewayRuntime, LogLevel, VirtualClock,
 };
 use monoharness_protocol::{
     Action, ActionExecuteParams, ActionExecuteResult, ActionId, ActorId, Audience,
@@ -36,24 +36,20 @@ async fn start_test_gateway() -> (GatewayRuntime, Arc<VirtualClock>, DiagnosticS
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let secrets = ProviderSecrets::default();
     let diagnostics = DiagnosticSink::new(&secrets);
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         test_gateway_config(),
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         DoorsAdapter(NoopDoors),
         GatewayOptions {
-            clock: clock.clone(),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
             diagnostics: diagnostics.clone(),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
+            ..runtime_options(
+                &secrets,
+                clock.clone(),
+                Some(Arc::new(ScriptedModelProvider::new())),
+            )
         },
     )
-    .await
-    .expect("start gateway");
+    .await;
     (rt, clock, diagnostics)
 }
 
@@ -750,24 +746,20 @@ async fn background_completion_correlation_survives_restart() {
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let secrets = ProviderSecrets::default();
     let diagnostics = DiagnosticSink::new(&secrets);
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg.clone(),
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         DoorsAdapter(NoopDoors),
         GatewayOptions {
-            clock: clock.clone(),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
             diagnostics: diagnostics.clone(),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
+            ..runtime_options(
+                &secrets,
+                clock.clone(),
+                Some(Arc::new(ScriptedModelProvider::new())),
+            )
         },
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
     let place = PlaceId::new("saas:workspace");
     let (_global, mut ep_global) = connect_duplex_body(
@@ -803,24 +795,20 @@ async fn background_completion_correlation_survives_restart() {
     let _ = ep_global.task.await;
 
     // Restart a fresh gateway over the same data_dir and replay the completion.
-    let rt2 = GatewayRuntime::start(
+    let rt2 = start_runtime(
         cfg,
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         DoorsAdapter(NoopDoors),
         GatewayOptions {
-            clock: clock.clone(),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
             diagnostics: diagnostics.clone(),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
+            ..runtime_options(
+                &secrets,
+                clock.clone(),
+                Some(Arc::new(ScriptedModelProvider::new())),
+            )
         },
     )
-    .await
-    .expect("restart gateway");
+    .await;
     let handle2 = rt2.handle();
     let (_global2, mut ep_global2) = connect_duplex_body(
         &handle2,
