@@ -156,7 +156,7 @@ pub struct GatewayOwner {
     interactions: crate::interactions::InteractionManager,
     souls: Arc<Mutex<crate::souls::SoulRegistry>>,
     /// Optional live-notification hooks wired by the web layer (SSE): soul creation
-    /// and schedule firings, so sidebars/bells update without reload (Wave 5).
+    /// and schedule firings, so sidebars/bells update without reload.
     soul_created_hook: Arc<Mutex<Option<OwnerLiveHook>>>,
     schedule_fired_hook: Arc<Mutex<Option<OwnerLiveHook>>>,
     concierge_ready: tokio::sync::watch::Receiver<bool>,
@@ -571,7 +571,7 @@ impl GatewayOwner {
 
     /// Returns the environment-provided API key for `provider`, if one is set
     /// (used to persist env-detected keys at onboarding so the chat runtime,
-    /// which reads the secret store, can use them — Wave 5 N7).
+    /// which reads the secret store, can use them).
     #[must_use]
     pub fn env_api_key_for(&self, provider: &str) -> Option<String> {
         let registry = self.registry_view()?;
@@ -1218,7 +1218,7 @@ impl GatewayOwner {
                 })?;
             let guard = store.lock_unpoisoned("attachment store lock");
             for id in attachment_handle_ids {
-                // Deterministic carry-over (Wave 5.1): web uploads live in the
+                // Deterministic carry-over: web uploads live in the
                 // `web` custody scope and every permanent handle embeds its
                 // scope (`att:<scope>:<hex>`), so try soul, owner, `web`, and
                 // the embedded scope regardless of marker-scope resolution.
@@ -1492,7 +1492,7 @@ impl GatewayOwner {
         {
             Ok(skill) => Ok(json!({ "ok": true, "skill": skill })),
             Err(err) => {
-                // Wave 5 N1: the toggle may omit scope/soul_id while the skill lives
+                // The toggle may omit scope/soul_id while the skill lives
                 // in another scope — resolve it anywhere and retry the upsert there.
                 if let Some(enabled) = params.get("enabled").and_then(Value::as_bool)
                     && let Some(existing) =
@@ -1549,7 +1549,7 @@ impl GatewayOwner {
         match crate::skills::delete_custom_skill(&self.data_dir, slug, scope, soul_id) {
             Ok(()) => Ok(json!({ "ok": true, "deleted": slug })),
             Err(err) => {
-                // Wave 5 N1: delete may omit scope/soul_id; resolve the skill in
+                // Delete may omit scope/soul_id; resolve the skill in
                 // whichever scope it was created and delete it there.
                 if let Some(existing) =
                     crate::skills::find_custom_skill_any_scope(&self.data_dir, slug)
@@ -1684,7 +1684,7 @@ impl GatewayOwner {
             .handle
             .metered_classify_route_for_soul(Some(sid))
             .unwrap_or_else(|| self.handle.metered_classify_route());
-        // Wave 5 (#4): auto-titles run on every non-mock provider dialect, including
+        // Auto-titles run on every non-mock provider dialect, including
         // loopback SaaS relays (127.0.0.1:4319) whose endpoint is local but whose
         // provider is a live remote dialect. Only scripted/mock replies are skipped
         // (they are finite test fixtures); effort stays Off and callers remain
@@ -4285,7 +4285,7 @@ async fn watch_delegation_completion(
 }
 
 /// Chat place metadata sidecar (`chat_places.json`): titles/tombstones only;
-/// events stay the immutable audit log (production Wave-2 helpers).
+/// events stay the immutable audit log.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct ChatPlaceMeta {
     soul_id: String,
