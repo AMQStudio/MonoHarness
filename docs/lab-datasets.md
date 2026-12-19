@@ -1,10 +1,10 @@
 # MonoHarness Lab External Datasets Workflow
 
-This guide documents the provenance-pinned, license-gated workflow for external benchmark datasets in `monoharness-lab`, aligned with [`openspec/specs/benchmark-datasets/spec.md`](../openspec/specs/benchmark-datasets/spec.md) (archived from [`openspec/changes/archive/2026-12-13-lab-datasets/`](../openspec/changes/archive/2026-12-13-lab-datasets/proposal.md)) and the Run-3 research notes (`research/`).
+This guide documents the provenance-pinned, license-gated workflow for external benchmark datasets in `monoharness-lab`, aligned with the `benchmark-datasets` spec.
 
 ## 1. Overview & Two Execution Lanes
 
-Every registered external dataset is defined in the committed template [`lab/datasets.manifest.example.toml`](../lab/datasets.manifest.example.toml) (where every `license.status` is `"pending"` and no owner-recorded checksums are published). On each developer/owner machine, `monoharness-lab datasets init` creates the local, git-ignored working manifest `lab/datasets.manifest.toml`. Neither `lab/datasets.manifest.toml` nor downloaded files under `lab/datasets/` are ever committed to git; back up `lab/datasets.manifest.toml` outside git once you clear licenses or record checksums. Datasets run in one of two lanes and emit **strictly one scorecard row per registered external dataset**:
+Every registered external dataset is defined in the committed template `lab/datasets.manifest.example.toml` (where every `license.status` is `"pending"` and no owner-recorded checksums are published). On each developer/owner machine, `monoharness-lab datasets init` creates the local, git-ignored working manifest `lab/datasets.manifest.toml`. Neither `lab/datasets.manifest.toml` nor downloaded files under `lab/datasets/` are ever committed to git; back up `lab/datasets.manifest.toml` outside git once you clear licenses or record checksums. Datasets run in one of two lanes and emit **strictly one scorecard row per registered external dataset**:
 
 1. **`core_behavioral` (`Converter -> Core -> Scorer`)**:
    - Converts verified raw corpus files into 6-fact `Percept`s (`ExternalItem`) and a compile-time-isolated `GoldBook`.
@@ -26,7 +26,7 @@ Three registered IDs have no public dataset release (`pis`, `proact`, `mpbench`)
 monoharness-lab datasets init [--manifest lab/datasets.manifest.toml] [--template lab/datasets.manifest.example.toml] [--json]
 ```
 
-Copies the committed template [`lab/datasets.manifest.example.toml`](../lab/datasets.manifest.example.toml) to the local, git-ignored `lab/datasets.manifest.toml`. Refuses non-zero without overwriting if `lab/datasets.manifest.toml` already exists (`--force` is not allowed). Every Lab command that needs the manifest fails non-zero and tells you to run `monoharness-lab datasets init` when the local file is absent.
+Copies the committed template `lab/datasets.manifest.example.toml` to the local, git-ignored `lab/datasets.manifest.toml`. Refuses non-zero without overwriting if `lab/datasets.manifest.toml` already exists (`--force` is not allowed). Every Lab command that needs the manifest fails non-zero and tells you to run `monoharness-lab datasets init` when the local file is absent.
 
 > **Backup reminder:** `lab/datasets.manifest.toml` is git-ignored and is never committed. Back it up outside git after clearing licenses or recording owner checksums.
 
@@ -138,7 +138,7 @@ Every value is derived from the persisted run records and `*.outcomes.json` file
 
 ## Live Memory-Suite Profiles (`--profile`)
 
-Every `--live` run requires `--profile <path>` pointing to a provider-neutral run configuration file (for example `lab/profiles/deepseek-v4.1-flash-high.toml`). No provider endpoint, header, usage path, pricing, or model limit profile is hard-coded in `crates/lab`.
+Every `--live` run requires `--profile <path>` pointing to a provider-neutral run configuration file (for example `lab/profiles/deepseek-v4.1-flash-high.toml`). No provider endpoint, header, usage path, pricing, or model limit profile is hard-coded in `monoharness-lab`.
 
 ```sh
 cargo run -p monoharness-lab -- benchmark --suite memory-comparison --live --pilot \

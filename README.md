@@ -72,7 +72,7 @@ Most agent harnesses are designed around **disposable chat sessions**, **rolling
 
 ## Benchmarks (`v0.1.0`)
 
-All numbers below are **real, unthrottled official evaluations** run on a dedicated 4 vCPU / 8 GB VPS (`Rocky Linux 10.3`, rootless Podman) using the identical model (**`meta/muse-ember-1.1:free`** on OpenRouter) + local **`EmbeddingGemma 2` (256d)** across all arms, with deterministic official scorers and **0 execution crashes**. Full raw artifacts live in [`lab/runs/reference/v0.1.0/SUMMARY.md`](lab/runs/reference/v0.1.0/SUMMARY.md).
+All numbers below are **real, unthrottled official evaluations** run on a dedicated 4 vCPU / 8 GB VPS (`Rocky Linux 10.3`, rootless Podman) using the identical model (**`meta/muse-ember-1.1:free`** on OpenRouter) + local **`EmbeddingGemma 2` (256d)** across all arms, with deterministic official scorers and **0 execution crashes**. Full raw artifacts live in `lab/runs/reference/v0.1.0/SUMMARY.md`.
 
 ### 1. Harness Index & Pillar Scoreboard (`MonoHarness v0.1.0`)
 
@@ -189,9 +189,9 @@ MonoHarness keeps the core small and runs every channel and tool as an isolated 
 Want to dig into the internals or build from source?
 
 - **[`docs.amqs.net`](https://docs.amqs.net)** — Official bilingual (EN/ID) User & Developer Documentation, C4 Architecture, Multi-Soul, Memory Deep Dive, 10-Crate Reference, File Atlas, plus AI-native [`/llms.txt`](https://docs.amqs.net/llms.txt) & `/mcp`
-- **[`ARCHITECTURE.md`](ARCHITECTURE.md)** — Core invariants, four-layer design (`Bodies ↔ Gateway ↔ Valve ↔ Core`), and safety proofs
+- **`ARCHITECTURE.md`** — Core invariants, four-layer design (`Bodies ↔ Gateway ↔ Valve ↔ Core`), and safety proofs
 - **[`docs/README.md`](docs/README.md)** — In-repo technical contracts (Memory v4 & Working Memory, Multi-Soul & Privacy, Waist-2, Valve, Conformance, Lab Datasets, Eval Logs)
-- **[`openspec/specs/INDEX.md`](openspec/specs/INDEX.md)** — Canonical behavior specifications (69 specs across 8 domains)
+- **`openspec/specs/INDEX.md`** — Canonical behavior specifications (69 specs across 8 domains)
 
 <details>
 <summary><strong>Build from source &amp; workspace layout</strong></summary>

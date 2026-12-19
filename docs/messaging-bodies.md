@@ -23,7 +23,7 @@ Never collapse a DM and a group into the same `PlaceId`, and never omit the plat
 
 ## 2. Canonical `ActorId` & Cross-Platform Identity Linking
 
-Gateway resolves every `(body_id, account_id)` pair in [`crates/gateway/src/identity.rs`](../crates/gateway/src/identity.rs) with strict precedence and **heuristic merging permanently disabled** (`HEURISTIC_MERGE_ENABLED = false`):
+Gateway resolves every `(body_id, account_id)` pair in `identity` in `monoharness-gateway` with strict precedence and **heuristic merging permanently disabled** (`HEURISTIC_MERGE_ENABLED = false`):
 
 1. **Static `[[person]]` (`C_person`) in `monoharness.toml`**: Highest precedence. Bind your own WhatsApp, Telegram, and CLI accounts to `actor_id = "owner"` (`owner = true`) so Absolute Line 1 (`SelfModify`) and `PendingApproval` recognize you consistently across platforms.
 2. **Active bilateral link (`E_link`)**: Managed at runtime via `monoharness link` (`list`, `resolve`, `initiate`, `verify`, `unlink`).
@@ -66,9 +66,9 @@ Messaging bridges do not know every future DM or group chat at startup:
 ## 5. Chat UX Hygiene
 
 - **Self-echo suppression (`R-09`)**: Record outbound platform message IDs (`pid_1..pid_M`) using `EchoRegistry` (`monoharness-body-kit` in [`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)) or an equivalent bounded map in your bridge, and drop inbound webhook/socket echoes matching your own sent `pid`s so Mono never triggers feedback loops on its own replies.
-- **`working_cue` -> native typing indicator**: Gateway ([`crates/gateway/src/cues.rs`](../crates/gateway/src/cues.rs)) and `monoharness-body-kit` ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)) enforce `d_art = 0 ms` (zero artificial delay). When a genuine turn/action wait crosses `working_cue_ms` (`1_000 ms` default), forward the `working_cue` signal to WhatsApp `composing` presence or Telegram `sendChatAction("typing")`.
+- **`working_cue` -> native typing indicator**: Gateway (`cues` in `monoharness-gateway`) and `monoharness-body-kit` ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)) enforce `d_art = 0 ms` (zero artificial delay). When a genuine turn/action wait crosses `working_cue_ms` (`1_000 ms` default), forward the `working_cue` signal to WhatsApp `composing` presence or Telegram `sendChatAction("typing")`.
 - **Split-bubble delivery**: Platform messages have character/byte limits (`L_cap`). Use `deliver_split_bubbles` / `split_text_chunks` in `monoharness-body-kit` ([`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk)) to split long replies cleanly across whitespace/newline boundaries while tracking `delivered_units`, supporting mid-stream `action/cancel` barge-in, and returning a single combined `Receipt`.
-- **Media & attachment handling (`<= 256 KiB` inline vs `blob/put|get`)**: Inline payloads are bounded by `MAX_INLINE_ATTACHMENT_BYTES` (`262_144` bytes / `256 KiB` in [`crates/protocol/src/facts.rs`](../crates/protocol/src/facts.rs)). Any image, voice note, or document exceeding `256 KiB` must be staged out-of-band via `blob/put` / `blob/get` (`60 s` staging TTL, verified by `byte_len` and SHA-256 hex digest; mismatches fail with `-32005 ERR_HASH_MISMATCH`).
+- **Media & attachment handling (`<= 256 KiB` inline vs `blob/put|get`)**: Inline payloads are bounded by `MAX_INLINE_ATTACHMENT_BYTES` (`262_144` bytes / `256 KiB` in `facts` in `monoharness-protocol`). Any image, voice note, or document exceeding `256 KiB` must be staged out-of-band via `blob/put` / `blob/get` (`60 s` staging TTL, verified by `byte_len` and SHA-256 hex digest; mismatches fail with `-32005 ERR_HASH_MISMATCH`).
 
 ---
 

@@ -4,7 +4,7 @@
 >
 > **Patokan Tracking:** Dokumen ini adalah sumber acuan resmi untuk melacak seluruh **48 mekanisme** MonoHarness — mana yang sudah teruji penuh (Unit/IT & Live E2E), mana yang masih punya bug/gap, dan *real-world case* yang diselesaikan sebagai bahan `README.md`.
 
-Inventarisasi **100% menyeluruh** atas **48 mekanisme nyata** di 8 crate runtime (`crates/{protocol,core,store,valve,reason,gateway,web,cli}` + `web/src/`), dilengkapi kolom **Masalah Nyata yang Diselesaikan (*Real-World Case*)** sebagai bahan langsung penulisan `README.md`, status E2E, bug temuan audit, dan klasifikasi **ALL IS PLUGIN**.
+Inventarisasi **100% menyeluruh** atas **48 mekanisme nyata** di 8 crate runtime (`{protocol,core,store,valve,reason,gateway,web,cli}` + `web/src/`), dilengkapi kolom **Masalah Nyata yang Diselesaikan (*Real-World Case*)** sebagai bahan langsung penulisan `README.md`, status E2E, bug temuan audit, dan klasifikasi **ALL IS PLUGIN**.
 
 ---
 
@@ -88,104 +88,104 @@ MonoHarness menyelesaikan keenam masalah itu dengan **48 mekanisme terstruktur**
 
 ---
 
-## 1. Protocol & Waist-2 (`crates/protocol`)
+## 1. Protocol & Waist-2 (`monoharness-protocol`)
 
 | # | Mekanisme | File Utama | Masalah Nyata yang Diselesaikan (Bahan `README.md`) | Unit/IT | Live E2E | Esensial / Plugin |
 | :-: | :--- | :--- | :--- | :---: | :---: | :--- |
-| 1 | **6-Fact Percepts, Thought & Message Wire** | `facts.rs`, `message.rs`, `thought.rs` | Menyatukan input dari berbagai kanal (WebUI, WhatsApp, Telegram, CLI) ke format standar yang sadar *siapa, di mana, kapan, dan siapa saja yang melihat* — mencegah salah konteks antar-kanal. | ✅ TCK | ✅ W3–W5 | Esensial |
-| 2 | **Waist-2 JSON-RPC & OpenRPC Schema** | `waist2.rs`, `schema.rs`, `gen_openrpc.rs` | Memisahkan otak agent dari plugin/kanal lewat kontrak terbuka (*hourglass architecture*) sehingga plugin bahasa apa pun (Rust, TS, Python) bisa langsung terhubung tanpa menyentuh core. | ✅ 18/18 | ✅ W6 (Playwright 0 errors + 17,080 req load PASS) | Esensial |
-| 3 | **Canonical IDs & Protocol Versioning** | `ids.rs`, `version.rs` | Mencegah duplikasi/tabrakan sesi dan menjaga kompatibilitas plugin saat harness di-upgrade. | ✅ Pass | ✅ W3–W4 | Esensial |
+| 1 | **6-Fact Percepts, Thought & Message Wire** | `facts`, `message`, `thought` | Menyatukan input dari berbagai kanal (WebUI, WhatsApp, Telegram, CLI) ke format standar yang sadar *siapa, di mana, kapan, dan siapa saja yang melihat* — mencegah salah konteks antar-kanal. | ✅ TCK | ✅ W3–W5 | Esensial |
+| 2 | **Waist-2 JSON-RPC & OpenRPC Schema** | `waist2`, `schema`, `gen_openrpc` | Memisahkan otak agent dari plugin/kanal lewat kontrak terbuka (*hourglass architecture*) sehingga plugin bahasa apa pun (Rust, TS, Python) bisa langsung terhubung tanpa menyentuh core. | ✅ 18/18 | ✅ W6 (Playwright 0 errors + 17,080 req load PASS) | Esensial |
+| 3 | **Canonical IDs & Protocol Versioning** | `ids`, `version` | Mencegah duplikasi/tabrakan sesi dan menjaga kompatibilitas plugin saat harness di-upgrade. | ✅ Pass | ✅ W3–W4 | Esensial |
 
 ---
 
-## 2. Core Cognition, Memory & Determinism (`crates/core`)
+## 2. Core Cognition, Memory & Determinism (`monoharness-core`)
 
 | # | Mekanisme | File Utama | Masalah Nyata yang Diselesaikan (Bahan `README.md`) | Unit/IT | Live E2E | Esensial / Plugin |
 | :-: | :--- | :--- | :--- | :---: | :---: | :--- |
-| 4 | **Deterministic Event Loop & Queue** | `loop/{mod,queue}.rs`, `turn/*.rs` | Menghilangkan *race condition* dan perilaku acak saat banyak pesan/event masuk bersamaan. | ✅ 130/130 | ✅ W5 + Stage 2 Live | Esensial |
-| 5 | **Chronological Context Assembly** | `context.rs`, `turn/context_emit.rs` | Menyusun riwayat secara kronologis dan bersih agar LLM tidak bingung membedakan fakta lama vs keputusan terbaru. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 6 | **Memory v4 Hybrid Recall & Recollection** | `recall/*.rs` | Menggabungkan pencarian kata kunci (BM25/FTS5) + semantik multibahasa (EmbeddingGemma 2) agar agent tetap ingat obrolan minggu lalu meski pengguna memakai bahasa/istilah berbeda (ID/EN). | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 7 | **Spreading Activation** | `activation.rs` | Memunculkan memori terkait secara asosiatif (ingat topik A ikut memanggil konteks B yang relevan) tanpa harus memuat seluruh database ke prompt. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 8 | **Event-Sourced Working Memory & Compaction** | `working_memory.rs` | Menjaga tugas coding/riset panjang (puluhan–ratusan turn) tetap utuh tanpa kehilangan state file/keputusan ketika context window dipadatkan (*compaction*). | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 9 | **Skills & Sleep Consolidation** | `consolidation/{skills,episodes}.rs`, `apply_sleep.rs` | Mengubah pengalaman/kesalahan berulang menjadi *procedural skill* permanen saat fase konsolidasi (*sleep*) sehingga agent makin pintar dan hemat token dari hari ke hari tanpa retraining model. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 10 | **Memory Decay / Fading** | `consolidation/fade.rs` | Melupakan obrolan receh secara bertahap agar memori tidak penuh noise, sementara fakta penting tetap tajam. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 11 | **Beliefs & Credence Tracking (ToM)** | `beliefs/{mod,credence}.rs` | Memodelkan *Theory of Mind* (siapa tahu apa, mana fakta yang sudah berubah/kedaluwarsa) agar agent tidak membocorkan rahasia atau memakai informasi basi. | ✅ Pass | ✅ Lab | Esensial |
-| 12 | **Expectations / Janji & Patience Sketch** | `expectations/{mod,patience_sketch}.rs` | Mencatat janji, komitmen, dan tenggat (*"nanti malam review PR"*) serta tahu kapan harus sabar menunggu vs kapan waktunya mengingatkan secara proaktif. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 13 | **Proactive Speaking Gate & Backlog** | `gate/{decide,backlog,types}.rs` | Menentukan **kapan harus bicara dan kapan harus diam** (khususnya di grup chat) agar agent terasa membantu, bukan spammer. | ✅ Pass | ✅ Lab | Esensial |
-| 14 | **Receipt Spillover & Tool-Loop Braking** | `turn/{actions,receipts}.rs` | Mencegah output tool yang terlalu besar meledakkan context window (*spillover*) dan mengerem otomatis kalau LLM terjebak *infinite tool loop* (menghemat biaya API). | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 15 | **VisibleScope Privacy Non-Interference (`Δ_NI == 0`)** | `privacy/{mod,visible_scope}.rs` | Menjamin secara matematis/struktural bahwa informasi dari satu ruang/soul **tidak pernah bocor** ke pihak yang tidak berhak melihatnya. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 16 | **Budget / Action Ledger** | `ledger/mod.rs` | Membatasi jumlah aksi/biaya per turn agar agent tidak pernah "kalap" menghabiskan kuota atau melakukan tindakan berlebih. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 17 | **Deterministic Replay & BLAKE3 Hashing** | `replay.rs`, `blake3.rs`, `rng.rs` | Memutar ulang log kejadian secara offline dengan **0 panggilan LLM** dan menghasilkan keputusan *bit-identical* untuk debugging, audit kepatuhan, dan regresi. | ✅ Pass | ⚠️ Bug: `--seed` no-op | Esensial |
+| 4 | **Deterministic Event Loop & Queue** | `loop::{mod, queue}`, `turn` | Menghilangkan *race condition* dan perilaku acak saat banyak pesan/event masuk bersamaan. | ✅ 130/130 | ✅ W5 + Stage 2 Live | Esensial |
+| 5 | **Chronological Context Assembly** | `context`, `turn::context_emit` | Menyusun riwayat secara kronologis dan bersih agar LLM tidak bingung membedakan fakta lama vs keputusan terbaru. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 6 | **Memory v4 Hybrid Recall & Recollection** | `recall` | Menggabungkan pencarian kata kunci (BM25/FTS5) + semantik multibahasa (EmbeddingGemma 2) agar agent tetap ingat obrolan minggu lalu meski pengguna memakai bahasa/istilah berbeda (ID/EN). | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 7 | **Spreading Activation** | `activation` | Memunculkan memori terkait secara asosiatif (ingat topik A ikut memanggil konteks B yang relevan) tanpa harus memuat seluruh database ke prompt. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 8 | **Event-Sourced Working Memory & Compaction** | `working_memory` | Menjaga tugas coding/riset panjang (puluhan–ratusan turn) tetap utuh tanpa kehilangan state file/keputusan ketika context window dipadatkan (*compaction*). | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 9 | **Skills & Sleep Consolidation** | `consolidation::{skills, episodes}`, `apply_sleep` | Mengubah pengalaman/kesalahan berulang menjadi *procedural skill* permanen saat fase konsolidasi (*sleep*) sehingga agent makin pintar dan hemat token dari hari ke hari tanpa retraining model. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 10 | **Memory Decay / Fading** | `consolidation::fade` | Melupakan obrolan receh secara bertahap agar memori tidak penuh noise, sementara fakta penting tetap tajam. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 11 | **Beliefs & Credence Tracking (ToM)** | `beliefs::{mod, credence}` | Memodelkan *Theory of Mind* (siapa tahu apa, mana fakta yang sudah berubah/kedaluwarsa) agar agent tidak membocorkan rahasia atau memakai informasi basi. | ✅ Pass | ✅ Lab | Esensial |
+| 12 | **Expectations / Janji & Patience Sketch** | `expectations::{mod, patience_sketch}` | Mencatat janji, komitmen, dan tenggat (*"nanti malam review PR"*) serta tahu kapan harus sabar menunggu vs kapan waktunya mengingatkan secara proaktif. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 13 | **Proactive Speaking Gate & Backlog** | `gate::{decide, backlog, types}` | Menentukan **kapan harus bicara dan kapan harus diam** (khususnya di grup chat) agar agent terasa membantu, bukan spammer. | ✅ Pass | ✅ Lab | Esensial |
+| 14 | **Receipt Spillover & Tool-Loop Braking** | `turn::{actions, receipts}` | Mencegah output tool yang terlalu besar meledakkan context window (*spillover*) dan mengerem otomatis kalau LLM terjebak *infinite tool loop* (menghemat biaya API). | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 15 | **VisibleScope Privacy Non-Interference (`Δ_NI == 0`)** | `privacy::{mod, visible_scope}` | Menjamin secara matematis/struktural bahwa informasi dari satu ruang/soul **tidak pernah bocor** ke pihak yang tidak berhak melihatnya. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 16 | **Budget / Action Ledger** | `ledger` | Membatasi jumlah aksi/biaya per turn agar agent tidak pernah "kalap" menghabiskan kuota atau melakukan tindakan berlebih. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 17 | **Deterministic Replay & BLAKE3 Hashing** | `replay`, `blake3`, `rng` | Memutar ulang log kejadian secara offline dengan **0 panggilan LLM** dan menghasilkan keputusan *bit-identical* untuk debugging, audit kepatuhan, dan regresi. | ✅ Pass | ⚠️ Bug: `--seed` no-op | Esensial |
 
 ---
 
-## 3. Storage & Persistence (`crates/store`)
+## 3. Storage & Persistence (`monoharness-store`)
 
 | # | Mekanisme | File Utama | Masalah Nyata yang Diselesaikan (Bahan `README.md`) | Unit/IT | Live `hot.db` | Esensial / Plugin |
 | :-: | :--- | :--- | :--- | :---: | :---: | :--- |
-| 18 | **SQLite `hot.db` Append-Only Event Log** | `log.rs`, `schema.rs` | Penyimpanan lokal ringan (single-file SQLite, tanpa server DB eksternal) yang tahan crash dan menyimpan riwayat audit lengkap. | ✅ 17/17 | ✅ W5 + Stage 2 Live | Esensial |
-| 19 | **Vector Index & FTS5 Text** | `vectors.rs`, `text.rs` | Pencarian memori hybrid cepat langsung di laptop/VPS kecil tanpa perlu layanan vector DB berbayar di cloud. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 20 | **Privacy Hard-Forget Erasure** | `forget.rs` | Menghapus permanen data sensitif sampai bersih (0 residu di log, memori, maupun indeks FTS/vektor) saat pengguna meminta *"lupakan ini"*. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 21 | **Shards, Snapshots & Prior File** | `shards.rs`, `snapshots.rs`, `prior_file.rs` | Mempercepat startup dan menjaga memori tetap cepat meski sudah dipakai berbulan-bulan. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 18 | **SQLite `hot.db` Append-Only Event Log** | `log`, `schema` | Penyimpanan lokal ringan (single-file SQLite, tanpa server DB eksternal) yang tahan crash dan menyimpan riwayat audit lengkap. | ✅ 17/17 | ✅ W5 + Stage 2 Live | Esensial |
+| 19 | **Vector Index & FTS5 Text** | `vectors`, `text` | Pencarian memori hybrid cepat langsung di laptop/VPS kecil tanpa perlu layanan vector DB berbayar di cloud. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 20 | **Privacy Hard-Forget Erasure** | `forget` | Menghapus permanen data sensitif sampai bersih (0 residu di log, memori, maupun indeks FTS/vektor) saat pengguna meminta *"lupakan ini"*. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 21 | **Shards, Snapshots & Prior File** | `shards`, `snapshots`, `prior_file` | Mempercepat startup dan menjaga memori tetap cepat meski sudah dipakai berbulan-bulan. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
 
 ---
 
-## 4. Valve, Cedar Governance & Security (`crates/valve`)
+## 4. Valve, Cedar Governance & Security (`monoharness-valve`)
 
 | # | Mekanisme | File Utama | Masalah Nyata yang Diselesaikan (Bahan `README.md`) | Unit/IT | Live E2E | Esensial / Plugin |
 | :-: | :--- | :--- | :--- | :---: | :---: | :--- |
-| 22 | **Four-Door Valve & Cedar + `cvc5` SymCC** | `valve.rs`, `policy.rs`, `verdict.rs` | Menjaga setiap pintu masuk/keluar agent dengan policy formal Cedar yang diverifikasi solver SMT (`cvc5`) — mencegah celah logika izin. | ✅ 43/43 | ✅ W5 + Stage 2 Live | Esensial |
-| 23 | **4 Mode Approval (`YOLO`/`Auto`/`Request`/`Strict`)** | `approvals.rs`, `config.rs` | Memberi kendali fleksibel bagi pengguna (dari otonom cepat sampai minta izin ketat tiap aksi), sambil tetap menjaga *hard boundary* tak bisa ditembus bahkan di mode `YOLO`. | ✅ Pass | ✅ Fixed Stage 2 (all 4 modes 200 OK live) | Esensial |
-| 24 | **RBAC Default-Deny & Guest Access** | `rbac.rs`, `roles.rs` | Secara default menolak semua akses tak dikenal; tamu yang menghubungi bot di WhatsApp/Telegram hanya boleh mengobrol terbatas tanpa bisa menyentuh file/tool pemilik. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 25 | **Quiet Hours Gating** | `quiet_hours.rs` | Mencegah agent mengirim notifikasi/pesan proaktif di jam tidur/istirahat pengguna kecuali darurat yang diizinkan. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 26 | **Taint Tracking** | `taint.rs`, `reason_tags.rs` | Menandai data dari sumber tidak tepercaya (mis. pesan luar / hasil web) agar *prompt injection* tidak bisa memicu eksekusi tool berbahaya atau membocorkan rahasia. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 27 | **Self-Guide Policy & Valve Hooks** | `self_guide.rs`, `hooks.rs` | Menyediakan aturan panduan mandiri dan kait ekstensi kebijakan agar organisasi bisa menambah aturan kepatuhan sendiri. | ✅ Pass | ✅ W5 Verified | Esensial |
+| 22 | **Four-Door Valve & Cedar + `cvc5` SymCC** | `valve`, `policy`, `verdict` | Menjaga setiap pintu masuk/keluar agent dengan policy formal Cedar yang diverifikasi solver SMT (`cvc5`) — mencegah celah logika izin. | ✅ 43/43 | ✅ W5 + Stage 2 Live | Esensial |
+| 23 | **4 Mode Approval (`YOLO`/`Auto`/`Request`/`Strict`)** | `approvals`, `config` | Memberi kendali fleksibel bagi pengguna (dari otonom cepat sampai minta izin ketat tiap aksi), sambil tetap menjaga *hard boundary* tak bisa ditembus bahkan di mode `YOLO`. | ✅ Pass | ✅ Fixed Stage 2 (all 4 modes 200 OK live) | Esensial |
+| 24 | **RBAC Default-Deny & Guest Access** | `rbac`, `roles` | Secara default menolak semua akses tak dikenal; tamu yang menghubungi bot di WhatsApp/Telegram hanya boleh mengobrol terbatas tanpa bisa menyentuh file/tool pemilik. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 25 | **Quiet Hours Gating** | `quiet_hours` | Mencegah agent mengirim notifikasi/pesan proaktif di jam tidur/istirahat pengguna kecuali darurat yang diizinkan. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 26 | **Taint Tracking** | `taint`, `reason_tags` | Menandai data dari sumber tidak tepercaya (mis. pesan luar / hasil web) agar *prompt injection* tidak bisa memicu eksekusi tool berbahaya atau membocorkan rahasia. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 27 | **Self-Guide Policy & Valve Hooks** | `self_guide`, `hooks` | Menyediakan aturan panduan mandiri dan kait ekstensi kebijakan agar organisasi bisa menambah aturan kepatuhan sendiri. | ✅ Pass | ✅ W5 Verified | Esensial |
 
 ---
 
-## 5. Reasoning, Providers & Embedders (`crates/reason`)
+## 5. Reasoning, Providers & Embedders (`monoharness-reason`)
 
 | # | Mekanisme | File Utama | Masalah Nyata yang Diselesaikan (Bahan `README.md`) | Unit/IT | Live E2E | Esensial / Plugin |
 | :-: | :--- | :--- | :--- | :---: | :---: | :--- |
-| 28 | **Multi-Dialect Model Adapters & SSE Streaming** | `model/{openai,messages,generate_content,sse}.rs` | Bebas *vendor lock-in*: satu harness bisa pakai OpenAI, Anthropic, Gemini, OpenRouter, atau model lokal (Ollama/LM Studio) dengan streaming respons real-time. | ✅ 87/87 | ✅ W5 + Stage 2 Live | Esensial |
-| 29 | **Provider Catalog & Live Model Discovery** | `model/{catalog,discovery}.rs` | Pengguna tidak perlu menghafal ID model secara manual — katalog & daftar model terbaru otomatis ditemukan. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 30 | **Embedders (EmbeddingGemma 2 / Sidecar / OpenAI)** | `embed/*.rs` | Embedding multibahasa akurat yang bisa jalan 100% lokal/offline (gratis & privat) atau via API. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 31 | **Info-Gap Classifier** | `info_gap_clf.rs` | Mendeteksi kapan agent kekurangan informasi sehingga bertanya balik/mencari dulu alih-alih mengarang (*hallucination*). | ✅ Fixed Stage 2 (full `info_gap_clf` unit tests) | ✅ W5 + Stage 2 Verified | Esensial |
-| 32 | **Prompt Render, Tool Parsing & Attachments** | `render.rs`, `parse.rs`, `tools.rs`, `attachments.rs` | Memastikan pemanggilan tool, gambar/dokumen lampiran, dan parsing output tetap stabil lintas model LLM yang berbeda. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 33 | **Per-Provider Secrets Scoping & Redaction** | `secrets.rs` | Menyimpan API key terpisah dengan izin file `0600` dan otomatis menyensornya agar tidak pernah bocor ke log, UI, atau prompt LLM. | ✅ Pass | ✅ W1 | Esensial |
+| 28 | **Multi-Dialect Model Adapters & SSE Streaming** | `model::{openai, messages, generate_content, sse}` | Bebas *vendor lock-in*: satu harness bisa pakai OpenAI, Anthropic, Gemini, OpenRouter, atau model lokal (Ollama/LM Studio) dengan streaming respons real-time. | ✅ 87/87 | ✅ W5 + Stage 2 Live | Esensial |
+| 29 | **Provider Catalog & Live Model Discovery** | `model::{catalog, discovery}` | Pengguna tidak perlu menghafal ID model secara manual — katalog & daftar model terbaru otomatis ditemukan. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 30 | **Embedders (EmbeddingGemma 2 / Sidecar / OpenAI)** | `embed` | Embedding multibahasa akurat yang bisa jalan 100% lokal/offline (gratis & privat) atau via API. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 31 | **Info-Gap Classifier** | `info_gap_clf` | Mendeteksi kapan agent kekurangan informasi sehingga bertanya balik/mencari dulu alih-alih mengarang (*hallucination*). | ✅ Fixed Stage 2 (full `info_gap_clf` unit tests) | ✅ W5 + Stage 2 Verified | Esensial |
+| 32 | **Prompt Render, Tool Parsing & Attachments** | `render`, `parse`, `tools`, `attachments` | Memastikan pemanggilan tool, gambar/dokumen lampiran, dan parsing output tetap stabil lintas model LLM yang berbeda. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 33 | **Per-Provider Secrets Scoping & Redaction** | `secrets` | Menyimpan API key terpisah dengan izin file `0600` dan otomatis menyensornya agar tidak pernah bocor ke log, UI, atau prompt LLM. | ✅ Pass | ✅ W1 | Esensial |
 
 ---
 
-## 6. Gateway Runtime, Multi-Soul, Concierge & Plugins (`crates/gateway`)
+## 6. Gateway Runtime, Multi-Soul, Concierge & Plugins (`monoharness-gateway`)
 
 | # | Mekanisme | File Utama | Masalah Nyata yang Diselesaikan (Bahan `README.md`) | Unit/IT | Live E2E | Esensial / Plugin |
 | :-: | :--- | :--- | :--- | :---: | :---: | :--- |
-| 34 | **Single-Owner Runtime & Instance Lock** | `owner.rs`, `runtime.rs`, `lock.rs` | Mencegah korupsi database akibat dua proses `mono` berjalan bersamaan di direktori data yang sama. | ✅ 262/262 | ✅ W5, W6 (17,080 req, 0 5xx, p95 16.9ms) | Esensial |
-| 35 | **Concierge (Agen Pelayan & Config Concierge)** | `concierge.rs` (133 KB) | Membantu pengguna awam mengatur sistem, menyambungkan provider/plugin, dan melayani permintaan lewat percakapan alami tanpa harus edit file konfigurasi manual. | ✅ 13/13 | 🔴 0 WebUI; ✅ W5 + Stage 2 Live | Esensial / Surface |
-| 36 | **Multi-Soul Registry & Cross-Soul Delegation** | `souls.rs` (114 KB) | Memisahkan beberapa asisten spesialis (mis. Asisten Pribadi, Asisten Kerja, Asisten Riset) dengan memori terisolasi namun bisa saling mendelegasikan tugas secara teraudit. | ✅ Mock | ✅ Fixed Stage 2 (live delegation RBAC + boot drain + fresh `souls list` PASS) | Esensial |
-| 37 | **Cross-Body Identity `κ(b,a)` & People Editor** | `identity.rs`, `config/people.rs` | Mengenali bahwa orang yang sama di WhatsApp, Telegram, dan WebUI adalah satu identitas yang sama (lewat *bilateral challenge* aman). | ✅ Pass | ✅ W5 CLI `monoharness link` Verified | Esensial |
-| 38 | **Shared User Memory** | `user_memory.rs` | Menyimpan fakta profil umum pemilik (mis. nama, zona waktu) yang boleh dibagikan ke semua soul tanpa membocorkan memori privat antar-soul. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 39 | **Provider Fallback Circuit Breakers & Usage Tracking** | `provider.rs` (135 KB) | Otomatis pindah ke provider cadangan saat API utama down/rate-limit (429/5xx) dan mencatat pemakaian token & biaya secara transparan. | ✅ Expanded Stage 2 (parameterized circuit-breaker tests) | ✅ W5 + Stage 2 Live | Esensial |
-| 40 | **Live Config Reload, Schema Registry & Migration** | `config/*.rs`, `config_schema.rs` | Menerapkan perubahan pengaturan tanpa restart manual dan otomatis memigrasi format config lama saat upgrade versi. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 41 | **Scheduled Jobs, Activity & Policy Inspector** | `governance/*.rs` | Menjalankan pengingat/tugas terjadwal 24/7 serta memberi pengguna "kaca pembesar" (*inspector*) untuk melihat semua aktivitas dan alasan izin/penolakan. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 42 | **Prequeue, Cues, Draft Preview, Notices & Interactive Cards** | `prequeue.rs`, `cues.rs`, `preview.rs`, `notices.rs`, `interactions.rs` | Menangani pesan yang datang saat agent sedang berpikir (*prequeue*), pratinjau draf sebelum kirim, notifikasi sistem, dan kartu interaksi persetujuan. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
-| 43 | **Plugin Supervisor, Marketplace, Presets & Capabilities** | `supervisor.rs`, `marketplace.rs`, `plugins.rs`, `plugin_presets.rs` | Mengunduh, memverifikasi SHA-256, menjalankan, dan me-restart otomatis plugin eksternal (*fail-closed*) — inti dari ekosistem **ALL IS PLUGIN**. | ✅ Pass | ✅ W6 (Playwright 0 errors + 17,080 req load PASS) | Esensial (host) |
-| 44 | **Percept Slash Commands & Attachments Pipeline** | `percept_commands.rs`, `attachments.rs` | Memungkinkan kontrol cepat lewat perintah `/` di chat apa pun dan pengiriman file/gambar yang aman. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 34 | **Single-Owner Runtime & Instance Lock** | `owner`, `runtime`, `lock` | Mencegah korupsi database akibat dua proses `mono` berjalan bersamaan di direktori data yang sama. | ✅ 262/262 | ✅ W5, W6 (17,080 req, 0 5xx, p95 16.9ms) | Esensial |
+| 35 | **Concierge (Agen Pelayan & Config Concierge)** | `concierge` (133 KB) | Membantu pengguna awam mengatur sistem, menyambungkan provider/plugin, dan melayani permintaan lewat percakapan alami tanpa harus edit file konfigurasi manual. | ✅ 13/13 | 🔴 0 WebUI; ✅ W5 + Stage 2 Live | Esensial / Surface |
+| 36 | **Multi-Soul Registry & Cross-Soul Delegation** | `souls` (114 KB) | Memisahkan beberapa asisten spesialis (mis. Asisten Pribadi, Asisten Kerja, Asisten Riset) dengan memori terisolasi namun bisa saling mendelegasikan tugas secara teraudit. | ✅ Mock | ✅ Fixed Stage 2 (live delegation RBAC + boot drain + fresh `souls list` PASS) | Esensial |
+| 37 | **Cross-Body Identity `κ(b,a)` & People Editor** | `identity`, `config::people` | Mengenali bahwa orang yang sama di WhatsApp, Telegram, dan WebUI adalah satu identitas yang sama (lewat *bilateral challenge* aman). | ✅ Pass | ✅ W5 CLI `monoharness link` Verified | Esensial |
+| 38 | **Shared User Memory** | `user_memory` | Menyimpan fakta profil umum pemilik (mis. nama, zona waktu) yang boleh dibagikan ke semua soul tanpa membocorkan memori privat antar-soul. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 39 | **Provider Fallback Circuit Breakers & Usage Tracking** | `provider` (135 KB) | Otomatis pindah ke provider cadangan saat API utama down/rate-limit (429/5xx) dan mencatat pemakaian token & biaya secara transparan. | ✅ Expanded Stage 2 (parameterized circuit-breaker tests) | ✅ W5 + Stage 2 Live | Esensial |
+| 40 | **Live Config Reload, Schema Registry & Migration** | `config`, `config_schema` | Menerapkan perubahan pengaturan tanpa restart manual dan otomatis memigrasi format config lama saat upgrade versi. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 41 | **Scheduled Jobs, Activity & Policy Inspector** | `governance` | Menjalankan pengingat/tugas terjadwal 24/7 serta memberi pengguna "kaca pembesar" (*inspector*) untuk melihat semua aktivitas dan alasan izin/penolakan. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 42 | **Prequeue, Cues, Draft Preview, Notices & Interactive Cards** | `prequeue`, `cues`, `preview`, `notices`, `interactions` | Menangani pesan yang datang saat agent sedang berpikir (*prequeue*), pratinjau draf sebelum kirim, notifikasi sistem, dan kartu interaksi persetujuan. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
+| 43 | **Plugin Supervisor, Marketplace, Presets & Capabilities** | `supervisor`, `marketplace`, `plugins`, `plugin_presets` | Mengunduh, memverifikasi SHA-256, menjalankan, dan me-restart otomatis plugin eksternal (*fail-closed*) — inti dari ekosistem **ALL IS PLUGIN**. | ✅ Pass | ✅ W6 (Playwright 0 errors + 17,080 req load PASS) | Esensial (host) |
+| 44 | **Percept Slash Commands & Attachments Pipeline** | `percept_commands`, `attachments` | Memungkinkan kontrol cepat lewat perintah `/` di chat apa pun dan pengiriman file/gambar yang aman. | ✅ Pass | ✅ W5 + Stage 2 Live | Esensial |
 
 ---
 
-## 7. WebUI & Reusable Kit (`crates/web` + `web/src/kit/`)
+## 7. WebUI & Reusable Kit (`monoharness-web` + `web/src/kit/`)
 
 | # | Mekanisme | File Utama | Masalah Nyata yang Diselesaikan (Bahan `README.md`) | Unit/IT | Live E2E | Esensial / **ALL IS PLUGIN** |
 | :-: | :--- | :--- | :--- | :---: | :---: | :--- |
-| 45 | **Localhost Auth, CSRF, SSE, Sessions & Embedded SPA** | `auth.rs`, `routes.rs`, `sse.rs`, `web_body.rs` | Memberi antarmuka web modern langsung dari 1 binary (`mono`) tanpa install Node/Docker, aman di localhost dengan password owner + CSRF + cookie HttpOnly, dan reusable untuk MonoSaaS (`web/src/kit/`). | ✅ 86/86 | 🔴 3 Bug HIGH; ✅ W6 (Playwright 0 errors + 17,080 req load PASS) | Esensial |
-| 46 | **Plugin Webview Host & UI Contributions** | `plugin_ui.rs`, `PluginWebviewHost.tsx` | Memungkinkan plugin menambah sidebar, panel kanan (diagram/canvas), status bar, dan menu sendiri secara aman di dalam `iframe` sandbox (ala ekstensi VS Code) + kontrol hide/show menu. | ✅ Mock | ✅ Fixed Stage 2 (flattened + persisted hide/show menu toggler) | Esensial (host) |
-| 47 | **Artifacts Split Pane & WhatsApp Pairing UI** | `artifacts.rs`, `ArtifactSplitPane.tsx`, `ScopedSettings.tsx` | Menampilkan dokumen/kode/diagram di panel samping & pairing kanal pesan — **seharusnya milik plugin masing-masing** agar core WebUI tetap ramping & bersih (*ALL IS PLUGIN*). | ✅ Pass | ✅ Fixed Stage 2 (generic `needs_pairing` + Workspace-gated artifacts) | 🔌 **PINDAH KE PLUGIN** (`mono-workspace` & `mono-whatsapp`) |
+| 45 | **Localhost Auth, CSRF, SSE, Sessions & Embedded SPA** | `auth`, `routes`, `sse`, `web_body` | Memberi antarmuka web modern langsung dari 1 binary (`mono`) tanpa install Node/Docker, aman di localhost dengan password owner + CSRF + cookie HttpOnly, dan reusable untuk MonoSaaS (`web/src/kit/`). | ✅ 86/86 | 🔴 3 Bug HIGH; ✅ W6 (Playwright 0 errors + 17,080 req load PASS) | Esensial |
+| 46 | **Plugin Webview Host & UI Contributions** | `plugin_ui`, `PluginWebviewHost.tsx` | Memungkinkan plugin menambah sidebar, panel kanan (diagram/canvas), status bar, dan menu sendiri secara aman di dalam `iframe` sandbox (ala ekstensi VS Code) + kontrol hide/show menu. | ✅ Mock | ✅ Fixed Stage 2 (flattened + persisted hide/show menu toggler) | Esensial (host) |
+| 47 | **Artifacts Split Pane & WhatsApp Pairing UI** | `artifacts`, `ArtifactSplitPane.tsx`, `ScopedSettings.tsx` | Menampilkan dokumen/kode/diagram di panel samping & pairing kanal pesan — **seharusnya milik plugin masing-masing** agar core WebUI tetap ramping & bersih (*ALL IS PLUGIN*). | ✅ Pass | ✅ Fixed Stage 2 (generic `needs_pairing` + Workspace-gated artifacts) | 🔌 **PINDAH KE PLUGIN** (`mono-workspace` & `mono-whatsapp`) |
 
 ---
 
-## 8. CLI, Services & Installer (`crates/cli` + `scripts/`)
+## 8. CLI, Services & Installer (`monoharness-cli` + `scripts/`)
 
 | # | Mekanisme | File Utama | Masalah Nyata yang Diselesaikan (Bahan `README.md`) | Unit/IT | Live E2E | Esensial / Plugin |
 | :-: | :--- | :--- | :--- | :---: | :---: | :--- |
-| 48 | **CLI, Split OS Services (`backend`/`web`/`both`), `mono update` & Installers** | `commands/*.rs`, `install.sh`, `install.ps1` | Instalasi 1 baris lintas OS (Linux/macOS/Windows) dengan verifikasi SHA-256 *fail-closed*, pemisahan service backend 24/7 vs WebUI opsional, dan upgrade mandiri lewat `mono update`. | ✅ 24/24 | ✅ Fixed Stage 2 (`install.sh` auto-PATH + WebUI text, 12/12 fixtures; `mono update` awaits `v0.1.0-rc.1`) | Esensial |
+| 48 | **CLI, Split OS Services (`backend`/`web`/`both`), `mono update` & Installers** | `commands`, `install.sh`, `install.ps1` | Instalasi 1 baris lintas OS (Linux/macOS/Windows) dengan verifikasi SHA-256 *fail-closed*, pemisahan service backend 24/7 vs WebUI opsional, dan upgrade mandiri lewat `mono update`. | ✅ 24/24 | ✅ Fixed Stage 2 (`install.sh` auto-PATH + WebUI text, 12/12 fixtures; `mono update` awaits `v0.1.0-rc.1`) | Esensial |
