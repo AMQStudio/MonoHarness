@@ -23,7 +23,6 @@ use crate::attachments::AttachmentStore;
 use crate::clock::{Clock, run_with_clock_timeout};
 use crate::config::{EmbedBackendKind, GatewayConfig};
 use crate::logging::{DiagnosticSink, LogLevel};
-use crate::seams::{PreQueueIndexSeam, SeamError};
 
 /// Errors constructing a pre-queue [`Embedder`] from Gateway configuration and secrets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -756,25 +755,6 @@ impl PreQueueService {
                 }
             }
         }
-    }
-}
-
-impl PreQueueIndexSeam for PreQueueService {
-    fn enrich_percept(&self, percept: &mut Percept) -> Result<(), SeamError> {
-        let report = self.enrich_percept_sync(percept);
-        if let Some(reason) = report.degraded_reason {
-            // Returning Err causes `waist2.rs` to log a diagnostic and forward the vector-less percept.
-            return Err(SeamError::new("pre_queue_index", reason));
-        }
-        Ok(())
-    }
-
-    fn index_capabilities(&mut self, body_id: &BodyId, capabilities: &[CapabilityDescriptor]) {
-        PreQueueService::index_capabilities(self, body_id, capabilities);
-    }
-
-    fn remove_body_capabilities(&mut self, body_id: &BodyId) {
-        PreQueueService::remove_body_capabilities(self, body_id);
     }
 }
 
