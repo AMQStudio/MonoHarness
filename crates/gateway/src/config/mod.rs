@@ -145,8 +145,9 @@ pub struct RuntimeConfig {
     #[schemars(range(min = 1, max = 600_000), extend("x-subsection" = "Timeouts & Cues"))]
     pub action_timeout_ms: u64,
     /// # Model Timeout
-    /// Model HTTP request timeout in milliseconds.
-    #[schemars(range(min = 1, max = 600_000), extend("x-subsection" = "Timeouts & Cues"))]
+    /// Optional wall-clock limit for one model call in milliseconds. `0` (the default) means
+    /// no limit: a call ends when it finishes, fails at transport level, or the user stops it.
+    #[schemars(range(min = 0, max = 600_000), extend("x-subsection" = "Timeouts & Cues"))]
     pub model_timeout_ms: u64,
     /// # Model Max Retries
     /// Maximum transient HTTP retries per model call (0 disables retry).
@@ -179,7 +180,7 @@ impl Default for RuntimeConfig {
         Self {
             hook_timeout_ms: 5_000,
             action_timeout_ms: 30_000,
-            model_timeout_ms: 120_000,
+            model_timeout_ms: 0,
             model_max_retries: 2,
             working_cue_ms: DEFAULT_WORKING_CUE_MS,
             progress_note_ms: DEFAULT_PROGRESS_NOTE_MS,
@@ -1470,7 +1471,7 @@ fn validate_runtime(raw: RawRuntime, rt: &mut RuntimeConfig) -> Result<(), Confi
     }
     if let Some(v) = raw.model_timeout_ms {
         rt.model_timeout_ms =
-            check_u64_range("runtime.model_timeout_ms", v, 1, 600_000, "1..=600000")?;
+            check_u64_range("runtime.model_timeout_ms", v, 0, 600_000, "0..=600000")?;
     }
     if let Some(v) = raw.model_max_retries {
         rt.model_max_retries =

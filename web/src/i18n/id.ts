@@ -392,6 +392,7 @@ export const id: Dictionary = {
   loadingChats: "Memuat chat…",
   phaseReasoning: "Menalar…",
   phaseToolCall: "Menjalankan {tool}…",
+  statusWaitingProvider: "Menunggu penyedia model…",
   statusStalled: "Masih bekerja, menunggu model…",
   phaseRetryOf: "Mencoba ulang ({n}/{max})…",
   phaseRetry: "Mencoba ulang (#{n})…",

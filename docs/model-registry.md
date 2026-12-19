@@ -53,6 +53,31 @@ and `api_key_env` can only be set on a provider (`override_not_allowed`).
 `bad_alias_charset`, `override_not_allowed`, `missing_required_provider_field`, `literal_key`,
 `unsupported_schema`, `parse`; at request time `unknown_alias`, `retired_alias`.
 
+## Reasoning parameters
+
+The adapter shapes the reasoning request per model family from a small table, matched on the
+upstream model id. A DeepSeek model accepts only `none`, `low`, `high` and `max`: `minimal` and
+`low` send `low`, `medium`, `high` and `xhigh` send `high`, `max` sends `max`, and `off` sends
+`none` together with `thinking: {"type": "disabled"}`. Every other level also sends
+`thinking: {"type": "enabled"}`. Models outside the table keep the generic value
+(`off|minimal|low|medium|high|xhigh|max`, `none` for off). The wire value actually sent is
+recorded on each `model_call` event as `effort`.
+
+## Long calls
+
+A model call is never cut off for taking long, reasoning a lot or streaming quietly; only the
+user's Stop ends it. `runtime.model_timeout_ms` defaults to `0` (no limit); setting a value
+makes it an explicit per-call limit. Connections dropped at transport level are retried per the
+provider `retry.*` flags.
+
+## Call records
+
+Every model call writes a `model_call` event: finished (`done`), failed (`failed`) and stopped
+by the user (`cancelled`). Fields: `outcome`, `latency_ms`, `first_token_ms` (streamed web turns),
+`effort`, `input_tokens`, `output_tokens`, `cached_tokens`, `reasoning_tokens`, and
+`tokens_estimated` when reasoning tokens of a cancelled call are estimated from streamed text.
+`monoharness log --json` shows this record as the event `detail`.
+
 ## Provider rejections
 
 An HTTP 400/422 is never answered by rewriting the payload. The call fails as

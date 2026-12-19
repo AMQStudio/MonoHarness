@@ -22,7 +22,9 @@ use serde_json::{Value, json};
 
 use crate::model::common::{
     DEFAULT_OUTPUT_LIMIT_PARAM, DEFAULT_STREAM_IDLE_TIMEOUT_MS, MAX_STREAM_TOTAL_CAP_MS,
+    NO_TIME_LIMIT_MS,
 };
+use crate::model::reasoning_params::shape_reasoning;
 use crate::model::registry::{
     Dialect, RegistryError, RegistryHandle, ResolvedRoute, parse_route_model_name,
 };
@@ -716,7 +718,7 @@ async fn execute_request_async(
     let start = Instant::now();
     let use_idle_stream_budget =
         wants_streaming && (timeout_ms >= 5_000 || ctx.stream_idle_timeout_ms < 5_000);
-    let budget_ms = if use_idle_stream_budget {
+    let budget_ms = if use_idle_stream_budget && timeout_ms < NO_TIME_LIMIT_MS {
         timeout_ms
             .saturating_mul(3)
             .clamp(timeout_ms, MAX_STREAM_TOTAL_CAP_MS)
@@ -1537,7 +1539,9 @@ fn build_genai_chat_options(
         let remaining_ms = remaining.as_millis().clamp(1, u128::from(u64::MAX)) as u64;
         // Reasoning calls can think for a long time between visible chunks; give them
         // the full model timeout as the per-chunk read budget instead of 45s.
-        let idle_budget_ms = if reasoning_active_for_request(ctx, request) {
+        let idle_budget_ms = if ctx.default_timeout_ms >= NO_TIME_LIMIT_MS {
+            remaining_ms
+        } else if reasoning_active_for_request(ctx, request) {
             ctx.default_timeout_ms.max(120_000)
         } else {
             ctx.stream_idle_timeout_ms
@@ -1601,10 +1605,22 @@ fn build_genai_chat_options(
 
     let effort = request.reasoning_effort.or(ctx.config_reasoning_effort);
     let send_nested_reasoning = ctx.dialect == GenAiDialect::OpenAiChat && ctx.send_reasoning_body;
+    let upstream_model = ctx
+        .registry_route
+        .as_ref()
+        .map_or(request.model.as_str(), |r| r.upstream_model.as_str());
+    let shaped = effort.map(|eff| shape_reasoning(upstream_model, eff));
+    let family_flat = ctx.dialect == GenAiDialect::OpenAiChat
+        && !send_nested_reasoning
+        && shaped.as_ref().is_some_and(|s| s.family_shaped);
     // Pick one reasoning-effort wire shape: nested `reasoning.effort` for gateways that
     // advertise it, flat `reasoning_effort` otherwise. Sending both is redundant and
-    // can conflict when a gateway validates them together.
-    if !send_nested_reasoning && let Some(eff) = effort {
+    // can conflict when a gateway validates them together. Family-shaped values are
+    // written into the body below instead of through the generic option.
+    if !send_nested_reasoning
+        && !family_flat
+        && let Some(eff) = effort
+    {
         opts = opts.with_reasoning_effort(map_reasoning_effort(eff));
     }
 
@@ -1617,10 +1633,16 @@ fn build_genai_chat_options(
                 json!(output_limit),
             );
         }
-        if let Some(eff) = effort
-            && ctx.send_reasoning_body
-        {
-            extra.insert("reasoning".to_owned(), json!({ "effort": eff.wire_str() }));
+        if let Some(shaped) = &shaped {
+            if ctx.send_reasoning_body {
+                extra.insert("reasoning".to_owned(), json!({ "effort": shaped.effort }));
+            } else if family_flat {
+                extra.insert("reasoning_effort".to_owned(), json!(shaped.effort));
+            }
+            if let Some(enabled) = shaped.thinking_enabled {
+                let kind = if enabled { "enabled" } else { "disabled" };
+                extra.insert("thinking".to_owned(), json!({ "type": kind }));
+            }
         }
         if ctx.parallel_tool_calls && native_tools_active {
             extra.insert("parallel_tool_calls".to_owned(), json!(true));
