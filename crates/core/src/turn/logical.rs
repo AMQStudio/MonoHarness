@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::mini_json::{Value, b, obj, opt_s, opt_string, s, u};
-use monoharness_protocol::{ActionId, ActorId, EventId, OpaquePayload, ReceiptOutcome, Time};
+use monoharness_protocol::{
+    ActionId, ActorId, EventId, OpaquePayload, ReceiptOutcome, Taint, Time,
+};
 
 use crate::event::{EventDetail, EventKind, EventRecord, NumericFeatures};
 use crate::ports::{Doors, Store};
@@ -798,7 +800,7 @@ pub(super) fn background<S: Store>(
     {
         return Ok(Vec::new());
     }
-    let evidence = EventRecord::derived_from(
+    let mut evidence = EventRecord::derived_from(
         &action_record,
         EventKind::ActionFeedback,
         now,
@@ -828,6 +830,8 @@ pub(super) fn background<S: Store>(
             note: None,
         }),
     );
+    // The job's output came from outside; keep it out of the owner's Trusted chain.
+    evidence.taint = Taint::Untrusted;
     let evidence = append_and_apply(core, evidence)?;
     let marker = turn.record(
         core,

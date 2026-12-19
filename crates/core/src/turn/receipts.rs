@@ -13,7 +13,8 @@ use crate::working_memory::extract_working_memory_update_from_receipt;
 use crate::{Core, CoreError, Effect};
 
 use super::context_emit::{
-    append_and_apply, wake_reasoning_for_event_with_extra, wake_reasoning_for_expectation,
+    append_and_apply, join_min_taint, wake_reasoning_for_event_with_extra,
+    wake_reasoning_for_expectation,
 };
 use super::sleep_and_beliefs::flush_recalibration_if_pending;
 
@@ -141,6 +142,20 @@ pub(super) fn handle_receipt_input<S: Store>(
             }
         }
         _ => place,
+    };
+    // A tool's output is content from outside (a web page, a file, a plugin) whatever the
+    // trust of the turn that asked for it, so a receipt that carries it never inherits the
+    // owner's Trusted taint: actions it leads to go through the taint quarantine.
+    let carries_tool_output = receipt.detail.as_deref().is_some_and(|d| !d.is_empty())
+        && !core
+            .state()
+            .capability_descriptors
+            .get(&receipt.capability_id)
+            .is_some_and(|d| d.flags.communicative);
+    let taint = if carries_tool_output {
+        join_min_taint(taint, Taint::Untrusted)
+    } else {
+        taint
     };
     // Body-reported receipt times are advisory: a missing (0) or future timestamp
     // falls back to the deterministic Core input time.
