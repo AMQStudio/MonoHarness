@@ -2995,3 +2995,97 @@ async fn served_uploads_and_workspace_files_are_sandboxed() {
     );
     drop(env.rt);
 }
+
+/// Audit S5: a file the model sends with `chat.send_media` is shown in the chat, but is never
+/// written to the workspace artifacts behind the action door (no event, no receipt).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sent_media_is_not_saved_as_an_artifact_outside_the_action_door() {
+    use monoharness_protocol::{BlobPutParams, OpaquePayload, Waist2Headers};
+
+    let place = "web:soul";
+    let media = json!({
+        "attachments": [{ "kind": "document", "path": "exports/report.pdf", "presentation": "artifact" }]
+    })
+    .to_string();
+    let send = json!({"acts":[{"act":"act","capability_id":"chat.send_media","places":[place],"people":[],"motivation":4,"confidence_0_20":15,"used_ids":[],"payload":media}]}).to_string();
+    let speak = json!({"acts":[{"act":"act","capability_id":"chat.speak","places":[place],"people":[],"motivation":4,"confidence_0_20":15,"used_ids":[],"payload":"Here is the report."}]}).to_string();
+    let provider = Arc::new(monoharness_reason::ScriptedModelProvider::from_replies([
+        monoharness_reason::ScriptedReply::text(send),
+        monoharness_reason::ScriptedReply::text(speak),
+    ]));
+    let base = serve_fake();
+    let toml_text = ollama_config(&base, "[valve]\npending_approval = false\n");
+    let dir = tempfile::Builder::new()
+        .prefix("web-s5-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir");
+    let cfg: GatewayConfig =
+        parse_config_str(&toml_text, Path::new("monoharness.toml"), Path::new("."))
+            .expect("parse config");
+    let env = common::finish_boot(cfg, dir, Some(provider)).await;
+    common_register_fake_workspace_body(
+        Arc::clone(&env.state.owner),
+        &["artifact.list", "artifact.write", "workspace.export_blob"],
+    );
+    let bytes = b"%PDF-1.4 report".to_vec();
+    let staged = env
+        .state
+        .attachments
+        .lock()
+        .unwrap()
+        .put_staged_blob(
+            Some("web"),
+            BlobPutParams {
+                headers: Waist2Headers::new("s5-test"),
+                sha256: monoharness_gateway::sha256_hex(&bytes),
+                byte_len: bytes.len() as u64,
+                inline_bytes: Some(OpaquePayload::from_bytes(bytes)),
+            },
+            env.state.owner.handle().clock().now(),
+        )
+        .expect("stage export");
+    common::stage_workspace_export("exports/report.pdf", &staged.blob_ref);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !env
+            .state
+            .owner
+            .has_live_capability("workspace.export_blob", None)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("workspace body must come up");
+
+    let req = json_req(
+        "POST",
+        "/api/sessions/web%3Asoul/chat",
+        &json!({ "text": "send me the report" }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("report.pdf"),
+        "the media card must reach the chat: {body}"
+    );
+
+    // The old auto-registration wrote the artifact on a spawned task; give it time to show.
+    for _ in 0..30 {
+        let (status, _, list) = call(
+            &env.app,
+            json_req("GET", "/api/artifacts", &json!({}), &env, false),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        let v: Value = serde_json::from_str(&list).expect("list json");
+        assert_eq!(
+            v["artifacts"],
+            json!([]),
+            "sent media must not become an artifact: {list}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    drop(env.rt);
+}

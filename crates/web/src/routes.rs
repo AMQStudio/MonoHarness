@@ -2215,7 +2215,6 @@ impl TurnDriver {
             .iter()
             .find_map(|a| a["caption"].as_str())
             .map(str::to_owned);
-        auto_register_binary_deliverables(&self.owner, &self.soul_id, &self.place, &fresh);
         let _ = caption;
         let n = self.media_parts;
         self.media_parts += 1;
@@ -2643,64 +2642,6 @@ fn spawn_background_session_titler(
                 "place": place,
                 "title": title,
             }));
-        }
-    });
-}
-
-fn auto_register_binary_deliverables(
-    owner: &Arc<GatewayOwner>,
-    soul_id: &str,
-    place: &str,
-    attachments: &[Value],
-) {
-    if place == CONCIERGE_PLACE || !owner.has_live_capability("artifact.write", Some(soul_id)) {
-        return;
-    }
-    let deliverables: Vec<(String, String)> = attachments
-        .iter()
-        .filter_map(|att| {
-            let path = att
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?;
-            let presentation = att
-                .get("presentation")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            // Durable paths can be of any type. Explicitly inline previews
-            // and existing artifact references never create another record.
-            if presentation == "inline" || att.get("artifact_id").is_some_and(Value::is_string) {
-                return None;
-            }
-            let title = att
-                .get("filename")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path))
-                .to_owned();
-            Some((path.to_owned(), title))
-        })
-        .collect();
-    if deliverables.is_empty() {
-        return;
-    }
-    let owner_bg = Arc::clone(owner);
-    let sid = soul_id.to_owned();
-    let pl = place.to_owned();
-    tokio::spawn(async move {
-        for (path, title) in deliverables {
-            let payload = json!({
-                "title": title,
-                "source_path": path,
-                "origin": "auto",
-                "place": pl,
-                "soul_id": sid,
-            });
-            let _ = owner_bg
-                .invoke_body_capability("artifact.write", payload, Some(&sid))
-                .await;
         }
     });
 }
