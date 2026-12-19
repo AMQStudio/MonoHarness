@@ -8,7 +8,7 @@
  */
 import type {
   BgTaskInfo, ParkReason, PhaseKind, ToolCallInfo, ToolState, TurnActivity, TurnEnvelope,
-  TurnPart, TurnQuestionItem, TurnStatus, TurnStepInfo, TurnTaskInfo, TurnView, UiMessage,
+  TurnPart, TurnQuestionItem, TurnStatus, TurnTaskInfo, TurnView, UiMessage,
 } from "../api/types";
 import { dedupeMediaItems } from "./utils";
 
@@ -222,32 +222,18 @@ function phaseOf(view: TurnView, activity: TurnActivity | undefined): Pick<UiMes
   return { phase: activity?.kind === "model" ? "reasoning" : "waiting_model" };
 }
 
-function stepsOf(parts: readonly TurnPart[]): TurnStepInfo[] {
-  const byStep = new Map<number, TurnStepInfo>();
-  const cardSteps = cardBackedSteps(parts);
-  for (const part of parts) {
-    if (part.kind !== "reasoning" && part.kind !== "tool") continue;
-    const step = byStep.get(part.step) ?? { id: `step-${part.step}`, index: part.step };
-    if (part.kind === "reasoning") step.reasoning = [step.reasoning, part.text].filter(Boolean).join("\n\n");
-    else if (isToolRowVisible(part, cardSteps)) step.tool_calls = [...(step.tool_calls ?? []), toolCallOf(part)];
-    byStep.set(part.step, step);
-  }
-  return [...byStep.values()];
+/** Every tool call of a turn, in part order. */
+export function toolCallsOf(parts: readonly TurnPart[]): ToolCallInfo[] {
+  return parts.flatMap((p) => (p.kind === "tool" ? [toolCallOf(p)] : []));
 }
 
 /**
  * The single selector from `(status, parts)` to the display fields components still read
- * (`reasoning`, `tool_calls`, `steps`, `bg_tasks`, `tasks`, `questions`, `media`, phase). Nothing
- * else writes those fields.
+ * (`text`, `media`, phase, exit reason, approval state). Nothing else writes those fields.
  */
 export function deriveMessageFields(view: TurnView, activity?: TurnActivity): Partial<UiMessage> {
   const parts = view.parts.filter((p) => p.id !== SPEECH_DRAFT_ID);
   const draft = view.parts.find((p) => p.id === SPEECH_DRAFT_ID);
-  const tools = parts.flatMap((p) => (p.kind === "tool" ? [toolCallOf(p)] : []));
-  const reasoning = parts.flatMap((p) => (p.kind === "reasoning" && p.text.trim() ? [p.text] : [])).join("\n\n");
-  const bg = parts.flatMap((p) => (p.kind === "job" ? [jobOf(p)] : []));
-  const questions = parts.flatMap((p) => (p.kind === "question" ? [questionOf(p)] : []));
-  const lastTasks = parts.findLast((p) => p.kind === "tasks");
   const approval = parts.findLast((p) => p.kind === "approval");
   const media = dedupeMediaItems(parts.flatMap((p) => (p.kind === "media" ? p.items : [])));
   const approvalState = approval?.kind === "approval"
@@ -261,12 +247,6 @@ export function deriveMessageFields(view: TurnView, activity?: TurnActivity): Pa
     preview_text: draft?.kind === "speech" ? draft.text : undefined,
     pending: view.status === "running" || view.status === "queued",
     activity,
-    reasoning: reasoning || undefined,
-    tool_calls: tools,
-    steps: stepsOf(parts),
-    bg_tasks: bg,
-    tasks: lastTasks?.kind === "tasks" ? lastTasks.tasks : [],
-    questions,
     media: media.length > 0 ? media : undefined,
     ...phaseOf(view, activity),
     exit_reason: view.status === "requires_action" && view.reason ? PARK_EXIT[view.reason]

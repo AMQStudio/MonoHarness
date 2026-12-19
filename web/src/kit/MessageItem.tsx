@@ -337,7 +337,7 @@ export const MessageItem: FC = memo(function MessageItem() {
   const isLast = actions.isLastAssistant(String(message.id));
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
   const assets = useMemo(
-    () => (workspaceAvailable && raw && !raw.parts ? extractReferencedWorkspaceAssets(text, raw.tool_calls, raw.attachments, raw.media) : []),
+    () => (workspaceAvailable && raw && !raw.parts ? extractReferencedWorkspaceAssets(text, undefined, raw.attachments, raw.media) : []),
     [workspaceAvailable, raw, text],
   );
   const previewBlocks = useMemo(

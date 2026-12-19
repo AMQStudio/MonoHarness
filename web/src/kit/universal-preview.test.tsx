@@ -1,17 +1,15 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import JSZip from "jszip";
 import { MotionConfig } from "motion/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildWorkspaceFileUrl, setMonoApiBasePrefix } from "../api/client";
 import { useStore } from "../store";
-import { ArtifactSplitPane } from "./ArtifactSplitPane";
-import { Chat, extractReferencedWorkspaceAssets } from "./ChatCanvas";
+import { extractReferencedWorkspaceAssets } from "./ChatCanvas";
 import { MonoClientProvider } from "./MonoClientProvider";
 import { UniversalFilePreview, classifyPreviewKind, parseDelimitedTable } from "./UniversalFilePreview";
 import { WorkspaceFilesPanel } from "./WorkspaceFilesPanel";
 import { defaultApiClient } from "./client";
 import { renderWithStore } from "../test-utils/render";
-import { mockApi } from "../test-utils/mockApi";
 
 // Warm the lazy viewer chunks once so per-test findBy* never races cold dynamic imports under CI load.
 beforeAll(async () => {
@@ -322,20 +320,7 @@ describe("UniversalFilePreview & Asset Cards", () => {
     }
   });
 
-  it("extracts and renders Claude.ai-style Inline Asset Cards with Preview and 1-Click Download", async () => {
-    const readSpy = mockApi({
-      workspaceReadBinary: {
-        path: "renders/promo.mp4",
-        size_bytes: 12,
-        mime: "video/mp4",
-        content_base64: btoa("fake-mp4-bytes"),
-      },
-    }).workspaceReadBinary;
-    mockApi({
-      workspaceListDir: { path: "", entries: [] },
-      listArtifactsState: { artifacts: [], workspacePluginEnabled: true },
-    });
-
+  it("extracts Claude.ai-style Inline Asset Cards from workspace tool results", () => {
     const extracted = extractReferencedWorkspaceAssets(
       "Saved `reports/summary.docx` and skipped https://docs.amqs.net/guide.html and unbacked `phantom/not-created.mp4`",
       [
@@ -356,52 +341,6 @@ describe("UniversalFilePreview & Asset Cards", () => {
       ],
     );
     expect(extracted.map((a) => a.path)).toEqual(["renders/promo.mp4", "reports/summary.docx"]);
-
-    useStore.setState({
-      messages: [
-        { id: "u1", role: "user", text: "Create promo video and report" },
-        {
-          id: "a1",
-          role: "assistant",
-          text: "I rendered `renders/promo.mp4` and saved `reports/summary.docx`.",
-          tool_calls: [
-            {
-              id: "tc1",
-              name: "workspace.write_binary",
-              args: { path: "renders/promo.mp4" },
-              result: { path: "renders/promo.mp4", mime: "video/mp4", size_bytes: 204800 },
-              is_error: false,
-            },
-            {
-              id: "tc2",
-              name: "workspace.write",
-              args: { path: "reports/summary.docx" },
-              result: { path: "reports/summary.docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", size_bytes: 12000 },
-              is_error: false,
-            },
-          ],
-        },
-      ],
-    });
-
-    renderWithStore(<>
-      <Chat />
-      <ArtifactSplitPane />
-    </>);
-
-    const cards = await screen.findAllByTestId("inline-asset-card");
-    expect(cards.length).toBe(2);
-    expect(cards[0]).toHaveTextContent("promo.mp4");
-    expect(cards[0]).toHaveTextContent("MP4");
-
-    // 1-click Download
-    fireEvent.click(within(cards[0]).getByRole("button", { name: /Download: promo\.mp4/i }));
-    await waitFor(() => expect(readSpy).toHaveBeenCalledWith("renders/promo.mp4", "soul", "plugin-workspace"));
-
-    // Preview opens ArtifactSplitPane on Files tab and renders UniversalFilePreview
-    fireEvent.click(within(cards[0]).getByRole("button", { name: /Preview: promo\.mp4/i }));
-    expect(await screen.findByTestId("workspace-file-preview")).toBeInTheDocument();
-    expect(await screen.findByTestId("universal-video-preview")).toBeInTheDocument();
   });
 
   it("WorkspaceFilesPanel uses managed Connector copy when deploymentMode is managed", async () => {
