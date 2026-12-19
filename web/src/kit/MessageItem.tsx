@@ -9,7 +9,7 @@ import { type AttachmentInfo, type TurnPart, type UiMessage } from "../api/types
 import { MarkdownText } from "./assistant-ui/markdown-text";
 import { InlineDiagram } from "./InlineDiagram";
 import { MessageToolbar, OrderedTurnThought, SourcePills, useIsMobileViewport } from "./ThinkingTimeline";
-import { changedFiles, isTurnActive, isTurnHalted, headerMode, segments, questionOf } from "../lib/turnParts";
+import { changedFiles, isTurnActive, isTurnHalted, headerMode, segments, questionOf, toolCallsOf } from "../lib/turnParts";
 import { LinkedArtifactCard, TurnTaskCard, ActivityGroup, TurnChangesCard } from "./TurnActivity";
 import { Button } from "./ui/button";
 import { Popover } from "./ui/popover";
@@ -336,10 +336,11 @@ export const MessageItem: FC = memo(function MessageItem() {
 
   const isLast = actions.isLastAssistant(String(message.id));
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
-  const assets = useMemo(
-    () => (workspaceAvailable && raw && !raw.parts ? extractReferencedWorkspaceAssets(text, undefined, raw.attachments, raw.media) : []),
-    [workspaceAvailable, raw, text],
-  );
+  const assets = useMemo(() => {
+    if (!workspaceAvailable || !raw) return [];
+    const completed = toolCallsOf(raw.parts ?? []).filter((call) => call.status === "completed");
+    return extractReferencedWorkspaceAssets(text, completed, raw.attachments, raw.media);
+  }, [workspaceAvailable, raw, text]);
   const previewBlocks = useMemo(
     () =>
       workspaceAvailable
