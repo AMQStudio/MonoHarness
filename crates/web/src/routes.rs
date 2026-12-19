@@ -1489,8 +1489,8 @@ pub async fn session_delete_handler(
     let delete_files_query = q
         .delete_files
         .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
-    let delete_files_body = serde_json::from_slice::<SessionDeleteBody>(&body)
-        .is_ok_and(|b| b.delete_files);
+    let delete_files_body =
+        serde_json::from_slice::<SessionDeleteBody>(&body).is_ok_and(|b| b.delete_files);
     let delete_files = delete_files_query || delete_files_body;
     let soul = soul_from_place(&place);
     if delete_files
