@@ -178,7 +178,8 @@ async function recordLive(args) {
   });
   await capture("chat", chatRes);
   // A parked turn keeps its stream open; if the connection ended anyway, resume from the cursor.
-  while (!terminal && turnId) {
+  const needsReattach = () => !terminal && Boolean(turnId);
+  while (needsReattach()) {
     console.error(`turn ${turnId} not terminal after seq ${lastSeq}; reattaching with ?after=${lastSeq} (resolve parked cards in the browser)`);
     await capture("turn", await get(`/api/turns/${encodeURIComponent(turnId)}/stream?after=${lastSeq}`));
   }

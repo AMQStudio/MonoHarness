@@ -1,7 +1,7 @@
 # HANDOFF — Behaviour-preserving refactor (Claude Duet)
 
 Owner: AMQStudio. Executor: Claude Duet, opening PRs. Reviewer and auditor: Claude Code (main session), which audits every PR before merge.
-Base branch: `wave7/turn-continuity`. Start only after step 4 (UI pass 2–3) and `model-alias-provider-registry` have landed there; the owner pushes that base.
+Base branch: `main`. Start once PR #4 (turn continuity + model alias registry) is merged.
 
 ## 1. Goal
 
@@ -60,7 +60,7 @@ JS test suites run with `TZ=UTC`.
 ## 5. PR rules
 
 - **One task = one PR**, small and reviewable: ideally < 800 changed lines, never mixing tasks.
-- Branch name `refactor/<task-id>-<slug>`, based on the latest `wave7/turn-continuity`.
+- Branch name `refactor/<task-id>-<slug>`, based on the latest `main`.
 - The PR body contains: the task id, the allowlist used, what moved where, the gate summary, LOC before → after, and anything uncertain.
 - Commit messages are plain and end with the executor's `Co-Authored-By` line.
 - Don't merge. Claude Code audits, and the owner merges.

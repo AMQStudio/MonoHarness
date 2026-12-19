@@ -1,0 +1,10 @@
+# Scan only shipped runtime code. Excluded:
+# - examples/cleanroom-body: standalone crate that needs the sibling mono-sdk checkout
+#   (absent in this job), so loading it failed and cost ~2.5 min per run;
+# - fuzz/, crates/lab/ (evaluation tooling) and test code: not part of the runtime.
+paths-ignore:
+  - examples/**
+  - fuzz/**
+  - crates/lab/**
+  - crates/conformance/**
+  - "**/tests/**"

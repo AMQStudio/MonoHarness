@@ -435,6 +435,9 @@ export function ArtifactSplitPane() {
             data-testid="artifact-panel-resizer"
             aria-orientation="vertical"
             aria-label="Resize workspace pane"
+            aria-valuemin={320}
+            aria-valuemax={clampPaneWidth(Number.MAX_SAFE_INTEGER)}
+            aria-valuenow={width}
             tabIndex={0}
             onPointerDown={onDragStart}
             onPointerMove={onDragMove}

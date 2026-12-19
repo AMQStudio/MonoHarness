@@ -280,7 +280,7 @@ const TRANSIENT = new Set(["streaming-caret", "waiting-elapsed", "assistant-live
 /** Normalizes durations/clock times so live and reload snapshots are comparable. */
 export function normalizeText(text: string): string {
   return text
-    .replace(/\d+(?:\.\d+)?\s?(?:ms|s|m|h)(?![a-z])/g, "#")
+    .replace(/\d+(?:\.\d+)? ?(?:ms|[smh])\b/g, "#")
     .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, "#:#")
     .replace(/\s+/g, " ")
     .trim();
