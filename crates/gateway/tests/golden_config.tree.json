@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "data_dir": "/var/lib/monoharness",
+  "soul": {
+    "name": "Mono",
+    "language": "id",
+    "timezone": "Asia/Jakarta",
+    "seed": 42,
+    "core_config": "core.json",
+    "instructions": "Answer briefly."
+  },
+  "runtime": {
+    "hook_timeout_ms": 2500,
+    "action_timeout_ms": 45000,
+    "model_timeout_ms": 90000,
+    "model_max_retries": 3,
+    "working_cue_ms": 1500,
+    "progress_note_ms": 20000,
+    "body_shutdown_grace_ms": 4000,
+    "burst_debounce_ms": 400,
+    "burst_max_wait_ms": 2000
+  },
+  "valve": {
+    "mode": "partial",
+    "max_chain_wakes": 6,
+    "guest_access": true,
+    "cedar_abac": true,
+    "line2_scope": true,
+    "taint_blocking": false,
+    "pending_approval": true,
+    "budget_guard": true,
+    "chain_brake": true,
+    "quiet_hours": true,
+    "quiet_hours_start": "22:30",
+    "quiet_hours_end": "6",
+    "proactive_cap": true
+  },
+  "embed": {
+    "backend": "embeddinggemma2_http",
+    "model_ver": "gemma2-300m",
+    "dim_d": 768,
+    "timeout_ms": 3000,
+    "model_path": "/models/gemma.onnx",
+    "endpoint_url": "http://127.0.0.1:8088/embed",
+    "program": "embed-server",
+    "args": [
+      "--port",
+      "8088"
+    ],
+    "remote_model": "text-embedding-3-small"
+  },
+  "identity": {
+    "heuristic_merge_enabled": false,
+    "link_challenge_ttl_s": 600,
+    "link_max_attempts": 5,
+    "retroactive_merge": true,
+    "owner_escalation_guard": true
+  },
+  "web": {
+    "dictation": true
+  },
+  "roles": {
+    "fallback": "visitor"
+  },
+  "model": {
+    "alias": "alpha",
+    "daily_token_budget": 500000,
+    "temperature": 0.699999988079071,
+    "reasoning_effort": "medium",
+    "max_output_tokens": 4096,
+    "output_limits": {
+      "classify": 256,
+      "reason": 2048,
+      "consolidate": 1024
+    },
+    "output_limit_param": "max_completion_tokens",
+    "extra_headers": {
+      "X-Title": "MonoHarness"
+    },
+    "usage_paths": {
+      "input_tokens": "usage.prompt_tokens",
+      "output_tokens": "usage.completion_tokens",
+      "cached_tokens": "usage.prompt_tokens_details.cached_tokens",
+      "reasoning_tokens": "usage.completion_tokens_details.reasoning_tokens",
+      "total_tokens": "usage.total_tokens",
+      "cost": "usage.cost"
+    },
+    "prices": {
+      "alpha": {
+        "input_per_mtok": 0.15,
+        "output_per_mtok": 0.6
+      }
+    },
+    "purposes": {
+      "reason": {
+        "alias": null
+      },
+      "classify": {
+        "alias": "beta"
+      },
+      "consolidate": {
+        "alias": "gamma"
+      }
+    }
+  },
+  "registry": {
+    "path": "/etc/mono/models.toml",
+    "fallback": {
+      "failure_threshold": 4,
+      "cooldown_secs": 120,
+      "backoff_base_ms": 250,
+      "max_retries": 2
+    }
+  }
+}

@@ -1,0 +1,161 @@
+## missing_version
+missing required config key 'version'
+MissingField { key: "version" }
+
+## version_not_integer
+config key 'version' has wrong type (expected integer)
+InvalidType { key: "version", expected: "integer" }
+
+## unsupported_version
+unsupported monoharness.toml version 2 (supported version is 1)
+UnsupportedVersion { found: 2, supported: 1 }
+
+## negative_version
+unsupported monoharness.toml version 0 (supported version is 1)
+UnsupportedVersion { found: 0, supported: 1 }
+
+## toml_syntax
+invalid TOML in 'monoharness.toml': TOML parse error at line 2, column 6
+  |
+2 | [soul
+  |      ^
+unclosed table, expected `]`
+
+Parse { path: "monoharness.toml", detail: "TOML parse error at line 2, column 6\n  |\n2 | [soul\n  |      ^\nunclosed table, expected `]`\n" }
+
+## empty_data_dir
+config key 'data_dir' value '  ' is invalid (expected non-empty directory path)
+InvalidValue { key: "data_dir", value: "  ", expected: "non-empty directory path" }
+
+## empty_soul_name
+config key 'soul.name' value '' is invalid (expected non-empty string)
+InvalidValue { key: "soul.name", value: "", expected: "non-empty string" }
+
+## bad_language
+config key 'soul.language' value 'fr' is invalid (expected 'en' or 'id')
+InvalidValue { key: "soul.language", value: "fr", expected: "'en' or 'id'" }
+
+## bad_timezone
+config key 'soul.timezone' value 'Mars/Base' is invalid (expected valid IANA timezone name (e.g. 'UTC', 'Asia/Jakarta'))
+InvalidValue { key: "soul.timezone", value: "Mars/Base", expected: "valid IANA timezone name (e.g. 'UTC', 'Asia/Jakarta')" }
+
+## negative_seed
+config key 'soul.seed' value -3 is out of valid range 0..=9223372036854775807
+OutOfRange { key: "soul.seed", value: "-3", range: "0..=9223372036854775807" }
+
+## soul_not_table
+config key 'soul' has wrong type (expected table)
+InvalidType { key: "soul", expected: "table" }
+
+## hook_timeout_zero
+config key 'runtime.hook_timeout_ms' value 0 is out of valid range 1..=60000
+OutOfRange { key: "runtime.hook_timeout_ms", value: "0", range: "1..=60000" }
+
+## retries_too_high
+config key 'runtime.model_max_retries' value 11 is out of valid range 0..=10
+OutOfRange { key: "runtime.model_max_retries", value: "11", range: "0..=10" }
+
+## burst_wait_below_debounce
+config key 'runtime.burst_max_wait_ms' value 100 is out of valid range >= runtime.burst_debounce_ms
+OutOfRange { key: "runtime.burst_max_wait_ms", value: "100", range: ">= runtime.burst_debounce_ms" }
+
+## progress_below_cue
+config key 'runtime.progress_note_ms' value 1000 is out of valid range >= runtime.working_cue_ms
+OutOfRange { key: "runtime.progress_note_ms", value: "1000", range: ">= runtime.working_cue_ms" }
+
+## removed_model_provider
+config key 'model.provider' was removed with the model registry: pick providers in the registry; select a model with [model] alias (no migration; see docs/model-registry.md)
+RemovedKey { key: "model.provider", replacement: "pick providers in the registry; select a model with [model] alias" }
+
+## empty_model_alias
+config key 'model.alias' value ' ' is invalid (expected non-empty model alias)
+InvalidValue { key: "model.alias", value: " ", expected: "non-empty model alias" }
+
+## bad_purpose
+config key 'model.purposes.dream' value 'dream' is invalid (expected purpose 'reason', 'classify' or 'consolidate')
+InvalidValue { key: "model.purposes.dream", value: "dream", expected: "purpose 'reason', 'classify' or 'consolidate'" }
+
+## temperature_out_of_range
+config key 'model.temperature' value 3.5 is out of valid range 0.0..=2.0
+OutOfRange { key: "model.temperature", value: "3.5", range: "0.0..=2.0" }
+
+## bad_reasoning_effort
+config key 'model.reasoning_effort' value 'huge' is invalid (expected auto | off | minimal | low | medium | high | xhigh | max)
+InvalidValue { key: "model.reasoning_effort", value: "huge", expected: "auto | off | minimal | low | medium | high | xhigh | max" }
+
+## protected_extra_header
+inline secret found in config file 'monoharness.toml' at '$.model.extra_headers.Authorization'; secrets belong in 'secrets.toml' or environment variables (such as MONOHARNESS_MODEL_API_KEY, OPENAI_API_KEY), never in monoharness.toml, soul, or scenario files
+Secrets(InlineSecretInConfig { config_path: "monoharness.toml", field: "$.model.extra_headers.Authorization", secrets_hint: "'secrets.toml'" })
+
+## protocol_extra_header
+config key 'model.extra_headers.Content-Type' value 'Content-Type' is invalid (expected non-protocol HTTP header name (cannot override Authorization, Content-Type, Content-Length, or Host))
+InvalidValue { key: "model.extra_headers.Content-Type", value: "Content-Type", expected: "non-protocol HTTP header name (cannot override Authorization, Content-Type, Content-Length, or Host)" }
+
+## negative_price
+config key 'model.prices' value -1 is out of valid range >= 0
+OutOfRange { key: "model.prices", value: "-1", range: ">= 0" }
+
+## bad_valve_mode
+config key 'valve.mode' value 'strict' is invalid (expected 'enforcing', 'partial', or 'off')
+InvalidValue { key: "valve.mode", value: "strict", expected: "'enforcing', 'partial', or 'off'" }
+
+## bad_quiet_hours
+config key 'valve.quiet_hours_start' value '25:00' is invalid (expected HH:MM or hour 0..=23 (e.g. "22:00"))
+InvalidValue { key: "valve.quiet_hours_start", value: "25:00", expected: "HH:MM or hour 0..=23 (e.g. \"22:00\")" }
+
+## valve_bool_type
+config key 'valve.budget_guard' has wrong type (expected boolean)
+InvalidType { key: "valve.budget_guard", expected: "boolean" }
+
+## bad_embed_backend
+config key 'embed.backend' value 'magic' is invalid (expected 'none', 'hash', 'embeddinggemma2_http', 'embeddinggemma2_stdio', 'embeddinggemma2_remote', or 'openai_compatible')
+InvalidValue { key: "embed.backend", value: "magic", expected: "'none', 'hash', 'embeddinggemma2_http', 'embeddinggemma2_stdio', 'embeddinggemma2_remote', or 'openai_compatible'" }
+
+## embed_dim_zero
+config key 'embed.dim_d' value 0 is out of valid range 1..=8192
+OutOfRange { key: "embed.dim_d", value: "0", range: "1..=8192" }
+
+## heuristic_merge_on
+config key 'identity.heuristic_merge_enabled' value 'true' is invalid (expected false (invariant-locked T_mu = +inf))
+InvalidValue { key: "identity.heuristic_merge_enabled", value: "true", expected: "false (invariant-locked T_mu = +inf)" }
+
+## escalation_guard_off
+config key 'identity.owner_escalation_guard' value 'false' is invalid (expected true (invariant-locked Absolute Line 1 guard))
+InvalidValue { key: "identity.owner_escalation_guard", value: "false", expected: "true (invariant-locked Absolute Line 1 guard)" }
+
+## person_without_actor
+missing required config key 'person[0].actor_id'
+MissingField { key: "person[0].actor_id" }
+
+## bad_plugin_kind
+config key 'plugins.p.kind' value 'widget' is invalid (expected 'adapter' or 'capability')
+InvalidValue { key: "plugins.p.kind", value: "widget", expected: "'adapter' or 'capability'" }
+
+## ambiguous_plugin_transport
+config key 'plugins.p.transport' value 'ambiguous' is invalid (expected explicit 'stdio' or 'unix_socket' when both command and socket_path are set)
+InvalidValue { key: "plugins.p.transport", value: "ambiguous", expected: "explicit 'stdio' or 'unix_socket' when both command and socket_path are set" }
+
+## bad_plugin_transport
+config key 'plugins.p.transport' value 'tcp' is invalid (expected 'stdio' or 'unix_socket')
+InvalidValue { key: "plugins.p.transport", value: "tcp", expected: "'stdio' or 'unix_socket'" }
+
+## bodies_not_array
+config key 'bodies' has wrong type (expected array of tables [[bodies]])
+InvalidType { key: "bodies", expected: "array of tables [[bodies]]" }
+
+## bad_role_base
+config key 'roles.r.base' value 'god' is invalid (expected 'guest', 'member', 'trusted', 'admin', or 'owner')
+InvalidValue { key: "roles.r.base", value: "god", expected: "'guest', 'member', 'trusted', 'admin', or 'owner'" }
+
+## bad_role_approval
+config key 'roles.r.approval' value 'never' is invalid (expected 'yolo', 'auto', 'default', 'request', or 'strict')
+InvalidValue { key: "roles.r.approval", value: "never", expected: "'yolo', 'auto', 'default', 'request', or 'strict'" }
+
+## bad_permission_base
+config key 'permission_bases.x.y' value 'root' is invalid (expected 'guest', 'member', 'trusted', 'admin', 'owner' or 'owner-only')
+InvalidValue { key: "permission_bases.x.y", value: "root", expected: "'guest', 'member', 'trusted', 'admin', 'owner' or 'owner-only'" }
+
+## inline_secret
+inline secret found in config file 'monoharness.toml' at '$.model.api_key'; secrets belong in 'secrets.toml' or environment variables (such as MONOHARNESS_MODEL_API_KEY, OPENAI_API_KEY), never in monoharness.toml, soul, or scenario files
+Secrets(InlineSecretInConfig { config_path: "monoharness.toml", field: "$.model.api_key", secrets_hint: "'secrets.toml'" })
+
