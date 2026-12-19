@@ -1,5 +1,5 @@
-//! Durable segmented event log, FTS5 text index, partitioned vector indices,
-//! `blake3`-checksummed `postcard` snapshots, and atomic `hard_forget` erasure for MonoHarness.
+//! Owns the durable event log, FTS5 text index, vector indices, snapshots and `hard_forget`.
+//! May call `core`, `protocol`. Invariant: data is versioned, upcast when read, never rewritten.
 
 #![forbid(unsafe_code)]
 
