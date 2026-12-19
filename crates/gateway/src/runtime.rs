@@ -1243,7 +1243,6 @@ impl GatewayRuntime {
         }
 
         if options.seams.pre_queue_service.is_none()
-            && options.seams.pre_queue_index.is_none()
             && config.embed.backend != EmbedBackendKind::None
         {
             let embedder = build_embedder_from_config_async(&config, secrets)

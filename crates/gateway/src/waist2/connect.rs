@@ -295,11 +295,6 @@ impl BodyRouter {
         if let Some(service) = &self.seams.pre_queue_service {
             service.index_capabilities(&body_id, &caps);
         }
-        if let Some(index) = &self.seams.pre_queue_index {
-            index
-                .lock_unpoisoned("pre_queue_index lock")
-                .index_capabilities(&body_id, &caps);
-        }
 
         let body_state = BodyState {
             protocol_version: discover.protocol_version,
@@ -416,11 +411,6 @@ impl BodyRouter {
 
         if let Some(service) = &self.seams.pre_queue_service {
             service.index_capabilities(&body_id, &caps);
-        }
-        if let Some(index) = &self.seams.pre_queue_index {
-            index
-                .lock_unpoisoned("pre_queue_index lock")
-                .index_capabilities(&body_id, &caps);
         }
 
         let body_state = BodyState {

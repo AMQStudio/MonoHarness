@@ -1122,11 +1122,6 @@ impl BodyRouter {
         if let Some(service) = &self.seams.pre_queue_service {
             service.remove_body_capabilities(body_id);
         }
-        if let Some(index) = &self.seams.pre_queue_index {
-            index
-                .lock_unpoisoned("pre_queue_index lock")
-                .remove_body_capabilities(body_id);
-        }
 
         let now = self.clock.now();
         if !intentional {

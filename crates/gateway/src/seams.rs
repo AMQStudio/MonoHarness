@@ -14,7 +14,7 @@ use monoharness_core::{
     NoopDoors, NumericFeatures,
 };
 use monoharness_protocol::{
-    Action, ActionId, ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BodyId,
+    Action, ActionId, ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience,
     CapabilityDescriptor, EventId, OpaquePayload, OriginActor, Percept, PlaceId, Receipt,
     ReceiptOutcome, Taint, TerminationReason, Time, Waist2Error,
 };
@@ -45,19 +45,6 @@ impl fmt::Display for SeamError {
 }
 
 impl std::error::Error for SeamError {}
-
-/// Seam for task `4.5`: pre-queue `EmbeddingGemma 2` (`256d`) and hybrid `Tool RAG` indexing.
-pub trait PreQueueIndexSeam: Send + Sync {
-    /// Computes pre-queue embeddings and `dialogue_act_gap` scores; errors are logged and
-    /// leave percepts operational without vectors.
-    fn enrich_percept(&self, percept: &mut Percept) -> Result<(), SeamError>;
-
-    /// Indexes capabilities reported via `body/discover` or `BodyState`.
-    fn index_capabilities(&mut self, body_id: &BodyId, capabilities: &[CapabilityDescriptor]);
-
-    /// Removes capabilities owned by a crashed or stopped body.
-    fn remove_body_capabilities(&mut self, body_id: &BodyId);
-}
 
 /// Seam for task `6.x` (`crates/valve`): [`Doors`] plus snapshot synchronization and
 /// decoupled out-of-band `approval/resolve` handling.
@@ -579,7 +566,6 @@ pub trait AsyncGatewayHook: Send + Sync {
 pub struct GatewaySeams {
     pub identity: Option<Arc<crate::identity::IdentityResolver>>,
     pub attachments: Option<Arc<Mutex<crate::attachments::GatewayAttachmentBridge>>>,
-    pub pre_queue_index: Option<Arc<Mutex<dyn PreQueueIndexSeam>>>,
     pub pre_queue_service: Option<Arc<crate::prequeue::PreQueueService>>,
     pub hooks: Vec<Arc<dyn AsyncGatewayHook>>,
 }
@@ -589,10 +575,7 @@ impl fmt::Debug for GatewaySeams {
         f.debug_struct("GatewaySeams")
             .field("identity_wired", &self.identity.is_some())
             .field("attachments_wired", &self.attachments.is_some())
-            .field(
-                "pre_queue_index_wired",
-                &(self.pre_queue_index.is_some() || self.pre_queue_service.is_some()),
-            )
+            .field("pre_queue_index_wired", &self.pre_queue_service.is_some())
             .field("hook_count", &self.hooks.len())
             .finish()
     }

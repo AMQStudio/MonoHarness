@@ -161,8 +161,7 @@ pub use runtime::{
     promise_list_items,
 };
 pub use seams::{
-    AsyncGatewayHook, DoorController, DoorsAdapter, GatewaySeams, PreQueueIndexSeam, SeamError,
-    ValveDoorController,
+    AsyncGatewayHook, DoorController, DoorsAdapter, GatewaySeams, SeamError, ValveDoorController,
 };
 pub use secrets::{
     ApprovalSecrets, AttachmentSecrets, ENV_APPROVAL_ATTESTATION_KEY, ENV_ATTACHMENT_MASTER_KEY,

@@ -357,17 +357,6 @@ impl BodyRouter {
                     &format!("pre-queue embedder degraded (continuing vector-less): {reason}"),
                 );
             }
-        } else if let Some(embed_seam) = &self.seams.pre_queue_index
-            && let Err(err) = embed_seam
-                .lock_unpoisoned("pre_queue_index seam lock")
-                .enrich_percept(&mut percept)
-        {
-            self.diagnostics.log(
-                self.clock.now(),
-                LogLevel::Warn,
-                "gateway.embedder",
-                &format!("pre-queue embedder failed (continuing vector-less): {err}"),
-            );
         }
 
         // Bounded async gateway hooks (`hook_timeout_ms`).
