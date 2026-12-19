@@ -18,7 +18,7 @@ use monoharness_store::{ConfigLoadError, LoadedCoreConfig, load_core_config_or_d
 use monoharness_valve::{ApprovalMode, PlaceAccessRule, RbacConfig, RoleDefinition, RoleTier};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use toml_edit::{DocumentMut, Item, Table, TableLike, Value as TomlValue, value};
+use toml_edit::{DocumentMut, Item, Table, Value as TomlValue, value};
 
 use crate::cues::{DEFAULT_PROGRESS_NOTE_MS, DEFAULT_WORKING_CUE_MS};
 use crate::secrets::{SecretsLoadError, load_provider_secrets, validate_no_inline_secrets_in_toml};
@@ -1177,8 +1177,7 @@ pub fn update_config_with_backup(
     })?;
 
     updater(&mut doc)?;
-    validate_no_inline_secrets_in_toml(&doc, path, secrets_path)?;
-    let _parsed = parse_config_document(&doc)?;
+    parse_config_str(&doc.to_string(), path, secrets_path)?;
 
     std::fs::write(path, doc.to_string()).map_err(|e| ConfigError::Io {
         path: path.display().to_string(),
@@ -1239,12 +1238,15 @@ pub fn parse_config_str(
     config_path: &Path,
     secrets_path: &Path,
 ) -> Result<GatewayConfig, ConfigError> {
-    let doc = raw.parse::<DocumentMut>().map_err(|e| ConfigError::Parse {
+    let parse_error = |e: &dyn fmt::Display| ConfigError::Parse {
         path: config_path.display().to_string(),
         detail: e.to_string(),
-    })?;
-    validate_no_inline_secrets_in_toml(&doc, config_path, secrets_path)?;
-    let mut cfg = parse_config_document(&doc)?;
+    };
+    let doc = toml_edit::Document::parse(raw.to_owned()).map_err(|e| parse_error(&e))?;
+    let doc_mut = doc.clone().into_mut();
+    validate_no_inline_secrets_in_toml(&doc_mut, config_path, secrets_path)?;
+    let raw_cfg = toml_edit::de::from_document(doc).map_err(|e| parse_error(&e))?;
+    let mut cfg = validate_config(raw_cfg, doc_mut.as_table())?;
     if let (Some(path), Some(dir)) = (
         cfg.registry.path.as_mut().filter(|p| p.is_relative()),
         config_path.parent().filter(|d| !d.as_os_str().is_empty()),
@@ -1254,24 +1256,80 @@ pub fn parse_config_str(
     Ok(cfg)
 }
 
-fn parse_config_document(doc: &DocumentMut) -> Result<GatewayConfig, ConfigError> {
-    let root = doc.as_table();
+/// `monoharness.toml` as written, before validation. Unknown keys are ignored.
+#[derive(Deserialize)]
+struct RawConfig {
+    version: Option<i64>,
+    data_dir: Option<String>,
+    soul: Option<RawSoul>,
+    runtime: Option<RawRuntime>,
+    models: Removed,
+    providers: Removed,
+    model: Option<model::RawModel>,
+    registry: Option<model::RawRegistry>,
+    valve: Option<valve::RawValve>,
+    bodies: Option<Vec<plugins::RawBody>>,
+    plugins: Option<Entries<plugins::RawPlugin>>,
+    embed: Option<embed::RawEmbed>,
+    identity: Option<people::RawIdentity>,
+    person: Option<Vec<people::RawPerson>>,
+    web: Option<RawWeb>,
+    roles: Option<valve::RawRoles>,
+    places: Option<Entries<valve::RawPlace>>,
+    permission_bases: Option<Entries<String>>,
+}
 
-    let version_i64 = get_required_i64(root, "version")?;
-    let version = u32::try_from(version_i64).map_err(|_| ConfigError::UnsupportedVersion {
-        found: if version_i64 < 0 { 0 } else { u32::MAX },
-        supported: CURRENT_CONFIG_VERSION,
+#[derive(Deserialize)]
+#[serde(expecting = "a table")]
+struct RawSoul {
+    name: Option<String>,
+    language: Option<String>,
+    timezone: Option<String>,
+    seed: Option<i64>,
+    core_config: Option<String>,
+    instructions: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(expecting = "a table")]
+struct RawRuntime {
+    hook_timeout_ms: Option<i64>,
+    action_timeout_ms: Option<i64>,
+    model_timeout_ms: Option<i64>,
+    model_max_retries: Option<i64>,
+    working_cue_ms: Option<i64>,
+    progress_note_ms: Option<i64>,
+    body_shutdown_grace_ms: Option<i64>,
+    burst_debounce_ms: Option<i64>,
+    burst_max_wait_ms: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(expecting = "a table")]
+struct RawWeb {
+    dictation: Option<bool>,
+}
+
+fn check_version(version: Option<i64>) -> Result<(), ConfigError> {
+    let found = version.ok_or_else(|| ConfigError::MissingField {
+        key: "version".to_owned(),
     })?;
-    if version != CURRENT_CONFIG_VERSION {
+    if found != i64::from(CURRENT_CONFIG_VERSION) {
         return Err(ConfigError::UnsupportedVersion {
-            found: version,
+            found: u32::try_from(found).unwrap_or(if found < 0 { 0 } else { u32::MAX }),
             supported: CURRENT_CONFIG_VERSION,
         });
     }
+    Ok(())
+}
 
+/// Checks every value of a read document and builds the config. `root` is the same document,
+/// for the few checks that depend on how a value is written rather than on the value.
+fn validate_config(raw: RawConfig, root: &Table) -> Result<GatewayConfig, ConfigError> {
+    check_version(raw.version)?;
     let mut cfg = GatewayConfig::default();
 
-    if let Some(data_dir) = get_opt_str(root, "data_dir", "data_dir")? {
+    if let Some(data_dir) = raw.data_dir {
         if data_dir.trim().is_empty() {
             return Err(ConfigError::InvalidValue {
                 key: "data_dir".to_owned(),
@@ -1281,103 +1339,11 @@ fn parse_config_document(doc: &DocumentMut) -> Result<GatewayConfig, ConfigError
         }
         cfg.data_dir = Some(PathBuf::from(data_dir));
     }
-
-    if let Some(soul_tbl) = get_opt_table(root, "soul")? {
-        if let Some(name) = get_opt_str(soul_tbl, "name", "soul.name")? {
-            if name.trim().is_empty() {
-                return Err(ConfigError::InvalidValue {
-                    key: "soul.name".to_owned(),
-                    value: name,
-                    expected: "non-empty string",
-                });
-            }
-            cfg.soul.name = name;
-        }
-        if let Some(lang) = get_opt_str(soul_tbl, "language", "soul.language")? {
-            let normalized = crate::notices::normalize_soul_language(&lang).ok_or_else(|| {
-                ConfigError::InvalidValue {
-                    key: "soul.language".to_owned(),
-                    value: lang,
-                    expected: "'en' or 'id'",
-                }
-            })?;
-            cfg.soul.language = normalized.to_owned();
-        }
-        if let Some(tz) = get_opt_str(soul_tbl, "timezone", "soul.timezone")? {
-            let tz_trim = tz.trim();
-            if tz_trim.is_empty() || jiff::tz::TimeZone::get(tz_trim).is_err() {
-                return Err(ConfigError::InvalidValue {
-                    key: "soul.timezone".to_owned(),
-                    value: tz,
-                    expected: "valid IANA timezone name (e.g. 'UTC', 'Asia/Jakarta')",
-                });
-            }
-            cfg.soul.timezone = tz_trim.to_owned();
-        }
-        if let Some(seed_i64) = get_opt_i64(soul_tbl, "seed", "soul.seed")? {
-            cfg.soul.seed = u64::try_from(seed_i64).map_err(|_| ConfigError::OutOfRange {
-                key: "soul.seed",
-                value: seed_i64.to_string(),
-                range: "0..=9223372036854775807",
-            })?;
-        }
-        if let Some(cfg_str) = get_opt_str(soul_tbl, "core_config", "soul.core_config")? {
-            if cfg_str.trim().is_empty() {
-                return Err(ConfigError::InvalidValue {
-                    key: "soul.core_config".to_owned(),
-                    value: cfg_str,
-                    expected: "non-empty CoreConfig JSON file path",
-                });
-            }
-            cfg.soul.core_config = Some(PathBuf::from(cfg_str));
-        }
-        if let Some(instr) = get_opt_str(soul_tbl, "instructions", "soul.instructions")? {
-            let trimmed = instr.trim();
-            cfg.soul.instructions = (!trimmed.is_empty()).then_some(instr);
-        }
+    if let Some(soul) = raw.soul {
+        validate_soul(soul, &mut cfg.soul)?;
     }
-
-    if let Some(rt_tbl) = get_opt_table(root, "runtime")? {
-        if let Some(v) = get_opt_i64(rt_tbl, "hook_timeout_ms", "runtime.hook_timeout_ms")? {
-            cfg.runtime.hook_timeout_ms =
-                check_u64_range("runtime.hook_timeout_ms", v, 1, 60_000, "1..=60000")?;
-        }
-        if let Some(v) = get_opt_i64(rt_tbl, "action_timeout_ms", "runtime.action_timeout_ms")? {
-            cfg.runtime.action_timeout_ms =
-                check_u64_range("runtime.action_timeout_ms", v, 1, 600_000, "1..=600000")?;
-        }
-        if let Some(v) = get_opt_i64(rt_tbl, "model_timeout_ms", "runtime.model_timeout_ms")? {
-            cfg.runtime.model_timeout_ms =
-                check_u64_range("runtime.model_timeout_ms", v, 1, 600_000, "1..=600000")?;
-        }
-        if let Some(v) = get_opt_i64(rt_tbl, "model_max_retries", "runtime.model_max_retries")? {
-            cfg.runtime.model_max_retries =
-                check_u64_range("runtime.model_max_retries", v, 0, 10, "0..=10")? as u32;
-        }
-        if let Some(v) = get_opt_i64(rt_tbl, "working_cue_ms", "runtime.working_cue_ms")? {
-            cfg.runtime.working_cue_ms =
-                check_u64_range("runtime.working_cue_ms", v, 1, 60_000, "1..=60000")?;
-        }
-        if let Some(v) = get_opt_i64(rt_tbl, "progress_note_ms", "runtime.progress_note_ms")? {
-            cfg.runtime.progress_note_ms =
-                check_u64_range("runtime.progress_note_ms", v, 1, 600_000, "1..=600000")?;
-        }
-        if let Some(v) = get_opt_i64(
-            rt_tbl,
-            "body_shutdown_grace_ms",
-            "runtime.body_shutdown_grace_ms",
-        )? {
-            cfg.runtime.body_shutdown_grace_ms =
-                check_u64_range("runtime.body_shutdown_grace_ms", v, 1, 60_000, "1..=60000")?;
-        }
-        if let Some(v) = get_opt_i64(rt_tbl, "burst_debounce_ms", "runtime.burst_debounce_ms")? {
-            cfg.runtime.burst_debounce_ms =
-                check_u64_range("runtime.burst_debounce_ms", v, 0, 10_000, "0..=10000")?;
-        }
-        if let Some(v) = get_opt_i64(rt_tbl, "burst_max_wait_ms", "runtime.burst_max_wait_ms")? {
-            cfg.runtime.burst_max_wait_ms =
-                check_u64_range("runtime.burst_max_wait_ms", v, 0, 30_000, "0..=30000")?;
-        }
+    if let Some(runtime) = raw.runtime {
+        validate_runtime(runtime, &mut cfg.runtime)?;
     }
 
     if cfg.runtime.burst_debounce_ms > 0
@@ -1398,19 +1364,161 @@ fn parse_config_document(doc: &DocumentMut) -> Result<GatewayConfig, ConfigError
         });
     }
 
-    model::parse_providers_and_model_sections(root, &mut cfg)?;
-    valve::parse_valve_section(root, &mut cfg)?;
-    plugins::parse_plugins_and_bodies_sections(root, &mut cfg)?;
-    embed::parse_embed_section(root, &mut cfg)?;
-    people::parse_identity_and_people_sections(root, &mut cfg)?;
-    if let Some(web_tbl) = get_opt_table(root, "web")?
-        && let Some(v) = get_opt_bool(web_tbl, "dictation", "web.dictation")?
-    {
-        cfg.web.dictation = v;
+    model::validate_model_sections(raw.models, raw.providers, raw.model, raw.registry, &mut cfg)?;
+    if let Some(valve) = raw.valve {
+        valve::validate_valve(valve, &mut cfg.valve)?;
     }
-    valve::parse_rbac_sections(root, &mut cfg)?;
+    plugins::validate_bodies_and_plugins(raw.bodies, raw.plugins, root, &mut cfg)?;
+    if let Some(embed) = raw.embed {
+        embed::validate_embed(embed, &mut cfg.embed)?;
+    }
+    people::validate_identity_and_people(raw.identity, raw.person, root, &mut cfg)?;
+    if let Some(dictation) = raw.web.and_then(|web| web.dictation) {
+        cfg.web.dictation = dictation;
+    }
+    valve::validate_rbac(raw.roles, raw.places, raw.permission_bases, root, &mut cfg)?;
 
     Ok(cfg)
+}
+
+fn validate_soul(raw: RawSoul, soul: &mut SoulConfig) -> Result<(), ConfigError> {
+    if let Some(name) = raw.name {
+        if name.trim().is_empty() {
+            return Err(ConfigError::InvalidValue {
+                key: "soul.name".to_owned(),
+                value: name,
+                expected: "non-empty string",
+            });
+        }
+        soul.name = name;
+    }
+    if let Some(lang) = raw.language {
+        let normalized = crate::notices::normalize_soul_language(&lang).ok_or_else(|| {
+            ConfigError::InvalidValue {
+                key: "soul.language".to_owned(),
+                value: lang,
+                expected: "'en' or 'id'",
+            }
+        })?;
+        soul.language = normalized.to_owned();
+    }
+    if let Some(tz) = raw.timezone {
+        let tz_trim = tz.trim();
+        if tz_trim.is_empty() || jiff::tz::TimeZone::get(tz_trim).is_err() {
+            return Err(ConfigError::InvalidValue {
+                key: "soul.timezone".to_owned(),
+                value: tz,
+                expected: "valid IANA timezone name (e.g. 'UTC', 'Asia/Jakarta')",
+            });
+        }
+        soul.timezone = tz_trim.to_owned();
+    }
+    if let Some(seed_i64) = raw.seed {
+        soul.seed = u64::try_from(seed_i64).map_err(|_| ConfigError::OutOfRange {
+            key: "soul.seed",
+            value: seed_i64.to_string(),
+            range: "0..=9223372036854775807",
+        })?;
+    }
+    if let Some(cfg_str) = raw.core_config {
+        if cfg_str.trim().is_empty() {
+            return Err(ConfigError::InvalidValue {
+                key: "soul.core_config".to_owned(),
+                value: cfg_str,
+                expected: "non-empty CoreConfig JSON file path",
+            });
+        }
+        soul.core_config = Some(PathBuf::from(cfg_str));
+    }
+    if let Some(instr) = raw.instructions {
+        let trimmed = instr.trim();
+        soul.instructions = (!trimmed.is_empty()).then_some(instr);
+    }
+    Ok(())
+}
+
+fn validate_runtime(raw: RawRuntime, rt: &mut RuntimeConfig) -> Result<(), ConfigError> {
+    if let Some(v) = raw.hook_timeout_ms {
+        rt.hook_timeout_ms = check_u64_range("runtime.hook_timeout_ms", v, 1, 60_000, "1..=60000")?;
+    }
+    if let Some(v) = raw.action_timeout_ms {
+        rt.action_timeout_ms =
+            check_u64_range("runtime.action_timeout_ms", v, 1, 600_000, "1..=600000")?;
+    }
+    if let Some(v) = raw.model_timeout_ms {
+        rt.model_timeout_ms =
+            check_u64_range("runtime.model_timeout_ms", v, 1, 600_000, "1..=600000")?;
+    }
+    if let Some(v) = raw.model_max_retries {
+        rt.model_max_retries =
+            check_u64_range("runtime.model_max_retries", v, 0, 10, "0..=10")? as u32;
+    }
+    if let Some(v) = raw.working_cue_ms {
+        rt.working_cue_ms = check_u64_range("runtime.working_cue_ms", v, 1, 60_000, "1..=60000")?;
+    }
+    if let Some(v) = raw.progress_note_ms {
+        rt.progress_note_ms =
+            check_u64_range("runtime.progress_note_ms", v, 1, 600_000, "1..=600000")?;
+    }
+    if let Some(v) = raw.body_shutdown_grace_ms {
+        rt.body_shutdown_grace_ms =
+            check_u64_range("runtime.body_shutdown_grace_ms", v, 1, 60_000, "1..=60000")?;
+    }
+    if let Some(v) = raw.burst_debounce_ms {
+        rt.burst_debounce_ms =
+            check_u64_range("runtime.burst_debounce_ms", v, 0, 10_000, "0..=10000")?;
+    }
+    if let Some(v) = raw.burst_max_wait_ms {
+        rt.burst_max_wait_ms =
+            check_u64_range("runtime.burst_max_wait_ms", v, 0, 30_000, "0..=30000")?;
+    }
+    Ok(())
+}
+
+/// A key of a removed config format: only whether it is present is read.
+type Removed = Option<serde::de::IgnoredAny>;
+
+/// A TOML table read as `(key, value)` pairs in the order they are written.
+struct Entries<T>(Vec<(String, T)>);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Entries<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct EntriesVisitor<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for EntriesVisitor<T> {
+            type Value = Entries<T>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a table")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Entries<T>, A::Error> {
+                let mut out = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    out.push(entry);
+                }
+                Ok(Entries(out))
+            }
+        }
+        de.deserialize_map(EntriesVisitor(std::marker::PhantomData))
+    }
+}
+
+/// A value that is only read on some paths: a wrong type is an error when it is read, not before.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Lazy<T> {
+    Value(T),
+    Other(serde::de::IgnoredAny),
+}
+
+impl<T> Lazy<T> {
+    fn read(self, key: String, expected: &'static str) -> Result<T, ConfigError> {
+        match self {
+            Self::Value(v) => Ok(v),
+            Self::Other(_) => Err(ConfigError::InvalidType { key, expected }),
+        }
+    }
 }
 
 fn toml_item_to_json(item: &Item, key: &str) -> Result<serde_json::Value, ConfigError> {
@@ -1494,131 +1602,6 @@ fn check_u64_range(
         });
     }
     Ok(u)
-}
-
-fn get_required_i64(table: &dyn TableLike, key: &str) -> Result<i64, ConfigError> {
-    let item = table.get(key).ok_or_else(|| ConfigError::MissingField {
-        key: key.to_owned(),
-    })?;
-    item.as_integer().ok_or_else(|| ConfigError::InvalidType {
-        key: key.to_owned(),
-        expected: "integer",
-    })
-}
-
-fn get_opt_i64(
-    table: &dyn TableLike,
-    key: &str,
-    full_key: &str,
-) -> Result<Option<i64>, ConfigError> {
-    match table.get(key) {
-        None | Some(Item::None) => Ok(None),
-        Some(item) => item
-            .as_integer()
-            .map(Some)
-            .ok_or_else(|| ConfigError::InvalidType {
-                key: full_key.to_owned(),
-                expected: "integer",
-            }),
-    }
-}
-
-fn get_opt_f64(
-    table: &dyn TableLike,
-    key: &str,
-    full_key: &str,
-) -> Result<Option<f64>, ConfigError> {
-    match table.get(key) {
-        None | Some(Item::None) => Ok(None),
-        Some(item) => {
-            if let Some(f) = item.as_float() {
-                Ok(Some(f))
-            } else if let Some(i) = item.as_integer() {
-                Ok(Some(i as f64))
-            } else {
-                Err(ConfigError::InvalidType {
-                    key: full_key.to_owned(),
-                    expected: "number",
-                })
-            }
-        }
-    }
-}
-
-fn get_opt_bool(
-    table: &dyn TableLike,
-    key: &str,
-    full_key: &str,
-) -> Result<Option<bool>, ConfigError> {
-    match table.get(key) {
-        None | Some(Item::None) => Ok(None),
-        Some(item) => item
-            .as_bool()
-            .map(Some)
-            .ok_or_else(|| ConfigError::InvalidType {
-                key: full_key.to_owned(),
-                expected: "boolean",
-            }),
-    }
-}
-
-fn get_opt_str(
-    table: &dyn TableLike,
-    key: &str,
-    full_key: &str,
-) -> Result<Option<String>, ConfigError> {
-    match table.get(key) {
-        None | Some(Item::None) => Ok(None),
-        Some(item) => {
-            item.as_str()
-                .map(|s| Some(s.to_owned()))
-                .ok_or_else(|| ConfigError::InvalidType {
-                    key: full_key.to_owned(),
-                    expected: "string",
-                })
-        }
-    }
-}
-
-fn get_opt_str_array(
-    table: &dyn TableLike,
-    key: &str,
-    full_key: &str,
-) -> Result<Vec<String>, ConfigError> {
-    match table.get(key) {
-        None | Some(Item::None) => Ok(Vec::new()),
-        Some(item) => {
-            let arr = item.as_array().ok_or_else(|| ConfigError::InvalidType {
-                key: full_key.to_owned(),
-                expected: "array of strings",
-            })?;
-            let mut out = Vec::with_capacity(arr.len());
-            for (idx, v) in arr.iter().enumerate() {
-                let s = v.as_str().ok_or_else(|| ConfigError::InvalidType {
-                    key: format!("{full_key}[{idx}]"),
-                    expected: "string",
-                })?;
-                out.push(s.to_owned());
-            }
-            Ok(out)
-        }
-    }
-}
-
-fn get_opt_table<'a>(
-    table: &'a dyn TableLike,
-    key: &str,
-) -> Result<Option<&'a dyn TableLike>, ConfigError> {
-    match table.get(key) {
-        None | Some(Item::None) => Ok(None),
-        Some(item) => item
-            .as_table_like()
-            .map(Some)
-            .ok_or_else(|| ConfigError::InvalidType {
-                key: key.to_owned(),
-                expected: "table",
-            }),
-    }
 }
 
 #[cfg(test)]

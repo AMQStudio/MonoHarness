@@ -1,85 +1,111 @@
-//! `[valve]`, `[roles]`, `[places]`, and `[permission_bases]` TOML section parsers.
-
-use toml_edit::Table;
+//! `[valve]`, `[roles]`, `[places]`, and `[permission_bases]` sections.
 
 use super::*;
 
-pub(super) fn parse_valve_section(
-    root: &Table,
-    cfg: &mut GatewayConfig,
+#[derive(Deserialize)]
+#[serde(expecting = "a table")]
+pub(super) struct RawValve {
+    mode: Option<String>,
+    max_chain_wakes: Option<i64>,
+    guest_access: Option<bool>,
+    cedar_abac: Option<bool>,
+    line2_scope: Option<bool>,
+    taint_blocking: Option<bool>,
+    pending_approval: Option<bool>,
+    budget_guard: Option<bool>,
+    chain_brake: Option<bool>,
+    quiet_hours: Option<bool>,
+    quiet_hours_start: Option<String>,
+    quiet_hours_end: Option<String>,
+    proactive_cap: Option<bool>,
+}
+
+/// `[roles]`: a `fallback` role name, and one `[roles.<name>]` table per role.
+#[derive(Deserialize)]
+#[serde(expecting = "a table")]
+pub(super) struct RawRoles {
+    fallback: Option<String>,
+    #[serde(flatten)]
+    roles: Entries<RawRole>,
+}
+
+#[derive(Deserialize)]
+#[serde(expecting = "a table")]
+pub(super) struct RawRole {
+    base: Option<String>,
+    allow: Option<Vec<String>>,
+    deny: Option<Vec<String>>,
+    approval: Option<String>,
+    label: Option<String>,
+    context: Option<String>,
+    settings: Option<Entries<serde::de::IgnoredAny>>,
+}
+
+#[derive(Deserialize)]
+#[serde(expecting = "a table")]
+pub(super) struct RawPlace {
+    allow: Option<Vec<String>>,
+    deny: Option<Vec<String>>,
+}
+
+pub(super) fn validate_valve(
+    raw: RawValve,
+    valve: &mut ValveSectionConfig,
 ) -> Result<(), ConfigError> {
-    if let Some(valve_tbl) = get_opt_table(root, "valve")? {
-        if let Some(mode) = get_opt_str(valve_tbl, "mode", "valve.mode")? {
-            match mode.trim() {
-                "enforcing" | "partial" | "off" => cfg.valve.mode = mode.trim().to_owned(),
-                _ => {
-                    return Err(ConfigError::InvalidValue {
-                        key: "valve.mode".to_owned(),
-                        value: mode,
-                        expected: "'enforcing', 'partial', or 'off'",
-                    });
-                }
+    if let Some(mode) = raw.mode {
+        match mode.trim() {
+            "enforcing" | "partial" | "off" => valve.mode = mode.trim().to_owned(),
+            _ => {
+                return Err(ConfigError::InvalidValue {
+                    key: "valve.mode".to_owned(),
+                    value: mode,
+                    expected: "'enforcing', 'partial', or 'off'",
+                });
             }
-        }
-        if let Some(mcw) = get_opt_i64(valve_tbl, "max_chain_wakes", "valve.max_chain_wakes")? {
-            let v = check_u64_range("valve.max_chain_wakes", mcw, 1, 1_000, "1..=1000")?;
-            cfg.valve.max_chain_wakes = v as u32;
-        }
-        if let Some(ga) = get_opt_bool(valve_tbl, "guest_access", "valve.guest_access")? {
-            cfg.valve.guest_access = ga;
-        }
-        if let Some(v) = get_opt_bool(valve_tbl, "cedar_abac", "valve.cedar_abac")? {
-            cfg.valve.cedar_abac = v;
-        }
-        if let Some(v) = get_opt_bool(valve_tbl, "line2_scope", "valve.line2_scope")? {
-            cfg.valve.line2_scope = v;
-        }
-        if let Some(v) = get_opt_bool(valve_tbl, "taint_blocking", "valve.taint_blocking")? {
-            cfg.valve.taint_blocking = v;
-        }
-        if let Some(v) = get_opt_bool(valve_tbl, "pending_approval", "valve.pending_approval")? {
-            cfg.valve.pending_approval = v;
-        }
-        if let Some(v) = get_opt_bool(valve_tbl, "budget_guard", "valve.budget_guard")? {
-            cfg.valve.budget_guard = v;
-        }
-        if let Some(v) = get_opt_bool(valve_tbl, "chain_brake", "valve.chain_brake")? {
-            cfg.valve.chain_brake = v;
-        }
-        if let Some(v) = get_opt_bool(valve_tbl, "quiet_hours", "valve.quiet_hours")? {
-            cfg.valve.quiet_hours = v;
-        }
-        if let Some(s) = get_opt_str(valve_tbl, "quiet_hours_start", "valve.quiet_hours_start")? {
-            let trimmed = s.trim();
-            if !trimmed.is_empty() {
-                parse_quiet_hour_str(trimmed).map_err(|_| ConfigError::InvalidValue {
-                    key: "valve.quiet_hours_start".to_owned(),
-                    value: s.clone(),
-                    expected: "HH:MM or hour 0..=23 (e.g. \"22:00\")",
-                })?;
-                cfg.valve.quiet_hours_start = Some(trimmed.to_owned());
-            }
-        }
-        if let Some(s) = get_opt_str(valve_tbl, "quiet_hours_end", "valve.quiet_hours_end")? {
-            let trimmed = s.trim();
-            if !trimmed.is_empty() {
-                parse_quiet_hour_str(trimmed).map_err(|_| ConfigError::InvalidValue {
-                    key: "valve.quiet_hours_end".to_owned(),
-                    value: s.clone(),
-                    expected: "HH:MM or hour 0..=23 (e.g. \"06:00\")",
-                })?;
-                cfg.valve.quiet_hours_end = Some(trimmed.to_owned());
-            }
-        }
-        if let Some(v) = get_opt_bool(valve_tbl, "proactive_cap", "valve.proactive_cap")? {
-            cfg.valve.proactive_cap = v;
         }
     }
-
+    if let Some(mcw) = raw.max_chain_wakes {
+        valve.max_chain_wakes =
+            check_u64_range("valve.max_chain_wakes", mcw, 1, 1_000, "1..=1000")? as u32;
+    }
+    valve.guest_access = raw.guest_access.unwrap_or(valve.guest_access);
+    valve.cedar_abac = raw.cedar_abac.unwrap_or(valve.cedar_abac);
+    valve.line2_scope = raw.line2_scope.unwrap_or(valve.line2_scope);
+    valve.taint_blocking = raw.taint_blocking.unwrap_or(valve.taint_blocking);
+    valve.pending_approval = raw.pending_approval.unwrap_or(valve.pending_approval);
+    valve.budget_guard = raw.budget_guard.unwrap_or(valve.budget_guard);
+    valve.chain_brake = raw.chain_brake.unwrap_or(valve.chain_brake);
+    valve.quiet_hours = raw.quiet_hours.unwrap_or(valve.quiet_hours);
+    valve.proactive_cap = raw.proactive_cap.unwrap_or(valve.proactive_cap);
+    if let Some(s) = raw.quiet_hours_start {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            parse_quiet_hour_str(trimmed).map_err(|_| ConfigError::InvalidValue {
+                key: "valve.quiet_hours_start".to_owned(),
+                value: s.clone(),
+                expected: "HH:MM or hour 0..=23 (e.g. \"22:00\")",
+            })?;
+            valve.quiet_hours_start = Some(trimmed.to_owned());
+        }
+    }
+    if let Some(s) = raw.quiet_hours_end {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            parse_quiet_hour_str(trimmed).map_err(|_| ConfigError::InvalidValue {
+                key: "valve.quiet_hours_end".to_owned(),
+                value: s.clone(),
+                expected: "HH:MM or hour 0..=23 (e.g. \"06:00\")",
+            })?;
+            valve.quiet_hours_end = Some(trimmed.to_owned());
+        }
+    }
     Ok(())
 }
 
-pub(super) fn parse_rbac_sections(
+pub(super) fn validate_rbac(
+    roles: Option<RawRoles>,
+    places: Option<Entries<RawPlace>>,
+    permission_bases: Option<Entries<String>>,
     root: &Table,
     cfg: &mut GatewayConfig,
 ) -> Result<(), ConfigError> {
@@ -94,9 +120,9 @@ pub(super) fn parse_rbac_sections(
         }
     }
 
-    if let Some(roles_tbl) = get_opt_table(root, "roles")? {
+    if let Some(roles) = roles {
         has_rbac = true;
-        if let Some(fb) = get_opt_str(roles_tbl, "fallback", "roles.fallback")? {
+        if let Some(fb) = roles.fallback {
             if fb.trim().is_empty() {
                 return Err(ConfigError::InvalidValue {
                     key: "roles.fallback".to_owned(),
@@ -106,18 +132,9 @@ pub(super) fn parse_rbac_sections(
             }
             rbac.fallback_role = Some(fb.trim().to_owned());
         }
-        for (role_name, item) in roles_tbl.iter() {
-            if role_name == "fallback" {
-                continue;
-            }
+        for (role_name, role) in roles.roles.0 {
             let prefix = format!("roles.{role_name}");
-            let tbl = item
-                .as_table_like()
-                .ok_or_else(|| ConfigError::InvalidType {
-                    key: prefix.clone(),
-                    expected: "table [roles.<name>]",
-                })?;
-            let base = match get_opt_str(tbl, "base", &format!("{prefix}.base"))? {
+            let base = match role.base {
                 Some(raw_base) => {
                     RoleTier::parse_str(&raw_base).ok_or_else(|| ConfigError::InvalidValue {
                         key: format!("{prefix}.base"),
@@ -125,11 +142,9 @@ pub(super) fn parse_rbac_sections(
                         expected: "'guest', 'member', 'trusted', 'admin', or 'owner'",
                     })?
                 }
-                None => RoleTier::parse_str(role_name).unwrap_or(RoleTier::Guest),
+                None => RoleTier::parse_str(&role_name).unwrap_or(RoleTier::Guest),
             };
-            let allow = get_opt_str_array(tbl, "allow", &format!("{prefix}.allow"))?;
-            let deny = get_opt_str_array(tbl, "deny", &format!("{prefix}.deny"))?;
-            let approval = match get_opt_str(tbl, "approval", &format!("{prefix}.approval"))? {
+            let approval = match role.approval {
                 Some(raw_app) => Some(ApprovalMode::parse_str(&raw_app).ok_or_else(|| {
                     ConfigError::InvalidValue {
                         key: format!("{prefix}.approval"),
@@ -139,67 +154,62 @@ pub(super) fn parse_rbac_sections(
                 })?),
                 None => None,
             };
-            let label = get_opt_str(tbl, "label", &format!("{prefix}.label"))?;
-            let context = get_opt_str(tbl, "context", &format!("{prefix}.context"))?;
-            let mut settings = BTreeMap::new();
-            if let Some(settings_tbl) = get_opt_table(tbl, "settings")? {
-                for (sk, sv) in settings_tbl.iter() {
-                    let s_key = format!("{prefix}.settings.{sk}");
-                    settings.insert(sk.to_owned(), toml_item_to_json(sv, &s_key)?);
-                }
-            }
+            // Converted from the document, which keeps a TOML date-time as its text.
+            let settings_item = role
+                .settings
+                .and(root.get("roles"))
+                .and_then(|roles| roles.get(&role_name)?.get("settings"));
+            let settings = match settings_item
+                .map(|item| toml_item_to_json(item, &format!("{prefix}.settings")))
+                .transpose()?
+            {
+                Some(serde_json::Value::Object(map)) => map.into_iter().collect(),
+                _ => BTreeMap::new(),
+            };
             rbac.roles.insert(
-                role_name.to_owned(),
+                role_name.clone(),
                 RoleDefinition {
-                    name: role_name.to_owned(),
+                    name: role_name,
                     base,
-                    allow,
-                    deny,
+                    allow: role.allow.unwrap_or_default(),
+                    deny: role.deny.unwrap_or_default(),
                     approval,
-                    label,
-                    context,
+                    label: role.label,
+                    context: role.context,
                     settings,
                 },
             );
         }
     }
 
-    if let Some(places_tbl) = get_opt_table(root, "places")? {
+    if let Some(places) = places {
         has_rbac = true;
-        for (place_name, item) in places_tbl.iter() {
-            let prefix = format!("places.{place_name}");
-            let tbl = item
-                .as_table_like()
-                .ok_or_else(|| ConfigError::InvalidType {
-                    key: prefix.clone(),
-                    expected: "table [places.\"<place_id>\"]",
-                })?;
-            let allow = get_opt_str_array(tbl, "allow", &format!("{prefix}.allow"))?;
-            let deny = get_opt_str_array(tbl, "deny", &format!("{prefix}.deny"))?;
-            rbac.places
-                .insert(PlaceId::new(place_name), PlaceAccessRule { allow, deny });
+        for (place_name, place) in places.0 {
+            rbac.places.insert(
+                PlaceId::new(place_name),
+                PlaceAccessRule {
+                    allow: place.allow.unwrap_or_default(),
+                    deny: place.deny.unwrap_or_default(),
+                },
+            );
         }
     }
 
-    if let Some(bases_tbl) = get_opt_table(root, "permission_bases")? {
+    if let Some(bases) = permission_bases {
         has_rbac = true;
-        for (capability, item) in bases_tbl.iter() {
-            let key = format!("permission_bases.{capability}");
-            let raw = item.as_str().ok_or_else(|| ConfigError::InvalidType {
-                key: key.clone(),
-                expected: "tier name or \"owner-only\"",
-            })?;
-            let tier =
-                if raw.trim().eq_ignore_ascii_case("owner-only") {
-                    None
-                } else {
-                    Some(RoleTier::parse_str(raw).ok_or_else(|| ConfigError::InvalidValue {
-                    key: key.clone(),
-                    value: raw.to_owned(),
-                    expected: "'guest', 'member', 'trusted', 'admin', 'owner' or 'owner-only'",
-                })?)
-                };
-            rbac.permission_bases.insert(capability.to_owned(), tier);
+        for (capability, raw) in bases.0 {
+            let tier = if raw.trim().eq_ignore_ascii_case("owner-only") {
+                None
+            } else {
+                Some(
+                    RoleTier::parse_str(&raw).ok_or_else(|| ConfigError::InvalidValue {
+                        key: format!("permission_bases.{capability}"),
+                        value: raw.clone(),
+                        expected: "'guest', 'member', 'trusted', 'admin', 'owner' or 'owner-only'",
+                    })?,
+                )
+            };
+            rbac.permission_bases.insert(capability, tier);
         }
     }
 
