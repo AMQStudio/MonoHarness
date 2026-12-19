@@ -1889,3 +1889,97 @@ fn classify_plan_refuses_when_condition_or_trigger_content_is_missing() {
         "refusal reason must be recorded in the log"
     );
 }
+
+/// A promise made in one audience (a DM) is private to that audience: it must not appear in
+/// the context of a conversation with other people, and still appears back in the DM.
+#[test]
+fn a_dm_promise_is_not_shown_in_a_group_conversation() {
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).unwrap();
+    let mut doors = NoopDoors;
+    let private = "remind alice about her biopsy result on Friday";
+
+    let reason_plan = |effects: &[Effect]| {
+        effects
+            .iter()
+            .find_map(|e| match e {
+                Effect::Model {
+                    purpose: ModelPurpose::Reason,
+                    plan,
+                } => Some(plan.clone()),
+                _ => None,
+            })
+            .expect("expected a Reason wake")
+    };
+    let addressed = |actor: &str, place: &str, audience: &[&str], ts: u64| {
+        let mut p = make_percept(actor, place, audience, ts);
+        p.addressees = vec![ActorId::new("soul")];
+        p.payload = OpaquePayload::from_bytes(format!("message from {actor}").as_bytes());
+        p
+    };
+
+    let dm = addressed("alice", "dm:alice", &["alice", "soul"], 1_000);
+    let eff = core
+        .step(
+            Input::Percept(Box::new(dm)),
+            Time::from_millis(1_000),
+            &mut doors,
+        )
+        .unwrap();
+    let req_id = reason_plan(&eff).trigger_event_id.unwrap();
+    core.step(
+        Input::ModelResult {
+            request_id: req_id,
+            acts: vec![ThoughtAct::Expect {
+                expect_kind: ExpectKind::Promise,
+                about_ids: vec![req_id],
+                places: vec![PlaceId::new("dm:alice")],
+                people: vec![ActorId::new("alice")],
+                condition: private.to_owned(),
+                due_ms: Some(Time::from_millis(500_000)),
+                expiry_ms: Time::from_millis(900_000),
+                recurrence: None,
+                promise_meta: None,
+                domain: None,
+            }],
+        },
+        Time::from_millis(1_100),
+        &mut doors,
+    )
+    .unwrap();
+
+    let group = addressed("bob", "room:group", &["bob", "carol", "soul"], 2_000);
+    let eff = core
+        .step(
+            Input::Percept(Box::new(group)),
+            Time::from_millis(2_000),
+            &mut doors,
+        )
+        .unwrap();
+    let group_plan = reason_plan(&eff);
+    assert!(
+        group_plan
+            .sections
+            .commitments
+            .iter()
+            .all(|c| c.condition != private),
+        "a DM promise leaked into the group context: {:?}",
+        group_plan.sections.commitments
+    );
+
+    let dm_again = addressed("alice", "dm:alice", &["alice", "soul"], 3_000);
+    let eff = core
+        .step(
+            Input::Percept(Box::new(dm_again)),
+            Time::from_millis(3_000),
+            &mut doors,
+        )
+        .unwrap();
+    assert!(
+        reason_plan(&eff)
+            .sections
+            .commitments
+            .iter()
+            .any(|c| c.condition == private),
+        "the promise stays visible in its own DM"
+    );
+}

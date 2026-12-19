@@ -156,7 +156,15 @@ where
             provider,
             diagnostics: DiagnosticSink::new(&secrets),
             cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
+            // The gateway owns the attachment store, as in the binary, so the web state and
+            // the gateway share it.
+            seams: GatewaySeams {
+                attachments: Some(
+                    monoharness_gateway::open_attachment_seam(dir, None, Arc::clone(&clock))
+                        .expect("attachment seam"),
+                ),
+                ..GatewaySeams::default()
+            },
             plugin_secrets_path: None,
             plugin_config_dir: None,
         },
@@ -387,6 +395,19 @@ pub fn register_fake_workspace_body(owner: Arc<GatewayOwner>, cap_ids: &[&str]) 
     owner.register_inprocess_ndjson_body(gw_read, gw_write, discover, Some("Workspace".to_owned()));
 }
 
+/// Workspace paths the fake body's `workspace.export_blob` resolves, mapped to staged blob refs.
+static WORKSPACE_EXPORTS: std::sync::OnceLock<Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::OnceLock::new();
+
+/// Makes the fake workspace body export `path` as the already-staged `blob_ref`.
+pub fn stage_workspace_export(path: &str, blob_ref: &str) {
+    WORKSPACE_EXPORTS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .insert(path.to_owned(), blob_ref.to_owned());
+}
+
 fn not_found_receipt() -> (ReceiptOutcome, Option<String>, String) {
     (
         ReceiptOutcome::Failed,
@@ -574,6 +595,23 @@ fn execute_workspace_cap(
                 None,
                 json!({ "ok": true, "staged_path": format!(".uploads/{fname}") }).to_string(),
             )
+        }
+        "workspace.export_blob" => {
+            let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+            let blob_ref = WORKSPACE_EXPORTS
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap()
+                .get(path)
+                .cloned();
+            match blob_ref {
+                Some(blob_ref) => (
+                    ReceiptOutcome::Done,
+                    None,
+                    json!({ "path": path, "blob_ref": blob_ref }).to_string(),
+                ),
+                None => not_found_receipt(),
+            }
         }
         "workspace.read_binary" => {
             let path = payload.get("path").and_then(Value::as_str).unwrap_or("");

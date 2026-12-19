@@ -131,7 +131,7 @@ D-PRs change only `*.md` files (allowlist `**/*.md`, except `CHANGELOG.md` histo
 | D2 | Decouple docs: each page stands on its own. Link only to other `docs/` pages or the docs index, never to `research/`, worktree files, findings or line numbers. Name code by module/command, not by file path or line. Remove links that just repeat what the target says. |
 | D3 | `openspec/specs/`: same cleanup for the living specs (archive stays untouched). |
 
-MonoDocs (`../MonoDocs`, docs.amqs.net, EN/ID) is a separate repo with its own web layout; it is synced by the owner/Claude after D1–D3 (post-refactor backlog item 8), not by Duet.
+MonoDocs (`../MonoDocs`, docs.amqs.net, EN/ID) is a separate repo with its own web layout; it is synced by the owner/Claude after D1–D3 (post-refactor backlog item 11), not by Duet.
 
 Out of scope: `crates/lab` (experiment tooling; the `experiment-driven-harness` lab lane is merged only after the refactor), `openai.rs` removal and compat levels (done in `model-alias-provider-registry`), Radix migration (done in step 4), and any feature work.
 
@@ -143,8 +143,11 @@ Out of scope: `crates/lab` (experiment tooling; the `experiment-driven-harness` 
 4. **Keyboard shortcut hints**: hide them on touch/mobile (`(hover: none)` / `pointer: coarse`), and restyle the desktop `kbd` badges (e.g. `Ctrl+K` in Search) to match the UI type and spacing. Same root cause as the earlier artifact/changes-card misalignment, which was a monospace fallback font. Code blocks keep monospace.
 5. **YOLO approval mode needs a confirmation step**: choosing "YOLO (allow everything)" asks once, with a clear explanation of what it allows, before it takes effect.
 6. **Remaining a11y audit findings from the Radix pass**: arrow-key navigation in `role="menu"`, a focus-visible ring on menu items, timezone list virtualization (80+ items), and a pop-in animation origin that follows the open direction.
-8. **Housekeeping and docs (last)**: tidy the workspace-root clutter: `~/Projects/Mono/research/*` (audit reports, benchmark screenshots, `radix-overlay-diff/`, `stash-backup-*.patch`), `WAVE7-AUDIT-TASKS.md`, `REAUDIT-*`. Move what stays into each repo's `docs/` (or an archive folder) and delete what is obsolete. Then the full docs sync: `README.md`, `docs/`, `openspec/specs/` (archive the finished changes), and MonoDocs EN/ID + `/llms.txt`, `/architecture.json`, `/file-map.json`.
 7. **Proactive soul + worker-subagent turns**: the soul coordinates, and worker subagents carry the working context and execute. This goes through an OpenSpec proposal and an `experiment-driven-harness` hypothesis (a paired run on T1–T3 against today's direct turn, measured with `turn.metrics`). Proactivity stays gated by the valve (`proactive_cap`, `quiet_hours`, `budget_guard`, approvals).
+8. **Long-chat performance**: an 80-message chat renders ~11k DOM nodes and 40 iframes, CLS is 0.42 on open and 0.14 at each turn end, and Quick Search takes ~140 ms per keystroke. Fix in this order and measure after each step: mount artifact iframes only when they scroll into view, `content-visibility: auto` for far-off messages, reserved heights for iframes and blocks; full list virtualization only if the numbers are still bad. Profile Quick Search before choosing any library.
+9. **One brand mark**: the sidebar header reads "MonoHarness", the Mono logo appears only on the assistant row, and the monochrome logo in the top chat tab is removed. One product name in the UI.
+10. **iOS-like motion**: one set of motion tokens (springs per element type) replaces the 9 ad-hoc easing curves; animations are interruptible, sheets and drawers follow touch drags on mobile (Motion `drag`, no new library), and reduced motion is respected.
+11. **Housekeeping and docs (last)**: tidy the workspace-root clutter: `~/Projects/Mono/research/*` (audit reports, benchmark screenshots, `radix-overlay-diff/`, `stash-backup-*.patch`), `WAVE7-AUDIT-TASKS.md`, `REAUDIT-*`. Move what stays into each repo's `docs/` (or an archive folder) and delete what is obsolete. Then the full docs sync: `README.md`, `docs/`, `openspec/specs/` (archive the finished changes), and MonoDocs EN/ID + `/llms.txt`, `/architecture.json`, `/file-map.json`.
 
 ## 7. How the audit works (what Claude Code checks on each PR)
 

@@ -994,6 +994,20 @@ impl Valve {
         let actor = action.origin_actor.actor_id().clone();
         let roles =
             compile_attested_roles(&actor, action.places.first(), &self.snapshot, &self.config);
+        // The gateway may deliver to any place the action names, so every place is checked,
+        // not only the first: places that would grant the actor different roles are refused.
+        if action.places.iter().skip(1).any(|place| {
+            compile_attested_roles(&actor, Some(place), &self.snapshot, &self.config) != roles
+        }) {
+            return (
+                DoorDecision::Refuse {
+                    rule: "valve.action.places".to_owned(),
+                    reason: ValveReasonTag::CedarDenied.as_str().to_owned(),
+                },
+                Some(ValveReasonTag::CedarDenied),
+                "valve.action.places".to_owned(),
+            );
+        }
 
         // Absolute Line 1 / Cedar ABAC check (non-owner SelfModify / identity_changing always refused).
         if self.config.is_rule_active(ValveRuleToggle::CedarAbac) {
@@ -1066,12 +1080,22 @@ impl Valve {
         let is_trusted_owner_chain = effective_taint == Taint::Trusted && roles.is_owner;
         let rbac_decision = if self.config.is_rule_active(ValveRuleToggle::Rbac) {
             self.config.rbac.as_ref().map(|rbac| {
-                rbac.evaluate_with_optional_owner(
-                    &actor,
-                    self.snapshot.owner_actor_id.as_ref(),
-                    action.places.first(),
-                    action.capability_id.as_str(),
-                )
+                let evaluate = |place: Option<&PlaceId>| {
+                    rbac.evaluate_with_optional_owner(
+                        &actor,
+                        self.snapshot.owner_actor_id.as_ref(),
+                        place,
+                        action.capability_id.as_str(),
+                    )
+                };
+                let first = evaluate(action.places.first());
+                action
+                    .places
+                    .iter()
+                    .skip(1)
+                    .map(|place| evaluate(Some(place)))
+                    .find(|decision| matches!(decision, RbacDecision::Deny { .. }))
+                    .unwrap_or(first)
             })
         } else {
             None
@@ -1472,11 +1496,9 @@ impl Valve {
         let target_place = action.places.first();
         self.snapshot.logged_declass_tokens.iter().any(|signed| {
             is_valid_logged_owner_token(signed, owner, self.snapshot.t_now)
-                && signed
-                    .payload
-                    .target_place
-                    .as_ref()
-                    .is_none_or(|p| Some(p) == target_place)
+                && signed.payload.target_place.as_ref().is_none_or(|p| {
+                    Some(p) == target_place && action.places.iter().all(|place| place == p)
+                })
                 && !action.audience.is_empty()
                 && action
                     .audience

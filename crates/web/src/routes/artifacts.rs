@@ -550,9 +550,7 @@ pub async fn workspace_file_get_handler(
     if let Some(cr) = content_range {
         builder = builder.header(header::CONTENT_RANGE, cr);
     }
-    if !as_download && (detected_mime.contains("html") || detected_mime.contains("svg")) {
-        builder = builder.header(header::CONTENT_SECURITY_POLICY, "sandbox");
-    }
+    builder = sandbox_served_file(builder, &detected_mime);
     builder
         .body(axum::body::Body::from(body_bytes))
         .unwrap_or_else(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal"))

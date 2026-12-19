@@ -87,83 +87,48 @@ pub(super) fn handle_percept_input<S: Store>(
     // Record-first guarantee: append BEFORE touching state or calling doors.
     let stored = append_and_apply(core, root)?;
 
-    // Step 3: inbound door (only reached after append succeeded).
+    // Step 3: inbound door (only reached after append succeeded). Record-first means the percept
+    // is already stored, so core cannot redact it in place: a door that strips or rewrites the
+    // percept stops this turn instead, and the verdict keeps the ids the door named.
+    let recorded = percept.clone();
     let decision = doors.inbound(&mut percept);
-    let blocked = match decision {
-        DoorDecision::Allow => false,
-        DoorDecision::Strip {
-            removed_ids: _,
-            rule,
-        } => {
-            let verdict_rec = EventRecord::derived_from(
-                &stored,
-                EventKind::DoorVerdict,
-                now,
-                ActorId::new("core"),
-                stored.place.clone(),
-                stored.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::default(),
-                Vec::new(),
-                Some(EventDetail::DoorVerdict {
-                    door: DoorKind::Inbound,
-                    target_event_id: Some(stored.id),
-                    rule,
-                    verdict: "strip".to_owned(),
-                    removed_ids: Vec::new(),
-                }),
-            );
-            append_and_apply(core, verdict_rec)?;
-            false
-        }
-        DoorDecision::Hold { rule, reason } => {
-            let verdict_rec = EventRecord::derived_from(
-                &stored,
-                EventKind::DoorVerdict,
-                now,
-                ActorId::new("core"),
-                stored.place.clone(),
-                stored.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::default(),
-                Vec::new(),
-                Some(EventDetail::DoorVerdict {
-                    door: DoorKind::Inbound,
-                    target_event_id: Some(stored.id),
-                    rule,
-                    verdict: format!("hold: {reason}"),
-                    removed_ids: Vec::new(),
-                }),
-            );
-            append_and_apply(core, verdict_rec)?;
-            true
-        }
+    let rewritten = percept != recorded;
+    let verdict = match decision {
+        DoorDecision::Allow if !rewritten => None,
+        DoorDecision::Allow => Some((
+            "core.inbound.rewrite".to_owned(),
+            "strip: percept rewritten after record".to_owned(),
+            Vec::new(),
+        )),
+        DoorDecision::Strip { removed_ids, rule } => Some((rule, "strip".to_owned(), removed_ids)),
+        DoorDecision::Hold { rule, reason } => Some((rule, format!("hold: {reason}"), Vec::new())),
         DoorDecision::Refuse { rule, reason } => {
-            let verdict_rec = EventRecord::derived_from(
-                &stored,
-                EventKind::DoorVerdict,
-                now,
-                ActorId::new("core"),
-                stored.place.clone(),
-                stored.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::default(),
-                Vec::new(),
-                Some(EventDetail::DoorVerdict {
-                    door: DoorKind::Inbound,
-                    target_event_id: Some(stored.id),
-                    rule,
-                    verdict: format!("refuse: {reason}"),
-                    removed_ids: Vec::new(),
-                }),
-            );
-            append_and_apply(core, verdict_rec)?;
-            true
+            Some((rule, format!("refuse: {reason}"), Vec::new()))
         }
     };
+    let blocked = verdict.is_some();
+    if let Some((rule, verdict, removed_ids)) = verdict {
+        let verdict_rec = EventRecord::derived_from(
+            &stored,
+            EventKind::DoorVerdict,
+            now,
+            ActorId::new("core"),
+            stored.place.clone(),
+            stored.audience.clone(),
+            None,
+            NumericFeatures::default(),
+            OpaquePayload::default(),
+            Vec::new(),
+            Some(EventDetail::DoorVerdict {
+                door: DoorKind::Inbound,
+                target_event_id: Some(stored.id),
+                rule,
+                verdict,
+                removed_ids,
+            }),
+        );
+        append_and_apply(core, verdict_rec)?;
+    }
 
     use super::logical;
     if let Some(turn) = logical::find_requested(core, &stored)? {

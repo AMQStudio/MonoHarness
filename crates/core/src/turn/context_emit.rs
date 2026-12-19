@@ -235,13 +235,17 @@ fn assemble_full_context_plan<S: Store>(
         },
     );
 
-    // 4. Active commitments (promises & goals), sorted deterministically.
+    // 4. Active commitments (promises & goals) visible to everyone in this context, sorted
+    // deterministically. A promise made in a DM must not surface in a group conversation.
     let mut commitments: Vec<CommitmentSlotItem> = core
         .state()
         .expectation_book
         .expectations
         .values()
         .filter(|e| e.is_active() && matches!(e.kind, ExpectKind::Promise | ExpectKind::Goal))
+        .filter(|e| {
+            e.audience.is_empty() || scope.allows(&e.audience, Some(e.origin_event_id), now)
+        })
         .map(|e| CommitmentSlotItem {
             expectation_id: e.expectation_id,
             kind: e.kind,

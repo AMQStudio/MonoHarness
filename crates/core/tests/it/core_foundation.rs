@@ -2,8 +2,9 @@ use std::collections::BTreeSet;
 
 use monoharness_core::{
     CLASS_A_CAPACITY, CLASS_B_CAPACITY, CLASS_C_CAPACITY, ContextPlan, Core, CoreConfig, CoreError,
-    DoorDecision, Doors, Effect, EventFormatError, EventKind, EventRecord, EventRecordV1, Input,
-    LogSeq, MemStore, NoopDoors, NumericFeatures, QueueClass, QueueOverflow, Store, StoreError,
+    DoorDecision, DoorKind, Doors, Effect, EventDetail, EventFormatError, EventKind, EventRecord,
+    EventRecordV1, Input, LogSeq, MemStore, NoopDoors, NumericFeatures, QueueClass, QueueOverflow,
+    Store, StoreError,
 };
 use monoharness_protocol::{
     Action, ActorFacts, ActorId, Audience, BodyId, BodyState, BodyStatus, CapabilityId, EventId,
@@ -700,4 +701,113 @@ fn model_failure_preserves_causing_place_audience_origin_taint_and_fallback_unkn
 
     let f1 = &failures[1];
     assert_eq!(f1.place, PlaceId::new("unknown"));
+}
+
+/// Inbound door that strips, rewrites (redacts in place) or allows every percept.
+struct InboundStripDoors {
+    strip: bool,
+    rewrite: bool,
+}
+
+impl Doors for InboundStripDoors {
+    fn inbound(&mut self, percept: &mut Percept) -> DoorDecision {
+        if self.rewrite {
+            percept.payload = OpaquePayload::from_bytes(b"[redacted]".as_slice());
+        }
+        if self.strip {
+            DoorDecision::Strip {
+                removed_ids: vec![EventId::new(7)],
+                rule: "test.inbound.redact".to_owned(),
+            }
+        } else {
+            DoorDecision::Allow
+        }
+    }
+
+    fn context(&mut self, _plan: &mut ContextPlan) -> DoorDecision {
+        DoorDecision::Allow
+    }
+
+    fn action(&mut self, _action: &mut Action) -> DoorDecision {
+        DoorDecision::Allow
+    }
+}
+
+/// Audit C8: record-first stores the percept before the inbound door runs, so core cannot apply
+/// an inbound Strip to it. A percept the door wanted redacted must not wake the model, and the
+/// verdict must keep the ids the door named.
+#[test]
+fn inbound_strip_does_not_wake_on_the_unredacted_percept() {
+    let addressed = |ts: u64| {
+        let mut p = make_percept("per_alice", "room:1", ts, b"my card is 4111 1111 1111 1111");
+        p.audience = Audience::new([ActorId::new("per_alice"), ActorId::new("soul")]);
+        p.addressees = vec![ActorId::new("soul")];
+        p
+    };
+
+    let mut allowed = Core::open(MemStore::new(), CoreConfig::default()).expect("open");
+    let effects = allowed
+        .step(
+            Input::Percept(Box::new(addressed(1_000))),
+            Time::from_millis(1_000),
+            &mut InboundStripDoors {
+                strip: false,
+                rewrite: false,
+            },
+        )
+        .expect("step");
+    assert!(
+        effects.iter().any(|e| matches!(e, Effect::Model { .. })),
+        "an allowed addressed percept wakes the model: {effects:?}"
+    );
+
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("open");
+    let effects = core
+        .step(
+            Input::Percept(Box::new(addressed(1_000))),
+            Time::from_millis(1_000),
+            &mut InboundStripDoors {
+                strip: true,
+                rewrite: false,
+            },
+        )
+        .expect("step");
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::Model { .. })),
+        "a stripped percept must not wake the model: {effects:?}"
+    );
+    let verdict = core
+        .store()
+        .read_in_order(None, 100)
+        .unwrap()
+        .into_iter()
+        .find_map(|e| match e.detail {
+            Some(EventDetail::DoorVerdict {
+                door: DoorKind::Inbound,
+                removed_ids,
+                verdict,
+                ..
+            }) => Some((removed_ids, verdict)),
+            _ => None,
+        })
+        .expect("inbound verdict recorded");
+    assert_eq!(verdict.0, vec![EventId::new(7)]);
+    assert_eq!(verdict.1, "strip");
+
+    // A door that redacts the percept in place is ignored by the stored record, so it blocks too.
+    let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("open");
+    let effects = core
+        .step(
+            Input::Percept(Box::new(addressed(1_000))),
+            Time::from_millis(1_000),
+            &mut InboundStripDoors {
+                strip: false,
+                rewrite: true,
+            },
+        )
+        .expect("step");
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::Model { .. })),
+        "a percept the door rewrote must not wake the model on the stored original: {effects:?}"
+    );
 }

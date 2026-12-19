@@ -30,10 +30,12 @@ pub struct BootQuery {
 
 /// `GET /auth/boot?t=<boot_token>`: exchanges the one-time boot token and
 /// redirects to the SPA shell. Before the local owner registers, no session
-/// cookie is issued — the SPA lands on the first-visit Register screen.
-/// Once registered, the boot exchange issues the boot session cookie so the
-/// CLI-opened browser is signed in immediately, while direct visits to `/`
-/// without a cookie see the Login screen (via `GET /api/auth/state`).
+/// cookie is issued — the SPA lands on the first-visit Register screen, with the
+/// setup cookie that lets this browser (and only it) create the owner account.
+/// Once registered, the first boot exchange issues the boot session cookie so the
+/// CLI-opened browser is signed in immediately; later exchanges of the same token
+/// issue no cookie, and like direct visits to `/` without a cookie they see the
+/// Login screen (via `GET /api/auth/state`).
 pub async fn boot_handler(State(state): State<AppState>, Query(q): Query<BootQuery>) -> Response {
     let valid =
         q.t.as_deref()
@@ -50,7 +52,7 @@ pub async fn boot_handler(State(state): State<AppState>, Query(q): Query<BootQue
         .header(header::LOCATION, "/")
         .body(axum::body::Body::empty())
         .expect("static redirect headers are valid");
-    if state.owner_auth.is_registered() {
+    if state.owner_auth.is_registered() && state.auth.claim_boot_sign_in() {
         let auth = Arc::clone(&state.auth);
         let res = tokio::task::spawn_blocking(move || auth.persist_boot_session())
             .await
@@ -58,13 +60,20 @@ pub async fn boot_handler(State(state): State<AppState>, Query(q): Query<BootQue
             .and_then(|inner| inner.map_err(|e| e.to_string()));
         let sid = match res {
             Ok(sid) => sid,
-            Err(msg) => return routes::err_json(StatusCode::INTERNAL_SERVER_ERROR, &msg),
+            Err(msg) => {
+                state.auth.release_boot_sign_in();
+                return routes::err_json(StatusCode::INTERNAL_SERVER_ERROR, &msg);
+            }
         };
         resp.headers_mut().insert(
             header::SET_COOKIE,
             HeaderValue::from_str(&AuthState::cookie_value_for(&sid))
                 .unwrap_or_else(|_| HeaderValue::from_static("mono_session=; Path=/")),
         );
+    } else if !state.owner_auth.is_registered()
+        && let Ok(v) = HeaderValue::from_str(&state.auth.setup_cookie_value())
+    {
+        resp.headers_mut().insert(header::SET_COOKIE, v);
     }
     resp
 }

@@ -1175,10 +1175,12 @@ impl BodyRouter {
         capability_id: &str,
         soul_id: Option<&str>,
     ) -> Option<(BodyConnection, Vec<PlaceId>)> {
+        // No soul means the default soul: a body bound to another soul is never a fallback,
+        // so a request without `soul_id` cannot reach another soul's workspace.
+        let soul_id = soul_id.unwrap_or(crate::souls::DEFAULT_SOUL_ID);
         let st = self.inner.lock_unpoisoned("router lock");
         let mut bound: Option<(BodyConnection, Vec<PlaceId>)> = None;
         let mut unbound: Option<(BodyConnection, Vec<PlaceId>)> = None;
-        let mut any_other: Option<(BodyConnection, Vec<PlaceId>)> = None;
 
         for conn in st.bodies.values() {
             if !conn.is_alive() {
@@ -1198,28 +1200,23 @@ impl BodyRouter {
             } else {
                 vec![PlaceId::new("gateway:capability")]
             };
-            match (soul_id, st.body_soul.get(&conn.body_id)) {
-                (Some(s), Some(b)) if b.as_str() == s => {
+            match st.body_soul.get(&conn.body_id) {
+                Some(b) if b.as_str() == soul_id => {
                     if bound.is_none() {
                         bound = Some((conn.clone(), places));
                     }
                 }
-                (Some(_), Some(_)) => {
+                Some(_) => {
                     // Bound to a different soul; do not route across souls.
                 }
-                (_, None) => {
+                None => {
                     if unbound.is_none() {
                         unbound = Some((conn.clone(), places));
                     }
                 }
-                (None, Some(_)) => {
-                    if any_other.is_none() {
-                        any_other = Some((conn.clone(), places));
-                    }
-                }
             }
         }
-        bound.or(unbound).or(any_other)
+        bound.or(unbound)
     }
 
     /// Returns `true` if any currently connected, alive Waist-2 body advertises `capability_id`
