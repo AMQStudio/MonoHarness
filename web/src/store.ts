@@ -569,7 +569,9 @@ async function consumeChatStream(
       patchAssistant({ error: fallback, error_code: "empty_reply", error_detail: "No response was received from the provider or tool loop.", pending: false });
       notifyTurnError(get, place, fallback);
     } else if (cancelledByUser && msg) {
-      const hasAnyProgress = Boolean(msg.text.trim() || msg.reasoning?.trim() || msg.tool_calls?.length || msg.bg_tasks?.length || msg.tasks?.length);
+      const lastTasks = msg.parts?.findLast((p) => p.kind === "tasks");
+      const hasAnyProgress = Boolean(msg.text.trim()) || Boolean(lastTasks?.kind === "tasks" && lastTasks.tasks.length)
+        || Boolean(msg.parts?.some((p) => (p.kind === "reasoning" && p.text.trim()) || p.kind === "tool" || p.kind === "job"));
       patchAssistant({
         pending: false,
         status: msg.status && !isTerminalStatus(msg.status) ? "interrupted" : msg.status,
@@ -1785,7 +1787,7 @@ export const useStore = create<State>((set, get) => ({
       attachments: uploaded.length ? uploaded : undefined,
       artifact_ids: artifactRefs.length ? artifactRefs.map((r) => r.id) : undefined,
     };
-    const assistantMsg: UiMessage = { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true, started_at: new Date().toISOString() };
+    const assistantMsg: UiMessage = { id: assistantId, role: "assistant", text: "", pending: true, started_at: new Date().toISOString() };
     placeAssistantCache.set(place, assistantMsg);
     set((s) => ({
       ...patchPlaceMessagesState(s, place, (msgs) => [...msgs, userMsg, assistantMsg]),
@@ -1878,7 +1880,7 @@ export const useStore = create<State>((set, get) => ({
     );
     await api.cancelChat(place).catch(() => undefined);
     const assistantId = nextMsgId("assistant");
-    const regenMsg: UiMessage = { id: assistantId, role: "assistant", text: "", reasoning: "", tool_calls: [], pending: true, started_at: new Date().toISOString() };
+    const regenMsg: UiMessage = { id: assistantId, role: "assistant", text: "", pending: true, started_at: new Date().toISOString() };
     placeAssistantCache.set(place, regenMsg);
     set((s) => ({
       ...patchPlaceMessagesState(s, place, (placeMsgs) => [...placeMsgs, regenMsg]),
