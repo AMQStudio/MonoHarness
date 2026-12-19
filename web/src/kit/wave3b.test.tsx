@@ -7,7 +7,6 @@ import { AuthGate } from "./AuthGate";
 import { ArtifactSplitPane } from "./ArtifactSplitPane";
 import { Chat } from "./ChatCanvas";
 import { Modal } from "./Modal";
-import { MonoClientProvider } from "./MonoClientProvider";
 import { NewBotModal, Sidebar } from "./MultiBotSidebar";
 import { PluginIcon, humanizePluginName } from "./PluginIcon";
 import { PluginWebviewHost } from "./PluginWebviewHost";
@@ -24,15 +23,7 @@ import { asstMsg, ev } from "../test-utils/turnFrames";
 import { displaySessionTitle } from "../lib/utils";
 import { mockConfig } from "../api/mock";
 import { useStore } from "../store";
-
-function wrap(ui: React.ReactNode) {
-  return render(
-    <MotionConfig reducedMotion="user">
-      <MonoClientProvider>{ui}</MonoClientProvider>
-    </MotionConfig>,
-  );
-}
-
+import { renderWithStore } from "../test-utils/render";
 
 beforeEach(() => {
   localStorage.clear();
@@ -69,7 +60,7 @@ describe("AuthGate register → login flow", () => {
     localStorage.setItem("mono_mock_auth", JSON.stringify({ registered: false, authenticated: false }));
     useStore.setState({ auth: { registered: false, authenticated: false } });
     const onAuthenticated = vi.fn();
-    wrap(<AuthGate onAuthenticated={onAuthenticated} />);
+    renderWithStore(<AuthGate onAuthenticated={onAuthenticated} />);
     expect(screen.getByTestId("auth-gate")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /Create owner account/i })).toBeInTheDocument();
     fireEvent.change(screen.getByTestId("auth-username"), { target: { value: "muqsith" } });
@@ -89,7 +80,7 @@ describe("AuthGate register → login flow", () => {
   it("returning visit: rejects a wrong password, then signs in", async () => {
     localStorage.setItem("mono_mock_auth", JSON.stringify({ registered: true, username: "owner", password: "password123", authenticated: false }));
     useStore.setState({ auth: { registered: true, authenticated: false, username: "owner" } });
-    wrap(<AuthGate />);
+    renderWithStore(<AuthGate />);
     expect(screen.getByRole("heading", { name: /^Sign in$/i })).toBeInTheDocument();
     fireEvent.change(screen.getByTestId("auth-username"), { target: { value: "owner" } });
     fireEvent.change(screen.getByTestId("auth-password"), { target: { value: "wrong-password" } });
@@ -108,7 +99,7 @@ describe("OrderedTurnThought", () => {
       status: "running",
       activity: { kind: "model", label_key: "activity.thinking", since_ms: now - 10_000, last_event_ms: now },
     });
-    wrap(<OrderedTurnThought message={msg} />);
+    renderWithStore(<OrderedTurnThought message={msg} />);
     expect(screen.getByTestId("continuum-loader")).toBeInTheDocument();
     expect(screen.getByText(/Thinking/)).toBeInTheDocument();
     expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/1\ds/);
@@ -116,7 +107,7 @@ describe("OrderedTurnThought", () => {
 
   it("completed: collapses to Thought for 7s, expands to the reasoning stream", async () => {
     const msg = asstMsg("a1", [ev.reasoning(1, "deep thought trace", 7000), ev.speech("s", "Done.")]);
-    wrap(<ActivityGroup segment={segments(msg.parts ?? []).find((part) => part.type === "activity")!} mode="single" />);
+    renderWithStore(<ActivityGroup segment={segments(msg.parts ?? []).find((part) => part.type === "activity")!} mode="single" />);
     const block = screen.getByTestId("reasoning-block");
     expect(block).toHaveTextContent(/Thought for 7s/);
     fireEvent.click(block.querySelector("summary") as HTMLElement);
@@ -131,7 +122,7 @@ describe("OrderedTurnThought", () => {
       }),
     ]);
     expect(sourceDomains(msg)).toEqual(["docs.amqs.net", "example.com"]);
-    wrap(<SourcePills message={msg} />);
+    renderWithStore(<SourcePills message={msg} />);
     expect(screen.getByText("docs.amqs.net")).toBeInTheDocument();
   });
 });
@@ -151,11 +142,9 @@ describe("portal Modal + EditBot avatar", () => {
   });
 
   it("EditBotModal: photo upload shows Remove photo and the new avatar preview", async () => {
-    const { container } = wrap(
-      <aside>
-        <NewBotModal open editing={{ id: "sushi", name: "Sushi", instructions: "food", is_default: false }} onClose={() => undefined} />
-      </aside>,
-    );
+    const { container } = renderWithStore(<aside>
+      <NewBotModal open editing={{ id: "sushi", name: "Sushi", instructions: "food", is_default: false }} onClose={() => undefined} />
+    </aside>);
     const dialog = await screen.findByRole("dialog", { name: /Edit assistant/i });
     expect(dialog.closest("aside")).toBeNull();
     const input = container.querySelector<HTMLInputElement>('[data-testid="bot-avatar-input"]')
@@ -169,7 +158,7 @@ describe("portal Modal + EditBot avatar", () => {
 
 describe("settings parity pieces", () => {
   it("SchemaForm gates all raw schema rows behind Show advanced or search query", async () => {
-    wrap(<SchemaForm sections={["model"]} config={{}} />);
+    renderWithStore(<SchemaForm sections={["model"]} config={{}} />);
     const checkbox = await screen.findByRole("checkbox", { name: /Show advanced/i });
     expect(checkbox).not.toBeChecked();
     expect(screen.queryByLabelText(/Reasoning effort/i)).not.toBeInTheDocument();
@@ -182,12 +171,12 @@ describe("settings parity pieces", () => {
 
   it("SchemaForm reveals matching rows when settingsQuery is non-empty", async () => {
     useStore.setState({ settingsQuery: "tokens" });
-    wrap(<SchemaForm sections={["model"]} config={{}} />);
+    renderWithStore(<SchemaForm sections={["model"]} config={{}} />);
     expect(await screen.findByLabelText(/Max output tokens/i)).toBeInTheDocument();
   });
 
   it("RbacMatrix lists core domains and persists Allow/Deny/Fallback per role", async () => {
-    wrap(<RbacMatrix />);
+    renderWithStore(<RbacMatrix />);
     expect(await screen.findByText(/chat.converse/)).toBeInTheDocument();
     const deny = (await screen.findAllByRole("button", { name: /^Deny$/i }))[0] as HTMLElement;
     fireEvent.click(deny);
@@ -195,7 +184,7 @@ describe("settings parity pieces", () => {
   });
 
   it("RuntimeHub shows Doctor checks and switches to Usage & cost", async () => {
-    wrap(<RuntimeHub />);
+    renderWithStore(<RuntimeHub />);
     expect(await screen.findByTestId("doctor-summary-banner")).toHaveTextContent(/Attention needed/i);
     expect(screen.getAllByText(/^healthy$/i).length).toBeGreaterThan(0);
     expect(screen.queryByText(/hint:/i)).not.toBeInTheDocument();
@@ -214,7 +203,7 @@ describe("settings parity pieces", () => {
       ],
     });
     try {
-      wrap(<RuntimeHub />);
+      renderWithStore(<RuntimeHub />);
       expect(await screen.findByTestId("doctor-summary-banner")).toHaveTextContent(/Attention needed \(1 issue\)/i);
       const btn = screen.getByRole("button", { name: /Open AI Providers/i });
       fireEvent.click(btn);
@@ -227,7 +216,7 @@ describe("settings parity pieces", () => {
 
   it("Safety & Permissions Approval mode selector switches between YOLO, Auto, Request, and Strict", async () => {
     useStore.setState({ settingsOpen: true, settingsScope: "soul", settingsTab: "valve" });
-    wrap(<ScopedSettings />);
+    renderWithStore(<ScopedSettings />);
     const autoCard = await screen.findByTestId("approval-mode-auto");
     expect(autoCard).toHaveAttribute("aria-checked", "true");
     const strictCard = screen.getByTestId("approval-mode-strict");
@@ -266,7 +255,7 @@ describe("settings parity pieces", () => {
         workspaceArtifactsEnabled: true,
         artifactOpen: true,
       });
-      wrap(<ArtifactSplitPane />);
+      renderWithStore(<ArtifactSplitPane />);
       const btn = await screen.findByRole("button", { name: /New scratch artifact/i });
       expect(btn).toBeInTheDocument();
       fireEvent.click(btn);
@@ -293,7 +282,7 @@ describe("settings parity pieces", () => {
       await useStore.getState().loadArtifacts();
       expect(useStore.getState().workspaceArtifactsEnabled).toBe(false);
       expect(useStore.getState().artifactOpen).toBe(false);
-      wrap(<ArtifactSplitPane />);
+      renderWithStore(<ArtifactSplitPane />);
       expect(screen.queryByRole("button", { name: /New scratch artifact/i })).toBeNull();
     } finally {
       spy.mockRestore();
@@ -309,14 +298,12 @@ describe("settings parity pieces", () => {
     expect(formatProviderName("deepseek")).toBe("DeepSeek");
     expect(formatModelName("openai/gpt-4o")).toBe("GPT-4o");
 
-    const { container } = wrap(
-      <div>
-        <ProviderLogo id="openai" />
-        <ProviderLogo id="gemini" />
-        <ProviderLogo id="bedrock" />
-        <ProviderLogo id="my-custom-provider" name="Custom AI" />
-      </div>,
-    );
+    const { container } = renderWithStore(<div>
+      <ProviderLogo id="openai" />
+      <ProviderLogo id="gemini" />
+      <ProviderLogo id="bedrock" />
+      <ProviderLogo id="my-custom-provider" name="Custom AI" />
+    </div>);
     const imgs = Array.from(container.querySelectorAll("img"));
     expect(imgs.map((el) => el.getAttribute("src"))).toEqual([
       "/providers/openai.svg",
@@ -330,7 +317,7 @@ describe("settings parity pieces", () => {
   });
 
   it("Sidebar opens session and bot context menus in a body portal on click and right-click", async () => {
-    wrap(<Sidebar />);
+    renderWithStore(<Sidebar />);
     const sessionBtn = await screen.findByText("Welcome");
     const sessionRow = sessionBtn.closest("div") as HTMLElement;
     fireEvent.contextMenu(sessionRow, { clientX: 120, clientY: 160 });
@@ -362,7 +349,7 @@ describe("settings parity pieces", () => {
         settingsScope: "global",
         settingsTab: "plugins",
       });
-      wrap(<ScopedSettings />);
+      renderWithStore(<ScopedSettings />);
       // Slug humanizes generically ("Whatsapp"); brand spellings come from
       // server/manifest display names, not a client brand map.
       expect(await screen.findByText("Whatsapp")).toBeInTheDocument();
@@ -382,7 +369,7 @@ describe("settings parity pieces", () => {
       settingsOpen: true, settingsScope: "global", settingsTab: "plugins",
       hiddenPluginUi: [], allContributions: null, contributions: null,
     });
-    wrap(<ScopedSettings />);
+    renderWithStore(<ScopedSettings />);
     const toggle = await screen.findByTestId("menu-toggle-plugin-workspace:sidebar_views:ws-explorer");
     expect(toggle).toHaveAttribute("aria-checked", "true");
     fireEvent.click(toggle);
@@ -405,7 +392,7 @@ describe("settings parity pieces", () => {
         { id: "a1", role: "assistant", text: "", error: "No AI provider is configured yet." },
       ],
     });
-    wrap(<Chat />);
+    renderWithStore(<Chat />);
     const alert = await screen.findByTestId("chat-inline-error");
     expect(alert).toHaveTextContent(/No AI provider is configured yet/i);
     expect(screen.getByRole("button", { name: /Retry/i })).toBeInTheDocument();
@@ -427,7 +414,7 @@ describe("settings parity pieces", () => {
         commands: [{ id: "ws-search", plugin_id: "plugin-workspace", title: "Workspace: Search files", entry: "search-files" }],
       },
     });
-    wrap(<Chat />);
+    renderWithStore(<Chat />);
     const input = await screen.findByPlaceholderText(/Message Mono/i) as HTMLTextAreaElement;
     input.focus();
 
@@ -465,12 +452,10 @@ describe("settings parity pieces", () => {
 
 describe("PluginWebviewHost", () => {
   it("sandboxed iframe + mono:invoke bridge replies mono:invoke_result", async () => {
-    wrap(
-      <PluginWebviewHost
-        embedded
-        contribution={{ id: "ws-explorer", plugin_id: "plugin-workspace", title: "Workspace Explorer", entry: "explorer.html" }}
-      />,
-    );
+    renderWithStore(<PluginWebviewHost
+      embedded
+      contribution={{ id: "ws-explorer", plugin_id: "plugin-workspace", title: "Workspace Explorer", entry: "explorer.html" }}
+    />);
     const frame = await screen.findByTestId("plugin-webview-frame");
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
@@ -504,7 +489,7 @@ describe("PluginWebviewHost", () => {
 describe("Ctrl+K palette", () => {
   it("fuzzy-searches settings rows and jumps to that tab", async () => {
     useStore.setState({ quickSearchOpen: true });
-    wrap(<QuickSearch />);
+    renderWithStore(<QuickSearch />);
     const input = await screen.findByPlaceholderText(/Search chats, settings/i);
     fireEvent.change(input, { target: { value: "quiet" } });
     const row = await screen.findByText(/Quiet hours/i);
@@ -568,21 +553,21 @@ describe("PluginIcon, humanization, and SetupWizard carousel", () => {
         ],
       });
 
-      const { unmount } = wrap(<Chat />);
+      const { unmount } = renderWithStore(<Chat />);
       fireEvent.click(await screen.findByRole("button", { name: /^Add$/i }));
       const plusMenu = await screen.findByTestId("composer-plus-menu");
       expect(plusMenu).toHaveTextContent("Home Guard Prototype");
       expect(plusMenu.querySelector('img[src="/api/plugins/home-guard-prototype/icon"]')).toBeTruthy();
       unmount();
 
-      const { unmount: unmountRbac } = wrap(<RbacMatrix />);
+      const { unmount: unmountRbac } = renderWithStore(<RbacMatrix />);
       const rbac = await screen.findByTestId("rbac-matrix");
       expect(rbac).toHaveTextContent("Home Guard Prototype");
       expect(rbac.querySelector('img[src="/api/plugins/home-guard-prototype/icon"]')).toBeTruthy();
       unmountRbac();
 
       useStore.setState({ settingsOpen: true, settingsScope: "global", settingsTab: "plugins" });
-      wrap(<ScopedSettings />);
+      renderWithStore(<ScopedSettings />);
       expect(await screen.findByText("Home Guard Prototype")).toBeInTheDocument();
       expect(await screen.findByText("Alpha Sensor")).toBeInTheDocument();
       expect(document.querySelector('img[src="/api/plugins/alpha-sensor/icon"]')).toBeTruthy();
@@ -593,7 +578,7 @@ describe("PluginIcon, humanization, and SetupWizard carousel", () => {
   });
 
   it("SetupWizard carousel updates visible slide and pagination pill dot in sync", async () => {
-    wrap(<SetupWizard />);
+    renderWithStore(<SetupWizard />);
     const tabs = await screen.findAllByRole("tab");
     expect(tabs).toHaveLength(4);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
@@ -608,14 +593,14 @@ describe("PluginIcon, humanization, and SetupWizard carousel", () => {
 
 describe("waiting status, per-bot new chat, inherited model", () => {
   it("hides removed Concierge menu and renders per-bot + new-chat buttons", () => {
-    wrap(<Sidebar />);
+    renderWithStore(<Sidebar />);
     expect(screen.queryByRole("button", { name: /Concierge/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /New chat with this assistant: Mono/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /New chat with this assistant: Sushi/i })).toBeInTheDocument();
   });
 
   it("shortcut hint stays a kbd chip without a tooltip bubble", () => {
-    wrap(<Sidebar />);
+    renderWithStore(<Sidebar />);
     const search = screen.getByRole("button", { name: "Search" });
     expect(search).toHaveTextContent(/Ctrl\+K/);
     fireEvent.mouseEnter(search);
@@ -623,7 +608,7 @@ describe("waiting status, per-bot new chat, inherited model", () => {
   });
 
   it("ModelSelect labels the inherit option with the inherited model", () => {
-    wrap(<ModelSelect models={[]} value="" onChange={() => undefined} ariaLabel="Model" emptyLabel="Auto" inheritedModel="muse-ember-1.1" />);
+    renderWithStore(<ModelSelect models={[]} value="" onChange={() => undefined} ariaLabel="Model" emptyLabel="Auto" inheritedModel="muse-ember-1.1" />);
     const trigger = screen.getByLabelText(/Model:/);
     expect(trigger).toHaveTextContent(/Muse Ember/);
     expect(trigger).not.toHaveTextContent(/^Auto$/);
