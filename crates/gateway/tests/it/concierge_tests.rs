@@ -1572,7 +1572,6 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
         .seams()
         .identity
         .as_deref()
-        .and_then(monoharness_gateway::IdentitySeam::as_resolver)
         .expect("live resolver");
     assert_eq!(
         live_resolver.resolve(&BodyId::new("telegram"), "tg-bob-222"),

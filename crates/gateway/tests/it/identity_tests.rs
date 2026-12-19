@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use monoharness_gateway::{
     ConfigError, GatewayConfig, GatewayOptions, GatewayRuntime, GatewaySeams,
     HEURISTIC_MERGE_ENABLED, HEURISTIC_MERGE_THRESHOLD_MU, IdentityError, IdentityResolver,
-    IdentitySeam, OWNER_ESCALATION_GUARD, PersonAccountConfig, PersonMappingConfig, VirtualClock,
+    OWNER_ESCALATION_GUARD, PersonAccountConfig, PersonMappingConfig, VirtualClock,
     canonical_kappa, derive_per_actor_id, parse_config_str,
 };
 use monoharness_protocol::{
@@ -350,7 +350,7 @@ async fn gateway_waist2_percept_emit_resolves_canonical_kappa_actors() {
     let resolver =
         std::sync::Arc::new(IdentityResolver::from_gateway_config(&cfg, None).expect("resolver"));
     let seams = GatewaySeams {
-        identity: Some(resolver.clone() as std::sync::Arc<dyn IdentitySeam>),
+        identity: Some(resolver.clone()),
         ..Default::default()
     };
 
@@ -633,7 +633,7 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
     let clock = Arc::new(VirtualClock::new(Time::from_millis(2_000_000)));
     let resolver = Arc::new(IdentityResolver::from_gateway_config(&cfg, None).expect("resolver"));
     let seams = GatewaySeams {
-        identity: Some(resolver as Arc<dyn IdentitySeam>),
+        identity: Some(resolver),
         ..Default::default()
     };
 
@@ -984,7 +984,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_796_442_137_000)));
     let resolver = Arc::new(IdentityResolver::from_gateway_config(&cfg, None).expect("resolver"));
     let seams = GatewaySeams {
-        identity: Some(resolver as Arc<dyn IdentitySeam>),
+        identity: Some(resolver),
         ..Default::default()
     };
 

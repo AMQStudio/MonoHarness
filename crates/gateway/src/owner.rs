@@ -627,13 +627,7 @@ impl GatewayOwner {
         &self,
         f: impl FnOnce(&crate::identity::IdentityResolver) -> Result<T, AdminError>,
     ) -> Result<T, AdminError> {
-        if let Some(live) = self
-            .handle()
-            .seams()
-            .identity
-            .as_deref()
-            .and_then(crate::seams::IdentitySeam::as_resolver)
-        {
+        if let Some(live) = self.handle().seams().identity.as_deref() {
             return f(live);
         }
         let fallback =

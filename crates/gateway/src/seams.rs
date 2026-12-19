@@ -46,38 +46,6 @@ impl fmt::Display for SeamError {
 
 impl std::error::Error for SeamError {}
 
-/// Seam for task `4.3`: canonical `κ(b, a)` identity resolution and bilateral account linking.
-pub trait IdentitySeam: Send + Sync {
-    /// Resolves `(body_id, account_id)` to a canonical `ActorId` (e.g., `per_...`).
-    fn resolve_actor(&self, body_id: &BodyId, account_id: &ActorId) -> ActorId;
-
-    /// Resolves only accounts that belong to a registered person (`[[person]]` or an active
-    /// link). `None` means a guest: the percept keeps the account's own actor id.
-    fn resolve_registered(&self, body_id: &BodyId, account_id: &ActorId) -> Option<ActorId> {
-        Some(self.resolve_actor(body_id, account_id))
-    }
-
-    /// Applies edited `[[person]]` mappings without a restart.
-    fn reload_persons(&self, _persons: &[crate::config::PersonMappingConfig]) {}
-
-    /// Derives a deterministic `guest_<hex16>` actor ID for an unmapped guest account and
-    /// records its local reverse-lookup `(body_id, raw_account_id)`.
-    fn pseudonymize_guest(&self, body_id: &BodyId, raw_account_id: &ActorId) -> ActorId {
-        crate::identity::derive_guest_actor_id(body_id, raw_account_id.as_str())
-    }
-
-    /// Resolves a pseudonymized `guest_<hex16>` actor back to `(body_id, raw_account_id)`.
-    fn lookup_guest_alias(&self, _guest_actor: &ActorId) -> Option<(BodyId, String)> {
-        None
-    }
-
-    /// Downcasts to the live [`crate::identity::IdentityResolver`] when backed by one so admin
-    /// `people.list` / `links.*` calls operate directly on the running gateway's resolver.
-    fn as_resolver(&self) -> Option<&crate::identity::IdentityResolver> {
-        None
-    }
-}
-
 /// Seam for task `4.5`: pre-queue `EmbeddingGemma 2` (`256d`) and hybrid `Tool RAG` indexing.
 pub trait PreQueueIndexSeam: Send + Sync {
     /// Computes pre-queue embeddings and `dialogue_act_gap` scores; errors are logged and
@@ -609,7 +577,7 @@ pub trait AsyncGatewayHook: Send + Sync {
 /// Container of optional Gateway extension seams (`None` when not wired).
 #[derive(Default, Clone)]
 pub struct GatewaySeams {
-    pub identity: Option<Arc<dyn IdentitySeam>>,
+    pub identity: Option<Arc<crate::identity::IdentityResolver>>,
     pub attachments: Option<Arc<Mutex<crate::attachments::GatewayAttachmentBridge>>>,
     pub pre_queue_index: Option<Arc<Mutex<dyn PreQueueIndexSeam>>>,
     pub pre_queue_service: Option<Arc<crate::prequeue::PreQueueService>>,

@@ -18,7 +18,6 @@ use monoharness_protocol::{ActorId, BodyId, PrincipalLink, PrincipalLinkStatus, 
 use serde::{Deserialize, Serialize};
 
 use crate::config::{GatewayConfig, IdentityConfig, PersonMappingConfig};
-use crate::seams::IdentitySeam;
 
 /// Domain separation prefix for canonical `per_` actor ID derivation.
 pub const ACTOR_ID_DOMAIN_PREFIX: &[u8] = b"monoharness.actor.v1";
@@ -823,32 +822,6 @@ impl IdentityResolver {
             st.guest_aliases.extend(loaded);
         }
         found
-    }
-}
-
-impl IdentitySeam for IdentityResolver {
-    fn resolve_actor(&self, body_id: &BodyId, account_id: &ActorId) -> ActorId {
-        self.resolve(body_id, account_id.as_str())
-    }
-
-    fn resolve_registered(&self, body_id: &BodyId, account_id: &ActorId) -> Option<ActorId> {
-        IdentityResolver::resolve_registered(self, body_id, account_id.as_str())
-    }
-
-    fn reload_persons(&self, persons: &[PersonMappingConfig]) {
-        IdentityResolver::reload_persons(self, persons);
-    }
-
-    fn pseudonymize_guest(&self, body_id: &BodyId, raw_account_id: &ActorId) -> ActorId {
-        self.register_guest_alias(body_id, raw_account_id.as_str())
-    }
-
-    fn lookup_guest_alias(&self, guest_actor: &ActorId) -> Option<(BodyId, String)> {
-        IdentityResolver::lookup_guest_alias(self, guest_actor)
-    }
-
-    fn as_resolver(&self) -> Option<&IdentityResolver> {
-        Some(self)
     }
 }
 
