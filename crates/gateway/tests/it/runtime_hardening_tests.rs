@@ -1,13 +1,12 @@
+use crate::fixtures::{runtime_options, start_runtime};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use monoharness_core::{
-    CLASS_A_CAPACITY, CoreConfig, EventKind, Input, MemStore, ModelPurpose, NoopDoors,
-};
+use monoharness_core::{CLASS_A_CAPACITY, CoreConfig, EventKind, Input, ModelPurpose, NoopDoors};
 use monoharness_gateway::{
-    BodyRouter, Clock, CueRecorder, DiagnosticSink, GatewayConfig, GatewayError, GatewayOptions,
-    GatewayRuntime, GatewaySeams, IngressQueue, LogLevel, VirtualClock,
+    BodyRouter, Clock, CueRecorder, DiagnosticSink, GatewayConfig, GatewayError, GatewayRuntime,
+    GatewaySeams, IngressQueue, LogLevel, VirtualClock,
 };
 use monoharness_protocol::{
     Action, ActionId, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityId, EventId,
@@ -186,24 +185,17 @@ async fn burst_on_same_place_records_all_percepts_and_serializes_coalesced_follo
         ],
     ));
 
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &ProviderSecrets::default(),
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         NoopDoors,
-        GatewayOptions {
-            clock: Arc::new(VirtualClock::new(Time::from_millis(1_000_000))),
-            provider: Some(provider.clone()),
-            diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(
+            &ProviderSecrets::default(),
+            Arc::new(VirtualClock::new(Time::from_millis(1_000_000))),
+            Some(provider.clone()),
+        ),
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
 
     // 1. First percept triggers an immediate wake (0 ms extra delay).
@@ -367,24 +359,17 @@ async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_
     ));
     let clock = Arc::new(VirtualClock::new(Time::from_millis(2_000_000)));
 
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &ProviderSecrets::default(),
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         NoopDoors,
-        GatewayOptions {
-            clock: Arc::clone(&clock) as Arc<dyn Clock>,
-            provider: Some(provider.clone()),
-            diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(
+            &ProviderSecrets::default(),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Some(provider.clone()),
+        ),
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
 
     // 1. Local `cli:terminal` place MUST fire immediately with 0 ms debounce delay.
@@ -617,24 +602,17 @@ async fn burst_across_different_places_or_audiences_does_not_coalesce() {
         ],
     ));
 
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &ProviderSecrets::default(),
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         NoopDoors,
-        GatewayOptions {
-            clock: Arc::new(VirtualClock::new(Time::from_millis(1_000_000))),
-            provider: Some(provider.clone()),
-            diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(
+            &ProviderSecrets::default(),
+            Arc::new(VirtualClock::new(Time::from_millis(1_000_000))),
+            Some(provider.clone()),
+        ),
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
 
     let p_a = make_chat_percept(
@@ -869,15 +847,7 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
             store_dir.clone(),
             CoreConfig::default(),
             NoopDoors,
-            GatewayOptions {
-                clock: clock.clone(),
-                provider: Some(provider),
-                diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
-                cues: CueRecorder::new(),
-                seams: GatewaySeams::default(),
-                plugin_secrets_path: None,
-                plugin_config_dir: None,
-            },
+            runtime_options(&ProviderSecrets::default(), clock.clone(), Some(provider)),
         )
         .await
         .expect("start boot 1");
@@ -935,15 +905,7 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
             store_dir.clone(),
             CoreConfig::default(),
             NoopDoors,
-            GatewayOptions {
-                clock: clock2.clone(),
-                provider: Some(provider2),
-                diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
-                cues: CueRecorder::new(),
-                seams: GatewaySeams::default(),
-                plugin_secrets_path: None,
-                plugin_config_dir: None,
-            },
+            runtime_options(&ProviderSecrets::default(), clock2.clone(), Some(provider2)),
         )
         .await
         .expect("start boot 2");
@@ -997,15 +959,11 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
         store_dir,
         CoreConfig::default(),
         NoopDoors,
-        GatewayOptions {
-            clock: clock3.clone(),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
-            diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(
+            &ProviderSecrets::default(),
+            clock3.clone(),
+            Some(Arc::new(ScriptedModelProvider::new())),
+        ),
     )
     .await
     .expect("start boot 3");
@@ -1037,15 +995,7 @@ async fn soul_language_id_emits_indonesian_failure_notice_on_external_chat() {
         || Ok(monoharness_core::MemStore::new()),
         CoreConfig::default(),
         NoopDoors,
-        GatewayOptions {
-            clock,
-            provider: Some(provider),
-            diagnostics: DiagnosticSink::new(&ProviderSecrets::default()),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(&ProviderSecrets::default(), clock, Some(provider)),
     )
     .await
     .expect("start gateway");

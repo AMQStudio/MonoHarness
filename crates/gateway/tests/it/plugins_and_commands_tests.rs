@@ -1,13 +1,14 @@
+use crate::fixtures::{runtime_options, start_runtime};
 use std::sync::Arc;
 
 use monoharness_core::{CoreConfig, EventDetail, MemStore, NoopDoors};
 use monoharness_gateway::{
     ApprovalPromptRequest, BodyTransportConfig, CAPABILITY_APPROVAL_PROMPT, Clock, CommandOutcome,
-    CommandRegistry, CommandSpec, CueRecorder, DiagnosticSink, DoorsAdapter, GatewayConfig,
-    GatewayOptions, GatewayRuntime, GatewaySeams, IdentityResolver, IdentitySeam, LogLevel,
-    PluginConfig, PluginEnvContext, PluginKind, SecretsLoadError, ValveDoorController,
-    VirtualClock, build_plugin_env, load_plugin_env_secrets, load_provider_secrets,
-    parse_config_str, resolve_plugin_boot_order,
+    CommandRegistry, CommandSpec, DiagnosticSink, DoorsAdapter, GatewayConfig, GatewayOptions,
+    GatewayRuntime, GatewaySeams, IdentityResolver, IdentitySeam, LogLevel, PluginConfig,
+    PluginEnvContext, PluginKind, SecretsLoadError, ValveDoorController, VirtualClock,
+    build_plugin_env, load_plugin_env_secrets, load_provider_secrets, parse_config_str,
+    resolve_plugin_boot_order,
 };
 use monoharness_protocol::{
     ActionExecuteParams, ActionExecuteResult, ActorId, ApprovalResolveParams,
@@ -43,24 +44,20 @@ async fn start_test_gateway() -> (GatewayRuntime, Arc<VirtualClock>, DiagnosticS
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let secrets = ProviderSecrets::default();
     let diagnostics = DiagnosticSink::new(&secrets);
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         test_gateway_config(),
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         DoorsAdapter(NoopDoors),
         GatewayOptions {
-            clock: clock.clone(),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
             diagnostics: diagnostics.clone(),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
+            ..runtime_options(
+                &secrets,
+                clock.clone(),
+                Some(Arc::new(ScriptedModelProvider::new())),
+            )
         },
     )
-    .await
-    .expect("start gateway");
+    .await;
     (rt, clock, diagnostics)
 }
 
@@ -901,16 +898,11 @@ account_id = "tg:user:123"
             },
             ValveDoorController::new(valve),
             GatewayOptions {
-                clock: clock.clone(),
-                provider: Some(scripted),
-                diagnostics: DiagnosticSink::default(),
-                cues: CueRecorder::default(),
                 seams: GatewaySeams {
                     identity: Some(id_resolver as Arc<dyn IdentitySeam>),
                     ..Default::default()
                 },
-                plugin_secrets_path: None,
-                plugin_config_dir: None,
+                ..runtime_options(&ProviderSecrets::default(), clock.clone(), Some(scripted))
             },
         )
         .await
