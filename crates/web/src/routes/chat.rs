@@ -618,3 +618,24 @@ pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<Str
     };
     chat_sse_response(&s, place, soul, last_user, None, Vec::new()).await
 }
+
+pub async fn turn_spill_get_handler(
+    State(s): State<AppState>,
+    Path((turn_id, file)): Path<(String, String)>,
+) -> Response {
+    match crate::working_context::read_spill_file(&s.data_dir, &turn_id, &file) {
+        Ok(content) => ok_json(json!({
+            "turn_id": turn_id,
+            "file": file,
+            "content": content,
+        })),
+        Err(code) => {
+            let status = if code == "invalid_spill_path" {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            err_json(status, code)
+        }
+    }
+}
