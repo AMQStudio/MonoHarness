@@ -3091,6 +3091,8 @@ async fn sent_media_is_not_saved_as_an_artifact_outside_the_action_door() {
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    drop(env.rt);
+}
 
 /// Before the owner exists, only the browser the boot link opened (or a caller holding the
 /// boot token) may create the owner account: another local user who finds the port cannot.
