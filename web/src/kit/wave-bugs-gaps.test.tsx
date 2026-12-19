@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArtifactSplitPane } from "./ArtifactSplitPane";
@@ -46,18 +46,7 @@ beforeEach(() => {
     processingPlaces: {},
     unreadPlaces: {},
     promiseAlertsByPlace: {},
-    providers: [
-      {
-        id: "openrouter",
-        name: "OpenRouter",
-        configured: true,
-        current: true,
-        current_model: "meta/muse-ember-1.1:free",
-        models: [
-          { id: "meta/muse-ember-1.1:free", name: "Muse Ember 1.1 (Free)", supports_reasoning: true, supported_efforts: ["low", "medium", "high"] },
-        ],
-      },
-    ],
+    models: [{ alias: "muse-ember-1.1", display_name: "Muse Ember 1.1 (Free)", supports_reasoning: true, efforts: ["low", "medium", "high"], floating: false, retired: false, current: true }],
     plugins: [{ id: "plugin-workspace", name: "Workspace", status: "running", enabled: true }],
     workspaceArtifactsEnabled: true,
     artifacts: [],
@@ -257,12 +246,14 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     fireEvent.click(screen.getByRole("tab", { name: /AI Model/i }));
     await waitFor(() => expect(screen.queryByTestId("soul-memory-stats")).not.toBeInTheDocument());
     expect(screen.queryByRole("button", { name: /^Provider$/i })).not.toBeInTheDocument();
-    const showAdvCheckboxes = await screen.findAllByRole("checkbox", { name: /Show advanced/i });
-    fireEvent.click(showAdvCheckboxes[0]);
-    await screen.findByLabelText(/Task routing: reason/i);
-    fireEvent.click(await screen.findByRole("button", { name: /^Save$/i }));
+    act(() => {
+      useStore.setState({ models: [...useStore.getState().models, { alias: "glm-5.3", display_name: "GLM 5.3", floating: true, retired: false, current: false }] });
+    });
+    const glm = await screen.findByTestId("model-alias-glm-5.3");
+    expect(glm).toHaveTextContent("Floating");
+    fireEvent.click(glm);
     await waitFor(() => expect(saveSpy).toHaveBeenCalled());
-    expect(saveSpy.mock.calls[0]?.[0]).toHaveProperty("model");
+    expect(saveSpy.mock.calls[0]?.[0]).toEqual({ model: { alias: "glm-5.3" } });
     unmount();
 
     wrap(<RuntimeHub />);

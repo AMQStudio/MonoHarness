@@ -29,8 +29,8 @@ Konvensi verifikasi:
 
 ## 3. Web
 
-- [ ] 3.1 `AliasModel` di `web/src/api/types.ts`; picker menampilkan `display_name`, sembunyikan retired. Verifikasi: `TZ=UTC npx vitest run src/kit/model-picker.test.tsx`.
-- [ ] 3.2 E2E: pilih alias, reload halaman, alias tetap; payload tanpa id upstream. Verifikasi: `npx playwright test web/e2e/model-alias.spec.ts`.
+- [x] 3.1 `AliasModel` di `web/src/api/types.ts`; picker menampilkan `display_name`, sembunyikan retired. Verifikasi: `TZ=UTC npx vitest run src/kit/model-picker.test.tsx`.
+- [x] 3.2 E2E: pilih alias, reload halaman, alias tetap; payload tanpa id upstream. Verifikasi: `npx playwright test web/e2e/model-alias.spec.ts`.
 
 ## 4. MonoSaaS (companion change di repo MonoSaaS)
 

@@ -37,7 +37,7 @@ export function NewBotModal({
   const createSoul = useStore((s) => s.createSoul);
   const updateSoul = useStore((s) => s.updateSoul);
   const toast = useStore((s) => s.toast);
-  const providers = useStore((s) => s.providers);
+  const models = useStore((s) => s.models);
   const setSettings = useStore((s) => s.setSettings);
   const [name, setName] = useState("");
   const [bio, setBio] = useState("");
@@ -63,16 +63,8 @@ export function NewBotModal({
     setAvatarUrl(editing?.avatar_url);
   }
 
-  const modelEntries = useMemo(() => {
-    const seen = new Set<string>();
-    const out: { id: string; supports_reasoning?: boolean; supported_efforts?: string[] }[] = [];
-    for (const p of providers) for (const m of p.models ?? []) {
-      if (!seen.has(m.id)) { seen.add(m.id); out.push(m); }
-    }
-    return out;
-  }, [providers]);
-  const modelOptions = useMemo(() => modelEntries.map((m) => m.id), [modelEntries]);
-  const selectedModelMeta = useMemo(() => modelEntries.find((m) => m.id === model), [modelEntries, model]);
+  const modelEntries = useMemo(() => models.filter((m) => !m.retired), [models]);
+  const selectedModelMeta = useMemo(() => models.find((m) => m.alias === model), [models, model]);
   const effortOptions = useMemo(() => effortOptionsForModel(selectedModelMeta, effort), [selectedModelMeta, effort]);
 
   async function onPhoto(file: File | undefined) {
@@ -171,8 +163,8 @@ export function NewBotModal({
               data-testid="bot-model"
             >
               <option value="">{t.auto}</option>
-              {model && !modelOptions.includes(model) ? <option value={model}>{model}</option> : null}
-              {modelOptions.map((m) => <option key={m} value={m}>{m}</option>)}
+              {model && !modelEntries.some((m) => m.alias === model) ? <option value={model}>{model}</option> : null}
+              {modelEntries.map((m) => <option key={m.alias} value={m.alias}>{m.display_name}</option>)}
             </select>
           </label>
           <label className="block space-y-1.5">

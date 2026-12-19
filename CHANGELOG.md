@@ -107,6 +107,15 @@ Model registry (`model-alias-provider-registry`):
   `context_window` (model or route override) in `models.toml`. The secret presence map no longer
   lists built-in provider ids and `ProviderSecrets::api_key_for` / `supported_efforts_for_model`
   were deleted.
+- **WebUI follows the registry.** The composer model picker, the assistant editor and Settings ->
+  AI Model list registry aliases by `display_name` (retired aliases hidden, floating ones marked)
+  and store only the alias: picking one in the composer pins `model.alias` on the active soul, so
+  it survives a reload. Settings -> AI Providers is a read-only view of the registry providers
+  with key state (saved / from environment / missing / keyless) plus the write-only key field.
+  Removed from the WebUI: custom providers, provider enable toggles, connection tests, model
+  discovery/refresh, per-model "show in selector" and default-effort preferences, the hand-written
+  purpose routing / fallback targets form (purposes and `[registry.fallback]` stay in the schema
+  form), and the setup wizard's "Test connection" (the button is now "Save & start").
 - **Fix:** extra and conversation headers (`[model.extra_headers]`) were dropped for keyless
   registry routes (genai replaces all headers when an `AuthData::RequestOverride` is used); the
   resolver now reads the per-request headers from the executing task.
