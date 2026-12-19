@@ -7,7 +7,7 @@ Eliminates Cargo test link duplication and brittle full-screen snapshot churn by
 ## Requirements
 
 ### Requirement: Single Consolidated Integration Test Binary and Behavior-Focused Contract Tests
-`crates/tui/tests/` SHALL be consolidated into one integration test binary (`crates/tui/tests/it/main.rs`) sharing `tests/it/common/mod.rs` and domain submodules. Tests SHALL inject deterministic `Clock` and `Clipboard` doubles and assert observable contracts on `ratatui::backend::TestBackend` buffers across `40x12` and `80x24` viewports, replacing brittle full-screen ASCII snapshots.
+the `monoharness-tui` tests SHALL be consolidated into one integration test binary (the `main` tests of `monoharness-tui`) sharing `tests/it/common/mod.rs` and domain submodules. Tests SHALL inject deterministic `Clock` and `Clipboard` doubles and assert observable contracts on `ratatui::backend::TestBackend` buffers across `40x12` and `80x24` viewports, replacing brittle full-screen ASCII snapshots.
 
 #### Scenario: Single integration test link and contract assertions pass without `.snap` churn
 - **WHEN** `cargo test -p monoharness-tui` runs

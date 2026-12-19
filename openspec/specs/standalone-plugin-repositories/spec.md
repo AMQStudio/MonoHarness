@@ -80,11 +80,11 @@ into `mono-workspace`).
 
 ### Requirement: Bundled Runtime Entry Points Survive CLI Staging
 
-Staging `Mono-CLI` SHALL NOT remove or alter MonoHarness `plugins/cli` or its consumers: `crates/cli` keeps linking the `body_cli` library in-process and the Gateway `cli` preset keeps discovering `body-cli` by file name; the staged repository is an external standalone-binary copy only.
+Staging `Mono-CLI` SHALL NOT remove or alter MonoHarness `plugins/cli` or its consumers: `monoharness-cli` keeps linking the `body_cli` library in-process and the Gateway `cli` preset keeps discovering `body-cli` by file name; the staged repository is an external standalone-binary copy only.
 
 #### Scenario: Runtime still builds its bundled body-cli
 - **WHEN** MonoHarness is built after `Mono-CLI` staging
-- **THEN** `crates/cli` compiles against the bundled `plugins/cli` library exactly as before, with no manifest or source change
+- **THEN** `monoharness-cli` compiles against the bundled `plugins/cli` library exactly as before, with no manifest or source change
 
 ### Requirement: Cutover Remains Gated and Reversible for This Batch
 

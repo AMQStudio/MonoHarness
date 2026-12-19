@@ -51,7 +51,7 @@ When installing a prebuilt release binary, `mono plugin install` SHALL verify a 
 - **THEN** it performs zero network requests, updates `monoharness.toml` using local binary resolution, and reports `source: "local"`.
 
 ### Requirement: Native HTTP client without curl, prerelease metadata fallback, and accurate WebUI error mapping
-Marketplace downloads and `mono update` SHALL use native `reqwest::blocking::Client` with zero `curl` binary dependency. `fetch_github_release_metadata` SHALL fall back from `releases/latest` HTTP 404 to `releases?per_page=5` (supporting prereleases) or fail clearly with `"No prebuilt release published yet for {slug}"`, and `crates/web` `plugin_install_err` SHALL map upstream 404/download failures to HTTP `404`/`502`.
+Marketplace downloads and `mono update` SHALL use native `reqwest::blocking::Client` with zero `curl` binary dependency. `fetch_github_release_metadata` SHALL fall back from `releases/latest` HTTP 404 to `releases?per_page=5` (supporting prereleases) or fail clearly with `"No prebuilt release published yet for {slug}"`, and `monoharness-web` `plugin_install_err` SHALL map upstream 404/download failures to HTTP `404`/`502`.
 
 #### Scenario: Prerelease fallback and missing release HTTP mapping without curl
 - **WHEN** a plugin repository has only a prerelease tag or zero releases and `curl` is absent from `PATH`

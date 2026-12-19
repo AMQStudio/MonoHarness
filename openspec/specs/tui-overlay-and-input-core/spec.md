@@ -2,12 +2,12 @@
 
 ## Purpose
 
-Establishes a single `OverlayStack`, strict `FocusScope` isolation, a unified `TextInput` / `PasteTarget` sanitization pipeline, clean cleared backdrops, and fixed-chrome layouts across `crates/tui`.
+Establishes a single `OverlayStack`, strict `FocusScope` isolation, a unified `TextInput` / `PasteTarget` sanitization pipeline, clean cleared backdrops, and fixed-chrome layouts across `monoharness-tui`.
 
 ## Requirements
 
 ### Requirement: Single OverlayStack Governs Render, Keyboard, Paste, and Mouse Z-Order
-`crates/tui` SHALL manage all modals and popups through a single `OverlayStack` and `FocusScope` enum so render order, keyboard dispatch, paste, and mouse routing share one deterministic Z-order. Background inputs SHALL be unreachable while an overlay or sub-editor is active, and `KeyEventKind::Release` SHALL be ignored.
+`monoharness-tui` SHALL manage all modals and popups through a single `OverlayStack` and `FocusScope` enum so render order, keyboard dispatch, paste, and mouse routing share one deterministic Z-order. Background inputs SHALL be unreachable while an overlay or sub-editor is active, and `KeyEventKind::Release` SHALL be ignored.
 
 #### Scenario: Typing and pasting inside a sub-editor never leaks to Settings search
 - **WHEN** Settings is open and a nested editor (such as an RBAC pattern editor or inline field editor) is active and the user types `'a'`, presses `Backspace`, or pastes text
@@ -18,7 +18,7 @@ Establishes a single `OverlayStack`, strict `FocusScope` isolation, a unified `T
 - **THEN** the TUI ignores the release event and does not insert duplicate characters or toggle controls twice.
 
 ### Requirement: Unified `TextInput` and Sanitized Paste Across Every Input
-Every editable text field in `crates/tui` SHALL use the shared `TextInput` primitive supporting cursor movement, word deletion, `Event::Paste`, and `Ctrl+V` smart paste (with a Linux singleton clipboard `Mutex`). Images SHALL attach only when the main chat composer is focused, and large composer pastes (`> 10` lines or `> 1000` chars) SHALL collapse to `[Paste #N, +L lines]`.
+Every editable text field in `monoharness-tui` SHALL use the shared `TextInput` primitive supporting cursor movement, word deletion, `Event::Paste`, and `Ctrl+V` smart paste (with a Linux singleton clipboard `Mutex`). Images SHALL attach only when the main chat composer is focused, and large composer pastes (`> 10` lines or `> 1000` chars) SHALL collapse to `[Paste #N, +L lines]`.
 
 #### Scenario: `Ctrl+V` and bracketed paste work inside Setup Wizard and modal text fields
 - **WHEN** the user pastes an API key or capability pattern via `Event::Paste` or `Ctrl+V` inside Setup Wizard `StepKey`, Settings inline edit, or RBAC custom pattern input

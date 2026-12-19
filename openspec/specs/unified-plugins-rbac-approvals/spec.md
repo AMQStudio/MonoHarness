@@ -7,7 +7,7 @@ Defines unified `[plugins.<id>]` configuration, RBAC narrowing in Valve, command
 ## Requirements
 
 ### Requirement: Generic Config-Driven RBAC Narrowing in Valve
-`crates/valve` SHALL provide a deterministic `RbacConfig` (`Guest < Member < Trusted < Admin < Owner`, named roles with `allow`/`deny` patterns, `ApprovalMode`, `role_settings`, per-place `allow`/`deny`, and permission base tiers) that strictly narrows capability and command authorization without weakening `cvc5`-verified Absolute Lines 1 & 2.
+`monoharness-valve` SHALL provide a deterministic `RbacConfig` (`Guest < Member < Trusted < Admin < Owner`, named roles with `allow`/`deny` patterns, `ApprovalMode`, `role_settings`, per-place `allow`/`deny`, and permission base tiers) that strictly narrows capability and command authorization without weakening `cvc5`-verified Absolute Lines 1 & 2.
 
 #### Scenario: Tiered role and place rules narrow non-owner capability access
 - **WHEN** `RbacConfig` assigns an actor to a `guest` role and a capability requires `member` or is explicitly denied on the target place
