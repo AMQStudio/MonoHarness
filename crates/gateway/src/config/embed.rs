@@ -1,65 +1,62 @@
-//! `[embed]` TOML section parser.
-
-use toml_edit::Table;
+//! `[embed]` section.
 
 use super::*;
 
-pub(super) fn parse_embed_section(
-    root: &Table,
-    cfg: &mut GatewayConfig,
-) -> Result<(), ConfigError> {
-    if let Some(embed_tbl) = get_opt_table(root, "embed")? {
-        if let Some(backend) = get_opt_str(embed_tbl, "backend", "embed.backend")? {
-            cfg.embed.backend = EmbedBackendKind::parse(&backend).ok_or_else(|| {
-                ConfigError::InvalidValue {
-                    key: "embed.backend".to_owned(),
-                    value: backend,
-                    expected: "'none', 'hash', 'embeddinggemma2_http', 'embeddinggemma2_stdio', 'embeddinggemma2_remote', or 'openai_compatible'",
-                }
-            })?;
-        }
-        if let Some(mv) = get_opt_str(embed_tbl, "model_ver", "embed.model_ver")? {
-            if mv.trim().is_empty() {
-                return Err(ConfigError::InvalidValue {
-                    key: "embed.model_ver".to_owned(),
-                    value: mv,
-                    expected: "non-empty model version",
-                });
-            }
-            cfg.embed.model_ver = mv;
-        }
-        if let Some(dim) = get_opt_i64(embed_tbl, "dim_d", "embed.dim_d")? {
-            let v = check_u64_range("embed.dim_d", dim, 1, 8192, "1..=8192")?;
-            cfg.embed.dim_d = v as u32;
-        }
-        if let Some(timeout_ms) = get_opt_i64(embed_tbl, "timeout_ms", "embed.timeout_ms")? {
-            cfg.embed.timeout_ms =
-                check_u64_range("embed.timeout_ms", timeout_ms, 1, 600_000, "1..=600000")?;
-        }
-        if let Some(mp) = get_opt_str(embed_tbl, "model_path", "embed.model_path")?
-            && !mp.trim().is_empty()
-        {
-            cfg.embed.model_path = Some(PathBuf::from(mp));
-        }
-        if let Some(ep) = get_opt_str(embed_tbl, "endpoint_url", "embed.endpoint_url")?
-            && !ep.trim().is_empty()
-        {
-            cfg.embed.endpoint_url = Some(ep);
-        }
-        if let Some(prog) = get_opt_str(embed_tbl, "program", "embed.program")?
-            && !prog.trim().is_empty()
-        {
-            cfg.embed.program = Some(prog);
-        }
-        if embed_tbl.get("args").is_some() {
-            cfg.embed.args = get_opt_str_array(embed_tbl, "args", "embed.args")?;
-        }
-        if let Some(rm) = get_opt_str(embed_tbl, "remote_model", "embed.remote_model")?
-            && !rm.trim().is_empty()
-        {
-            cfg.embed.remote_model = Some(rm);
-        }
-    }
+#[derive(Deserialize)]
+#[serde(expecting = "a table")]
+pub(super) struct RawEmbed {
+    backend: Option<String>,
+    model_ver: Option<String>,
+    dim_d: Option<i64>,
+    timeout_ms: Option<i64>,
+    model_path: Option<String>,
+    endpoint_url: Option<String>,
+    program: Option<String>,
+    args: Option<Vec<String>>,
+    remote_model: Option<String>,
+}
 
+pub(super) fn validate_embed(raw: RawEmbed, embed: &mut EmbedConfig) -> Result<(), ConfigError> {
+    if let Some(backend) = raw.backend {
+        embed.backend =
+            EmbedBackendKind::parse(&backend).ok_or_else(|| ConfigError::InvalidValue {
+                key: "embed.backend".to_owned(),
+                value: backend,
+                expected: "'none', 'hash', 'embeddinggemma2_http', 'embeddinggemma2_stdio', 'embeddinggemma2_remote', or 'openai_compatible'",
+            })?;
+    }
+    if let Some(mv) = raw.model_ver {
+        if mv.trim().is_empty() {
+            return Err(ConfigError::InvalidValue {
+                key: "embed.model_ver".to_owned(),
+                value: mv,
+                expected: "non-empty model version",
+            });
+        }
+        embed.model_ver = mv;
+    }
+    if let Some(dim) = raw.dim_d {
+        embed.dim_d = check_u64_range("embed.dim_d", dim, 1, 8192, "1..=8192")? as u32;
+    }
+    if let Some(timeout_ms) = raw.timeout_ms {
+        embed.timeout_ms =
+            check_u64_range("embed.timeout_ms", timeout_ms, 1, 600_000, "1..=600000")?;
+    }
+    let non_empty = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
+    if let Some(mp) = non_empty(raw.model_path) {
+        embed.model_path = Some(PathBuf::from(mp));
+    }
+    if let Some(ep) = non_empty(raw.endpoint_url) {
+        embed.endpoint_url = Some(ep);
+    }
+    if let Some(prog) = non_empty(raw.program) {
+        embed.program = Some(prog);
+    }
+    if let Some(args) = raw.args {
+        embed.args = args;
+    }
+    if let Some(rm) = non_empty(raw.remote_model) {
+        embed.remote_model = Some(rm);
+    }
     Ok(())
 }
