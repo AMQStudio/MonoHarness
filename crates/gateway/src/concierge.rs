@@ -1060,7 +1060,7 @@ async fn handle_config_set(
         }
     };
 
-    // Wave 5 (#25): belt-and-braces meta strip + quiet-hours alias normalization.
+    // Belt-and-braces meta strip + quiet-hours alias normalization.
     // `human_prompt` must never reach validation/persistence, and agents commonly
     // send bare `quiet_hours_start`/`quiet_hours_end`/`quiet_hours` keys — map them
     // onto their canonical valve.* settings so the values actually persist.

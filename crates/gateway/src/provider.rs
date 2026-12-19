@@ -1770,8 +1770,8 @@ impl GatewayModelExecutor {
         if pending.is_empty() {
             return;
         }
-        // Every attach failure below logs its reason (Wave 5.1 vision
-        // follow-up): the text note alone was invisible in production logs.
+        // Every attach failure below logs its reason: the text note alone
+        // was invisible in production logs.
         let Some(custody) = self
             .attachment_store
             .read_unpoisoned("attachment store lock")
@@ -1855,7 +1855,7 @@ impl GatewayModelExecutor {
                 if origin_actor != soul_id {
                     scopes.push(origin_actor);
                 }
-                // Wave 5 multimodal follow-through: web uploads live in the `web` custody
+                // Web uploads live in the `web` custody
                 // scope until promotion rewrites the handle; trying that scope last keeps
                 // images visible on later turns of the same session even when the promoted
                 // actor scope differs from both soul and origin ids.
@@ -2998,8 +2998,8 @@ fn meter_failed_repair_attempt(
 
 /// `true` when a Reason step executed only `chat.speak` acts (private
 /// `think` acts allowed): no tool/other act ran, so the step alone must not
-/// be treated as turn completion when untouched work remains (Wave 5.1
-/// speak-only continuation guard).
+/// be treated as turn completion when untouched work remains (the speak-only
+/// continuation guard).
 fn output_is_speak_only(output: &ModelOutput) -> bool {
     let ModelOutput::ThoughtActs(parsed) = output else {
         return false;
@@ -3401,7 +3401,7 @@ fn invoke_target_with_repair(
                 )
                 && !call_for_worker.is_claimed() =>
         {
-            // Speak-only continuation guard (Wave 5.1/5.2): a preamble-only step
+            // Speak-only continuation guard: a preamble-only step
             // must not close a turn that still has untouched attachments/staged files
             // or returned an unfinished holding/unbacked-claim preamble without
             // calling a tool. Reprompt at most twice; suppress duplicate drafts on retry.
@@ -3865,8 +3865,8 @@ fn native_tool_description_for(capability_id: &str, fallback: &str) -> String {
     }
 }
 
-/// Builds native function-tool definitions from this wake's selected capabilities
-/// (Wave 5). Gateway-internal capabilities the model must never see are excluded;
+/// Builds native function-tool definitions from this wake's selected capabilities.
+/// Gateway-internal capabilities the model must never see are excluded;
 /// duplicates across static/dynamic selections collapse by capability id.
 fn build_native_tool_defs(plan: &ContextPlan) -> Vec<monoharness_reason::NativeToolDef> {
     let default_place = plan

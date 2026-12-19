@@ -680,8 +680,8 @@ pub fn upsert_custom_skill(
     Ok(entry)
 }
 
-/// Finds a custom skill by slug across the global scope and every per-soul scope
-/// (Wave 5 N1): UI toggle/delete calls may omit scope/soul_id, so update/delete must
+/// Finds a custom skill by slug across the global scope and every per-soul scope:
+/// UI toggle/delete calls may omit scope/soul_id, so update/delete must
 /// resolve the skill wherever it was actually created instead of 400ing.
 #[must_use]
 pub fn find_custom_skill_any_scope(data_dir: &Path, slug: &str) -> Option<SkillEntry> {
