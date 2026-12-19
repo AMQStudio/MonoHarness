@@ -1,5 +1,5 @@
-//! `monoharness-web`: secure localhost-only Axum HTTP + SSE server exposing
-//! the gateway owner to the embedded WebUI SPA (`web/dist`, via rust-embed).
+//! Localhost Axum HTTP + SSE server exposing the gateway owner to the embedded WebUI SPA.
+//! May call `gateway`, `core`, `protocol`, `reason`, `valve`. Invariant: loopback origins only.
 
 #![forbid(unsafe_code)]
 
