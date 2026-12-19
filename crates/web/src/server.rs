@@ -75,7 +75,7 @@ async fn assets_fallback(State(state): State<AppState>, req: axum::extract::Requ
 
 /// Builds the full application router for `state`.
 pub fn build_app(state: AppState) -> Router {
-    // Wave 5 live SSE bridges (BUG-06/BUG-07): soul creation and schedule firings
+    // Live SSE bridges: soul creation and schedule firings
     // happen inside the gateway owner; forward them onto the global SSE channel so
     // sidebars and session bells update instantly without reload.
     {

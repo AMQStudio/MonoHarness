@@ -324,7 +324,7 @@ async fn execute_web_send_media(
             .map(str::trim)
         {
             Some("inline") => "inline",
-            // Wave 5: the durable mechanism is named `artifact` (persisted in the
+            // The durable mechanism is named `artifact` (persisted in the
             // Artifacts Saved list, editable/reopenable) — clean rename, no legacy
             // `dedicated` values are accepted anymore.
             Some("artifact") => "artifact",

@@ -107,14 +107,14 @@ pub struct ValveConfig {
     pub max_consecutive_automated_turns: u32,
     pub max_a2a_hops: u8,
 
-    // V2 approval lifecycle & sliding caps
+    // Approval lifecycle & sliding caps
     pub approval_ttl_chat_s: u64,
     pub approval_ttl_embodied_s: u64,
     pub max_prompts_per_hour: usize,
     pub max_pending_queue: usize,
     pub dedup_cooldown_s: u64,
 
-    // V2 quiet hours & digests
+    // Quiet hours & digests
     pub quiet_start_hour: u8,
     pub quiet_end_hour: u8,
     pub emergency_urgency_cutoff: f64,
