@@ -127,8 +127,8 @@ mod tests {
     use super::CONFIG_KEYS;
     use std::collections::BTreeSet;
 
-    /// Leaf names the parser asks for: `get_opt_*(tbl, "leaf", ..)`, `get_required_*`, and
-    /// `root.get("section")`.
+    /// Leaf names the parser reads: the fields of its `Raw*` structs, except `Removed` keys of
+    /// formats that are no longer accepted.
     fn parser_leaves() -> BTreeSet<String> {
         let sources = [
             include_str!("config/mod.rs"),
@@ -144,37 +144,27 @@ mod tests {
                 raw.split("#[cfg(test)]")
                     .next()
                     .unwrap_or_default()
-                    .chars()
-                    .filter(|c| !c.is_whitespace())
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("//"))
+                    .flat_map(|line| line.chars().filter(|c| !c.is_whitespace()))
             })
             .collect();
         let mut out = BTreeSet::new();
-        for marker in ["get_opt_", "get_required_"] {
-            for (at, _) in src.match_indices(marker) {
-                let rest = &src[at + marker.len()..];
-                let Some(open) = rest.find('(') else { continue };
-                if rest[..open]
-                    .chars()
-                    .any(|c| !(c.is_ascii_alphanumeric() || c == '_'))
+        for (at, _) in src.match_indices("structRaw") {
+            let rest = &src[at..];
+            let (Some(open), Some(close)) = (rest.find('{'), rest.find('}')) else {
+                continue;
+            };
+            for field in rest[open + 1..close].split(',') {
+                let field = field.rsplit(']').next().unwrap_or_default();
+                let field = field
+                    .trim_start_matches("pub(super)")
+                    .trim_start_matches("pub");
+                if let Some((name, ty)) = field.split_once(':')
+                    && ty != "Removed"
                 {
-                    continue;
+                    out.insert(name.to_owned());
                 }
-                let args = &rest[open + 1..];
-                let Some(comma) = args.find(',') else {
-                    continue;
-                };
-                let after = &args[comma + 1..];
-                if let Some(lit) = after.strip_prefix('"')
-                    && let Some(end) = lit.find('"')
-                {
-                    out.insert(lit[..end].to_owned());
-                }
-            }
-        }
-        for (at, _) in src.match_indices("root.get(\"") {
-            let lit = &src[at + "root.get(\"".len()..];
-            if let Some(end) = lit.find('"') {
-                out.insert(lit[..end].to_owned());
             }
         }
         out
