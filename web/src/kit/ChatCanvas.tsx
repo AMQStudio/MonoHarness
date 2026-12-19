@@ -31,7 +31,7 @@ import { SchedulesButton } from "./SchedulesMenu";
 import { MessageToolbar, OrderedTurnThought, SourcePills, useElapsedSeconds, useIsMobileViewport } from "./ThinkingTimeline";
 import { activeTurnTasks, changedFiles, isTurnActive, isTurnHalted, headerMode, isVisibleSpeech, segments, questionOf } from "../lib/turnParts";
 import { LinkedArtifactCard, TurnTaskCard, ActivityGroup, TurnChangesCard } from "./TurnActivity";
-import { ModelSelect, formatProviderName, type ModelGroupOption } from "./ProviderBrand";
+import { ModelSelect } from "./ProviderBrand";
 import { useMonoApi } from "./MonoClientProvider";
 import { APPROVAL_PRESETS, detectPreset, type ApprovalPreset } from "./approvalMode";
 import { useConfig } from "./useConfig";
@@ -2666,8 +2666,8 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   const removePending = useStore((s) => s.removePending);
   const addPendingArtifactRef = useStore((s) => s.addPendingArtifactRef);
   const removePendingArtifactRef = useStore((s) => s.removePendingArtifactRef);
-  const providers = useStore((s) => s.providers);
-  const modelPreferences = useStore((s) => s.modelPreferences);
+  const models = useStore((s) => s.models);
+  const updateSoul = useStore((s) => s.updateSoul);
   const composerModel = useStore((s) => s.composerModel);
   const setComposerModel = useStore((s) => s.setComposerModel);
   const composerEffort = useStore((s) => s.composerEffort);
@@ -2703,24 +2703,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   const [deleteChatModalOpen, setDeleteChatModalOpen] = useState(false);
   const [openPopover, setOpenPopover] = useState<ComposerPopoverKind>(null);
   const composerRootRef = useRef<HTMLDivElement | null>(null);
-  const setProviderModels = useStore((s) => s.setProviderModels);
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
-  const api = useMonoApi();
-
-  const requestedProviderModelsRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    const activeProviders = providers.filter((p) => p.enabled !== false && (p.current || p.configured || p.managed));
-    const targets = activeProviders.length > 0 ? activeProviders : providers.slice(0, 1);
-    let alive = true;
-    for (const p of targets) {
-      if (p.models?.length || requestedProviderModelsRef.current.has(p.id)) continue;
-      requestedProviderModelsRef.current.add(p.id);
-      void api.listProviderModels(p.id).then((ms) => {
-        if (alive && ms.length) setProviderModels(p.id, ms);
-      }).catch(() => undefined);
-    }
-    return () => { alive = false; };
-  }, [providers, api, setProviderModels]);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [nearBottom, setNearBottom] = useState(true);
@@ -2731,7 +2714,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   const viewportDragDepthRef = useRef(0);
 
   const activeSoul = souls.find((s) => s.id === activeSoulId) ?? null;
-  const inheritedModel = activeSoul?.model || providers.find((p) => p.current)?.current_model;
+  const inheritedModel = activeSoul?.model || models.find((m) => m.current)?.alias;
   const greeting = useMemo(
     () => greetingForDate(resolvedLocale, bucketForHour(new Date().getHours()), new Date()),
     [resolvedLocale],
@@ -2921,47 +2904,17 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
     addPendingFiles(Array.from(files));
   }
 
-  const modelGroups: ModelGroupOption[] = useMemo(() => {
-    const out: ModelGroupOption[] = [];
-    for (const p of providers) {
-      const isEnabledProvider = p.enabled !== false && (p.current || p.configured || p.managed || (p.models?.length ?? 0) > 0);
-      if (!isEnabledProvider) continue;
-      const models = (p.models ?? []).filter((m) => {
-        if (!isManagedMode && m.id === composerModel) return true;
-        const pref = modelPreferences[`${p.id}/${m.id}`];
-        const enabled = pref?.enabled_in_selector ?? m.enabled_in_selector ?? true;
-        return enabled !== false;
-      });
-      if (models.length === 0) continue;
-      out.push({
-        providerId: p.id,
-        providerLabel: p.display_name || formatProviderName(p.id, p.name),
-        models: models.map((m) => ({ id: m.id, name: m.name })),
-      });
-    }
-    return out;
-  }, [providers, modelPreferences, composerModel, isManagedMode]);
+  // Retired aliases are never offered; a soul still pinned to one shows it as its current value.
+  const modelOptions = useMemo(
+    () => models.filter((m) => !m.retired).map((m) => ({ id: m.alias, name: m.display_name })),
+    [models],
+  );
 
-  const modelOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const out: { id: string; label: string }[] = [];
-    for (const g of modelGroups) {
-      for (const m of g.models) {
-        if (!seen.has(m.id)) { seen.add(m.id); out.push({ id: m.id, label: m.name ?? m.id }); }
-      }
-    }
-    return out;
-  }, [modelGroups]);
-
-  // Managed mode: never surface a stale/disabled model; fall back to the managed provider's default.
+  // Managed mode: never surface a stale/unentitled alias; fall back to the current (or first) entitled one.
   const managedFallbackModel = useMemo(() => {
     if (!isManagedMode || modelOptions.length === 0) return "";
-    const allowed = new Set(modelOptions.map((m) => m.id));
-    const preferred = modelGroups
-      .map((g) => providers.find((p) => p.id === g.providerId)?.default_model)
-      .find((id): id is string => Boolean(id) && allowed.has(id as string));
-    return preferred ?? modelOptions[0]?.id ?? "";
-  }, [isManagedMode, modelOptions, modelGroups, providers]);
+    return models.find((m) => m.current && !m.retired)?.alias ?? modelOptions[0].id;
+  }, [isManagedMode, modelOptions, models]);
   const managedAllowedIds = useMemo(() => new Set(modelOptions.map((m) => m.id)), [modelOptions]);
   const rawInheritedModel = inheritedModel;
   const effectiveInheritedModel =
@@ -2981,34 +2934,24 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
     }
   }, [managedFallbackModel, composerModel, rawInheritedModel, managedAllowedIds, setComposerModel]);
 
+  // The picker pins the alias on the active soul, so the choice survives a reload.
   const handleSelectComposerModel = useCallback(
-    (nextModelId: string) => {
-      setComposerModel(nextModelId);
-      const lookupId = nextModelId || inheritedModel;
-      if (!lookupId) return;
-      for (const p of providers) {
-        const match = (p.models ?? []).find((m) => m.id === lookupId);
-        if (match) {
-          const prefEffort = modelPreferences[`${p.id}/${match.id}`]?.default_effort ?? match.default_effort;
-          if (prefEffort) {
-            setComposerEffort(prefEffort);
-          }
-          break;
-        }
-      }
+    (alias: string) => {
+      setComposerModel(alias);
+      if (alias && activeSoulId && alias !== activeSoul?.model) void updateSoul(activeSoulId, { model: alias });
     },
-    [setComposerModel, inheritedModel, providers, modelPreferences, setComposerEffort],
+    [setComposerModel, activeSoulId, activeSoul?.model, updateSoul],
   );
 
   const selectedModelId = effectiveComposerModel || effectiveInheritedModel;
-  const selectedModelEntry = providers.flatMap((p) => p.models ?? []).find((m) => m.id === selectedModelId);
+  const selectedModelEntry = models.find((m) => m.alias === selectedModelId);
   const effortValues = useMemo(
     () => effortOptionsForModel(selectedModelEntry, composerEffort),
     [selectedModelEntry, composerEffort],
   );
   useEffect(() => {
     if (!selectedModelEntry || selectedModelEntry.supports_reasoning === false) return;
-    if (selectedModelEntry.supports_reasoning !== true && !selectedModelEntry.supported_efforts?.length) return;
+    if (selectedModelEntry.supports_reasoning !== true && !selectedModelEntry.efforts?.length) return;
     const supported = effortOptionsForModel(selectedModelEntry, "");
     // Preserve a hydrated ladder value (e.g. Max) even when this model's
     // advertised list omits it — never silently downgrade to Medium (#7).
@@ -3497,8 +3440,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     ) : null}
                     <ModelSelect
                       compact
-                      models={modelOptions.map((m) => ({ id: m.id, name: m.label }))}
-                      groups={modelGroups}
+                      models={modelOptions}
                       value={effectiveComposerModel}
                       onChange={handleSelectComposerModel}
                       ariaLabel={t.model}

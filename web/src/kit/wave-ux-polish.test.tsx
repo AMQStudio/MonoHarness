@@ -43,22 +43,9 @@ beforeEach(() => {
     processingPlaces: {},
     unreadPlaces: {},
     promiseAlertsByPlace: {},
-    providers: [
-      {
-        id: "openrouter",
-        name: "OpenRouter",
-        display_name: "Mono",
-        configured: true,
-        enabled: true,
-        managed: true,
-        current: true,
-        current_model: "mono/fast",
-        models: [
-          { id: "mono/fast", name: "Mono Fast", supports_reasoning: true, supported_efforts: ["low", "medium", "high"] },
-        ],
-      },
+    models: [
+      { alias: "mono-fast", display_name: "Mono Fast", supports_reasoning: true, efforts: ["low", "medium", "high"], floating: false, retired: false, current: true },
     ],
-    modelPreferences: {},
     plugins: [
       { id: "plugin-workspace", name: "Workspace", status: "running", enabled: true, version: "0.1.0" },
       { id: "plugin-whatsapp", name: "WhatsApp", status: "stopped", enabled: false, version: "0.2.0" },
@@ -117,19 +104,20 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     expect(spy).toHaveBeenCalledWith("web:old");
   });
 
-  it("Item #2: removes redundant Folder icon next to ProviderLogo in ModelSelect and ModelTab", async () => {
+  it("Item #2: model picker and ModelTab list registry aliases with their display names", async () => {
     const { unmount } = wrap(<Chat />);
     fireEvent.click(screen.getByRole("button", { name: /^Model/i }));
     const listbox = await screen.findByRole("listbox", { name: /^Model/i });
-    const groupHeader = within(listbox).getByTestId("model-folder-header-openrouter");
-    expect(groupHeader.querySelector(".lucide-folder")).toBeNull();
+    expect(within(listbox).getByText("Mono Fast")).toBeInTheDocument();
+    expect(within(listbox).getByText("mono-fast")).toBeInTheDocument();
+    expect(listbox.querySelector(".lucide-folder")).toBeNull();
     unmount();
 
     useStore.setState({ settingsOpen: true, settingsScope: "global", settingsTab: "model" });
     wrap(<ScopedSettings />);
-    const settingsHeader = await screen.findByTestId("model-provider-folder-openrouter");
-    const toggleBtn = settingsHeader.querySelector("button") as HTMLElement;
-    expect(toggleBtn.querySelector(".lucide-folder")).toBeNull();
+    const row = await screen.findByTestId("model-alias-mono-fast");
+    expect(row).toHaveAttribute("aria-checked", "true");
+    expect(row.querySelector(".lucide-folder")).toBeNull();
   });
 
   it("Item #4: mobile sidebar ignores desktop collapsed=true rail and hides cleanly when mobileOpen=false", () => {
@@ -383,22 +371,12 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
 
   it("ChatCanvas hides Thinking depth dropdown when selected model does not support reasoning and filters exact efforts", async () => {
     useStore.setState({
-      providers: [
-        {
-          id: "openrouter",
-          name: "OpenRouter",
-          configured: true,
-          enabled: true,
-          current: true,
-          current_model: "qwen/qwen-non-reasoning",
-          models: [
-            { id: "qwen/qwen-non-reasoning", name: "Qwen Plain", supports_reasoning: false, enabled_in_selector: true },
-            { id: "z-ai/glm-5.3:free", name: "GLM 5.3", supports_reasoning: true, supported_efforts: ["low", "medium", "high"], enabled_in_selector: true },
-            { id: "reasoning-default", name: "Reasoning Default", supports_reasoning: true, enabled_in_selector: true },
-          ],
-        },
+      models: [
+        { alias: "qwen-plain", display_name: "Qwen Plain", supports_reasoning: false, floating: false, retired: false, current: true },
+        { alias: "glm-5.3", display_name: "GLM 5.3", supports_reasoning: true, efforts: ["low", "medium", "high"], floating: false, retired: false, current: false },
+        { alias: "reasoning-default", display_name: "Reasoning Default", supports_reasoning: true, floating: false, retired: false, current: false },
       ],
-      composerModel: "qwen/qwen-non-reasoning",
+      composerModel: "qwen-plain",
       composerEffort: "medium",
     });
 
@@ -406,7 +384,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     expect(screen.queryByRole("button", { name: /^Thinking depth/i })).not.toBeInTheDocument();
 
     act(() => {
-      useStore.setState({ composerModel: "z-ai/glm-5.3:free" });
+      useStore.setState({ composerModel: "glm-5.3" });
     });
     const effortBtn = await screen.findByRole("button", { name: /^Thinking depth/i });
     fireEvent.click(effortBtn);
@@ -427,17 +405,17 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     act(() => {
       useStore.setState({
         deploymentMode: "managed",
-        providers: [{ id: "relay", name: "Relay", configured: true, enabled: true, current: true, models: [] }],
+        models: [],
         composerModel: "",
       });
     });
     const modelBtn = screen.getByRole("button", { name: /^Model/i });
     fireEvent.click(modelBtn);
-    await waitFor(() => expect(screen.queryByText(/Enable a provider or turn on models/i)).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText(/No models yet/i)).not.toBeInTheDocument());
     act(() => {
       useStore.setState({ deploymentMode: "local" });
     });
-    expect(await screen.findByText(/Enable a provider or turn on models/i)).toBeInTheDocument();
+    expect(await screen.findByText(/No models yet/i)).toBeInTheDocument();
     chatRender.unmount();
   });
 
@@ -511,33 +489,21 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     chatRender.unmount();
   });
 
-  it("ChatCanvas managed mode never shows a stale/disabled model and falls back to the provider default_model", async () => {
+  it("ChatCanvas managed mode never shows an unentitled/retired alias and falls back to the current alias", async () => {
     useStore.setState({
       deploymentMode: "managed",
-      providers: [
-        {
-          id: "monosaas-relay",
-          name: "Relay",
-          display_name: "Mono",
-          configured: true,
-          enabled: true,
-          managed: true,
-          current: true,
-          current_model: "old/disabled-model",
-          default_model: "z-ai/glm-5.3:free",
-          models: [
-            { id: "qwen/qwen3-coder:free", name: "Qwen Coder", enabled_in_selector: true },
-            { id: "z-ai/glm-5.3:free", name: "GLM 5.3", enabled_in_selector: true },
-          ],
-        },
+      models: [
+        { alias: "qwen3-coder", display_name: "Qwen Coder", floating: false, retired: false, current: false },
+        { alias: "glm-5.3", display_name: "GLM 5.3", floating: false, retired: false, current: true },
+        { alias: "old-disabled-model", display_name: "Old Disabled Model", floating: false, retired: true, current: false },
       ],
-      composerModel: "old/disabled-model",
+      composerModel: "old-disabled-model",
     });
     const chatRender = wrap(<Chat />);
-    await waitFor(() => expect(useStore.getState().composerModel).toBe("z-ai/glm-5.3:free"));
+    await waitFor(() => expect(useStore.getState().composerModel).toBe("glm-5.3"));
     const modelBtn = screen.getByRole("button", { name: /^Model/i });
     fireEvent.click(modelBtn);
-    expect(screen.queryByText(/old\/disabled-model/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/old-disabled-model/i)).not.toBeInTheDocument();
     expect(screen.queryByText("Old Disabled Model")).not.toBeInTheDocument();
     expect(modelBtn).toHaveTextContent(/GLM/i);
     chatRender.unmount();

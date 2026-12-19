@@ -169,6 +169,11 @@ export class TapeBackend {
         return json(this.messages());
       case "/api/turns/active":
         return json({ turns: this.activeTurns() });
+      // Real shapes of the registry endpoints (aliases only, key state only); empty registry by default.
+      case "/api/models":
+        return json({ models: [] });
+      case "/api/providers":
+        return json({ current: { provider: null, model: "" }, providers: [] });
       default:
         break;
     }

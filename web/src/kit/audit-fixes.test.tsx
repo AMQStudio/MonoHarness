@@ -57,19 +57,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("provider normalization (audit #1)", () => {
-  it("marks key_set providers configured even when enabled is false", () => {
-    const p = normProvider({ id: "openai", label: "OpenAI", key_set: true, enabled: false, current: true, models: [{ id: "gpt-4o" }, { id: "gpt-4o-mini" }] });
-    expect(p.configured).toBe(true);
-    expect(p.current).toBe(true);
-    expect(p.model_count).toBe(2);
-    expect(p.name).toBe("OpenAI");
+describe("registry provider normalization", () => {
+  it("maps GET /api/providers rows to key state, never key material", () => {
+    const p = normProvider({ id: "openrouter", label: "openrouter", dialect: "openai", keyless: false, key_set: true, key_source: "env", logged_in: true, current: true });
+    expect(p).toEqual({ id: "openrouter", name: "openrouter", dialect: "openai", keyless: false, configured: true, key_source: "env", current: true });
   });
 
-  it("falls back through logged_in and has_secret", () => {
-    expect(normProvider({ id: "ollama", logged_in: true }).configured).toBe(true);
-    expect(normProvider({ id: "x", has_secret: true }).configured).toBe(true);
-    expect(normProvider({ id: "x", enabled: true }).configured).toBe(false);
+  it("treats a missing key as not configured", () => {
+    expect(normProvider({ id: "deepseek", key_set: false, keyless: false }).configured).toBe(false);
+    expect(normProvider({ id: "ollama", keyless: true, key_set: false }).keyless).toBe(true);
   });
 });
 
@@ -146,21 +142,19 @@ describe("structured SSE errors (audit #4)", () => {
   });
 });
 
-describe("provider model refresh (audit #2)", () => {
-  it("passes ?refresh=1 when refresh is requested", async () => {
+describe("model aliases (GET /api/models)", () => {
+  it("reads alias rows and never asks for provider model lists", async () => {
     localStorage.removeItem("mono_mock_api");
     const urls: string[] = [];
     vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
       urls.push(String(input));
-      return { ok: true, status: 200, json: async () => ({ models: [{ id: "m1" }] }) } as Response;
+      return { ok: true, status: 200, json: async () => ({ models: [{ alias: "fast-1", display_name: "Fast 1", efforts: ["low"], supports_reasoning: true, floating: false, retired: false, current: true }] }) } as Response;
     });
     try {
-      const models = await api.listProviderModels("openai", true);
-      expect(models.map((m) => m.id)).toEqual(["m1"]);
-      expect(urls[0]).toContain("/api/providers/openai/models?refresh=1");
-      await api.listProviderModels("openai");
-      expect(urls[1]).toContain("/api/providers/openai/models");
-      expect(urls[1]).not.toContain("refresh=1");
+      const models = await api.listModels();
+      expect(models).toEqual([{ alias: "fast-1", display_name: "Fast 1", efforts: ["low"], supports_reasoning: true, floating: false, retired: false, retired_message: undefined, current: true }]);
+      expect(urls).toHaveLength(1);
+      expect(urls[0]).toContain("/api/models");
     } finally {
       vi.unstubAllGlobals();
     }
@@ -170,7 +164,7 @@ describe("provider model refresh (audit #2)", () => {
 describe("composer popovers and mentions (audit #6, #8)", () => {
   it("keeps Add and Model popovers mutually exclusive and closes on Escape", async () => {
     useStore.setState({
-      providers: [{ id: "openai", name: "OpenAI", configured: true, current: true, models: [{ id: "gpt-4o" }] }],
+      models: [{ alias: "gpt-4o-2024", display_name: "GPT-4o", floating: false, retired: false, current: true }],
     });
     wrap(<Chat />);
     fireEvent.click(await screen.findByRole("button", { name: /^Add$/i }));

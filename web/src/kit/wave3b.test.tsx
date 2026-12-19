@@ -623,16 +623,17 @@ describe("waiting status, per-bot new chat, inherited model", () => {
   });
 
   it("ModelSelect labels the inherit option with the inherited model", () => {
-    wrap(<ModelSelect models={[]} value="" onChange={() => undefined} ariaLabel="Model" emptyLabel="Auto" inheritedModel="meta/muse-ember-1.1:free" />);
+    wrap(<ModelSelect models={[]} value="" onChange={() => undefined} ariaLabel="Model" emptyLabel="Auto" inheritedModel="muse-ember-1.1" />);
     const trigger = screen.getByLabelText(/Model:/);
     expect(trigger).toHaveTextContent(/Muse Ember/);
     expect(trigger).not.toHaveTextContent(/^Auto$/);
   });
 
-  it("loadProviders does not auto-pick a composer model override", async () => {
+  it("loadModels does not auto-pick a composer model override", async () => {
     useStore.setState({ composerModel: "" });
-    await useStore.getState().loadProviders();
+    await useStore.getState().loadModels();
     expect(useStore.getState().composerModel).toBe("");
-    expect(useStore.getState().providers.find((p) => p.current)?.current_model).toBe("meta/muse-ember-1.1:free");
+    expect(useStore.getState().models.find((m) => m.current)?.alias).toBe("muse-ember-1.1");
   });
+
 });

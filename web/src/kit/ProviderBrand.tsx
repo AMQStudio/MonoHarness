@@ -293,9 +293,6 @@ export interface SelectOption {
   rightLogoId?: string;
   rightLogoName?: string;
   badge?: string;
-  groupId?: string;
-  groupLabel?: string;
-  groupLogoId?: string;
 }
 
 function CustomBrandSelect({
@@ -346,8 +343,6 @@ function CustomBrandSelect({
 
   const triggerLogoId = active?.rightLogoId ?? active?.logoId;
   const triggerText = active?.label ?? placeholder ?? ariaLabel;
-  const hasGroupHeaders = options.some((o) => Boolean(o.groupId));
-  let lastGroupId: string | undefined;
 
   return (
     <div ref={rootRef} className={cn("relative", className)}>
@@ -386,20 +381,8 @@ function CustomBrandSelect({
         >
           {options.map((opt) => {
             const selected = opt.value === value;
-            const showHeader = hasGroupHeaders && opt.groupId && opt.groupId !== lastGroupId;
-            if (opt.groupId) lastGroupId = opt.groupId;
             return (
-              <li key={`${opt.groupId ?? ""}:${opt.value}`} role="option" aria-selected={selected}>
-                {showHeader ? (
-                  <div
-                    role="presentation"
-                    data-testid={`model-folder-header-${opt.groupId}`}
-                    className="mt-1 flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-mutedfg first:mt-0"
-                  >
-                    <ProviderLogo id={opt.groupLogoId ?? opt.groupId!} name={opt.groupLabel} size={12} />
-                    <span className="truncate">{opt.groupLabel}</span>
-                  </div>
-                ) : null}
+              <li key={opt.value} role="option" aria-selected={selected}>
                 <button
                   type="button"
                   title={opt.sublabel ?? opt.label}
@@ -479,121 +462,49 @@ export function ProviderSelect({
   );
 }
 
-export interface ModelGroupOption {
-  providerId: string;
-  providerLabel: string;
-  models: { id: string; name?: string }[];
-}
-
+/**
+ * Model alias picker. `models` are registry aliases (`id` = alias, `name` = display name); the
+ * empty value means "inherit", labelled with the inherited alias when known.
+ */
 export function ModelSelect({
   models,
-  groups,
   value,
   onChange,
   ariaLabel,
   emptyLabel,
   emptyHint,
   inheritedModel,
-  providerId,
   compact,
   className,
   open,
   onOpenChange,
 }: {
   models: { id: string; name?: string }[];
-  groups?: ModelGroupOption[];
   value: string;
   onChange: (id: string) => void;
   ariaLabel: string;
   emptyLabel: string;
   emptyHint?: string;
   inheritedModel?: string;
-  providerId?: string;
   compact?: boolean;
   className?: string;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
-  const resolveRightLogo = (mId: string, fallbackProviderId?: string) =>
-    mId.includes("/") ? mId : (inferBrandKey(mId) !== mId.toLowerCase() ? mId : fallbackProviderId ?? mId);
-  const normalizeModelId = (id: string) => {
-    const trimmed = id.trim();
-    const slash = trimmed.indexOf("/");
-    return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
-  };
-
-  const groupedOptions: SelectOption[] = [];
-  if (groups && groups.length > 0) {
-    const seenIds = new Set<string>();
-    const seenNormalized = new Set<string>();
-    for (const g of groups) {
-      for (const m of g.models) {
-        const norm = normalizeModelId(m.id);
-        if (seenIds.has(m.id) || (norm && seenNormalized.has(norm))) continue;
-        seenIds.add(m.id);
-        if (norm) seenNormalized.add(norm);
-        groupedOptions.push({
-          value: m.id,
-          label: formatModelName(m.id, m.name),
-          sublabel: m.id,
-          rightLogoId: resolveRightLogo(m.id, g.providerId),
-          rightLogoName: g.providerLabel,
-          groupId: g.providerId,
-          groupLabel: g.providerLabel,
-          groupLogoId: g.providerId,
-        });
-      }
-    }
-    if (value && !seenIds.has(value) && !seenNormalized.has(normalizeModelId(value))) {
-      groupedOptions.unshift({
-        value,
-        label: formatModelName(value, value),
-        sublabel: value,
-        rightLogoId: resolveRightLogo(value, providerId),
-      });
-    }
-  } else {
-    const seenIds = new Set<string>();
-    const list = value && !models.some((m) => m.id === value) ? [{ id: value, name: value }, ...models] : models;
-    for (const m of list) {
-      if (seenIds.has(m.id)) continue;
-      seenIds.add(m.id);
-      groupedOptions.push({
-        value: m.id,
-        label: formatModelName(m.id, m.name),
-        sublabel: m.id,
-        rightLogoId: resolveRightLogo(m.id, providerId),
-      });
-    }
-  }
-
-  const allModels = groups ? groups.flatMap((g) => g.models) : models;
-  const inheritedNorm = inheritedModel ? normalizeModelId(inheritedModel) : "";
-  const inheritedAlreadyGrouped = Boolean(
-    inheritedModel &&
-      groupedOptions.some(
-        (opt) => opt.value === inheritedModel || normalizeModelId(opt.value) === inheritedNorm,
-      ),
-  );
-  const options: SelectOption[] = inheritedAlreadyGrouped
-    ? groupedOptions
-    : [
-        inheritedModel
-          ? {
-              value: "",
-              label: formatModelName(inheritedModel, allModels.find((m) => m.id === inheritedModel)?.name),
-              sublabel: inheritedModel,
-              rightLogoId: resolveRightLogo(inheritedModel, providerId),
-            }
-          : { value: "", label: emptyLabel },
-        ...groupedOptions,
-      ];
-  const effectiveValue =
-    !value && inheritedAlreadyGrouped
-      ? (groupedOptions.find(
-          (opt) => opt.value === inheritedModel || normalizeModelId(opt.value) === inheritedNorm,
-        )?.value ?? "")
-      : value;
+  const option = (id: string, name?: string): SelectOption => ({
+    value: id,
+    label: name || formatModelName(id),
+    sublabel: id,
+    rightLogoId: id,
+  });
+  const list: { id: string; name?: string }[] = value && !models.some((m) => m.id === value) ? [{ id: value }, ...models] : models;
+  const aliasOptions = list.map((m) => option(m.id, m.name));
+  const inherited = inheritedModel ? models.find((m) => m.id === inheritedModel) : undefined;
+  // The inherited alias is listed already: select it instead of a separate "inherit" row.
+  const options = inherited
+    ? aliasOptions
+    : [inheritedModel ? { ...option(inheritedModel), value: "" } : { value: "", label: emptyLabel }, ...aliasOptions];
+  const effectiveValue = !value && inherited ? inherited.id : value;
   return (
     <CustomBrandSelect
       value={effectiveValue}
