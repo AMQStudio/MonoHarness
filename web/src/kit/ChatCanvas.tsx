@@ -1,19 +1,16 @@
 import {
   AssistantRuntimeProvider, ComposerPrimitive, MessagePrimitive, ThreadPrimitive,
   fromThreadMessageLike, useAui, useAuiState, useExternalStoreRuntime,
-  type TextMessagePartProps,
 } from "@assistant-ui/react";
 import { AnimatePresence, motion } from "motion/react";
-import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronRight, Cpu, Download, Eye, FileText, Flame, FolderOpen, Copy, Gauge, GitBranch, HelpCircle, Loader2, Lock, Menu, Mic, MoreHorizontal, PanelRight, Paperclip, Pencil, Plus, Puzzle, RotateCcw, Settings, Share2, ShieldAlert, Sparkles, Square, Terminal, Trash2, X } from "lucide-react";
+import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronRight, Cpu, FileText, Flame, FolderOpen, Copy, Gauge, GitBranch, HelpCircle, Loader2, Lock, Menu, Mic, MoreHorizontal, PanelRight, Paperclip, Pencil, Plus, Puzzle, RotateCcw, Settings, Share2, ShieldAlert, Sparkles, Square, Terminal, Trash2, X } from "lucide-react";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type FC } from "react";
 import { type Dictionary } from "../i18n";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
 import { cn, displaySessionTitle, effortOptionsForModel, extractDiagramTitle, extractUsageResetLabel, focusRing, formatBytes, isArtifactPresentation, isKnownEffort, isUsageWindowExceeded, mediaFilePath, modShiftHintCombo } from "../lib/utils";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { selectIsPlaceStreaming, useStore, workspaceSurfaceAvailable } from "../store";
-import { isMockApi } from "../api/client";
 import type { Artifact, AttachmentInfo, TurnPart, UiMessage } from "../api/types";
-import { base64ToUint8Array } from "./UniversalFilePreview";
 import { MarkdownText } from "./assistant-ui/markdown-text";
 import { BrandSymbol } from "./Brand";
 import { BotAvatar } from "./BotAvatar";
@@ -36,9 +33,11 @@ import { ShareChatModal, type ShareRequest, type ShareResult } from "./ShareChat
 import { extractAttachmentMarkers } from "./attachmentMarkers";
 import { useT } from "./useT";
 import { TurnQuestionCard } from "./TurnQuestionCard";
-import { type WorkspaceAssetRef, INLINE_PREVIEWABLE_ASSET_EXTS, extractReferencedWorkspaceAssets } from "./workspaceAssets";
-import { classifyAttachmentMeta, AttachmentTypeBadge } from "./AttachmentTypeBadge";
-import { AssetIcon, isHtmlMedia, AssistantMediaList } from "./AssistantMedia";
+import { INLINE_PREVIEWABLE_ASSET_EXTS, extractReferencedWorkspaceAssets } from "./workspaceAssets";
+import { AttachmentTypeBadge } from "./AttachmentTypeBadge";
+import { isHtmlMedia, AssistantMediaList } from "./AssistantMedia";
+import { UserText, UserEditBox, UserAttachmentView } from "./UserMessageParts";
+import { InlineAssetCards } from "./InlineAssetCards";
 
 export type { ShareRequest, ShareResult };
 export { extractReferencedWorkspaceAssets };
@@ -494,244 +493,6 @@ function UserMessageActions({
   );
 }
 
-
-function InlineAssetCards({ assets }: { assets: WorkspaceAssetRef[] }) {
-  const t = useT();
-  const api = useMonoApi();
-  const activeSoulId = useStore((s) => s.activeSoulId);
-  const plugins = useStore((s) => s.plugins);
-  const openWorkspaceFilePreview = useStore((s) => s.openWorkspaceFilePreview);
-  const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
-  const toast = useStore((s) => s.toast);
-  const [downloadingPath, setDownloadingPath] = useState<string | null>(null);
-  const workspacePluginId = useMemo(
-    () => plugins.find((p) => /^(plugin-|mono-)?workspace$/.test(p.id))?.id ?? "workspace",
-    [plugins],
-  );
-
-  async function downloadAsset(asset: WorkspaceAssetRef) {
-    if (!isMockApi() && typeof api.workspaceFileUrl === "function") {
-      const a = document.createElement("a");
-      a.href = api.workspaceFileUrl(asset.path, {
-        soulId: activeSoulId ?? undefined,
-        pluginId: workspacePluginId,
-        download: true,
-      });
-      a.download = asset.name;
-      a.click();
-      return;
-    }
-    setDownloadingPath(asset.path);
-    try {
-      const data = await api.workspaceReadBinary(asset.path, activeSoulId ?? undefined, workspacePluginId);
-      const bytes = base64ToUint8Array(data.content_base64);
-      const blob = new Blob([bytes], { type: data.mime || asset.mime || "application/octet-stream" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = asset.name;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      toast("err", e instanceof Error ? e.message : t.errorGeneric);
-    } finally {
-      setDownloadingPath((cur) => (cur === asset.path ? null : cur));
-    }
-  }
-
-  return (
-    <div className="mt-2.5 flex flex-wrap gap-2" data-testid="inline-asset-cards">
-      {assets.map((asset) => {
-        const parentDir = asset.path.includes("/") ? asset.path.slice(0, asset.path.lastIndexOf("/")) : "";
-        return (
-          <div
-            key={asset.path}
-            data-testid="inline-asset-card"
-            className="flex w-full min-w-0 max-w-full items-center gap-2.5 rounded-xl border border-border bg-surface2/60 px-3 py-2 sm:w-auto sm:min-w-[280px] sm:flex-1 sm:max-w-sm"
-          >
-            <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-surface">
-              <AssetIcon name={asset.name} mime={asset.mime} />
-            </div>
-            <div className="min-w-0 flex-1 basis-0">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <span className="min-w-0 flex-1 truncate text-xs font-semibold text-fg" title={asset.path}>
-                  {asset.name}
-                </span>
-                <span className="shrink-0 rounded bg-surface px-1.5 py-px font-mono text-[10px] font-medium text-mutedfg">
-                  {asset.ext}
-                </span>
-              </div>
-              {parentDir || asset.sizeBytes != null ? (
-                <p className="truncate text-[11px] text-mutedfg">
-                  {parentDir}
-                  {parentDir && asset.sizeBytes != null ? " · " : ""}
-                  {asset.sizeBytes != null ? formatBytes(asset.sizeBytes) : ""}
-                </p>
-              ) : null}
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                aria-label={`${t.preview}: ${asset.name}`}
-                onClick={() => openWorkspaceFilePreview({ path: asset.path, name: asset.name, mime: asset.mime })}
-              >
-                <Eye className="size-3" aria-hidden="true" />
-                <span className="hidden sm:inline">{t.preview}</span>
-              </Button>
-              {INLINE_PREVIEWABLE_ASSET_EXTS.has(asset.ext) ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  data-testid="inline-artifact-preview-btn"
-                  onClick={() => {
-                    if (asset.inlineContent) {
-                      const kind = asset.ext === "MMD" || asset.ext === "MERMAID" ? "mermaid" : "html";
-                      void createArtifactFromCode(asset.inlineContent, kind, asset.name, { open: true, origin: "manual" });
-                    } else {
-                      openWorkspaceFilePreview({ path: asset.path, name: asset.name, mime: asset.mime });
-                    }
-                  }}
-                >
-                  <FolderOpen className="size-3" aria-hidden="true" />
-                  <span className="hidden sm:inline">{t.openInArtifacts}</span>
-                </Button>
-              ) : null}
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={downloadingPath === asset.path}
-                aria-label={`${t.download}: ${asset.name}`}
-                onClick={() => void downloadAsset(asset)}
-              >
-                {downloadingPath === asset.path ? (
-                  <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Download className="size-3" aria-hidden="true" />
-                )}
-                <span className="hidden sm:inline">{t.download}</span>
-              </Button>
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-const UserText: FC<TextMessagePartProps> = ({ text }) => (
-  <span className="whitespace-pre-wrap break-words">{extractAttachmentMarkers(text).text}</span>
-);
-
-function UserEditBox({ initial, onCancel, onSend }: { initial: string; onCancel: () => void; onSend: (text: string) => void }) {
-  const t = useT();
-  const [value, setValue] = useState(initial);
-  const ref = useRef<HTMLTextAreaElement | null>(null);
-  useEffect(() => { ref.current?.focus(); }, []);
-  const submit = () => { if (value.trim()) onSend(value.trim()); };
-  return (
-    <div className="w-full min-w-[min(100%,18rem)] rounded-3xl border border-border bg-surface2 p-3" data-testid="user-edit-box">
-      <textarea
-        ref={ref}
-        value={value}
-        rows={Math.min(8, Math.max(2, value.split("\n").length))}
-        aria-label={t.editMessage}
-        onChange={(e) => setValue(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); }
-          else if (e.key === "Escape") { e.preventDefault(); onCancel(); }
-        }}
-        className="w-full resize-none rounded-lg bg-transparent text-[15px] leading-relaxed text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      />
-      <div className="mt-2 flex justify-end gap-2">
-        <Button type="button" size="sm" variant="outline" onClick={onCancel}>{t.cancel}</Button>
-        <Button type="button" size="sm" disabled={!value.trim()} onClick={submit}>{t.send}</Button>
-      </div>
-    </div>
-  );
-}
-
-function UserAttachmentView({ att }: { att: AttachmentInfo }) {
-  const api = useMonoApi();
-  const t = useT();
-  const [failed, setFailed] = useState(false);
-  const [open, setOpen] = useState(false);
-  const resolvedHandle = att.handle || (att as { id?: string }).id || "";
-  const src = att.url ?? (resolvedHandle ? api.attachmentUrl(resolvedHandle) : "");
-  const label = att.filename || resolvedHandle;
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open]);
-  if (att.kind === "file" || failed) {
-    const meta = classifyAttachmentMeta(label, att.mime_type);
-    return (
-      <a
-        href={src}
-        download={att.filename || undefined}
-        data-testid="user-attachment-file"
-        className="inline-flex min-w-[220px] max-w-xs items-center gap-2.5 rounded-xl border border-border bg-surface2 px-3 py-2.5 text-left transition-colors hover:bg-surface"
-      >
-        <AttachmentTypeBadge filename={label} mimeType={att.mime_type} />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-xs font-medium text-fg">{label}</span>
-          <span className="block truncate text-[11px] text-mutedfg">{meta.typeLabel}</span>
-        </span>
-        <Download className="size-3.5 shrink-0 text-mutedfg" aria-hidden="true" />
-      </a>
-    );
-  }
-  return (
-    <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        aria-label={label}
-        className="block size-24 overflow-hidden rounded-xl border border-border p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <img
-          src={src}
-          alt={label}
-          data-testid="user-attachment-image"
-          onError={() => setFailed(true)}
-          className="block size-24 cursor-zoom-in object-cover"
-        />
-      </button>
-      {open ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={label}
-          data-testid="attachment-lightbox"
-          className="fixed inset-0 z-[100] flex items-center justify-center p-4"
-        >
-          <button
-            type="button"
-            aria-label="Close"
-            onClick={() => setOpen(false)}
-            className="fixed inset-0 cursor-default bg-black/70"
-          />
-          <div className="relative z-10 flex max-h-full max-w-full flex-col items-center gap-3">
-            <img src={src} alt={label} className="max-h-[80vh] max-w-full rounded-xl object-contain" />
-            <div className="flex gap-2">
-              <a href={src} download={att.filename || undefined} className="inline-flex items-center gap-1.5 rounded-full bg-surface px-3 py-1.5 text-xs text-fg">
-                <Download className="size-3.5" aria-hidden="true" /> {t.download ?? "Download"}
-              </a>
-              <button type="button" aria-label="Close" onClick={() => setOpen(false)} className="inline-flex items-center gap-1.5 rounded-full bg-surface px-3 py-1.5 text-xs text-fg">
-                <X className="size-3.5" aria-hidden="true" /> Close
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-    </>
-  );
-}
 
 /** Concise error-card title: what happened and whether the turn's progress is kept (U16). */
 function errorCardTitle(raw: UiMessage, hasRenderedText: boolean, t: Dictionary): string {
