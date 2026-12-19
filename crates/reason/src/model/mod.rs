@@ -735,6 +735,106 @@ impl RetryBudget {
     }
 }
 
+/// A request the retry loop of a blocking HTTP dialect gave up on: what to report, with the
+/// latency measured when it gave up.
+pub(crate) struct SendFailure {
+    pub(crate) class: ProviderFailureClass,
+    pub(crate) status: Option<u16>,
+    pub(crate) latency_ms: u64,
+    pub(crate) detail: String,
+}
+
+/// Sends a blocking HTTP model request until it gets a response worth returning, retrying
+/// transport errors, retryable HTTP statuses and failed body reads within `retry`. `build`
+/// makes the request for the remaining budget. When `streaming` is set and the server answers
+/// with `text/event-stream`, `fold_stream` reads the body and reports whether any text was
+/// already emitted (a read error after emitted text is not retried).
+pub(crate) fn send_with_retries(
+    start: std::time::Instant,
+    mut retry: RetryBudget,
+    streaming: bool,
+    mut build: impl FnMut(std::time::Duration) -> reqwest::blocking::RequestBuilder,
+    mut fold_stream: impl FnMut(reqwest::blocking::Response) -> (bool, Result<String, (bool, String)>),
+) -> Result<(reqwest::StatusCode, String), SendFailure> {
+    let failure = |class, status, detail: &str| SendFailure {
+        class,
+        status,
+        latency_ms: start.elapsed().as_millis() as u64,
+        detail: detail.to_owned(),
+    };
+    loop {
+        let remaining = retry.remaining();
+        if remaining.is_zero() {
+            let detail = "model request timeout budget exhausted";
+            return Err(failure(ProviderFailureClass::Timeout, None, detail));
+        }
+        match build(remaining).send() {
+            Ok(resp) => {
+                let status = resp.status();
+                let retry_after_ms = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| parse_retry_after_ms(s, std::time::SystemTime::now()));
+                let is_event_stream = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
+                let (emitted_text, body_result) =
+                    if streaming && status.is_success() && is_event_stream {
+                        fold_stream(resp)
+                    } else {
+                        (
+                            false,
+                            resp.text()
+                                .map_err(|err| (err.is_timeout(), err.to_string())),
+                        )
+                    };
+                match body_result {
+                    Ok(body) => {
+                        if !status.is_success()
+                            && is_retryable_http_status(status.as_u16())
+                            && retry.wait_for_retry(retry_after_ms)
+                        {
+                            continue;
+                        }
+                        return Ok((status, body));
+                    }
+                    Err((timed_out, detail)) => {
+                        let ra = if !status.is_success() {
+                            retry_after_ms
+                        } else {
+                            None
+                        };
+                        if !emitted_text && retry.wait_for_retry(ra) {
+                            continue;
+                        }
+                        let class = if timed_out {
+                            ProviderFailureClass::Timeout
+                        } else {
+                            ProviderFailureClass::Server
+                        };
+                        return Err(failure(class, Some(status.as_u16()), &detail));
+                    }
+                }
+            }
+            Err(err) => {
+                if is_retryable_transport_error(&err) && retry.wait_for_retry(None) {
+                    continue;
+                }
+                let class = if err.is_timeout() {
+                    ProviderFailureClass::Timeout
+                } else {
+                    ProviderFailureClass::Server
+                };
+                let status = err.status().map(|s| s.as_u16());
+                return Err(failure(class, status, &err.to_string()));
+            }
+        }
+    }
+}
+
 /// Borrowed native tool call representation shared across provider adapters.
 pub(crate) struct NativeToolCallInput<'a> {
     pub name: &'a str,
