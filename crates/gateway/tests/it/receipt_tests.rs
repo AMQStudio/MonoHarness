@@ -1,14 +1,12 @@
 //! A refusal recorded by the core consumes its action id, so the next action's terminal
 //! receipt is not a duplicate (`duplicate terminal receipt for action 'act-N'`).
 
+use crate::fixtures::{runtime_options, start_runtime};
 use std::sync::Arc;
 use std::time::Duration;
 
-use monoharness_core::{CoreConfig, EventDetail, MemStore, NoopDoors};
-use monoharness_gateway::{
-    CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayRuntime, GatewaySeams,
-    VirtualClock,
-};
+use monoharness_core::{EventDetail, NoopDoors};
+use monoharness_gateway::{DiagnosticSink, GatewayConfig, GatewayOptions, VirtualClock};
 use monoharness_protocol::{
     ActorId, Audience, OpaquePayload, Percept, PlaceId, ReceiptOutcome, Time,
 };
@@ -57,29 +55,25 @@ async fn a_refused_action_does_not_make_the_next_receipt_a_duplicate() {
     cfg.runtime.burst_debounce_ms = 0;
     let secrets = ProviderSecrets::default();
     let diagnostics = DiagnosticSink::new(&secrets);
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         NoopDoors,
         GatewayOptions {
-            clock: Arc::new(VirtualClock::new(Time::from_millis(2_000_000))),
-            provider: Some(Arc::new(ScriptedModelProvider::from_replies([
-                // Turn 1 uses a capability nobody disclosed (the core refuses it itself) ...
-                ScriptedReply::text(reply("not.disclosed")),
-                // ... turn 2 speaks normally.
-                ScriptedReply::text(reply("chat.speak")),
-            ]))),
             diagnostics: diagnostics.clone(),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
+            ..runtime_options(
+                &secrets,
+                Arc::new(VirtualClock::new(Time::from_millis(2_000_000))),
+                Some(Arc::new(ScriptedModelProvider::from_replies([
+                    // Turn 1 uses a capability nobody disclosed (the core refuses it itself) ...
+                    ScriptedReply::text(reply("not.disclosed")),
+                    // ... turn 2 speaks normally.
+                    ScriptedReply::text(reply("chat.speak")),
+                ]))),
+            )
         },
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
     let (body_task, ctrl) = spawn_ndjson_mock_body(
         &handle,

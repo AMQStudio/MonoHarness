@@ -3,6 +3,7 @@
 //! with their own doors, unknown souls and foreign task ids must not leak,
 //! unregistered-soul turns refuse before enqueue, registry survives restart.
 
+use crate::fixtures::runtime_options;
 use std::sync::Arc;
 
 use monoharness_core::{CoreConfig, EventRecord, Input, MemStore, NoopDoors, Store};
@@ -10,10 +11,9 @@ use monoharness_gateway::governance::{
     build_valve_config, build_valve_snapshot, pending_approvals_with_router,
 };
 use monoharness_gateway::{
-    BodyTransportConfig, Clock, CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions,
-    GatewayOwner, GatewayRuntime, GatewaySeams, OwnerMode, OwnerParams, PersonMappingConfig,
-    PluginConfig, PluginEnvContext, PluginKind, PluginSupervisor, RestartPolicy, RunLog,
-    SystemClock,
+    BodyTransportConfig, Clock, GatewayConfig, GatewayOptions, GatewayOwner, GatewayRuntime,
+    OwnerMode, OwnerParams, PersonMappingConfig, PluginConfig, PluginEnvContext, PluginKind,
+    PluginSupervisor, RestartPolicy, RunLog, SystemClock,
 };
 use monoharness_protocol::{
     Action, ActionId, ActorId, ApprovalResolveParams, Audience, BodyId, CURRENT_PROTOCOL_VERSION,
@@ -162,13 +162,8 @@ async fn start_owner_with_doors<D: monoharness_gateway::DoorController + 'static
         core_cfg,
         doors,
         GatewayOptions {
-            clock: Arc::clone(&clock),
-            provider: Some(provider),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
             plugin_secrets_path: secrets_path,
-            plugin_config_dir: None,
+            ..runtime_options(&secrets, Arc::clone(&clock), Some(provider))
         },
     )
     .await

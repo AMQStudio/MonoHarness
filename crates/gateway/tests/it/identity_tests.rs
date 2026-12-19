@@ -1,10 +1,11 @@
+use crate::fixtures::runtime_options;
 use std::collections::BTreeMap;
 
 use monoharness_gateway::{
-    ConfigError, CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayRuntime,
-    GatewaySeams, HEURISTIC_MERGE_ENABLED, HEURISTIC_MERGE_THRESHOLD_MU, IdentityError,
-    IdentityResolver, IdentitySeam, OWNER_ESCALATION_GUARD, PersonAccountConfig,
-    PersonMappingConfig, VirtualClock, canonical_kappa, derive_per_actor_id, parse_config_str,
+    ConfigError, GatewayConfig, GatewayOptions, GatewayRuntime, GatewaySeams,
+    HEURISTIC_MERGE_ENABLED, HEURISTIC_MERGE_THRESHOLD_MU, IdentityError, IdentityResolver,
+    IdentitySeam, OWNER_ESCALATION_GUARD, PersonAccountConfig, PersonMappingConfig, VirtualClock,
+    canonical_kappa, derive_per_actor_id, parse_config_str,
 };
 use monoharness_protocol::{
     ActorId, Audience, BodyDiscoverParams, BodyDiscoverResult, BodyId, CURRENT_PROTOCOL_VERSION,
@@ -360,13 +361,12 @@ async fn gateway_waist2_percept_emit_resolves_canonical_kappa_actors() {
         monoharness_core::CoreConfig::default(),
         monoharness_core::NoopDoors,
         GatewayOptions {
-            clock: clock.clone(),
-            provider: Some(std::sync::Arc::new(ScriptedModelProvider::new())),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
             seams,
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
+            ..runtime_options(
+                &secrets,
+                clock.clone(),
+                Some(std::sync::Arc::new(ScriptedModelProvider::new())),
+            )
         },
     )
     .await
@@ -644,13 +644,8 @@ async fn linked_person_memory_crosses_whatsapp_to_telegram_and_stays_hidden_from
         monoharness_core::CoreConfig::default(),
         monoharness_core::NoopDoors,
         GatewayOptions {
-            clock: clock.clone(),
-            provider: Some(provider),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
             seams,
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
+            ..runtime_options(&secrets, clock.clone(), Some(provider))
         },
     )
     .await
@@ -1001,13 +996,8 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
         monoharness_core::CoreConfig::default(),
         monoharness_core::NoopDoors,
         GatewayOptions {
-            clock: clock.clone(),
-            provider: Some(provider),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
             seams,
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
+            ..runtime_options(&secrets, clock.clone(), Some(provider))
         },
     )
     .await
@@ -1292,15 +1282,11 @@ async fn live_links_initiate_verify_and_unlink_update_inbound_percept_resolution
         || Ok(monoharness_core::MemStore::new()),
         monoharness_core::CoreConfig::default(),
         monoharness_core::NoopDoors,
-        GatewayOptions {
-            clock: clock.clone(),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(
+            &secrets,
+            clock.clone(),
+            Some(Arc::new(ScriptedModelProvider::new())),
+        ),
     )
     .await
     .expect("start gateway");

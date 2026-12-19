@@ -2,13 +2,14 @@
 //! deterministic delegation completion, instructions wiring, multimodal
 //! attachment pass-through, and owner chat place/history helpers.
 
+use crate::fixtures::runtime_options;
 use std::sync::Arc;
 
 use monoharness_core::{CoreConfig, MemStore, NoopDoors};
 use monoharness_gateway::{
-    CueRecorder, DiagnosticSink, GatewayConfig, GatewayOptions, GatewayOwner, GatewayRuntime,
-    GatewaySeams, OwnerMode, OwnerParams, PersonMappingConfig, PluginEnvContext, PluginSupervisor,
-    RestartPolicy, RunLog, SystemClock, open_attachment_seam,
+    GatewayConfig, GatewayOptions, GatewayOwner, GatewayRuntime, GatewaySeams, OwnerMode,
+    OwnerParams, PersonMappingConfig, PluginEnvContext, PluginSupervisor, RestartPolicy, RunLog,
+    SystemClock, open_attachment_seam,
 };
 use monoharness_protocol::ActorId;
 use monoharness_reason::{
@@ -196,16 +197,11 @@ async fn boot(
         core_cfg,
         NoopDoors,
         GatewayOptions {
-            clock,
-            provider: Some(provider),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
             seams: GatewaySeams {
                 attachments: Some(attachments),
                 ..GatewaySeams::default()
             },
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
+            ..runtime_options(&secrets, clock, Some(provider))
         },
     )
     .await
