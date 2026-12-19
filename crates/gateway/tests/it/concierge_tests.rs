@@ -1139,6 +1139,35 @@ async fn config_set_safe_live_restart_required_validation_bounds_and_secret_refu
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn role_deletion_checks_the_assignment_just_saved_by_people_manage() {
+    let cfg = GatewayConfig {
+        rbac: Some(build_rbac_with_guest_and_admin(&[])),
+        ..GatewayConfig::default()
+    };
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+    let (outcome, _, _) = h
+        .run_owner_concierge_turn_approved(
+            CAP_PEOPLE_MANAGE,
+            &json!({"action":"upsert_person","actor_id":"per_bob","name":"Bob","roles":["admin"]}),
+            "assign admin to Bob",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done);
+
+    let (outcome, code, detail) = h
+        .run_owner_concierge_turn_approved(
+            CAP_RBAC_MANAGE,
+            &json!({"action":"delete_role","role":"admin"}),
+            "delete the assigned admin role",
+        )
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Refused);
+    assert_eq!(code.as_deref(), Some("ROLE_REFERENCED"));
+    assert_eq!(detail["referenced_by"], json!(["per_bob"]));
+    h.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settlement() {
     let mut cfg = GatewayConfig::default();
     cfg.valve.guest_access = true;
