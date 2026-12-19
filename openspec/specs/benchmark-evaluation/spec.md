@@ -4,7 +4,7 @@
 
 Turns verified external datasets into `VisibleScope`-valid MonoHarness behavioral runs or `reason`
 embedder probes, guards `--live` runs with preflight budgets, and scores them by aligned official
-protocols (`research/findings/2026-11-17-run-3.md`, `R-52`–`R-54`) into a one-row-per-dataset
+protocols (`R-52`–`R-54`) into a one-row-per-dataset
 scorecard with contamination metadata.
 
 ## Requirements

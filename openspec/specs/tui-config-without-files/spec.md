@@ -15,7 +15,7 @@ Every key read from `monoharness.toml`, `tui.toml`, `secrets.toml` and `plugins/
 
 #### Scenario: New schema descriptor appears automatically in `/settings`
 - **WHEN** a new editable `SettingDescriptor` is registered in `config.schema`
-- **THEN** `/settings` renders a row and matching typed editor for that descriptor without requiring hand-coded row boilerplate in `crates/tui`.
+- **THEN** `/settings` renders a row and matching typed editor for that descriptor without requiring hand-coded row boilerplate in `monoharness-tui`.
 
 ### Requirement: Typed Field Editors
 Settings SHALL edit enums with a searchable selector, numbers with a range check, secrets with a masked editor that reveals on `Ctrl+R`, lists with add/edit/delete/reorder, maps with key/value rows, and paths with an exists check.

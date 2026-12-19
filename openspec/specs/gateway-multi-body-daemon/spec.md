@@ -29,7 +29,7 @@ Defines the long-lived multi-body Gateway daemon, dynamic place ownership anti-h
 - **THEN** the returned outcomes contain `Err` for the invalid entry and `Ok(body_id)` for the valid sibling, a `Warn` diagnostic is recorded on `"gateway.body"`, and the valid body remains connected and operational
 
 ### Requirement: Long-lived monoharness serve daemon and modular CLI commands
-The CLI SHALL organize subcommand handlers under `crates/cli/src/commands/` and SHALL provide a `monoharness serve` subcommand that starts `GatewayRuntime`, connects all configured `[[bodies]]` via `GatewayHandle::connect_configured_bodies`, runs until `SIGINT`/`SIGTERM`, and shuts down cleanly.
+The CLI SHALL organize subcommand handlers under `commands` in `monoharness-cli` and SHALL provide a `monoharness serve` subcommand that starts `GatewayRuntime`, connects all configured `[[bodies]]` via `GatewayHandle::connect_configured_bodies`, runs until `SIGINT`/`SIGTERM`, and shuts down cleanly.
 
 #### Scenario: monoharness serve runs configured bodies until shutdown
 - **WHEN** `monoharness serve` starts with a valid configuration containing `[[bodies]]`
@@ -43,7 +43,7 @@ The TypeScript (`sdk/typescript`), Python (`sdk/python`), and Rust (`sdk/rust`) 
 - **THEN** it completes `body/discover`, sends `percept/emit` requests awaiting correlated JSON-RPC responses, and handles inbound `action/execute` requests concurrently
 
 ### Requirement: Gateway Async Queues Enforce Bounded Backpressure and Avoid Poison Panics
-Gateway outbound, control, usage, telemetry/UI fan-out, and adapter stdio pipelines SHALL use bounded channels with non-blocking `try_send` saturation diagnostics (never blocking inside locks or bidirectional stdio reader loops), and runtime locks in `crates/gateway` SHALL recover from poison with diagnostics instead of panicking via `.expect(...)`.
+Gateway outbound, control, usage, telemetry/UI fan-out, and adapter stdio pipelines SHALL use bounded channels with non-blocking `try_send` saturation diagnostics (never blocking inside locks or bidirectional stdio reader loops), and runtime locks in `monoharness-gateway` SHALL recover from poison with diagnostics instead of panicking via `.expect(...)`.
 
 #### Scenario: Slow plugin stdout consumer triggers non-blocking bounded backpressure instead of OOM or deadlock
 - **WHEN** a plugin stops reading stdin while the gateway dispatches actions or replies on the bidirectional stdio pipe
@@ -63,7 +63,7 @@ Gateway SHALL build prompt-rendering metadata (`place_labels`, active model/effo
 
 #### Scenario: Custom adapter display name propagates to prompt without hardcoded Gateway platform tables
 - **WHEN** a custom body `body-matrix` declares `_meta.display_name = "Matrix"` (or `plugins.matrix.display_name`) and owns `mx:dm:1`
-- **THEN** Gateway passes the data-driven label `"Matrix"` for `mx:dm:1` into prompt rendering without requiring any hardcoded `"mx"` branch in `crates/gateway`
+- **THEN** Gateway passes the data-driven label `"Matrix"` for `mx:dm:1` into prompt rendering without requiring any hardcoded `"mx"` branch in `monoharness-gateway`
 
 #### Scenario: Non-owner wake omits owner-only runtime topology and budget internals
 - **WHEN** a `guest` or `member` triggers a reasoning wake

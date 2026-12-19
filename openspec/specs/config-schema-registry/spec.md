@@ -7,7 +7,7 @@ Defines a declarative single-source-of-truth configuration schema registry (`con
 ## Requirements
 
 ### Requirement: Declarative Single-Source-of-Truth Configuration Schema
-`crates/gateway` SHALL maintain a declarative registry of `SettingDescriptor` entries covering every configuration key parsed from `monoharness.toml` and `secrets.toml` (or listing non-UI exclusions with reasons). Each descriptor SHALL carry `key`, `label`, plain-language `description`, `section`, typed `kind`, `tier` (`Primary`/`Advanced`), `apply_mode` (`Live`/`RestartRequired`), and non-secret `default_value`, verified by a parser-coverage test.
+`monoharness-gateway` SHALL maintain a declarative registry of `SettingDescriptor` entries covering every configuration key parsed from `monoharness.toml` and `secrets.toml` (or listing non-UI exclusions with reasons). Each descriptor SHALL carry `key`, `label`, plain-language `description`, `section`, typed `kind`, `tier` (`Primary`/`Advanced`), `apply_mode` (`Live`/`RestartRequired`), and non-secret `default_value`, verified by a parser-coverage test.
 
 #### Scenario: New parser key without a schema descriptor fails coverage verification
 - **WHEN** a new key is added to `GatewayConfig` parsing without a matching `SettingDescriptor` or documented exclusion entry
@@ -32,14 +32,14 @@ The Gateway admin RPC surface SHALL expose `config.schema` alongside `config.get
 - **THEN** `ReloadReport.restart_required` includes that key, whereas modifying a `Live` key (such as `soul.language` or `valve.quiet_hours`) applies immediately with an empty `restart_required` list.
 
 ### Requirement: Unified Built-In Plugin Preset Registry
-`crates/gateway` SHALL expose a single canonical registry of built-in plugin presets (`id`, `label`, `description`, `kind`, `tier` [`Production` | `Experimental`], binary name, default arguments, dependencies, and secret/pairing hints) consumed by both `crates/cli` (`monoharness plugin`) and `crates/tui` (`/settings` -> Plugins) instead of independent per-crate preset tables.
+`monoharness-gateway` SHALL expose a single canonical registry of built-in plugin presets (`id`, `label`, `description`, `kind`, `tier` [`Production` | `Experimental`], binary name, default arguments, dependencies, and secret/pairing hints) consumed by both `monoharness-cli` (`monoharness plugin`) and `monoharness-tui` (`/settings` -> Plugins) instead of independent per-crate preset tables.
 
 #### Scenario: CLI and TUI report identical built-in plugin catalog
 - **WHEN** `monoharness plugin list --json` and TUI `/settings` -> Plugins enumerate built-in presets
 - **THEN** both source their entries from the single Gateway registry with identical IDs, kinds, tiers (`Production` for `telegram`, `whatsapp`, `web-search`, `workspace`, `pdf-reader`, `mcp-bridge`, `cli`; `Experimental` for `a2a-bridge`, `ros2-bridge`, `voice`), binary names, and default arguments.
 
 ### Requirement: Compile-Time Struct Reflection Auto-Discovery (`JsonSchema`)
-`crates/gateway` and `crates/tui` SHALL auto-discover `SettingDescriptor` entries (key, title/label, description, typed `SettingKind`, numeric bounds, enum options, defaults, `tier`, `apply_mode`, and `security_sensitive`) directly by walking `schemars::JsonSchema` generated from `GatewayConfig` and `TuiPreferences` structs, and SHALL read and diff non-secret config values generically by dotted key path over serialized config JSON without per-key match tables.
+`monoharness-gateway` and `monoharness-tui` SHALL auto-discover `SettingDescriptor` entries (key, title/label, description, typed `SettingKind`, numeric bounds, enum options, defaults, `tier`, `apply_mode`, and `security_sensitive`) directly by walking `schemars::JsonSchema` generated from `GatewayConfig` and `TuiPreferences` structs, and SHALL read and diff non-secret config values generically by dotted key path over serialized config JSON without per-key match tables.
 
 #### Scenario: Adding a new field to a `JsonSchema` config struct auto-discovers it
 - **WHEN** a new typed field with doc comments is added to a `#[derive(Serialize, JsonSchema)]` configuration struct walked by `descriptors_from_json_schema`

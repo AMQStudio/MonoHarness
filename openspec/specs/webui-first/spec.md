@@ -7,7 +7,7 @@ Defines the WebUI-first single-binary contract (loopback serving, boot-token ses
 ## Requirements
 
 ### Requirement: WebUI-first single-binary serving on loopback
-The `crates/web` server SHALL bind Axum HTTP/SSE only on `127.0.0.1`, serve the embedded Vite React SPA from `web/dist/` from the same binary as the Gateway, and expose the typed `GatewayOwner` surface to the SPA. It SHALL NOT bind wildcard addresses or require a separate backend process.
+The `monoharness-web` server SHALL bind Axum HTTP/SSE only on `127.0.0.1`, serve the embedded Vite React SPA from `web/dist/` from the same binary as the Gateway, and expose the typed `GatewayOwner` surface to the SPA. It SHALL NOT bind wildcard addresses or require a separate backend process.
 
 #### Scenario: Loopback-only single-binary boot
 - **WHEN** the binary starts the WebUI server
@@ -36,11 +36,11 @@ HTTP responses SHALL never echo secret values (secret writes return success flag
 - **THEN** it renders in a sandboxed iframe that cannot read the session cookie or call authenticated APIs
 
 ### Requirement: TUI freeze policy
-`crates/tui` SHALL receive no new features under WebUI-first; it SHALL remain compiling and passing CI as the explicit `monoharness tui` fallback surface.
+`monoharness-tui` SHALL receive no new features under WebUI-first; it SHALL remain compiling and passing CI as the explicit `monoharness tui` fallback surface.
 
 #### Scenario: Frozen TUI stays green as fallback
 - **WHEN** CI builds the workspace
-- **THEN** `crates/tui` compiles and its tests pass unchanged, with new human-surface work landing in `crates/web` instead
+- **THEN** `monoharness-tui` compiles and its tests pass unchanged, with new human-surface work landing in `monoharness-web` instead
 
 ### Requirement: Per-bot full config contract
 Per-soul config SHALL support `soul.instructions`, `plugins.<id>.{enabled,config}`, `rbac.{allow,deny}`, and `limits.{daily_token_budget,max_output_tokens,max_concurrent_turns}`. `souls.get`, `souls.list`, `souls.create`, and `souls.update` SHALL persist, return, and merge-patch these fields backward-compatibly. Field bounds: instructions ≤ 16,384 bytes with only `\n`/`\t` control chars allowed; secret-like keys inside plugin `config` reject the patch; limits are positive integers.
@@ -120,7 +120,7 @@ The WebUI SHALL persist one local owner (`web_auth.json`, mode `0600`, atomic wr
 - **THEN** wrong attempts are 401 until the budget trips 429, a correct login issues a fresh session, and the revoked cookie no longer authenticates
 
 ### Requirement: VS Code-style plugin UI contribution points
-Plugins SHALL declare optional UI surface in a manifest `[ui]` table: `sidebar_views`, `right_panels`, `status_bar`, `settings_sections`, `commands` — unique ids, relative non-traversing `entry` paths (validated in `crates/gateway`). Contributions SHALL list across enabled plugins; assets SHALL stay confined to the plugin `ui/` root (`nosniff` + CSP); `invoke` SHALL refuse undeclared capabilities, apply RBAC, and surface pending Valve approvals.
+Plugins SHALL declare optional UI surface in a manifest `[ui]` table: `sidebar_views`, `right_panels`, `status_bar`, `settings_sections`, `commands` — unique ids, relative non-traversing `entry` paths (validated in `monoharness-gateway`). Contributions SHALL list across enabled plugins; assets SHALL stay confined to the plugin `ui/` root (`nosniff` + CSP); `invoke` SHALL refuse undeclared capabilities, apply RBAC, and surface pending Valve approvals.
 
 #### Scenario: Contributions listed and assets confined
 - **WHEN** an enabled plugin declares a sidebar view and the UI fetches its entry and a `../` traversal attempt

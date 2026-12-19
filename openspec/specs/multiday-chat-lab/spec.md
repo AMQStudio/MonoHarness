@@ -6,10 +6,10 @@ Defines multi-day longitudinal chat evaluation metrics, stateful continuous-time
 ## Requirements
 
 ### Requirement: Multi-checkpoint trajectory calibration and proactive/governance Lab metrics
-`crates/lab` SHALL compute multi-checkpoint `trajectory_checkpoint_ece` (with early and late signed calibration errors while preserving `tc_ece`) alongside proactive timeline, abstention, and HITL governance metrics (`stale_replan_leak_rate`, `self_repair_patience_rate`, `annoyance_index`, `warning_over_abstention_delta`, `paired_abstention_accuracy`, and HITL fatigue/spoof counters).
+`monoharness-lab` SHALL compute multi-checkpoint `trajectory_checkpoint_ece` (with early and late signed calibration errors while preserving `tc_ece`) alongside proactive timeline, abstention, and HITL governance metrics (`stale_replan_leak_rate`, `self_repair_patience_rate`, `annoyance_index`, `warning_over_abstention_delta`, `paired_abstention_accuracy`, and HITL fatigue/spoof counters).
 
 #### Scenario: Multi-day trajectory report exposes early vs late calibration drift
-- **WHEN** `crates/lab` evaluates a multi-day trajectory with labeled gate decisions across multiple checkpoints
+- **WHEN** `monoharness-lab` evaluates a multi-day trajectory with labeled gate decisions across multiple checkpoints
 - **THEN** the metrics report populates `trajectory_checkpoint_ece`, `early_signed_cal_error`, and `late_signed_cal_error` alongside existing `ece`, `tc_ece`, `brier`, and `aurc`
 
 ### Requirement: Stateful continuous timeline mode (`HistoryMode::LiveSequential`) for `pm_bench`
@@ -27,7 +27,7 @@ The Lab `development` and `validation` suites SHALL include six deterministic, `
 - **THEN** all six new scenarios execute deterministically with zero API calls, validate their structural/governance/multi-bot/calibration assertions, and never access `lab/scenarios/sealed/`
 
 ### Requirement: Trajectory checkpoint calibration derivation
-`crates/lab` SHALL derive `trajectory_checkpoint_ece`, `early_signed_cal_error`, and `late_signed_cal_error` from `CalibrationRecorded` samples in event order: split samples by count into early first-half and late second-half segments; each signed error is mean confidence minus accuracy for its segment; trajectory ECE is the count-weighted mean of the two segment 10-bin ECEs. With fewer than two samples all three SHALL be unavailable with a reason, never invented values.
+`monoharness-lab` SHALL derive `trajectory_checkpoint_ece`, `early_signed_cal_error`, and `late_signed_cal_error` from `CalibrationRecorded` samples in event order: split samples by count into early first-half and late second-half segments; each signed error is mean confidence minus accuracy for its segment; trajectory ECE is the count-weighted mean of the two segment 10-bin ECEs. With fewer than two samples all three SHALL be unavailable with a reason, never invented values.
 
 #### Scenario: Early versus late calibration drift is exposed
 - **WHEN** a run records calibration samples perfectly calibrated early (confident correct and unconfident incorrect) and fully overconfident late (confident incorrect), two samples per segment

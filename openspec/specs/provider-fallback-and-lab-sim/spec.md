@@ -32,14 +32,14 @@ Non-transient failures (`ProviderFailureClass::Authentication`, `ProviderFailure
 - **THEN** Gateway does not retry or invoke fallback targets, leaves the primary circuit `Closed`, and returns the failure immediately
 
 ### Requirement: Pareto efficiency telemetry and dominance gating
-`crates/lab/src/pareto.rs` SHALL provide `ParetoEfficiencyMetrics` (`success_per_1k_tokens`, `success_per_usd`, `p50_latency_ms`, `p95_latency_ms`, `tool_calls_per_task`, `tool_retry_rate`), `compute_pareto_efficiency(...)`, and a Pareto dominance gating helper for candidate comparison across success rate, effective tokens, USD cost, and `p95` latency.
+`pareto` in `monoharness-lab` SHALL provide `ParetoEfficiencyMetrics` (`success_per_1k_tokens`, `success_per_usd`, `p50_latency_ms`, `p95_latency_ms`, `tool_calls_per_task`, `tool_retry_rate`), `compute_pareto_efficiency(...)`, and a Pareto dominance gating helper for candidate comparison across success rate, effective tokens, USD cost, and `p95` latency.
 
 #### Scenario: Efficiency telemetry computes ratios and dominance gating rejects dominated candidates
 - **WHEN** `compute_pareto_efficiency` is given task completion counts, token usage, cost, latencies, and tool call/retry counts
 - **THEN** it computes exact finite ratios (`0.0` when denominators are zero) and `p50`/`p95` percentiles, and dominance gating identifies candidates that are worse or equal on all objectives and strictly worse on at least one
 
 ### Requirement: Offline SIM ledger, negative-transfer detection, and CLI
-`crates/lab` SHALL implement an offline `SimLedger` (`SIM.json` preserving accepted and rejected attempts grouped by `root_cause`), `classify_model_condition` (`Universal` vs `ModelSpecific(model)`), and the `monoharness-lab sim <init|record|status|select-pareto|export>` CLI with zero paid API calls and `lab/scenarios/sealed/` path rejection.
+`monoharness-lab` SHALL implement an offline `SimLedger` (`SIM.json` preserving accepted and rejected attempts grouped by `root_cause`), `classify_model_condition` (`Universal` vs `ModelSpecific(model)`), and the `monoharness-lab sim <init|record|status|select-pareto|export>` CLI with zero paid API calls and `lab/scenarios/sealed/` path rejection.
 
 #### Scenario: Offline SIM ledger round-trips, classifies model condition, and executes CLI subcommands
 - **WHEN** a user runs `sim init`, `sim record`, `sim status`, `sim select-pareto`, and `sim export` against a local `SIM.json` path

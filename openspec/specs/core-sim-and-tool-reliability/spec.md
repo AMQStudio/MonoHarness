@@ -14,7 +14,7 @@ Defines Core's SIM-style SkillBook, hybrid skill retrieval, tool-output artifact
 - **THEN** they merge into a single `SimProblemEntry` retaining both negative carry-over and accepted fixes within bounded caps, and `SkillBook::forget` removes matching entries atomically
 
 ### Requirement: Language-Agnostic Hybrid SIM Retrieval and Prompt Injection
-`SkillBook::retrieve_relevant_sim_entries` SHALL rank entries permitted by `VisibleScope` using language-agnostic corpus BM25 IDF + cosine similarity RRF strictly post-`VisibleScope` (`Δ_NI = 0`). Retrieved SIM lessons (including negative carry-over warnings) SHALL be injected into `ContextPlan` and rendered cleanly in English in `crates/reason/src/render.rs`.
+`SkillBook::retrieve_relevant_sim_entries` SHALL rank entries permitted by `VisibleScope` using language-agnostic corpus BM25 IDF + cosine similarity RRF strictly post-`VisibleScope` (`Δ_NI = 0`). Retrieved SIM lessons (including negative carry-over warnings) SHALL be injected into `ContextPlan` and rendered cleanly in English in `render` in `monoharness-reason`.
 
 #### Scenario: Hybrid SIM retrieval respects VisibleScope without cross-audience leakage
 - **WHEN** `retrieve_relevant_sim_entries` runs for a `VisibleScope` over a `SkillBook` containing both visible and invisible-audience entries
