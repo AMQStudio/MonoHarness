@@ -44,7 +44,7 @@ export class MarkdownErrorBoundary extends Component<
   }
 }
 
-export function isSafeHref(href: string | undefined): boolean {
+function isSafeHref(href: string | undefined): boolean {
   if (!href) return false;
   const trimmed = href.trim().toLowerCase();
   if (trimmed.startsWith("javascript:") || trimmed.startsWith("vbscript:") || trimmed.startsWith("data:")) {

@@ -94,7 +94,7 @@ export function base64ToUint8Array(b64: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-export function uint8ArrayToUtf8(bytes: Uint8Array): string {
+function uint8ArrayToUtf8(bytes: Uint8Array): string {
   return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
 }
 

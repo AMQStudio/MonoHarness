@@ -15,10 +15,6 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
-export function timeOfDay(date = new Date()): number {
-  return date.getHours();
-}
-
 /** Platform shortcut hint for the mod key (`⌘` on Apple platforms, `Ctrl` elsewhere). */
 export function modHintCombo(platform?: string): string {
   const p =
@@ -35,7 +31,7 @@ export function modShiftHintCombo(platform?: string): string {
   return /Mac|iPhone|iPad/.test(p) ? "⌘⇧," : "Ctrl+Shift+,";
 }
 
-export const FULL_EFFORT_SCALE = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const FULL_EFFORT_SCALE = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const LEGACY_EFFORT_SCALE = ["low", "medium", "high"];
 
 /** True for a canonical effort value on the full ladder (preserved even when a model omits it). */
@@ -358,7 +354,7 @@ export function extractUsageResetLabel(raw: string | undefined | null): string |
  *   Artifacts Auto list.
  * - `artifact`: durable artifact delivered for the artifact pane.
  */
-export type MediaPresentation = "inline" | "artifact";
+type MediaPresentation = "inline" | "artifact";
 
 export function normalizeMediaPresentation(raw: string | undefined | null): MediaPresentation | undefined {
   if (raw === "inline") return "inline";
@@ -370,12 +366,8 @@ export function isArtifactPresentation(item: { presentation?: string | null }): 
   return normalizeMediaPresentation(item.presentation) === "artifact";
 }
 
-export function isInlinePresentation(item: { presentation?: string | null }): boolean {
-  return normalizeMediaPresentation(item.presentation) === "inline";
-}
-
 /** Minimal structural shape of a media delivery item for path/dedup helpers. */
-export interface MediaPathLike {
+interface MediaPathLike {
   path?: string;
   filename?: string;
   title?: string;

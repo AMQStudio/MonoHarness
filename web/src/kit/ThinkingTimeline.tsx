@@ -6,9 +6,8 @@ import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { api } from "../api/client";
 import type { PluginInfo, ToolCallInfo, TurnView, UiMessage } from "../api/types";
 import { useStore } from "../store";
-import { appendReasoningChunk, cn, formatElapsedShort } from "../lib/utils";
+import { cn, formatElapsedShort } from "../lib/utils";
 import { isTurnActive, statusLine, toolCallOf, type StatusLine } from "../lib/turnParts";
-export { appendReasoningChunk };
 import { Button } from "./ui/button";
 import { Popover } from "./ui/popover";
 

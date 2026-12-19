@@ -400,18 +400,6 @@ const ActionsCtx = createContext<Actions>({
   running: false,
 });
 
-/** Clean Markdown transcript of a chat (attachment markers stripped, pending/empty turns skipped). */
-export function buildChatMarkdown(messages: readonly UiMessage[], assistantName: string, userName: string): string {
-  const blocks: string[] = [];
-  for (const m of messages) {
-    if (m.pending) continue;
-    const body = m.role === "user" ? extractAttachmentMarkers(m.text ?? "").text : (m.text ?? "");
-    if (!body.trim()) continue;
-    blocks.push(`**${m.role === "user" ? userName : assistantName}:**\n${body.trim()}`);
-  }
-  return blocks.join("\n\n");
-}
-
 function UserMessageActions({
   text,
   onEdit,
@@ -517,7 +505,7 @@ function UserMessageActions({
   );
 }
 
-export interface WorkspaceAssetRef {
+interface WorkspaceAssetRef {
   path: string;
   name: string;
   ext: string;
@@ -1207,7 +1195,7 @@ function TurnQuestionCard({
 }
 
 /** Linear-time scan for `[attachment:<handle>]` markers (no regex, no backtracking). */
-export function extractAttachmentMarkers(text: string): { text: string; handles: string[] } {
+function extractAttachmentMarkers(text: string): { text: string; handles: string[] } {
   const OPEN = "[attachment:";
   const handles: string[] = [];
   let out = "";
@@ -3514,4 +3502,3 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   );
 }
 
-export { useT as useChatT };

@@ -126,7 +126,7 @@ function redactUrlPrefix(text: string, prefix: string, replacement: string): str
 }
 
 /** Redacts internal loopback service URLs and XML namespace URLs from tool display text. */
-export function sanitizeToolText(text: string): string {
+function sanitizeToolText(text: string): string {
   let out = text;
   for (const prefix of [
     "http://127.0.0.1",
@@ -342,7 +342,7 @@ function toolPartAttrs(tool: ToolCallInfo) {
   return { "data-part-id": `tool:${tool.id}`, "data-part-kind": "tool", "data-part-status": tool.status ?? "running" };
 }
 
-export function TurnToolActivity({ tool }: { tool: ToolCallInfo }) {
+function TurnToolActivity({ tool }: { tool: ToolCallInfo }) {
   const locale = useStore((s) => s.resolvedLocale);
   const plugins = useStore((s) => s.plugins);
   const t = DICTS[locale];
@@ -445,7 +445,7 @@ export function TurnTaskCard({ tasks, halted = false, pinned = false }: { tasks:
   );
 }
 
-export function TurnJobCard({ job }: { job: BgTaskInfo }) {
+function TurnJobCard({ job }: { job: BgTaskInfo }) {
   const t = DICTS[useStore((s) => s.resolvedLocale)];
   const status = job.exit_code && job.status === "exited" ? "failed" : job.status;
   return (

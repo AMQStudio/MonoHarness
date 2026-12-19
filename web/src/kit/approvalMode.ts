@@ -1,5 +1,5 @@
 export type ApprovalPreset = "yolo" | "auto" | "request" | "strict";
-export type ValvePresetPatch = { mode: string; pending_approval: boolean; chain_brake: boolean };
+type ValvePresetPatch = { mode: string; pending_approval: boolean; chain_brake: boolean };
 
 /**
  * The four UI presets compiled to the server's real `[valve]` section

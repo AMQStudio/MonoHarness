@@ -285,7 +285,7 @@ export function ProviderLogo({
   );
 }
 
-export interface SelectOption {
+interface SelectOption {
   value: string;
   label: string;
   sublabel?: string;
