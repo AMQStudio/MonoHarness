@@ -43,18 +43,18 @@ pub struct AppState {
     /// Hidden plugin UI contribution keys (`"<plugin>:<surface>:<id>"`)
     /// persisted to `web_plugin_ui.json`; applied at the contributions
     /// handler choke point so hidden menus never reach any surface.
-    pub plugin_ui_hidden: Arc<Mutex<Vec<String>>>,
+    pub(crate) plugin_ui_hidden: Arc<Mutex<Vec<String>>>,
     /// Scope-keyed attachment custody store (scope `web`).
-    pub attachments: Arc<Mutex<AttachmentStore>>,
+    pub(crate) attachments: Arc<Mutex<AttachmentStore>>,
     /// handle -> {filename, mime_type, size_bytes, kind} for web uploads.
-    pub attachment_meta: Arc<Mutex<BTreeMap<String, Value>>>,
+    pub(crate) attachment_meta: Arc<Mutex<BTreeMap<String, Value>>>,
     /// Backend-owned active turn registry for disconnect resilience and SSE re-attach.
     pub turns: Arc<turn_registry::ActiveTurnRegistry>,
     /// Open/recent structured user questions waiting on UI replies or dismissals.
     pub questions: Arc<working_context::PendingQuestionRegistry>,
     /// Approvals observed as expired or settled/unknown by the runtime so they
     /// are never re-surfaced by `GET /api/approvals`.
-    pub stale_approvals: Arc<Mutex<std::collections::HashSet<String>>>,
+    pub(crate) stale_approvals: Arc<Mutex<std::collections::HashSet<String>>>,
     /// Hosted-mode verifier material; `Some` only when the data dir carries
     /// an explicit `hosted_auth.json` with `"mode": "hosted"`.
     pub hosted: Option<Arc<HostedAuth>>,
