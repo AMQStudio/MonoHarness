@@ -26,6 +26,7 @@ Do not chase LOC with code-golf, removed features or less readable code. The own
 6. **MH-First:** the core, gateway and web stay generic. No provider- or plugin-specific code.
 7. **Sonar A/A/A:** no `new Promise(async…)`, no floating promises, `sort` always with a comparator, no ReDoS-prone regex, `useEffect` returns cleanup only, and every `message` listener checks `event.origin` AND `event.source`. Keep new duplication < 3%.
 9. **No speculative abstraction:** a new trait, interface, wrapper or generic needs at least 2 real callers today. One change must need one fix: if a PR makes a future change touch more places, it is rejected.
+11. **KISS and human-readable:** the simplest code that keeps behaviour; plain names that say what a thing is now. No history labels (`V1`, `V2`, `v4`, `Wave N`, "replacing X's 184-field…", "new_", "legacy_") in identifiers, comments or docs; the git history holds the past.
 10. **Flaky = stop:** if a test fails intermittently, don't retry it until it passes. Report it in the PR, and it gets fixed in a T-PR first.
 8. **Secrets:** never read, print or commit `.env`, `key.txt`, `AKUN-MONO.local.md`, `.parity-data/**` or API keys. Never read `lab/scenarios/sealed/`.
 
@@ -76,12 +77,13 @@ JS test suites run with `TZ=UTC`.
 | Implicit contracts | AI has to guess how components relate | R0 goldens, R3 typed responses, R12 module headers + shared enums |
 | Shared mutable state | Regressions hard to trace and reproduce | R11 single owner per piece of state |
 | Over-abstraction | Lots of code to trace through | R13 inline single-use abstractions + hard rule 9, R8 dead code |
+| Slop and stiff docs | Version labels and cross-links go stale, hard to read | R14 naming, D1–D3 docs, hard rule 11 |
 
 ## 6. Task list (in order)
 
 **Pre-condition (done by Claude Code before the first Duet PR):** deflake the suite so the gate is trustworthy. Make the real-clock vitest deterministic (`bug-regressions-109`, "Thinking · 5s" vs 6s, using fake timers or an injected clock), and find and stabilize the random Playwright `chat-scenarios` failures (wait on state instead of time, and remove scroll and animation races). Exit criterion: `ci-local.sh --full` passes 5 runs in a row with no retries. Duet must not start until this lands.
 
-R0 must land first. After it, R1–R9 are independent unless noted; R10 goes last among R1–R10; R11–R13 follow it. Each line gives the task, then its allowlist.
+R0 must land first. After it, R1–R9 are independent unless noted; R10 goes last among R1–R10; R11–R14 follow it. Each line gives the task, then its allowlist.
 
 | ID | Task | Allowlist (globs) |
 |---|---|---|
@@ -99,12 +101,13 @@ R0 must land first. After it, R1–R9 are independent unless noted; R10 goes las
 | R11 | Shared mutable state: list every `static`/`OnceLock`/`Lazy` holding mutable data, every `Arc<Mutex|RwLock<..>>` reachable from more than one module, and module-level `let` state in `web/src` (CodeGraph + `ast-grep`). For each one, give it a single owner that exposes methods (no raw lock handed out), or pass it explicitly. List before/after counts in the PR body. | one crate or `web/src` area per PR |
 | R12 | Implicit contracts: each crate's `lib.rs` and each `web/src` top-level module gets a short header stating what it owns, what it may call and its invariants. Turn stringly-typed contracts (event/kind names, error codes, part types) into enums or constants shared by both sides. | one crate or module per PR |
 | R13 | Over-abstraction: use CodeGraph to find traits with exactly one impl and no test double, wrapper fns or types that only forward to one callee, and generic params with a single instantiation. Inline them. No new abstraction may be added unless it has at least 2 real callers. | one crate or module per PR |
+| R14 | Naming/comment slop: remove version-history labels and narration from Rust and TS identifiers, doc comments and comments (≈300 hits of `V1`/`V2`/`v4`/`_v2`, "replacing…", "Wave N"). Describe what the thing does now. **Do not change strings that reach the wire, prompts, hashes, persisted data or goldens** (e.g. `monoharness.ctx.prefix.v1`, `guide.v2.*` template keys); list those in the PR body for a separate owner decision. | one crate or `web/src` area per PR |
 
 ### Test-refactor track (T-tasks): one change, one fix
 
 Goal, for code and tests alike: **when one thing changes, exactly one place needs fixing.** The R-tasks do that for production code (R1 one config parse point, R3 typed responses, R10 narrow interfaces). The T-tasks do it for tests.
 
-Rules: a T-PR changes tests only. Run the gate with `--tests`, which fails if any production line changes (Rust src files are compared above their `#[cfg(test)]` tail). The test-case count must not drop and the goldens stay untouched. An R-PR still never edits tests. Never mix the two in one PR. Order: **R0 → T1–T5 → R1–R10**, so the R-tasks run against robust tests.
+Rules: a T-PR changes tests only. Run the gate with `--tests`, which fails if any production line changes (Rust src files are compared above their `#[cfg(test)]` tail). The test-case count must not drop and the goldens stay untouched. An R-PR still never edits tests. Never mix the two in one PR. Order: **R0 → T1–T5 → R1–R14 → D1–D3**, so the R-tasks run against robust tests.
 
 | ID | Task | Allowlist |
 |---|---|---|
@@ -115,6 +118,18 @@ Rules: a T-PR changes tests only. Run the gate with `--tests`, which fails if an
 | T5 | e2e tapes and specs: generate tapes from one fixture builder instead of hand-edited JSON; specs share page objects. | `web/e2e/**` |
 
 Proof in each T-PR body, the **change-impact probe**: pick one representative change (rename one config key, add one field to one response, change one prop) and list how many test files it would force you to edit before the PR and after it. Target: 1–2 files. Revert the probe before pushing.
+
+### Docs track (D-tasks): plain, self-contained, KISS
+
+D-PRs change only `*.md` files (allowlist `**/*.md`, except `CHANGELOG.md` history and `openspec/changes/archive/**`). They run after the code they describe has settled (after R1–R14).
+
+| ID | Task |
+|---|---|
+| D1 | Rewrite `README.md` and `docs/*.md` in plain, human language: what it is, how to use it, what to watch out for. Drop hype, marketing adjectives, version-history labels ("Memory v4", "V2 Self-Guide") and long run-on bullets. Short sections, examples over adjectives. |
+| D2 | Decouple docs: each page stands on its own. Link only to other `docs/` pages or the docs index, never to `research/`, worktree files, findings or line numbers. Name code by module/command, not by file path or line. Remove links that just repeat what the target says. |
+| D3 | `openspec/specs/`: same cleanup for the living specs (archive stays untouched). |
+
+MonoDocs (`../MonoDocs`, docs.amqs.net, EN/ID) is a separate repo with its own web layout; it is synced by the owner/Claude after D1–D3 (post-refactor backlog item 8), not by Duet.
 
 Out of scope: `crates/lab` (experiment tooling; the `experiment-driven-harness` lab lane is merged only after the refactor), `openai.rs` removal and compat levels (done in `model-alias-provider-registry`), Radix migration (done in step 4), and any feature work.
 

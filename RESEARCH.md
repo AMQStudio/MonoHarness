@@ -2,7 +2,7 @@
 
 Every formula, safety mechanism, kernel principle, and protocol contract behind MonoHarness' **Core**, **Valve**, and **Gateway**: what each symbol means, its verified literature source, and where full ablation derivations live. [`ARCHITECTURE.md`](ARCHITECTURE.md) states *what* the architecture guarantees (strict invariants owned by the repository owner); this index summarizes *how* and *why* each subsystem operates so both human reviewers and coding agents stay synchronized.
 
-- **Full Research Compendia:** [`2026-11-15-run-1.md`](research/findings/2026-11-15-run-1.md) (`R-01`–`R-40` initial baseline + `R-28` citation audit) · [`2026-11-16-run-2.md`](research/findings/2026-11-16-run-2.md) (`A-01`–`A-16` spec audit & open-note resolutions + `R-29`–`R-50` full stack) · [`run-2-notes/`](research/findings/run-2-notes) (`15` detailed technical reports).
+- **Full Research Compendia** (raw notes live in `research/`, unlinked on purpose so they can be moved freely): `2026-11-15-run-1.md` (`R-01`–`R-40` initial baseline + `R-28` citation audit) · `2026-11-16-run-2.md` (`A-01`–`A-16` spec audit & open-note resolutions + `R-29`–`R-50` full stack) · `run-2-notes/` (`15` detailed technical reports).
 - **Active OpenSpec Changes:** [`core-and-lab`](openspec/changes/core-and-lab/design.md) (`22` Brain Map functions) · [`waist-valve-and-bodies`](openspec/changes/waist-valve-and-bodies/design.md) (`monoharness.body.v1`, Cedar Valve, Gateway, Conformance TCK).
 - **Source Tags:** `[PR]` peer-reviewed · `[PP]` preprint · `[IND]` industry specification, crate, standard, or regulation. Parameters in `code font` are calibratable prior defaults; **start values** sit in bounded ranges tuned deterministically in `monoharness-lab`.
 
@@ -192,9 +192,9 @@ Completed on a dedicated 4 vCPU / 8 GB VPS (`Rocky Linux 10.3`, rootless Podman)
 ## Key Sources Index (`[PR]` / `[PP]` / `[IND]`)
 
 Full verified citations (DOIs, arXiv IDs, URLs, crate versions, and license checks through November 2026) are cataloged in:
-- [`2026-11-15-run-1.md`](research/findings/2026-11-15-run-1.md) (Round-1 baseline citations + primary-source verification in `R-28`)
-- [`2026-11-16-run-2.md`](research/findings/2026-11-16-run-2.md#verified-bibliography-across-all-38-run-2-questions) (Consolidated Run-2 bibliography across `A-01`–`A-16` and `R-29`–`R-50`)
-- [`run-2-notes/`](research/findings/run-2-notes) (Detailed proofs, benchmark tables, and primary-source audits per topic)
+- `2026-11-15-run-1.md` (Round-1 baseline citations + primary-source verification in `R-28`)
+- `2026-11-16-run-2.md` (Consolidated Run-2 bibliography across `A-01`–`A-16` and `R-29`–`R-50`)
+- `run-2-notes/` (Detailed proofs, benchmark tables, and primary-source audits per topic)
 
 Core foundational anchors cited above:
 - **Cognitive & Memory:** Lieder & Griffiths (2020, `[PR]`); Laird, Lebiere & Rosenbloom (2017, `[PR]`); Sumers et al. (2024 CoALA, `[PR]`); Mashour et al. (2020, `[PR]`); Anderson & Schooler (1991, `[PR]`); Anderson (2007, `[PR]`); Petrov (2006, `[PR]`); Fisher, Houpt & Gunzelmann (2018, `[PR]`); Thompson & Spencer (1966, `[PR]`); Staddon & Higa (1996, `[PR]`); Rescorla & Wagner (1972, `[PR]`); Schultz, Dayan & Montague (1997, `[PR]`); Borkar (1997, `[PR]`); Dawid & Skene (1979, `[PR]`); Raykar et al. (2010, `[PR]`); Jøsang & Ismail (2002, `[PR]`); Sperber et al. (2010, `[PR]`); Nelson & Narens (1990, `[PR]`); Koriat & Goldsmith (1996, `[PR]`); Yonelinas (1994, 2002, `[PR]`); Johnson, Hashtroudi & Lindsay (1993, `[PR]`); Mitchell & Johnson (2009, `[PR]`); Brainerd & Reyna (2002, `[PR]`); Yassa & Stark (2011, `[PR]`); Cowan (2001, `[PR]`); Hanley & Lippman-Hand (1983, `[PR]`); Behrens et al. (2018, `[PR]`); Daw, Niv & Dayan (2005, `[PR]`); Kurzban et al. (2013, `[PR]`); Shenhav et al. (2013, `[PR]`); Agrawal et al. (2022, `[PR]`); Gottlieb et al. (2013, `[PR]`); Borbély (1982, `[PR]`); Menon & Uddin (2010, `[PR]`); Menon (2011, `[PR]`).
