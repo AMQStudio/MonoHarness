@@ -18,7 +18,7 @@ import { cn, dedupeMediaItems, displaySessionTitle, effortOptionsForModel, extra
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { selectIsPlaceStreaming, useStore, workspaceSurfaceAvailable } from "../store";
 import { isMockApi } from "../api/client";
-import type { Artifact, AttachmentInfo, MediaDeliveryItem, ToolCallInfo, TurnPart, TurnQuestionItem, UiMessage } from "../api/types";
+import type { Artifact, AttachmentInfo, MediaDeliveryItem, ToolCallInfo, TurnPart, UiMessage } from "../api/types";
 import { base64ToUint8Array, classifyPreviewKind } from "./UniversalFilePreview";
 import { MarkdownText } from "./assistant-ui/markdown-text";
 import { BrandSymbol } from "./Brand";
@@ -41,6 +41,7 @@ import { Skeleton } from "./ui/skeleton";
 import { ShareChatModal, type ShareRequest, type ShareResult } from "./ShareChatModal";
 import { extractAttachmentMarkers } from "./attachmentMarkers";
 import { useT } from "./useT";
+import { TurnQuestionCard } from "./TurnQuestionCard";
 
 export type { ShareRequest, ShareResult };
 
@@ -1028,158 +1029,6 @@ function InlineAssetCards({ assets }: { assets: WorkspaceAssetRef[] }) {
           </div>
         );
       })}
-    </div>
-  );
-}
-
-function TurnQuestionCard({
-  messageId,
-  item,
-}: {
-  messageId: string;
-  item: TurnQuestionItem;
-}) {
-  const t = useT();
-  const replyQuestion = useStore((s) => s.replyQuestion);
-  const dismissQuestion = useStore((s) => s.dismissQuestion);
-  const [selected, setSelected] = useState<string[]>([]);
-  const [customText, setCustomText] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-
-  if (item.answered || item.dismissed) {
-    return (
-      <div
-        data-testid="turn-question-card"
-        data-question-id={item.id}
-        className="mt-2 rounded-xl border border-border bg-surface2/40 px-3 py-2 text-xs text-fg2"
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-full border border-border bg-surface px-2 py-0.5 font-medium text-fg">
-            {item.header}
-          </span>
-          <span className="text-mutedfg">
-            {item.answered
-              ? `${t.questionAnswered}: ${(item.answers ?? []).join(", ") || t.questionAnswered}`
-              : t.questionSkipped}
-          </span>
-        </div>
-      </div>
-    );
-  }
-
-  const toggleOption = (label: string) => {
-    setSelected((prev) => {
-      if (item.multiple) {
-        return prev.includes(label) ? prev.filter((x) => x !== label) : [...prev, label];
-      }
-      return prev.includes(label) ? [] : [label];
-    });
-  };
-
-  const trimmedCustom = customText.trim();
-  const finalAnswers = trimmedCustom
-    ? (item.multiple ? [...selected, trimmedCustom] : [trimmedCustom])
-    : selected;
-
-  async function submit() {
-    if (finalAnswers.length === 0 || submitting) return;
-    setSubmitting(true);
-    try {
-      await replyQuestion(messageId, item.id, finalAnswers);
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function skip() {
-    if (submitting) return;
-    setSubmitting(true);
-    try {
-      await dismissQuestion(messageId, item.id);
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  return (
-    <div
-      role="region"
-      aria-label={item.header}
-      data-testid="turn-question-card"
-      data-question-id={item.id}
-      className="mt-2.5 space-y-2.5 rounded-xl border border-border bg-surface2/60 p-3 text-sm text-fg"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-xs font-semibold text-fg">
-          {item.header}
-        </span>
-        <span className="text-xs font-medium text-mutedfg">{t.phaseWaitingQuestion}</span>
-      </div>
-      <p className="text-sm leading-relaxed text-fg">{item.question}</p>
-      {item.options.length > 0 ? (
-        <div className="space-y-1.5">
-          {item.options.map((opt) => {
-            const isSelected = selected.includes(opt.label);
-            return (
-              <button
-                key={opt.label}
-                type="button"
-                aria-pressed={isSelected}
-                disabled={submitting}
-                onClick={() => toggleOption(opt.label)}
-                className={cn(
-                  focusRing,
-                  "flex w-full items-start gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors",
-                  isSelected
-                    ? "border-accent bg-surface font-medium text-fg"
-                    : "border-border bg-surface/60 text-fg2 hover:bg-surface2",
-                )}
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="block text-xs font-medium text-fg">{opt.label}</span>
-                  {opt.description ? (
-                    <span className="block text-[11px] leading-snug text-mutedfg">{opt.description}</span>
-                  ) : null}
-                </span>
-                {isSelected ? <Check className="mt-0.5 size-3.5 shrink-0 text-accent" aria-hidden="true" /> : null}
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
-      {item.custom !== false ? (
-        <input
-          type="text"
-          value={customText}
-          disabled={submitting}
-          onChange={(e) => setCustomText(e.target.value)}
-          placeholder={t.questionCustomPlaceholder}
-          aria-label={t.questionCustomPlaceholder}
-          className={cn(
-            focusRing,
-            "h-8 w-full rounded-lg border border-border bg-surface px-2.5 text-xs text-fg placeholder:text-mutedfg",
-          )}
-        />
-      ) : null}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          type="button"
-          size="xs"
-          disabled={submitting || finalAnswers.length === 0}
-          onClick={() => void submit()}
-        >
-          {t.questionSubmit}
-        </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          disabled={submitting}
-          onClick={() => void skip()}
-        >
-          {t.questionSkip}
-        </Button>
-      </div>
     </div>
   );
 }
