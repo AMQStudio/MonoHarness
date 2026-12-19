@@ -804,3 +804,47 @@ fn rbac_allow_bypasses_spurious_taint_and_r2_holds_and_taint_resets_per_turn() {
         "clean Trusted ContextPlan must not inherit stale Untrusted taint from earlier turns"
     );
 }
+
+/// The gateway may deliver an action to any place it names, so the valve checks every place:
+/// an action allowed at its first place but denied at a later one is refused.
+#[test]
+fn action_naming_an_allowed_and_a_denied_place_is_refused() {
+    let cfg = ValveConfig {
+        rbac: Some(sample_rbac_config()),
+        ..Default::default()
+    };
+    let mut valve = Valve::with_default_policies(cfg, base_rbac_snapshot()).expect("verified");
+
+    let mut main_only = make_action(
+        "act-main",
+        "person:bob",
+        "web-search.query",
+        "room:main",
+        &["person:bob"],
+    );
+    assert_eq!(valve.action(&mut main_only), DoorDecision::Allow);
+    let mut public_only = make_action(
+        "act-public",
+        "person:bob",
+        "web-search.query",
+        "room:public",
+        &["person:bob"],
+    );
+    assert!(matches!(
+        valve.action(&mut public_only),
+        DoorDecision::Refuse { .. }
+    ));
+
+    let mut both = make_action(
+        "act-both",
+        "person:bob",
+        "web-search.query",
+        "room:main",
+        &["person:bob"],
+    );
+    both.places.push(PlaceId::new("room:public"));
+    assert!(
+        matches!(valve.action(&mut both), DoorDecision::Refuse { .. }),
+        "the denied second place must not ride on the allowed first place"
+    );
+}
