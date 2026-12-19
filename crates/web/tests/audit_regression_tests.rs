@@ -1734,7 +1734,7 @@ async fn plugin_install_without_a_release_never_builds_from_source() {
         }
     });
     let src_dir = tempfile::tempdir().expect("src dir");
-    let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+    let status = tokio::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "--exact",
             "plugin_install_without_a_release_never_builds_from_source",
@@ -1745,6 +1745,7 @@ async fn plugin_install_without_a_release_never_builds_from_source() {
         .env("MONO_PLUGIN_GIT_BASE_URL", &base)
         .env("MONO_PLUGIN_SRC_DIR", src_dir.path())
         .status()
+        .await
         .expect("run isolated plugin install test");
     assert!(status.success(), "isolated plugin install failed: {status}");
     let requests = requests.lock().unwrap().clone();
