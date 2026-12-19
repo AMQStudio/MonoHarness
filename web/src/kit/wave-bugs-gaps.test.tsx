@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArtifactSplitPane } from "./ArtifactSplitPane";
@@ -236,6 +236,11 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
 
   it("B6 & B7: SoulTab renders real embeddings stats, ModelTab saves nested model section, and v0.1.0 icon uses text-fg", async () => {
     const saveSpy = vi.spyOn(defaultApiClient, "patchConfig").mockResolvedValue({});
+    // ModelTab reloads the model list when it mounts. Serve glm-5.3 from that list, so a load
+    // that lands late cannot replace the list and detach the button the test clicks.
+    const glm53 = { alias: "glm-5.3", display_name: "GLM 5.3", floating: true, retired: false, current: false };
+    const listed = await defaultApiClient.listModels();
+    vi.spyOn(defaultApiClient, "listModels").mockResolvedValue([...listed, glm53]);
     useStore.setState({ settingsOpen: true, settingsScope: "soul", settingsTab: "soul" });
     const { unmount } = wrap(<ScopedSettings />);
     const stats = await screen.findByTestId("soul-memory-stats");
@@ -246,9 +251,6 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     fireEvent.click(screen.getByRole("tab", { name: /AI Model/i }));
     await waitFor(() => expect(screen.queryByTestId("soul-memory-stats")).not.toBeInTheDocument());
     expect(screen.queryByRole("button", { name: /^Provider$/i })).not.toBeInTheDocument();
-    act(() => {
-      useStore.setState({ models: [...useStore.getState().models, { alias: "glm-5.3", display_name: "GLM 5.3", floating: true, retired: false, current: false }] });
-    });
     const glm = await screen.findByTestId("model-alias-glm-5.3");
     expect(glm).toHaveTextContent("Floating");
     fireEvent.click(glm);
