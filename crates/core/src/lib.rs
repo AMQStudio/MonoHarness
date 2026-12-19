@@ -1,7 +1,7 @@
-//! Sans-IO cognitive core for MonoHarness.
-//!
-//! `monoharness-core` depends strictly on `monoharness-protocol` and `serde`,
-//! performing no filesystem, network, clock, or process IO directly.
+//! Sans-IO cognitive core of MonoHarness (`monoharness-core`).
+//! May call: `monoharness-protocol` and `serde` only; no filesystem, network, clock or process IO.
+//! Invariants: knows only opaque ids, numbers and descriptions, never raw content or labels; the
+//! gate has one deterministic path; no hard-coded word lists; changes only with Lab evidence.
 
 #![forbid(unsafe_code)]
 
