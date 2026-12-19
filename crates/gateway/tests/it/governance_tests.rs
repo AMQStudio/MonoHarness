@@ -939,6 +939,21 @@ accounts = [{ body_id = "body-tg", account_id = "owner@tg" }]
     env.rt.shutdown().await;
 }
 
+/// The event log once it has stopped growing. Right after boot the runtime is still appending
+/// the events that follow the seeded percept, so a snapshot taken at once can miss some.
+async fn settled_events(handle: &GatewayHandle) -> Vec<monoharness_core::EventRecord> {
+    let mut prev = handle.read_events().await.expect("read events");
+    for _ in 0..200 {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let next = handle.read_events().await.expect("read events");
+        if next.len() == prev.len() {
+            return next;
+        }
+        prev = next;
+    }
+    panic!("event log kept growing after boot: {} events", prev.len());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lab_replay_and_export_run_on_a_copy_and_leave_the_live_log_untouched() {
     let env = boot(
@@ -947,7 +962,7 @@ async fn lab_replay_and_export_run_on_a_copy_and_leave_the_live_log_untouched() 
     )
     .await;
     let mut c = AdminClient::connect(env.dir.path()).await.unwrap();
-    let before = env.handle.read_events().await.unwrap();
+    let before = settled_events(&env.handle).await;
 
     let job = call(&mut c, "lab.replay", json!({})).await.unwrap()["job"]
         .as_u64()
