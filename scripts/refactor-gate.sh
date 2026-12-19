@@ -12,6 +12,9 @@
 #            task may ADD or bump; lockfile changes are then accepted. Removing a dependency is
 #            always allowed. Without this flag no dependency may be added or changed.
 #   --quick  skip the full CI + e2e run (structure checks only)
+#   --tests  test-refactor mode (T-tasks): test files MAY change, but production code may not:
+#            every changed Rust src file must be identical above its #[cfg(test)] tail and every
+#            other non-test path must be unchanged. Checks 3 and 5-7 still apply.
 #
 # Checks (any failure => exit 1):
 #   1. every changed/added/deleted/renamed path matches the allowlist
@@ -29,6 +32,7 @@ shopt -s globstar extglob nullglob
 BASE=""
 ALLOW=""
 ALLOW_DEPS=""
+TESTS_MODE=0
 QUICK=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -36,6 +40,7 @@ while [[ $# -gt 0 ]]; do
     --allow) ALLOW="$2"; shift 2 ;;
     --allow-deps) ALLOW_DEPS="$2"; shift 2 ;;
     --quick) QUICK=1; shift ;;
+    --tests) TESTS_MODE=1; shift ;;
     -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -74,6 +79,18 @@ is_snapshot_path() {
   return 1
 }
 
+# --tests mode: a non-test path counts as unchanged when its production part (everything above a
+# Rust #[cfg(test)] tail; the whole file otherwise) is byte-identical to BASE.
+prod_unchanged() {
+  local f="$1" cut='/^[[:space:]]*#\[cfg\(test\)\]/{exit} {print}'
+  [[ -f "$f" ]] && git cat-file -e "$BASE:$f" 2>/dev/null || return 1
+  if [[ "$f" == *.rs ]]; then
+    diff -q <(git show "$BASE:$f" | awk "$cut") <(awk "$cut" "$f") >/dev/null
+  else
+    git diff --quiet "$BASE" -- "$f"
+  fi
+}
+
 # Committed + uncommitted + untracked changes relative to BASE.
 mapfile -t CHANGES < <(
   {
@@ -91,12 +108,15 @@ for line in "${CHANGES[@]}"; do
         allowed "$old" || fail "rename source outside allowlist: $old"
         allowed "$new" || fail "rename target outside allowlist: $new"
         if is_snapshot_path "$old"; then fail "snapshot moved: $old -> $new"; fi
-        if is_test_path "$old" && [[ "${status#R}" != "100" ]]; then
+        if (( TESTS_MODE )) && ! is_test_path "$old"; then fail "production file renamed in --tests mode: $old"; fi
+        if (( ! TESTS_MODE )) && is_test_path "$old" && [[ "${status#R}" != "100" ]]; then
           fail "test file renamed AND edited (${status}): $old -> $new"
         fi ;;
     *)  path="$a"
         allowed "$path" || fail "path outside allowlist ($status): $path"
-        if is_test_path "$path" && [[ "$status" != "A" ]]; then fail "test file $status: $path"; fi
+        if (( TESTS_MODE )); then
+          if ! is_test_path "$path" && ! prod_unchanged "$path"; then fail "production code changed in --tests mode: $path"; fi
+        elif is_test_path "$path" && [[ "$status" != "A" ]]; then fail "test file $status: $path"; fi
         if is_snapshot_path "$path"; then fail "snapshot/golden $status: $path"; fi ;;
   esac
 done
