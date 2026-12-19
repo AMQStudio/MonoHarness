@@ -338,8 +338,11 @@ async fn delegation_completes_with_deterministic_result_summary() {
         }))
         .await
         .expect("submit delegation");
-    assert_eq!(
-        submitted["state"], "running",
+    // Submit returns while the delegation is still in flight. If the boot-time drain of queued
+    // delegations claims the new task first, submit sees it as "dispatched" (claimed, turn not yet
+    // handed over); otherwise it has already moved on to "running".
+    assert!(
+        matches!(submitted["state"].as_str(), Some("dispatched" | "running")),
         "submit returns promptly: {submitted}"
     );
     let task_id = submitted["task_id"].as_str().expect("task id").to_owned();
