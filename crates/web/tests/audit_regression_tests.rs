@@ -1705,9 +1705,15 @@ async fn turn_metrics_export_ndjson_since() {
 /// the repository and building it (which runs its build scripts). The owner opts in with
 /// `from_source: true`; without it the 404 comes back with that hint.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-#[allow(unsafe_code)]
 async fn plugin_install_without_a_release_never_builds_from_source() {
     use std::io::{Read, Write};
+
+    // Run the handler in a fresh process so other tests never see the fake marketplace.
+    const CHILD: &str = "MONO_TEST_PLUGIN_INSTALL_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        check_plugin_install_response().await;
+        return;
+    }
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("addr"));
@@ -1728,15 +1734,28 @@ async fn plugin_install_without_a_release_never_builds_from_source() {
         }
     });
     let src_dir = tempfile::tempdir().expect("src dir");
-    // SAFETY: nextest runs each test in its own process; these variables only point the
-    // marketplace at the local 404 server above.
-    unsafe {
-        std::env::set_var("MONO_PLUGIN_GITHUB_API_BASE", &base);
-        std::env::set_var("MONO_PLUGIN_GITHUB_DOWNLOAD_BASE", &base);
-        std::env::set_var("MONO_PLUGIN_GIT_BASE_URL", &base);
-        std::env::set_var("MONO_PLUGIN_SRC_DIR", src_dir.path());
-    }
+    let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "plugin_install_without_a_release_never_builds_from_source",
+        ])
+        .env(CHILD, "1")
+        .env("MONO_PLUGIN_GITHUB_API_BASE", &base)
+        .env("MONO_PLUGIN_GITHUB_DOWNLOAD_BASE", &base)
+        .env("MONO_PLUGIN_GIT_BASE_URL", &base)
+        .env("MONO_PLUGIN_SRC_DIR", src_dir.path())
+        .status()
+        .expect("run isolated plugin install test");
+    assert!(status.success(), "isolated plugin install failed: {status}");
+    let requests = requests.lock().unwrap().clone();
+    assert!(!requests.is_empty(), "expected a release lookup");
+    assert!(
+        requests.iter().all(|line| !line.contains(".git")),
+        "no clone may be attempted without from_source: {requests:?}"
+    );
+}
 
+async fn check_plugin_install_response() {
     let env = boot().await;
     let r = json_req(
         "POST",
@@ -1750,11 +1769,6 @@ async fn plugin_install_without_a_release_never_builds_from_source() {
     assert!(
         body.contains("from_source"),
         "the 404 names the opt-in: {body}"
-    );
-    let requests = requests.lock().unwrap().clone();
-    assert!(
-        requests.iter().all(|line| !line.contains(".git")),
-        "no clone may be attempted without from_source: {requests:?}"
     );
     drop(env.rt);
 }
