@@ -10,21 +10,21 @@ pub async fn config_schema_handler(State(s): State<AppState>) -> Response {
 /// scope), so the UI can reflect the active preset truthfully instead of
 /// guessing from the raw TOML text `config.get` returns.
 fn valve_projection(owner: &GatewayOwner, soul_config: Option<&Value>) -> Value {
-    let cfg = owner.config_snapshot();
+    let valve_cfg = owner.valve_settings();
     let mut valve = json!({
-        "mode": cfg.valve.mode,
-        "max_chain_wakes": cfg.valve.max_chain_wakes,
-        "guest_access": cfg.valve.guest_access,
-        "cedar_abac": cfg.valve.cedar_abac,
-        "line2_scope": cfg.valve.line2_scope,
-        "taint_blocking": cfg.valve.taint_blocking,
-        "pending_approval": cfg.valve.pending_approval,
-        "budget_guard": cfg.valve.budget_guard,
-        "chain_brake": cfg.valve.chain_brake,
-        "quiet_hours": cfg.valve.quiet_hours,
-        "quiet_hours_start": cfg.valve.quiet_hours_start,
-        "quiet_hours_end": cfg.valve.quiet_hours_end,
-        "proactive_cap": cfg.valve.proactive_cap,
+        "mode": valve_cfg.mode,
+        "max_chain_wakes": valve_cfg.max_chain_wakes,
+        "guest_access": valve_cfg.guest_access,
+        "cedar_abac": valve_cfg.cedar_abac,
+        "line2_scope": valve_cfg.line2_scope,
+        "taint_blocking": valve_cfg.taint_blocking,
+        "pending_approval": valve_cfg.pending_approval,
+        "budget_guard": valve_cfg.budget_guard,
+        "chain_brake": valve_cfg.chain_brake,
+        "quiet_hours": valve_cfg.quiet_hours,
+        "quiet_hours_start": valve_cfg.quiet_hours_start,
+        "quiet_hours_end": valve_cfg.quiet_hours_end,
+        "proactive_cap": valve_cfg.proactive_cap,
     });
     if let Some(patch) = soul_config
         .and_then(|c| c.get("valve"))
@@ -56,7 +56,7 @@ pub async fn config_get_handler(State(s): State<AppState>, Query(q): Query<Value
                 obj.insert("valve".to_owned(), valve);
                 obj.insert(
                     "web".to_owned(),
-                    json!({ "dictation": s.owner.config_snapshot().web.dictation }),
+                    json!({ "dictation": s.owner.web_settings().dictation }),
                 );
                 if let Some(stats) = stats_map.as_ref().and_then(|m| m.get(queried_soul)) {
                     inject_memory_stats(obj, stats);

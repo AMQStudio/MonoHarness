@@ -117,8 +117,7 @@ impl GatewayOwner {
         let handle = self.handle.clone();
         let clock = Arc::clone(self.handle.clock());
         let timeout_ms = self
-            .config_snapshot()
-            .runtime
+            .runtime_settings()
             .model_timeout_ms
             .max(15_000)
             .saturating_mul(2);

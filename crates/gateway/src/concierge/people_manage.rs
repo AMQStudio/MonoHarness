@@ -20,11 +20,12 @@ pub(super) async fn handle_people_manage(
         );
     };
 
-    let cfg = owner.config_snapshot();
+    let persons_now = owner.persons();
+    let rbac_now = owner.rbac_config();
 
     match action {
         "list" => match owner
-            .with_identity_resolver(|resolver| Ok(links::link_list_json(&cfg.persons, resolver)))
+            .with_identity_resolver(|resolver| Ok(links::link_list_json(&persons_now, resolver)))
         {
             Ok(list) => done(json!({ "ok": true, "action": "list", "people": list })),
             Err(err) => failed("PEOPLE_LIST_FAILED", err.message),
@@ -36,7 +37,7 @@ pub(super) async fn handle_people_manage(
                     json!({ "code": "MISSING_ACTOR_ID", "message": "non-empty 'actor_id' is required" }),
                 );
             };
-            let mut persons = cfg.persons.clone();
+            let mut persons = persons_now.clone();
             let existing_idx = persons.iter().position(|p| p.actor_id.as_str() == actor_id);
             let current_owner_count = persons.iter().filter(|p| p.is_owner).count();
 
@@ -73,7 +74,7 @@ pub(super) async fn handle_people_manage(
             let parsed_roles = if let Some(rv) = args.get("roles") {
                 match parse_string_array(rv) {
                     Ok(v) => {
-                        if let Some(rbac) = &cfg.rbac {
+                        if let Some(rbac) = &rbac_now {
                             for r in &v {
                                 if !rbac.roles.contains_key(r) {
                                     return refuse(
@@ -155,7 +156,7 @@ pub(super) async fn handle_people_manage(
                     json!({ "code": "MISSING_ACTOR_ID", "message": "non-empty 'actor_id' is required" }),
                 );
             };
-            let mut persons = cfg.persons.clone();
+            let mut persons = persons_now.clone();
             let Some(idx) = persons.iter().position(|p| p.actor_id.as_str() == actor_id) else {
                 return refuse(
                     "UNKNOWN_PERSON",
@@ -190,7 +191,7 @@ pub(super) async fn handle_people_manage(
                 Ok(t) => t,
                 Err(r) => return r,
             };
-            let mut persons = cfg.persons.clone();
+            let mut persons = persons_now.clone();
             if let Some(conflict) = persons.iter().find(|p| {
                 p.actor_id.as_str() != actor_id
                     && p.accounts
@@ -241,7 +242,7 @@ pub(super) async fn handle_people_manage(
                 Ok(t) => t,
                 Err(r) => return r,
             };
-            let mut persons = cfg.persons.clone();
+            let mut persons = persons_now.clone();
             let Some(person) = persons.iter_mut().find(|p| p.actor_id.as_str() == actor_id) else {
                 return refuse(
                     "UNKNOWN_PERSON",
