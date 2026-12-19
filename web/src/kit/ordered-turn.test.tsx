@@ -1,55 +1,12 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { MotionConfig } from "motion/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "./ChatCanvas";
 import { defaultApiClient, setMonoApiClient } from "./client";
-import { MonoClientProvider } from "./MonoClientProvider";
 import { applyEnvelope, committedTurnText, emptyView, isTurnWaiting } from "../lib/turnParts";
 import { displaySessionTitle } from "../lib/utils";
 import { useStore } from "../store";
-import type { UiMessage } from "../api/types";
 import { asstMsg, ev, frames } from "../test-utils/turnFrames";
-
-function wrap(ui: React.ReactNode) {
-  return render(
-    <MotionConfig reducedMotion="user">
-      <MonoClientProvider>{ui}</MonoClientProvider>
-    </MotionConfig>,
-  );
-}
-
-function resetStoreForRender(messages: UiMessage[]) {
-  useStore.setState({
-    souls: [{ id: "soul", name: "Mono", instructions: "", is_default: true, timezone: "Asia/Jakarta", effort: "max" }],
-    sessionsBySoul: { soul: [{ place: "web:recent", soul_id: "soul", title: "Recent thread", last_activity_ms: 5000 }] },
-    activeSoulId: "soul",
-    activePlace: "web:recent",
-    loadingSessionPlace: null,
-    initialLoading: false,
-    messages,
-    models: [{ alias: "muse-ember-1.1", display_name: "Muse Ember 1.1", supports_reasoning: true, efforts: ["low", "medium", "high"], floating: false, retired: false, current: true }],
-    plugins: [{ id: "workspace", name: "Workspace", status: "running", enabled: true }],
-    workspaceArtifactsEnabled: true,
-    artifacts: [],
-    selectedArtifact: null,
-    artifactOpen: false,
-    previewWorkspaceFile: null,
-    pendingAttachments: [],
-    pendingArtifactRefs: [],
-    streamingByPlace: {},
-    isStreaming: false,
-    settingsOpen: false,
-    resolvedLocale: "en",
-    localeSetting: "en",
-    composerModel: "",
-    composerEffort: "medium",
-    composerEffortTouched: false,
-    auth: { registered: true, authenticated: true, username: "Owner" },
-    status: { version: "0.1.0", csrf_token: "tok", default_soul_id: "soul", needs_setup: false, gateway_online: true, pending_approvals: 0 },
-    approvals: [],
-    toasts: [],
-  });
-}
+import { renderWithStore, chatStoreState } from "../test-utils/render";
 
 beforeEach(() => {
   localStorage.clear();
@@ -80,7 +37,7 @@ describe("turnParts helpers", () => {
 
 describe("ordered assistant turn rendering", () => {
   it("renders speech, expandable tool, task, job, artifact and approval parts in one message with one toolbar", () => {
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "buat laporan" },
       asstMsg("a1", [
         ev.reasoning(1, "Plan the report.", 4000),
@@ -93,8 +50,8 @@ describe("ordered assistant turn rendering", () => {
         ev.media(1, [{ kind: "document", filename: "laporan.docx", path: "laporan.docx", mime_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }]),
         ev.speech("act-3", "Selesai."),
       ]),
-    ]);
-    const { container } = wrap(<Chat />);
+    ]));
+    const { container } = renderWithStore(<Chat />);
     expect(screen.getByTestId("ordered-turn-parts")).toBeInTheDocument();
     expect(container.querySelectorAll('[data-speech-role="opening"]')).toHaveLength(1);
     expect(container.querySelectorAll('[data-speech-role="final"]')).toHaveLength(1);
@@ -123,15 +80,15 @@ describe("ordered assistant turn rendering", () => {
   });
 
   it("shows active ordered status without toolbar while running and hides it on completion", async () => {
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "stream" },
       asstMsg("a1", [ev.speech("act-1", "Saya buat dulu.", "opening")], {
         status: "running",
         activity: { kind: "tool", label_key: "activity.tool", tool_name: "web.search", since_ms: Date.now(), last_event_ms: Date.now() },
         extra: { started_at: new Date().toISOString() },
       }),
-    ]);
-    wrap(<Chat />);
+    ]));
+    renderWithStore(<Chat />);
     expect(screen.getByTestId("ordered-turn-status")).toBeInTheDocument();
     expect(screen.queryByTestId("message-toolbar")).toBeNull();
     await act(async () => {
@@ -147,10 +104,10 @@ describe("ordered assistant turn rendering", () => {
   });
 
   it("resolveApproval never opens a second stream while this tab's stream is open, and re-attaches by cursor otherwise", async () => {
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "buat janji" },
       asstMsg("a1", [ev.speech("act-1", "Saya perlu izin."), ev.approval("act-9", "pending")], { turnId: "turn-3", status: "requires_action", reason: "approval" }),
-    ]);
+    ]));
     useStore.setState({
       approvals: [{
         id: "act-9",
@@ -182,7 +139,7 @@ describe("ordered assistant turn rendering", () => {
 
 describe("ordered thought reasoning, sanitized tool cards and error mapping", () => {
   it("shows real reasoning in the collapsed Thought and no duplicate tool list", () => {
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "riset" },
       asstMsg("a1", [
         ev.reasoning(1, "I should check the source first. Then summarize it.", 3000),
@@ -192,8 +149,8 @@ describe("ordered thought reasoning, sanitized tool cards and error mapping", ()
         }),
         ev.speech("act-2", "Selesai."),
       ]),
-    ]);
-    wrap(<Chat />);
+    ]));
+    renderWithStore(<Chat />);
     const block = screen.getByTestId("turn-tool-group");
     expect(block).not.toHaveAttribute("open");
     expect(block.querySelector("summary")).toHaveTextContent("Worked for 3s");
@@ -242,47 +199,47 @@ describe("ordered thought reasoning, sanitized tool cards and error mapping", ()
 
 describe("error notice wording after partial delivery", () => {
   it("uses Provider error — progress saved for connection failures and Delivery notice only for delivery errors", () => {
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "buat gambar" },
       asstMsg("a1", [ev.speech("act-1", "File sudah dibuat.")], {
         turnId: "turn-e1", status: "failed",
         extra: { error: "The connection to the AI provider was interrupted. Retry to continue.", error_code: "provider_connection_failed" },
       }),
-    ]);
-    const { unmount } = wrap(<Chat />);
+    ]));
+    const { unmount } = renderWithStore(<Chat />);
     expect(screen.getByTestId("chat-inline-error")).toHaveTextContent("Provider error — progress saved");
     expect(screen.getByTestId("chat-inline-error")).not.toHaveTextContent("Delivery notice");
     unmount();
 
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u2", role: "user", text: "kirim file" },
       asstMsg("a2", [ev.speech("act-2", "File sudah dibuat.")], {
         turnId: "turn-e2", status: "failed",
         extra: { error: "Delivery refused.", error_code: "delivery_refused" },
       }),
-    ]);
-    wrap(<Chat />);
+    ]));
+    renderWithStore(<Chat />);
     expect(screen.getByTestId("chat-inline-error")).toHaveTextContent("Delivery notice");
   });
 });
 
 describe("round 2 UI fixes", () => {
   it("dedupes a linked artifact card when chat.send_media delivers the same title", () => {
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "simpan esai" },
       asstMsg("a1", [
         ev.speech("act-1", "Selesai."),
         ev.artifact("essay", "Pendidikan di Indonesia"),
         ev.media(1, [{ kind: "document", path: "esai.md", filename: "esai.md", mime_type: "text/markdown", title: "Pendidikan di Indonesia", presentation: "artifact" }]),
       ]),
-    ]);
-    wrap(<Chat />);
+    ]));
+    renderWithStore(<Chat />);
     expect(screen.queryByTestId("linked-artifact-card")).toBeNull();
     expect(screen.getByTestId("assistant-media-list")).toBeInTheDocument();
   });
 
   it("groups consecutive tool rows into one collapsible group", () => {
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "riset" },
       asstMsg("a1", [
         ev.tool("act-1", "web.search", "completed", { args: { query: "berita" } }),
@@ -290,8 +247,8 @@ describe("round 2 UI fixes", () => {
         ev.tool("act-3", "artifact.read", "error", { is_error: true }),
         ev.speech("act-4", "Selesai."),
       ]),
-    ]);
-    wrap(<Chat />);
+    ]));
+    renderWithStore(<Chat />);
     const group = screen.getByTestId("turn-tool-group");
     expect(group).toHaveTextContent(/Worked for/i);
     expect(group).toHaveTextContent("· 3");
@@ -300,7 +257,7 @@ describe("round 2 UI fixes", () => {
   });
 
   it("renders skill.read input and flattened skill content in the expanded card", () => {
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "buat halaman" },
       asstMsg("a1", [
         ev.tool("act-1", "skill.read", "completed", {
@@ -311,8 +268,8 @@ describe("round 2 UI fixes", () => {
         }),
         ev.speech("act-2", "Selesai."),
       ]),
-    ]);
-    wrap(<Chat />);
+    ]));
+    renderWithStore(<Chat />);
     const group = screen.getByTestId("turn-tool-group");
     const tool = within(group).getByTestId("turn-tool-activity");
     expect(tool).toHaveTextContent("Read skill");
@@ -326,11 +283,11 @@ describe("wave 7 live fixes", () => {
   const tools = (states: ("completed" | "error")[]) => states.map((state, n) => ev.tool(`t${n}`, "web.search", state, state === "error" ? { is_error: true } : {}));
 
   it("T33 shows count plus per-state breakdown, never the total as failed", () => {
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "x" },
       asstMsg("a1", tools(["completed", "completed", "completed", "completed", "completed", "error"])),
-    ]);
-    wrap(<Chat />);
+    ]));
+    renderWithStore(<Chat />);
     const group = screen.getByTestId("turn-tool-group");
     expect(group).toHaveTextContent("· 6");
     expect(group).toHaveTextContent("5 ✓ · 1 ✕");
@@ -338,7 +295,7 @@ describe("wave 7 live fixes", () => {
   });
 
   it("7.1 keeps progress speech between separate collapsed tool segments", () => {
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "x" },
       asstMsg("a1", [
         ev.speech("s0", "A", "opening"),
@@ -347,8 +304,8 @@ describe("wave 7 live fixes", () => {
         ev.tool("t3", "web.search", "completed"),
         ev.tool("t4", "web.search", "completed"),
       ]),
-    ]);
-    wrap(<Chat />);
+    ]));
+    renderWithStore(<Chat />);
     const groups = screen.getAllByTestId("turn-tool-group");
     expect(groups.map((g) => within(g).getAllByTestId("turn-tool-activity").length)).toEqual([1, 2]);
     expect(groups.every((g) => !g.hasAttribute("open"))).toBe(true);
@@ -361,7 +318,7 @@ describe("wave 7 live fixes", () => {
 
   it("T34 keeps a Waiting indicator with elapsed time while parked on a background job", () => {
     const now = Date.now();
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "x" },
       asstMsg("a1", [ev.speech("s0", "A", "opening"), ev.job("j1", "running", { command: "sleep 99" })], {
         status: "requires_action",
@@ -369,23 +326,23 @@ describe("wave 7 live fixes", () => {
         activity: { kind: "waiting", label_key: "activity.waiting_background", since_ms: now - 72_000, last_event_ms: now - 72_000 },
         extra: { started_at: new Date(now - 200_000).toISOString() },
       }),
-    ]);
-    wrap(<Chat />);
+    ]));
+    renderWithStore(<Chat />);
     const status = screen.getByTestId("ordered-turn-status");
     expect(status).toHaveTextContent("Waiting");
     expect(screen.getByTestId("waiting-elapsed")).toHaveTextContent(/1m 1[0-9]s/);
   });
 
   it("T30 two consecutive question parts render with answered state", () => {
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "x" },
       asstMsg("a1", [
         ev.speech("s0", "A", "opening"),
         ev.question({ id: "ix-1", header: "", question: "Format apa?", answers: ["ringkasan"] }, "answered"),
         ev.question({ id: "ix-2", header: "", question: "Isi catatan rapat" }),
       ], { status: "requires_action", reason: "question" }),
-    ]);
-    wrap(<Chat />);
+    ]));
+    renderWithStore(<Chat />);
     const cards = screen.getAllByTestId("turn-question-card");
     expect(cards).toHaveLength(2);
     expect(cards[0]).toHaveTextContent("ringkasan");
@@ -395,9 +352,9 @@ describe("wave 7 live fixes", () => {
 
 describe("T30 store question sync", () => {
   it("replyQuestion re-attaches the same turn by cursor only when no stream is open; the part flips via the stream", async () => {
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       asstMsg("a1", [ev.question({ id: "ix-1", header: "", question: "Format?" })], { status: "requires_action", reason: "question" }),
-    ]);
+    ]));
     const { api } = await import("../api/client");
     vi.spyOn(api, "replyQuestion").mockResolvedValue({ turn_id: "tt", place: "web:recent" });
     vi.spyOn(api, "getActiveTurns").mockResolvedValue([{ turn_id: "tt", soul_id: "soul", place: "web:recent", started_at_ms: 1, status: "running" }]);
@@ -422,11 +379,11 @@ describe("UI pass 1 (uiux-audit U4/U5/U8-U10/U15, pinned tasks)", () => {
   ];
 
   it("pins the active turn's task list above the composer and collapses it to one line", () => {
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "go" },
       asstMsg("a1", [ev.tasks(tasks)], { status: "running" }),
-    ]);
-    wrap(<Chat />);
+    ]));
+    renderWithStore(<Chat />);
     expect(screen.queryByTestId("turn-task-list")).not.toBeInTheDocument();
     const pinned = screen.getByTestId("pinned-task-list");
     expect(within(screen.getByTestId("chat-composer-dropzone")).getByTestId("pinned-task-list")).toBe(pinned);
@@ -441,11 +398,11 @@ describe("UI pass 1 (uiux-audit U4/U5/U8-U10/U15, pinned tasks)", () => {
   });
 
   it("keeps the task list in history after the turn and marks unfinished tasks Stopped on failure (U4)", () => {
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "go" },
       asstMsg("a1", [ev.tasks(tasks)], { status: "failed", extra: { error: "Provider failed" } }),
-    ]);
-    wrap(<Chat />);
+    ]));
+    renderWithStore(<Chat />);
     expect(screen.queryByTestId("pinned-task-list")).not.toBeInTheDocument();
     const card = screen.getByTestId("turn-task-list");
     expect(card).not.toHaveTextContent(/In progress|Pending/);
@@ -453,7 +410,7 @@ describe("UI pass 1 (uiux-audit U4/U5/U8-U10/U15, pinned tasks)", () => {
   });
 
   it("hides the Ask tool row, shows status icons instead of Completed text and expands only rows with details (U5/U8/U9)", () => {
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "go" },
       asstMsg("a1", [
         ev.tool("ix", "system.interaction_request", "completed", { result: "asked" }),
@@ -461,8 +418,8 @@ describe("UI pass 1 (uiux-audit U4/U5/U8-U10/U15, pinned tasks)", () => {
         ev.tool("a", "workspace.list_dir", "completed"),
         ev.tool("b", "workspace.run", "error", { is_error: true, args: { command: "ls" } }),
       ]),
-    ]);
-    wrap(<Chat />);
+    ]));
+    renderWithStore(<Chat />);
     const group = screen.getByTestId("turn-tool-group");
     const rows = within(group).getAllByTestId("turn-tool-activity");
     expect(rows.map((r) => r.getAttribute("data-tool-id"))).toEqual(["a", "b"]);
@@ -474,11 +431,11 @@ describe("UI pass 1 (uiux-audit U4/U5/U8-U10/U15, pinned tasks)", () => {
 
   it("clamps long tool output to a few lines with Show more (U10)", () => {
     const long = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n");
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "go" },
       asstMsg("a1", [ev.tool("s", "skill.read", "completed", { result: long })]),
-    ]);
-    wrap(<Chat />);
+    ]));
+    renderWithStore(<Chat />);
     const row = screen.getByTestId("turn-tool-activity");
     const pre = row.querySelector("pre");
     expect(pre).toHaveClass("line-clamp-6");
@@ -488,11 +445,11 @@ describe("UI pass 1 (uiux-audit U4/U5/U8-U10/U15, pinned tasks)", () => {
   });
 
   it("groups source chips with the answer, before the error card (U15)", () => {
-    resetStoreForRender([
+    useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "go" },
       asstMsg("a1", [ev.speech("1", "Answer")], { status: "failed", extra: { sources: ["github.com"], error: "Provider failed" } }),
-    ]);
-    wrap(<Chat />);
+    ]));
+    renderWithStore(<Chat />);
     const pills = screen.getByTestId("source-pills");
     const error = screen.getByTestId("chat-inline-error");
     expect(pills.compareDocumentPosition(error) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -508,13 +465,13 @@ describe("UI pass 1 chrome (U13/U14)", () => {
   });
 
   it("shows service status in the chat header only when degraded", () => {
-    resetStoreForRender([]);
-    const { unmount } = wrap(<Chat />);
+    useStore.setState(chatStoreState([]));
+    const { unmount } = renderWithStore(<Chat />);
     expect(screen.queryByText("Service online")).not.toBeInTheDocument();
     unmount();
-    resetStoreForRender([]);
+    useStore.setState(chatStoreState([]));
     useStore.setState((s) => ({ status: s.status ? { ...s.status, gateway_online: false } : s.status }));
-    wrap(<Chat />);
+    renderWithStore(<Chat />);
     expect(screen.getAllByText("Service offline").length).toBeGreaterThan(0);
   });
 });

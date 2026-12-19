@@ -1,5 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MotionConfig } from "motion/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UiMessage } from "../api/types";
 import {
@@ -13,7 +12,6 @@ import { useStore } from "../store";
 import { asstMsg, completedTurn, ev, frames } from "../test-utils/turnFrames";
 import { ArtifactSplitPane } from "./ArtifactSplitPane";
 import { Chat, extractReferencedWorkspaceAssets } from "./ChatCanvas";
-import { MonoClientProvider } from "./MonoClientProvider";
 import { Sidebar } from "./MultiBotSidebar";
 import { PluginsDirectoryPage } from "./PluginsDirectoryPage";
 import { SchedulesButton } from "./SchedulesMenu";
@@ -23,16 +21,9 @@ import { WorkspaceFilesPanel } from "./WorkspaceFilesPanel";
 import { evaluateFormulaExpression } from "./viewers/SpreadsheetViewer";
 import { RuntimeHub } from "./settings/RuntimeHub";
 import { defaultApiClient } from "./client";
+import { renderWithStore } from "../test-utils/render";
 
 const ORIGINAL_SEND_MESSAGE = useStore.getState().sendMessage;
-
-function wrap(ui: React.ReactNode) {
-  return render(
-    <MotionConfig reducedMotion="user">
-      <MonoClientProvider>{ui}</MonoClientProvider>
-    </MotionConfig>,
-  );
-}
 
 function renderManagedError(msg: Partial<UiMessage> & Pick<UiMessage, "error">, deploymentMode: "managed" | "local" = "managed") {
   useStore.setState({
@@ -47,7 +38,7 @@ function renderManagedError(msg: Partial<UiMessage> & Pick<UiMessage, "error">, 
       },
     ],
   });
-  return wrap(<Chat />);
+  return renderWithStore(<Chat />);
 }
 
 beforeEach(() => {
@@ -130,7 +121,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
 
       expect(screen.queryByTestId("chat-loading-skeleton")).toBeNull();
       expect(screen.getByText("Build a clean summary report")).toBeInTheDocument();
@@ -145,7 +136,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         initialLoading: true,
         messages: [{ id: "u1", role: "user", text: "Keep prompt visible" }],
       });
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
       expect(screen.queryByTestId("chat-loading-skeleton")).toBeNull();
       expect(screen.getByText("Keep prompt visible")).toBeInTheDocument();
 
@@ -168,7 +159,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           }),
         ],
       });
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
       expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/Still working, waiting for the model/);
     });
 
@@ -202,7 +193,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
       const line = screen.getByTestId("ordered-turn-status");
       expect(line).toHaveTextContent(/Querying Oracle…/);
       expect(within(line).getByTestId("continuum-loader")).toBeInTheDocument();
@@ -291,7 +282,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
       expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/Waiting for your answer/i);
       const qCard = screen.getByTestId("turn-question-card");
       expect(qCard).toHaveTextContent("Which export format?");
@@ -426,7 +417,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
 
       const card = screen.getByTestId("inline-asset-card");
       expect(card).toHaveTextContent("promo.mp4");
@@ -451,15 +442,13 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
 
       expect(screen.queryByRole("button", { name: /Preview: out\.mp4/i })).toBeNull();
     });
 
     it("Appendix C #5: UniversalFilePreview shows explicit media error state with Retry and Download instead of buffering forever at 0:00", () => {
-      const { container } = wrap(
-        <UniversalFilePreview name="broken.mp4" mime="video/mp4" streamUrl="/api/workspace/file?path=broken.mp4" />,
-      );
+      const { container } = renderWithStore(<UniversalFilePreview name="broken.mp4" mime="video/mp4" streamUrl="/api/workspace/file?path=broken.mp4" />);
       const video = container.querySelector("video");
       expect(video).not.toBeNull();
       fireEvent.error(video!);
@@ -478,7 +467,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         .mockRejectedValueOnce(new Error("Gateway timeout"))
         .mockResolvedValueOnce({ path: "", entries: [{ name: "notes.txt", path: "notes.txt", kind: "file", size_bytes: 12 }] });
 
-      wrap(<WorkspaceFilesPanel workspacePluginId="plugin-workspace" />);
+      renderWithStore(<WorkspaceFilesPanel workspacePluginId="plugin-workspace" />);
       const errPanel = await screen.findByTestId("workspace-files-error");
       expect(errPanel).toHaveTextContent("Gateway timeout");
 
@@ -521,7 +510,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         artifacts: [],
       });
 
-      wrap(<ArtifactSplitPane />);
+      renderWithStore(<ArtifactSplitPane />);
       expect(await screen.findByText(/Open any code block or document/i)).toBeInTheDocument();
 
       await act(async () => {
@@ -561,12 +550,10 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      wrap(
-        <>
-          <Chat />
-          <ArtifactSplitPane />
-        </>,
-      );
+      renderWithStore(<>
+        <Chat />
+        <ArtifactSplitPane />
+      </>);
 
       expect(screen.getByTestId("inline-html-iframe")).toBeInTheDocument();
       const openBtns = screen.getAllByRole("button", { name: /Open as artifact/i });
@@ -579,12 +566,10 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
     it("Appendix C #10: keeps minimum chat width and overlays ArtifactSplitPane below lg breakpoint", () => {
       useStore.setState({ artifactOpen: true, selectedArtifact: null });
-      const { container } = wrap(
-        <>
-          <Chat />
-          <ArtifactSplitPane />
-        </>,
-      );
+      const { container } = renderWithStore(<>
+        <Chat />
+        <ArtifactSplitPane />
+      </>);
       const main = container.querySelector("main");
       expect(main?.className).toContain("sm:min-w-[320px]");
       const pane = screen.getByRole("region", { name: /Workspace/i });
@@ -641,7 +626,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
   describe("Appendix C #35-#41 & Appendix D #96-#100: Patched kit invariants", () => {
     it("ApprovalModeSelect renders role='menu' with 3 menuitemradio options each having label + non-empty description", async () => {
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
       fireEvent.click(screen.getByRole("button", { name: /Approval mode/i }));
 
       const menu = await screen.findByRole("menu", { name: /Approval mode/i });
@@ -668,7 +653,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ),
       ).toEqual(["low", "xhigh"]);
 
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
       fireEvent.click(screen.getByRole("button", { name: /Thinking depth/i }));
 
       const menu = await screen.findByRole("menu", { name: /Thinking depth/i });
@@ -735,7 +720,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
       expect(screen.queryByTestId("global-approval-banner")).toBeNull();
       const bar = await screen.findByTestId("composer-approval-bar");
       expect(bar).toHaveTextContent("Create reminder Evaluasi Mono?");
@@ -788,7 +773,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      const { unmount } = wrap(<Sidebar />);
+      const { unmount } = renderWithStore(<Sidebar />);
       expect(screen.getByTestId("session-schedule-bell-outline")).toBeInTheDocument();
       expect(screen.getByTestId("session-schedule-bell-solid")).toBeInTheDocument();
       expect(screen.getAllByTestId("session-unread-dot")).toHaveLength(1);
@@ -801,7 +786,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       unmount();
 
       // RuntimeHub Reminders tab filters out "effect"/"response" fragments and formats numeric epoch ms
-      wrap(<RuntimeHub />);
+      renderWithStore(<RuntimeHub />);
       fireEvent.click(screen.getByRole("tab", { name: /Reminders & tasks/i }));
       const list = await screen.findByTestId("reminders-list");
       expect(list).toHaveTextContent("Evaluasi Mono");
@@ -844,7 +829,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         by_model: [{ model: "meta/muse-ember-1.1", tokens: 72445, cost_usd: 0.0091 }],
       });
 
-      wrap(<RuntimeHub />);
+      renderWithStore(<RuntimeHub />);
       fireEvent.click(screen.getByRole("tab", { name: /Usage & cost/i }));
       const panel = await screen.findByTestId("usage-panel");
       const reqCard = within(panel).getByText("Requests").closest("div")!;
@@ -891,7 +876,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
       expect(screen.getByTestId("inline-html-iframe")).toBeInTheDocument();
       expect(screen.getByTestId("inline-artifact-preview-btn")).toBeInTheDocument();
     });
@@ -908,7 +893,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
       const container = screen.getByTestId("pending-attachments");
       const tiles = within(container).getAllByTestId("pending-attachment-tile");
       expect(tiles).toHaveLength(2);
@@ -939,7 +924,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
       const img = screen.getByTestId("user-attachment-image");
       expect(img.className).toContain("size-24");
 
@@ -966,12 +951,12 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      const standalone = wrap(<Chat />);
+      const standalone = renderWithStore(<Chat />);
       expect(within(screen.getByTestId("user-message-actions")).queryByRole("button", { name: /share/i })).toBeNull();
       expect(screen.queryByTestId("message-share-btn")).toBeNull();
       standalone.unmount();
 
-      wrap(<Chat onShare={onShare} />);
+      renderWithStore(<Chat onShare={onShare} />);
       expect(within(screen.getByTestId("user-message-actions")).getByTestId("user-share-btn")).toBeInTheDocument();
 
       const shareBtn = screen.getByTestId("message-share-btn");
@@ -1028,7 +1013,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
       const up = screen.getByTestId("feedback-a");
       const down = screen.getByTestId("feedback-b");
       expect(up).toHaveAttribute("aria-label", "Helpful");
@@ -1041,7 +1026,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
   describe("Tahap 2 #43 & #44: Full-page Settings, Plugins|Skills directory, Space filters, Chat|Work, Pinned chats, Starter prompts, and Touch attach", () => {
     it("renders Full-Page Categorized Settings overlay with Back to app, grouped nav rail, and hides Providers/Runtime in managed mode", () => {
       useStore.setState({ settingsOpen: true, settingsScope: "global", settingsTab: "appearance", deploymentMode: "managed" });
-      wrap(<ScopedSettings deploymentMode="managed" />);
+      renderWithStore(<ScopedSettings deploymentMode="managed" />);
 
       const page = screen.getByTestId("fullpage-settings");
       expect(page.className).toContain("fixed inset-0");
@@ -1074,7 +1059,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      wrap(<PluginsDirectoryPage />);
+      renderWithStore(<PluginsDirectoryPage />);
       const dir = screen.getByTestId("plugins-directory-page");
       expect(within(dir).getByTestId("directory-card-plugin-workspace")).toBeInTheDocument();
       expect(within(dir).getByTestId("directory-card-mono-telegram")).toBeInTheDocument();
@@ -1111,7 +1096,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      wrap(<ArtifactSplitPane />);
+      renderWithStore(<ArtifactSplitPane />);
       const pane = await screen.findByTestId("workspace-artifacts-pane");
       expect(within(pane).getByTestId("artifact-row-art-doc")).toBeInTheDocument();
       expect(within(pane).getByTestId("artifact-row-art-html")).toBeInTheDocument();
@@ -1140,7 +1125,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         sendMessage: sendSpy,
       });
 
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
       expect(screen.queryByTestId("mode-switcher")).toBeNull();
       expect(screen.getByTestId("panel-picker-button")).toBeInTheDocument();
 
@@ -1176,7 +1161,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         activePlace: "web:soul-normal",
       });
 
-      wrap(<Sidebar />);
+      renderWithStore(<Sidebar />);
       fireEvent.click(screen.getByRole("button", { name: "More actions: Pinned Plan" }));
       fireEvent.click(await screen.findByRole("menuitem", { name: "Pin chat: Pinned Plan" }));
 
@@ -1311,7 +1296,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      const { container } = wrap(<Chat />);
+      const { container } = renderWithStore(<Chat />);
       const activeIframes = container.querySelectorAll('iframe[data-testid="inline-html-iframe"]');
       expect(activeIframes).toHaveLength(4);
       activeIframes.forEach((f) => {
@@ -1370,7 +1355,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       await useStore.getState().loadSoulsAndSessions();
       await waitFor(() => expect(useStore.getState().composerEffort).toBe("max"));
 
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
       fireEvent.click(screen.getByRole("button", { name: /Thinking depth/i }));
       const menu = await screen.findByRole("menu", { name: /Thinking depth/i });
       expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(7);
@@ -1385,7 +1370,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         plugins: [{ id: "plugin-web", name: "Web Search", status: "stopped", enabled: false }],
       });
 
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
       fireEvent.click(screen.getByRole("button", { name: /^Add$/i }));
       const pop = await screen.findByTestId("composer-plus-menu");
       fireEvent.click(within(pop).getByRole("menuitemcheckbox", { name: /Web Search/i }));
@@ -1407,7 +1392,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         activePlace: "web:shared",
       });
 
-      wrap(<Sidebar />);
+      renderWithStore(<Sidebar />);
       const actionButtons = screen.getAllByRole("button", { name: "More actions: Untitled" });
       expect(actionButtons).toHaveLength(2);
       fireEvent.click(actionButtons[0]);
@@ -1450,7 +1435,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       });
 
       await useStore.getState().init();
-      wrap(<Sidebar />);
+      renderWithStore(<Sidebar />);
 
       expect(screen.queryByTestId("session-schedule-bell-solid")).toBeNull();
       act(() => {
@@ -1479,7 +1464,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
       const fileCard = screen.getByTestId("user-attachment-file");
       expect(fileCard).toHaveTextContent("catatan.txt");
       expect(fileCard).not.toHaveTextContent("att:per_owner:xyz");
@@ -1509,7 +1494,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         .mockResolvedValueOnce({ path: "", entries: [{ name: "out.mp3", path: "out.mp3", kind: "file", size_bytes: 512 }] });
 
       useStore.setState({ workspaceMutationSeq: 0 });
-      wrap(<WorkspaceFilesPanel workspacePluginId="plugin-workspace" />);
+      renderWithStore(<WorkspaceFilesPanel workspacePluginId="plugin-workspace" />);
       await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(1));
 
       act(() => {
@@ -1534,7 +1519,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           yield* completedTurn("turn-ok", [ev.speech("s", "Recovered answer")]);
         });
 
-      wrap(<Sidebar />);
+      renderWithStore(<Sidebar />);
       fireEvent.click(screen.getByRole("button", { name: /^New chat with this assistant/i }));
       expect(createSpy).not.toHaveBeenCalled();
 
@@ -1550,7 +1535,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       await useStore.getState().sendMessage("Analyze brief");
       expect(createSpy).toHaveBeenCalledTimes(1);
 
-      wrap(<Chat />);
+      renderWithStore(<Chat />);
       const alert = await screen.findByTestId("chat-inline-error");
       fireEvent.click(within(alert).getByRole("button", { name: /^Retry$/i }));
       await waitFor(() => expect(streamSpy).toHaveBeenCalledTimes(2));
@@ -1635,7 +1620,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      wrap(<PluginsDirectoryPage />);
+      renderWithStore(<PluginsDirectoryPage />);
       const dir = screen.getByTestId("plugins-directory-page");
       fireEvent.click(within(dir).getByRole("tab", { name: /^Skills$/i }));
 
@@ -1713,7 +1698,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       });
 
       // Sidebar without canShare hides Share chat, shows Fork chat
-      const firstSidebar = wrap(<Sidebar />);
+      const firstSidebar = renderWithStore(<Sidebar />);
       fireEvent.click(screen.getByRole("button", { name: "More actions: Main Plan" }));
       expect(screen.queryByRole("menuitem", { name: /Share chat/i })).toBeNull();
       fireEvent.click(screen.getByRole("menuitem", { name: "Fork chat: Main Plan" }));
@@ -1721,7 +1706,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       firstSidebar.unmount();
 
       // Sidebar with canShare shows Share chat and sets shareTarget
-      const secondSidebar = wrap(<Sidebar canShare />);
+      const secondSidebar = renderWithStore(<Sidebar canShare />);
       fireEvent.click(screen.getByRole("button", { name: "More actions: Main Plan" }));
       fireEvent.click(await screen.findByRole("menuitem", { name: /share chat: Main Plan/i }));
       expect(useStore.getState().shareTarget).toEqual({ place: "web:soul-1" });
@@ -1736,7 +1721,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       secondSidebar.unmount();
 
       // Desktop chat: user & assistant toolbars have inline Share + Fork
-      const desktopChat = wrap(<Chat onShare={shareHandler} />);
+      const desktopChat = renderWithStore(<Chat onShare={shareHandler} />);
       fireEvent.click(screen.getByTestId("user-share-btn"));
       expect(useStore.getState().shareTarget).toEqual({ messageId: "m-u1" });
       useStore.setState({ shareTarget: null });
@@ -1781,7 +1766,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         dispatchEvent: vi.fn(),
       }));
       try {
-        wrap(<Chat onShare={shareHandler} />);
+        renderWithStore(<Chat onShare={shareHandler} />);
         expect(screen.queryByTestId("user-fork-btn")).toBeNull();
         expect(screen.queryByTestId("message-fork-btn")).toBeNull();
         fireEvent.click(screen.getByTestId("user-toolbar-overflow"));
@@ -1852,7 +1837,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         artifacts: [autoArtifact, savedArtifact],
       });
 
-      const paneMount = wrap(<ArtifactSplitPane />);
+      const paneMount = renderWithStore(<ArtifactSplitPane />);
       const savedSection = await screen.findByTestId("artifacts-section-saved");
       const autoSection = await screen.findByTestId("artifacts-section-auto");
       expect(savedSection.compareDocumentPosition(autoSection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -1886,7 +1871,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         size_bytes: 12,
       });
 
-      wrap(<WorkspaceFilesPanel workspacePluginId="plugin-workspace" />);
+      renderWithStore(<WorkspaceFilesPanel workspacePluginId="plugin-workspace" />);
       fireEvent.click(await screen.findByText("report.md"));
       const attachBtn = await screen.findByTestId("artifact-attach-to-chat");
       expect(attachBtn).toBeInTheDocument();
@@ -1915,7 +1900,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      wrap(<ArtifactSplitPane />);
+      renderWithStore(<ArtifactSplitPane />);
       const paneSection = screen.getByRole("region", { name: /^Workspace$/i });
       const sep = screen.getByTestId("artifact-panel-resizer");
       expect(sep).toHaveAttribute("role", "separator");
@@ -2027,7 +2012,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         // SchedulesMenu shows Enable desktop alerts when permission is default & enabled is false
         MockNotification.permission = "default";
         useStore.getState().setNotificationsEnabled(false);
-        const schedMount = wrap(<SchedulesButton place="web:soul-2" soulId="soul" scheduleCount={1} />);
+        const schedMount = renderWithStore(<SchedulesButton place="web:soul-2" soulId="soul" scheduleCount={1} />);
         fireEvent.click(screen.getByTestId("session-schedules-trigger"));
         fireEvent.click(await screen.findByTestId("schedules-enable-notifications"));
         await waitFor(() => expect(MockNotification.requestPermission).toHaveBeenCalled());
@@ -2035,7 +2020,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
         // ScopedSettings Appearance tab exposes settings-notifications-toggle
         useStore.setState({ settingsOpen: true, settingsScope: "global", settingsTab: "appearance" });
-        wrap(<ScopedSettings deploymentMode="local" />);
+        renderWithStore(<ScopedSettings deploymentMode="local" />);
         expect(screen.getByTestId("settings-notifications-toggle")).toBeInTheDocument();
       } finally {
         focusSpy.mockRestore();
@@ -2063,7 +2048,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         activePlace: "web:soul-manual",
       });
 
-      wrap(<Sidebar />);
+      renderWithStore(<Sidebar />);
       const unreadRow = screen.getByTestId("session-row-web:soul-unread");
       const dot = within(unreadRow).getByTestId("session-unread-dot");
       expect(dot.className).toContain("bg-terra");

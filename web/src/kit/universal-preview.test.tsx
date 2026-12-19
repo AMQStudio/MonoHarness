@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import JSZip from "jszip";
 import { MotionConfig } from "motion/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { MonoClientProvider } from "./MonoClientProvider";
 import { UniversalFilePreview, classifyPreviewKind, parseDelimitedTable } from "./UniversalFilePreview";
 import { WorkspaceFilesPanel } from "./WorkspaceFilesPanel";
 import { defaultApiClient } from "./client";
+import { renderWithStore } from "../test-utils/render";
 
 // Warm the lazy viewer chunks once so per-test findBy* never races cold dynamic imports under CI load.
 beforeAll(async () => {
@@ -49,14 +50,6 @@ vi.mock("read-excel-file/browser", () => ({
     },
   ]),
 }));
-
-function wrap(ui: React.ReactNode) {
-  return render(
-    <MotionConfig reducedMotion="user">
-      <MonoClientProvider>{ui}</MonoClientProvider>
-    </MotionConfig>,
-  );
-}
 
 function bytesOf(str: string): Uint8Array<ArrayBuffer> {
   const enc = new TextEncoder().encode(str);
@@ -161,9 +154,7 @@ describe("UniversalFilePreview & Asset Cards", () => {
     const createSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:preview-1");
     const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
 
-    const { rerender, unmount } = wrap(
-      <UniversalFilePreview name="promo.mp4" mime="video/mp4" streamUrl="/api/workspace/file?path=promo.mp4" />,
-    );
+    const { rerender, unmount } = renderWithStore(<UniversalFilePreview name="promo.mp4" mime="video/mp4" streamUrl="/api/workspace/file?path=promo.mp4" />);
     expect(screen.getByTestId("universal-video-preview").querySelector("video")?.getAttribute("src")).toBe(
       "/api/workspace/file?path=promo.mp4",
     );
@@ -275,9 +266,7 @@ describe("UniversalFilePreview & Asset Cards", () => {
   });
 
   it("renders lazy XLSX, DOCX, PPTX, and 3D (.obj/.stl/.glb) viewers cleanly", async () => {
-    const { rerender } = wrap(
-      <UniversalFilePreview name="sheet.xlsx" bytes={bytesOf("xlsx-mock")} />,
-    );
+    const { rerender } = renderWithStore(<UniversalFilePreview name="sheet.xlsx" bytes={bytesOf("xlsx-mock")} />);
     const sheetViewer = await screen.findByTestId("spreadsheet-viewer");
     expect(within(sheetViewer).getByText("Q1")).toBeInTheDocument();
     fireEvent.click(within(sheetViewer).getByRole("tab", { name: "Costs" }));
@@ -390,12 +379,10 @@ describe("UniversalFilePreview & Asset Cards", () => {
       ],
     });
 
-    wrap(
-      <>
-        <Chat />
-        <ArtifactSplitPane />
-      </>,
-    );
+    renderWithStore(<>
+      <Chat />
+      <ArtifactSplitPane />
+    </>);
 
     const cards = await screen.findAllByTestId("inline-asset-card");
     expect(cards.length).toBe(2);
@@ -415,7 +402,7 @@ describe("UniversalFilePreview & Asset Cards", () => {
   it("WorkspaceFilesPanel uses managed Connector copy when deploymentMode is managed", async () => {
     vi.spyOn(defaultApiClient, "workspaceListDir").mockRejectedValue(new Error("404 workspace unavailable"));
     useStore.setState({ deploymentMode: "managed" });
-    wrap(<WorkspaceFilesPanel workspacePluginId="plugin-workspace" />);
+    renderWithStore(<WorkspaceFilesPanel workspacePluginId="plugin-workspace" />);
     const unavail = await screen.findByTestId("workspace-files-unavailable");
     expect(unavail).toHaveTextContent(/Settings → Connectors/i);
     expect(within(unavail).getByRole("button", { name: /Open Connectors/i })).toBeInTheDocument();
