@@ -30,7 +30,7 @@ written explicitly, there are no silent code defaults. `api_key` (a literal key)
 ## Models (settings are optional)
 
 `[models."<alias>"]` with `routes = [{ provider, model, ...overrides }]`. Optional keys:
-`display_name`, `family`, `efforts`, `max_output`, `capabilities`, and the flag overrides
+`display_name`, `family`, `efforts`, `max_output`, `context_window`, `capabilities`, and the flag overrides
 `nested_reasoning`, `response_format`, `named_tool_choice`, `parallel_tool_calls`,
 `output_limit_param`. Precedence per field: **route > model > provider**. `dialect`, `base_url`
 and `api_key_env` can only be set on a provider (`override_not_allowed`).

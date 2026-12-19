@@ -91,7 +91,7 @@ fn serve(chat: (u16, &'static str)) -> (String, Seen) {
 /// `models.toml` with one keyless provider per fake server (`base` first, optional `second`)
 /// and the aliases the tests select. Upstream ids differ from aliases on purpose.
 fn registry_text(base: &str, second: Option<&str>) -> String {
-    let caps = "[models.CAP.capabilities]\nreasoning = true\n";
+    let caps = "context_window = 8192\n[models.CAP.capabilities]\nreasoning = true\n";
     let model = |alias: &str, routes: &[(&str, &str)]| {
         fixtures::model_toml(alias, routes, &caps.replace("CAP", alias))
     };
@@ -423,6 +423,25 @@ async fn route_failover_same_alias_only() {
         row["provider"],
         json!("two"),
         "usage records the route actually used"
+    );
+    assert_eq!(
+        row["upstream_model"],
+        json!("up-twin-b"),
+        "usage records the upstream id of the route actually used"
+    );
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn route_context_window_comes_from_the_registry() {
+    let (base, _seen) = serve((200, CHAT_REPLY));
+    let env = boot(&base, &config_text("alpha", "")).await;
+    assert_eq!(
+        env.owner
+            .handle()
+            .live_model()
+            .context_window_for(ModelPurpose::Reason),
+        Some(8192)
     );
     env.rt.shutdown().await;
 }

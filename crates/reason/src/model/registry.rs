@@ -13,8 +13,6 @@ use std::sync::{Arc, RwLock};
 use serde::{Deserialize, Serialize};
 use toml::Value;
 
-use crate::model::catalog::Dialect;
-
 /// Registry schema version understood by this reader.
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -206,6 +204,21 @@ impl Capabilities {
     }
 }
 
+/// Wire protocol spoken by a provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dialect {
+    /// `POST {base}/chat/completions`, Bearer auth.
+    #[serde(rename = "openai_chat")]
+    OpenAiChat,
+    /// `POST {base}/messages`, `x-api-key` auth.
+    #[serde(rename = "messages_api")]
+    MessagesApi,
+    /// `POST {base}/models/{model}:generateContent`, `x-goog-api-key` auth.
+    #[serde(rename = "generate_content_api")]
+    GenerateContentApi,
+}
+
 /// One provider: endpoint, key source and declared behavior.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderDef {
@@ -229,6 +242,7 @@ struct Overrides {
     parallel_tool_calls: Option<bool>,
     output_limit_param: Option<String>,
     max_output: Option<u32>,
+    context_window: Option<u64>,
     efforts: Option<Vec<String>>,
     capabilities: Capabilities,
 }
@@ -277,6 +291,7 @@ pub struct ResolvedRoute {
     pub output_limit_param: Option<String>,
     pub omit_output_limit_for_reasoning: bool,
     pub max_output: Option<u32>,
+    pub context_window: Option<u64>,
     pub efforts: Option<Vec<String>>,
     pub capabilities: Capabilities,
     pub display_name: String,
@@ -327,6 +342,7 @@ struct RawOverrides {
     parallel_tool_calls: Option<bool>,
     output_limit_param: Option<String>,
     max_output: Option<u32>,
+    context_window: Option<u64>,
     efforts: Option<Vec<String>>,
     capabilities: Option<Capabilities>,
     dialect: Option<Value>,
@@ -420,6 +436,7 @@ fn to_overrides(over: RawOverrides) -> Overrides {
         parallel_tool_calls: over.parallel_tool_calls,
         output_limit_param: over.output_limit_param,
         max_output: over.max_output,
+        context_window: over.context_window,
         efforts: over.efforts,
         capabilities: over.capabilities.unwrap_or_default(),
     }
@@ -793,6 +810,7 @@ impl Registry {
                 .or_else(|| p.output_limit_param.clone()),
             omit_output_limit_for_reasoning: p.omit_output_limit_for_reasoning,
             max_output: r.max_output.or(m.max_output),
+            context_window: r.context_window.or(m.context_window),
             efforts: r.efforts.clone().or_else(|| m.efforts.clone()),
             capabilities: r.capabilities.over(m.capabilities),
             display_name: model.display_name.clone(),

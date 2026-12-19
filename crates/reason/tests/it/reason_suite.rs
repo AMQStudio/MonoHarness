@@ -1567,8 +1567,13 @@ fn source_scan_provider_and_gateway_sources_are_provider_neutral() {
                 let lower = text.to_ascii_lowercase();
                 let p_str = path.to_string_lossy();
                 let is_secrets_env_alias = p_str.ends_with("crates/reason/src/secrets.rs");
+                // The wire bridge maps each dialect to genai's native adapter of that protocol.
+                let is_native_adapter_map =
+                    p_str.ends_with("crates/reason/src/model/genai_adapter.rs");
                 for term in forbidden_providers {
-                    if term == "openrouter" && is_secrets_env_alias {
+                    if (term == "openrouter" && is_secrets_env_alias)
+                        || (term == "anthropic" && is_native_adapter_map)
+                    {
                         continue;
                     }
                     if lower.contains(term) {
@@ -1579,7 +1584,7 @@ fn source_scan_provider_and_gateway_sources_are_provider_neutral() {
                     .ends_with("crates/lab/src/datasets/report.rs")
                     || p_str.ends_with("crates/lab/src/datasets/stale.rs")
                     || p_str.ends_with("crates/lab/src/datasets/runner.rs");
-                if !is_metric_or_dataset_const {
+                if !is_metric_or_dataset_const && !is_native_adapter_map {
                     for term in strict_model_names {
                         if lower.contains(term) {
                             violations.push(format!("{}: contains '{term}'", path.display()));

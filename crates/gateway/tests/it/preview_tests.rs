@@ -39,18 +39,6 @@ fn scripted_output(place: &str, text: &str) -> String {
     .to_string()
 }
 
-/// Preview eligibility is discovery-gated: seed a cache entry saying the scripted `mock`
-/// model supports reasoning so draft previews stream in these tests.
-fn write_reasoning_discovery_cache(data_dir: &std::path::Path) {
-    let dir = data_dir.join("cache").join("models");
-    std::fs::create_dir_all(&dir).expect("models cache dir");
-    std::fs::write(
-        dir.join("scripted.json"),
-        r#"{"models":[{"id":"mock","supports_reasoning":true}],"fetched_at_ms":1}"#,
-    )
-    .expect("models cache fixture");
-}
-
 fn percept(place: &str, text: &str, ts: u64) -> Percept {
     let mut p = Percept::minimal(
         ActorId::new("per_owner"),
@@ -82,11 +70,12 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
     let mut cfg = GatewayConfig::default();
 
     cfg.model.model = "mock".to_owned();
+    // Scripted routes declare no registry capability: a configured effort makes drafts eligible.
+    cfg.model.reasoning_effort = Some(monoharness_reason::ReasoningEffort::Low);
     let data_dir = tempfile::Builder::new()
         .prefix("pv-run-")
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
         .expect("tempdir");
-    write_reasoning_discovery_cache(data_dir.path());
     cfg.data_dir = Some(data_dir.path().to_path_buf());
     cfg.runtime.action_timeout_ms = 500;
     cfg.runtime.hook_timeout_ms = 500;
@@ -328,7 +317,8 @@ async fn stack(provider: Arc<ScriptedModelProvider>) -> Stack {
     let mut cfg = GatewayConfig::default();
 
     cfg.model.model = "mock".to_owned();
-    write_reasoning_discovery_cache(dir.path());
+    // Scripted routes declare no registry capability: a configured effort makes drafts eligible.
+    cfg.model.reasoning_effort = Some(monoharness_reason::ReasoningEffort::Low);
     cfg.data_dir = Some(dir.path().to_path_buf());
     cfg.runtime.model_timeout_ms = 20_000;
     cfg.runtime.burst_debounce_ms = 0;
@@ -571,6 +561,7 @@ async fn metered_call_publishes_place_scoped_usage() {
     let PreviewEvent::ModelCall {
         provider_route,
         model,
+        upstream_model,
         ok,
         usage,
         ..
@@ -581,6 +572,7 @@ async fn metered_call_publishes_place_scoped_usage() {
     assert!(*ok);
     assert!(!provider_route.is_empty());
     assert_eq!(model, "mock");
+    assert_eq!(upstream_model, "mock");
     let usage = usage.expect("scripted provider reports usage");
     assert!(usage.input_tokens > 0 || usage.output_tokens > 0);
     assert!(usage.cached_tokens.is_none_or(|c| c <= usage.input_tokens));

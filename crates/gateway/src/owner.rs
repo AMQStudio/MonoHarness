@@ -2083,6 +2083,7 @@ impl GatewayOwner {
                     "purpose": r.purpose,
                     "provider": r.provider,
                     "model": r.model,
+                    "upstream_model": r.upstream_model,
                     "calls": r.counts.calls,
                     "input_tokens": r.counts.input_tokens,
                     "output_tokens": r.counts.output_tokens,
@@ -2113,6 +2114,7 @@ impl GatewayOwner {
                     "purpose": r.purpose,
                     "provider": r.provider,
                     "model": r.model,
+                    "upstream_model": r.upstream_model,
                     "calls": r.counts.calls,
                     "input_tokens": r.counts.input_tokens,
                     "output_tokens": r.counts.output_tokens,
@@ -2848,7 +2850,7 @@ impl GatewayOwner {
         let old = self.config_snapshot();
         // Preserve CLI/boot-supplied `data_dir` when `monoharness.toml` omits it so
         // live config reloads neither warn `restart required for: data_dir` nor
-        // wipe `model_cache_dir` in `RenderRuntimeConfig`.
+        // wipe it in `RenderRuntimeConfig`.
         if new_cfg.data_dir.is_none() && old.data_dir.is_some() {
             new_cfg.data_dir = old.data_dir.clone();
         }

@@ -36,7 +36,7 @@ use crate::plugins::{
 use crate::prequeue::{PreQueueService, build_embedder_from_config_async};
 use crate::provider::{
     DailyBudgetTracker, GatewayModelExecutor, LastWakeContextStats, LiveModel, PersistedModelUsage,
-    TurnRegistry, build_model_routes_async, purpose_from_name,
+    TurnRegistry, UsedRoute, build_model_routes_async, purpose_from_name,
 };
 use crate::seams::{DoorController, GatewaySeams};
 use crate::waist2::{BodyRouter, BodyRpcError};
@@ -4454,8 +4454,11 @@ fn seed_budget_from_events(budget: &DailyBudgetTracker, events: &[EventRecord], 
         let _ = budget.record_call(
             Time::from_millis(rec.timestamp_ms),
             purpose,
-            &rec.provider,
-            &rec.model,
+            &UsedRoute {
+                provider: rec.provider,
+                alias: rec.model,
+                upstream_model: rec.upstream_model,
+            },
             Some(usage),
         );
     }

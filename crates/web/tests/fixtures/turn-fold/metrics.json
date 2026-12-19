@@ -47,6 +47,7 @@
             "model_ms": 12000,
             "output_tokens": 210,
             "provider_route": "custom",
+            "upstream_model": "vendor/alpha-up",
             "reasoning_tokens": null,
             "retries": 1,
             "tool_calls_failed": 1,
@@ -104,6 +105,7 @@
             "model_ms": 12000,
             "output_tokens": 210,
             "provider_route": "custom",
+            "upstream_model": "vendor/alpha-up",
             "reasoning_tokens": null,
             "retries": 1,
             "tool_calls_failed": 1,
@@ -178,6 +180,7 @@
           "cost_source": null,
           "model_alias": "alpha",
           "provider_route": "custom",
+          "upstream_model": "vendor/alpha-up",
           "effort": null
         }
       },

@@ -25,7 +25,7 @@ Konvensi verifikasi:
 - [x] 2.3 Honor `X-Should-Retry`/`Retry-After` via flag retry. Verifikasi: `cargo test -p monoharness-reason should_retry_header_honored`.
 - [x] 2.4 Hapus `apply_compat_level`/`MAX_COMPAT_LEVEL`; bentuk payload dari flag; tanpa eskalasi 400/422, galat `InvalidRequest` menyebut provider, field ditolak, dan flag. Verifikasi: `cargo test -p monoharness-reason bad_request_never_drops_tools`.
 - [x] 2.5 `config.reload` swap atomik + `ReloadReport`. Verifikasi: `cargo test -p monoharness-gateway reload_registry_atomic`.
-- [ ] 2.6 Usage/purpose/soul/sesi menyimpan alias + rute aktual. Verifikasi: `cargo test -p monoharness-gateway usage_records_alias_and_route`.
+- [x] 2.6 Usage/purpose/soul/sesi menyimpan alias + rute aktual. Verifikasi: `cargo test -p monoharness-gateway usage_records_alias_and_route`.
 
 ## 3. Web
 
