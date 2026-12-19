@@ -41,7 +41,7 @@ impl GatewayOwner {
         Ok(())
     }
 
-    async fn soul_events(&self, soul_id: &str) -> Result<Vec<EventRecord>, AdminError> {
+    pub(super) async fn soul_events(&self, soul_id: &str) -> Result<Vec<EventRecord>, AdminError> {
         let events = if soul_id == crate::souls::DEFAULT_SOUL_ID {
             self.handle.read_events().await
         } else {
