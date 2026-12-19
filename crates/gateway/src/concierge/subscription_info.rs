@@ -4,7 +4,7 @@ use super::*;
 pub(super) async fn handle_subscription_info(
     owner: &GatewayOwner,
 ) -> (ReceiptOutcome, Option<String>, Value) {
-    let cfg = owner.config_snapshot();
+    let model = owner.model_settings();
     let usage = owner.usage_get();
     let listed = owner.providers_list().ok();
     let active_provider = listed
@@ -23,8 +23,8 @@ pub(super) async fn handle_subscription_info(
         "read_only": true,
         "subscription_mutations_allowed": false,
         "active_provider": active_provider,
-        "active_model": cfg.model.model,
-        "daily_token_budget": cfg.model.daily_token_budget,
+        "active_model": model.model,
+        "daily_token_budget": model.daily_token_budget,
         "providers": providers_summary,
         "usage": usage,
         "guidance": "Subscription, plan, quota, and billing settings are strictly read-only here. Please open Account / Usage in App Mono to view billing details, change plans, or manage top-ups.",

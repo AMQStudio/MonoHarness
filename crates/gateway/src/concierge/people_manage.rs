@@ -23,9 +23,9 @@ pub(super) async fn handle_people_manage(
     let cfg = owner.config_snapshot();
 
     match action {
-        "list" => match with_live_resolver(owner, &cfg, |resolver| {
-            Ok(links::link_list_json(&cfg, resolver))
-        }) {
+        "list" => match owner
+            .with_identity_resolver(|resolver| Ok(links::link_list_json(&cfg, resolver)))
+        {
             Ok(list) => done(json!({ "ok": true, "action": "list", "people": list })),
             Err(err) => failed("PEOPLE_LIST_FAILED", err.message),
         },
@@ -292,7 +292,7 @@ pub(super) async fn handle_people_manage(
                 .get("emit_nonces")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            match with_live_resolver(owner, &cfg, |resolver| {
+            match owner.with_identity_resolver(|resolver| {
                 links::link_initiate_json(
                     resolver,
                     (pb, pa),
@@ -327,7 +327,7 @@ pub(super) async fn handle_people_manage(
                 .get("owner_confirmed")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            match with_live_resolver(owner, &cfg, |resolver| {
+            match owner.with_identity_resolver(|resolver| {
                 links::link_verify_json(
                     resolver,
                     challenge,
@@ -365,7 +365,7 @@ pub(super) async fn handle_people_manage(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("unlinked via system.people_manage");
-            match with_live_resolver(owner, &cfg, |resolver| {
+            match owner.with_identity_resolver(|resolver| {
                 links::link_unlink_json(
                     resolver,
                     body,
@@ -410,24 +410,6 @@ async fn apply_people_patch(
     extra: Value,
 ) -> ConciergeOutcome {
     apply_config_patch_result(owner, action, patch, extra, "PEOPLE_APPLY_FAILED").await
-}
-
-fn with_live_resolver<T>(
-    owner: &GatewayOwner,
-    cfg: &GatewayConfig,
-    f: impl FnOnce(&crate::identity::IdentityResolver) -> Result<T, AdminError>,
-) -> Result<T, AdminError> {
-    if let Some(live) = owner
-        .handle()
-        .seams()
-        .identity
-        .as_deref()
-        .and_then(crate::seams::IdentitySeam::as_resolver)
-    {
-        return f(live);
-    }
-    let fallback = links::open_resolver(cfg, owner.data_dir()).map_err(AdminError::server)?;
-    f(&fallback)
 }
 
 pub(super) fn persons_patch_json(persons: &[PersonMappingConfig]) -> Value {

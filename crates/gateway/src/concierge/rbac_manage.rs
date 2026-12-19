@@ -20,7 +20,7 @@ pub(super) async fn handle_rbac_manage(
         );
     };
 
-    let cfg = owner.config_snapshot();
+    let (rbac, known_persons) = (owner.rbac_config(), owner.persons());
 
     match action {
         "upsert_role" | "create_role" | "update_role" => {
@@ -142,17 +142,14 @@ pub(super) async fn handle_rbac_manage(
                     json!({ "code": "MISSING_ROLE", "message": "non-empty 'role' name is required" }),
                 );
             };
-            let role_exists = cfg
-                .rbac
-                .as_ref()
-                .is_some_and(|r| r.roles.contains_key(role));
+            let role_exists = rbac.as_ref().is_some_and(|r| r.roles.contains_key(role));
             if !role_exists {
                 return refuse(
                     "UNKNOWN_ROLE",
                     json!({ "code": "UNKNOWN_ROLE", "role": role, "message": format!("role '{role}' does not exist") }),
                 );
             }
-            if cfg.rbac.as_ref().and_then(|r| r.fallback_role.as_deref()) == Some(role) {
+            if rbac.as_ref().and_then(|r| r.fallback_role.as_deref()) == Some(role) {
                 return refuse(
                     "ROLE_REFERENCED",
                     json!({
@@ -163,8 +160,7 @@ pub(super) async fn handle_rbac_manage(
                     }),
                 );
             }
-            let referencing_actors: Vec<String> = cfg
-                .persons
+            let referencing_actors: Vec<String> = known_persons
                 .iter()
                 .filter(|p| p.roles.iter().any(|r| r == role))
                 .map(|p| p.actor_id.as_str().to_owned())
@@ -192,10 +188,7 @@ pub(super) async fn handle_rbac_manage(
                     if trimmed.is_empty() {
                         Value::Null
                     } else {
-                        let exists = cfg
-                            .rbac
-                            .as_ref()
-                            .is_some_and(|r| r.roles.contains_key(trimmed));
+                        let exists = rbac.as_ref().is_some_and(|r| r.roles.contains_key(trimmed));
                         if !exists {
                             return refuse(
                                 "UNKNOWN_ROLE",
@@ -237,11 +230,7 @@ pub(super) async fn handle_rbac_manage(
                 }
             };
             for r in &roles {
-                if !cfg
-                    .rbac
-                    .as_ref()
-                    .is_some_and(|rbac| rbac.roles.contains_key(r))
-                {
+                if !rbac.as_ref().is_some_and(|rbac| rbac.roles.contains_key(r)) {
                     return refuse(
                         "UNKNOWN_ROLE",
                         json!({
@@ -252,7 +241,7 @@ pub(super) async fn handle_rbac_manage(
                     );
                 }
             }
-            let mut persons = cfg.persons.clone();
+            let mut persons = known_persons.clone();
             let Some(person) = persons.iter_mut().find(|p| p.actor_id.as_str() == actor_id) else {
                 return refuse(
                     "UNKNOWN_PERSON",

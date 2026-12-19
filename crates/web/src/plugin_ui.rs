@@ -281,7 +281,7 @@ pub fn resolve_plugin_dir(state: &AppState, plugin_id: &str) -> Option<PathBuf> 
 /// config snapshot with live supervisor state (supervisor wins on presence).
 fn enabled_plugins(state: &AppState) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    for plugin in state.owner.config_snapshot().effective_plugins() {
+    for plugin in state.owner.effective_plugins() {
         if plugin.enabled {
             let dirs = plugin_candidate_dirs(state, &plugin.id);
             let name = monoharness_gateway::resolve_plugin_display_name(
@@ -596,8 +596,7 @@ pub async fn ui_invoke_handler(
     let owner_actor = state.owner.owner_actor().clone();
     let soul_part = soul_id.as_deref().unwrap_or("soul");
     let place = PlaceId::new(format!("web:{soul_part}"));
-    let cfg = state.owner.config_snapshot();
-    if let Some(rbac) = &cfg.rbac {
+    if let Some(rbac) = state.owner.rbac_config() {
         let decision = rbac.evaluate(&owner_actor, &owner_actor, Some(&place), capability);
         match decision {
             monoharness_valve::RbacDecision::Deny { reason } => {

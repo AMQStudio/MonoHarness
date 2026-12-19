@@ -593,10 +593,65 @@ impl GatewayOwner {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    fn effective_plugins(&self) -> Vec<crate::config::PluginConfig> {
-        self.config
-            .lock_unpoisoned("owner config lock")
-            .effective_plugins()
+    fn with_config<T>(&self, read: impl FnOnce(&GatewayConfig) -> T) -> T {
+        read(&self.config.lock_unpoisoned("owner config lock"))
+    }
+
+    /// Plugins and bodies as configured now (see [`GatewayConfig::effective_plugins`]).
+    #[must_use]
+    pub fn effective_plugins(&self) -> Vec<crate::config::PluginConfig> {
+        self.with_config(GatewayConfig::effective_plugins)
+    }
+
+    /// `[plugins.<id>]` entries only, without `[[bodies]]`.
+    #[must_use]
+    pub fn declared_plugins(&self) -> Vec<crate::config::PluginConfig> {
+        self.with_config(|cfg| cfg.plugins.clone())
+    }
+
+    /// Role, place and permission rules, when the config defines any.
+    #[must_use]
+    pub fn rbac_config(&self) -> Option<monoharness_valve::RbacConfig> {
+        self.with_config(|cfg| cfg.rbac.clone())
+    }
+
+    /// The `[[person]]` entries: each known person's actor id, accounts and roles.
+    #[must_use]
+    pub fn persons(&self) -> Vec<crate::config::PersonMappingConfig> {
+        self.with_config(|cfg| cfg.persons.clone())
+    }
+
+    /// Runs `f` against the running gateway's live identity resolver when it is wired, and
+    /// otherwise against a resolver opened from the config and the identity log on disk.
+    pub(crate) fn with_identity_resolver<T>(
+        &self,
+        f: impl FnOnce(&crate::identity::IdentityResolver) -> Result<T, AdminError>,
+    ) -> Result<T, AdminError> {
+        if let Some(live) = self
+            .handle()
+            .seams()
+            .identity
+            .as_deref()
+            .and_then(crate::seams::IdentitySeam::as_resolver)
+        {
+            return f(live);
+        }
+        let fallback =
+            crate::governance::links::open_resolver(&self.config_snapshot(), self.data_dir())
+                .map_err(AdminError::server)?;
+        f(&fallback)
+    }
+
+    /// `[soul]` settings of the default soul.
+    #[must_use]
+    pub fn soul_settings(&self) -> crate::config::SoulConfig {
+        self.with_config(|cfg| cfg.soul.clone())
+    }
+
+    /// `[model]` settings: the active alias, budget, limits and prices.
+    #[must_use]
+    pub fn model_settings(&self) -> crate::config::ModelConfig {
+        self.with_config(|cfg| cfg.model.clone())
     }
 
     /// Copy of the current configuration (after the latest `config.apply`).
@@ -867,7 +922,7 @@ impl GatewayOwner {
     /// or the provider's `api_key_env`). Never returns key material.
     pub fn providers_list(&self) -> Result<Value, AdminError> {
         let secrets = self.load_secrets()?;
-        let model = self.config_snapshot().model.model;
+        let model = self.model_settings().model;
         let registry = self.registry_view();
         let current = registry
             .as_ref()
@@ -900,7 +955,7 @@ impl GatewayOwner {
     /// `{models:[{alias, display_name, efforts, supports_reasoning, floating, retired,
     /// retired_message, current}]}`. Upstream model ids and routes are never exposed.
     pub fn models_list(&self) -> Value {
-        let current = self.config_snapshot().model.model;
+        let current = self.model_settings().model;
         let Some(registry) = self.registry_view() else {
             return json!({ "models": [] });
         };

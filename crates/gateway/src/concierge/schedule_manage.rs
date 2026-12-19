@@ -149,7 +149,7 @@ fn soul_default_timezone(owner: &GatewayOwner, soul_id: &str) -> String {
     {
         return tz.to_owned();
     }
-    let tz = owner.config_snapshot().soul.timezone;
+    let tz = owner.soul_settings().timezone;
     if jiff::tz::TimeZone::get(&tz).is_ok() {
         tz
     } else {

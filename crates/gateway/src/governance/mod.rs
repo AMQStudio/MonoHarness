@@ -89,34 +89,13 @@ fn require_owner(owner: &GatewayOwner, params: &Value) -> Result<(), AdminError>
     }
 }
 
-/// Runs `f` against the running gateway's live [`crate::identity::IdentityResolver`] seam when
-/// wired, falling back to opening a standalone resolver from disk only when absent.
-fn with_resolver<T>(
-    owner: &GatewayOwner,
-    cfg: &crate::config::GatewayConfig,
-    f: impl FnOnce(&crate::identity::IdentityResolver) -> Result<T, AdminError>,
-) -> Result<T, AdminError> {
-    if let Some(live) = owner
-        .handle()
-        .seams()
-        .identity
-        .as_deref()
-        .and_then(crate::seams::IdentitySeam::as_resolver)
-    {
-        return f(live);
-    }
-    let fallback = links::open_resolver(cfg, owner.data_dir()).map_err(AdminError::server)?;
-    f(&fallback)
-}
-
 /// Actor ids linked to `person_actor` (transitive closure over active
 /// identity links, undirected), including the person actor itself.
 fn linked_actor_ids(
     owner: &GatewayOwner,
-    cfg: &crate::config::GatewayConfig,
     person_actor: &monoharness_protocol::ActorId,
 ) -> Result<Vec<monoharness_protocol::ActorId>, AdminError> {
-    with_resolver(owner, cfg, |resolver| {
+    owner.with_identity_resolver(|resolver| {
         let mut set = std::collections::BTreeSet::new();
         set.insert(person_actor.clone());
         let links = resolver.active_links();
@@ -165,10 +144,7 @@ async fn resolve_memory_scope(
                 .find(|p| p.actor_id == me)
                 .map(|p| p.actor_id.clone())
                 .unwrap_or(me);
-            Ok((
-                linked_actor_ids(owner, &cfg, &actor)?,
-                "YOUR DATA".to_owned(),
-            ))
+            Ok((linked_actor_ids(owner, &actor)?, "YOUR DATA".to_owned()))
         }
         "person" => {
             let pid =
@@ -195,7 +171,7 @@ async fn resolve_memory_scope(
                     }
                     None => (monoharness_protocol::ActorId::new(pid), pid.to_owned()),
                 };
-            Ok((linked_actor_ids(owner, &cfg, &actor)?, confirmation))
+            Ok((linked_actor_ids(owner, &actor)?, confirmation))
         }
         other => Err(AdminError::invalid_params(format!(
             "unknown memory scope '{other}'"
@@ -220,9 +196,8 @@ pub async fn governance_call(
         }
         "people.list" => {
             let cfg = soul_config(owner, params)?;
-            let mut list = with_resolver(owner, &cfg, |resolver| {
-                Ok(links::link_list_json(&cfg, resolver))
-            })?;
+            let mut list = owner
+                .with_identity_resolver(|resolver| Ok(links::link_list_json(&cfg, resolver)))?;
             let roles = |actor: &str| -> Vec<String> {
                 cfg.rbac
                     .as_ref()
@@ -307,8 +282,7 @@ pub async fn governance_call(
         }
         "links.initiate" => {
             require_owner(owner, params)?;
-            let cfg = owner.config_snapshot();
-            with_resolver(owner, &cfg, |resolver| {
+            owner.with_identity_resolver(|resolver| {
                 links::link_initiate_json(
                     resolver,
                     (
@@ -330,8 +304,7 @@ pub async fn governance_call(
         }
         "links.verify" => {
             require_owner(owner, params)?;
-            let cfg = owner.config_snapshot();
-            with_resolver(owner, &cfg, |resolver| {
+            owner.with_identity_resolver(|resolver| {
                 links::link_verify_json(
                     resolver,
                     req_str(params, "challenge")?,
@@ -348,8 +321,7 @@ pub async fn governance_call(
         }
         "links.unlink" => {
             require_owner(owner, params)?;
-            let cfg = owner.config_snapshot();
-            with_resolver(owner, &cfg, |resolver| {
+            owner.with_identity_resolver(|resolver| {
                 links::link_unlink_json(
                     resolver,
                     req_str(params, "body")?,
