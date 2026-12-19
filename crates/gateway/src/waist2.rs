@@ -1803,17 +1803,23 @@ impl BodyRouter {
         // Keep the sender's raw account ID for direct gateway slash commands (`/whoami`),
         // while pseudonymizing unmapped WhatsApp guest phone numbers (`wa:user:...`) to
         // deterministic `guest_<hex16>` before persisting into `events.actor`.
+        // An unregistered account that claims a reserved id (owner, person, `soul`, `core`) is
+        // pseudonymized like any other guest, so a body can never speak as the owner or the core.
         let raw_actor = percept.actor.clone();
+        let claims_reserved_actor = body_id.is_some()
+            && self
+                .command_ctx
+                .read_unpoisoned("command ctx lock")
+                .is_reserved_actor(&raw_actor);
         if let Some(bid) = body_id {
+            let pseudonymize = claims_reserved_actor || raw_actor.as_str().starts_with("wa:user:");
             let resolved = if let Some(id_seam) = &self.seams.identity {
                 match id_seam.resolve_registered(bid, &raw_actor) {
                     Some(canonical) => canonical,
-                    None if raw_actor.as_str().starts_with("wa:user:") => {
-                        id_seam.pseudonymize_guest(bid, &raw_actor)
-                    }
+                    None if pseudonymize => id_seam.pseudonymize_guest(bid, &raw_actor),
                     None => raw_actor.clone(),
                 }
-            } else if raw_actor.as_str().starts_with("wa:user:") {
+            } else if pseudonymize {
                 crate::identity::derive_guest_actor_id(bid, raw_actor.as_str())
             } else {
                 raw_actor.clone()
@@ -1840,7 +1846,7 @@ impl BodyRouter {
         {
             let capabilities = self.all_capabilities();
             let mut cmd_percept = percept.clone();
-            if cmd_percept.actor.as_str().starts_with("guest_") {
+            if cmd_percept.actor.as_str().starts_with("guest_") && !claims_reserved_actor {
                 cmd_percept.actor = raw_actor.clone();
             }
             let rt_snap = self.build_command_runtime_snapshot();
