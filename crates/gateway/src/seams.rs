@@ -14,10 +14,9 @@ use monoharness_core::{
     NoopDoors, NumericFeatures,
 };
 use monoharness_protocol::{
-    Action, ActionId, ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience,
-    BlobGetParams, BlobGetResult, BlobPutParams, BlobPutResult, BodyId, CapabilityDescriptor,
-    EventId, OpaquePayload, OriginActor, Percept, PlaceId, Receipt, ReceiptOutcome, Taint,
-    TerminationReason, Time, Waist2Error,
+    Action, ActionId, ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BodyId,
+    CapabilityDescriptor, EventId, OpaquePayload, OriginActor, Percept, PlaceId, Receipt,
+    ReceiptOutcome, Taint, TerminationReason, Time, Waist2Error,
 };
 use monoharness_valve::{ApprovalLogRecord, Valve, ValveReasonTag};
 
@@ -75,35 +74,6 @@ pub trait IdentitySeam: Send + Sync {
     /// Downcasts to the live [`crate::identity::IdentityResolver`] when backed by one so admin
     /// `people.list` / `links.*` calls operate directly on the running gateway's resolver.
     fn as_resolver(&self) -> Option<&crate::identity::IdentityResolver> {
-        None
-    }
-}
-
-/// Seam for task `4.4`: scope-keyed `BLAKE3` attachment custody, `blob/put`/`blob/get`,
-/// and `hard_forget` erasure cascade.
-pub trait AttachmentCustodySeam: Send + Sync {
-    /// Strips/stores inline payloads (`<= 256 KiB`) or validates references before Core queueing.
-    fn ingest_percept_attachments(
-        &mut self,
-        body_id: &BodyId,
-        percept: &mut Percept,
-    ) -> Result<(), SeamError>;
-
-    /// Handles Waist-2 `blob/put` when attachment custody is wired.
-    fn handle_blob_put(&mut self, params: BlobPutParams) -> Result<BlobPutResult, Waist2Error>;
-
-    /// Handles Waist-2 `blob/get` when attachment custody is wired.
-    fn handle_blob_get(&self, params: BlobGetParams) -> Result<BlobGetResult, Waist2Error>;
-
-    /// Executes synchronous blob/cache wipe for `hard_forget`.
-    fn cascade_hard_forget(
-        &mut self,
-        event_ids: &[EventId],
-        actor_ids: &[ActorId],
-    ) -> Result<(), SeamError>;
-
-    /// The custody store behind this seam, when it keeps one (owner chat and web uploads use it).
-    fn custody_store(&self) -> Option<Arc<Mutex<crate::attachments::AttachmentStore>>> {
         None
     }
 }
@@ -640,7 +610,7 @@ pub trait AsyncGatewayHook: Send + Sync {
 #[derive(Default, Clone)]
 pub struct GatewaySeams {
     pub identity: Option<Arc<dyn IdentitySeam>>,
-    pub attachments: Option<Arc<Mutex<dyn AttachmentCustodySeam>>>,
+    pub attachments: Option<Arc<Mutex<crate::attachments::GatewayAttachmentBridge>>>,
     pub pre_queue_index: Option<Arc<Mutex<dyn PreQueueIndexSeam>>>,
     pub pre_queue_service: Option<Arc<crate::prequeue::PreQueueService>>,
     pub hooks: Vec<Arc<dyn AsyncGatewayHook>>,

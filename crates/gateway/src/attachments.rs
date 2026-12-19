@@ -22,7 +22,7 @@ use rusqlite::{Connection, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
 use crate::clock::Clock;
-use crate::seams::{AttachmentCustodySeam, SeamError};
+use crate::seams::SeamError;
 use crate::secrets::AttachmentSecrets;
 
 /// Default out-of-band staging TTL (`60 s`).
@@ -1441,7 +1441,7 @@ impl AttachmentBlobStore for ScopedAttachmentBlobReader {
     }
 }
 
-/// Gateway [`AttachmentCustodySeam`] bridge connecting [`AttachmentStore`] and [`Clock`]
+/// Attachment custody bridge connecting [`AttachmentStore`] and [`Clock`]
 /// into Waist-2 `percept/emit`, `blob/put`, `blob/get`, and `hard_forget`.
 #[derive(Clone)]
 pub struct GatewayAttachmentBridge {
@@ -1536,7 +1536,8 @@ pub(crate) fn seam_store_for_root(
         .attachments
         .as_ref()?
         .lock_unpoisoned("attachment seam lock")
-        .custody_store()?;
+        .store()
+        .clone();
     let rooted_here = store.lock_unpoisoned("attachment store lock").root_dir() == data_dir;
     rooted_here.then_some(store)
 }
@@ -1552,7 +1553,7 @@ pub fn open_attachment_seam(
     data_dir: &Path,
     secrets_path: Option<&Path>,
     clock: Arc<dyn Clock>,
-) -> Result<Arc<Mutex<dyn AttachmentCustodySeam>>, AttachmentCustodyError> {
+) -> Result<Arc<Mutex<GatewayAttachmentBridge>>, AttachmentCustodyError> {
     let from_secrets =
         crate::secrets::load_attachment_secrets(secrets_path, |k| std::env::var(k).ok())
             .ok()
@@ -1604,12 +1605,10 @@ fn load_or_create_local_master_key(
     Ok(key)
 }
 
-impl AttachmentCustodySeam for GatewayAttachmentBridge {
-    fn custody_store(&self) -> Option<Arc<Mutex<AttachmentStore>>> {
-        Some(Arc::clone(&self.store))
-    }
-
-    fn ingest_percept_attachments(
+/// Waist-2 custody operations (`percept/emit` ingest, `blob/put`, `blob/get`, `hard_forget`).
+impl GatewayAttachmentBridge {
+    /// Strips/stores inline payloads (`<= 256 KiB`) or validates references before Core queueing.
+    pub fn ingest_percept_attachments(
         &mut self,
         _body_id: &BodyId,
         percept: &mut Percept,
@@ -1796,19 +1795,22 @@ impl AttachmentCustodySeam for GatewayAttachmentBridge {
         Ok(())
     }
 
-    fn handle_blob_put(&mut self, params: BlobPutParams) -> Result<BlobPutResult, Waist2Error> {
+    /// Handles Waist-2 `blob/put`.
+    pub fn handle_blob_put(&mut self, params: BlobPutParams) -> Result<BlobPutResult, Waist2Error> {
         let mut guard = self.store.lock_unpoisoned("attachment store lock");
         let now = self.clock.now();
         let _ = guard.purge_expired_staging(now);
         guard.put_staged_blob(None, params, now)
     }
 
-    fn handle_blob_get(&self, params: BlobGetParams) -> Result<BlobGetResult, Waist2Error> {
+    /// Handles Waist-2 `blob/get`.
+    pub fn handle_blob_get(&self, params: BlobGetParams) -> Result<BlobGetResult, Waist2Error> {
         let guard = self.store.lock_unpoisoned("attachment store lock");
         guard.get_blob(None, params, self.clock.now())
     }
 
-    fn cascade_hard_forget(
+    /// Executes synchronous blob/cache wipe for `hard_forget`.
+    pub fn cascade_hard_forget(
         &mut self,
         event_ids: &[EventId],
         actor_ids: &[ActorId],

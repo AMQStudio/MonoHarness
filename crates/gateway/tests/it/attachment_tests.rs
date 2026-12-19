@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use monoharness_core::{DoorDecision, EventKind};
 use monoharness_gateway::{
-    AttachmentCustodyError, AttachmentCustodySeam, AttachmentMasterKey, AttachmentStore, Clock,
-    ConfigError, DiagnosticSink, GatewayAttachmentBridge, GatewayConfig, GatewayOptions,
-    GatewayRuntime, GatewaySeams, STAGING_TTL_MS, ScopedAttachmentBlobReader, VirtualClock,
+    AttachmentCustodyError, AttachmentMasterKey, AttachmentStore, Clock, ConfigError,
+    DiagnosticSink, GatewayAttachmentBridge, GatewayConfig, GatewayOptions, GatewayRuntime,
+    GatewaySeams, STAGING_TTL_MS, ScopedAttachmentBlobReader, VirtualClock,
     load_attachment_secrets, parse_config_str, sha256_hex,
 };
 use monoharness_protocol::{
@@ -500,7 +500,7 @@ async fn gateway_waist2_strips_inline_media_and_handles_oob_blob_put_get() {
     )));
 
     let seams = GatewaySeams {
-        attachments: Some(bridge as Arc<Mutex<dyn AttachmentCustodySeam>>),
+        attachments: Some(bridge),
         ..Default::default()
     };
 

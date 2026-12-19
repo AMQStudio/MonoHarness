@@ -6,9 +6,8 @@ impl GatewayOwner {
     /// submission, mirroring the Waist-2 `percept/emit` path: `[attachment:<id>]`
     /// markers in the text resolve into percept attachments (web-scope blobs are
     /// promoted into the actor scope and markers rewritten) and staged handles
-    /// promote to permanent custody. Without a registered store this is a no-op.
+    /// promote to permanent custody. Without an attachment seam store this is a no-op.
     fn ingest_turn_attachments(&self, percept: &mut Percept) -> Result<(), AdminError> {
-        use crate::seams::AttachmentCustodySeam;
         let Some(store) = self.handle.attachment_store_for_root(&self.data_dir) else {
             return Ok(());
         };
