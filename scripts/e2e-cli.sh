@@ -94,6 +94,16 @@ assert d.get('registered') is False, d
 "
 ok "GET /api/auth/state reports unregistered initial state"
 
+curl -sS -o /dev/null -w '%{http_code}' -H "Content-Type: application/json" \
+  -d '{"username":"intruder","password":"intruder-password-123"}' \
+  "$BASE/api/auth/register" | grep -qx 403
+ok "POST /api/auth/register without the boot link is refused"
+
+BOOT_URL="$(grep -o "http://127.0.0.1:${PORT}/auth/boot?t=[0-9a-f]*" "$TMP_DIR/web.log" | head -n1)"
+[[ -n "$BOOT_URL" ]]
+curl -fsS -o /dev/null -b "$COOKIE_JAR" -c "$COOKIE_JAR" "$BOOT_URL"
+ok "GET boot link sets the setup cookie"
+
 CSRF="$(curl -fsS -b "$COOKIE_JAR" -c "$COOKIE_JAR" \
   -H "Content-Type: application/json" \
   -d '{"username":"e2e-owner","password":"e2e-strong-password-123"}' \

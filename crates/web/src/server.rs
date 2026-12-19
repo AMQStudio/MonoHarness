@@ -30,7 +30,8 @@ pub struct BootQuery {
 
 /// `GET /auth/boot?t=<boot_token>`: exchanges the one-time boot token and
 /// redirects to the SPA shell. Before the local owner registers, no session
-/// cookie is issued — the SPA lands on the first-visit Register screen.
+/// cookie is issued — the SPA lands on the first-visit Register screen, with the
+/// setup cookie that lets this browser (and only it) create the owner account.
 /// Once registered, the first boot exchange issues the boot session cookie so the
 /// CLI-opened browser is signed in immediately; later exchanges of the same token
 /// issue no cookie, and like direct visits to `/` without a cookie they see the
@@ -69,6 +70,10 @@ pub async fn boot_handler(State(state): State<AppState>, Query(q): Query<BootQue
             HeaderValue::from_str(&AuthState::cookie_value_for(&sid))
                 .unwrap_or_else(|_| HeaderValue::from_static("mono_session=; Path=/")),
         );
+    } else if !state.owner_auth.is_registered()
+        && let Ok(v) = HeaderValue::from_str(&state.auth.setup_cookie_value())
+    {
+        resp.headers_mut().insert(header::SET_COOKIE, v);
     }
     resp
 }
