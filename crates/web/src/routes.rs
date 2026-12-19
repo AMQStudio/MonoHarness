@@ -5638,21 +5638,8 @@ pub async fn plugins_install_handler(
         .await
     {
         Ok(v) => ok_json(v),
-        Err(e) if explicit_from_source.is_none() && is_install_404_error(&e) => {
-            match s
-                .owner
-                .marketplace_install(target, version, true, false)
-                .await
-            {
-                Ok(mut v) => {
-                    if let Some(obj) = v.as_object_mut() {
-                        obj.insert("fallback_from_source".to_owned(), json!(true));
-                    }
-                    ok_json(v)
-                }
-                Err(fallback_err) => plugin_install_err(&fallback_err),
-            }
-        }
+        // No silent build from source: that clones the repo and runs its build scripts, so it
+        // needs the owner's explicit `from_source: true` (the 404 hint says so).
         Err(e) => plugin_install_err(&e),
     }
 }
