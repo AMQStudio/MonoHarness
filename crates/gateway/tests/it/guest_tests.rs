@@ -2,12 +2,13 @@
 //! whether the agent wakes, gateway slash commands answer without the model, and guests are
 //! recognised again after a restart because they are rebuilt from the event log.
 
+use crate::fixtures::{runtime_options, start_runtime};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use monoharness_core::{CoreConfig, Doors as _, EventDetail, EventKind, MemStore};
+use monoharness_core::{Doors as _, EventDetail, EventKind};
 use monoharness_gateway::{
     AdminClient, AdminServer, BodyTransportConfig, CapabilityCache, CueRecorder, DiagnosticSink,
     DoorController as _, EmbedBackendKind, GatewayConfig, GatewayHandle, GatewayOptions,
@@ -98,24 +99,17 @@ async fn start(rbac: &RbacConfig) -> (GatewayRuntime, GatewayHandle) {
     cfg.rbac = Some(rbac.clone());
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let secrets = ProviderSecrets::default();
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         controller(rbac).await,
-        GatewayOptions {
+        runtime_options(
+            &secrets,
             clock,
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+            Some(Arc::new(ScriptedModelProvider::new())),
+        ),
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
     (rt, handle)
 }
@@ -318,26 +312,19 @@ async fn guest_with_agent_converse_wakes_the_agent_and_gets_a_reply() {
     })
     .to_string();
     let secrets = ProviderSecrets::default();
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         controller(&rbac).await,
-        GatewayOptions {
-            clock: Arc::new(VirtualClock::new(Time::from_millis(1_000_000))),
-            provider: Some(Arc::new(ScriptedModelProvider::from_replies([
+        runtime_options(
+            &secrets,
+            Arc::new(VirtualClock::new(Time::from_millis(1_000_000))),
+            Some(Arc::new(ScriptedModelProvider::from_replies([
                 monoharness_reason::ScriptedReply::text(reply),
             ]))),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        ),
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
     let (body_task, ctrl) = spawn_ndjson_mock_body(
         &handle,
@@ -554,29 +541,26 @@ async fn guest_dm_with_28_capabilities_and_no_embed_model_wakes_and_delivers_rep
     })
     .to_string();
 
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         controller(&rbac).await,
         GatewayOptions {
-            clock,
-            provider: Some(Arc::new(ScriptedModelProvider::from_replies([
-                monoharness_reason::ScriptedReply::text(reply),
-            ]))),
             diagnostics,
-            cues: CueRecorder::new(),
             seams: GatewaySeams {
                 pre_queue_service: Some(pre_queue),
                 ..Default::default()
             },
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
+            ..runtime_options(
+                &secrets,
+                clock,
+                Some(Arc::new(ScriptedModelProvider::from_replies([
+                    monoharness_reason::ScriptedReply::text(reply),
+                ]))),
+            )
         },
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
 
     let mut caps = vec![make_cap(
@@ -848,24 +832,17 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
     ];
 
     let secrets = ProviderSecrets::default();
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg.clone(),
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         controller(&guest_rbac(&[])).await,
-        GatewayOptions {
-            clock: Arc::new(SystemClock::new()),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(
+            &secrets,
+            Arc::new(SystemClock::new()),
+            Some(Arc::new(ScriptedModelProvider::new())),
+        ),
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
 
     let (wa_task, wa_ctrl, _) = spawn_mock_body_with_caps(
@@ -1043,24 +1020,17 @@ alias = "mock"
     let rbac = cfg.rbac.clone().expect("initial rbac");
 
     let secrets = ProviderSecrets::default();
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg.clone(),
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         controller(&rbac).await,
-        GatewayOptions {
-            clock: Arc::new(SystemClock::new()),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(
+            &secrets,
+            Arc::new(SystemClock::new()),
+            Some(Arc::new(ScriptedModelProvider::new())),
+        ),
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
     let (body_task, ctrl) = spawn_ndjson_mock_body(
         &handle,
@@ -1184,24 +1154,17 @@ async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_no
 
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let secrets = ProviderSecrets::default();
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         ctrl_valve,
-        GatewayOptions {
-            clock: Arc::clone(&clock) as Arc<dyn monoharness_gateway::Clock>,
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(
+            &secrets,
+            Arc::clone(&clock) as Arc<dyn monoharness_gateway::Clock>,
+            Some(Arc::new(ScriptedModelProvider::new())),
+        ),
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
     let (body_task, ctrl) = spawn_ndjson_mock_body(
         &handle,
@@ -1273,24 +1236,20 @@ async fn working_cue_dispatches_chat_typing_and_tool_routes_by_capability() {
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let cues = CueRecorder::new();
     let secrets = ProviderSecrets::default();
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         controller(&rbac).await,
         GatewayOptions {
-            clock: Arc::clone(&clock) as Arc<dyn monoharness_gateway::Clock>,
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
-            diagnostics: DiagnosticSink::new(&secrets),
             cues: cues.clone(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
+            ..runtime_options(
+                &secrets,
+                Arc::clone(&clock) as Arc<dyn monoharness_gateway::Clock>,
+                Some(Arc::new(ScriptedModelProvider::new())),
+            )
         },
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
 
     let (wa_task, _wa_ctrl, _wa_notify) = spawn_mock_body_with_caps(
@@ -1378,29 +1337,22 @@ async fn model_failure_delivers_user_visible_fallback_on_external_chat_place() {
     cfg.rbac = Some(rbac.clone());
 
     let secrets = ProviderSecrets::default();
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg,
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         controller(&rbac).await,
-        GatewayOptions {
-            clock: Arc::new(VirtualClock::new(Time::from_millis(1_000_000))),
-            provider: Some(Arc::new(ScriptedModelProvider::from_replies([
+        runtime_options(
+            &secrets,
+            Arc::new(VirtualClock::new(Time::from_millis(1_000_000))),
+            Some(Arc::new(ScriptedModelProvider::from_replies([
                 monoharness_reason::ScriptedReply::failure(
                     monoharness_reason::ProviderFailureClass::Server,
                     "HTTP 503 Service Unavailable",
                 ),
             ]))),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        ),
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
     let (body_task, ctrl) = spawn_ndjson_mock_body(
         &handle,
@@ -1442,24 +1394,20 @@ async fn direct_reply_and_typing_action_ids_are_unique_across_restarts() {
 
         let secrets = ProviderSecrets::default();
         let cues = CueRecorder::new();
-        let rt = GatewayRuntime::start(
+        let rt = start_runtime(
             cfg,
             &secrets,
-            || Ok(MemStore::new()),
-            CoreConfig::default(),
             controller(&rbac).await,
             GatewayOptions {
-                clock: Arc::new(VirtualClock::new(Time::from_millis(1_000_000))),
-                provider: Some(Arc::new(ScriptedModelProvider::from_replies([]))),
-                diagnostics: DiagnosticSink::new(&secrets),
                 cues: cues.clone(),
-                seams: GatewaySeams::default(),
-                plugin_secrets_path: None,
-                plugin_config_dir: None,
+                ..runtime_options(
+                    &secrets,
+                    Arc::new(VirtualClock::new(Time::from_millis(1_000_000))),
+                    Some(Arc::new(ScriptedModelProvider::from_replies([]))),
+                )
             },
         )
-        .await
-        .expect("start gateway");
+        .await;
         let handle = rt.handle();
 
         let (wa_task, wa_ctrl, _wa_notify) = spawn_mock_body_with_caps(
@@ -1582,24 +1530,17 @@ async fn people_recent_reverse_resolves_pseudonymized_whatsapp_guest() {
     cfg.rbac = Some(rbac.clone());
 
     let secrets = ProviderSecrets::default();
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg.clone(),
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         controller(&rbac).await,
-        GatewayOptions {
-            clock: Arc::new(SystemClock::new()),
-            provider: Some(Arc::new(ScriptedModelProvider::new())),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(
+            &secrets,
+            Arc::new(SystemClock::new()),
+            Some(Arc::new(ScriptedModelProvider::new())),
+        ),
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
     let (body_task, ctrl) = spawn_ndjson_mock_body(
         &handle,
@@ -1711,24 +1652,13 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
     });
 
     let secrets = ProviderSecrets::default();
-    let rt = GatewayRuntime::start(
+    let rt = start_runtime(
         cfg.clone(),
         &secrets,
-        || Ok(MemStore::new()),
-        CoreConfig::default(),
         controller(&rbac).await,
-        GatewayOptions {
-            clock: Arc::new(SystemClock::new()),
-            provider: Some(provider),
-            diagnostics: DiagnosticSink::new(&secrets),
-            cues: CueRecorder::new(),
-            seams: GatewaySeams::default(),
-            plugin_secrets_path: None,
-            plugin_config_dir: None,
-        },
+        runtime_options(&secrets, Arc::new(SystemClock::new()), Some(provider)),
     )
-    .await
-    .expect("start gateway");
+    .await;
     let handle = rt.handle();
 
     // Wire a live PluginSupervisor via GatewayOwner::new with a real secret in PluginEnvContext

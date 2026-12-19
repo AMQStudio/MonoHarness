@@ -38,3 +38,49 @@ pub fn config_text(alias: &str, extra: &str) -> String {
         "version = 1\n[registry]\npath = \"models.toml\"\n[model]\nalias = \"{alias}\"\n{extra}"
     )
 }
+
+use std::sync::Arc;
+
+use monoharness_core::{CoreConfig, MemStore};
+use monoharness_gateway::{
+    Clock, CueRecorder, DiagnosticSink, DoorController, GatewayConfig, GatewayOptions,
+    GatewayRuntime, GatewaySeams,
+};
+use monoharness_reason::{ModelProvider, ProviderSecrets};
+
+/// Runtime options with test defaults: fresh diagnostics and cues, default seams, no plugin
+/// paths. Override single fields with struct update syntax (`..runtime_options(..)`).
+pub fn runtime_options(
+    secrets: &ProviderSecrets,
+    clock: Arc<dyn Clock>,
+    provider: Option<Arc<dyn ModelProvider>>,
+) -> GatewayOptions {
+    GatewayOptions {
+        clock,
+        provider,
+        diagnostics: DiagnosticSink::new(secrets),
+        cues: CueRecorder::new(),
+        seams: GatewaySeams::default(),
+        plugin_secrets_path: None,
+        plugin_config_dir: None,
+    }
+}
+
+/// Starts a gateway on an in-memory store with the default `CoreConfig`.
+pub async fn start_runtime<D: DoorController + 'static>(
+    cfg: GatewayConfig,
+    secrets: &ProviderSecrets,
+    doors: D,
+    options: GatewayOptions,
+) -> GatewayRuntime {
+    GatewayRuntime::start(
+        cfg,
+        secrets,
+        || Ok(MemStore::new()),
+        CoreConfig::default(),
+        doors,
+        options,
+    )
+    .await
+    .expect("start gateway")
+}
