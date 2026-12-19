@@ -5,9 +5,9 @@ use monoharness_core::{CoreConfig, EventDetail, MemStore};
 use monoharness_gateway::{
     ApprovalPromptRequest, BodyTransportConfig, CAPABILITY_APPROVAL_PROMPT, Clock, CommandOutcome,
     CommandRegistry, CommandSpec, GatewayOptions, GatewayRuntime, GatewaySeams, IdentityResolver,
-    IdentitySeam, LogLevel, PluginConfig, PluginEnvContext, PluginKind, SecretsLoadError,
-    ValveDoorController, VirtualClock, build_plugin_env, load_plugin_env_secrets,
-    load_provider_secrets, parse_config_str, resolve_plugin_boot_order,
+    LogLevel, PluginConfig, PluginEnvContext, PluginKind, SecretsLoadError, ValveDoorController,
+    VirtualClock, build_plugin_env, load_plugin_env_secrets, load_provider_secrets,
+    parse_config_str, resolve_plugin_boot_order,
 };
 use monoharness_protocol::{
     ActionExecuteParams, ActionExecuteResult, ActorId, ApprovalResolveParams,
@@ -867,7 +867,7 @@ account_id = "tg:user:123"
             ValveDoorController::new(valve),
             GatewayOptions {
                 seams: GatewaySeams {
-                    identity: Some(id_resolver as Arc<dyn IdentitySeam>),
+                    identity: Some(id_resolver),
                     ..Default::default()
                 },
                 ..runtime_options(&ProviderSecrets::default(), clock.clone(), Some(scripted))

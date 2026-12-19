@@ -270,10 +270,10 @@ impl BodyRouter {
         let raw_actor = percept.actor.clone();
         if let Some(bid) = body_id {
             let resolved = if let Some(id_seam) = &self.seams.identity {
-                match id_seam.resolve_registered(bid, &raw_actor) {
+                match id_seam.resolve_registered(bid, raw_actor.as_str()) {
                     Some(canonical) => canonical,
                     None if raw_actor.as_str().starts_with("wa:user:") => {
-                        id_seam.pseudonymize_guest(bid, &raw_actor)
+                        id_seam.register_guest_alias(bid, raw_actor.as_str())
                     }
                     None => raw_actor.clone(),
                 }
@@ -535,7 +535,7 @@ impl BodyRouter {
         };
 
         if let (Some(id_seam), Some(bid)) = (&self.seams.identity, body_id)
-            && let Some(resolved) = id_seam.resolve_registered(bid, &parsed.resolver)
+            && let Some(resolved) = id_seam.resolve_registered(bid, parsed.resolver.as_str())
             && resolved != parsed.resolver
         {
             parsed.resolver = resolved;
