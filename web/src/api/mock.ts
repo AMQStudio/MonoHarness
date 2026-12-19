@@ -185,7 +185,7 @@ export const mockSessions: Session[] = [
 export const mockMessages: Record<string, UiMessage[]> = {
   "cli:terminal": [
     { id: "m1", role: "user", text: "Hello Mono" },
-    { id: "m2", role: "assistant", text: "Hello. How can I help today?", reasoning: "Greet the operator warmly." },
+    { id: "m2", role: "assistant", text: "Hello. How can I help today?" },
   ],
   "web:sushi-1": [{ id: "m3", role: "assistant", text: "Shall we plan dinner?" }],
 };

@@ -7,7 +7,7 @@ import { api } from "../api/client";
 import type { PluginInfo, ToolCallInfo, TurnView, UiMessage } from "../api/types";
 import { useStore } from "../store";
 import { cn, formatElapsedShort } from "../lib/utils";
-import { isTurnActive, statusLine, toolCallOf, type StatusLine } from "../lib/turnParts";
+import { isTurnActive, statusLine, toolCallOf, toolCallsOf, type StatusLine } from "../lib/turnParts";
 import { Button } from "./ui/button";
 import { Popover } from "./ui/popover";
 
@@ -18,7 +18,7 @@ function useT() {
 const LOOPBACK_HOSTS = new Set(["localhost", "[::1]", "0.0.0.0"]);
 
 /** Domains backing an answer: explicit `sources` + URLs in tool results. */
-export function sourceDomains(message: Pick<UiMessage, "sources" | "tool_calls" | "text">): string[] {
+export function sourceDomains(message: Pick<UiMessage, "sources" | "parts" | "text">): string[] {
   const out = new Set<string>();
   const add = (raw: string) => {
     try {
@@ -33,7 +33,7 @@ export function sourceDomains(message: Pick<UiMessage, "sources" | "tool_calls" 
     if (typeof v === "string") { for (const m of v.matchAll(urlRe)) add(m[0]); }
     else if (v && typeof v === "object") { for (const x of Object.values(v)) scan(x); }
   };
-  for (const tc of message.tool_calls ?? []) { scan(tc.result); scan(tc.args); }
+  for (const tc of toolCallsOf(message.parts ?? [])) { scan(tc.result); scan(tc.args); }
   return [...out].slice(0, 6);
 }
 

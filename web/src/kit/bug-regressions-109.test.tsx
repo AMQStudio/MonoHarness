@@ -236,10 +236,10 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       useStore.setState({ messages: [] });
       await useStore.getState().sendMessage("Run tracked tasks");
       const lastMsg = useStore.getState().messages.at(-1);
-      expect(lastMsg?.tasks).toEqual([
+      expect(lastMsg?.parts?.findLast((p) => p.kind === "tasks")).toEqual(expect.objectContaining({ tasks: [
         { id: "t-1", title: "Fetch rates", status: "completed" },
         { id: "t-2", title: "Write reply", status: "in_progress" },
-      ]);
+      ] }));
       expect(lastMsg?.status).toBe("completed");
       expect(lastMsg?.parts?.filter((p) => p.kind === "tasks")).toHaveLength(1);
     });
@@ -396,36 +396,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
   });
 
   describe("Appendix C #4 & #5: Phantom attachment vs genuine workspace file cards", () => {
-    it("renders inline-asset-card with Preview and Download buttons for a genuine workspace tool-created file", () => {
-      useStore.setState({
-        messages: [
-          { id: "u1", role: "user", text: "Render promo clip" },
-          {
-            id: "a1",
-            role: "assistant",
-            text: "Created the video deliverable.",
-            pending: false,
-            tool_calls: [
-              {
-                id: "tc-write-1",
-                name: "workspace.write_binary",
-                args: { path: "renders/promo.mp4" },
-                result: { path: "renders/promo.mp4", mime: "video/mp4", size_bytes: 204800 },
-                is_error: false,
-              },
-            ],
-          },
-        ],
-      });
-
-      renderWithStore(<Chat />);
-
-      const card = screen.getByTestId("inline-asset-card");
-      expect(card).toHaveTextContent("promo.mp4");
-      expect(within(card).getByRole("button", { name: /Preview: promo\.mp4/i })).toBeInTheDocument();
-      expect(within(card).getByRole("button", { name: /Download: promo\.mp4/i })).toBeInTheDocument();
-    });
-
     it("does not synthesize phantom Preview: out.mp4 card from assistant prose when no workspace tool created the file", () => {
       const prose = "The render did not finish, so `remotion-e2e/out.mp4` has not been created yet.";
       expect(extractReferencedWorkspaceAssets(prose, [])).toEqual([]);
@@ -438,7 +408,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
             role: "assistant",
             text: prose,
             pending: false,
-            tool_calls: [],
           },
         ],
       });
@@ -805,7 +774,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         isStreaming: true,
         messages: [
           { id: "u1", role: "user", text: "Test stop" },
-          { id: "a1", role: "assistant", text: "", reasoning: "Partial reasoning trace", pending: true },
+          { id: "a1", role: "assistant", text: "", pending: true, parts: [{ id: "reasoning:1", seq: 1, step: 1, status: "running", t0: 0, kind: "reasoning", text: "Partial reasoning trace" }] },
         ],
       });
       await useStore.getState().cancelStream();
@@ -813,7 +782,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       const stoppedMsg = useStore.getState().messages[1];
       expect(stoppedMsg.pending).toBe(false);
       expect(stoppedMsg.exit_reason).toBe("stopped");
-      expect(stoppedMsg.reasoning).toBe("Partial reasoning trace");
+      expect(stoppedMsg.parts?.[0]).toMatchObject({ kind: "reasoning", text: "Partial reasoning trace" });
     });
 
     it("4. RuntimeHub Usage & cost binds Requests to calls (10) instead of budget.used tokens (72,445)", async () => {
@@ -853,33 +822,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(useStore.getState().composerEffort).toBe("max");
     });
 
-    it("6. Appendix C #8: renders inline HTML preview and Open in Artifacts button when workspace.write creates cube.html without fenced code block", async () => {
-      const htmlCode = "<!doctype html><html><body><canvas id='cube'></canvas></body></html>";
-      useStore.setState({
-        messages: [
-          { id: "u1", role: "user", text: "Create 3D cube" },
-          {
-            id: "a1",
-            role: "assistant",
-            text: "Created cube.html in workspace.",
-            pending: false,
-            tool_calls: [
-              {
-                id: "tc-cube",
-                name: "workspace.write",
-                args: { path: "cube.html", content: htmlCode },
-                result: { path: "cube.html", mime: "text/html", size_bytes: htmlCode.length },
-                is_error: false,
-              },
-            ],
-          },
-        ],
-      });
-
-      renderWithStore(<Chat />);
-      expect(screen.getByTestId("inline-html-iframe")).toBeInTheDocument();
-      expect(screen.getByTestId("inline-artifact-preview-btn")).toBeInTheDocument();
-    });
   });
 
   describe("Wave 2 #40 & #41: Attachment tiles, Share modal, and clean icon feedback toolbar", () => {

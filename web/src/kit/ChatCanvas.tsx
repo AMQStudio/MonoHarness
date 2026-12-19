@@ -11,7 +11,7 @@ import { BotAvatar } from "./BotAvatar";
 import { DeleteChatModal } from "./DeleteChatModal";
 import { SchedulesButton } from "./SchedulesMenu";
 import { useElapsedSeconds } from "./ThinkingTimeline";
-import { activeTurnTasks, isVisibleSpeech } from "../lib/turnParts";
+import { activeTurnTasks, isVisibleSpeech, toolCallsOf } from "../lib/turnParts";
 import { TurnTaskCard } from "./TurnActivity";
 import { ModelSelect } from "./ProviderBrand";
 import { Button } from "./ui/button";
@@ -263,7 +263,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
         }
       }
       if (keys.length < 4 && !m.pending) {
-        const refs = extractReferencedWorkspaceAssets(m.text, m.tool_calls, m.attachments, m.media);
+        const refs = extractReferencedWorkspaceAssets(m.text, toolCallsOf(m.parts ?? []), m.attachments, m.media);
         for (let j = refs.length - 1; j >= 0 && keys.length < 4; j -= 1) {
           const a = refs[j];
           if (a.inlineContent && (a.ext === "HTML" || a.ext === "HTM" || a.ext === "SVG")) {
