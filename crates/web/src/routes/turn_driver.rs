@@ -1,0 +1,1049 @@
+//! The turn driver: follows one running turn's gateway events and publishes them as parts to the turn registry.
+use super::*;
+
+/// Deduplicates final `chat.speak` texts against already-streamed draft text
+/// so `PreviewEvent::Draft` followed by `PreviewEvent::End` never re-emits
+/// the full reply or near-identical preambles as duplicate deltas.
+pub(super) fn dedup_flush_deltas(
+    texts: &[String],
+    current_draft: &str,
+    last_emitted_draft: &str,
+    emitted_text: &str,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut pushed_trimmed: Vec<String> = Vec::new();
+    for text in texts {
+        let trimmed = text.trim();
+        if *text == current_draft
+            || *text == last_emitted_draft
+            || *text == emitted_text
+            || (!trimmed.is_empty()
+                && (trimmed == current_draft.trim()
+                    || trimmed == last_emitted_draft.trim()
+                    || trimmed == emitted_text.trim()
+                    || emitted_text.trim_end().ends_with(trimmed)
+                    || emitted_text.contains(trimmed)
+                    || crate::sse::is_near_duplicate_text(emitted_text, trimmed)
+                    || pushed_trimmed
+                        .iter()
+                        .any(|p| p == trimmed || crate::sse::is_near_duplicate_text(p, trimmed))))
+        {
+            continue;
+        }
+        if !last_emitted_draft.is_empty()
+            && let Some(suffix) = text.strip_prefix(last_emitted_draft)
+        {
+            if !suffix.is_empty() {
+                out.push(suffix.to_owned());
+                pushed_trimmed.push(trimmed.to_owned());
+            }
+            continue;
+        }
+        if !current_draft.is_empty()
+            && let Some(suffix) = text.strip_prefix(current_draft)
+        {
+            if !suffix.is_empty() {
+                out.push(suffix.to_owned());
+                pushed_trimmed.push(trimmed.to_owned());
+            }
+            continue;
+        }
+        out.push(text.clone());
+        pushed_trimmed.push(trimmed.to_owned());
+    }
+    out
+}
+
+/// Maps a receipt outcome onto the closed tool state set (one producer, no normalizer).
+fn tool_state_for_outcome(outcome: &str) -> ToolState {
+    match outcome {
+        "ok" | "done" | "success" | "completed" => ToolState::Completed,
+        "refused" | "denied" => ToolState::Denied,
+        "held" => ToolState::AwaitingApproval,
+        _ => ToolState::Error,
+    }
+}
+
+/// MIME types the kit may render inline (generic artifact metadata, no plugin logic).
+fn inline_eligible(mime: &str) -> bool {
+    matches!(mime, "text/html" | "image/svg+xml")
+        || mime.starts_with("image/")
+        || mime.starts_with("video/")
+}
+
+fn artifact_part_body(id: &str, data: &Value) -> PartBody {
+    let text = |key: &str| data[key].as_str().unwrap_or_default().to_owned();
+    let mime = text("mime_type");
+    let inline = (!mime.is_empty()).then(|| InlineInfo {
+        eligible: inline_eligible(&mime),
+        mime,
+        bytes: data["size_bytes"].as_u64(),
+    });
+    PartBody::Artifact {
+        artifact_id: id.to_owned(),
+        title: if data["title"].as_str().is_some_and(|t| !t.is_empty()) {
+            text("title")
+        } else {
+            id.to_owned()
+        },
+        artifact_kind: text("kind"),
+        version: data["version"].as_u64().unwrap_or(1),
+        inline,
+    }
+}
+
+pub(super) struct CapUiEntry {
+    pub(super) plugin_id: String,
+    pub(super) activity_label_i18n: Option<BTreeMap<String, String>>,
+    pub(super) completed_label_i18n: Option<BTreeMap<String, String>>,
+}
+
+pub(super) struct TurnDriver {
+    turns: Arc<ActiveTurnRegistry>,
+    sessions: Arc<std::sync::Mutex<crate::artifacts::SessionsMeta>>,
+    turn_id: String,
+    owner: Arc<GatewayOwner>,
+    data_dir: std::path::PathBuf,
+    soul_id: String,
+    place: String,
+    user_prompt: String,
+    preview: Option<monoharness_gateway::PreviewSubscription>,
+    result_rx: Option<tokio::sync::oneshot::Receiver<Result<Value, TurnError>>>,
+    current_draft: String,
+    last_emitted_draft: String,
+    emitted_text: String,
+    start_total: usize,
+    seen_window_events: usize,
+    pending_tool_ids: std::collections::HashSet<String>,
+    held_tool_ids: std::collections::HashSet<String>,
+    action_caps_by_id: HashMap<String, String>,
+    questions: Arc<crate::working_context::PendingQuestionRegistry>,
+    speeches: BTreeMap<String, String>,
+    spoken: std::collections::HashSet<String>,
+    causal_ids: std::collections::HashSet<u64>,
+    final_spoken: bool,
+    completed: bool,
+    failure: Option<String>,
+    /// Media attachment keys (`path`/`handle`/`id`) already emitted this turn, so one
+    /// file yields exactly one live card even if its receipt is observed twice.
+    emitted_media_keys: std::collections::HashSet<String>,
+    media_parts: usize,
+    cap_ui_meta: HashMap<String, CapUiEntry>,
+    working: crate::working_context::WorkingContext,
+    _place_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+    started_at: std::time::Instant,
+    last_activity_at: std::time::Instant,
+    flushing_started_at: Option<std::time::Instant>,
+    finished: bool,
+}
+
+impl TurnDriver {
+    /// Notes stream activity and restarts the flush window when one is open.
+    fn touch(&mut self) {
+        self.last_activity_at = std::time::Instant::now();
+        if self.flushing_started_at.is_some() {
+            self.flushing_started_at = Some(std::time::Instant::now());
+        }
+    }
+
+    fn publish(&self, event: TurnEvent) {
+        self.turns
+            .publish(&self.turn_id, event, now_ms(&self.owner));
+    }
+
+    /// Generates an LLM topic title for the session (also on failed/stopped turns so
+    /// they never stay stuck on the raw prompt prefix).
+    fn spawn_titler_if_needed(&self) {
+        if self.place == CONCIERGE_PLACE || self.user_prompt.trim().is_empty() {
+            return;
+        }
+        if self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_manual_title(&self.place)
+        {
+            return;
+        }
+        let assistant = (!self.emitted_text.trim().is_empty()).then(|| self.emitted_text.clone());
+        spawn_background_session_titler(
+            Arc::clone(&self.owner),
+            Arc::clone(&self.turns),
+            Arc::clone(&self.sessions),
+            self.turn_id.clone(),
+            self.soul_id.clone(),
+            self.place.clone(),
+            self.user_prompt.clone(),
+            assistant,
+        );
+    }
+
+    /// Attributes one finished model call to this turn (`turn.metrics`). Cost comes from the
+    /// user's price table and is `None` when unknown: never estimated.
+    fn record_model_call(&self, event: &PreviewEvent) {
+        let PreviewEvent::ModelCall {
+            provider_route,
+            model,
+            upstream_model,
+            effort,
+            latency_ms,
+            usage,
+            ..
+        } = event
+        else {
+            return;
+        };
+        let cost_usd = usage.and_then(|u| {
+            self.owner
+                .call_cost_usd(model, u.input_tokens, u.output_tokens)
+        });
+        self.publish(TurnEvent::ModelCall(ModelCallSample {
+            input_tokens: usage.map(|u| u.input_tokens),
+            cached_tokens: usage.and_then(|u| u.cached_tokens),
+            output_tokens: usage.map(|u| u.output_tokens),
+            reasoning_tokens: usage.and_then(|u| u.reasoning_tokens),
+            latency_ms: *latency_ms,
+            cost_usd,
+            cost_source: cost_usd.map(|_| CostSource::PriceTable),
+            model_alias: model.clone(),
+            provider_route: provider_route.clone(),
+            upstream_model: upstream_model.clone(),
+            effort: effort.clone(),
+        }));
+    }
+
+    /// Applies model-call events already queued by the gateway so a turn's final call is
+    /// attributed before its terminal status.
+    async fn drain_model_calls(&mut self) {
+        while let Some(preview) = self.preview.as_mut() {
+            match tokio::time::timeout(Duration::from_millis(2), preview.recv()).await {
+                Ok(Some(call @ PreviewEvent::ModelCall { .. })) => self.record_model_call(&call),
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+    }
+
+    fn phase(&self, phase: &str, tool: Option<&str>) {
+        let parked_phase = matches!(
+            phase,
+            "approval_wait" | "waiting_for_question" | "waiting_background"
+        );
+        // A late preview/model phase must not overwrite a parked turn's phase.
+        if !parked_phase && self.turns.is_parked(&self.turn_id) {
+            return;
+        }
+        self.publish(TurnEvent::Phase {
+            phase: phase.to_owned(),
+            tool_name: tool.map(str::to_owned),
+            attempt: None,
+            detail: None,
+        });
+    }
+
+    fn part(&self, id: impl Into<String>, status: PartStatus, body: PartBody) {
+        self.publish(TurnEvent::Part(Part::new(id, status, body)));
+    }
+
+    fn set_tool_state(&self, call_id: &str, state: ToolState, result: Option<Value>) {
+        self.publish(TurnEvent::ToolUpdate {
+            call_id: call_id.to_owned(),
+            state,
+            result,
+            is_error: matches!(state, ToolState::Error | ToolState::Denied),
+        });
+    }
+
+    fn publish_tasks(&self, tasks: Vec<WorkingTask>) {
+        let open = tasks.iter().any(|t| {
+            !matches!(
+                t.status,
+                WorkingTaskStatus::Completed | WorkingTaskStatus::Failed
+            )
+        });
+        let status = if open {
+            PartStatus::Running
+        } else {
+            PartStatus::Done
+        };
+        self.part("tasks", status, PartBody::Tasks { tasks });
+    }
+
+    fn publish_question(&self, question: TurnQuestionItem) {
+        self.part(
+            format!("question:{}", question.id),
+            PartStatus::Running,
+            PartBody::Question {
+                question,
+                state: QuestionState::Pending,
+            },
+        );
+    }
+
+    fn speech(&mut self, id: &str, role: &str, text: &str) {
+        if text.trim().is_empty() || !self.spoken.insert(id.to_owned()) {
+            return;
+        }
+        for delta in dedup_flush_deltas(
+            &[text.to_owned()],
+            &self.current_draft,
+            &self.last_emitted_draft,
+            &self.emitted_text,
+        ) {
+            let suffix = if self.emitted_text.is_empty() || delta.starts_with('\n') {
+                delta
+            } else {
+                format!("\n\n{delta}")
+            };
+            self.emitted_text.push_str(&suffix);
+            self.publish(TurnEvent::Delta { text: suffix });
+        }
+        let speech_role = match role {
+            "opening" => SpeechRole::Opening,
+            "final" => SpeechRole::Final,
+            _ => SpeechRole::Progress,
+        };
+        self.part(
+            format!("speech:{id}"),
+            PartStatus::Done,
+            PartBody::Speech {
+                role: speech_role,
+                text: text.to_owned(),
+            },
+        );
+        self.last_emitted_draft.clear();
+        self.final_spoken = role == "final";
+    }
+
+    fn tool_action(&mut self, ev: &Value, aid: &str, cap: &str) {
+        self.action_caps_by_id
+            .insert(aid.to_owned(), cap.to_owned());
+        if cap == "chat.speak" {
+            self.speeches
+                .insert(aid.to_owned(), crate::sse::action_text(ev));
+            return;
+        }
+        // A plan/task update is bookkeeping, not new work output: it must not clear
+        // `final_spoken` (a batch with chat.speak + working_memory.update previously
+        // ended with completed=true, final_spoken=false -> empty_reply).
+        if cap == "working_memory.update" {
+            let args = ev.get("payload").cloned().map(decode_payload_value);
+            if let Some(tasks) = extract_tasks_from_working_memory_payload(args.as_ref()) {
+                self.working.tasks.clone_from(&tasks);
+                self.publish_tasks(tasks);
+            }
+            return;
+        }
+        // Media delivery is rendered as a delivery card from its receipt, not as a
+        // raw tool row; it must not clear a final speech from the same batch.
+        if cap == "chat.send_media" {
+            return;
+        }
+        self.final_spoken = false;
+        // Synchronous actions can finish without a separate asynchronous receipt.
+        if !matches!(cap, "memory.recall" | "artifact.read") {
+            self.pending_tool_ids.insert(aid.to_owned());
+        }
+        let args = ev.get("payload").cloned().map(decode_payload_value);
+        let ui = self.cap_ui_meta.get(cap);
+        let body = PartBody::Tool {
+            call_id: aid.to_owned(),
+            name: cap.to_owned(),
+            state: ToolState::Running,
+            args: self.safe_detail(args),
+            result: None,
+            is_error: false,
+            plugin_id: ui.map(|u| u.plugin_id.clone()),
+            approval_id: None,
+            label_i18n: ui.and_then(|u| u.activity_label_i18n.clone()),
+            completed_label_i18n: ui.and_then(|u| u.completed_label_i18n.clone()),
+        };
+        self.part(format!("tool:{aid}"), PartStatus::Running, body);
+        self.phase("tool_call", Some(cap));
+    }
+
+    // Project a bounded set of display fields. Never copy whole request bodies,
+    // credentials, interaction values or binary content into public traces.
+    fn safe_detail(&self, raw: Option<Value>) -> Option<Value> {
+        project_safe_detail(raw, |s| self.owner.runlog().mask(s))
+    }
+
+    fn media(&mut self, result: &Value) {
+        let Some(items) = result["attachments"].as_array() else {
+            return;
+        };
+        let fresh: Vec<_> = items
+            .iter()
+            .filter(|item| {
+                let key = ["path", "handle", "id"]
+                    .iter()
+                    .find_map(|key| item[*key].as_str())
+                    .map_or_else(|| item.to_string(), str::to_owned);
+                self.emitted_media_keys.insert(key)
+            })
+            .cloned()
+            .collect();
+        if fresh.is_empty() {
+            return;
+        }
+        let caption = fresh
+            .iter()
+            .find_map(|a| a["caption"].as_str())
+            .map(str::to_owned);
+        auto_register_binary_deliverables(&self.owner, &self.soul_id, &self.place, &fresh);
+        let _ = caption;
+        let n = self.media_parts;
+        self.media_parts += 1;
+        self.part(
+            format!("media:{n}"),
+            PartStatus::Done,
+            PartBody::Media { items: fresh },
+        );
+    }
+
+    fn receipt(&mut self, ev: &Value, aid: &str) {
+        let outcome = detail_field(ev, "outcome")
+            .and_then(Value::as_str)
+            .unwrap_or("ok")
+            .to_ascii_lowercase();
+        let Some(cap) = self.action_caps_by_id.get(aid).cloned() else {
+            return;
+        };
+        self.pending_tool_ids.remove(aid);
+        if outcome == "held" {
+            self.set_tool_state(aid, ToolState::AwaitingApproval, None);
+            self.hold(aid);
+            return;
+        }
+        self.held_tool_ids.remove(aid);
+        if cap == "chat.speak" {
+            return;
+        }
+        let raw = detail_field(ev, "detail")
+            .filter(|v| !v.is_null())
+            .or_else(|| ev.get("payload"))
+            .cloned()
+            .map(decode_payload_value);
+        let safe = self.safe_detail(raw.clone());
+        let result = maybe_spill_tool_result(
+            &mut self.working,
+            &self.data_dir,
+            &self.turn_id,
+            aid,
+            &cap,
+            safe,
+        );
+        self.set_tool_state(aid, tool_state_for_outcome(&outcome), result);
+        self.phase("waiting_model", None);
+        if !matches!(outcome.as_str(), "ok" | "done") {
+            return;
+        }
+        let Some(data) = raw.as_ref().and_then(parse_value_json) else {
+            return;
+        };
+        if cap == "chat.send_media" {
+            self.media(&data);
+        }
+        if cap == "artifact.write"
+            && let Some(id) = data["id"].as_str().filter(|s| !s.is_empty())
+        {
+            self.part(
+                format!("artifact:{id}"),
+                PartStatus::Done,
+                artifact_part_body(id, &data),
+            );
+        }
+        if data["job_id"].is_string() {
+            let mut job = self
+                .safe_detail(Some(data.clone()))
+                .unwrap_or_else(|| json!({}));
+            for field in ["bg", "running"] {
+                job[field] = data[field].clone();
+            }
+            self.emit_bg_events_from_receipt(Some(&job));
+        }
+        self.emit_interaction_events_from_receipt(&cap, Some(&data));
+    }
+
+    fn hold(&mut self, aid: &str) {
+        if aid.is_empty() || !self.held_tool_ids.insert(aid.to_owned()) {
+            return;
+        }
+        self.phase("approval_wait", None);
+        self.publish(TurnEvent::ApprovalRequested {
+            action_id: Some(aid.to_owned()),
+            soul_id: self.soul_id.clone(),
+            place: self.place.clone(),
+            verdict: None,
+        });
+    }
+
+    fn observe_marker(&mut self, label: &str, data: &Value) {
+        let aid = data["action_id"].as_str().unwrap_or_default();
+        match label {
+            "turn.speech" => {
+                if let Some(text) = self
+                    .speeches
+                    .get(aid)
+                    .cloned()
+                    .or_else(|| data["text"].as_str().map(str::to_owned))
+                {
+                    self.speech(
+                        aid,
+                        data["speech_role"].as_str().unwrap_or("progress"),
+                        &text,
+                    );
+                }
+            }
+            "turn.waiting_approval" => self.hold(aid),
+            "turn.waiting_background" => self.phase("waiting_background", None),
+            "turn.waiting_question" => {
+                if let (Some(id), Some(prompt)) =
+                    (data["question_id"].as_str(), data["question"].as_str())
+                {
+                    // A receipt-driven interaction card may already be registered with
+                    // richer options; never overwrite it with the marker's summary.
+                    if self.questions.get(id).is_none() {
+                        let question = TurnQuestionItem {
+                            id: id.into(),
+                            header: data["header"].as_str().unwrap_or("").into(),
+                            question: prompt.into(),
+                            options: serde_json::from_value(data["options"].clone())
+                                .unwrap_or_default(),
+                            multiple: data["multiple"].as_bool().unwrap_or(false),
+                            custom: data["custom"].as_bool().unwrap_or(true),
+                            answered: false,
+                            dismissed: false,
+                            answers: None,
+                        };
+                        self.questions.register_card(
+                            &self.soul_id,
+                            &self.place,
+                            &self.turn_id,
+                            question.clone(),
+                        );
+                        self.publish_question(question);
+                    }
+                }
+                self.phase("waiting_for_question", None);
+            }
+            "turn.question_resolved" => self.phase("waiting_model", None),
+            "turn.background_completed" => {
+                if let Some(id) = data["job_id"].as_str() {
+                    let preview_raw = data["stderr_tail"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| {
+                            data["stdout_tail"]
+                                .as_str()
+                                .filter(|s| !s.trim().is_empty())
+                        });
+                    let output_preview =
+                        preview_raw.map(|s| s.chars().take(240).collect::<String>());
+                    self.publish(TurnEvent::JobUpdate {
+                        job_id: id.to_owned(),
+                        command: None,
+                        state: JobState::Exited,
+                        exit_code: data["exit_code"]
+                            .as_i64()
+                            .and_then(|c| i32::try_from(c).ok()),
+                        output_preview,
+                    });
+                }
+                self.phase("waiting_model", None);
+            }
+            "turn.completed" => self.completed = true,
+            "turn.failed" | "turn.cancelled" => {
+                self.failure = Some(data["reason"].as_str().unwrap_or("turn_failed").to_owned())
+            }
+            _ => {}
+        }
+    }
+
+    async fn poll_flush_step(&mut self) -> bool {
+        let Ok(batch) = self
+            .owner
+            .events_since_soul(
+                self.start_total + self.seen_window_events,
+                Some(&self.soul_id),
+            )
+            .await
+        else {
+            return false;
+        };
+        let Some(events) = batch["events"].as_array() else {
+            return false;
+        };
+        self.seen_window_events += events.len();
+        let mut error = None;
+        for ev in events {
+            let kind = event_kind(ev);
+            let aid = detail_field(ev, "action_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if kind == "verdict"
+                && let Some(label) = detail_field(ev, "label").and_then(Value::as_str)
+                && label.starts_with("turn.")
+            {
+                if let Some(data) = ev
+                    .get("payload")
+                    .cloned()
+                    .map(decode_payload_value)
+                    .as_ref()
+                    .and_then(parse_value_json)
+                    && data["turn_id"] == self.turn_id
+                {
+                    self.observe_marker(label, &data);
+                }
+                continue;
+            }
+            let scoped = detail_field(ev, "correlation_id").and_then(Value::as_str);
+            let belongs = scoped == Some(self.turn_id.as_str())
+                || (!aid.is_empty() && self.action_caps_by_id.contains_key(aid))
+                || (scoped.is_none() && event_place(ev) == self.place)
+                || event_caused_by(ev)
+                    .iter()
+                    .any(|id| self.causal_ids.contains(id));
+            if !belongs {
+                continue;
+            }
+            self.causal_ids.insert(event_id_value(ev));
+            self.last_activity_at = std::time::Instant::now();
+            match kind.as_str() {
+                "action" => {
+                    if let Some(cap) = detail_field(ev, "capability_id").and_then(Value::as_str) {
+                        self.tool_action(ev, aid, cap);
+                    }
+                }
+                "receipt" => self.receipt(ev, aid),
+                // Only a model-call failure is terminal here. Withheld/decision
+                // records are intermediate: the logical turn recovers and its
+                // terminal state is signalled by turn.completed / turn.failed.
+                "failure" => {
+                    if let Some(e) = extract_turn_error(std::slice::from_ref(ev), &self.place) {
+                        error = Some(e);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !self.current_draft.is_empty() {
+            return false;
+        }
+        // A structured provider error extracted from the failure event wins
+        // over the generic turn.failed marker reason; classify the marker
+        // reason only when no structured error was found.
+        let failure = self.failure.take();
+        if error.is_none()
+            && let Some(reason) = failure
+        {
+            error = Some(classify_turn_error(&reason));
+        }
+        if !self.completed && error.is_none() {
+            return false;
+        }
+        if self.completed && self.final_spoken && self.pending_tool_ids.is_empty() {
+            self.drain_model_calls().await;
+            self.publish(TurnEvent::Done { ok: true });
+            self.spawn_titler_if_needed();
+        } else {
+            let err = error.unwrap_or_else(|| TurnError::empty_reply(self.place.clone()));
+            err.record(&self.owner, &self.place);
+            self.drain_model_calls().await;
+            self.publish(TurnEvent::Error {
+                payload: err.payload(),
+            });
+            self.publish(TurnEvent::Done { ok: false });
+            // Failed/stopped turns still get a proper LLM title instead of the raw prompt prefix.
+            self.spawn_titler_if_needed();
+        }
+        true
+    }
+
+    fn emit_bg_events_from_receipt(&mut self, raw_res: Option<&Value>) {
+        let Some(parsed) = raw_res.and_then(parse_value_json) else {
+            return;
+        };
+        if parsed.get("bg").and_then(Value::as_bool).unwrap_or(false)
+            && let Some(job_id) = parsed.get("job_id").and_then(Value::as_str)
+        {
+            let command = parsed
+                .get("command")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let status = parsed
+                .get("status")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            self.working
+                .upsert_bg_task(crate::working_context::BgTaskSummary {
+                    job_id: job_id.to_owned(),
+                    command: command.clone(),
+                    status: status.clone().unwrap_or_else(|| "running".to_owned()),
+                    exit_code: None,
+                    output_preview: None,
+                });
+            self.publish(TurnEvent::JobUpdate {
+                job_id: job_id.to_owned(),
+                command,
+                state: JobState::Running,
+                exit_code: None,
+                output_preview: None,
+            });
+            return;
+        }
+        if (parsed.get("running").is_some() || parsed.get("exit_code").is_some())
+            && let Some(job_id) = parsed.get("job_id").and_then(Value::as_str)
+        {
+            let status = parsed
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("exited")
+                .to_owned();
+            let exit_code = parsed
+                .get("exit_code")
+                .and_then(Value::as_i64)
+                .and_then(|c| i32::try_from(c).ok());
+            let stdout = parsed.get("stdout").and_then(Value::as_str).unwrap_or("");
+            let stderr = parsed.get("stderr").and_then(Value::as_str).unwrap_or("");
+            let preview_raw = if stderr.is_empty() { stdout } else { stderr };
+            let output_preview = (!preview_raw.trim().is_empty())
+                .then(|| preview_raw.chars().take(240).collect::<String>());
+            self.working
+                .upsert_bg_task(crate::working_context::BgTaskSummary {
+                    job_id: job_id.to_owned(),
+                    command: parsed
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
+                    status: status.clone(),
+                    exit_code,
+                    output_preview: output_preview.clone(),
+                });
+            let state = if status == "running" {
+                JobState::Running
+            } else {
+                JobState::Exited
+            };
+            self.publish(TurnEvent::JobUpdate {
+                job_id: job_id.to_owned(),
+                command: None,
+                state,
+                exit_code,
+                output_preview,
+            });
+        }
+    }
+
+    fn emit_interaction_events_from_receipt(&self, cap_id: &str, raw_res: Option<&Value>) {
+        if cap_id != "system.interaction_request" {
+            return;
+        }
+        let Some(parsed) = raw_res.and_then(parse_value_json) else {
+            return;
+        };
+        let Some(interaction_id) = parsed.get("interaction_id").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(sess) = self.owner.interactions().get(interaction_id) else {
+            return;
+        };
+        self.turns.emit_global(json!({
+            "type": "interaction_request",
+            "interaction": sess,
+            "place": self.place,
+            "soul_id": self.soul_id,
+        }));
+        if let Some(question) = interaction_to_turn_question(&sess) {
+            self.questions.register_card(
+                &self.soul_id,
+                &self.place,
+                &self.turn_id,
+                question.clone(),
+            );
+            self.publish_question(question);
+            self.phase("waiting_for_question", None);
+        }
+    }
+}
+
+pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
+    let mut max_flush_start: Option<std::time::Instant> = None;
+    while !drv.finished {
+        if !drv.turns.contains_running(&drv.turn_id) {
+            drv.finished = true;
+            break;
+        }
+        drv.turns.heartbeat(&drv.turn_id, now_ms(&drv.owner));
+        if (drv.result_rx.is_some() || drv.flushing_started_at.is_some())
+            && let Some(preview) = drv.preview.as_mut()
+        {
+            match tokio::time::timeout(Duration::from_millis(30), preview.recv()).await {
+                Ok(Some(PreviewEvent::Draft { text, .. })) => {
+                    let is_fresh_step_draft = drv.current_draft.is_empty();
+                    let suppress_repeat =
+                        is_fresh_step_draft && text.trim() == drv.emitted_text.trim();
+                    if suppress_repeat {
+                        drv.touch();
+                        continue;
+                    }
+                    let suffix = if !drv.current_draft.is_empty() {
+                        text.strip_prefix(&drv.current_draft)
+                            .unwrap_or(&text)
+                            .to_owned()
+                    } else if !drv.emitted_text.is_empty()
+                        && !drv.emitted_text.ends_with('\n')
+                        && !text.starts_with('\n')
+                    {
+                        format!("\n\n{text}")
+                    } else {
+                        text.clone()
+                    };
+                    drv.current_draft = text.clone();
+                    if !text.is_empty() {
+                        drv.last_emitted_draft = text;
+                    }
+                    if !suffix.is_empty() {
+                        drv.emitted_text.push_str(&suffix);
+                        drv.publish(TurnEvent::Delta { text: suffix });
+                    }
+                    drv.touch();
+                    continue;
+                }
+                Ok(Some(PreviewEvent::Reasoning { text, .. })) => {
+                    // Owner decision: show the model's real reasoning in the collapsed
+                    // Thought disclosure. Reasoning is observer-only text, never tool
+                    // payloads or secrets.
+                    if !text.is_empty() {
+                        drv.publish(TurnEvent::Thinking { text });
+                    }
+                    drv.touch();
+                    continue;
+                }
+                Ok(Some(PreviewEvent::Phase {
+                    phase,
+                    tool_name,
+                    attempt,
+                    detail,
+                    ..
+                })) => {
+                    if phase == "retry" {
+                        drv.current_draft.clear();
+                    }
+                    drv.publish(TurnEvent::Phase {
+                        phase,
+                        tool_name,
+                        attempt: attempt.map(u64::from),
+                        detail,
+                    });
+                    drv.touch();
+                    continue;
+                }
+                Ok(Some(call @ PreviewEvent::ModelCall { .. })) => {
+                    // Usage attribution only; never counts as stream activity.
+                    drv.record_model_call(&call);
+                    continue;
+                }
+                Ok(Some(PreviewEvent::End { .. })) => {
+                    if !drv.current_draft.is_empty() {
+                        drv.last_emitted_draft = drv.current_draft.clone();
+                    }
+                    drv.current_draft.clear();
+                }
+                Ok(None) => drv.preview = None,
+                Err(_) => {}
+            }
+        }
+
+        if let Some(rx) = drv.result_rx.as_mut()
+            && let Ok(result) = rx.try_recv()
+        {
+            drv.result_rx = None;
+            match result {
+                Ok(_) => {
+                    let now = std::time::Instant::now();
+                    drv.flushing_started_at = Some(now);
+                    max_flush_start = Some(now);
+                    if drv.poll_flush_step().await {
+                        drv.finished = true;
+                        drv.flushing_started_at = None;
+                    }
+                }
+                Err(err) => {
+                    drv.finished = true;
+                    err.record(&drv.owner, &drv.place);
+                    drv.drain_model_calls().await;
+                    drv.publish(TurnEvent::Error {
+                        payload: err.payload(),
+                    });
+                    drv.publish(TurnEvent::Done { ok: false });
+                    drv.spawn_titler_if_needed();
+                }
+            }
+            continue;
+        }
+
+        if let Some(flush_start) = drv.flushing_started_at {
+            let prev_seen = drv.seen_window_events;
+            if drv.poll_flush_step().await {
+                drv.finished = true;
+                drv.flushing_started_at = None;
+                continue;
+            }
+            let now = std::time::Instant::now();
+            if drv.seen_window_events > prev_seen || !drv.pending_tool_ids.is_empty() {
+                drv.flushing_started_at = Some(now);
+            }
+            if drv.turns.is_parked(&drv.turn_id) {
+                // A parked turn stays `requires_action` with its stream open; the flush
+                // watchdog is held back until approval/question/background work resumes it.
+                max_flush_start = Some(now);
+                drv.flushing_started_at = Some(now);
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                continue;
+            }
+            let hard_cap_elapsed =
+                max_flush_start.is_some_and(|s| s.elapsed() >= CHAT_FLUSH_TIMEOUT * 5);
+            if flush_start.elapsed() >= CHAT_FLUSH_TIMEOUT || hard_cap_elapsed {
+                drv.finished = true;
+                drv.flushing_started_at = None;
+                let err = TurnError::new(
+                    "provider_timeout",
+                    "The assistant timed out before answering. Try again.",
+                    format!(
+                        "no reply recorded within {}s for this turn at {}",
+                        CHAT_FLUSH_TIMEOUT.as_secs(),
+                        drv.place
+                    ),
+                    None,
+                );
+                err.record(&drv.owner, &drv.place);
+                drv.drain_model_calls().await;
+                drv.publish(TurnEvent::Error {
+                    payload: err.payload(),
+                });
+                drv.publish(TurnEvent::Done { ok: false });
+                drv.spawn_titler_if_needed();
+                continue;
+            }
+            tokio::time::sleep(CHAT_FLUSH_POLL).await;
+            continue;
+        }
+
+        let stream_cap_elapsed = drv.started_at.elapsed() >= Duration::from_secs(600);
+        if drv.result_rx.is_some()
+            && (drv.last_activity_at.elapsed() >= CHAT_TURN_WATCHDOG || stream_cap_elapsed)
+        {
+            drv.result_rx = None;
+            drv.finished = true;
+            let err = TurnError::new(
+                "provider_timeout",
+                "The assistant timed out before answering. Try again.",
+                format!(
+                    "turn submission did not complete within {}s at {}",
+                    CHAT_TURN_WATCHDOG.as_secs(),
+                    drv.place
+                ),
+                None,
+            );
+            err.record(&drv.owner, &drv.place);
+            drv.drain_model_calls().await;
+            drv.publish(TurnEvent::Error {
+                payload: err.payload(),
+            });
+            drv.publish(TurnEvent::Done { ok: false });
+            drv.spawn_titler_if_needed();
+            continue;
+        }
+
+        if drv.result_rx.is_none() && drv.flushing_started_at.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+pub(super) async fn spawn_queued_or_immediate_turn(
+    state: AppState,
+    place: String,
+    soul_id: String,
+    text: String,
+    auto_title: Option<String>,
+    attachment_handle_ids: Vec<String>,
+    place_guard: tokio::sync::OwnedMutexGuard<()>,
+) -> (String, tokio::sync::broadcast::Receiver<TurnEnvelope>) {
+    let owner = Arc::clone(&state.owner);
+    let started_ms = now_ms(&owner);
+    let (turn_id, rx) = state.turns.start_turn_with_prompt(
+        soul_id.clone(),
+        place.clone(),
+        started_ms,
+        auto_title,
+        text.clone(),
+    );
+    // Capture the pre-turn event count AFTER acquiring the per-place gate so prior turn's
+    // assistant texts never leak into this turn's window.
+    let start_total = all_events_for_soul(&owner, &soul_id)
+        .await
+        .map_or(0, |e| e.len());
+    let preview = owner.handle().preview().subscribe_for_place(&place);
+    let correlation = turn_id.clone();
+    let (tx, result_rx) = tokio::sync::oneshot::channel::<Result<Value, TurnError>>();
+    let owner_t = Arc::clone(&owner);
+    let place_t = place.clone();
+    let soul_t = soul_id.clone();
+    let prompt_for_title = text.clone();
+    tokio::spawn(async move {
+        let res = owner_t
+            .chat_turn_submit_with_id(
+                &soul_t,
+                &place_t,
+                &text,
+                &attachment_handle_ids,
+                &correlation,
+            )
+            .await;
+        let _ = tx.send(res.map_err(|e| turn_error_from_admin(&e)));
+    });
+    let cap_ui_meta = build_cap_ui_meta_map(&state);
+    let now_inst = std::time::Instant::now();
+    let turn_id_out = turn_id.clone();
+    let driver = TurnDriver {
+        turns: Arc::clone(&state.turns),
+        sessions: Arc::clone(&state.sessions),
+        turn_id,
+        owner,
+        data_dir: state.data_dir.clone(),
+        soul_id,
+        place,
+        user_prompt: prompt_for_title,
+        preview: Some(preview),
+        result_rx: Some(result_rx),
+        current_draft: String::new(),
+        last_emitted_draft: String::new(),
+        emitted_text: String::new(),
+        start_total,
+        seen_window_events: 0,
+        pending_tool_ids: std::collections::HashSet::new(),
+        held_tool_ids: std::collections::HashSet::new(),
+        action_caps_by_id: HashMap::new(),
+        questions: Arc::clone(&state.questions),
+        speeches: Default::default(),
+        spoken: Default::default(),
+        causal_ids: Default::default(),
+        final_spoken: false,
+        completed: false,
+        failure: None,
+        emitted_media_keys: std::collections::HashSet::new(),
+        media_parts: 0,
+        cap_ui_meta,
+        working: crate::working_context::WorkingContext::default(),
+        _place_guard: Some(place_guard),
+        started_at: now_inst,
+        last_activity_at: now_inst,
+        flushing_started_at: None,
+        finished: false,
+    };
+    tokio::spawn(run_turn_driver(driver));
+    (turn_id_out, rx)
+}
