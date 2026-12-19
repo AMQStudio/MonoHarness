@@ -7,9 +7,9 @@ import { InlineDiagram, buildSandboxedHtmlDoc } from "./InlineDiagram";
 import { MonoClientProvider } from "./MonoClientProvider";
 import { Sidebar } from "./MultiBotSidebar";
 import { ScopedSettings } from "./ScopedSettings";
-import { defaultApiClient } from "./client";
 import { useStore } from "../store";
 import { renderWithStore } from "../test-utils/render";
+import { mockApi } from "../test-utils/mockApi";
 
 beforeEach(() => {
   localStorage.clear();
@@ -77,7 +77,7 @@ afterEach(() => {
 
 describe("Wave 1 UX & Consumer Mode polish", () => {
   it("Item #1: selectSession on already-active chat avoids clearing messages or calling listMessages, while clearing unread/promise alerts", async () => {
-    const spy = vi.spyOn(defaultApiClient, "listMessages").mockResolvedValue([]);
+    const spy = mockApi({ listMessages: [] }).listMessages;
     useStore.setState({
       unreadPlaces: { "web:recent": 2 },
       promiseAlertsByPlace: { "web:recent": true },
@@ -199,7 +199,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     const saved = { id: "diagram", title: "diagram.html", kind: "html", content: "new", current_version: 2,
       versions: [{ version: 1, content: "<p>first</p>" }] };
     useStore.setState({ artifacts: [saved], workspaceArtifactsEnabled: true });
-    vi.spyOn(defaultApiClient, "getArtifact").mockResolvedValue(saved);
+    mockApi({ getArtifact: saved });
     renderWithStore(<LinkedArtifactCard artifact={{ kind: "artifact", artifact_kind: "html", artifact_id: saved.id, version: 1,
       id: "artifact:diagram", status: "done", seq: 1, step: 1, t0: 1, title: saved.title, inline: { mime: "text/html", eligible: true } }} />);
     const frame = await screen.findByTestId("inline-html-iframe");
@@ -217,9 +217,11 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
       settingsScope: "global",
       settingsTab: "plugins",
     });
-    vi.spyOn(defaultApiClient, "getPluginConfig").mockResolvedValue({
-      config: { enabled: true },
-      config_schema: [{ key: "enabled", type: "boolean", label: { en: "Enabled" }, default: true }],
+    mockApi({
+      getPluginConfig: {
+        config: { enabled: true },
+        config_schema: [{ key: "enabled", type: "boolean", label: { en: "Enabled" }, default: true }],
+      },
     });
 
     const { unmount } = renderWithStore(<ScopedSettings />);
@@ -255,7 +257,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
   });
 
   it("Item #11: ChatCanvas in managed mode renders friendly error card with Switch Model and Connectors in the + menu", async () => {
-    const actionSpy = vi.spyOn(defaultApiClient, "pluginAction").mockResolvedValue(undefined);
+    const actionSpy = mockApi({ pluginAction: undefined }).pluginAction;
     useStore.setState({
       deploymentMode: "managed",
       messages: [

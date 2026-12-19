@@ -22,6 +22,7 @@ import remarkGfm from "remark-gfm";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
 import { renderWithStore } from "../test-utils/render";
+import { mockApi } from "../test-utils/mockApi";
 
 beforeEach(() => {
   localStorage.clear();
@@ -134,11 +135,13 @@ describe("Wave 3-5 WebUI features", () => {
         needs_pairing: true,
       },
     ];
-    const listSpy = vi.spyOn(defaultApiClient, "listPlugins").mockResolvedValue(pluginsFixture);
-    const getCfgSpy = vi.spyOn(defaultApiClient, "getPluginConfig").mockResolvedValue({
-      config: { run_enabled: true, api_token: "[REDACTED]", mode: "sandbox", allowed_dirs: ["src"] },
-      config_schema: pluginsFixture[0].config_schema,
-    });
+    const listSpy = mockApi({ listPlugins: pluginsFixture }).listPlugins;
+    const getCfgSpy = mockApi({
+      getPluginConfig: {
+        config: { run_enabled: true, api_token: "[REDACTED]", mode: "sandbox", allowed_dirs: ["src"] },
+        config_schema: pluginsFixture[0].config_schema,
+      },
+    }).getPluginConfig;
     const saveCfgSpy = vi.spyOn(defaultApiClient, "savePluginConfig").mockResolvedValue();
 
     useStore.setState({ plugins: pluginsFixture, settingsOpen: true, settingsScope: "global", settingsTab: "plugins" });
@@ -188,10 +191,12 @@ describe("Wave 3-5 WebUI features", () => {
       { id: "deepseek", name: "deepseek", dialect: "openai", keyless: false, configured: false, current: false },
       { id: "ollama", name: "ollama", dialect: "openai", keyless: true, configured: false, current: false },
     ];
-    vi.spyOn(defaultApiClient, "listProviders").mockResolvedValue(providersFixture);
-    vi.spyOn(defaultApiClient, "listModels").mockResolvedValue(useStore.getState().models);
+    mockApi({
+      listProviders: providersFixture,
+      listModels: useStore.getState().models,
+    });
     const secretSpy = vi.spyOn(defaultApiClient, "setProviderSecret").mockResolvedValue();
-    const patchSpy = vi.spyOn(defaultApiClient, "patchConfig").mockResolvedValue({});
+    const patchSpy = mockApi({ patchConfig: {} }).patchConfig;
     useStore.setState({ providers: providersFixture, settingsOpen: true, settingsScope: "global", settingsTab: "providers" });
 
     const { unmount } = renderWithStore(<ScopedSettings />);
@@ -299,21 +304,25 @@ describe("Wave 3-5 WebUI features", () => {
       pinned: true,
     };
 
-    const listDirSpy = vi.spyOn(defaultApiClient, "workspaceListDir").mockResolvedValue({
-      path: "",
-      entries: [
-        { name: "assets", path: "assets", kind: "dir" },
-        { name: "README.md", path: "README.md", kind: "file", size_bytes: 12, mime: "text/markdown" },
-      ],
-    });
+    const listDirSpy = mockApi({
+      workspaceListDir: {
+        path: "",
+        entries: [
+          { name: "assets", path: "assets", kind: "dir" },
+          { name: "README.md", path: "README.md", kind: "file", size_bytes: 12, mime: "text/markdown" },
+        ],
+      },
+    }).workspaceListDir;
     const mkdirSpy = vi.spyOn(defaultApiClient, "workspaceMkdir").mockResolvedValue();
     const deleteSpy = vi.spyOn(defaultApiClient, "workspaceDelete").mockResolvedValue();
-    const readSpy = vi.spyOn(defaultApiClient, "workspaceReadBinary").mockResolvedValue({
-      path: "README.md",
-      size_bytes: 12,
-      mime: "text/markdown",
-      content_base64: btoa("# Hello File"),
-    });
+    const readSpy = mockApi({
+      workspaceReadBinary: {
+        path: "README.md",
+        size_bytes: 12,
+        mime: "text/markdown",
+        content_base64: btoa("# Hello File"),
+      },
+    }).workspaceReadBinary;
 
     useStore.setState({
       artifactOpen: true,
@@ -425,7 +434,7 @@ describe("Wave 3-5 WebUI features", () => {
     expect(msgs[1].error_upstream_status).toBe(504);
 
     localStorage.setItem("mono_mock_api", "1");
-    const cancelSpy = vi.spyOn(defaultApiClient, "cancelChat").mockResolvedValue(undefined);
+    const cancelSpy = mockApi({ cancelChat: undefined }).cancelChat;
     useStore.setState({
       activePlace: "web:recent",
       isStreaming: false,
@@ -590,11 +599,13 @@ describe("Wave 3-5 WebUI features", () => {
       }
       return [{ place: "web:coding:leak", soul_id: "coding", title: "Edit html ini" }];
     });
-    const listSoulsSpy = vi.spyOn(defaultApiClient, "listSouls").mockResolvedValue([
-      { id: "soul", name: "Mono", instructions: "", is_default: true },
-      { id: "coding", name: "Coding", instructions: "", is_default: false },
-    ]);
-    vi.spyOn(defaultApiClient, "listMessages").mockResolvedValue([]);
+    const listSoulsSpy = mockApi({
+      listSouls: [
+        { id: "soul", name: "Mono", instructions: "", is_default: true },
+        { id: "coding", name: "Coding", instructions: "", is_default: false },
+      ],
+    }).listSouls;
+    mockApi({ listMessages: [] });
     await useStore.getState().loadSoulsAndSessions();
     expect(useStore.getState().sessionsBySoul.soul.map((s) => s.place)).toEqual(["web:soul:s1"]);
     expect(useStore.getState().sessionsBySoul.coding.map((s) => s.place)).toEqual(["web:coding:leak"]);
@@ -629,12 +640,14 @@ describe("Wave 3-5 WebUI features", () => {
         ],
       };
     });
-    const readBinSpy = vi.spyOn(defaultApiClient, "workspaceReadBinary").mockResolvedValue({
-      path: "src/app.ts",
-      mime: "text/typescript",
-      content_base64: btoa("console.log(1);"),
-      size_bytes: 15,
-    });
+    const readBinSpy = mockApi({
+      workspaceReadBinary: {
+        path: "src/app.ts",
+        mime: "text/typescript",
+        content_base64: btoa("console.log(1);"),
+        size_bytes: 15,
+      },
+    }).workspaceReadBinary;
     useStore.setState({ activeSoulId: "soul" });
     const filesRender = renderWithStore(<WorkspaceFilesPanel workspacePluginId="workspace" />);
     const srcFolderBtn = await screen.findByRole("button", { name: /^src\b/i });
@@ -659,7 +672,7 @@ describe("Wave 3-5 WebUI features", () => {
     const resolveSpy = vi
       .spyOn(defaultApiClient, "resolveApproval")
       .mockRejectedValueOnce(new Error("ERR_INVALID_RECEIPT_TRANSITION: approval_resolve_rejected_unknown_or_settled_action"));
-    const listSpy = vi.spyOn(defaultApiClient, "listApprovals").mockResolvedValue([]);
+    const listSpy = mockApi({ listApprovals: [] }).listApprovals;
     useStore.setState({
       approvals: [{ id: "act-stale-1", status: "pending", human_prompt: "Enable WhatsApp?" }],
       toasts: [],

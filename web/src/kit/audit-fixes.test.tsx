@@ -7,9 +7,9 @@ import { Chat } from "./ChatCanvas";
 import { Modal } from "./Modal";
 import { QuickSearch } from "./QuickSearch";
 import { ScopedSettings } from "./ScopedSettings";
-import { defaultApiClient } from "./client";
 import { useStore } from "../store";
 import { renderWithStore } from "../test-utils/render";
+import { mockApi } from "../test-utils/mockApi";
 
 beforeEach(() => {
   localStorage.clear();
@@ -79,17 +79,19 @@ describe("artifact normalization (audit #5)", () => {
   });
 
   it("Revise switches selection to the returned v2 and renders it immediately", async () => {
-    const spy = vi.spyOn(defaultApiClient, "addArtifactVersion").mockResolvedValue({
-      id: "art-1",
-      title: "Notes",
-      kind: "markdown",
-      content: "# Revised",
-      current_version: 2,
-      versions: [
-        { version: 1, content: "# Original" },
-        { version: 2, content: "# Revised" },
-      ],
-    });
+    const spy = mockApi({
+      addArtifactVersion: {
+        id: "art-1",
+        title: "Notes",
+        kind: "markdown",
+        content: "# Revised",
+        current_version: 2,
+        versions: [
+          { version: 1, content: "# Original" },
+          { version: 2, content: "# Revised" },
+        ],
+      },
+    }).addArtifactVersion;
     try {
       useStore.setState({
         selectedArtifact: { id: "art-1", title: "Notes", kind: "markdown", content: "# Original", current_version: 1, versions: [{ version: 1, content: "# Original" }] },
@@ -229,7 +231,7 @@ describe("plugins tab (audit #15)", () => {
     const pluginList = [
       { id: "plugin-whatsapp", name: "WhatsApp", status: "stopped" as const, enabled: true, needs: ["pairing"], needs_pairing: true },
     ];
-    const spy = vi.spyOn(defaultApiClient, "listPlugins").mockResolvedValue(pluginList);
+    const spy = mockApi({ listPlugins: pluginList }).listPlugins;
     try {
       useStore.setState({ plugins: pluginList, settingsOpen: true, settingsScope: "global", settingsTab: "plugins" });
       renderWithStore(<ScopedSettings />);
@@ -248,10 +250,12 @@ describe("plugins tab (audit #15)", () => {
   });
 
   it("marks installed catalog entries as Installed instead of an Install button", async () => {
-    const pluginsSpy = vi.spyOn(defaultApiClient, "listPlugins").mockResolvedValue([]);
-    const marketSpy = vi.spyOn(defaultApiClient, "listMarketplace").mockResolvedValue([
-      { id: "mono-telegram", name: "Telegram", description: "Telegram bridge", repo: "AMQStudio/mono-telegram", installed: true },
-    ]);
+    const pluginsSpy = mockApi({ listPlugins: [] }).listPlugins;
+    const marketSpy = mockApi({
+      listMarketplace: [
+        { id: "mono-telegram", name: "Telegram", description: "Telegram bridge", repo: "AMQStudio/mono-telegram", installed: true },
+      ],
+    }).listMarketplace;
     try {
       useStore.setState({ plugins: [], marketplace: [], settingsOpen: true, settingsScope: "global", settingsTab: "plugins" });
       renderWithStore(<ScopedSettings />);

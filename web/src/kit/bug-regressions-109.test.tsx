@@ -22,6 +22,7 @@ import { evaluateFormulaExpression } from "./viewers/SpreadsheetViewer";
 import { RuntimeHub } from "./settings/RuntimeHub";
 import { defaultApiClient } from "./client";
 import { renderWithStore } from "../test-utils/render";
+import { mockApi } from "../test-utils/mockApi";
 
 const ORIGINAL_SEND_MESSAGE = useStore.getState().sendMessage;
 
@@ -262,7 +263,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         localStorage.setItem("mono_mock_api", "1");
       }
 
-      const replySpy = vi.spyOn(defaultApiClient, "replyQuestion").mockResolvedValue(undefined);
+      const replySpy = mockApi({ replyQuestion: undefined }).replyQuestion;
       const now = Date.now();
       useStore.setState({
         isStreaming: false,
@@ -493,16 +494,18 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           ],
           workspacePluginEnabled: true,
         });
-      const createSpy = vi.spyOn(defaultApiClient, "createArtifact").mockResolvedValue({
-        id: "art-live-1",
-        title: "Architecture Flow",
-        kind: "mermaid",
-        content: "flowchart TD\nA-->B",
-        current_version: 1,
-        pinned: false,
-        origin: "auto",
-      });
-      vi.spyOn(defaultApiClient, "workspaceListDir").mockResolvedValue({ path: "", entries: [] });
+      const createSpy = mockApi({
+        createArtifact: {
+          id: "art-live-1",
+          title: "Architecture Flow",
+          kind: "mermaid",
+          content: "flowchart TD\nA-->B",
+          current_version: 1,
+          pinned: false,
+          origin: "auto",
+        },
+      }).createArtifact;
+      mockApi({ workspaceListDir: { path: "", entries: [] } });
 
       useStore.setState({
         artifactOpen: true,
@@ -609,7 +612,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     });
 
     it("Appendix C #31: isolates active session selection per browser tab via sessionStorage rather than shared localStorage", async () => {
-      vi.spyOn(defaultApiClient, "listMessages").mockResolvedValue([]);
+      mockApi({ listMessages: [] });
       await useStore.getState().selectSession("web:old", "soul");
 
       expect(sessionStorage.getItem("mono_active_place")).toBe("web:old");
@@ -730,23 +733,25 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     });
 
     it("2. renders solid bell for promise alerts, outline bell for scheduled chats, dot only for normal replies, and opens Schedules menu", async () => {
-      vi.spyOn(defaultApiClient, "getPromises").mockResolvedValue([
-        { id: "frag-1", text: "effect", status: "open" },
-        { id: "frag-2", text: "response", status: "open" },
-        { id: "pr-real", text: "Weekly summary", due_ms: 1797472800000, status: "open", place: "web:sched" },
-      ]);
-      vi.spyOn(defaultApiClient, "listJobs").mockResolvedValue([
-        {
-          id: "job-1",
-          label: "Evaluasi Mono",
-          prompt: "Ingatkan bahwa ada Evaluasi Mono.",
-          place: "web:sched",
-          soul_id: "soul",
-          cron: "0 9 * * *",
-          next_due_ms: 1797472800000,
-          status: "active",
-        },
-      ]);
+      mockApi({
+        getPromises: [
+          { id: "frag-1", text: "effect", status: "open" },
+          { id: "frag-2", text: "response", status: "open" },
+          { id: "pr-real", text: "Weekly summary", due_ms: 1797472800000, status: "open", place: "web:sched" },
+        ],
+        listJobs: [
+          {
+            id: "job-1",
+            label: "Evaluasi Mono",
+            prompt: "Ingatkan bahwa ada Evaluasi Mono.",
+            place: "web:sched",
+            soul_id: "soul",
+            cron: "0 9 * * *",
+            next_due_ms: 1797472800000,
+            status: "active",
+          },
+        ],
+      });
 
       useStore.setState({
         sessionsBySoul: {
@@ -804,7 +809,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(reasoning).toBe("Need web search");
 
       // cancelStream preserves pending trace with Stopped exit_reason and clears isStreaming/pending
-      vi.spyOn(defaultApiClient, "cancelChat").mockResolvedValue(undefined);
+      mockApi({ cancelChat: undefined });
       useStore.setState({
         isStreaming: true,
         messages: [
@@ -821,12 +826,14 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     });
 
     it("4. RuntimeHub Usage & cost binds Requests to calls (10) instead of budget.used tokens (72,445)", async () => {
-      vi.spyOn(defaultApiClient, "getUsage").mockResolvedValue({
-        calls: 10,
-        total_tokens: 72445,
-        total_cost_usd: 0.0091,
-        budget: { used: 72445, limit: 1000000 },
-        by_model: [{ model: "meta/muse-ember-1.1", tokens: 72445, cost_usd: 0.0091 }],
+      mockApi({
+        getUsage: {
+          calls: 10,
+          total_tokens: 72445,
+          total_cost_usd: 0.0091,
+          budget: { used: 72445, limit: 1000000 },
+          by_model: [{ model: "meta/muse-ember-1.1", tokens: 72445, cost_usd: 0.0091 }],
+        },
       });
 
       renderWithStore(<RuntimeHub />);
@@ -840,13 +847,15 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     });
 
     it("5. loadSoulsAndSessions hydrates composerEffort from active soul effort (max) instead of staying medium", async () => {
-      vi.spyOn(defaultApiClient, "listSouls").mockResolvedValue([
-        { id: "soul", name: "Mono", instructions: "", is_default: true, model: "muse-ember-1.1", effort: "max" },
-      ]);
-      vi.spyOn(defaultApiClient, "listSessions").mockResolvedValue([
-        { place: "web:recent", soul_id: "soul", title: "Recent", last_activity_ms: 5000 },
-      ]);
-      vi.spyOn(defaultApiClient, "listMessages").mockResolvedValue([]);
+      mockApi({
+        listSouls: [
+          { id: "soul", name: "Mono", instructions: "", is_default: true, model: "muse-ember-1.1", effort: "max" },
+        ],
+        listSessions: [
+          { place: "web:recent", soul_id: "soul", title: "Recent", last_activity_ms: 5000 },
+        ],
+        listMessages: [],
+      });
 
       useStore.setState({ composerEffort: "medium", composerEffortTouched: false });
       await useStore.getState().loadSoulsAndSessions();
@@ -1049,8 +1058,8 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           capabilities: ["file_management", "artifact_preview"],
         },
       ];
-      vi.spyOn(defaultApiClient, "listPlugins").mockResolvedValue(testPlugins);
-      const installSpy = vi.spyOn(defaultApiClient, "installPlugin").mockResolvedValue(undefined);
+      mockApi({ listPlugins: testPlugins });
+      const installSpy = mockApi({ installPlugin: undefined }).installPlugin;
       useStore.setState({
         pluginsDirectoryOpen: true,
         plugins: testPlugins,
@@ -1079,12 +1088,14 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     });
 
     it("ArtifactSplitPane supports Space type filters, Grid/List view toggle, and mobile touch Attach to prompt button", async () => {
-      vi.spyOn(defaultApiClient, "listArtifactsState").mockResolvedValue({
-        artifacts: [
-          { id: "art-doc", title: "Notes.md", kind: "markdown", content: "# Doc", current_version: 1, pinned: false, origin: "manual" },
-          { id: "art-html", title: "Cube.html", kind: "html", content: "<html></html>", current_version: 1, pinned: false, origin: "auto" },
-        ],
-        workspacePluginEnabled: true,
+      mockApi({
+        listArtifactsState: {
+          artifacts: [
+            { id: "art-doc", title: "Notes.md", kind: "markdown", content: "# Doc", current_version: 1, pinned: false, origin: "manual" },
+            { id: "art-html", title: "Cube.html", kind: "html", content: "<html></html>", current_version: 1, pinned: false, origin: "auto" },
+          ],
+          workspacePluginEnabled: true,
+        },
       });
       useStore.setState({
         artifactOpen: true,
@@ -1142,9 +1153,11 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     });
 
     it("Sidebar sorts each bot's sessions by priority (promise alert -> schedule -> pinned -> recent), clears fired alert on open, and persists pins", async () => {
-      vi.spyOn(defaultApiClient, "listMessages").mockResolvedValue([]);
-      vi.spyOn(defaultApiClient, "listArtifacts").mockResolvedValue([]);
-      vi.spyOn(defaultApiClient, "listJobs").mockResolvedValue([]);
+      mockApi({
+        listMessages: [],
+        listArtifacts: [],
+        listJobs: [],
+      });
       useStore.setState({
         pinnedPlaces: {},
         souls: [{ id: "soul", name: "Mono", instructions: "", is_default: true }],
@@ -1215,11 +1228,13 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           ev.status("completed"),
         ], 6);
       });
-      vi.spyOn(defaultApiClient, "listApprovals").mockResolvedValue([
-        { id: "t1", soul_id: "soul", places: ["web:soul"], action: "workspace.run", human_prompt: "Run report script?", status: "pending" },
-      ]);
-      vi.spyOn(defaultApiClient, "resolveApproval").mockResolvedValue({ turn_id: "turn-appr", place: "web:soul" });
-      const getActive = vi.spyOn(defaultApiClient, "getActiveTurns").mockResolvedValue([]);
+      mockApi({
+        listApprovals: [
+          { id: "t1", soul_id: "soul", places: ["web:soul"], action: "workspace.run", human_prompt: "Run report script?", status: "pending" },
+        ],
+        resolveApproval: { turn_id: "turn-appr", place: "web:soul" },
+      });
+      const getActive = mockApi({ getActiveTurns: [] }).getActiveTurns;
       const streamTurn = vi.spyOn(defaultApiClient, "streamTurn");
 
       useStore.setState({ messages: [], activePlace: "web:soul", activeSoulId: "soul" });
@@ -1337,12 +1352,14 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     });
 
     it("BUG-01: preserves full effort ladder (off..max) and hydrates composerEffort='max' from config without being blocked by auto-clamp", async () => {
-      vi.spyOn(defaultApiClient, "listSouls").mockResolvedValue([
-        { id: "soul", name: "Mono", instructions: "", is_default: true },
-      ]);
-      vi.spyOn(defaultApiClient, "listSessions").mockResolvedValue([]);
-      vi.spyOn(defaultApiClient, "getConfig").mockResolvedValue({
-        model: { alias: "o3", reasoning_effort: "max" },
+      mockApi({
+        listSouls: [
+          { id: "soul", name: "Mono", instructions: "", is_default: true },
+        ],
+        listSessions: [],
+        getConfig: {
+          model: { alias: "o3", reasoning_effort: "max" },
+        },
       });
       useStore.setState({
         composerEffort: "medium",
@@ -1378,7 +1395,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     });
 
     it("BUG-05: inline chat rename is strictly ID-scoped per (soulId, place) and never edits sibling New chat rows", async () => {
-      const renameSpy = vi.spyOn(defaultApiClient, "renameSession").mockResolvedValue(undefined);
+      const renameSpy = mockApi({ renameSession: undefined }).renameSession;
       useStore.setState({
         souls: [
           { id: "s1", name: "Bot One", instructions: "", is_default: true },
@@ -1421,17 +1438,19 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           { id: "soul", name: "Mono", instructions: "", is_default: true },
           { id: "riset", name: "RisetBot", instructions: "", is_default: false },
         ]);
-      vi.spyOn(defaultApiClient, "listSessions").mockResolvedValue([
-        { place: "web:soul-1", soul_id: "soul", title: "Morning Briefing", last_activity_ms: 1000 },
-      ]);
-      vi.spyOn(defaultApiClient, "getAuthState").mockResolvedValue({ registered: true, authenticated: true });
-      vi.spyOn(defaultApiClient, "getStatus").mockResolvedValue({
-        version: "0.1",
-        gateway_online: true,
-        needs_setup: false,
-        csrf_token: "",
-        default_soul_id: "soul",
-        pending_approvals: 0,
+      mockApi({
+        listSessions: [
+          { place: "web:soul-1", soul_id: "soul", title: "Morning Briefing", last_activity_ms: 1000 },
+        ],
+        getAuthState: { registered: true, authenticated: true },
+        getStatus: {
+          version: "0.1",
+          gateway_online: true,
+          needs_setup: false,
+          csrf_token: "",
+          default_soul_id: "soul",
+          pending_approvals: 0,
+        },
       });
 
       await useStore.getState().init();
@@ -1505,11 +1524,13 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     });
 
     it("BUG-17 & Retry: + New chat stays lazy draft until first send, and Retry on error preserves attachments", async () => {
-      const createSpy = vi.spyOn(defaultApiClient, "createSession").mockResolvedValue({
-        place: "web:soul-new",
-        soul_id: "soul",
-        title: "New chat",
-      });
+      const createSpy = mockApi({
+        createSession: {
+          place: "web:soul-new",
+          soul_id: "soul",
+          title: "New chat",
+        },
+      }).createSession;
       const streamSpy = vi
         .spyOn(defaultApiClient, "streamChat")
         .mockImplementationOnce(async function* () {
@@ -1545,67 +1566,75 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
   describe("Wave 3B #64: Unified Skills UI, Fork/Share, Saved/Auto Artifacts + BUG-12, Resizable Panel, Notifications & Polish", () => {
     it("renders Custom SKILL.md CRUD + On/Off toggle and Learned SkillBook Promote to SKILL.md in Skills tab", async () => {
-      const listSkillsSpy = vi.spyOn(defaultApiClient, "listSkills").mockResolvedValue({
-        custom_skills: [
-          {
-            slug: "weekly-digest",
-            name: "Weekly Digest",
-            description: "Summarize key weekly metrics",
-            tags: ["report"],
-            content: "# Weekly Digest\n- Step 1",
-            enabled: true,
-            source: "custom",
-          },
-        ],
-        plugin_skills: [
-          {
-            slug: "docx",
-            name: "docx",
-            description: "Build Word documents cleanly",
-            tags: ["office"],
-            content: "# DOCX Skill\nUse pandoc or python-docx.",
-            enabled: true,
-            source: "plugin",
-            plugin_id: "mono-workspace",
-          },
-        ],
-        learned_skills: [
-          {
-            id: "learned-fix-csv",
-            title: "Normalize CSV headers",
-            summary: "Trim whitespace before parsing columns",
-            source: "learned",
-            lifecycle: "Active",
-            success_count: 4,
-            success_rate: 0.9,
-          },
-        ],
-      });
-      const createSkillSpy = vi.spyOn(defaultApiClient, "createSkill").mockResolvedValue({
-        slug: "code-audit",
-        name: "Code Audit",
-        description: "Check modularity",
-        tags: ["qa"],
-        content: "# Code Audit",
-        enabled: true,
-      });
-      const updateSkillSpy = vi.spyOn(defaultApiClient, "updateSkill").mockResolvedValue({
-        slug: "weekly-digest",
-        name: "Weekly Digest",
-        description: "Summarize key weekly metrics",
-        tags: ["report"],
-        content: "# Weekly Digest\n- Step 1",
-        enabled: false,
-      });
-      const deleteSkillSpy = vi.spyOn(defaultApiClient, "deleteSkill").mockResolvedValue(undefined);
-      const promoteSpy = vi.spyOn(defaultApiClient, "promoteLearnedSkill").mockResolvedValue({
-        slug: "normalize-csv-headers",
-        name: "Normalize CSV headers",
-        description: "Trim whitespace before parsing columns",
-        tags: [],
-        content: "# Normalize CSV headers",
-        enabled: true,
-      });
+      const listSkillsSpy = mockApi({
+        listSkills: {
+          custom_skills: [
+            {
+              slug: "weekly-digest",
+              name: "Weekly Digest",
+              description: "Summarize key weekly metrics",
+              tags: ["report"],
+              content: "# Weekly Digest\n- Step 1",
+              enabled: true,
+              source: "custom",
+            },
+          ],
+          plugin_skills: [
+            {
+              slug: "docx",
+              name: "docx",
+              description: "Build Word documents cleanly",
+              tags: ["office"],
+              content: "# DOCX Skill\nUse pandoc or python-docx.",
+              enabled: true,
+              source: "plugin",
+              plugin_id: "mono-workspace",
+            },
+          ],
+          learned_skills: [
+            {
+              id: "learned-fix-csv",
+              title: "Normalize CSV headers",
+              summary: "Trim whitespace before parsing columns",
+              source: "learned",
+              lifecycle: "Active",
+              success_count: 4,
+              success_rate: 0.9,
+            },
+          ],
+        },
+      }).listSkills;
+      const createSkillSpy = mockApi({
+        createSkill: {
+          slug: "code-audit",
+          name: "Code Audit",
+          description: "Check modularity",
+          tags: ["qa"],
+          content: "# Code Audit",
+          enabled: true,
+        },
+      }).createSkill;
+      const updateSkillSpy = mockApi({
+        updateSkill: {
+          slug: "weekly-digest",
+          name: "Weekly Digest",
+          description: "Summarize key weekly metrics",
+          tags: ["report"],
+          content: "# Weekly Digest\n- Step 1",
+          enabled: false,
+        },
+      }).updateSkill;
+      const deleteSkillSpy = mockApi({ deleteSkill: undefined }).deleteSkill;
+      const promoteSpy = mockApi({
+        promoteLearnedSkill: {
+          slug: "normalize-csv-headers",
+          name: "Normalize CSV headers",
+          description: "Trim whitespace before parsing columns",
+          tags: [],
+          content: "# Normalize CSV headers",
+          enabled: true,
+        },
+      }).promoteLearnedSkill;
 
       useStore.setState({
         pluginsDirectoryOpen: true,
@@ -1673,15 +1702,19 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     });
 
     it("supports Fork chat & SaaS-gated Share chat in Sidebar, and Share/Fork actions on user & assistant messages with <640px overflow", async () => {
-      const forkSpy = vi.spyOn(defaultApiClient, "forkSession").mockResolvedValue({
-        place: "web:soul-fork-1",
-        soul_id: "soul",
-        title: "Main Plan (Fork)",
-        last_activity_ms: 9999,
+      const forkSpy = mockApi({
+        forkSession: {
+          place: "web:soul-fork-1",
+          soul_id: "soul",
+          title: "Main Plan (Fork)",
+          last_activity_ms: 9999,
+        },
+      }).forkSession;
+      mockApi({
+        listMessages: [],
+        listArtifacts: [],
+        listJobs: [],
       });
-      vi.spyOn(defaultApiClient, "listMessages").mockResolvedValue([]);
-      vi.spyOn(defaultApiClient, "listArtifacts").mockResolvedValue([]);
-      vi.spyOn(defaultApiClient, "listJobs").mockResolvedValue([]);
       const shareHandler = vi.fn().mockResolvedValue({ url: "https://mono.example/s/1" });
 
       useStore.setState({
@@ -1817,18 +1850,22 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         pinned: true,
         origin: patch.origin ?? "saved",
       }));
-      const createArtifactSpy = vi.spyOn(defaultApiClient, "createArtifact").mockResolvedValue({
-        id: "art-ws-saved",
-        title: "report.md",
-        kind: "markdown",
-        content: "# Saved report",
-        current_version: 1,
-        pinned: true,
-        origin: "saved",
-      });
-      vi.spyOn(defaultApiClient, "listArtifactsState").mockResolvedValue({
-        artifacts: [autoArtifact, savedArtifact],
-        workspacePluginEnabled: true,
+      const createArtifactSpy = mockApi({
+        createArtifact: {
+          id: "art-ws-saved",
+          title: "report.md",
+          kind: "markdown",
+          content: "# Saved report",
+          current_version: 1,
+          pinned: true,
+          origin: "saved",
+        },
+      }).createArtifact;
+      mockApi({
+        listArtifactsState: {
+          artifacts: [autoArtifact, savedArtifact],
+          workspacePluginEnabled: true,
+        },
       });
 
       useStore.setState({
@@ -1860,15 +1897,17 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       paneMount.unmount();
 
       // BUG-12: WorkspaceFilesPanel Save to Artifacts + mobile attach button in header
-      vi.spyOn(defaultApiClient, "workspaceListDir").mockResolvedValue({
-        path: "",
-        entries: [{ name: "report.md", path: "report.md", kind: "file", size_bytes: 12 }],
-      });
-      vi.spyOn(defaultApiClient, "workspaceReadBinary").mockResolvedValue({
-        path: "report.md",
-        mime: "text/markdown",
-        content_base64: btoa("# Saved report"),
-        size_bytes: 12,
+      mockApi({
+        workspaceListDir: {
+          path: "",
+          entries: [{ name: "report.md", path: "report.md", kind: "file", size_bytes: 12 }],
+        },
+        workspaceReadBinary: {
+          path: "report.md",
+          mime: "text/markdown",
+          content_base64: btoa("# Saved report"),
+          size_bytes: 12,
+        },
       });
 
       renderWithStore(<WorkspaceFilesPanel workspacePluginId="plugin-workspace" />);
@@ -1925,27 +1964,29 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       sessions: Array<{ place: string; soul_id: string; title: string; manual_title?: boolean; last_activity_ms: number }>,
     ) {
       let emitGlobalEvent: ((ev: { type: string; [k: string]: unknown }) => void) | null = null;
-      vi.spyOn(defaultApiClient, "getAuthState").mockResolvedValue({ registered: true, authenticated: true });
-      vi.spyOn(defaultApiClient, "getStatus").mockResolvedValue({ ok: true, needs_setup: false } as never);
-      vi.spyOn(defaultApiClient, "listSouls").mockResolvedValue([{ id: "soul", name: "Mono", instructions: "", is_default: true }]);
-      vi.spyOn(defaultApiClient, "listSessions").mockResolvedValue(sessions);
-      vi.spyOn(defaultApiClient, "listApprovals").mockResolvedValue([]);
-      vi.spyOn(defaultApiClient, "listDelegations").mockResolvedValue([]);
-      vi.spyOn(defaultApiClient, "listJobs").mockResolvedValue([]);
-      vi.spyOn(defaultApiClient, "listProviders").mockResolvedValue([]);
-      vi.spyOn(defaultApiClient, "listModels").mockResolvedValue([]);
-      vi.spyOn(defaultApiClient, "listPlugins").mockResolvedValue([]);
-      vi.spyOn(defaultApiClient, "listArtifactsState").mockResolvedValue({ artifacts: [], workspacePluginEnabled: false });
-      vi.spyOn(defaultApiClient, "listPluginContributions").mockResolvedValue({
-        sidebar_views: [],
-        right_panels: [],
-        status_bar: [],
-        settings_sections: [],
-        commands: [],
+      mockApi({
+        getAuthState: { registered: true, authenticated: true },
+        getStatus: { ok: true, needs_setup: false } as never,
+        listSouls: [{ id: "soul", name: "Mono", instructions: "", is_default: true }],
+        listSessions: sessions,
+        listApprovals: [],
+        listDelegations: [],
+        listJobs: [],
+        listProviders: [],
+        listModels: [],
+        listPlugins: [],
+        listArtifactsState: { artifacts: [], workspacePluginEnabled: false },
+        listPluginContributions: {
+          sidebar_views: [],
+          right_panels: [],
+          status_bar: [],
+          settings_sections: [],
+          commands: [],
+        },
+        getActiveTurns: [],
+        listMessages: [],
+        listArtifacts: [],
       });
-      vi.spyOn(defaultApiClient, "getActiveTurns").mockResolvedValue([]);
-      vi.spyOn(defaultApiClient, "listMessages").mockResolvedValue([]);
-      vi.spyOn(defaultApiClient, "listArtifacts").mockResolvedValue([]);
       vi.spyOn(defaultApiClient, "subscribeEvents").mockImplementation((cb) => {
         emitGlobalEvent = cb;
         return () => undefined;

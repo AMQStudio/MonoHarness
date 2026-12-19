@@ -7,6 +7,7 @@ import { displaySessionTitle } from "../lib/utils";
 import { useStore } from "../store";
 import { asstMsg, ev, frames } from "../test-utils/turnFrames";
 import { renderWithStore, chatStoreState } from "../test-utils/render";
+import { mockApi } from "../test-utils/mockApi";
 
 beforeEach(() => {
   localStorage.clear();
@@ -118,10 +119,12 @@ describe("ordered assistant turn rendering", () => {
         created_at_ms: Date.now(),
       } as never],
     });
-    vi.spyOn(defaultApiClient, "resolveApproval").mockResolvedValue({ turn_id: "turn-3", place: "web:recent" });
-    const active = vi.spyOn(defaultApiClient, "getActiveTurns").mockResolvedValue([
-      { turn_id: "turn-3", soul_id: "soul", place: "web:recent", started_at_ms: 1, status: "running" },
-    ]);
+    mockApi({ resolveApproval: { turn_id: "turn-3", place: "web:recent" } });
+    const active = mockApi({
+      getActiveTurns: [
+        { turn_id: "turn-3", soul_id: "soul", place: "web:recent", started_at_ms: 1, status: "running" },
+      ],
+    }).getActiveTurns;
     const streamTurn = vi.spyOn(defaultApiClient, "streamTurn").mockImplementation(async function* () {
       yield* frames("turn-3", [ev.approval("act-9", "approved"), ev.speech("act-4", "Dibuat."), ev.status("completed")], 4);
     });
