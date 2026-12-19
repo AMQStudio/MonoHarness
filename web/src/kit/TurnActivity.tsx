@@ -288,7 +288,7 @@ export function ActivityGroup({ segment, mode }: { segment: Activity; mode: "sin
   const thought = thoughtDurationMs(parts);
   const duration = t1 == null ? "" : formatElapsedShort(Math.max(1, Math.round(Math.max(t1 - t0, thought) / 1000)));
   const label = summary || (mode === "per-segment" && total > 0 ? t.toolActivity : "");
-  const testId = total ? "turn-tool-group" : parts.some((p) => p.kind === "reasoning") ? "reasoning-block" : "turn-activity";
+  const testId = total ? "turn-tool-group" : "turn-activity";
   const title = duration ? t.workedFor.replace("{duration}", duration) : t.liveProgressTitle;
   const summaryStatus = [
     counts.ok > 0 ? `${counts.ok} ✓` : "",
@@ -310,17 +310,48 @@ export function ActivityGroup({ segment, mode }: { segment: Activity; mode: "sin
         {total > 0 && <span aria-live="polite" aria-label={summaryLabel} className="tabular-nums">· {summaryStatus}</span>}
       </summary>
       <div className="mt-0.5 space-y-0.5 border-l border-border/60 pl-2">
-        {thought > 0 && <span>{t.thoughtFor.replace("{n}", String(Math.max(1, Math.round(thought / 1000))))}</span>}
         {parts.map((part) => {
           switch (part.kind) {
             case "tool": return <TurnToolActivity key={part.id} tool={toolCallOf(part)} />;
-            case "reasoning": return <p key={part.id} data-testid="thought-reasoning" className="max-h-80 overflow-auto whitespace-pre-wrap break-words">{normalizeReasoningSpacing(part.text)}</p>;
+            case "reasoning": return <TurnReasoningActivity key={part.id} part={part} />;
             case "job": return <div key={part.id} data-part-id={part.id} data-part-kind={part.kind} data-part-status={part.status}><TurnJobCard job={jobOf(part)} /></div>;
             case "retry": return <p key={part.id} data-part-id={part.id} data-part-kind={part.kind} data-part-status={part.status} data-testid="turn-retry-note">{t.phaseRetry.replace("{n}", String(part.attempt))}</p>;
             case "notice": return <p key={part.id}>{part.text}</p>;
             default: return null;
           }
         })}
+      </div>
+    </details>
+  );
+}
+
+/** One reasoning round as its own collapsible block, timed from that round alone. */
+function TurnReasoningActivity({ part }: { part: Extract<TurnPart, { kind: "reasoning" }> }) {
+  const t = DICTS[useStore((s) => s.resolvedLocale)];
+  const running = part.status === "running";
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(id);
+  }, [running]);
+  const seconds = running
+    ? Math.max(0, Math.floor((now - part.t0) / 1000))
+    : Math.max(1, Math.round((part.model_ms ?? (part.t1 != null ? Math.max(0, part.t1 - part.t0) : 0)) / 1000));
+  const label = running ? `${t.thinkingLabel} · ${seconds}s` : t.thoughtFor.replace("{n}", String(seconds));
+  const tone: StatusTone = running ? "running" : "done";
+  const rowClass = "flex w-fit max-w-full items-center gap-x-2 gap-y-1 rounded-md px-1 py-1";
+  return (
+    <details data-testid="reasoning-block" data-part-id={part.id} data-part-kind="reasoning" data-part-status={part.status} className="group/reasoning text-xs text-mutedfg">
+      <summary className={cn(rowClass, "cursor-pointer list-none hover:bg-surface2/50 hover:text-fg [&::-webkit-details-marker]:hidden")}>
+        <StatusIcon tone={tone} />
+        <span className="min-w-0 break-words text-fg2">{label}</span>
+        <StatusText tone={tone} t={t} />
+        <ChevronDown className="size-3.5 shrink-0 transition-transform group-open/reasoning:rotate-180" aria-hidden="true" />
+      </summary>
+      <div className="my-1 ml-2.5 border-l border-border/60 pl-3">
+        <p data-testid="thought-reasoning" className="max-h-80 overflow-auto whitespace-pre-wrap break-words">{normalizeReasoningSpacing(part.text)}</p>
       </div>
     </details>
   );
