@@ -754,11 +754,25 @@ impl OwnerAuth {
         Ok(creds)
     }
 
+    /// Takes one slot of the per-minute login budget before the password is
+    /// checked, so attempts running in parallel cannot all pass the limit check
+    /// before any of them is counted. The slot stays as a failure unless the
+    /// attempt succeeds.
+    fn reserve_attempt(&self) -> bool {
+        let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        self.prune_failures(&mut failures);
+        if failures.len() >= MAX_FAILED_LOGINS_PER_MINUTE {
+            return false;
+        }
+        failures.push_back(Instant::now());
+        true
+    }
+
     /// Verifies a login attempt in constant time (including for unknown
-    /// usernames, which still pay a PBKDF2 round). Records failures for
-    /// rate limiting and clears them on success.
+    /// usernames, which still pay a PBKDF2 round). Counts every attempt
+    /// against the rate limit before checking it, and clears the count on success.
     pub fn verify(&self, username: &str, password: &str) -> Result<(), AuthError> {
-        if self.rate_limited() {
+        if !self.reserve_attempt() {
             return Err(AuthError::RateLimited);
         }
         let creds = self
@@ -772,7 +786,6 @@ impl OwnerAuth {
                 &[0u8; PASSWORD_SALT_BYTES],
                 PBKDF2_ITERATIONS,
             );
-            self.record_failure();
             return Err(AuthError::BadCredentials);
         };
         let salt = hex_decode(&creds.salt_hex).unwrap_or_default();
@@ -786,16 +799,8 @@ impl OwnerAuth {
                 .clear();
             Ok(())
         } else {
-            self.record_failure();
             Err(AuthError::BadCredentials)
         }
-    }
-
-    fn record_failure(&self) {
-        self.failures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push_back(Instant::now());
     }
 }
 
@@ -958,6 +963,38 @@ mod tests {
             reloaded.verify("owner", "correct horse battery"),
             Err(AuthError::RateLimited)
         ));
+    }
+
+    /// Parallel wrong-password attempts cannot outrun the limiter: at most the
+    /// per-minute budget of them reaches the password check.
+    #[test]
+    fn parallel_login_burst_is_capped_by_the_rate_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = std::sync::Arc::new(OwnerAuth::load(dir.path()));
+        auth.register("owner", "correct horse battery")
+            .expect("register");
+        let attempts = MAX_FAILED_LOGINS_PER_MINUTE * 3;
+        let start = std::sync::Arc::new(std::sync::Barrier::new(attempts));
+        let handles: Vec<_> = (0..attempts)
+            .map(|_| {
+                let auth = std::sync::Arc::clone(&auth);
+                let start = std::sync::Arc::clone(&start);
+                std::thread::spawn(move || {
+                    start.wait();
+                    auth.verify("owner", "wrong password")
+                })
+            })
+            .collect();
+        let checked = handles
+            .into_iter()
+            .map(|h| h.join().expect("join"))
+            .filter(|r| matches!(r, Err(AuthError::BadCredentials)))
+            .count();
+        assert!(
+            checked <= MAX_FAILED_LOGINS_PER_MINUTE,
+            "{checked} parallel attempts reached the password check, budget is {MAX_FAILED_LOGINS_PER_MINUTE}"
+        );
+        assert!(auth.rate_limited());
     }
 
     #[test]
