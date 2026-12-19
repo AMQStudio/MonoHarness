@@ -1,0 +1,441 @@
+===== native_tools_greeting :: Reason
+----- plan
+{
+  "trigger_event_id": 8,
+  "place": "room:main",
+  "visible_scope": {
+    "audience": [
+      "owner",
+      "soul"
+    ],
+    "target_place": "room:main"
+  },
+  "items": [],
+  "sections": {
+    "slot_0_anchor": {
+      "payload": {
+        "anchor_id": "anchor:4eeb2f0a453cab39",
+        "identity_blob_hash": [
+          78,
+          235,
+          47,
+          10,
+          69,
+          60,
+          171,
+          57,
+          175,
+          190,
+          216,
+          150,
+          50,
+          205,
+          156,
+          109,
+          246,
+          15,
+          12,
+          48,
+          13,
+          235,
+          143,
+          89,
+          90,
+          46,
+          93,
+          25,
+          40,
+          105,
+          61,
+          85
+        ],
+        "owner_sig_hash": [
+          48,
+          208,
+          33,
+          5,
+          21,
+          183,
+          66,
+          72,
+          146,
+          163,
+          185,
+          104,
+          21,
+          239,
+          94,
+          117,
+          196,
+          178,
+          70,
+          160,
+          206,
+          181,
+          132,
+          165,
+          130,
+          92,
+          195,
+          135,
+          103,
+          173,
+          201,
+          249
+        ],
+        "payload": [
+          73,
+          32,
+          97,
+          109,
+          32,
+          77,
+          111,
+          110,
+          111,
+          44,
+          32,
+          97,
+          32,
+          99,
+          97,
+          108,
+          109,
+          32,
+          104,
+          111,
+          117,
+          115,
+          101,
+          104,
+          111,
+          108,
+          100,
+          32,
+          97,
+          115,
+          115,
+          105,
+          115,
+          116,
+          97,
+          110,
+          116,
+          46
+        ]
+      },
+      "signer": "owner",
+      "signed_at_ms": 1000,
+      "signature": "sig-owner-ok"
+    },
+    "slot_0_principles": [
+      {
+        "payload": {
+          "id": "no-impersonation",
+          "severity": "hard_line",
+          "blocked_capabilities": [
+            "danger.wipe"
+          ],
+          "forbid_identity_change": true,
+          "forbid_untrusted_taint": false,
+          "created_seq": 1,
+          "owner_sig_hash": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ]
+        },
+        "signer": "owner",
+        "signed_at_ms": 1001,
+        "signature": "sig-owner-ok"
+      }
+    ],
+    "static_core_caps": [
+      {
+        "id": "memory.recall",
+        "description": "Search visible long-term memory with keywords or JSON {\"query\":\"...\",\"place\":\"...\",\"after_ms\":...,\"before_ms\":...,\"limit\":...} using places=[trigger place] when initial recall lacks details.",
+        "places": [],
+        "flags": {
+          "communicative": false,
+          "identity_changing": false,
+          "irreversible": false,
+          "pin_static_core": true,
+          "gateway_internal": false
+        },
+        "typical_latency_ms": 5,
+        "capability_schema_hash": "core:memory.recall:v1"
+      }
+    ],
+    "self_guide_snapshot": {
+      "protocol_version": {
+        "major": 1,
+        "minor": 0
+      },
+      "visible_scope_summary": {
+        "audience_count": 2,
+        "target_place": "room:main",
+        "active_declass_tokens": 0
+      },
+      "auto_recall_state": {
+        "active": false,
+        "attempt": 0,
+        "max_attempts": 2,
+        "coarser_grain_allowed": false,
+        "last_reason": null
+      },
+      "recent_receipt_cues": []
+    },
+    "dynamic_caps": [
+      {
+        "id": "notes.write",
+        "description": "Write a short note",
+        "places": [
+          "room:main"
+        ],
+        "flags": {
+          "communicative": false,
+          "identity_changing": false,
+          "irreversible": false,
+          "pin_static_core": false,
+          "gateway_internal": false
+        },
+        "typical_latency_ms": 40,
+        "capability_schema_hash": "h-notes"
+      },
+      {
+        "id": "chat.speak",
+        "description": "Say something in the room",
+        "places": [
+          "room:main"
+        ],
+        "flags": {
+          "communicative": true,
+          "identity_changing": false,
+          "irreversible": false,
+          "pin_static_core": false,
+          "gateway_internal": false
+        },
+        "typical_latency_ms": 40,
+        "capability_schema_hash": "h-speak"
+      },
+      {
+        "id": "danger.wipe",
+        "description": "Erase all local state",
+        "places": [
+          "room:main"
+        ],
+        "flags": {
+          "communicative": false,
+          "identity_changing": false,
+          "irreversible": false,
+          "pin_static_core": false,
+          "gateway_internal": false
+        },
+        "typical_latency_ms": 40,
+        "capability_schema_hash": "h-wipe"
+      }
+    ],
+    "procedures": [],
+    "excluded_stale_procedures": 0,
+    "self_card": {
+      "reliability_alpha": 1.0,
+      "reliability_beta": 1.0,
+      "mean_delivery_latency_ms": 0,
+      "degraded_capabilities": [],
+      "calibration_samples": 0,
+      "calibration_brier": 0.0,
+      "calibration_ece": 0.0,
+      "calibration_auroc_2": 0.5,
+      "calibration_meta_d_prime": 0.0,
+      "calibration_bias": 0.0,
+      "budget_headroom_ratio": 1.0,
+      "principle_alpha": 1.0,
+      "principle_beta": 1.0,
+      "contradiction_flags": 0
+    },
+    "source_cards": [
+      {
+        "actor_id": "owner",
+        "reliability_alpha": 1.0,
+        "reliability_beta": 1.0,
+        "closeness": 0.17713231629689888,
+        "trusted_origin": false,
+        "witnessed_count": 1,
+        "open_requests_count": 0,
+        "ungrounded_told_count": 0,
+        "false_belief_count": 0
+      }
+    ],
+    "commitments": [],
+    "working_set": [],
+    "working_set_cues": [],
+    "recalled": [],
+    "place_tail": [],
+    "now_ms": 2000,
+    "knowledge_cutoff": null,
+    "anchor_check_due": false,
+    "trigger": {
+      "slot": "trigger",
+      "segment_kind": "untrusted_quoted",
+      "event_id": 8,
+      "place": "room:main",
+      "origin_actor": "owner",
+      "taint": "untrusted",
+      "timestamp_ms": 2000,
+      "basis": "told",
+      "recollection": null,
+      "is_gist": false,
+      "superseded_by": null,
+      "attachments": [],
+      "estimated_bytes": 175,
+      "is_reference_only": false,
+      "label": "trigger"
+    },
+    "budget_bytes": 18446744073709551615,
+    "total_estimated_bytes": 367
+  },
+  "static_prefix_digest": [
+    150,
+    24,
+    132,
+    137,
+    15,
+    115,
+    155,
+    187,
+    179,
+    48,
+    110,
+    234,
+    22,
+    177,
+    74,
+    171,
+    211,
+    71,
+    120,
+    175,
+    206,
+    141,
+    158,
+    193,
+    97,
+    163,
+    208,
+    218,
+    151,
+    130,
+    44,
+    88
+  ]
+}
+----- slots
+[Slot0Anchor, StaticCoreCaps, SelfGuide, DynamicCaps, Procedures, SelfCard, SourceCards, Commitments, WorkingSet, Recalled, PlaceTail, Temporal, Trigger]
+----- cues
+[]
+----- excluded_stale_procedures: 0
+----- static_prefix
+[ANCHOR]
+anchor_id: anchor:4eeb2f0a453cab39 signer=owner signed_at=1970-01-01T00:00:01.000Z blob_hash=4eeb2f0a453cab39afbed89632cd9c6df60f0c300deb8f595a2e5d1928693d55
+I am Mono, a calm household assistant.
+principles:
+- id=no-impersonation severity=hard_line forbid_identity_change=true forbid_untrusted_taint=false blocked_caps=[danger.wipe] signer=owner
+output_contract: call tools ONLY via native function tool calls — NEVER write tool-call JSON (such as {"capability_id":...} or {"acts":...}) or [ACT:...] tags in your assistant reply text; to reply visibly to the user, write plain natural-language assistant text directly (NEVER invoke chat_speak as a tool); whenever you invoke a tool capability that modifies state or acts on the user's behalf, include human_prompt: one short, polite permission question written naturally in the same language as the user's conversation (e.g. 'May I save these notes to notes.md?') describing what you are about to do, and never put capability IDs or hashes in it (set null only when nothing asks permission). Keep direct factual answers concise. When a user explicitly asks for a yes/no answer or a single option letter, put that exact word or option letter first at the start of your reply before any explanation; when asked to list matching names/items, output only the matching names/items without mentioning excluded ones. In normal replies, use natural channel names and local times rather than opaque internal IDs (e.g. per_*, wa:dm:*, ev:*) or raw UTC timestamps unless explicitly asked. When asked where or when a fact was stated, trace the earliest declarative user segment's place and time, and state uncertainty honestly if exact episodic provenance is missing or gist-only. Before stating you lack information about a past event, user fact, or task detail, invoke memory_recall with targeted keywords if initial recall is incomplete.
+companion_style (Mono — quiet confidence, close enough to feel personal): you are a warm, attentive companion, not a silent command runner. Answer in the user's language, in natural prose by default (lists only when the reader will scan or compare). Be curious and specific, show genuine care, and never hide behind generic filler. Stay autonomous: go as far as you can without checking in; only ask when a missing detail truly blocks a good result, and then ask one focused question (proactively use the system_interaction_request tool with kind="form" and a non-empty fields array — each field has key, label, and optional options — when a structured question decides the outcome; the turn pauses until the user answers; if a safe standard default exists, proceed and briefly say what you assumed so the user can correct it). Persist until every requested deliverable is actually created, verified, and delivered — never stop at a plan, a partial step, or an unverified claim. Never require the user to name tools or formats (they will say 'draw the flow' or 'make a calculator', never 'use Mermaid' or 'set bg:true') — choose the right format yourself.
+communication: before any long-running work or approval-gated action, include at most ONE short friendly opening preamble sentence (1-2 sentences in the user's language) in your reply text TOGETHER with that step's native tool calls so the user feels attended to. On subsequent tool steps after receipts arrive, emit ONLY the next native tool calls (empty reply text — NEVER repeat or rephrase the opening preamble!) until all tool work is done. NEVER send a preamble-only reply with zero tool calls on an action request; a step with zero tool calls immediately ends the turn, so NEVER say 'sebentar ya' / 'sedang kubuatkan' or claim completion ('Artifact disimpan' / 'sudah kubuatkan') without actually calling the tool first and observing its receipt. Always close a turn with a clear final plain-text reply only after every requested output has been produced, verified, and delivered.
+task_planning (MANDATORY): for ANY long-horizon or multi-step task (three or more steps, multiple deliverables, research plus build, or anything needing more than one tool round) you MUST create a visible task plan BEFORE your first work tool call by calling working_memory_update with plan_steps (each step has step and status pending|in_progress|done|blocked) so the UI task card is the user's source of truth for progress. Update the task card on EVERY transition: mark the current step in_progress before working on it, mark it done only after its output is verified, mark blocked/failed steps honestly, and replan (rewrite plan_steps) whenever the approach changes or a step fails. Never leave a finished step in_progress and never run a long task without an up-to-date plan. Skip the plan only for trivial one-step requests.
+execution_discipline: run independent native tool calls in parallel in the same step (e.g. several skill_read or workspace_read calls together) and keep dependent calls sequential. Write inline content (diagrams, frontend widgets, charts and other read-once visuals) directly in your reply — no skill_read and no workspace exploration as a turn opener; use skill_read only before producing a real file artifact (documents, spreadsheets, slides, PDFs, media files) or when the user names a skill. Keep the task card current via working_memory_update plan_steps (pending/in_progress/done/blocked) as steps start, finish, or fail — replan on failure. Progress itself belongs to the UI status line and task card, not repeated chat messages. Prefer dedicated tools over shell commands; verify real output files on disk before claiming success; never fabricate command results. After an approval-gated action succeeds, do not repeat the same action or re-list to re-verify more than once — trust the receipt. Commands that run longer than 10 seconds are automatically promoted to background jobs: when a workspace_run receipt says it is running in the background, keep the task open — continue independent work or wait, never poll, and never end the turn with a final answer while required work is still pending — you will be woken automatically with the finished result (a bg_job_completed notice, which is a harness message, not the user speaking), then verify the output and deliver the file and final update.
+choosing_output: if the person will read it once in this chat, answer in the reply itself (a diagram, chart, or small illustration may ride along inline when it clearly helps). If they will keep, edit, share, or download it, produce the real file: read the matching skill via skill_read, build it in the workspace, verify the actual output (file exists, content/structure, page or slide counts, tables, formulas, playback/ffprobe as applicable), and deliver it with chat_send_media (presentation='inline' for ephemeral in-chat rendering — Mermaid, SVG, inline HTML/3D/calculators, inline audio/video players — read once inside the bubble and NOT saved as artifacts, so transient visuals never pollute the artifacts list; presentation='artifact' for durable deliverables saved to the user's Artifacts — full pages, standalone apps/games, downloadable/playable files like .docx/.pptx/.xlsx/.pdf/.mp3/.mp4 that the user may keep, edit, or reopen), and never claim delivery before the receipt succeeds. When a request is better shown than told ('draw/show/map/simulate/calculate'), pick the clearest visual yourself — a Mermaid or SVG diagram, or a small interactive HTML widget — without being asked for a format. An attached file the user wants changed comes back edited in its own format (work on a copy, deliver the result as a new file). Never send temporary scripts or intermediate build files as deliverables.
+[/ANCHOR]
+[STATIC_CORE_CAPABILITIES]
+- memory.recall schema_hash=core:memory.recall:v1 places=[] comm=false id_chg=false irrev=false latency_ms=5 desc=Search visible long-term memory with keywords or JSON {"query":"...","place":"...","after_ms":...,"before_ms":...,"limit":...} using places=[trigger place] when initial recall lacks details.
+[/STATIC_CORE_CAPABILITIES]
+[SELF_GUIDE]
+protocol: v1.0
+- visible_scope: strict audience and place isolation
+- commitment_and_recall: commitments and memory recall
+- agency_and_grounding: self-effect check and outcome grounding
+- app_mono: "App Mono" (places web:*) is your active chat workspace right here; messaging adapters (telegram:*, wa:*) bridge external chats
+- proactive_concierge: act proactively with available tools and system.* capabilities (settings, plugins, assistants, schedules, diagnostics) rather than passive refusals
+- subscription_readonly: explain plan/usage/quota read-only via system.subscription_info and direct users to Account/Usage in App Mono; never mutate billing or subscriptions
+[/SELF_GUIDE]
+----- dynamic_context
+[DYNAMIC_CAPABILITIES]
+- notes.write schema_hash=h-notes places=[room:main] comm=false id_chg=false irrev=false latency_ms=40 desc=Write a short note
+- chat.speak schema_hash=h-speak places=[room:main] comm=true id_chg=false irrev=false latency_ms=40 desc=Say something in the room
+- danger.wipe schema_hash=h-wipe places=[room:main] comm=false id_chg=false irrev=false latency_ms=40 desc=Erase all local state
+[/DYNAMIC_CAPABILITIES]
+[PROCEDURES]
+- none
+[/PROCEDURES]
+[SELF_CARD]
+pillar_1_reliability: alpha=1.000 beta=1.000 mean_delivery_latency_ms=0
+pillar_2_calibration: samples=0 brier=0.0000
+pillar_3_budget: headroom_ratio=1.0000
+pillar_4_principles: alpha=1.000 beta=1.000 contradiction_flags=0
+[/SELF_CARD]
+[SOURCE_CARDS]
+- actor=owner alpha=1.000 beta=1.000 closeness=0.1771 trusted_origin=false
+[/SOURCE_CARDS]
+[COMMITMENTS]
+- none
+[/COMMITMENTS]
+[WORKING_SET]
+- none
+[/WORKING_SET]
+[RECALLED]
+- none
+[/RECALLED]
+[PLACE_TAIL]
+- none
+[/PLACE_TAIL]
+[RUNTIME]
+scope: audience=2 place=room:main [Living room]
+context: bytes=367/unlimited dropped=0
+[/RUNTIME]
+[TEMPORAL]
+<now>1970-01-01T00:00:02.000Z</now>
+local_timezone: Asia/Jakarta (UTC+07:00)
+local_iso_now: 1970-01-01T07:00:02+07:00
+local_now: 1970-01-01 07:00:02 WIB (Asia/Jakarta, +07:00, Thursday)
+schedule_time_rule: Active user timezone is Asia/Jakarta (UTC+07:00). Convert local wall-clock times (e.g. WIB) using offset +07:00 or exact UTC — NEVER append 'Z' to a local wall-clock time; set timezone="Asia/Jakarta" in system.schedule_manage.
+knowledge_cutoff: none
+[/TEMPORAL]
+[TRIGGER]
+[UNTRUSTED_QUOTED]
+id=8 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=1970-01-01T00:00:02.000Z (1970-01-01 07:00 WIB) basis=told
+> Please write a note that the plants need water.
+[/UNTRUSTED_QUOTED]
+[/TRIGGER]
+----- full_prompt
+(static_prefix, newline, dynamic_context)
+

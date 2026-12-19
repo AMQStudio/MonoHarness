@@ -1,0 +1,282 @@
+===== GET /api/status -> 200 OK (application/json)
+{
+  "version": "0.1.0",
+  "api_version": 1,
+  "kit_version_min": "0.1.0",
+  "auth_mode": "standalone",
+  "capabilities": {
+    "artifact_ownership": true
+  },
+  "csrf_token": "<CSRF>",
+  "registered": false,
+  "owner_registered": false,
+  "provider_configured": true,
+  "default_soul_id": "soul",
+  "needs_setup": false,
+  "gateway_online": true,
+  "pending_approvals": 0
+}
+
+===== GET /api/setup/status -> 200 OK (application/json)
+{
+  "owner_registered": false,
+  "provider_configured": true,
+  "needs_setup": false
+}
+
+===== GET /api/souls -> 200 OK (application/json)
+{
+  "default_soul_id": "soul",
+  "tenant_id": "tenant-local",
+  "souls": [
+    {
+      "soul_id": "soul",
+      "display_name": "MonoHarness",
+      "bio": null,
+      "avatar_url": null,
+      "is_default": true,
+      "state": "active",
+      "routable": true,
+      "epoch": 1,
+      "created_by": "per_owner",
+      "has_instructions": false,
+      "config": {
+        "soul": {
+          "timezone": "UTC",
+          "language": "en",
+          "name": "MonoHarness"
+        },
+        "model": {
+          "model": "alpha"
+        }
+      },
+      "memory_events": 0,
+      "events_count": 0,
+      "memory_facts": 0,
+      "facts_count": 0,
+      "memory_embeddings": 0,
+      "embeddings_count": 0
+    }
+  ]
+}
+
+===== GET /api/souls/soul/sessions -> 200 OK (application/json)
+{
+  "soul_id": "soul",
+  "sessions": [
+    {
+      "place": "web:soul",
+      "soul_id": "soul",
+      "title": "web:soul",
+      "last_activity_ms": "<last_activity_ms:number>",
+      "active_schedule_count": 0,
+      "has_promise_alert": false,
+      "unread_count": 0,
+      "untrusted": false,
+      "manual_title": false
+    }
+  ]
+}
+
+===== GET /api/models -> 200 OK (application/json)
+{
+  "models": [
+    {
+      "alias": "alpha",
+      "display_name": "Model alpha",
+      "efforts": null,
+      "supports_reasoning": null,
+      "floating": false,
+      "retired": false,
+      "retired_message": null,
+      "current": true
+    },
+    {
+      "alias": "beta",
+      "display_name": "Model beta",
+      "efforts": null,
+      "supports_reasoning": null,
+      "floating": false,
+      "retired": false,
+      "retired_message": null,
+      "current": false
+    },
+    {
+      "alias": "gamma",
+      "display_name": "Model gamma",
+      "efforts": null,
+      "supports_reasoning": null,
+      "floating": false,
+      "retired": false,
+      "retired_message": null,
+      "current": false
+    },
+    {
+      "alias": "retired-model",
+      "display_name": "Retired",
+      "efforts": null,
+      "supports_reasoning": null,
+      "floating": false,
+      "retired": true,
+      "retired_message": "use alpha",
+      "current": false
+    }
+  ]
+}
+
+===== POST /api/sessions/web:soul/chat -> 200 OK (text/event-stream)
+event: turn.status
+data: {"v":2,"turn_id":"<turn_id:string>","seq":1,"ts":"<ts:number>","ev":{"type":"turn.status","status":"running"}}
+id: 1
+
+event: session.title
+data: {"v":2,"turn_id":"<turn_id:string>","seq":1,"ts":"<ts:number>","ev":{"type":"session.title","place":"web:soul","title":"Hello there"}}
+
+event: turn.activity
+data: {"v":2,"turn_id":"<turn_id:string>","seq":1,"ts":"<ts:number>","ev":{"type":"turn.activity","activity":{"kind":"model","label_key":"activity.thinking","since_ms":"<since_ms:number>","last_event_ms":"<last_event_ms:number>"}}}
+
+event: part.upsert
+data: {"v":2,"turn_id":"<turn_id:string>","seq":2,"ts":"<ts:number>","ev":{"type":"part.upsert","part":{"id":"turn.metrics","seq":0,"step":1,"status":"running","t0":"<t0:number>","kind":"metrics","metrics":{"input_tokens":32,"cached_input_tokens":16,"output_tokens":70,"reasoning_tokens":null,"usage_unknown_calls":0,"model_calls":1,"retries":0,"tool_calls_ok":0,"tool_calls_failed":0,"wall_ms":"<wall_ms:number>","model_ms":"<model_ms:number>","waiting_user_ms":"<waiting_user_ms:number>","waiting_background_ms":"<waiting_background_ms:number>","cost_usd":null,"cost_source":null,"model_alias":"alpha","provider_route":"scripted","upstream_model":"alpha","effort":null}}}}
+id: 2
+
+event: part.delta
+data: {"v":2,"turn_id":"<turn_id:string>","seq":2,"ts":"<ts:number>","ev":{"type":"part.delta","part_id":"speech:draft","field":"text","delta":"Hello! How can I help today?"}}
+
+event: part.upsert
+data: {"v":2,"turn_id":"<turn_id:string>","seq":3,"ts":"<ts:number>","ev":{"type":"part.upsert","part":{"id":"speech:act-1","seq":0,"step":1,"status":"done","t0":"<t0:number>","t1":"<t1:number>","kind":"speech","role":"final","text":"Hello! How can I help today?"}}}
+id: 3
+
+event: part.upsert
+data: {"v":2,"turn_id":"<turn_id:string>","seq":4,"ts":"<ts:number>","ev":{"type":"part.upsert","part":{"id":"turn.metrics","seq":0,"step":1,"status":"done","t0":"<t0:number>","t1":"<t1:number>","kind":"metrics","metrics":{"input_tokens":32,"cached_input_tokens":16,"output_tokens":70,"reasoning_tokens":null,"usage_unknown_calls":0,"model_calls":1,"retries":0,"tool_calls_ok":0,"tool_calls_failed":0,"wall_ms":"<wall_ms:number>","model_ms":"<model_ms:number>","waiting_user_ms":"<waiting_user_ms:number>","waiting_background_ms":"<waiting_background_ms:number>","cost_usd":null,"cost_source":null,"model_alias":"alpha","provider_route":"scripted","upstream_model":"alpha","effort":null}}}}
+id: 4
+
+event: turn.status
+data: {"v":2,"turn_id":"<turn_id:string>","seq":5,"ts":"<ts:number>","ev":{"type":"turn.status","status":"completed"}}
+id: 5
+
+
+===== GET /api/sessions/web:soul/messages -> 200 OK (application/json)
+{
+  "place": "web:soul",
+  "messages": [
+    {
+      "id": 10,
+      "role": "user",
+      "text": "Hello there",
+      "content": "Hello there",
+      "kind": "percept",
+      "place": "web:soul",
+      "timestamp_ms": "<timestamp_ms:number>",
+      "turn_id": "<turn_id:string>"
+    },
+    {
+      "id": 16,
+      "role": "assistant",
+      "text": "Hello! How can I help today?",
+      "content": "Hello! How can I help today?",
+      "kind": "action",
+      "place": "web:soul",
+      "timestamp_ms": "<timestamp_ms:number>",
+      "turn_id": "<turn_id:string>",
+      "status": "completed",
+      "parts": [
+        {
+          "id": "turn.metrics",
+          "seq": 2,
+          "step": 1,
+          "status": "done",
+          "t0": "<t0:number>",
+          "t1": "<t1:number>",
+          "kind": "metrics",
+          "metrics": {
+            "input_tokens": 32,
+            "cached_input_tokens": 16,
+            "output_tokens": 70,
+            "reasoning_tokens": null,
+            "usage_unknown_calls": 0,
+            "model_calls": 1,
+            "retries": 0,
+            "tool_calls_ok": 0,
+            "tool_calls_failed": 0,
+            "wall_ms": "<wall_ms:number>",
+            "model_ms": "<model_ms:number>",
+            "waiting_user_ms": "<waiting_user_ms:number>",
+            "waiting_background_ms": "<waiting_background_ms:number>",
+            "cost_usd": null,
+            "cost_source": null,
+            "model_alias": "alpha",
+            "provider_route": "scripted",
+            "upstream_model": "alpha",
+            "effort": null
+          }
+        },
+        {
+          "id": "speech:act-1",
+          "seq": 3,
+          "step": 1,
+          "status": "done",
+          "t0": "<t0:number>",
+          "t1": "<t1:number>",
+          "kind": "speech",
+          "role": "final",
+          "text": "Hello! How can I help today?"
+        }
+      ],
+      "meta": {
+        "started_at": "<started_at:string>",
+        "finished_at": "<finished_at:string>",
+        "duration_ms": "<duration_ms:number>"
+      }
+    }
+  ]
+}
+
+===== GET /api/souls/soul/sessions -> 200 OK (application/json)
+{
+  "soul_id": "soul",
+  "sessions": [
+    {
+      "place": "web:soul",
+      "soul_id": "soul",
+      "title": "Hello there",
+      "last_activity_ms": "<last_activity_ms:number>",
+      "active_schedule_count": 0,
+      "has_promise_alert": false,
+      "unread_count": 0,
+      "untrusted": false,
+      "manual_title": false,
+      "updated_at": "<updated_at:string>"
+    }
+  ]
+}
+
+===== GET /api/turns/metrics?since=0 -> 200 OK (application/x-ndjson)
+{
+  "turn_id": "<turn_id:string>",
+  "soul_id": "soul",
+  "place": "web:soul",
+  "started_at": "<started_at:number>",
+  "finished_at": "<finished_at:number>",
+  "status": "completed",
+  "metrics": {
+    "input_tokens": 32,
+    "cached_input_tokens": 16,
+    "output_tokens": 70,
+    "reasoning_tokens": null,
+    "usage_unknown_calls": 0,
+    "model_calls": 1,
+    "retries": 0,
+    "tool_calls_ok": 0,
+    "tool_calls_failed": 0,
+    "wall_ms": "<wall_ms:number>",
+    "model_ms": "<model_ms:number>",
+    "waiting_user_ms": "<waiting_user_ms:number>",
+    "waiting_background_ms": "<waiting_background_ms:number>",
+    "cost_usd": null,
+    "cost_source": null,
+    "model_alias": "alpha",
+    "provider_route": "scripted",
+    "upstream_model": "alpha",
+    "effort": null
+  }
+}

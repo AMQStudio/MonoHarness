@@ -1,0 +1,309 @@
+GatewayConfig {
+    version: 1,
+    protocol_version: ProtocolVersion {
+        major: 1,
+        minor: 0,
+    },
+    data_dir: Some(
+        "/var/lib/monoharness",
+    ),
+    soul: SoulConfig {
+        name: "Mono",
+        language: "id",
+        timezone: "Asia/Jakarta",
+        seed: 42,
+        core_config: Some(
+            "core.json",
+        ),
+        instructions: Some(
+            "Answer briefly.",
+        ),
+    },
+    runtime: RuntimeConfig {
+        hook_timeout_ms: 2500,
+        action_timeout_ms: 45000,
+        model_timeout_ms: 90000,
+        model_max_retries: 3,
+        working_cue_ms: 1500,
+        progress_note_ms: 20000,
+        body_shutdown_grace_ms: 4000,
+        burst_debounce_ms: 400,
+        burst_max_wait_ms: 2000,
+    },
+    model: ModelConfig {
+        model: "alpha",
+        daily_token_budget: 500000,
+        max_output_tokens: Some(
+            4096,
+        ),
+        output_limits: OutputLimitProfile {
+            reason: 2048,
+            classify: 256,
+            consolidate: 1024,
+        },
+        output_limit_param: "max_completion_tokens",
+        extra_headers: [
+            (
+                "X-Title",
+                "MonoHarness",
+            ),
+        ],
+        usage_paths: UsageFieldPaths {
+            input_tokens: "usage.prompt_tokens",
+            output_tokens: "usage.completion_tokens",
+            cached_tokens: "usage.prompt_tokens_details.cached_tokens",
+            reasoning_tokens: "usage.completion_tokens_details.reasoning_tokens",
+            total_tokens: "usage.total_tokens",
+            cost: Some(
+                "usage.cost",
+            ),
+        },
+        temperature: Some(
+            0.7,
+        ),
+        reasoning_effort: Some(
+            Medium,
+        ),
+        purposes: {
+            "classify": PurposeModelConfig {
+                model: "beta",
+            },
+            "consolidate": PurposeModelConfig {
+                model: "gamma",
+            },
+        },
+        prices: {
+            "alpha": ModelPrice {
+                input_per_mtok: 0.15,
+                output_per_mtok: 0.6,
+            },
+        },
+    },
+    embed: EmbedConfig {
+        backend: EmbeddingGemma2Http,
+        model_ver: "gemma2-300m",
+        dim_d: 768,
+        timeout_ms: 3000,
+        model_path: Some(
+            "/models/gemma.onnx",
+        ),
+        endpoint_url: Some(
+            "http://127.0.0.1:8088/embed",
+        ),
+        program: Some(
+            "embed-server",
+        ),
+        args: [
+            "--port",
+            "8088",
+        ],
+        remote_model: Some(
+            "text-embedding-3-small",
+        ),
+    },
+    valve: ValveSectionConfig {
+        mode: "partial",
+        max_chain_wakes: 6,
+        guest_access: true,
+        cedar_abac: true,
+        line2_scope: true,
+        taint_blocking: false,
+        pending_approval: true,
+        budget_guard: true,
+        chain_brake: true,
+        quiet_hours: true,
+        quiet_hours_start: Some(
+            "22:30",
+        ),
+        quiet_hours_end: Some(
+            "6",
+        ),
+        proactive_cap: true,
+    },
+    identity: IdentityConfig {
+        heuristic_merge_enabled: false,
+        link_challenge_ttl_s: 600,
+        link_max_attempts: 5,
+        retroactive_merge: true,
+        owner_escalation_guard: true,
+    },
+    web: WebConfig {
+        dictation: true,
+    },
+    persons: [
+        PersonMappingConfig {
+            actor_id: ActorId(
+                "owner-1",
+            ),
+            name: Some(
+                "Owner",
+            ),
+            is_owner: true,
+            accounts: [
+                PersonAccountConfig {
+                    body_id: BodyId(
+                        "telegram",
+                    ),
+                    account_id: "1001",
+                },
+                PersonAccountConfig {
+                    body_id: BodyId(
+                        "whatsapp",
+                    ),
+                    account_id: "62812",
+                },
+            ],
+            roles: [
+                "family",
+            ],
+        },
+        PersonMappingConfig {
+            actor_id: ActorId(
+                "guest-1",
+            ),
+            name: Some(
+                "Guest",
+            ),
+            is_owner: false,
+            accounts: [],
+            roles: [
+                "visitor",
+            ],
+        },
+    ],
+    bodies: [
+        BodyPluginConfig {
+            id: "cli",
+            transport: Stdio {
+                command: "mono-cli-body",
+                args: [
+                    "--quiet",
+                ],
+            },
+        },
+    ],
+    plugins: [
+        PluginConfig {
+            id: "telegram",
+            display_name: Some(
+                "Telegram",
+            ),
+            enabled: true,
+            kind: Adapter,
+            transport: Stdio {
+                command: "mono-telegram",
+                args: [
+                    "--poll",
+                ],
+            },
+            dependencies: [
+                "workspace",
+            ],
+            optional_dependencies: [
+                "web-search",
+            ],
+            sandbox: true,
+            managed: true,
+            runtime_managed_lifecycle: true,
+        },
+        PluginConfig {
+            id: "workspace",
+            display_name: None,
+            enabled: true,
+            kind: Capability,
+            transport: UnixSocket {
+                path: "/run/mono/workspace.sock",
+            },
+            dependencies: [],
+            optional_dependencies: [],
+            sandbox: false,
+            managed: false,
+            runtime_managed_lifecycle: false,
+        },
+    ],
+    rbac: Some(
+        RbacConfig {
+            fallback_role: Some(
+                "visitor",
+            ),
+            roles: {
+                "family": RoleDefinition {
+                    name: "family",
+                    base: Trusted,
+                    allow: [
+                        "chat.speak",
+                        "workspace.*",
+                    ],
+                    deny: [
+                        "shell.exec",
+                    ],
+                    approval: Some(
+                        Strict,
+                    ),
+                    label: Some(
+                        "Family",
+                    ),
+                    context: Some(
+                        "Close family member.",
+                    ),
+                    settings: {
+                        "model.alias": String("beta"),
+                    },
+                },
+                "visitor": RoleDefinition {
+                    name: "visitor",
+                    base: Guest,
+                    allow: [],
+                    deny: [],
+                    approval: Some(
+                        Strict,
+                    ),
+                    label: None,
+                    context: None,
+                    settings: {},
+                },
+            },
+            actor_roles: {
+                ActorId(
+                    "guest-1",
+                ): [
+                    "visitor",
+                ],
+                ActorId(
+                    "owner-1",
+                ): [
+                    "family",
+                ],
+            },
+            places: {
+                PlaceId(
+                    "web:soul",
+                ): PlaceAccessRule {
+                    allow: [
+                        "chat.speak",
+                    ],
+                    deny: [
+                        "workspace.write",
+                    ],
+                },
+            },
+            permission_bases: {
+                "shell.exec": None,
+                "workspace.write": Some(
+                    Trusted,
+                ),
+            },
+        },
+    ),
+    registry: RegistryConfig {
+        path: Some(
+            "/etc/mono/models.toml",
+        ),
+        fallback: ModelFallbackConfig {
+            failure_threshold: 4,
+            cooldown_secs: 120,
+            backoff_base_ms: 250,
+            max_retries: 2,
+        },
+    },
+}
