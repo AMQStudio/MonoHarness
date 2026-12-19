@@ -33,9 +33,7 @@ pub use config::{
     DEFAULT_MAX_A2A_HOPS, DEFAULT_MAX_CONSECUTIVE_AUTOMATED_TURNS, ValveConfig, ValveMode,
     ValveRuleToggle,
 };
-pub use hooks::{
-    ActionDoorPolicyPlugin, SecondaryDoorHook, WideningOverride, reconcile_first_and_last,
-};
+pub use hooks::{SecondaryDoorHook, WideningOverride, reconcile_first_and_last};
 pub use policy::{
     DEFAULT_CEDAR_POLICIES, DEFAULT_CEDAR_SCHEMA, MemoryWritePolicyAttrs, PolicyBundle,
     PolicyError, ProofStatus, SymccProofReport,
