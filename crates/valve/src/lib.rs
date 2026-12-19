@@ -1,5 +1,5 @@
-//! Deterministic Cedar policy Valve (`monoharness-valve`) governing Inbound, Context,
-//! Action, and memory-write doors across Waist 1.
+//! Deterministic Cedar policy Valve for the Inbound, Context, Action and memory-write doors.
+//! May call `core`, `protocol`. Invariants: decides from facts, never via a model; never widened.
 
 #![forbid(unsafe_code)]
 
