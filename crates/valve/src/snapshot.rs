@@ -81,7 +81,7 @@ pub struct ValveSnapshot {
     pub turn_taint: Taint,
     pub quiet_hours_active: bool,
 
-    // V2 risk, cross-audience, embodied, and quiet-hours timezone facts
+    // Risk, cross-audience, embodied, and quiet-hours timezone facts
     pub active_context_audience: Option<Audience>,
     pub capability_risk_metadata: BTreeMap<CapabilityId, ActionRiskMetadata>,
     pub action_risk_metadata: BTreeMap<ActionId, ActionRiskMetadata>,
@@ -91,7 +91,7 @@ pub struct ValveSnapshot {
     pub active_recipient: Option<ActorId>,
     pub recipient_timezones: BTreeMap<ActorId, String>,
 
-    // Wave B Track 2: event-sourced automated peer loop brake & A2A hop tracking
+    // Event-sourced automated peer loop brake & A2A hop tracking
     pub automated_actors: BTreeSet<ActorId>,
     pub consecutive_automated_turns_by_place: BTreeMap<PlaceId, u32>,
     pub current_a2a_hop: Option<u8>,

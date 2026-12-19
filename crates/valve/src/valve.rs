@@ -1026,7 +1026,7 @@ impl Valve {
             }
         }
 
-        // V2: 6.1 & 6.2 — Risk classification, H_act / TOCTOU / TTL / epoch, and 3-door taint quarantine.
+        // 6.1 & 6.2 — Risk classification, H_act / TOCTOU / TTL / epoch, and 3-door taint quarantine.
         let risk_meta = self.resolve_risk_metadata(action);
         let is_embodied = risk_meta.is_embodied
             || action
@@ -1251,7 +1251,7 @@ impl Valve {
             self.approvals.consume_grant(&computed_h_act);
         }
 
-        // V2: 6.3 — Recipient-local quiet hours, proactive daily cap C_daily, emergency cutoffs, 3x/day digests.
+        // 6.3 — Recipient-local quiet hours, proactive daily cap C_daily, emergency cutoffs, 3x/day digests.
         if hint.is_proactive_notification
             && (self.config.is_rule_active(ValveRuleToggle::QuietHours)
                 || self.config.is_rule_active(ValveRuleToggle::ProactiveCap))

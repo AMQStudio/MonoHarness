@@ -813,7 +813,7 @@ fn parse_media_receipt_attachments(ev: &Value) -> Option<Vec<Value>> {
 }
 
 /// Resolves the trigger percept id for one event by walking its `caused_by`
-/// ancestor chain (Wave 5.1 history grouping): consecutive assistant speaks
+/// ancestor chain (history grouping): consecutive assistant speaks
 /// sharing this id belong to the same turn and render as one message.
 fn trigger_percept_id(ev: &Value, by_id: &HashMap<u64, &Value>) -> Option<u64> {
     let mut visited: std::collections::HashSet<u64> = std::collections::HashSet::new();
@@ -845,7 +845,7 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
     let kind_by_id: HashMap<u64, String> =
         index.iter().map(|(&id, (_, k))| (id, k.clone())).collect();
     let tool_thoughts = thought_ids_with_tool_actions(events, &kind_by_id);
-    // Wave 5.1 history grouping: trigger percept of the currently open
+    // Trigger percept of the currently open
     // assistant message, the last speak segment appended to it (for
     // identical-consecutive-segment dedup inside a group), and the thought id
     // of the first pre-tool preamble kept for this trigger group.
@@ -1005,7 +1005,7 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
         {
             continue;
         }
-        // Wave 5.1: group consecutive assistant speaks caused by the same
+        // Group consecutive assistant speaks caused by the same
         // trigger percept into ONE message (id/timestamp from the first
         // speak; texts joined blank-line separated). Identical consecutive
         // segments inside a group are dropped, preserving the dedup above.

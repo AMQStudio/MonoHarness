@@ -103,7 +103,7 @@ impl ModelMessage {
 
 /// One native function-tool definition offered to the model.
 ///
-/// Wave 5: live OpenAI-compatible providers receive real `tools` (not just the
+/// Live OpenAI-compatible providers receive real `tools` (not just the
 /// legacy `ThoughtBatch` JSON-in-content contract). `name` is the wire-safe
 /// sanitized form of `capability_id` (OpenAI restricts function names to
 /// `[A-Za-z0-9_-]`), while `capability_id` keeps the canonical dotted id the
@@ -218,7 +218,7 @@ pub struct ModelRequest {
     pub conversation_id: Option<String>,
     /// Additional per-request HTTP headers. Never contains credentials; values are not recorded.
     pub extra_headers: Vec<(String, String)>,
-    /// Native function tools offered to live chat-completions providers (Wave 5).
+    /// Native function tools offered to live chat-completions providers.
     /// Empty keeps the legacy ThoughtBatch contract (scripted/mock providers and
     /// models without native tool support).
     pub native_tools: Vec<NativeToolDef>,

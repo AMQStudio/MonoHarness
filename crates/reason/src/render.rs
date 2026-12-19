@@ -214,7 +214,7 @@ fn sanitize_single_line(s: &str) -> String {
     neutralize_control_tags(cleaned.trim())
 }
 
-/// Maps each V2 [`self_guide_template_table`] `stable_id` to its `[SELF_GUIDE]` prose line.
+/// Maps each [`self_guide_template_table`] `stable_id` to its `[SELF_GUIDE]` prose line.
 ///
 /// Contains zero tunable thresholds, formula symbols (`theta`, `P_rc`, `beta`), or policy internals.
 #[must_use]

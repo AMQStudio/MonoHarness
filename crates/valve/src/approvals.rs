@@ -538,7 +538,7 @@ fn flatten_json_object(
         if k.is_empty() {
             return Err("config key segment must not be empty");
         }
-        // Wave 5 (#25): `human_prompt` is approval-dialogue metadata the model
+        // `human_prompt` is approval-dialogue metadata the model
         // attaches to every act, never a configuration key. Strip it at any depth
         // so it can neither poison a config patch nor be persisted as a bogus key.
         if k.eq_ignore_ascii_case("human_prompt") {

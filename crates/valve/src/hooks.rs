@@ -35,7 +35,7 @@ pub trait SecondaryDoorHook: Send + Sync {
     }
 }
 
-/// Pluggable action-door policy extension point (used by V2 risk tiers, `PendingApproval`,
+/// Pluggable action-door policy extension point (used by risk tiers, `PendingApproval`,
 /// taint quarantine, and quiet-hours digests without reshaping `Valve` doors).
 pub trait ActionDoorPolicyPlugin: Send + Sync {
     /// Evaluates an action within the current `(log_seq, t_now)` snapshot and config.

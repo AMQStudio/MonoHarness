@@ -129,7 +129,7 @@ pub async fn setup_complete_handler(
     {
         return admin_err(&e);
     }
-    // Wave 5 N7: onboarding may detect the key from the environment
+    // Onboarding may detect the key from the environment
     // (OPENROUTER_API_KEY) for display/test while the user never typed it.
     // Persist that env key into the secret store now so the chat runtime —
     // which reads secrets.toml — can use it without a manual re-save.
