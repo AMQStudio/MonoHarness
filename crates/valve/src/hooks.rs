@@ -8,9 +8,8 @@ use std::collections::BTreeSet;
 use monoharness_core::{ContextPlan, DoorDecision};
 use monoharness_protocol::{Action, EventId, Percept};
 
-use crate::config::ValveConfig;
 use crate::reason_tags::ValveReasonTag;
-use crate::snapshot::{MemoryWriteRequest, ValveSnapshot};
+use crate::snapshot::MemoryWriteRequest;
 use crate::verdict::ValveDoorKind;
 
 /// Secondary hook invoked between Valve's opening and closing passes.
@@ -32,32 +31,6 @@ pub trait SecondaryDoorHook: Send + Sync {
 
     fn on_memory_write(&mut self, _req: &MemoryWriteRequest) -> DoorDecision {
         DoorDecision::Allow
-    }
-}
-
-/// Pluggable action-door policy extension point (used by risk tiers, `PendingApproval`,
-/// taint quarantine, and quiet-hours digests without reshaping `Valve` doors).
-pub trait ActionDoorPolicyPlugin: Send + Sync {
-    /// Evaluates an action within the current `(log_seq, t_now)` snapshot and config.
-    ///
-    /// Returning `Some((decision, reason_tag))` narrows an otherwise-allowed action.
-    fn evaluate_action(
-        &mut self,
-        _action: &Action,
-        _snapshot: &ValveSnapshot,
-        _config: &ValveConfig,
-    ) -> Option<(DoorDecision, ValveReasonTag)> {
-        None
-    }
-
-    /// Evaluates a memory-write request within the current `(log_seq, t_now)` snapshot and config.
-    fn evaluate_memory_write(
-        &mut self,
-        _req: &MemoryWriteRequest,
-        _snapshot: &ValveSnapshot,
-        _config: &ValveConfig,
-    ) -> Option<(DoorDecision, ValveReasonTag)> {
-        None
     }
 }
 

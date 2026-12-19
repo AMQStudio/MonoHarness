@@ -19,9 +19,7 @@ use crate::approvals::{
     requires_mandatory_owner_approval, sign_approval_resolution,
 };
 use crate::config::{ValveConfig, ValveMode, ValveRuleToggle};
-use crate::hooks::{
-    ActionDoorPolicyPlugin, SecondaryDoorHook, WideningOverride, reconcile_first_and_last,
-};
+use crate::hooks::{SecondaryDoorHook, WideningOverride, reconcile_first_and_last};
 use crate::policy::{MemoryWritePolicyAttrs, PolicyBundle};
 use crate::quiet_hours::{
     DigestBatch, DigestItem, DigestQueue, ProactiveCapTracker, ProactiveEvaluation,
@@ -51,7 +49,6 @@ pub struct Valve {
     digest_queue: DigestQueue,
     context_turn_taint: Option<Taint>,
     hooks: Vec<Box<dyn SecondaryDoorHook>>,
-    plugins: Vec<Box<dyn ActionDoorPolicyPlugin>>,
     audit_log: ValveAuditLog,
 }
 
@@ -68,7 +65,6 @@ impl Valve {
             digest_queue: DigestQueue::new(),
             context_turn_taint: None,
             hooks: Vec::new(),
-            plugins: Vec::new(),
             audit_log: ValveAuditLog::new(),
         }
     }
@@ -485,11 +481,6 @@ impl Valve {
     /// Registers a secondary hook that runs between Valve's opening and closing passes.
     pub fn add_secondary_hook(&mut self, hook: Box<dyn SecondaryDoorHook>) {
         self.hooks.push(hook);
-    }
-
-    /// Registers an [`ActionDoorPolicyPlugin`] (extension point for risk tiers / quiet hours).
-    pub fn add_action_plugin(&mut self, plugin: Box<dyn ActionDoorPolicyPlugin>) {
-        self.plugins.push(plugin);
     }
 
     /// Returns the deterministic [`ValveAuditLog`].
@@ -1356,28 +1347,7 @@ impl Valve {
             }
         }
 
-        // Evaluate pluggable action-door policies.
-        let mut current_decision = DoorDecision::Allow;
-        let mut current_tag = None;
-        let mut current_rule = "valve.action.allow".to_owned();
-        for plugin in &mut self.plugins {
-            if let Some((plugin_decision, plugin_tag)) =
-                plugin.evaluate_action(action, &self.snapshot, &self.config)
-            {
-                let (merged, merged_tag, _) = reconcile_first_and_last(
-                    ValveDoorKind::Action,
-                    current_decision,
-                    current_tag,
-                    "valve.action.plugin",
-                    plugin_decision,
-                );
-                current_decision = merged;
-                current_tag = Some(plugin_tag).or(merged_tag);
-                current_rule = decision_rule_name(&current_decision, &current_rule);
-            }
-        }
-
-        (current_decision, current_tag, current_rule)
+        (DoorDecision::Allow, None, "valve.action.allow".to_owned())
     }
 
     fn pass1_memory_write(
@@ -1462,27 +1432,11 @@ impl Valve {
             }
         }
 
-        let mut current_decision = DoorDecision::Allow;
-        let mut current_tag = None;
-        let mut current_rule = "valve.memory_write.allow".to_owned();
-        for plugin in &mut self.plugins {
-            if let Some((plugin_decision, plugin_tag)) =
-                plugin.evaluate_memory_write(req, &self.snapshot, &self.config)
-            {
-                let (merged, merged_tag, _) = reconcile_first_and_last(
-                    ValveDoorKind::MemoryWrite,
-                    current_decision,
-                    current_tag,
-                    "valve.memory_write.plugin",
-                    plugin_decision,
-                );
-                current_decision = merged;
-                current_tag = Some(plugin_tag).or(merged_tag);
-                current_rule = decision_rule_name(&current_decision, &current_rule);
-            }
-        }
-
-        (current_decision, current_tag, current_rule)
+        (
+            DoorDecision::Allow,
+            None,
+            "valve.memory_write.allow".to_owned(),
+        )
     }
 
     fn resolve_risk_metadata(&self, action: &Action) -> ActionRiskMetadata {
