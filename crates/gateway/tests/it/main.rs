@@ -43,3 +43,20 @@ fn fake_plugin_bin() -> std::path::PathBuf {
     }
     panic!("fake_plugin example not built under {roots:?}");
 }
+
+/// The event log once it has stopped growing. Right after boot the runtime is still appending
+/// the events that follow boot, so a count taken at once can miss some.
+async fn settled_events(
+    handle: &monoharness_gateway::GatewayHandle,
+) -> Vec<monoharness_core::EventRecord> {
+    let mut prev = handle.read_events().await.expect("read events");
+    for _ in 0..200 {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        let next = handle.read_events().await.expect("read events");
+        if next.len() == prev.len() {
+            return next;
+        }
+        prev = next;
+    }
+    panic!("event log kept growing after boot: {} events", prev.len());
+}
