@@ -33,6 +33,10 @@ mod usage;
 pub use self::usage::*;
 mod circuit;
 pub use self::circuit::*;
+mod native_tools;
+use self::native_tools::*;
+mod speak_only;
+use self::speak_only::*;
 
 /// Errors constructing a [`ModelProvider`] from Gateway configuration and secrets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1364,21 +1368,7 @@ impl GatewayModelExecutor {
     ) {
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut pending: Vec<(AttachmentHandle, String, Option<EventId>)> = Vec::new();
-        for seg in plan
-            .sections
-            .working_set
-            .iter()
-            .chain(plan.sections.recalled.iter())
-            .chain(plan.sections.place_tail.iter())
-            .chain(plan.sections.coalesced_triggers.iter())
-            .chain(plan.sections.trigger.iter())
-            .chain(
-                plan.sections
-                    .task
-                    .iter()
-                    .flat_map(monoharness_core::ModelTask::segments),
-            )
-        {
+        for seg in plan_segments(plan) {
             for handle in &seg.attachments {
                 if seen.insert(handle.handle_id.clone()) {
                     pending.push((
@@ -1612,21 +1602,7 @@ impl GatewayModelExecutor {
             {
                 plan_places.insert(p.clone());
             }
-            for seg in plan
-                .sections
-                .working_set
-                .iter()
-                .chain(plan.sections.recalled.iter())
-                .chain(plan.sections.place_tail.iter())
-                .chain(plan.sections.coalesced_triggers.iter())
-                .chain(plan.sections.trigger.iter())
-                .chain(
-                    plan.sections
-                        .task
-                        .iter()
-                        .flat_map(monoharness_core::ModelTask::segments),
-                )
-            {
+            for seg in plan_segments(plan) {
                 if let Some(p) = &seg.place {
                     plan_places.insert(p.clone());
                 }
@@ -1656,21 +1632,7 @@ impl GatewayModelExecutor {
         for card in &plan.sections.source_cards {
             visible_actors.insert(card.actor_id.clone());
         }
-        for seg in plan
-            .sections
-            .working_set
-            .iter()
-            .chain(plan.sections.recalled.iter())
-            .chain(plan.sections.place_tail.iter())
-            .chain(plan.sections.coalesced_triggers.iter())
-            .chain(plan.sections.trigger.iter())
-            .chain(
-                plan.sections
-                    .task
-                    .iter()
-                    .flat_map(monoharness_core::ModelTask::segments),
-            )
-        {
+        for seg in plan_segments(plan) {
             visible_actors.insert(seg.origin_actor.actor_id().clone());
         }
 
@@ -2539,6 +2501,41 @@ fn publish_model_call(
     });
 }
 
+/// Every segment the plan shows the model: working set, recalled events, place tail,
+/// coalesced triggers, the trigger and the task's own segments.
+fn plan_segments(plan: &ContextPlan) -> impl Iterator<Item = &monoharness_core::ContextSegment> {
+    let s = &plan.sections;
+    s.working_set
+        .iter()
+        .chain(s.recalled.iter())
+        .chain(s.place_tail.iter())
+        .chain(s.coalesced_triggers.iter())
+        .chain(s.trigger.iter())
+        .chain(
+            s.task
+                .iter()
+                .flat_map(monoharness_core::ModelTask::segments),
+        )
+}
+
+/// Publishes a `retry` phase for the in-flight call to the preview hub, when there is one.
+fn publish_retry_phase(
+    phase_hub: Option<&crate::preview::PreviewHub>,
+    call: &InFlightCall,
+    attempt: u32,
+    detail: String,
+) {
+    if let Some(hub) = phase_hub {
+        hub.publish(&crate::preview::PreviewEvent::Phase {
+            request_id: call.request_id.as_u64(),
+            phase: "retry".to_owned(),
+            tool_name: None,
+            attempt: Some(attempt),
+            detail: Some(detail),
+        });
+    }
+}
+
 struct WorkerOutcome {
     used: UsedRoute,
     first_failure_reason: Option<String>,
@@ -2616,210 +2613,6 @@ fn meter_failed_repair_attempt(
     record.model = meter.diagnostics.redact(&record.model);
     meter.diagnostics.record_model_call(record);
     meter.diagnostics.redact(&first_err.to_string())
-}
-
-/// `true` when a Reason step executed only `chat.speak` acts (private
-/// `think` acts allowed): no tool/other act ran, so the step alone must not
-/// be treated as turn completion when untouched work remains (the speak-only
-/// continuation guard).
-fn output_is_speak_only(output: &ModelOutput) -> bool {
-    let ModelOutput::ThoughtActs(parsed) = output else {
-        return false;
-    };
-    if parsed.fallback_plain_text || parsed.acts.is_empty() {
-        return false;
-    }
-    let mut saw_speak = false;
-    for act in &parsed.acts {
-        match act {
-            monoharness_protocol::ThoughtAct::Think { .. } => {}
-            monoharness_protocol::ThoughtAct::Act { capability_id, .. }
-                if capability_id.as_str() == "chat.speak" =>
-            {
-                saw_speak = true;
-            }
-            _ => return false,
-        }
-    }
-    saw_speak
-}
-
-/// Untouched-work signals visible in the current user turn: unresolved
-/// `[attachment:` markers or staged `.uploads/` file references in the active
-/// `[TRIGGER]` (ignoring system instructions and older conversation history).
-fn request_has_untouched_work(req: &monoharness_reason::ModelRequest) -> bool {
-    req.messages
-        .iter()
-        .filter(|m| m.role == monoharness_reason::MessageRole::User)
-        .flat_map(|m| &m.parts)
-        .any(|part| match part {
-            // Native multimodal bytes are already inline in the model's context;
-            // only staged/unresolved file pointers require a tool read.
-            MessagePart::Attachment(_) => false,
-            MessagePart::Text(t) => {
-                let scope = match t.find("[TRIGGER]") {
-                    Some(idx) => &t[idx..],
-                    None => t.as_str(),
-                };
-                scope.contains("[staged_workspace_file:")
-                    || scope.contains(".uploads/")
-                    || scope.contains("[attachment:")
-            }
-        })
-}
-
-/// Returns true when the wake offers at least one executable non-chat tool
-/// AND the `[TRIGGER]` in the request is a fresh user input (not a tool receipt
-/// or background completion wakeup) whose speak-only response appears to be an
-/// unfinished holding preamble ("sebentar ya, sedang kubuatkan...") or an
-/// unbacked completion claim ("berhasil disimpan") despite zero tools running.
-fn speak_only_requires_action_continuation(
-    req: &monoharness_reason::ModelRequest,
-    speak_texts: &[String],
-) -> bool {
-    if request_has_untouched_work(req) {
-        return true;
-    }
-    let has_action_tools = req
-        .native_tools
-        .iter()
-        .any(|d| d.capability_id != "chat.speak");
-    let has_prompt_caps = !has_action_tools
-        && req.messages.iter().flat_map(|m| &m.parts).any(|p| match p {
-            MessagePart::Text(t) => {
-                t.contains("artifact.write")
-                    || t.contains("workspace.run")
-                    || t.contains("system.schedule_manage")
-                    || t.contains("system.config_set")
-                    || t.contains("system.soul_manage")
-                    || t.contains("skill.read")
-            }
-            MessagePart::Attachment(_) => false,
-        });
-    if !has_action_tools && !has_prompt_caps {
-        return false;
-    }
-    // Only check fresh user turns — tool receipt / bg completion wakes carry
-    // tool_receipt / bg_job_completed / schedule_fired markers in [TRIGGER].
-    let is_fresh_user_wake = req.messages.iter().flat_map(|m| &m.parts).any(|p| match p {
-        MessagePart::Text(t) => {
-            if let Some(trig_start) = t.find("[TRIGGER]") {
-                let trig = &t[trig_start..];
-                !trig.contains("tool_receipt")
-                    && !trig.contains("bg_job_completed")
-                    && !trig.contains("schedule_fired")
-                    && !trig.contains("capability_receipt")
-            } else {
-                false
-            }
-        }
-        MessagePart::Attachment(_) => false,
-    });
-    if !is_fresh_user_wake {
-        return false;
-    }
-    let combined = speak_texts.join(" ");
-    let trimmed = combined.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let ends_ellipsis = trimmed.ends_with("...") || trimmed.ends_with('…');
-    let holding_markers = [
-        "sebentar",
-        "tunggu sebentar",
-        "mohon tunggu",
-        "sedang saya",
-        "sedang ku",
-        "sedang kusiapkan",
-        "kubuatkan",
-        "saya cek",
-        "saya baca",
-        "saya jalankan",
-        "saya simpan",
-        "saya buatkan",
-        "akan saya",
-        "mari saya",
-        "one moment",
-        "just a moment",
-        "hang on",
-        "hold on",
-        "let me ",
-        "i'll ",
-        "i will ",
-        "checking ",
-        "reading ",
-        "working on",
-    ];
-    let unbacked_claim_markers = [
-        "berhasil disimpan",
-        "sudah saya simpan",
-        "sudah disimpan",
-        "sudah dijadwalkan",
-        "berhasil dijadwalkan",
-        "berhasil dibuat",
-        "artifact saved",
-        "saved as an artifact",
-        "successfully scheduled",
-    ];
-    let looks_holding = trimmed.len() <= 320
-        && (ends_ellipsis || holding_markers.iter().any(|m| lower.contains(m)));
-    let looks_unbacked_claim =
-        trimmed.len() <= 480 && unbacked_claim_markers.iter().any(|m| lower.contains(m));
-    looks_holding || looks_unbacked_claim
-}
-
-/// Visible `chat.speak` payload texts of a model output (lossy UTF-8).
-fn output_speak_texts(output: &ModelOutput) -> Vec<String> {
-    let ModelOutput::ThoughtActs(parsed) = output else {
-        return Vec::new();
-    };
-    parsed
-        .acts
-        .iter()
-        .filter_map(|act| match act {
-            monoharness_protocol::ThoughtAct::Act {
-                capability_id,
-                payload,
-                ..
-            } if capability_id.as_str() == "chat.speak" => {
-                Some(String::from_utf8_lossy(payload.as_bytes()).into_owned())
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-/// Builds a speak-only continuation reprompt (mirrors the repair
-/// pattern): replay the preamble as assistant text, then order tool calls
-/// now. Applied at most twice per wake by `invoke_target_with_repair`.
-fn build_speak_only_continuation_request(
-    req: &monoharness_reason::ModelRequest,
-    first_ok: &ModelCallSuccess,
-    remaining_ms: u64,
-) -> monoharness_reason::ModelRequest {
-    let mut continuation = req.clone();
-    continuation.timeout_ms = remaining_ms;
-    let speak_text = output_speak_texts(&first_ok.output)
-        .into_iter()
-        .next()
-        .unwrap_or_default();
-    let assistant_text = if speak_text.trim().is_empty() {
-        truncate_utf8(&first_ok.raw_text, 4096).to_owned()
-    } else {
-        truncate_utf8(&speak_text, 4096).to_owned()
-    };
-    continuation
-        .messages
-        .push(monoharness_reason::ModelMessage::text(
-            monoharness_reason::MessageRole::Assistant,
-            assistant_text,
-        ));
-    continuation.messages.push(monoharness_reason::ModelMessage::text(
-        monoharness_reason::MessageRole::User,
-        "Your previous reply only spoke to the user and called no tools, but this turn still has untouched work: the task you just promised has not been started with any tool call yet (this includes attached or staged files no tool has read). Do not end the turn on a preamble. Call tools as tools NOW to start that work, then continue the turn until the work is actually done.",
-    ));
-    continuation
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2945,15 +2738,12 @@ fn invoke_target_with_repair(
             if remaining_ms > 500
                 && let Some(fw) = first_err.failed_wake.as_deref()
             {
-                if let Some(hub) = phase_hub {
-                    hub.publish(&crate::preview::PreviewEvent::Phase {
-                        request_id: call_for_worker.request_id.as_u64(),
-                        phase: "retry".to_owned(),
-                        tool_name: None,
-                        attempt: Some(2),
-                        detail: Some("repairing structured output".to_owned()),
-                    });
-                }
+                publish_retry_phase(
+                    phase_hub,
+                    call_for_worker,
+                    2,
+                    "repairing structured output".to_owned(),
+                );
                 let redacted_reason = meter_failed_repair_attempt(meter, used, &first_err);
                 let repair_req = build_repair_request(req, &first_err, fw, remaining_ms);
                 let attempt2 = reject_plain_text_fallback(
@@ -2985,15 +2775,12 @@ fn invoke_target_with_repair(
             if remaining_ms > 500
                 && let Some(fw) = first_err.failed_wake.as_deref()
             {
-                if let Some(hub) = phase_hub {
-                    hub.publish(&crate::preview::PreviewEvent::Phase {
-                        request_id: call_for_worker.request_id.as_u64(),
-                        phase: "retry".to_owned(),
-                        tool_name: None,
-                        attempt: Some(2),
-                        detail: Some("retrying structured output format".to_owned()),
-                    });
-                }
+                publish_retry_phase(
+                    phase_hub,
+                    call_for_worker,
+                    2,
+                    "retrying structured output format".to_owned(),
+                );
                 let redacted_reason = meter_failed_repair_attempt(meter, used, &first_err);
                 let repair_req = build_repair_request(req, &first_err, fw, remaining_ms);
                 let attempt2 = reject_plain_text_fallback(
@@ -3037,15 +2824,12 @@ fn invoke_target_with_repair(
                     if remaining_ms <= 500 {
                         break;
                     }
-                    if let Some(hub) = phase_hub {
-                        hub.publish(&crate::preview::PreviewEvent::Phase {
-                            request_id: call_for_worker.request_id.as_u64(),
-                            phase: "retry".to_owned(),
-                            tool_name: None,
-                            attempt: Some(attempt),
-                            detail: Some("continuing turn: tool work pending".to_owned()),
-                        });
-                    }
+                    publish_retry_phase(
+                        phase_hub,
+                        call_for_worker,
+                        attempt,
+                        "continuing turn: tool work pending".to_owned(),
+                    );
                     let continuation_req =
                         build_speak_only_continuation_request(req, &first_ok, remaining_ms);
                     match invoke_once_with_preview(
@@ -3167,16 +2951,9 @@ fn execute_with_failover(
             } else {
                 None
             };
-            if (attempt > 0 || !is_primary)
-                && let Some(hub) = phase_hub
-            {
-                hub.publish(&crate::preview::PreviewEvent::Phase {
-                    request_id: call_for_worker.request_id.as_u64(),
-                    phase: "retry".to_owned(),
-                    tool_name: None,
-                    attempt: Some(attempt + 1),
-                    detail: Some(format!("{} / {}", cand_route.label, cand_route.model)),
-                });
+            if attempt > 0 || !is_primary {
+                let detail = format!("{} / {}", cand_route.label, cand_route.model);
+                publish_retry_phase(phase_hub, call_for_worker, attempt + 1, detail);
             }
 
             let (repair_reason, outcome) = invoke_target_with_repair(
@@ -3396,137 +3173,6 @@ fn build_repair_request(
 /// Stable provider-visible conversation id for `key` (a place, or a TUI chat id): the value
 /// that fills `{conversation_id}` in `[model.extra_headers]` for every model request.
 #[must_use]
-/// Explicit JSON Schema for built-in tools whose payload shape the generic
-/// `{payload: string}` schema does not describe well enough for the model.
-fn native_tool_parameters_for(capability_id: &str) -> serde_json::Value {
-    match capability_id {
-        "system.interaction_request" => serde_json::json!({
-            "type": "object",
-            "additionalProperties": true,
-            "properties": {
-                "kind": {
-                    "type": "string",
-                    "enum": ["form", "secret_input", "qr_or_code", "oauth_link", "live_status"],
-                    "description": "Interaction kind. Use 'form' for a question card with choices or free text ('question' is accepted as an alias for 'form')."
-                },
-                "title": { "type": "string", "description": "Short card title." },
-                "prompt": { "type": "string", "description": "The question shown to the user." },
-                "fields": {
-                    "type": "array",
-                    "description": "Required for kind='form': one or more fields. Each field has key, label, optional description, optional options (choices), optional default_value, optional required.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "key": { "type": "string" },
-                            "label": { "type": "string" },
-                            "description": { "type": "string" },
-                            "options": { "type": "array", "items": { "type": "string" } },
-                            "default_value": { "type": "string" },
-                            "required": { "type": "boolean" }
-                        },
-                        "required": ["key", "label"]
-                    }
-                },
-                "options": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Shorthand for a single choice field when kind='form' (alias: choices)."
-                },
-                "payload": {
-                    "type": "string",
-                    "description": "Optional JSON-encoded arguments string (alternative to top-level args)."
-                },
-                "places": { "type": "array", "items": { "type": "string" } },
-                "people": { "type": "array", "items": { "type": "string" } },
-                "human_prompt": { "type": ["string", "null"] },
-                "motivation": { "type": "integer", "minimum": 1, "maximum": 5 },
-                "confidence_0_20": { "type": "integer", "minimum": 0, "maximum": 20 },
-                "used_ids": { "type": "array", "items": { "type": "integer" } }
-            },
-            "required": ["kind"]
-        }),
-        "artifact.read" => serde_json::json!({
-            "type": "object",
-            "additionalProperties": true,
-            "properties": {
-                "hash": { "type": "string", "description": "Artifact hash id from a spilled tool result." },
-                "offset_bytes": { "type": "integer", "minimum": 0, "description": "Byte offset to start reading from (cat-style)." },
-                "limit_bytes": { "type": "integer", "minimum": 1, "description": "Maximum bytes to return." },
-                "offset_line": { "type": "integer", "minimum": 1, "description": "1-based line offset to start reading from." },
-                "limit_lines": { "type": "integer", "minimum": 1, "description": "Maximum lines to return." },
-                "query": { "type": "string", "description": "Case-insensitive substring/pattern grep; returns matching lines with line numbers." },
-                "pattern": { "type": "string", "description": "Alias of query." },
-                "head": { "type": "integer", "minimum": 1, "description": "Return the first N lines." },
-                "tail": { "type": "integer", "minimum": 1, "description": "Return the last N lines." },
-                "payload": {
-                    "type": "string",
-                    "description": "Optional JSON-encoded arguments string (alternative to top-level args)."
-                },
-                "places": { "type": "array", "items": { "type": "string" } },
-                "people": { "type": "array", "items": { "type": "string" } },
-                "human_prompt": { "type": ["string", "null"] },
-                "motivation": { "type": "integer", "minimum": 1, "maximum": 5 },
-                "confidence_0_20": { "type": "integer", "minimum": 0, "maximum": 20 },
-                "used_ids": { "type": "array", "items": { "type": "integer" } }
-            },
-            "required": ["hash"]
-        }),
-        _ => monoharness_reason::native_tool_parameters(),
-    }
-}
-
-fn native_tool_description_for(capability_id: &str, fallback: &str) -> String {
-    match capability_id {
-        "system.interaction_request" => format!(
-            "{fallback} Ask the user a structured question and wait for their answer. Use kind='form' with a non-empty fields array for a question card with options. Example arguments: {{\"kind\":\"form\",\"title\":\"Pilih format\",\"prompt\":\"Mau dibuatkan apa?\",\"fields\":[{{\"key\":\"format\",\"label\":\"Format\",\"options\":[\"laporan\",\"ringkasan\",\"ide\"],\"required\":true}}]}}. The turn pauses until the user answers or dismisses."
-        ),
-        "artifact.read" => format!(
-            "{fallback} Read a spilled artifact like cat/grep: pass hash plus offset_bytes/limit_bytes or offset_line/limit_lines to page through a slice, query/pattern to grep matching lines, or head/tail for the first/last lines. The result includes a next cursor when more content remains."
-        ),
-        _ => fallback.to_owned(),
-    }
-}
-
-/// Builds native function-tool definitions from this wake's selected capabilities.
-/// Gateway-internal capabilities the model must never see are excluded;
-/// duplicates across static/dynamic selections collapse by capability id.
-fn build_native_tool_defs(plan: &ContextPlan) -> Vec<monoharness_reason::NativeToolDef> {
-    let default_place = plan
-        .place
-        .as_ref()
-        .or_else(|| {
-            plan.visible_scope
-                .as_ref()
-                .and_then(|s| s.target_place.as_ref())
-        })
-        .map(|p| p.as_str().to_owned());
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut defs = Vec::new();
-    for desc in plan
-        .sections
-        .static_core_caps
-        .iter()
-        .chain(plan.sections.dynamic_caps.iter())
-    {
-        if desc.flags.gateway_internal {
-            continue;
-        }
-        let capability_id = desc.id.as_str().to_owned();
-        if !seen.insert(capability_id.clone()) {
-            continue;
-        }
-        defs.push(monoharness_reason::NativeToolDef {
-            name: monoharness_reason::native_tool_name(&capability_id),
-            description: native_tool_description_for(&capability_id, &desc.description),
-            parameters: native_tool_parameters_for(&capability_id),
-            capability_id,
-            places: desc.places.iter().map(|p| p.as_str().to_owned()).collect(),
-            default_place: default_place.clone(),
-        });
-    }
-    defs
-}
-
 pub fn conversation_id_for(key: &str) -> String {
     format!("conv_{}", &blake3::hash(key.as_bytes()).to_hex()[..32])
 }
