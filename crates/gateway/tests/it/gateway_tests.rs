@@ -1007,7 +1007,8 @@ async fn slow_model_call_does_not_block_percept_ingress() {
     );
 
     // Release slow model call -> ModelResult enters via ingress queue and records Thought.
-    release.notify_waiters();
+    // notify_one keeps a permit, so the release is not lost if the model call has not started waiting yet.
+    release.notify_one();
     poll_until(|| {
         let h = handle.clone();
         async move {
