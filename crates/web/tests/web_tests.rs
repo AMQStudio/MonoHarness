@@ -3110,5 +3110,14 @@ async fn owner_registration_needs_the_boot_link() {
         .insert("cookie", setup.parse().expect("cookie"));
     let (status, _, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+
+    // That browser is now signed in, so the boot link is spent: a copy of the URL (terminal
+    // history, the process list) must not open a second owner session.
+    let (status, headers, _) = call(&env.app, req("GET", &boot_url)).await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert!(
+        headers.get("set-cookie").is_none(),
+        "registering through the setup cookie spends the boot link: {headers:?}"
+    );
     drop(env.rt);
 }

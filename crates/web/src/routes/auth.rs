@@ -192,6 +192,9 @@ pub async fn auth_register_handler(
     }
     let cookie_header = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
     let body_token = body.get("boot_token").and_then(Value::as_str);
+    // Without a body token the proof is the setup cookie: this browser came through the boot
+    // link, so registering signs it in and spends the link's one sign-in.
+    let spends_boot_link = body_token.is_none();
     if !s.auth.proves_boot_link(cookie_header, body_token) {
         return err_code_json(
             StatusCode::FORBIDDEN,
@@ -213,6 +216,9 @@ pub async fn auth_register_handler(
     .await;
     match outcome {
         Ok(Ok((username, session_id, csrf_token))) => {
+            if spends_boot_link {
+                s.auth.claim_boot_sign_in();
+            }
             auth_session_response(&username, &session_id, &csrf_token)
         }
         Ok(Err(err)) => auth_error_response(err),
