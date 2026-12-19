@@ -112,20 +112,8 @@ async fn models_endpoint_lists_aliases_and_never_upstream_ids() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let v: Value = serde_json::from_str(&body).expect("json");
-    let models = v["models"].as_array().expect("models");
-    let alpha = models
-        .iter()
-        .find(|m| m["alias"] == "alpha")
-        .expect("alpha");
-    assert_eq!(alpha["display_name"], json!("Model alpha"), "{body}");
-    assert_eq!(alpha["current"], json!(true), "{body}");
-    let retired = models
-        .iter()
-        .find(|m| m["alias"] == "retired-model")
-        .expect("retired");
-    assert_eq!(retired["retired"], json!(true), "{body}");
-    assert_eq!(retired["retired_message"], json!("use alpha"), "{body}");
+    // The list's shape and values are locked by tests/golden_api.rs; this test proves that no
+    // upstream model id or provider URL leaks and that selecting an alias updates `current`.
     assert!(
         !body.contains("up-alpha") && !body.contains("127.0.0.1"),
         "upstream leaked: {body}"
