@@ -1,0 +1,207 @@
+GatewayConfig {
+    version: 1,
+    protocol_version: ProtocolVersion {
+        major: 1,
+        minor: 0,
+    },
+    data_dir: None,
+    soul: SoulConfig {
+        name: "MonoHarness",
+        language: "en",
+        timezone: "UTC",
+        seed: 1,
+        core_config: None,
+        instructions: None,
+    },
+    runtime: RuntimeConfig {
+        hook_timeout_ms: 5000,
+        action_timeout_ms: 30000,
+        model_timeout_ms: 120000,
+        model_max_retries: 2,
+        working_cue_ms: 1000,
+        progress_note_ms: 10000,
+        body_shutdown_grace_ms: 5000,
+        burst_debounce_ms: 2500,
+        burst_max_wait_ms: 8000,
+    },
+    model: ModelConfig {
+        model: "",
+        daily_token_budget: 100000,
+        max_output_tokens: None,
+        output_limits: OutputLimitProfile {
+            reason: 16384,
+            classify: 16384,
+            consolidate: 16384,
+        },
+        output_limit_param: "max_completion_tokens",
+        extra_headers: [],
+        usage_paths: UsageFieldPaths {
+            input_tokens: "prompt_tokens",
+            output_tokens: "completion_tokens",
+            cached_tokens: "prompt_tokens_details.cached_tokens",
+            reasoning_tokens: "completion_tokens_details.reasoning_tokens",
+            total_tokens: "total_tokens",
+            cost: Some(
+                "cost",
+            ),
+        },
+        temperature: None,
+        reasoning_effort: None,
+        purposes: {},
+        prices: {},
+    },
+    embed: EmbedConfig {
+        backend: Hash,
+        model_ver: "hash-blake3-v1",
+        dim_d: 256,
+        timeout_ms: 2000,
+        model_path: None,
+        endpoint_url: None,
+        program: None,
+        args: [],
+        remote_model: None,
+    },
+    valve: ValveSectionConfig {
+        mode: "enforcing",
+        max_chain_wakes: 8,
+        guest_access: true,
+        cedar_abac: true,
+        line2_scope: true,
+        taint_blocking: true,
+        pending_approval: true,
+        budget_guard: true,
+        chain_brake: false,
+        quiet_hours: false,
+        quiet_hours_start: None,
+        quiet_hours_end: None,
+        proactive_cap: true,
+    },
+    identity: IdentityConfig {
+        heuristic_merge_enabled: false,
+        link_challenge_ttl_s: 600,
+        link_max_attempts: 3,
+        retroactive_merge: false,
+        owner_escalation_guard: true,
+    },
+    web: WebConfig {
+        dictation: true,
+    },
+    persons: [],
+    bodies: [],
+    plugins: [],
+    rbac: None,
+    registry: RegistryConfig {
+        path: None,
+        fallback: ModelFallbackConfig {
+            failure_threshold: 3,
+            cooldown_secs: 60,
+            backoff_base_ms: 500,
+            max_retries: 2,
+        },
+    },
+}
+{
+  "version": 1,
+  "data_dir": null,
+  "soul": {
+    "name": "MonoHarness",
+    "language": "en",
+    "timezone": "UTC",
+    "seed": 1,
+    "core_config": null,
+    "instructions": null
+  },
+  "runtime": {
+    "hook_timeout_ms": 5000,
+    "action_timeout_ms": 30000,
+    "model_timeout_ms": 120000,
+    "model_max_retries": 2,
+    "working_cue_ms": 1000,
+    "progress_note_ms": 10000,
+    "body_shutdown_grace_ms": 5000,
+    "burst_debounce_ms": 2500,
+    "burst_max_wait_ms": 8000
+  },
+  "valve": {
+    "mode": "enforcing",
+    "max_chain_wakes": 8,
+    "guest_access": true,
+    "cedar_abac": true,
+    "line2_scope": true,
+    "taint_blocking": true,
+    "pending_approval": true,
+    "budget_guard": true,
+    "chain_brake": false,
+    "quiet_hours": false,
+    "quiet_hours_start": null,
+    "quiet_hours_end": null,
+    "proactive_cap": true
+  },
+  "embed": {
+    "backend": "hash",
+    "model_ver": "hash-blake3-v1",
+    "dim_d": 256,
+    "timeout_ms": 2000,
+    "model_path": null,
+    "endpoint_url": null,
+    "program": null,
+    "args": [],
+    "remote_model": null
+  },
+  "identity": {
+    "heuristic_merge_enabled": false,
+    "link_challenge_ttl_s": 600,
+    "link_max_attempts": 3,
+    "retroactive_merge": false,
+    "owner_escalation_guard": true
+  },
+  "web": {
+    "dictation": true
+  },
+  "roles": {
+    "fallback": null
+  },
+  "model": {
+    "alias": "",
+    "daily_token_budget": 100000,
+    "temperature": null,
+    "reasoning_effort": "auto",
+    "max_output_tokens": null,
+    "output_limits": {
+      "classify": 16384,
+      "reason": 16384,
+      "consolidate": 16384
+    },
+    "output_limit_param": "max_completion_tokens",
+    "extra_headers": {},
+    "usage_paths": {
+      "input_tokens": "prompt_tokens",
+      "output_tokens": "completion_tokens",
+      "cached_tokens": "prompt_tokens_details.cached_tokens",
+      "reasoning_tokens": "completion_tokens_details.reasoning_tokens",
+      "total_tokens": "total_tokens",
+      "cost": "cost"
+    },
+    "prices": {},
+    "purposes": {
+      "reason": {
+        "alias": null
+      },
+      "classify": {
+        "alias": null
+      },
+      "consolidate": {
+        "alias": null
+      }
+    }
+  },
+  "registry": {
+    "path": null,
+    "fallback": {
+      "failure_threshold": 3,
+      "cooldown_secs": 60,
+      "backoff_base_ms": 500,
+      "max_retries": 2
+    }
+  }
+}
