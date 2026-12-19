@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
 
-use crate::config::{BodyTransportConfig, GatewayConfig, PersonAccountConfig, PersonMappingConfig};
+use crate::config::{BodyTransportConfig, PersonAccountConfig, PersonMappingConfig};
 use crate::config_schema::{
     SettingDescriptor, SettingKind, SettingTier, config_schema, find_setting,
 };

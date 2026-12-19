@@ -1,5 +1,6 @@
 //! `system.config_inspect` and `system.status_diagnose`: read-only config and status views.
 use super::*;
+use crate::config::GatewayConfig;
 
 pub(super) fn handle_config_inspect(
     owner: &GatewayOwner,

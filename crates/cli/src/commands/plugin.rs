@@ -6,11 +6,11 @@ use monoharness_gateway::marketplace::{
     GithubInstallRequest, install_via_github, installed_plugin_binary_path, plugin_install_root,
 };
 use monoharness_gateway::{
-    BodyTransportConfig, ConfigError, GatewayConfig, GitHubRepoSpec, InstallProvenance,
-    LocalizedCopy, OfficialCatalogEntry, PluginConfig, PluginKind, all_plugin_presets,
-    discover_builtin_binary, find_plugin_preset, known_plugin_preset_ids, load_plugin_env_secrets,
-    looks_like_github_target, official_catalog, official_release_repo, parse_github_repo_spec,
-    resolve_builtin_command, update_config_with_backup, write_default_config,
+    BodyTransportConfig, ConfigError, GitHubRepoSpec, InstallProvenance, LocalizedCopy,
+    OfficialCatalogEntry, PluginConfig, PluginKind, all_plugin_presets, discover_builtin_binary,
+    find_plugin_preset, known_plugin_preset_ids, load_plugin_env_secrets, looks_like_github_target,
+    official_catalog, official_release_repo, parse_github_repo_spec, resolve_builtin_command,
+    update_config_with_backup, write_default_config,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -207,7 +207,7 @@ fn cmd_plugin_list(
     let (cfg_opt, paths) = load_paths(config_path)?;
     let configured_raw = cfg_opt
         .as_ref()
-        .map(GatewayConfig::effective_plugins)
+        .map(|cfg| cfg.effective_plugins())
         .unwrap_or_default();
     let configured: Vec<ConfiguredPluginSummary> = configured_raw
         .iter()
@@ -635,8 +635,7 @@ fn cmd_plugin_install(
     }
 
     if !paths.config_path.exists() {
-        write_default_config(&paths.config_path, &GatewayConfig::default())
-            .map_err(|e| e.to_string())?;
+        write_default_config(&paths.config_path, &Default::default()).map_err(|e| e.to_string())?;
     }
 
     let specs_for_update: Vec<PluginConfig> = installs.iter().map(|i| i.spec.clone()).collect();

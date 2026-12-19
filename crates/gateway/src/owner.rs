@@ -649,6 +649,24 @@ impl GatewayOwner {
         self.with_config(|cfg| cfg.model.clone())
     }
 
+    /// `[runtime]` settings: model, hook and turn timeouts and limits.
+    #[must_use]
+    pub fn runtime_settings(&self) -> crate::config::RuntimeConfig {
+        self.with_config(|cfg| cfg.runtime.clone())
+    }
+
+    /// `[valve]` settings: the policy switches the Valve reads.
+    #[must_use]
+    pub fn valve_settings(&self) -> crate::config::ValveSectionConfig {
+        self.with_config(|cfg| cfg.valve.clone())
+    }
+
+    /// `[web]` settings of the browser UI.
+    #[must_use]
+    pub fn web_settings(&self) -> crate::config::WebConfig {
+        self.with_config(|cfg| cfg.web.clone())
+    }
+
     /// Copy of the current configuration (after the latest `config.apply`).
     #[must_use]
     pub fn config_snapshot(&self) -> GatewayConfig {
