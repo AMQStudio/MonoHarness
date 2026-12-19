@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use monoharness_gateway::{
@@ -89,10 +89,7 @@ impl AppState {
             .handle()
             .attachment_store_for_root(&data_dir)
             .unwrap_or_else(|| {
-                let master = fallback_master_key(AttachmentMasterKey::generate_ephemeral());
-                Arc::new(Mutex::new(AttachmentStore::open(&data_dir, master).expect(
-                    "attachment custody store must open under the gateway data dir",
-                )))
+                open_fallback_store(&data_dir, AttachmentMasterKey::generate_ephemeral)
             });
         // Virtual in-process body declaring `chat.speak` and `chat.send_media` for `web:*`
         // places: without it Core refuses web replies when no TUI body is connected.
@@ -124,12 +121,16 @@ impl AppState {
     }
 }
 
-/// The custody key for a store opened without a gateway seam. A failed OS RNG stops startup:
-/// a constant fallback key would make every upload decryptable by anyone who reads the source.
-fn fallback_master_key(
-    generated: Result<AttachmentMasterKey, AttachmentCustodyError>,
-) -> AttachmentMasterKey {
-    generated.expect("OS RNG unavailable; refusing to protect attachments with a predictable key")
+/// Open custody without a gateway store. A predictable key would expose every upload.
+fn open_fallback_store(
+    data_dir: &Path,
+    generate_key: fn() -> Result<AttachmentMasterKey, AttachmentCustodyError>,
+) -> Arc<Mutex<AttachmentStore>> {
+    let master = generate_key()
+        .expect("OS RNG unavailable; refusing to protect attachments with a predictable key");
+    let store = AttachmentStore::open(data_dir, master)
+        .expect("attachment custody store must open under the gateway data dir");
+    Arc::new(Mutex::new(store))
 }
 
 #[cfg(test)]
@@ -139,8 +140,11 @@ mod tests {
     #[test]
     #[should_panic(expected = "OS RNG unavailable")]
     fn attachment_key_fails_closed_when_the_os_rng_fails() {
-        let _ = fallback_master_key(Err(AttachmentCustodyError::EntropyFailure(
-            "no entropy".to_owned(),
-        )));
+        let dir = tempfile::tempdir().unwrap();
+        open_fallback_store(dir.path(), || {
+            Err(AttachmentCustodyError::EntropyFailure(
+                "no entropy".to_owned(),
+            ))
+        });
     }
 }
