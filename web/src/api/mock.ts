@@ -1,6 +1,6 @@
 import type {
   Approval, Artifact, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
-  AliasModel, Delegation, LearnedSkill, MarketplaceEntry, PluginContribution, PluginContributions, PluginInfo,
+  AliasModel, Delegation, LearnedSkill, MarketplaceEntry, PluginInfo,
   ProviderInfo, RbacState, ScheduleJob, Session, Soul, StatusResponse, TurnPart, UiMessage, WorkspaceFileEntry,
 } from "./types";
 
@@ -107,9 +107,6 @@ export const mockRbac: RbacState = {
   ],
 };
 
-const contrib = (id: string, plugin_id: string, title: string, entry?: string): PluginContribution =>
-  ({ id, plugin_id, title, entry });
-
 /** Server-exact grouped shape (`GET /api/plugins/contributions`). The mock
  * client flattens this through the same `flattenContributions` used live,
  * so frontend tests exercise the real contract instead of a flat fiction. */
@@ -125,14 +122,6 @@ export const mockContributionsGrouped = {
       commands: [{ id: "ws-search", title: "Workspace: Search files", entry: "search-files" }],
     },
   ],
-};
-
-export const mockContributions: PluginContributions = {
-  sidebar_views: [contrib("ws-explorer", "plugin-workspace", "Workspace Explorer", "explorer.html")],
-  right_panels: [contrib("ws-preview", "plugin-workspace", "Workspace Preview", "preview.html")],
-  status_bar: [contrib("ws-status", "plugin-workspace", "Workspace · 3 files")],
-  settings_sections: [contrib("ws-settings", "plugin-workspace", "Workspace storage", "settings.html")],
-  commands: [contrib("ws-search", "plugin-workspace", "Workspace: Search files", "search-files")],
 };
 
 /** Hidden plugin-UI contribution keys (mock of `web_plugin_ui.json`). */

@@ -12,7 +12,7 @@ function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
 }
 
-export const CORE_CAPABILITIES = [
+const CORE_CAPABILITIES = [
   "chat.converse", "memory.read", "memory.write", "workspace.read", "workspace.write",
   "delegations.submit", "artifacts.create", "tools.execute",
 ];

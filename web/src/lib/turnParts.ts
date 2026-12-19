@@ -7,18 +7,17 @@
  * of `(status, parts)` (+ the latest ephemeral activity).
  */
 import type {
-  BgTaskInfo, MediaDeliveryItem, ParkReason, PhaseKind, ToolCallInfo, ToolState, TurnActivity, TurnEnvelope,
+  BgTaskInfo, ParkReason, PhaseKind, ToolCallInfo, ToolState, TurnActivity, TurnEnvelope,
   TurnPart, TurnQuestionItem, TurnStatus, TurnStepInfo, TurnTaskInfo, TurnView, UiMessage,
 } from "../api/types";
 import { dedupeMediaItems } from "./utils";
 
 export const SPEECH_DRAFT_ID = "speech:draft";
-export const METRICS_PART_ID = "turn.metrics";
 /** Chat vs agent presentation thresholds (generic counts; never tool names). */
-export const AGENT_MODE_MIN_SEGMENTS = 2;
-export const AGENT_MODE_MIN_TOOLS = 4;
+const AGENT_MODE_MIN_SEGMENTS = 2;
+const AGENT_MODE_MIN_TOOLS = 4;
 /** No event for this long while running flips the status line to its "still working" variant. */
-export const STALL_AFTER_MS = 45_000;
+const STALL_AFTER_MS = 45_000;
 
 export function emptyView(): TurnView {
   return { status: "queued", parts: [], last_seq: 0 };
@@ -329,7 +328,7 @@ function isActivityPart(part: TurnPart): boolean {
   return ACTIVITY_KINDS.has(part.kind);
 }
 
-export function countTools(parts: readonly TurnPart[]): ToolCounts {
+function countTools(parts: readonly TurnPart[]): ToolCounts {
   const counts: ToolCounts = { ok: 0, failed: 0, running: 0 };
   for (const p of parts) {
     if (p.kind !== "tool") continue;
@@ -377,10 +376,6 @@ export function headerMode(segs: readonly TurnSegment[]): "single" | "per-segmen
   const activity = segs.filter((s): s is Extract<TurnSegment, { type: "activity" }> => s.type === "activity");
   const toolTotal = activity.reduce((n, s) => n + s.counts.ok + s.counts.failed + s.counts.running, 0);
   return activity.length >= AGENT_MODE_MIN_SEGMENTS || toolTotal >= AGENT_MODE_MIN_TOOLS ? "per-segment" : "single";
-}
-
-export function mediaOf(parts: readonly TurnPart[]): MediaDeliveryItem[] {
-  return parts.flatMap((p) => (p.kind === "media" ? p.items : []));
 }
 
 // --------------------------------------------------------------------------- changed files

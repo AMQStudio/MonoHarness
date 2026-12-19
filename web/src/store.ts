@@ -11,12 +11,12 @@ const api: MonoApiClient = new Proxy({} as MonoApiClient, {
 });
 import type {
   ActiveTurn, AliasModel, Approval, Artifact, AttachmentInfo, AuthState, ChatEvent, Delegation, LocaleSetting,
-  MarketplaceEntry, MediaDeliveryItem, PluginContributions, PluginContribution, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul,
+  MarketplaceEntry, PluginContributions, PluginContribution, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul,
   StatusResponse, ThemeSetting, TurnActivity, TurnError, TurnView, UiMessage,
 } from "./api/types";
 import { contributionVisibilityKey, type ContributionSurface } from "./api/types";
 import { detectLocale, DICTS } from "./i18n";
-import { MAX_ATTACHMENT_BYTES, dedupeMediaItems, extractUsageResetLabel, isUsageWindowExceeded, sortArtifactsPinnedFirst, sortSessionsRecentFirst } from "./lib/utils";
+import { MAX_ATTACHMENT_BYTES, extractUsageResetLabel, isUsageWindowExceeded, sortArtifactsPinnedFirst, sortSessionsRecentFirst } from "./lib/utils";
 import { applyFrame, deriveMessageFields, emptyView, isTerminalStatus } from "./lib/turnParts";
 
 /** All contribution surfaces (hide/show toggler + client-side filter). */
@@ -66,10 +66,10 @@ export type SettingsTab =
 /** Exact TUI scope tabs (crates/tui/src/settings.rs `tabs_for_scope`). */
 export const GLOBAL_SETTINGS_TABS: SettingsTab[] = ["appearance", "model", "providers", "plugins", "runtime"];
 export const BOT_SETTINGS_TABS: SettingsTab[] = ["soul", "model", "valve", "rbac", "plugins"];
-export type DrawerKind = "approvals" | "delegations" | null;
+type DrawerKind = "approvals" | "delegations" | null;
 export type DeploymentMode = "local" | "managed";
 
-export interface PendingAttachment {
+interface PendingAttachment {
   file: File;
   previewUrl?: string;
   handle?: string;
@@ -78,7 +78,7 @@ export interface PendingAttachment {
   error?: string;
 }
 
-export interface Toast {
+interface Toast {
   id: string;
   kind: "ok" | "err" | "info";
   text: string;
@@ -703,15 +703,6 @@ async function hydrateEffortFromConfig(
       get().syncComposerEffort(globalEff);
     }
   } catch { /* noop */ }
-}
-
-export function mediaItemKey(m: MediaDeliveryItem): string {
-  return m.id || m.path || m.handle || m.blob_ref || m.url || `${m.kind}:${m.title ?? m.filename ?? ""}`;
-}
-
-/** Merges media deduped per path/handle/blob/id — one file, one card (#12/#18). */
-export function mergeMediaItems(existing: readonly MediaDeliveryItem[] | undefined, incoming: readonly MediaDeliveryItem[]): MediaDeliveryItem[] {
-  return dedupeMediaItems([...(existing ?? []), ...incoming]);
 }
 
 /** Turn errors render inline on the assistant message; only toast when that chat is not on screen. */

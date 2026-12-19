@@ -892,10 +892,6 @@ export const api = {
     if (isMockApi()) return;
     await request(`/api/sessions/${encodeURIComponent(place)}/cancel`, post({})).catch(() => undefined);
   },
-  async regenerate(place: string): Promise<void> {
-    if (isMockApi()) return;
-    await request(`/api/sessions/${encodeURIComponent(place)}/regenerate`, post({})).catch(() => undefined);
-  },
   /** Records the user's A/B answer preference (learning signal shared
    * with the control plane's telemetry). Throws on persistence failure
    * so the UI can revert its optimistic mark. */
