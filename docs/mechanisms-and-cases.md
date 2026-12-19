@@ -2,7 +2,7 @@
 
 > 🌐 **Language:** **English** | [Bahasa Indonesia](mechanisms-and-cases.id.md)
 >
-> **Tracking Baseline:** This document is the authoritative checklist tracking all **48 MonoHarness runtime mechanisms** across all 8 crates (`crates/{protocol,core,store,valve,reason,gateway,web,cli}` + `web/src/`): what is verified (Unit/IT & Live E2E), what still has open bugs or gaps, **ALL IS PLUGIN** boundaries, and the concrete real-world cases each mechanism solves (source material for `README.md`).
+> **Tracking Baseline:** This document is the authoritative checklist tracking all **48 MonoHarness runtime mechanisms** across all 8 crates (`{protocol,core,store,valve,reason,gateway,web,cli}` + `web/src/`): what is verified (Unit/IT & Live E2E), what still has open bugs or gaps, **ALL IS PLUGIN** boundaries, and the concrete real-world cases each mechanism solves (source material for `README.md`).
 
 ---
 
@@ -76,90 +76,90 @@ Instead of generic claims ("has memory", "has a scheduler"), here are **12 concr
 
 > **Legend:** ✅ Verified Pass · ⏳ In-Progress (Worker 5/6) · ⚠️ Partial / Minor Issue · 🔴 Confirmed Bug / Unwired · ❌ Not Yet Tested Live
 
-### 1. Protocol & Waist-2 (`crates/protocol`)
+### 1. Protocol & Waist-2 (`monoharness-protocol`)
 
 | # | Mechanism | Key Files | Unit/IT & TCK | Live E2E | Essential / Plugin | Benchmark Impact |
 | :-: | :--- | :--- | :---: | :---: | :--- | :--- |
-| 1 | **6-Fact Percepts, Thought & Message Wire** | `facts.rs`, `message.rs`, `thought.rs` | ✅ TCK | ✅ W3–W5 | Essential | 🔴 High |
-| 2 | **Waist-2 JSON-RPC & OpenRPC Schema** | `waist2.rs`, `schema.rs`, `gen_openrpc.rs` | ✅ 18/18 | ✅ W6 (Playwright 0 errors + 17,080 req load PASS) | Essential | 🟡 Medium |
-| 3 | **Canonical IDs & Protocol Versioning** | `ids.rs`, `version.rs` | ✅ Pass | ✅ W3–W4 | Essential | 🟢 Low |
+| 1 | **6-Fact Percepts, Thought & Message Wire** | `facts`, `message`, `thought` | ✅ TCK | ✅ W3–W5 | Essential | 🔴 High |
+| 2 | **Waist-2 JSON-RPC & OpenRPC Schema** | `waist2`, `schema`, `gen_openrpc` | ✅ 18/18 | ✅ W6 (Playwright 0 errors + 17,080 req load PASS) | Essential | 🟡 Medium |
+| 3 | **Canonical IDs & Protocol Versioning** | `ids`, `version` | ✅ Pass | ✅ W3–W4 | Essential | 🟢 Low |
 
-### 2. Core Cognition, Memory & Determinism (`crates/core`)
+### 2. Core Cognition, Memory & Determinism (`monoharness-core`)
 
 | # | Mechanism | Key Files | Unit/IT | Live Real LLM / `hot.db` | Essential / Plugin | Benchmark Impact |
 | :-: | :--- | :--- | :---: | :---: | :--- | :--- |
-| 4 | **Deterministic Event Loop & Queue** | `loop/{mod,queue}.rs`, `turn/*.rs` | ✅ 130/130 | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
-| 5 | **Chronological Context Assembly** | `context.rs`, `turn/context_emit.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
-| 6 | **Memory v4 Hybrid Recall & Recollection** | `recall/*.rs` | ✅ Pass | ✅ W5 + Stage 2 Live (Real EmbeddingGemma 2 + Zero Boot Panic) | Essential | 🔴 High |
-| 7 | **Spreading Activation** | `activation.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
-| 8 | **Event-Sourced Working Memory & Compaction** | `working_memory.rs` (63 KB) | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High (`compactbench`) |
-| 9 | **Skills & Sleep Consolidation** | `consolidation/{skills,episodes}.rs`, `apply_sleep.rs` | ✅ Pass | ✅ W5 + W3 (`export-learning` byte-identical) | Essential | 🔴 High (`skilllearnbench`) |
-| 10 | **Memory Decay / Fading** | `consolidation/fade.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
-| 11 | **Beliefs & Credence Tracking (ToM)** | `beliefs/{mod,credence}.rs` | ✅ Pass | ✅ Lab ToM | Essential | 🔴 High (`FANTOM`, `STALE`) |
-| 12 | **Expectations / Promises & Patience Sketch** | `expectations/{mod,patience_sketch}.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High (`PM-Bench`) |
-| 13 | **Proactive Speaking Gate & Backlog** | `gate/{decide,backlog,types}.rs` | ✅ Pass | ✅ Lab Proactive | Essential | 🔴 High (`When2Speak`) |
-| 14 | **Receipt Spillover & Tool-Loop Braking** | `turn/{actions,receipts}.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
-| 15 | **VisibleScope Privacy Non-Interference (`Δ_NI == 0`)** | `privacy/{mod,visible_scope}.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
-| 16 | **Budget / Action Ledger** | `ledger/mod.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🟡 Medium |
-| 17 | **Deterministic Replay & BLAKE3 Hashing** | `replay.rs`, `blake3.rs`, `rng.rs` | ✅ Bit-identical | ✅ Fixed Stage 2 (`--seed` wired & tested) | Essential | 🔴 High |
+| 4 | **Deterministic Event Loop & Queue** | `loop::{mod, queue}`, `turn` | ✅ 130/130 | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
+| 5 | **Chronological Context Assembly** | `context`, `turn::context_emit` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
+| 6 | **Memory v4 Hybrid Recall & Recollection** | `recall` | ✅ Pass | ✅ W5 + Stage 2 Live (Real EmbeddingGemma 2 + Zero Boot Panic) | Essential | 🔴 High |
+| 7 | **Spreading Activation** | `activation` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
+| 8 | **Event-Sourced Working Memory & Compaction** | `working_memory` (63 KB) | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High (`compactbench`) |
+| 9 | **Skills & Sleep Consolidation** | `consolidation::{skills, episodes}`, `apply_sleep` | ✅ Pass | ✅ W5 + W3 (`export-learning` byte-identical) | Essential | 🔴 High (`skilllearnbench`) |
+| 10 | **Memory Decay / Fading** | `consolidation::fade` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
+| 11 | **Beliefs & Credence Tracking (ToM)** | `beliefs::{mod, credence}` | ✅ Pass | ✅ Lab ToM | Essential | 🔴 High (`FANTOM`, `STALE`) |
+| 12 | **Expectations / Promises & Patience Sketch** | `expectations::{mod, patience_sketch}` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High (`PM-Bench`) |
+| 13 | **Proactive Speaking Gate & Backlog** | `gate::{decide, backlog, types}` | ✅ Pass | ✅ Lab Proactive | Essential | 🔴 High (`When2Speak`) |
+| 14 | **Receipt Spillover & Tool-Loop Braking** | `turn::{actions, receipts}` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
+| 15 | **VisibleScope Privacy Non-Interference (`Δ_NI == 0`)** | `privacy::{mod, visible_scope}` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
+| 16 | **Budget / Action Ledger** | `ledger` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🟡 Medium |
+| 17 | **Deterministic Replay & BLAKE3 Hashing** | `replay`, `blake3`, `rng` | ✅ Bit-identical | ✅ Fixed Stage 2 (`--seed` wired & tested) | Essential | 🔴 High |
 
-### 3. Storage & Persistence (`crates/store`)
+### 3. Storage & Persistence (`monoharness-store`)
 
 | # | Mechanism | Key Files | Unit/IT | Live `hot.db` | Essential / Plugin | Benchmark Impact |
 | :-: | :--- | :--- | :---: | :---: | :--- | :--- |
-| 18 | **SQLite `hot.db` Append-Only Event Log** | `log.rs`, `schema.rs` | ✅ 17/17 | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
-| 19 | **Vector Index & FTS5 Text** | `vectors.rs`, `text.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
-| 20 | **Privacy Hard-Forget Erasure (Zero Residue)** | `forget.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
-| 21 | **Shards, Snapshots & Prior File** | `shards.rs`, `snapshots.rs`, `prior_file.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🟡 Medium |
+| 18 | **SQLite `hot.db` Append-Only Event Log** | `log`, `schema` | ✅ 17/17 | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
+| 19 | **Vector Index & FTS5 Text** | `vectors`, `text` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
+| 20 | **Privacy Hard-Forget Erasure (Zero Residue)** | `forget` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
+| 21 | **Shards, Snapshots & Prior File** | `shards`, `snapshots`, `prior_file` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🟡 Medium |
 
-### 4. Valve, Cedar Governance & Security (`crates/valve`)
-
-| # | Mechanism | Key Files | Unit/IT | Live E2E | Essential / Plugin | Benchmark Impact |
-| :-: | :--- | :--- | :---: | :---: | :--- | :--- |
-| 22 | **Four-Door Valve & Cedar + `cvc5` SymCC** | `valve.rs`, `policy.rs`, `verdict.rs` | ✅ 43/43, UNSAT | ✅ W5 + Stage 2 Live | Essential | 🔴 High (`agentdojo`) |
-| 23 | **4 Approval Modes (`YOLO`/`Auto`/`Request`/`Strict`)** | `approvals.rs`, `config.rs` | ✅ Pass | ✅ Fixed Stage 2 (all 4 modes 200 OK live) | Essential | 🔴 High (`agentdojo`) |
-| 24 | **RBAC Default-Deny & Guest Access** | `rbac.rs`, `roles.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
-| 25 | **Quiet Hours Gating** | `quiet_hours.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🟡 Medium |
-| 26 | **Taint Tracking** | `taint.rs`, `reason_tags.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High (`agentdojo`) |
-| 27 | **Self-Guide Policy & Valve Hooks** | `self_guide.rs`, `hooks.rs` | ✅ Pass | ✅ W5 + Stage 2 Verified | Essential | 🟡 Medium |
-
-### 5. Reasoning, Providers & Embedders (`crates/reason`)
+### 4. Valve, Cedar Governance & Security (`monoharness-valve`)
 
 | # | Mechanism | Key Files | Unit/IT | Live E2E | Essential / Plugin | Benchmark Impact |
 | :-: | :--- | :--- | :---: | :---: | :--- | :--- |
-| 28 | **Multi-Dialect Model Adapters & SSE Streaming** | `model/{openai,messages,generate_content,sse}.rs` | ✅ 87/87 | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
-| 29 | **Provider Catalog & Live Model Discovery** | `model/{catalog,discovery}.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🟢 Low |
-| 30 | **Embedders (EmbeddingGemma 2 / Sidecar / OpenAI)** | `embed/*.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
-| 31 | **Info-Gap Classifier** | `info_gap_clf.rs` | ✅ Fixed Stage 2 (full `info_gap_clf` unit tests) | ✅ W5 + Stage 2 Verified | Essential | 🔴 High |
-| 32 | **Prompt Render, Tool Parsing & Attachments** | `render.rs`, `parse.rs`, `tools.rs`, `attachments.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
-| 33 | **Per-Provider Secrets Scoping & Redaction** | `secrets.rs` | ✅ Pass | ✅ W1 (`0600`, zero leak) | Essential | 🟢 Low |
+| 22 | **Four-Door Valve & Cedar + `cvc5` SymCC** | `valve`, `policy`, `verdict` | ✅ 43/43, UNSAT | ✅ W5 + Stage 2 Live | Essential | 🔴 High (`agentdojo`) |
+| 23 | **4 Approval Modes (`YOLO`/`Auto`/`Request`/`Strict`)** | `approvals`, `config` | ✅ Pass | ✅ Fixed Stage 2 (all 4 modes 200 OK live) | Essential | 🔴 High (`agentdojo`) |
+| 24 | **RBAC Default-Deny & Guest Access** | `rbac`, `roles` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
+| 25 | **Quiet Hours Gating** | `quiet_hours` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🟡 Medium |
+| 26 | **Taint Tracking** | `taint`, `reason_tags` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High (`agentdojo`) |
+| 27 | **Self-Guide Policy & Valve Hooks** | `self_guide`, `hooks` | ✅ Pass | ✅ W5 + Stage 2 Verified | Essential | 🟡 Medium |
 
-### 6. Gateway Runtime, Multi-Soul, Concierge & Plugins (`crates/gateway`)
+### 5. Reasoning, Providers & Embedders (`monoharness-reason`)
 
 | # | Mechanism | Key Files | Unit/IT | Live E2E | Essential / Plugin | Benchmark Impact |
 | :-: | :--- | :--- | :---: | :---: | :--- | :--- |
-| 34 | **Single-Owner Runtime & Instance Lock** | `owner.rs`, `runtime.rs`, `lock.rs` | ✅ 262/262 | ✅ W5, W6 (17,080 req, 0 5xx, p95 16.9ms) | Essential | 🟡 Medium |
-| 35 | **Concierge (Service & Config Agent)** | `concierge.rs` (133 KB) | ✅ 13/13 | 🔴 0 WebUI surface; ✅ W5 + Stage 2 Live live | Essential / Surface | 🔴 High |
-| 36 | **Multi-Soul Registry & Cross-Soul Delegation** | `souls.rs` (114 KB) | ✅ Mock doors | ✅ Fixed Stage 2 (live delegation RBAC + boot drain + fresh `souls list` PASS) | Essential | 🔴 High |
-| 37 | **Cross-Body Identity `κ(b,a)` & People Editor** | `identity.rs`, `config/people.rs` | ✅ Pass | ✅ W5 CLI `monoharness link` Verified | Essential | 🟡 Medium |
-| 38 | **Shared User Memory** | `user_memory.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
-| 39 | **Provider Fallback Circuit Breakers & Usage** | `provider.rs` (135 KB) | ✅ Expanded Stage 2 (parameterized circuit-breaker tests) | ✅ W5 + Stage 2 Live | Essential | 🟡 Medium |
-| 40 | **Live Config Reload, Schema Registry & Migration** | `config/*.rs`, `config_schema.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🟢 Low |
-| 41 | **Scheduled Jobs, Activity & Policy Inspector** | `governance/*.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🟡 Medium |
-| 42 | **Prequeue, Cues, Draft Preview, Notices & Cards** | `prequeue.rs`, `cues.rs`, `preview.rs`, `notices.rs`, `interactions.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🟡 Medium |
-| 43 | **Plugin Supervisor, Marketplace & Presets** | `supervisor.rs`, `marketplace.rs`, `plugins.rs`, `plugin_presets.rs` | ✅ Pass | ✅ W6 (Playwright 0 errors + 17,080 req load PASS) | Essential (host) | 🟢 Low |
-| 44 | **Percept Slash Commands & Attachments Pipeline** | `percept_commands.rs`, `attachments.rs` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🟡 Medium |
+| 28 | **Multi-Dialect Model Adapters & SSE Streaming** | `model::{openai, messages, generate_content, sse}` | ✅ 87/87 | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
+| 29 | **Provider Catalog & Live Model Discovery** | `model::{catalog, discovery}` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🟢 Low |
+| 30 | **Embedders (EmbeddingGemma 2 / Sidecar / OpenAI)** | `embed` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
+| 31 | **Info-Gap Classifier** | `info_gap_clf` | ✅ Fixed Stage 2 (full `info_gap_clf` unit tests) | ✅ W5 + Stage 2 Verified | Essential | 🔴 High |
+| 32 | **Prompt Render, Tool Parsing & Attachments** | `render`, `parse`, `tools`, `attachments` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
+| 33 | **Per-Provider Secrets Scoping & Redaction** | `secrets` | ✅ Pass | ✅ W1 (`0600`, zero leak) | Essential | 🟢 Low |
 
-### 7. WebUI & Reusable Kit (`crates/web` + `web/src/kit/`)
+### 6. Gateway Runtime, Multi-Soul, Concierge & Plugins (`monoharness-gateway`)
+
+| # | Mechanism | Key Files | Unit/IT | Live E2E | Essential / Plugin | Benchmark Impact |
+| :-: | :--- | :--- | :---: | :---: | :--- | :--- |
+| 34 | **Single-Owner Runtime & Instance Lock** | `owner`, `runtime`, `lock` | ✅ 262/262 | ✅ W5, W6 (17,080 req, 0 5xx, p95 16.9ms) | Essential | 🟡 Medium |
+| 35 | **Concierge (Service & Config Agent)** | `concierge` (133 KB) | ✅ 13/13 | 🔴 0 WebUI surface; ✅ W5 + Stage 2 Live live | Essential / Surface | 🔴 High |
+| 36 | **Multi-Soul Registry & Cross-Soul Delegation** | `souls` (114 KB) | ✅ Mock doors | ✅ Fixed Stage 2 (live delegation RBAC + boot drain + fresh `souls list` PASS) | Essential | 🔴 High |
+| 37 | **Cross-Body Identity `κ(b,a)` & People Editor** | `identity`, `config::people` | ✅ Pass | ✅ W5 CLI `monoharness link` Verified | Essential | 🟡 Medium |
+| 38 | **Shared User Memory** | `user_memory` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🔴 High |
+| 39 | **Provider Fallback Circuit Breakers & Usage** | `provider` (135 KB) | ✅ Expanded Stage 2 (parameterized circuit-breaker tests) | ✅ W5 + Stage 2 Live | Essential | 🟡 Medium |
+| 40 | **Live Config Reload, Schema Registry & Migration** | `config`, `config_schema` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🟢 Low |
+| 41 | **Scheduled Jobs, Activity & Policy Inspector** | `governance` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🟡 Medium |
+| 42 | **Prequeue, Cues, Draft Preview, Notices & Cards** | `prequeue`, `cues`, `preview`, `notices`, `interactions` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🟡 Medium |
+| 43 | **Plugin Supervisor, Marketplace & Presets** | `supervisor`, `marketplace`, `plugins`, `plugin_presets` | ✅ Pass | ✅ W6 (Playwright 0 errors + 17,080 req load PASS) | Essential (host) | 🟢 Low |
+| 44 | **Percept Slash Commands & Attachments Pipeline** | `percept_commands`, `attachments` | ✅ Pass | ✅ W5 + Stage 2 Live | Essential | 🟡 Medium |
+
+### 7. WebUI & Reusable Kit (`monoharness-web` + `web/src/kit/`)
 
 | # | Mechanism | Key Files | Unit/IT | Live E2E | Essential / **ALL IS PLUGIN** | Benchmark Impact |
 | :-: | :--- | :--- | :---: | :---: | :--- | :--- |
-| 45 | **Localhost Auth, CSRF, SSE, Sessions & SPA** | `auth.rs`, `routes.rs`, `sse.rs`, `web_body.rs` | ✅ 86/86 | 🔴 3 HIGH bugs (W2); ✅ W6 (Playwright 0 errors + 17,080 req load PASS) Playwright | Essential | 🟢 0% |
-| 46 | **Plugin Webview Host & UI Contributions** | `plugin_ui.rs`, `PluginWebviewHost.tsx` | ✅ Mock | ✅ Fixed Stage 2 (flattened + persisted hide/show menu toggler) | Essential (host) | 🟢 0% |
-| 47 | **Artifacts Split Pane & WhatsApp Pairing UI** | `artifacts.rs`, `ArtifactSplitPane.tsx`, `ScopedSettings.tsx` | ✅ Pass | ✅ Fixed Stage 2 (generic `needs_pairing` + Workspace-gated artifacts) | 🔌 **MOVE TO PLUGIN** (`mono-workspace` & `mono-whatsapp`) | 🟢 0% (WebUI layer) |
+| 45 | **Localhost Auth, CSRF, SSE, Sessions & SPA** | `auth`, `routes`, `sse`, `web_body` | ✅ 86/86 | 🔴 3 HIGH bugs (W2); ✅ W6 (Playwright 0 errors + 17,080 req load PASS) Playwright | Essential | 🟢 0% |
+| 46 | **Plugin Webview Host & UI Contributions** | `plugin_ui`, `PluginWebviewHost.tsx` | ✅ Mock | ✅ Fixed Stage 2 (flattened + persisted hide/show menu toggler) | Essential (host) | 🟢 0% |
+| 47 | **Artifacts Split Pane & WhatsApp Pairing UI** | `artifacts`, `ArtifactSplitPane.tsx`, `ScopedSettings.tsx` | ✅ Pass | ✅ Fixed Stage 2 (generic `needs_pairing` + Workspace-gated artifacts) | 🔌 **MOVE TO PLUGIN** (`mono-workspace` & `mono-whatsapp`) | 🟢 0% (WebUI layer) |
 
-### 8. CLI, Services & Installer (`crates/cli` + `scripts/`)
+### 8. CLI, Services & Installer (`monoharness-cli` + `scripts/`)
 
 | # | Mechanism | Key Files | Unit/IT | Live E2E | Essential / Plugin | Benchmark Impact |
 | :-: | :--- | :--- | :---: | :---: | :--- | :--- |
-| 48 | **CLI, Split OS Services, `mono update` & Installers** | `commands/*.rs`, `install.sh`, `install.ps1`, `e2e-cli.sh` | ✅ 24/24 | ✅ Fixed Stage 2 (`install.sh` auto-PATH + WebUI text, 12/12 fixtures; `mono update` awaits `v0.1.0-rc.1`) | Essential | 🟢 0% |
+| 48 | **CLI, Split OS Services, `mono update` & Installers** | `commands`, `install.sh`, `install.ps1`, `e2e-cli.sh` | ✅ 24/24 | ✅ Fixed Stage 2 (`install.sh` auto-PATH + WebUI text, 12/12 fixtures; `mono update` awaits `v0.1.0-rc.1`) | Essential | 🟢 0% |

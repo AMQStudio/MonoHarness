@@ -37,5 +37,5 @@ This in-repo `docs/` directory holds only the **normative technical contracts** 
 ## Documentation Conventions
 
 - **Metadata Header Block**: Evaluation and conversation logs in `eval-logs/` start with a title and standardized metadata table containing `Tanggal`, `Versi Otak`, `Model & Embedder`, `Lingkup`, and `Status`.
-- **Relative Links**: Always use relative Markdown links verified from the file's directory (e.g., `../crates/gateway/` from `docs/*.md`, `../../crates/...` from `docs/eval-logs/*.md`).
+- **Links**: Link only to other pages in `docs/` (relative links), or to outside websites. Name code by crate and module (e.g. `recall::engine` in `monoharness-core`) or by command, never by file path or line number.
 - **Language Split**: Technical contracts, protocol references, and integration guides under `docs/*.md` are written in English; live evaluation and conversation logs under `docs/eval-logs/*.md` may be written in Indonesian or English (with translations alongside raw transcripts where helpful).
