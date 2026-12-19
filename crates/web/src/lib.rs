@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use monoharness_gateway::{
-    AttachmentMasterKey, AttachmentStore, GatewayOwner, attachment_store_for_root,
+    AttachmentCustodyError, AttachmentMasterKey, AttachmentStore, GatewayOwner,
+    attachment_store_for_root,
 };
 use serde_json::Value;
 
@@ -86,9 +87,7 @@ impl AppState {
         dev_proxy: Option<String>,
     ) -> Self {
         let store = attachment_store_for_root(&data_dir).unwrap_or_else(|| {
-            let master = AttachmentMasterKey::generate_ephemeral().unwrap_or_else(|_| {
-                AttachmentMasterKey::from_secret_str("monoharness-web-ephemeral")
-            });
+            let master = fallback_master_key(AttachmentMasterKey::generate_ephemeral());
             Arc::new(Mutex::new(AttachmentStore::open(&data_dir, master).expect(
                 "attachment custody store must open under the gateway data dir",
             )))
@@ -120,5 +119,26 @@ impl AppState {
             questions: Arc::new(working_context::PendingQuestionRegistry::new()),
             stale_approvals: Arc::new(Mutex::new(std::collections::HashSet::new())),
         }
+    }
+}
+
+/// The custody key for a store opened without a gateway seam. A failed OS RNG stops startup:
+/// a constant fallback key would make every upload decryptable by anyone who reads the source.
+fn fallback_master_key(
+    generated: Result<AttachmentMasterKey, AttachmentCustodyError>,
+) -> AttachmentMasterKey {
+    generated.expect("OS RNG unavailable; refusing to protect attachments with a predictable key")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "OS RNG unavailable")]
+    fn attachment_key_fails_closed_when_the_os_rng_fails() {
+        let _ = fallback_master_key(Err(AttachmentCustodyError::EntropyFailure(
+            "no entropy".to_owned(),
+        )));
     }
 }
