@@ -10,7 +10,7 @@ import { MonoClientProvider } from "./MonoClientProvider";
 import { NewBotModal, Sidebar } from "./MultiBotSidebar";
 import { sanitizeSvgToDataUri } from "./PluginIcon";
 import { ScopedSettings } from "./ScopedSettings";
-import type { UiMessage } from "../api/types";
+import type { ProviderInfo, UiMessage } from "../api/types";
 import { OrderedTurnThought } from "./ThinkingTimeline";
 import { asstMsg, completedTurn, ev } from "../test-utils/turnFrames";
 import { TimezonePicker } from "./TimezonePicker";
@@ -47,21 +47,10 @@ beforeEach(() => {
     loadingSessionPlace: null,
     initialLoading: false,
     messages: [{ id: "m1", role: "user", text: "Hi" }],
-    providers: [
-      {
-        id: "openrouter",
-        name: "OpenRouter",
-        configured: true,
-        enabled: true,
-        current: true,
-        current_model: "meta/muse-ember-1.1:free",
-        models: [
-          { id: "meta/muse-ember-1.1:free", name: "Muse Ember 1.1", supports_reasoning: true, supported_efforts: ["low", "medium", "high"] },
-          { id: "openai/gpt-4o", name: "GPT-4o", supports_reasoning: true, supported_efforts: ["low", "medium", "high"] },
-        ],
-      },
+    models: [
+      { alias: "muse-ember-1.1", display_name: "Muse Ember 1.1", supports_reasoning: true, efforts: ["low", "medium", "high"], floating: false, retired: false, current: true },
+      { alias: "gpt-4o-2024", display_name: "GPT-4o", supports_reasoning: true, efforts: ["low", "medium", "high"], floating: false, retired: false, current: false },
     ],
-    modelPreferences: {},
     plugins: [{ id: "workspace", name: "Workspace", status: "running", enabled: true }],
     workspaceArtifactsEnabled: true,
     artifacts: [],
@@ -202,93 +191,55 @@ describe("Wave 3-5 WebUI features", () => {
     await waitFor(() => expect(listSpy).toHaveBeenCalledWith("sushi"));
   });
 
-  it("#11, #13, #15, #17: ProvidersTab managed card + toggle, ModelTab provider folders + prefs, Chat selector groups + effort sync", async () => {
-    const providersFixture = [
-      {
-        id: "monosaas-relay",
-        name: "monosaas-relay (custom)",
-        display_name: "Mono",
-        configured: true,
-        enabled: true,
-        managed: true,
-        current: true,
-        model_count: 2,
-        models: [
-          { id: "mono/fast", name: "Mono Fast", supports_reasoning: true, supported_efforts: ["low", "medium", "high"] },
-          { id: "mono/deep", name: "Mono Deep", supports_reasoning: true, supported_efforts: ["low", "medium", "high"] },
-        ],
-      },
-      {
-        id: "openai",
-        name: "OpenAI",
-        configured: false,
-        enabled: false,
-        managed: false,
-        model_count: 1,
-        models: [{ id: "gpt-4o", name: "GPT-4o", supports_reasoning: true, supported_efforts: ["low", "medium", "high"] }],
-      },
+  it("ProvidersTab is a read-only registry view; ModelTab and the chat picker select aliases only", async () => {
+    const providersFixture: ProviderInfo[] = [
+      { id: "openrouter", name: "openrouter", dialect: "openai", keyless: false, configured: true, key_source: "env", current: true },
+      { id: "deepseek", name: "deepseek", dialect: "openai", keyless: false, configured: false, current: false },
+      { id: "ollama", name: "ollama", dialect: "openai", keyless: true, configured: false, current: false },
     ];
     vi.spyOn(defaultApiClient, "listProviders").mockResolvedValue(providersFixture);
-    vi.spyOn(defaultApiClient, "getModelPreferences").mockResolvedValue({
-      "monosaas-relay/mono/fast": { enabled_in_selector: true, default_effort: "high" },
-      "monosaas-relay/mono/deep": { enabled_in_selector: false, default_effort: "low" },
-    });
-    const toggleSpy = vi.spyOn(defaultApiClient, "toggleProvider").mockResolvedValue();
-    const savePrefsSpy = vi.spyOn(defaultApiClient, "saveModelPreferences").mockResolvedValue({});
-
-    useStore.setState({
-      providers: providersFixture,
-      modelPreferences: {
-        "monosaas-relay/mono/fast": { enabled_in_selector: true, default_effort: "high" },
-        "monosaas-relay/mono/deep": { enabled_in_selector: false, default_effort: "low" },
-      },
-      settingsOpen: true,
-      settingsScope: "global",
-      settingsTab: "providers",
-    });
+    vi.spyOn(defaultApiClient, "listModels").mockResolvedValue(useStore.getState().models);
+    const secretSpy = vi.spyOn(defaultApiClient, "setProviderSecret").mockResolvedValue();
+    const patchSpy = vi.spyOn(defaultApiClient, "patchConfig").mockResolvedValue({});
+    useStore.setState({ providers: providersFixture, settingsOpen: true, settingsScope: "global", settingsTab: "providers" });
 
     const { unmount } = wrap(<ScopedSettings />);
-    const managedCard = await screen.findByTestId("managed-provider-card-monosaas-relay");
-    expect(managedCard).toHaveTextContent("Mono");
-    expect(managedCard).not.toHaveTextContent("monosaas-relay (custom)");
-    expect(managedCard).toHaveTextContent("2 Models");
-    expect(within(managedCard).queryByRole("button", { name: /Update key|Delete/i })).not.toBeInTheDocument();
+    const openrouter = await screen.findByTestId("provider-card-openrouter");
+    expect(openrouter).toHaveTextContent("Key saved");
+    expect(openrouter).toHaveTextContent("Key from environment");
+    expect(openrouter).toHaveTextContent("Current");
+    expect(screen.getByTestId("provider-card-deepseek")).toHaveTextContent("No key yet");
+    const ollama = screen.getByTestId("provider-card-ollama");
+    expect(ollama).toHaveTextContent("No key needed");
+    expect(within(ollama).queryByLabelText(/Enter API key/i)).not.toBeInTheDocument();
+    // No custom providers, toggles, connection tests or model discovery.
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /custom provider|Test connection|Refresh models|Delete/i })).not.toBeInTheDocument();
+    const deepseek = screen.getByTestId("provider-card-deepseek");
+    fireEvent.change(within(deepseek).getByLabelText(/Enter API key/i), { target: { value: "sk-x" } });
+    fireEvent.click(within(deepseek).getByRole("button", { name: /Update key/i }));
+    await waitFor(() => expect(secretSpy).toHaveBeenCalledWith("deepseek", "sk-x"));
 
-    const openaiCard = screen.getByTestId("provider-card-openai");
-    fireEvent.click(within(openaiCard).getByRole("switch", { name: /Enable provider: OpenAI/i }));
-    await waitFor(() => expect(toggleSpy).toHaveBeenCalledWith("openai", true));
-
-    // Switch to AI Model tab -> Provider Folders + preferences
     fireEvent.click(screen.getByRole("tab", { name: "AI Model" }));
-    const folder = await screen.findByTestId("model-provider-folder-monosaas-relay");
-    expect(folder).toHaveTextContent("Mono");
-    const fastCard = within(folder).getByTestId("model-pref-card-monosaas-relay-mono/fast");
-    fireEvent.change(within(fastCard).getByLabelText(/Default thinking effort/i), { target: { value: "low" } });
-    await waitFor(() =>
-      expect(savePrefsSpy).toHaveBeenCalledWith({
-        "monosaas-relay/mono/fast": { enabled_in_selector: true, default_effort: "low" },
-      }),
-    );
+    fireEvent.click(await screen.findByTestId("model-alias-gpt-4o-2024"));
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith({ model: { alias: "gpt-4o-2024" } }, undefined));
     unmount();
 
-    // Chat Model Selector: grouped under folder headers, filters out disabled model, syncs effort
+    const updateSpy = vi.spyOn(defaultApiClient, "updateSoul").mockImplementation(async (id, body) => ({ id, name: "Mono", instructions: "", is_default: true, ...body }));
     useStore.setState({
       composerModel: "",
-      composerEffort: "medium",
-      modelPreferences: {
-        "monosaas-relay/mono/fast": { enabled_in_selector: true, default_effort: "high" },
-        "monosaas-relay/mono/deep": { enabled_in_selector: false, default_effort: "low" },
-      },
+      models: [
+        ...useStore.getState().models,
+        { alias: "old-model", display_name: "Old Model", floating: false, retired: true, retired_message: "use gpt-4o-2024", current: false },
+      ],
     });
     wrap(<Chat />);
     fireEvent.click(screen.getByRole("button", { name: /^Model/i }));
     const listbox = await screen.findByRole("listbox", { name: /^Model/i });
-    expect(within(listbox).getByTestId("model-folder-header-monosaas-relay")).toHaveTextContent("Mono");
-    expect(within(listbox).getByText("Mono Fast")).toBeInTheDocument();
-    expect(within(listbox).queryByText("Mono Deep")).not.toBeInTheDocument();
-    fireEvent.click(within(listbox).getByText("Mono Fast"));
-    expect(useStore.getState().composerModel).toBe("mono/fast");
-    expect(useStore.getState().composerEffort).toBe("high");
+    expect(within(listbox).queryByText("Old Model")).not.toBeInTheDocument();
+    fireEvent.click(within(listbox).getByText("GPT-4o"));
+    expect(useStore.getState().composerModel).toBe("gpt-4o-2024");
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledWith("soul", { model: "gpt-4o-2024" }));
   });
 
   it("#12, #22, #31, #32: TimezonePicker searches, shows live time, auto-detects, and cleans branding", async () => {
@@ -430,43 +381,13 @@ describe("Wave 3-5 WebUI features", () => {
     expect(screen.getByText("Step by step")).toBeInTheDocument();
   });
 
-  it("Bug & Gap 3: clicking bot row starts New Chat draft even with existing sessions, and auto-fetches empty managed models", async () => {
+  it("Bug & Gap 3: clicking bot row starts New Chat draft even with existing sessions", async () => {
     wrap(<Sidebar />);
     expect(useStore.getState().activePlace).toBe("web:recent");
     fireEvent.click(screen.getByRole("button", { name: /^Mono/i }));
     expect(useStore.getState().activeSoulId).toBe("soul");
     expect(useStore.getState().activePlace).toBeNull();
 
-    const managedEmpty = [
-      {
-        id: "monosaas-relay",
-        name: "Mono",
-        display_name: "Mono",
-        configured: true,
-        enabled: true,
-        managed: true,
-        current: true,
-        model_count: 0,
-        models: [],
-      },
-    ];
-    vi.spyOn(defaultApiClient, "listProviders").mockResolvedValue(managedEmpty);
-    const listModelsSpy = vi.spyOn(defaultApiClient, "listProviderModels").mockResolvedValue([
-      { id: "meta/muse-ember-1.1:free", name: "Muse Ember 1.1", supports_reasoning: true, supported_efforts: ["low", "medium", "high"] },
-    ]);
-    vi.spyOn(defaultApiClient, "getModelPreferences").mockResolvedValue({});
-
-    useStore.setState({
-      providers: managedEmpty,
-      settingsOpen: true,
-      settingsScope: "global",
-      settingsTab: "providers",
-    });
-    wrap(<ScopedSettings />);
-    const managedCard = await screen.findByTestId("managed-provider-card-monosaas-relay");
-    await waitFor(() => expect(listModelsSpy).toHaveBeenCalledWith("monosaas-relay"));
-    await waitFor(() => expect(managedCard).toHaveTextContent("1 Model"));
-    expect(managedCard).not.toHaveTextContent("1 Models");
   });
 
   it("Bug & Gap 3: client request() handles non-JSON/empty responses, loadSession restores error/duration, and regenerate cancels lingering turn", async () => {
@@ -644,27 +565,9 @@ describe("Wave 3-5 WebUI features", () => {
     useStore.setState({
       composerModel: "",
       composerEffort: "medium",
-      providers: [
-        {
-          id: "monosaas-relay",
-          name: "Mono",
-          display_name: "Mono",
-          configured: true,
-          enabled: true,
-          managed: true,
-          current: true,
-          current_model: "meta/muse-ember-1.1:free",
-          models: [
-            {
-              id: "meta/muse-ember-1.1:free",
-              name: "Muse Ember 1.1 (Free)",
-              supports_reasoning: true,
-              supported_efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-            },
-          ],
-        },
+      models: [
+        { alias: "muse-ember-1.1", display_name: "Muse Ember 1.1 (Free)", supports_reasoning: true, efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], floating: false, retired: false, current: true },
       ],
-      modelPreferences: {},
     });
     const chatRender = wrap(<Chat />);
     // Drop hint removed from composer bar

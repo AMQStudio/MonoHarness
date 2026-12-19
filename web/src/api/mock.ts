@@ -1,6 +1,6 @@
 import type {
   Approval, Artifact, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
-  Delegation, LearnedSkill, MarketplaceEntry, ModelPreferencesMap, PluginContribution, PluginContributions, PluginInfo,
+  AliasModel, Delegation, LearnedSkill, MarketplaceEntry, PluginContribution, PluginContributions, PluginInfo,
   ProviderInfo, RbacState, ScheduleJob, Session, Soul, StatusResponse, TurnPart, UiMessage, WorkspaceFileEntry,
 } from "./types";
 
@@ -151,7 +151,7 @@ export const mockUsage: Record<string, unknown> = {
   window: "30d",
   total_tokens: 128400,
   total_cost_usd: 1.284,
-  by_model: [{ model: "meta/muse-ember-1.1:free", tokens: 128400, cost_usd: 0 }],
+  by_model: [{ model: "muse-ember-1.1", tokens: 128400, cost_usd: 0 }],
 };
 
 export const mockPeople: Record<string, unknown>[] = [
@@ -184,7 +184,7 @@ let counter = 100;
 const nextId = (p: string) => `${p}-${++counter}`;
 
 export const mockSouls: Soul[] = [
-  { id: "soul", name: "Mono", instructions: "You are Mono, the default soul.", is_default: true, model: "meta/muse-ember-1.1:free", effort: "medium", memory_events: 128, memory_facts: 42, memory_embeddings: 128 },
+  { id: "soul", name: "Mono", instructions: "You are Mono, the default soul.", is_default: true, model: "muse-ember-1.1", effort: "medium", memory_events: 128, memory_facts: 42, memory_embeddings: 128 },
   { id: "sushi", name: "Sushi", instructions: "Thoughtful food companion.", is_default: false, memory_events: 16, memory_facts: 5, memory_embeddings: 16 },
 ];
 
@@ -202,25 +202,16 @@ export const mockMessages: Record<string, UiMessage[]> = {
 };
 
 export const mockProviders: ProviderInfo[] = [
-  "OpenRouter", "OpenAI", "Anthropic", "Google Gemini", "Groq", "Mistral", "Cohere",
-  "Together AI", "Fireworks AI", "DeepSeek", "xAI", "Perplexity", "Azure OpenAI",
-  "AWS Bedrock", "Vertex AI", "Ollama", "LM Studio", "Hugging Face", "Replicate",
-  "SiliconFlow", "Novita AI", "Cloudflare Workers AI", "GitHub Models", "NVIDIA NIM",
-  "Voyage AI", "Modal",
-].map((name, i) => ({
-  id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
-  name,
-  configured: i === 0,
-  enabled: i === 0,
-  current: i === 0,
-  current_model: i === 0 ? "meta/muse-ember-1.1:free" : undefined,
-  models: [
-    { id: "meta/muse-ember-1.1:free", name: "Muse Ember 1.1 (free)", supports_reasoning: true, supported_efforts: ["minimal", "low", "medium", "high"], enabled_in_selector: true },
-    { id: "default", name: "Default", supports_reasoning: false, enabled_in_selector: true },
-  ],
-}));
+  { id: "openrouter", name: "openrouter", dialect: "openai", keyless: false, configured: true, key_source: "secrets", current: true },
+  { id: "deepseek", name: "deepseek", dialect: "openai", keyless: false, configured: false, current: false },
+  { id: "ollama", name: "ollama", dialect: "openai", keyless: true, configured: false, current: false },
+];
 
-export const mockModelPreferences: ModelPreferencesMap = {};
+export const mockModels: AliasModel[] = [
+  { alias: "muse-ember-1.1", display_name: "Muse Ember 1.1", efforts: ["minimal", "low", "medium", "high"], supports_reasoning: true, floating: false, retired: false, current: true },
+  { alias: "deepseek-flash-latest", display_name: "DeepSeek Flash (latest)", supports_reasoning: true, floating: true, retired: false, current: false },
+  { alias: "llama-3.3-local", display_name: "Llama 3.3 (local)", supports_reasoning: false, floating: false, retired: false, current: false },
+];
 
 export const mockPlugins: PluginInfo[] = [
   {
@@ -313,7 +304,7 @@ export const mockWorkspaceFiles: { entry: WorkspaceFileEntry; contentBase64?: st
 ];
 
 export const mockConfig: Record<string, unknown> = {
-  theme: "system", locale: "auto", model: "meta/muse-ember-1.1:free", effort: "medium",
+  theme: "system", locale: "auto", model: "muse-ember-1.1", effort: "medium",
   timezone: "Asia/Jakarta",
   valve: {
     mode: "partial", pending_approval: false, chain_brake: false,

@@ -551,39 +551,32 @@ export interface Artifact {
   origin?: "auto" | "manual" | "saved";
 }
 
+/** A provider of the model registry (`GET /api/providers`): key state only, never key material. */
 export interface ProviderInfo {
   id: string;
   name: string;
-  display_name?: string;
+  dialect?: string;
+  /** `true` when the provider needs no API key. */
+  keyless: boolean;
+  /** An API key is present (secrets.toml or the provider's env var). */
   configured: boolean;
-  enabled?: boolean;
-  managed?: boolean;
-  custom?: boolean;
-  current?: boolean;
-  current_model?: string;
-  model_count?: number;
-  keyless?: boolean;
-  default_model?: string;
-  models?: ProviderModel[];
-  docs_url?: string;
+  key_source?: "secrets" | "env";
+  /** First route of the current alias goes to this provider. */
+  current: boolean;
 }
 
-export interface ProviderModel {
-  id: string;
-  name?: string;
-  provider?: string;
+/** A model alias of the registry (`GET /api/models`); upstream ids are never exposed. */
+export interface AliasModel {
+  alias: string;
+  display_name: string;
+  efforts?: string[];
   supports_reasoning?: boolean;
-  supported_efforts?: string[];
-  enabled_in_selector?: boolean;
-  default_effort?: "low" | "medium" | "high" | string;
+  floating: boolean;
+  retired: boolean;
+  retired_message?: string;
+  /** The globally configured `[model] alias`. */
+  current: boolean;
 }
-
-export interface ModelPreference {
-  enabled_in_selector?: boolean;
-  default_effort?: "low" | "medium" | "high" | string;
-}
-
-export type ModelPreferencesMap = Record<string, ModelPreference>;
 
 export interface PluginConfigField {
   key: string;

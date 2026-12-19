@@ -3,14 +3,14 @@ import { dedupeMediaItems, normalizeMediaPresentation, trimSlashes } from "../li
 import {
   mockActivity, mockApprovals, mockArtifacts, mockAuthState, mockConfig, mockConfigSchema,
   mockContributionsGrouped, mockCustomSkills, mockDelegations, mockDoctor, mockHiddenPluginUi, mockJobs, mockLearnedSkills, mockLogin, mockLogout, mockMarketplace, mockPluginSkills,
-  mockMessages, mockModelPreferences, mockPeople, mockPlugins, mockPolicy, mockPromises, mockProviders, mockRbac, mockUsage,
+  mockMessages, mockModels, mockPeople, mockPlugins, mockPolicy, mockPromises, mockProviders, mockRbac, mockUsage,
   mockSessions, mockSouls, mockStatus, mockStreamChat, mockUpload, mockWorkspaceFiles,
   mockRegister as mockRegisterAuth,
 } from "./mock";
 import type {
   ActiveTurn, Approval, ApprovalResolution, Artifact, ArtifactBundleFile, ArtifactPreviewInfo, AttachmentInfo, AuthResult, AuthState, CapabilityUiMeta, ChatEvent, ConfigSchema, CustomSkill,
-  Delegation, GlobalEvent, LearnedSkill, MarketplaceEntry, MediaDeliveryItem, ModelPreference, ModelPreferencesMap, PluginConfigField, PluginContributions, PluginInfo,
-  ProviderInfo, ProviderModel, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
+  Delegation, GlobalEvent, LearnedSkill, MarketplaceEntry, MediaDeliveryItem, PluginConfigField, PluginContributions, PluginInfo,
+  AliasModel, ProviderInfo, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
   ParkReason, Soul, StatusResponse, TurnActivity, TurnEnvelope, TurnPart, TurnStatus, TurnQuestionItem, TurnQuestionOption, UiMessage, WorkspaceFileEntry,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
@@ -82,7 +82,7 @@ function normSoul(r: Raw): Soul {
     name: str(r.name ?? r.display_name ?? r.id ?? "Mono"),
     instructions: str(r.instructions ?? cfgSoul.instructions),
     is_default: Boolean(r.is_default ?? r.isDefault ?? r.default),
-    model: r.model ? str(r.model) : cfgModel.model ? str(cfgModel.model) : undefined,
+    model: r.model ? str(r.model) : cfgModel.alias ? str(cfgModel.alias) : undefined,
     effort: r.effort ? str(r.effort) : cfgModel.reasoning_effort ? str(cfgModel.reasoning_effort) : undefined,
     bio: r.bio ? str(r.bio) : cfgSoul.bio ? str(cfgSoul.bio) : undefined,
     avatar_url: (r.avatar_url ?? r.avatarUrl) ? str(r.avatar_url ?? r.avatarUrl) : cfgSoul.avatar_url ? str(cfgSoul.avatar_url) : undefined,
@@ -348,37 +348,28 @@ export function normArtifact(r: Raw): Artifact {
     origin: r.origin === "saved" || r.origin === "manual" || r.origin === "auto" ? r.origin : undefined,
   };
 }
-function normModel(m: Raw): ProviderModel {
+function normAliasModel(m: Raw): AliasModel {
   return {
-    id: str(m.id),
-    name: m.name ? str(m.name) : undefined,
-    provider: m.provider ? str(m.provider) : undefined,
+    alias: str(m.alias),
+    display_name: str(m.display_name || m.alias),
+    efforts: Array.isArray(m.efforts) ? (m.efforts as unknown[]).filter((v): v is string => typeof v === "string") : undefined,
     supports_reasoning: typeof m.supports_reasoning === "boolean" ? m.supports_reasoning : undefined,
-    supported_efforts: Array.isArray(m.supported_efforts)
-      ? (m.supported_efforts as unknown[]).filter((v): v is string => typeof v === "string")
-      : undefined,
-    enabled_in_selector: typeof m.enabled_in_selector === "boolean" ? m.enabled_in_selector : undefined,
-    default_effort: m.default_effort ? str(m.default_effort) : undefined,
+    floating: Boolean(m.floating),
+    retired: Boolean(m.retired),
+    retired_message: m.retired_message ? str(m.retired_message) : undefined,
+    current: Boolean(m.current),
   };
 }
 
 export function normProvider(r: Raw): ProviderInfo {
-  const configured = Boolean(r.configured ?? r.key_set ?? r.logged_in ?? r.has_secret ?? r.hasSecret);
-  const displayName = r.display_name ? str(r.display_name).trim() : undefined;
   return {
     id: str(r.id),
-    name: str(displayName || r.name || r.label || r.id),
-    display_name: displayName || undefined,
-    configured,
-    enabled: r.enabled == null ? configured : Boolean(r.enabled),
-    managed: r.managed == null ? undefined : Boolean(r.managed),
-    custom: r.custom == null ? undefined : Boolean(r.custom),
+    name: str(r.label || r.id),
+    dialect: r.dialect ? str(r.dialect) : undefined,
+    keyless: Boolean(r.keyless),
+    configured: Boolean(r.key_set),
+    key_source: r.key_source === "secrets" || r.key_source === "env" ? r.key_source : undefined,
     current: Boolean(r.current),
-    model_count: Number(r.model_count ?? (Array.isArray(r.models) ? (r.models as unknown[]).length : 0)),
-    keyless: r.keyless == null ? undefined : Boolean(r.keyless),
-    default_model: r.default_model ? str(r.default_model) : undefined,
-    models: arr<Raw>(r.models).map(normModel),
-    docs_url: r.docs_url ? str(r.docs_url) : undefined,
   };
 }
 function normLocalizedMap(v: unknown): Record<string, string> | string | undefined {
@@ -724,7 +715,7 @@ export const api = {
     if (body.instructions != null) soulPatch.instructions = body.instructions;
     if (body.timezone?.trim()) soulPatch.timezone = body.timezone;
     const modelPatch: Record<string, unknown> = {};
-    if (body.model?.trim()) modelPatch.model = body.model;
+    if (body.model?.trim()) modelPatch.alias = body.model;
     if (body.effort?.trim()) modelPatch.reasoning_effort = body.effort;
     const patchBody: Record<string, unknown> = { name: body.name, display_name: body.name };
     if (body.bio != null) patchBody.bio = body.bio;
@@ -748,7 +739,7 @@ export const api = {
     if (body.instructions != null) soulPatch.instructions = body.instructions;
     if (body.timezone?.trim()) soulPatch.timezone = body.timezone;
     const modelPatch: Record<string, unknown> = {};
-    if (body.model?.trim()) modelPatch.model = body.model;
+    if (body.model?.trim()) modelPatch.alias = body.model;
     if (body.effort?.trim()) modelPatch.reasoning_effort = body.effort;
     if (Object.keys(soulPatch).length) patchBody.config_patch = { soul: soulPatch };
     if (Object.keys(modelPatch).length) patchBody.config_patch = { ...(rec(patchBody.config_patch)), model: modelPatch };
@@ -1090,17 +1081,6 @@ export const api = {
     await request(`/api/souls/${encodeURIComponent(id)}/reset`, post({ mode }));
   },
 
-  async createCustomProvider(body: { id?: string; name: string; base_url?: string; api_key?: string }): Promise<ProviderInfo> {
-    if (isMockApi()) {
-      const p: ProviderInfo = { id: (body.id ?? body.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")) || "custom", name: body.name, configured: Boolean(body.api_key), models: [] };
-      mockProviders.push(p);
-      return p;
-    }
-    return normProvider(rec(await request<Raw>("/api/providers/custom", post(body))));
-  },
-  async discoverProviderModels(id: string): Promise<ProviderModel[]> {
-    return this.listProviderModels(id, true);
-  },
   async removePlugin(id: string): Promise<void> {
     if (isMockApi()) {
       const i = mockPlugins.findIndex((p) => p.id === id);
@@ -1400,70 +1380,17 @@ export const api = {
 
   async listProviders(): Promise<ProviderInfo[]> {
     if (isMockApi()) return [...mockProviders];
-    const r = await request<Raw | Raw[]>("/api/providers");
-    const current = Array.isArray(r) ? {} : rec(r.current);
-    return arr<Raw>(Array.isArray(r) ? r : r.providers).map((row) => {
-      const provider = normProvider(row);
-      if (provider.id === current.provider && typeof current.model === "string") {
-        provider.current_model = current.model;
-      }
-      return provider;
-    });
+    const r = rec(await request<Raw>("/api/providers"));
+    return arr<Raw>(r.providers).map(normProvider);
   },
   async setProviderSecret(id: string, apiKey: string): Promise<void> {
-    if (isMockApi()) { const p = mockProviders.find((x) => x.id === id); if (p) { p.configured = true; p.enabled = true; } return; }
+    if (isMockApi()) { const p = mockProviders.find((x) => x.id === id); if (p) p.configured = true; return; }
     await request(`/api/providers/${encodeURIComponent(id)}/secret`, post({ api_key: apiKey }));
   },
-  async toggleProvider(id: string, enabled?: boolean): Promise<void> {
-    if (isMockApi()) {
-      const p = mockProviders.find((x) => x.id === id);
-      if (p && !p.managed) p.enabled = enabled ?? !p.enabled;
-      return;
-    }
-    await request(`/api/providers/${encodeURIComponent(id)}/toggle`, post(enabled === undefined ? {} : { enabled }));
-  },
-  async deleteProvider(id: string): Promise<void> {
-    if (isMockApi()) {
-      const idx = mockProviders.findIndex((x) => x.id === id && !x.managed);
-      if (idx >= 0) mockProviders.splice(idx, 1);
-      return;
-    }
-    await request(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" });
-  },
-  async testProvider(id: string): Promise<{ ok: boolean; message?: string; model_count?: number }> {
-    if (isMockApi()) return { ok: true, message: "Connection OK (mock)", model_count: mockProviders.find((p) => p.id === id)?.models?.length ?? 0 };
-    const r = rec(await request<Raw>(`/api/providers/${encodeURIComponent(id)}/test`, post({})));
-    return { ok: Boolean(r.ok ?? r.success ?? true), message: r.message ? str(r.message) : typeof r.error === "string" ? r.error : undefined, model_count: r.model_count != null ? Number(r.model_count) : undefined };
-  },
-  async listProviderModels(id: string, refresh = false): Promise<ProviderModel[]> {
-    if (isMockApi()) return mockProviders.find((p) => p.id === id)?.models ?? [];
-    const path = `/api/providers/${encodeURIComponent(id)}/models`;
-    const r = await request<Raw | Raw[]>(refresh ? `${path}?refresh=1` : path);
-    return arr<Raw>(Array.isArray(r) ? r : r.models).map(normModel);
-  },
-  async getModelPreferences(): Promise<ModelPreferencesMap> {
-    if (isMockApi()) return { ...mockModelPreferences };
-    const r = rec(await request<Raw>("/api/models/preferences"));
-    const rawPrefs = rec(r.preferences ?? r);
-    const out: ModelPreferencesMap = {};
-    for (const [key, val] of Object.entries(rawPrefs)) {
-      const entry = rec(val);
-      const pref: ModelPreference = {};
-      if (typeof entry.enabled_in_selector === "boolean") pref.enabled_in_selector = entry.enabled_in_selector;
-      if (typeof entry.default_effort === "string" && entry.default_effort.trim()) pref.default_effort = entry.default_effort;
-      out[key] = pref;
-    }
-    return out;
-  },
-  async saveModelPreferences(preferences: ModelPreferencesMap): Promise<ModelPreferencesMap> {
-    if (isMockApi()) {
-      for (const [k, v] of Object.entries(preferences)) {
-        mockModelPreferences[k] = { ...(mockModelPreferences[k] ?? {}), ...v };
-      }
-      return { ...mockModelPreferences };
-    }
-    const r = rec(await request<Raw>("/api/models/preferences", { method: "PUT", ...json({ preferences }) }));
-    return rec(r.preferences) as ModelPreferencesMap;
+  async listModels(): Promise<AliasModel[]> {
+    if (isMockApi()) return [...mockModels];
+    const r = rec(await request<Raw>("/api/models"));
+    return arr<Raw>(r.models).map(normAliasModel);
   },
 
   async listPlugins(soulId?: string): Promise<PluginInfo[]> {

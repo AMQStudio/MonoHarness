@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowLeft, Check, CheckCircle2, ChevronDown, ChevronRight, Copy, Eye, EyeOff, Loader2, Lock, Plus, Settings as SettingsIcon, Trash2, X, XCircle } from "lucide-react";
+import { ArrowLeft, Check, CheckCircle2, ChevronDown, ChevronRight, Copy, Eye, EyeOff, Loader2, Lock, Plus, Settings as SettingsIcon, Trash2, X } from "lucide-react";
 import QRCode from "qrcode";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -12,7 +12,7 @@ import { RuntimeHub } from "./settings/RuntimeHub";
 import { ResetModal } from "./settings/ResetModal";
 import { PluginWebviewHost } from "./PluginWebviewHost";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
-import { ProviderLogo, formatModelName, formatProviderName } from "./ProviderBrand";
+import { ProviderLogo, formatProviderName } from "./ProviderBrand";
 import { TimezonePicker } from "./TimezonePicker";
 import type { LocaleSetting, MarketplaceEntry, PluginConfigField, PluginInfo, SettingDescriptor, ThemeSetting } from "../api/types";
 import { contributionVisibilityKey } from "../api/types";
@@ -327,13 +327,8 @@ function ModelSchemaExtra({ soulId }: { soulId?: string }) {
         soulId={soulId}
         config={config}
         excludeKeys={[
-          "model.provider",
-          "model.model",
+          "model.alias",
           "model.reasoning_effort",
-          "model.fallback_targets",
-          "model.fallback.targets",
-          "model.fallback.failure_threshold",
-          "model.fallback.cooldown_secs",
         ]}
       />
     </div>
@@ -543,99 +538,30 @@ function SoulSchemaExtra({ soulId, config }: { soulId?: string; config: Record<s
 
 function ModelTab({ soulId }: { soulId?: string }) {
   const t = useT();
-  const api = useMonoApi();
   const toast = useStore((s) => s.toast);
-  const providers = useStore((s) => s.providers);
-  const modelPreferences = useStore((s) => s.modelPreferences);
-  const loadProviders = useStore((s) => s.loadProviders);
-  const loadModelPreferences = useStore((s) => s.loadModelPreferences);
-  const updateModelPreference = useStore((s) => s.updateModelPreference);
-  const setProviderModels = useStore((s) => s.setProviderModels);
+  const models = useStore((s) => s.models);
+  const loadModels = useStore((s) => s.loadModels);
   const { config, save, loaded } = useConfig(soulId);
-  const [routing, setRouting] = useState<Record<string, string>>({});
-  const [fallbacks, setFallbacks] = useState("");
-  const [breaker, setBreaker] = useState("5");
-  const [cooldown, setCooldown] = useState("60");
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
-  const [loadingFolderId, setLoadingFolderId] = useState<string | null>(null);
   const hydratedFor = useRef<string | null>(null);
-  const autoFetchedModelFolders = useRef<Set<string>>(new Set());
   const [reasoningEffort, setReasoningEffort] = useState("");
-  const currentModelId = (() => {
-    const cfgModel = config.model && typeof config.model === "object" ? (config.model as Record<string, unknown>) : {};
-    return typeof cfgModel.model === "string" ? cfgModel.model : "";
-  })();
-  const currentModelMeta = providers.flatMap((p) => p.models ?? []).find((m) => m.id === currentModelId);
+  const cfgModel = config.model && typeof config.model === "object" ? (config.model as Record<string, unknown>) : {};
+  const configuredAlias = typeof cfgModel.alias === "string" ? cfgModel.alias : "";
+  // A soul without its own pin inherits the global alias (`current` in GET /api/models).
+  const selectedAlias = configuredAlias || models.find((m) => m.current)?.alias || "";
+  const currentModelMeta = models.find((m) => m.alias === selectedAlias);
   const availableEffortOptions = useMemo(
     () => effortOptionsForModel(currentModelMeta, reasoningEffort),
     [currentModelMeta, reasoningEffort],
   );
 
   useEffect(() => {
-    void loadProviders();
-    void loadModelPreferences();
-  }, [loadProviders, loadModelPreferences]);
-
-  useEffect(() => {
-    let alive = true;
-    for (const p of providers) {
-      if (p.enabled === false) continue;
-      if (!p.managed && !p.current) continue;
-      if ((p.models?.length ?? 0) > 0) continue;
-      if (autoFetchedModelFolders.current.has(p.id)) continue;
-      autoFetchedModelFolders.current.add(p.id);
-      void api
-        .listProviderModels(p.id)
-        .then((ms) => {
-          if (alive && ms.length) setProviderModels(p.id, ms);
-        })
-        .catch(() => {
-          autoFetchedModelFolders.current.delete(p.id);
-        });
-    }
-    return () => {
-      alive = false;
-    };
-  }, [providers, api, setProviderModels]);
+    void loadModels();
+  }, [loadModels]);
   useEffect(() => {
     const hydrateKey = soulId ?? "global";
     if (!loaded || hydratedFor.current === hydrateKey) return;
-    const cfgModel = config.model && typeof config.model === "object" ? (config.model as Record<string, unknown>) : {};
-    const cfgFallback = cfgModel.fallback && typeof cfgModel.fallback === "object" ? (cfgModel.fallback as Record<string, unknown>) : {};
-    const cfgEff = typeof cfgModel.reasoning_effort === "string"
-      ? cfgModel.reasoning_effort.trim()
-      : typeof config.reasoning_effort === "string"
-        ? config.reasoning_effort.trim()
-        : "";
-    setReasoningEffort(cfgEff);
-    setRouting((() => {
-      const rawPurposes = cfgModel.purposes && typeof cfgModel.purposes === "object"
-        ? (cfgModel.purposes as Record<string, unknown>)
-        : config.purpose_routing && typeof config.purpose_routing === "object"
-          ? (config.purpose_routing as Record<string, unknown>)
-          : null;
-      if (!rawPurposes) return {};
-      const mapped: Record<string, string> = {};
-      for (const [purpose, entry] of Object.entries(rawPurposes)) {
-        if (typeof entry === "string" && entry.trim()) mapped[purpose] = entry;
-        else if (entry && typeof entry === "object") {
-          const obj = entry as Record<string, unknown>;
-          const m = typeof obj.model === "string" ? obj.model.trim() : "";
-          const p = typeof obj.provider === "string" ? obj.provider.trim() : "";
-          if (m) mapped[purpose] = p ? `${p}/${m}` : m;
-        }
-      }
-      return mapped;
-    })());
-    const rawTargets = Array.isArray(cfgFallback.targets)
-      ? (cfgFallback.targets as unknown[])
-      : Array.isArray(config.fallback_targets)
-        ? (config.fallback_targets as unknown[])
-        : [];
-    setFallbacks(rawTargets.map((x) => String(x)).join("\n"));
-    setBreaker(String(cfgFallback.failure_threshold ?? config.circuit_breaker_threshold ?? "5"));
-    setCooldown(String(cfgFallback.cooldown_secs ?? config.circuit_breaker_cooldown_s ?? "60"));
+    const m = config.model && typeof config.model === "object" ? (config.model as Record<string, unknown>) : {};
+    setReasoningEffort(typeof m.reasoning_effort === "string" ? m.reasoning_effort.trim() : "");
     hydratedFor.current = hydrateKey;
   }, [config, loaded, soulId]);
 
@@ -652,29 +578,10 @@ function ModelTab({ soulId }: { soulId?: string }) {
     }
   }
 
-  async function onSave() {
-    const purposesPayload: Record<string, { provider?: string; model: string }> = {};
-    for (const [k, rawVal] of Object.entries(routing)) {
-      const trimmed = rawVal.trim();
-      if (!trimmed) continue;
-      const slashIdx = trimmed.indexOf("/");
-      if (slashIdx > 0 && !trimmed.includes(":")) {
-        purposesPayload[k] = { provider: trimmed.slice(0, slashIdx), model: trimmed.slice(slashIdx + 1) };
-      } else {
-        purposesPayload[k] = { model: trimmed };
-      }
-    }
+  async function onSelectAlias(alias: string) {
     try {
-      await save({
-        model: {
-          purposes: purposesPayload,
-          fallback: {
-            targets: fallbacks.split("\n").map((x) => x.trim()).filter(Boolean),
-            failure_threshold: Number(breaker) || 5,
-            cooldown_secs: Number(cooldown) || 60,
-          },
-        },
-      });
+      await save({ model: { alias } });
+      if (!soulId) await loadModels();
       toast("ok", t.saved);
     } catch (e) {
       toast("err", e instanceof Error ? e.message : t.errorGeneric);
@@ -690,6 +597,8 @@ function ModelTab({ soulId }: { soulId?: string }) {
     xhigh: t.effortXHigh,
     max: t.effortMax,
   };
+  // Retired aliases are hidden unless still selected here (then shown, flagged, not selectable).
+  const listed = models.filter((m) => !m.retired || m.alias === selectedAlias);
 
   return (
     <div className="space-y-4">
@@ -713,166 +622,60 @@ function ModelTab({ soulId }: { soulId?: string }) {
           </select>
         </div>
       ) : null}
-      <div className="space-y-2.5">
+      <div className="space-y-2">
         <p className="text-sm font-semibold text-fg">{t.modelCatalogTitle}</p>
-        {providers
-          .filter((p) => p.enabled !== false && (p.current || p.configured || p.managed || (p.models?.length ?? 0) > 0))
-          .map((p) => {
-            const pLabel = p.display_name || formatProviderName(p.id, p.name);
-            const isOpen = openFolders[p.id] ?? Boolean(p.current || p.managed);
-            const folderModels = p.models ?? [];
-            const count = folderModels.length || p.model_count || 0;
-            return (
-              <div
-                key={p.id}
-                className="rounded-xl border border-border bg-surface"
-                data-testid={`model-provider-folder-${p.id}`}
-              >
+        {listed.length === 0 ? (
+          <p className="text-xs text-mutedfg">{t.noModelsInRegistry}</p>
+        ) : (
+          <div role="radiogroup" aria-label={t.modelCatalogTitle} className="space-y-1.5">
+            {listed.map((m) => {
+              const selected = m.alias === selectedAlias;
+              return (
                 <button
+                  key={m.alias}
                   type="button"
-                  aria-expanded={isOpen}
-                  onClick={async () => {
-                    const nextOpen = !isOpen;
-                    setOpenFolders((prev) => ({ ...prev, [p.id]: nextOpen }));
-                    if (nextOpen && folderModels.length === 0) {
-                      setLoadingFolderId(p.id);
-                      try {
-                        const ms = await api.listProviderModels(p.id);
-                        if (ms.length) setProviderModels(p.id, ms);
-                      } catch { /* noop */ }
-                      finally { setLoadingFolderId(null); }
-                    }
-                  }}
-                  className="flex w-full items-center gap-2 px-3 py-2.5 text-left transition-colors hover:bg-surface2/60"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={m.retired}
+                  title={m.retired_message}
+                  data-testid={`model-alias-${m.alias}`}
+                  onClick={() => { if (!selected) void onSelectAlias(m.alias); }}
+                  className={cn(
+                    "flex w-full items-center gap-3 rounded-lg border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+                    selected ? "border-fg/40 bg-surface2" : "border-border bg-surface hover:bg-surface2/60",
+                  )}
                 >
-                  {isOpen ? <ChevronDown className="size-4 text-mutedfg" aria-hidden="true" /> : <ChevronRight className="size-4 text-mutedfg" aria-hidden="true" />}
-                  <ProviderLogo id={p.id} name={pLabel} size={16} />
-                  <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg">{pLabel}</span>
-                  <span className="shrink-0 rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-mutedfg">
-                    {`${count} ${count === 1 ? t.modelSingular : t.models}`}
+                  <ProviderLogo id={m.alias} name={m.display_name} size={18} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-xs font-semibold text-fg">{m.display_name}</span>
+                    <span className="block truncate font-mono text-[10px] text-mutedfg">{m.alias}</span>
                   </span>
+                  {m.floating ? <AliasBadge>{t.modelFloating}</AliasBadge> : null}
+                  {m.retired ? <AliasBadge tone="err">{t.modelRetired}</AliasBadge> : null}
+                  {selected ? <Check className="size-4 shrink-0 text-fg" aria-hidden="true" /> : null}
                 </button>
-                {isOpen ? (
-                  <div className="space-y-2 border-t border-border p-3">
-                    {loadingFolderId === p.id ? (
-                      <div className="flex items-center gap-2 text-xs text-mutedfg">
-                        <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                        {t.loading}
-                      </div>
-                    ) : folderModels.length === 0 ? (
-                      <p className="text-xs text-mutedfg">{t.noModelsInFolder}</p>
-                    ) : (
-                      folderModels.map((m) => {
-                        const prefKey = `${p.id}/${m.id}`;
-                        const pref = modelPreferences[prefKey];
-                        const inSelector = pref?.enabled_in_selector ?? m.enabled_in_selector ?? true;
-                        const defaultEff = pref?.default_effort ?? m.default_effort ?? "";
-                        const modelDisplay = formatModelName(m.id, m.name);
-                        const logoId = m.id.includes("/") ? m.id : p.id;
-                        return (
-                          <div
-                            key={m.id}
-                            data-testid={`model-pref-card-${p.id}-${m.id}`}
-                            className="flex flex-wrap items-center gap-3 rounded-lg border border-border/80 bg-surface2/40 px-3 py-2"
-                          >
-                            <div className="min-w-36 flex-1">
-                              <p className="truncate text-xs font-semibold text-fg">{modelDisplay}</p>
-                              <p className="truncate font-mono text-[10px] text-mutedfg">{m.id}</p>
-                            </div>
-                            <label className="flex items-center gap-1.5 text-[11px] text-fg2">
-                              <span>{t.showInChatSelector}</span>
-                              <button
-                                type="button"
-                                role="switch"
-                                aria-checked={inSelector}
-                                aria-label={`${t.showInChatSelector}: ${modelDisplay}`}
-                                onClick={() => void updateModelPreference(p.id, m.id, { enabled_in_selector: !inSelector })}
-                                className={cn(
-                                  "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200",
-                                  inSelector ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
-                                )}
-                              >
-                                <span
-                                  className={cn(
-                                    "block size-3.5 rounded-full shadow-xs transition-transform duration-200 ease-out",
-                                    inSelector ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
-                                  )}
-                                />
-                              </button>
-                            </label>
-                            <label className="flex items-center gap-1.5 text-[11px] text-fg2">
-                              <span className="hidden sm:inline">{t.defaultThinkingEffort}</span>
-                              <select
-                                aria-label={`${t.defaultThinkingEffort}: ${modelDisplay}`}
-                                value={defaultEff}
-                                onChange={(e) => void updateModelPreference(p.id, m.id, { default_effort: e.target.value })}
-                                className="h-7 rounded-md border border-border bg-surface px-1.5 text-xs text-fg outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring"
-                              >
-                                <option value="">{t.auto}</option>
-                                {effortOptionsForModel(m, defaultEff).map((opt) => (
-                                  <option key={opt} value={opt}>{effortLabels[opt] ?? opt}</option>
-                                ))}
-                              </select>
-                            </label>
-                            <ProviderLogo id={logoId} name={pLabel} size={18} className="shrink-0" />
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
+        )}
       </div>
-
-      <Separator />
-
-      <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-fg2 hover:text-fg">
-        <input
-          type="checkbox"
-          checked={showAdvanced}
-          onChange={(e) => setShowAdvanced(e.target.checked)}
-          className="size-4 accent-carbon"
-          aria-label={t.showAdvanced}
-        />
-        {t.showAdvanced}
-      </label>
-      {showAdvanced ? (
-        <div className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={t.circuitBreaker}>
-              <Input type="number" min={1} value={breaker} onChange={(e) => setBreaker(e.target.value)} />
-            </Field>
-            <Field label={t.circuitBreakerCooldown}>
-              <Input type="number" min={0} value={cooldown} onChange={(e) => setCooldown(e.target.value)} />
-            </Field>
-          </div>
-          <Field label={t.purposeRouting} hint="model or provider/model">
-            <div className="space-y-2">
-              {["reason", "classify", "consolidate"].map((purpose) => (
-                <div key={purpose} className="flex items-center gap-2">
-                  <span className="w-24 shrink-0 font-mono text-xs text-fg2">{purpose}</span>
-                  <Input
-                    value={routing[purpose] ?? ""}
-                    onChange={(e) => setRouting((prev) => ({ ...prev, [purpose]: e.target.value }))}
-                    placeholder="provider/model"
-                    className="font-mono text-xs"
-                    aria-label={`${t.purposeRouting}: ${purpose}`}
-                  />
-                </div>
-              ))}
-            </div>
-          </Field>
-          <Field label={t.fallbackTargets}>
-            <Textarea value={fallbacks} onChange={(e) => setFallbacks(e.target.value)} rows={3} className="font-mono text-xs" placeholder={"provider/model\nprovider/model"} />
-          </Field>
-          <div className="flex gap-2">
-            <Button size="sm" onClick={() => void onSave()}>{t.save}</Button>
-          </div>
-        </div>
-      ) : null}
     </div>
+  );
+}
+
+function AliasBadge({ tone, children }: { tone?: "ok" | "err" | "accent"; children: ReactNode }) {
+  return (
+    <span
+      className={cn(
+        "shrink-0 rounded-full border px-2 py-0.5 text-[11px]",
+        tone === "ok" && "border-ok/40 bg-ok/10 text-ok",
+        tone === "err" && "border-err/40 bg-err/10 text-err",
+        tone === "accent" && "border-accent/40 bg-accent/10 font-medium text-accent",
+        !tone && "border-border bg-surface2 text-mutedfg",
+      )}
+    >
+      {children}
+    </span>
   );
 }
 
@@ -1030,274 +833,57 @@ function ProvidersTab() {
   const providers = useStore((s) => s.providers);
   const loadProviders = useStore((s) => s.loadProviders);
   const [keys, setKeys] = useState<Record<string, string>>({});
-  const [results, setResults] = useState<Record<string, "ok" | "fail" | "testing">>({});
-  const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
-  const [modelCounts, setModelCounts] = useState<Record<string, number>>({});
-  const [showCustom, setShowCustom] = useState(false);
-  const setComposerModel = useStore((s) => s.setComposerModel);
-  const setProviderModels = useStore((s) => s.setProviderModels);
-  const autoFetchedProviders = useRef<Set<string>>(new Set());
 
   useEffect(() => { void loadProviders(); }, [loadProviders]);
 
-  useEffect(() => {
-    let alive = true;
-    for (const p of providers) {
-      if (!p.managed && !p.current) continue;
-      if ((p.models?.length ?? 0) > 0) continue;
-      if (autoFetchedProviders.current.has(p.id)) continue;
-      autoFetchedProviders.current.add(p.id);
-      void api
-        .listProviderModels(p.id)
-        .then((models) => {
-          if (!alive || models.length === 0) return;
-          setFetchedModels((prev) => ({ ...prev, [p.id]: models.map((m) => m.id) }));
-          setModelCounts((prev) => ({ ...prev, [p.id]: models.length }));
-          setProviderModels(p.id, models);
-        })
-        .catch(() => {
-          autoFetchedProviders.current.delete(p.id);
-        });
-    }
-    return () => {
-      alive = false;
-    };
-  }, [providers, api, setProviderModels]);
-
-  async function refreshModels(id: string) {
+  async function saveKey(id: string) {
     try {
-      const models = await api.listProviderModels(id, true);
-      setFetchedModels((prev) => ({ ...prev, [id]: models.map((m) => m.id) }));
-      setModelCounts((prev) => ({ ...prev, [id]: models.length }));
-      setProviderModels(id, models);
-    } catch (e) { toast("err", e instanceof Error ? e.message : t.errorGeneric); }
-  }
-
-  async function test(id: string) {
-    setResults((r) => ({ ...r, [id]: "testing" }));
-    try {
-      const key = keys[id]?.trim();
-      if (key) await api.setProviderSecret(id, key);
-      const res = await api.testProvider(id);
-      setResults((r) => ({ ...r, [id]: res.ok ? "ok" : "fail" }));
-      const count = res.model_count;
-      if (count != null) setModelCounts((prev) => ({ ...prev, [id]: count }));
-      if (res.ok) { toast("ok", t.setupTestOk); await loadProviders(); }
-    } catch {
-      setResults((r) => ({ ...r, [id]: "fail" }));
-    }
-  }
-
-  const [customName, setCustomName] = useState("");
-  const [customId, setCustomId] = useState("");
-  const [customUrl, setCustomUrl] = useState("");
-  const [customKey, setCustomKey] = useState("");
-
-  async function addCustom() {
-    if (!customName.trim()) return;
-    try {
-      await api.createCustomProvider({
-        id: customId.trim() || undefined,
-        name: customName.trim(),
-        base_url: customUrl.trim() || undefined,
-        api_key: customKey.trim() || undefined,
-      });
-      setCustomName(""); setCustomId(""); setCustomUrl(""); setCustomKey("");
+      await api.setProviderSecret(id, (keys[id] ?? "").trim());
+      setKeys((prev) => ({ ...prev, [id]: "" }));
       toast("ok", t.saved);
       await loadProviders();
-    } catch (e) { toast("err", e instanceof Error ? e.message : t.errorGeneric); }
-  }
-
-
-  const sortedProviders = [...providers].sort((a, b) => {
-    const score = (p: (typeof providers)[number]) =>
-      p.managed ? -1 : p.current ? 0 : p.enabled !== false && p.configured ? 1 : p.configured ? 2 : p.keyless ? 3 : 4;
-    return score(a) - score(b) || a.name.localeCompare(b.name);
-  });
-
-  async function toggleProviderEnabled(id: string, nextEnabled: boolean) {
-    try {
-      await api.toggleProvider(id, nextEnabled);
-      await loadProviders();
-      toast("ok", t.saved);
     } catch (e) {
       toast("err", e instanceof Error ? e.message : t.errorGeneric);
     }
   }
 
+  const sorted = [...providers].sort((a, b) => Number(b.current) - Number(a.current) || a.name.localeCompare(b.name));
+
   return (
     <div className="space-y-3">
-      <button
-        type="button"
-        aria-expanded={showCustom}
-        onClick={() => setShowCustom((v) => !v)}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[13px] font-medium text-fg transition-colors hover:bg-surface2"
-      >
-        <Plus className="size-3.5" aria-hidden="true" /> {t.addCustomProvider}
-      </button>
-      {showCustom ? (
-      <div className="rounded-xl border border-dashed border-borderstrong p-3" data-testid="custom-provider-form">
-        <p className="mb-2 text-sm font-semibold text-fg">{t.addCustomProvider}</p>
-        <div className="grid gap-2 sm:grid-cols-2">
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-fg2">{t.providerName}</span>
-            <Input value={customName} onChange={(e) => setCustomName(e.target.value)} placeholder="My provider" aria-label={t.providerName} />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-fg2">ID</span>
-            <Input value={customId} onChange={(e) => setCustomId(e.target.value)} placeholder="my-provider" className="font-mono text-xs" aria-label="ID" />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-fg2">{t.baseUrl}</span>
-            <Input value={customUrl} onChange={(e) => setCustomUrl(e.target.value)} placeholder="https://api.example.com/v1" className="font-mono text-xs" aria-label={t.baseUrl} />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-fg2">{t.enterApiKey}</span>
-            <Input type="password" autoComplete="off" value={customKey} onChange={(e) => setCustomKey(e.target.value)} aria-label={t.enterApiKey} />
-          </label>
-        </div>
-        <Button size="sm" className="mt-2" disabled={!customName.trim()} onClick={() => void addCustom()}>{t.addCustomProvider}</Button>
-      </div>
-      ) : null}
-      {sortedProviders.map((p) => {
-        const displayName = p.managed
-          ? (p.display_name && !/monosaas|\(custom\)/i.test(p.display_name) ? p.display_name : "Mono")
-          : formatProviderName(p.id, p.display_name ?? p.name);
-        const count = fetchedModels[p.id]?.length ?? modelCounts[p.id] ?? p.model_count ?? p.models?.length ?? 0;
-
-        if (p.managed) {
-          return (
-            <div
-              key={p.id}
-              data-testid={`managed-provider-card-${p.id}`}
-              className="rounded-xl border border-accent/40 bg-accent/5 p-3 shadow-2xs"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <ProviderLogo id={p.id} name={displayName} size={18} />
-                <span className="text-sm font-semibold text-fg">{displayName}</span>
-                <span className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">
-                  <Lock className="size-2.5" aria-hidden="true" />
-                  {t.managedProviderBadge}
-                </span>
-                {p.current ? (
-                  <span className="rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">{t.currentBadge}</span>
-                ) : null}
-                <span className="text-xs text-mutedfg">{`${count} ${count === 1 ? t.modelSingular : t.models}`}</span>
-                <Button size="xs" variant="outline" className="ml-auto" onClick={() => void refreshModels(p.id)}>
-                  {t.refreshModels}
+      <p className="text-xs text-mutedfg">{t.providersRegistryHint}</p>
+      {sorted.map((p) => {
+        const displayName = formatProviderName(p.id, p.name);
+        const ready = p.keyless || p.configured;
+        return (
+          <div key={p.id} className="rounded-xl border border-border p-3" data-testid={`provider-card-${p.id}`}>
+            <div className="flex flex-wrap items-center gap-2">
+              <ProviderLogo id={p.id} name={displayName} size={18} />
+              <span className="text-sm font-semibold text-fg">{displayName}</span>
+              {p.dialect ? <span className="font-mono text-[11px] text-mutedfg">{p.dialect}</span> : null}
+              <AliasBadge tone={ready ? "ok" : undefined}>
+                {p.keyless ? t.providerKeyless : p.configured ? t.configured : t.notConfigured}
+              </AliasBadge>
+              {p.key_source === "env" ? <span className="text-[11px] text-mutedfg">{t.providerKeyFromEnv}</span> : null}
+              {p.current ? <AliasBadge tone="accent">{t.currentBadge}</AliasBadge> : null}
+            </div>
+            {p.keyless ? null : (
+              <div className="mt-2 flex gap-2">
+                <Input
+                  type="password"
+                  autoComplete="off"
+                  value={keys[p.id] ?? ""}
+                  onChange={(e) => setKeys((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                  placeholder={p.configured ? t.updateKey : t.enterApiKey}
+                  aria-label={`${t.enterApiKey} — ${displayName}`}
+                  className="flex-1"
+                />
+                <Button size="sm" variant="outline" disabled={!keys[p.id]?.trim()} onClick={() => void saveKey(p.id)}>
+                  {t.updateKey}
                 </Button>
               </div>
-              <p className="mt-1 text-xs text-mutedfg">{t.managedProviderReady}</p>
-              {(fetchedModels[p.id] ?? p.models?.map((m) => m.id) ?? []).length > 0 ? (
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  {(fetchedModels[p.id] ?? p.models?.map((m) => m.id) ?? []).map((mid) => (
-                    <span key={mid} className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 font-mono text-[11px] text-fg2">
-                      {mid}
-                      <button type="button" className="font-sans font-medium text-fg hover:underline" onClick={() => { setComposerModel(mid); toast("ok", `${t.useModel}: ${mid}`); }}>{t.useModel}</button>
-                    </span>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          );
-        }
-
-        const isEnabled = p.enabled ?? p.configured;
-        const keylessLocal = p.keyless || ["ollama", "vllm", "lm-studio", "lmstudio", "llamacpp", "llama.cpp"].includes(p.id.toLowerCase());
-        const canTest = Boolean(p.configured || keys[p.id]?.trim() || keylessLocal);
-        return (
-        <div key={p.id} className={cn("rounded-xl border border-border p-3", !isEnabled && "opacity-75")} data-testid={`provider-card-${p.id}`}>
-          <div className="mb-2 flex flex-wrap items-center gap-2">
-            <ProviderLogo id={p.id} name={displayName} size={18} />
-            <span className="text-sm font-semibold text-fg">{displayName}</span>
-            <span className={cn("rounded-full border px-2 py-0.5 text-[11px]", p.configured ? "border-ok/40 bg-ok/10 text-ok" : "border-border bg-surface2 text-mutedfg")}>
-              {p.configured ? t.configured : t.notConfigured}
-            </span>
-            {p.current ? (
-              <span className="rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent">{t.currentBadge}</span>
-            ) : null}
-            <span className="text-xs text-mutedfg">{count} {t.models}</span>
-            {results[p.id] === "ok" ? <CheckCircle2 className="size-4 text-ok" aria-label={t.setupTestOk} /> : null}
-            {results[p.id] === "fail" ? <XCircle className="size-4 text-err" aria-label={t.setupTestFail} /> : null}
-            <div className="ml-auto flex items-center gap-2">
-              <span className="text-[11px] text-mutedfg">{isEnabled ? t.providerEnabled : t.providerDisabled}</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={isEnabled}
-                aria-label={`${isEnabled ? t.disableProvider : t.enableProvider}: ${displayName}`}
-                onClick={() => void toggleProviderEnabled(p.id, !isEnabled)}
-                className={cn(
-                  "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200",
-                  isEnabled ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
-                )}
-              >
-                <span
-                  className={cn(
-                    "block size-3.5 rounded-full shadow-xs transition-transform duration-200 ease-out",
-                    isEnabled ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
-                  )}
-                />
-              </button>
-              {p.custom ? (
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={`${t.deleteProvider}: ${displayName}`}
-                  title={t.deleteProvider}
-                  onClick={async () => {
-                    try {
-                      await api.deleteProvider(p.id);
-                      await loadProviders();
-                      toast("ok", t.deleted);
-                    } catch (e) {
-                      toast("err", e instanceof Error ? e.message : t.errorGeneric);
-                    }
-                  }}
-                >
-                  <Trash2 className="size-3.5 text-mutedfg hover:text-err" />
-                </Button>
-              ) : null}
-            </div>
+            )}
           </div>
-          <div className="flex gap-2">
-            <Input
-              type="password"
-              autoComplete="off"
-              value={keys[p.id] ?? ""}
-              onChange={(e) => setKeys((prev) => ({ ...prev, [p.id]: e.target.value }))}
-              placeholder={p.configured ? t.updateKey : t.enterApiKey}
-              aria-label={`${t.enterApiKey} — ${displayName}`}
-              className="flex-1"
-            />
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!keys[p.id]?.trim()}
-              onClick={async () => {
-                await api.setProviderSecret(p.id, (keys[p.id] ?? "").trim());
-                setKeys((prev) => ({ ...prev, [p.id]: "" }));
-                toast("ok", t.saved);
-                await loadProviders();
-              }}
-            >
-              {t.updateKey}
-            </Button>
-            <Button size="sm" variant={canTest ? "default" : "secondary"} disabled={!canTest || results[p.id] === "testing"} onClick={() => void test(p.id)}>
-              {results[p.id] === "testing" ? t.setupTesting : t.testConnection}
-            </Button>
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <Button size="xs" variant="outline" onClick={() => void refreshModels(p.id)}>{t.refreshModels}</Button>
-            {(fetchedModels[p.id] ?? p.models?.map((m) => m.id) ?? []).map((mid) => (
-              <span key={mid} className="inline-flex items-center gap-1 rounded-full border border-border bg-surface2 px-2 py-0.5 font-mono text-[11px] text-fg2">
-                {mid}
-                <button type="button" className="font-sans font-medium text-fg hover:underline" onClick={() => { setComposerModel(mid); toast("ok", `${t.useModel}: ${mid}`); }}>{t.useModel}</button>
-              </span>
-            ))}
-          </div>
-        </div>
         );
       })}
     </div>

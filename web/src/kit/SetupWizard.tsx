@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion, type Transition } from "motion/react";
-import { Check, CheckCircle2, ChevronLeft, ChevronRight, FileText, Globe, MessageCircle, Plus, ShieldCheck, Sparkles, X, XCircle } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, FileText, Globe, MessageCircle, Plus, Sparkles, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { DICTS, type Dictionary } from "../i18n";
 import { useStore } from "../store";
@@ -499,7 +499,6 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
   const [slide, setSlide] = useState(0);
   const [providerId, setProviderId] = useState("");
   const [apiKey, setApiKey] = useState("");
-  const [testState, setTestState] = useState<"idle" | "testing" | "ok" | "fail">("idle");
   const [busy, setBusy] = useState(false);
   const [paused, setPaused] = useState(false);
   const cardRef = { current: null as HTMLElement | null };
@@ -538,18 +537,6 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
   }, [step, slide, reduce, paused, slides.length]);
 
   const stepLabels = [t.setupStepTour, t.setupStepPrefs, t.setupStepProvider];
-
-  async function testConnection() {
-    if (!providerId) return;
-    setTestState("testing");
-    try {
-      if (apiKey.trim()) await api.setProviderSecret(providerId, apiKey.trim());
-      const res = await api.testProvider(providerId);
-      setTestState(res.ok ? "ok" : "fail");
-    } catch {
-      setTestState("fail");
-    }
-  }
 
   async function finish(skip = false) {
     setBusy(true);
@@ -701,7 +688,7 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
                   <ProviderSelect
                     providers={providers}
                     value={providerId}
-                    onChange={(v) => { setProviderId(v); setTestState("idle"); }}
+                    onChange={setProviderId}
                     ariaLabel={t.setupSelectProvider}
                     configuredLabel={t.configured}
                   />
@@ -712,23 +699,12 @@ export function SetupWizard({ onComplete, onClose }: { onComplete?: () => void; 
                     type="password"
                     autoComplete="off"
                     value={apiKey}
-                    onChange={(e) => { setApiKey(e.target.value); setTestState("idle"); }}
+                    onChange={(e) => setApiKey(e.target.value)}
                     placeholder="sk-…"
                     aria-describedby="setup-key-hint"
                   />
                   <span id="setup-key-hint" className="block text-xs text-mutedfg">{t.setupApiKeyHint}</span>
                 </label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="outline" size="sm" disabled={!providerId || testState === "testing"} onClick={() => void testConnection()}>
-                    {testState === "testing" ? t.setupTesting : t.setupTest}
-                  </Button>
-                  {testState === "ok" ? (
-                    <p className="flex items-center gap-1.5 text-sm text-ok"><CheckCircle2 className="size-4" /> {t.setupTestOk}</p>
-                  ) : null}
-                  {testState === "fail" ? (
-                    <p className="flex items-center gap-1.5 text-sm text-err"><ShieldCheck className="size-4" aria-hidden="true" /><XCircle className="size-4" /> {t.setupTestFail}</p>
-                  ) : null}
-                </div>
               </div>
             ) : null}
           </motion.div>

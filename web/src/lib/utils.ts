@@ -54,20 +54,20 @@ function canonicalEffort(raw: string): string {
 /**
  * Reasoning-effort options for the selected model:
  * - `[]` when the model reports `supports_reasoning === false`
- * - ONLY the model's canonicalized `supported_efforts` when provided
- * - `["low", "medium", "high"]` when `supports_reasoning === true` without `supported_efforts`
+ * - ONLY the model's canonicalized `efforts` when provided
+ * - `["low", "medium", "high"]` when `supports_reasoning === true` without `efforts`
  * - full scale otherwise when model metadata is unknown.
  * For reasoning-capable/unknown models, an unlisted stored `current` value is preserved first.
  */
 export function effortOptionsForModel(
-  model: { supports_reasoning?: boolean; supported_efforts?: string[] } | null | undefined,
+  model: { supports_reasoning?: boolean; efforts?: string[] } | null | undefined,
   current: string,
 ): string[] {
   if (model?.supports_reasoning === false) {
     return [];
   }
   let options: string[];
-  const advertised = (model?.supported_efforts ?? [])
+  const advertised = (model?.efforts ?? [])
     .map(canonicalEffort)
     .filter((v) => v.length > 0);
   if (advertised.length > 0) {

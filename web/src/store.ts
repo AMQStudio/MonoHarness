@@ -10,8 +10,8 @@ const api: MonoApiClient = new Proxy({} as MonoApiClient, {
   get: (_target, prop) => Reflect.get(getMonoApiClient(), prop),
 });
 import type {
-  ActiveTurn, Approval, Artifact, AttachmentInfo, AuthState, ChatEvent, Delegation, LocaleSetting,
-  MarketplaceEntry, MediaDeliveryItem, ModelPreference, ModelPreferencesMap, PluginContributions, PluginContribution, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul,
+  ActiveTurn, AliasModel, Approval, Artifact, AttachmentInfo, AuthState, ChatEvent, Delegation, LocaleSetting,
+  MarketplaceEntry, MediaDeliveryItem, PluginContributions, PluginContribution, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul,
   StatusResponse, ThemeSetting, TurnActivity, TurnError, TurnView, UiMessage,
 } from "./api/types";
 import { contributionVisibilityKey, type ContributionSurface } from "./api/types";
@@ -124,7 +124,8 @@ interface State {
   delegations: Delegation[];
   jobs: ScheduleJob[];
   providers: ProviderInfo[];
-  modelPreferences: ModelPreferencesMap;
+  /** Registry model aliases (`GET /api/models`), retired ones included and flagged. */
+  models: AliasModel[];
   plugins: PluginInfo[];
   marketplace: MarketplaceEntry[];
   artifacts: Artifact[];
@@ -196,9 +197,7 @@ interface State {
   loadDelegations: () => Promise<void>;
   loadJobs: () => Promise<void>;
   loadProviders: () => Promise<void>;
-  loadModelPreferences: () => Promise<void>;
-  updateModelPreference: (providerId: string, modelId: string, patch: ModelPreference) => Promise<void>;
-  setProviderModels: (id: string, models: ProviderInfo["models"]) => void;
+  loadModels: () => Promise<void>;
   loadPlugins: (soulId?: string) => Promise<void>;
   loadArtifacts: () => Promise<void>;
   openArtifact: (artifact: Artifact) => void;
@@ -985,7 +984,7 @@ export const useStore = create<State>((set, get) => ({
   delegations: [],
   jobs: [],
   providers: [],
-  modelPreferences: {},
+  models: [],
   plugins: [],
   marketplace: [],
   artifacts: [],
@@ -1154,7 +1153,7 @@ export const useStore = create<State>((set, get) => ({
       get().loadDelegations(),
       get().loadJobs(),
       get().loadProviders(),
-      get().loadModelPreferences(),
+      get().loadModels(),
       get().loadPlugins(),
       get().loadArtifacts(),
       get().loadContributions(),
@@ -1965,54 +1964,12 @@ export const useStore = create<State>((set, get) => ({
       set({ providers });
     } catch { /* noop */ }
   },
-  loadModelPreferences: async () => {
+  loadModels: async () => {
     try {
-      if (typeof api.getModelPreferences !== "function") return;
-      const modelPreferences = await api.getModelPreferences();
-      set({ modelPreferences });
+      const models = await api.listModels();
+      set({ models });
     } catch { /* noop */ }
   },
-  updateModelPreference: async (providerId, modelId, patch) => {
-    const key = `${providerId}/${modelId}`;
-    const prev = get().modelPreferences;
-    const mergedEntry: ModelPreference = { ...(prev[key] ?? {}), ...patch };
-    const nextPrefs: ModelPreferencesMap = { ...prev, [key]: mergedEntry };
-    set((s) => ({
-      modelPreferences: nextPrefs,
-      providers: s.providers.map((p) =>
-        p.id === providerId && p.models
-          ? {
-              ...p,
-              models: p.models.map((m) =>
-                m.id === modelId
-                  ? {
-                      ...m,
-                      ...(mergedEntry.enabled_in_selector !== undefined
-                        ? { enabled_in_selector: mergedEntry.enabled_in_selector }
-                        : {}),
-                      ...(mergedEntry.default_effort !== undefined
-                        ? { default_effort: mergedEntry.default_effort }
-                        : {}),
-                    }
-                  : m,
-              ),
-            }
-          : p,
-      ),
-    }));
-    try {
-      if (typeof api.saveModelPreferences === "function") {
-        await api.saveModelPreferences({ [key]: mergedEntry });
-      }
-    } catch (e) {
-      set({ modelPreferences: prev });
-      get().toast("err", e instanceof Error ? e.message : "Failed to save model preference");
-    }
-  },
-  setProviderModels: (id, models) =>
-    set((s) => ({
-      providers: s.providers.map((p) => (p.id === id ? { ...p, models, model_count: models?.length ?? p.model_count } : p)),
-    })),
   loadPlugins: async (soulId?: string) => {
     try {
       const [plugins, marketplace] = await Promise.all([api.listPlugins(soulId), api.listMarketplace()]);

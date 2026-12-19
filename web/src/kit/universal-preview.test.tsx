@@ -88,7 +88,7 @@ beforeEach(() => {
     loadingSessionPlace: null,
     initialLoading: false,
     messages: [{ id: "m1", role: "user", text: "Hi" }],
-    providers: [{ id: "openrouter", name: "Mono", configured: true, enabled: true, current: true, current_model: "mono/fast", models: [{ id: "mono/fast" }] }],
+    models: [{ alias: "mono-fast", display_name: "Mono Fast", floating: false, retired: false, current: true }],
     plugins: [{ id: "plugin-workspace", name: "Workspace", status: "running", enabled: true }],
     workspaceArtifactsEnabled: true,
     artifacts: [],
