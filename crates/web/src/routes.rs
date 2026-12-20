@@ -14,18 +14,16 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{delete, get, patch, post};
 use axum::{Router, extract::Request};
 use futures_util::StreamExt;
 use monoharness_gateway::interactions::{InteractionKind, InteractionSession, InteractionState};
 use monoharness_gateway::{
-    AdminError, AssistantScope, ERR_CAPABILITY_UNAVAILABLE, GatewayOwner,
-    MAX_UPLOAD_ATTACHMENT_BYTES, PreviewEvent, SoulMemoryStats, sha256_hex,
-    upload_modality_slot_for_mime,
+    AdminError, AssistantScope, GatewayOwner, MAX_UPLOAD_ATTACHMENT_BYTES, PreviewEvent,
+    SoulMemoryStats, sha256_hex, upload_modality_slot_for_mime,
 };
 use monoharness_protocol::{
-    BlobPutParams, MAX_INLINE_ATTACHMENT_BYTES, ModalitySlot, OpaquePayload, Receipt,
-    ReceiptOutcome, Waist2Headers,
+    BlobPutParams, MAX_INLINE_ATTACHMENT_BYTES, ModalitySlot, OpaquePayload, Waist2Headers,
 };
 use serde_json::{Map, Value, json};
 
@@ -46,7 +44,6 @@ use crate::turn_fold::{
 use crate::turn_registry::{ActiveTurnRegistry, ModelCallSample, TurnEvent};
 use crate::working_context::{QuestionOption, TurnQuestionItem, WorkingTask, WorkingTaskStatus};
 mod approvals;
-mod artifacts;
 mod attachments;
 mod auth;
 mod chat;
@@ -65,9 +62,8 @@ mod turn_driver;
 mod turn_effects;
 mod turn_error;
 pub use self::{
-    approvals::*, artifacts::*, attachments::*, auth::*, chat::*, config::*, events::*,
-    messages::*, operator::*, plugins::*, promises::*, questions::*, sessions::*, skills::*,
-    souls::*, status::*,
+    approvals::*, attachments::*, auth::*, chat::*, config::*, events::*, messages::*, operator::*,
+    plugins::*, promises::*, questions::*, sessions::*, skills::*, souls::*, status::*,
 };
 use self::{turn_driver::*, turn_effects::*, turn_error::*};
 
@@ -265,29 +261,13 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             )),
         )
         .route("/attachments/{handle}", get(attachment_get_handler))
-        .route("/workspace/file", get(workspace_file_get_handler))
-        .route(
-            "/artifacts",
-            get(artifacts_list_handler).post(artifacts_create_handler),
-        )
-        .route(
-            "/artifacts/{id}",
-            get(artifacts_get_handler)
-                .put(artifacts_put_handler)
-                .patch(artifacts_patch_handler)
-                .delete(artifacts_delete_handler),
-        )
-        .route(
-            "/artifacts/{id}/save",
-            put(artifacts_save_handler).post(artifacts_save_handler),
-        )
-        .route("/artifacts/{id}/versions", post(artifacts_version_handler))
         .route("/config/schema", get(config_schema_handler))
         .route(
             "/config",
             get(config_get_handler).patch(config_patch_handler),
         )
         .route("/providers/presets", get(providers_presets_handler))
+        .route("/mcp-servers", get(mcp_servers_list_handler))
         .route(
             "/providers",
             get(providers_list_handler).post(providers_add_handler),
@@ -330,6 +310,10 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route(
             "/plugins/{id}/ui/invoke",
             post(crate::plugin_ui::ui_invoke_handler),
+        )
+        .route(
+            "/plugins/{id}/blob/{handle}",
+            get(crate::plugin_ui::plugin_blob_handler),
         )
         .route("/usage", get(usage_handler))
         .route("/people", get(people_handler))

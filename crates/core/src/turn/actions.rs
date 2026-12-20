@@ -140,7 +140,7 @@ pub(super) fn handle_model_result_input<S: Store>(
         ThoughtAct::Act { capability_id, .. } => {
             capability_id.as_str() != "working_memory.update"
                 && !is_communicative_capability(core.state(), capability_id)
-                && (capability_id.as_str() == "artifact.read"
+                && (capability_id.as_str() == "receipt.read"
                     || core.state().capability_descriptors.is_empty()
                     || wake_snapshot.as_ref().map_or_else(
                         || {
@@ -1073,7 +1073,7 @@ pub(super) fn handle_model_result_input<S: Store>(
 
                 // Guard 2: Unknown / non-disclosed capability (7.5)
                 if capability_id.as_str() != "working_memory.update"
-                    && capability_id.as_str() != "artifact.read"
+                    && capability_id.as_str() != "receipt.read"
                     && !core.state().capability_descriptors.is_empty()
                 {
                     let disclosed = wake_snapshot.as_ref().map_or_else(
@@ -1205,7 +1205,7 @@ pub(super) fn handle_model_result_input<S: Store>(
 
                 // Guard 5: `[0, 20]` confidence + `1-5` motivation bars & `P_rc` report control (7.4)
                 if capability_id.as_str() != "working_memory.update"
-                    && capability_id.as_str() != "artifact.read"
+                    && capability_id.as_str() != "receipt.read"
                 {
                     let (think_val, think_cost, think_dom) = match &last_think_stakes {
                         Some((v, c, d)) => (*v, *c, d.clone()),
@@ -1389,11 +1389,11 @@ pub(super) fn handle_model_result_input<S: Store>(
                     continue;
                 }
 
-                // Successful-call loop brake for `artifact.read`: identical reads (same
+                // Successful-call loop brake for `receipt.read`: identical reads (same
                 // hash + same args) repeated >= 3 times are refused with a recovery cue
                 // telling the model to advance the cursor or change the query. Different
                 // args (e.g. the next offset_bytes) have a different fingerprint and pass.
-                if capability_id.as_str() == "artifact.read"
+                if capability_id.as_str() == "receipt.read"
                     && tool_fp.as_ref().is_some_and(|fp| {
                         core.state()
                             .identical_tool_fingerprint_count(&loop_place, fp)
@@ -1401,7 +1401,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                     })
                 {
                     let recovery_cue = format!(
-                        "tool_loop_brake: [artifact_read_loop] stopped identical artifact.read for target '{}' after 3 repeats; use the next_cursor (offset_bytes/offset_line) from the previous slice, a different query, or answer with what you already read.",
+                        "tool_loop_brake: [receipt_read_loop] stopped identical receipt.read for target '{}' after 3 repeats; use the next_cursor (offset_bytes/offset_line) from the previous slice, a different query, or answer with what you already read.",
                         tool_target
                     );
                     let before_refusal = core.state().last_seq;

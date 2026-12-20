@@ -684,18 +684,14 @@ async fn policy_get_lists_the_cli_rule_ids_and_source_text() {
         .iter()
         .map(|v| v.as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(
-        ids,
-        monoharness_gateway::governance::extract_cedar_rule_summaries(
-            monoharness_valve::DEFAULT_CEDAR_POLICIES
-        )
-    );
-    assert!(!ids.is_empty());
+    let expected: Vec<String> = monoharness_valve::DEFAULT_POLICY_RULES
+        .iter()
+        .map(|r| r.id.to_owned())
+        .collect();
+    assert_eq!(ids, expected);
+    assert_eq!(ids.len(), 9);
     for r in p["rules"].as_array().unwrap() {
-        assert!(
-            r["source"].as_str().unwrap().contains("permit(")
-                || r["source"].as_str().unwrap().contains("forbid(")
-        );
+        assert!(!r["source"].as_str().unwrap().is_empty());
     }
     assert_eq!(p["valve_mode"], json!("enforcing"));
     assert_eq!(p["rule_toggles"]["cedar_abac"], json!(true));

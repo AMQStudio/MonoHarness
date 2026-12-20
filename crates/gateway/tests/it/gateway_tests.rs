@@ -230,6 +230,7 @@ pub(crate) fn spawn_ndjson_mock_body(
                                         irreversible: false,
                                         pin_static_core: cid.as_str() == "chat.speak",
                                         gateway_internal: cid.as_str() == "approval.prompt",
+                                        ..CapabilityFlags::default()
                                     },
                                     typical_latency_ms: 10,
                                     capability_schema_hash: CapabilitySchemaHash::new("h1"),

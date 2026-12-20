@@ -183,7 +183,7 @@ fn format_version_upcast_does_not_rewrite_stored_bytes_and_rejects_future_versio
             &PlaceId::new("chat"),
             &Audience::new([ActorId::new("bob"), ActorId::new("soul")]),
             &OriginActor::new(ActorId::new("bob")),
-            Taint::Provisional,
+            Taint::Untrusted,
             raw_legacy.clone(),
         )
         .unwrap();
@@ -212,7 +212,7 @@ fn format_version_upcast_does_not_rewrite_stored_bytes_and_rejects_future_versio
             &PlaceId::new("chat"),
             &Audience::new([ActorId::new("bob")]),
             &OriginActor::new(ActorId::new("bob")),
-            Taint::Provisional,
+            Taint::Untrusted,
             future_raw,
         )
         .unwrap();

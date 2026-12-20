@@ -46,6 +46,7 @@ fn base_rbac_snapshot() -> ValveSnapshot {
                 irreversible: false,
                 pin_static_core: true,
                 gateway_internal: false,
+                ..CapabilityFlags::default()
             },
         ),
         (

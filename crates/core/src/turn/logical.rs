@@ -555,7 +555,7 @@ pub(super) fn record_step_action<S: Store>(
                         }
                     }
                     // These actions execute synchronously and supply their own evidence.
-                    "artifact.read" => {}
+                    "receipt.read" => {}
                     _ => {
                         turn.record(
                             core,

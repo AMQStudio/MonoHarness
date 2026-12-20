@@ -537,7 +537,7 @@ mod tests {
             ActorId::new("soul"),
             PlaceId::new("chat:1"),
             Audience::new([ActorId::new("per_alice")]),
-            Some(Taint::Provisional),
+            Some(Taint::Untrusted),
             NumericFeatures::default(),
             OpaquePayload::default(),
             Vec::new(),
@@ -545,7 +545,7 @@ mod tests {
         );
         thought.id = EventId::new(2);
         assert_eq!(thought.origin_actor, root.origin_actor);
-        assert_eq!(thought.taint, Taint::Provisional);
+        assert_eq!(thought.taint, Taint::Untrusted);
         assert_eq!(thought.caused_by, vec![EventId::new(1)]);
 
         let action = EventRecord::derived_from(
@@ -567,7 +567,7 @@ mod tests {
             }),
         );
         assert_eq!(action.origin_actor, root.origin_actor);
-        assert_eq!(action.taint, Taint::Provisional);
+        assert_eq!(action.taint, Taint::Untrusted);
         assert_eq!(action.caused_by, vec![EventId::new(2), EventId::new(1)]);
 
         let details = [

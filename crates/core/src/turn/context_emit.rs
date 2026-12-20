@@ -551,7 +551,7 @@ fn assemble_full_context_plan<S: Store>(
         .map(|c| c.id.clone())
         .collect();
     disclosed_capabilities.insert(CapabilityId::new("working_memory.update"));
-    disclosed_capabilities.insert(CapabilityId::new("artifact.read"));
+    disclosed_capabilities.insert(CapabilityId::new("receipt.read"));
 
     let turn_allocated = core.state().lookup_turn_allocated(trigger);
     core.state_mut().active_wake_snapshots.insert(
@@ -645,14 +645,16 @@ fn maybe_disclose_working_memory_update(
 /// attachment or staged workspace file arrives on the trigger percept:
 /// - PDF attachments disclose `pdf.*` (avoiding nondeterministic BM25 misses).
 /// - Staged/non-PDF attachments (`.pptx`, `.docx`, `.xlsx`, `.csv`, `.zip`, etc.)
-///   disclose `workspace.*` (`workspace.run`, `workspace.read`, `workspace.glob`,
-///   `workspace.grep`, `workspace.stage_blob`) so the agent inspects them in
-///   the isolated workspace via Python/scripts rather than failing in `pdf.index`.
+///   disclose capabilities whose declared `CapabilityKind` metadata is `Read` or
+///   `Exec`, or whose `spill` flag is set, so the agent can inspect them without
+///   hardcoding plugin capability names.
 fn maybe_disclose_attachment_caps(
     catalog: &[CapabilityCatalogEntry],
     trigger: &EventRecord,
     dynamic_caps: &mut Vec<CapabilityDescriptor>,
 ) {
+    use monoharness_protocol::CapabilityKind;
+
     let raw_text = String::from_utf8_lossy(trigger.payload.as_bytes());
     let lower = raw_text.to_ascii_lowercase();
     let has_staged_ws = lower.contains("[staged_workspace_file:");
@@ -672,7 +674,7 @@ fn maybe_disclose_attachment_caps(
 
     let mentions_pdf = lower.contains(".pdf") || lower.contains("application/pdf");
     let disclose_pdf = has_sensor_blob && (mentions_pdf || (!has_staged_ws && !has_non_pdf_ext));
-    let disclose_workspace = has_staged_ws || has_non_pdf_ext;
+    let disclose_file_tools = has_staged_ws || has_non_pdf_ext;
 
     let mut push_if_missing = |desc: &CapabilityDescriptor| {
         if !dynamic_caps.iter().any(|c| c.id == desc.id) {
@@ -687,17 +689,13 @@ fn maybe_disclose_attachment_caps(
             }
         }
     }
-    if disclose_workspace {
+    if disclose_file_tools {
         for cap in catalog {
             if cap.active
-                && matches!(
-                    cap.descriptor.id.as_str(),
-                    "workspace.run"
-                        | "workspace.read"
-                        | "workspace.glob"
-                        | "workspace.grep"
-                        | "workspace.stage_blob"
-                )
+                && (matches!(
+                    cap.descriptor.flags.kind,
+                    Some(CapabilityKind::Read | CapabilityKind::Exec)
+                ) || cap.descriptor.flags.spill)
             {
                 push_if_missing(&cap.descriptor);
             }
@@ -705,8 +703,8 @@ fn maybe_disclose_attachment_caps(
     }
 }
 
-/// Discloses built-in `artifact.read` in `[DYNAMIC_CAPABILITIES]` whenever at least one
-/// receipt spillover artifact is visible in `scope`.
+/// Discloses built-in `receipt.read` in `[DYNAMIC_CAPABILITIES]` whenever at least one
+/// receipt spillover entry is visible in `scope`.
 fn maybe_disclose_artifact_read(
     state: &CoreState,
     scope: &VisibleScope,
@@ -717,16 +715,12 @@ fn maybe_disclose_artifact_read(
         .receipt_artifacts
         .values()
         .any(|art| scope.allows(&art.audience, None, now));
-    if !has_visible_artifact
-        || dynamic_caps
-            .iter()
-            .any(|c| c.id.as_str() == "artifact.read")
-    {
+    if !has_visible_artifact || dynamic_caps.iter().any(|c| c.id.as_str() == "receipt.read") {
         return;
     }
     dynamic_caps.push(CapabilityDescriptor {
-        id: CapabilityId::new("artifact.read"),
-        description: "Read a spilled tool receipt artifact like cat/grep using JSON {\"hash\":\"<16-hex>\"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains. Use places=[trigger place].".to_owned(),
+        id: CapabilityId::new("receipt.read"),
+        description: "Read a spilled tool receipt like cat/grep using JSON {\"hash\":\"<16-hex>\"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains. Use places=[trigger place].".to_owned(),
         places: Vec::new(),
         flags: CapabilityFlags {
             communicative: false,
@@ -736,7 +730,7 @@ fn maybe_disclose_artifact_read(
             ..CapabilityFlags::default()
         },
         typical_latency_ms: 2,
-        capability_schema_hash: CapabilitySchemaHash::new("core:artifact.read:v1"),
+        capability_schema_hash: CapabilitySchemaHash::new("core:receipt.read:v1"),
         sensed_effect: None,
     });
 }
@@ -761,9 +755,10 @@ fn maybe_disclose_concierge_caps(
     }
 }
 
-/// Ensures active, scope-visible `workspace.*`, `artifact.write`, and `chat.send_media`
-/// capabilities remain disclosed in `dynamic_caps` even when `ToolSelectionBudget::k_cap`
-/// (`<= 8`) fills with other tools, so native tool calling always exposes them.
+/// Ensures active, scope-visible capabilities carrying declared kind/spill metadata
+/// and `chat.send_media` remain disclosed in `dynamic_caps` even when
+/// `ToolSelectionBudget::k_cap` (`<= 8`) fills with other tools, so native tool
+/// calling always exposes them.
 fn maybe_disclose_workspace_and_media_caps(
     catalog: &[CapabilityCatalogEntry],
     scope: &VisibleScope,
@@ -778,8 +773,9 @@ fn maybe_disclose_workspace_and_media_caps(
             continue;
         }
         let id = cap.descriptor.id.as_str();
-        let keep =
-            id.starts_with("workspace.") || id == "artifact.write" || id == "chat.send_media";
+        let keep = cap.descriptor.flags.kind.is_some()
+            || cap.descriptor.flags.spill
+            || id == "chat.send_media";
         if keep && !dynamic_caps.iter().any(|c| c.id == cap.descriptor.id) {
             dynamic_caps.push(cap.descriptor.clone());
         }
@@ -908,7 +904,7 @@ fn run_context_door_and_emit<S: Store>(
             .map(|c| c.id.clone())
             .collect();
         updated.insert(CapabilityId::new("working_memory.update"));
-        updated.insert(CapabilityId::new("artifact.read"));
+        updated.insert(CapabilityId::new("receipt.read"));
         snap.disclosed_capabilities = updated;
     }
     let blocked_reason = match door_decision {
@@ -1235,7 +1231,7 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                     &primary_place,
                     now,
                 )?;
-            } else if action.capability_id.as_str() == "artifact.read" {
+            } else if action.capability_id.as_str() == "receipt.read" {
                 if let Some(eff) = execute_artifact_read_act(
                     core,
                     &stored_action,
@@ -1645,8 +1641,7 @@ pub(super) fn wake_reasoning_for_expectation<S: Store>(
 const fn taint_rank(t: Taint) -> u8 {
     match t {
         Taint::Untrusted => 0,
-        Taint::Provisional => 1,
-        Taint::Trusted => 2,
+        Taint::Trusted => 1,
     }
 }
 
@@ -1909,14 +1904,20 @@ mod tests {
     }
 
     #[test]
-    fn non_pdf_staged_attachment_discloses_workspace_tools_instead_of_pdf() {
-        use monoharness_protocol::AttachmentHandle;
+    fn non_pdf_staged_attachment_discloses_kind_tagged_tools_instead_of_pdf() {
+        use monoharness_protocol::{AttachmentHandle, CapabilityKind};
+        let mut read_cap = test_cap_entry("demo.read");
+        read_cap.descriptor.flags.kind = Some(CapabilityKind::Read);
+        let mut exec_cap = test_cap_entry("demo.exec");
+        exec_cap.descriptor.flags.kind = Some(CapabilityKind::Exec);
+        let mut spill_cap = test_cap_entry("demo.search");
+        spill_cap.descriptor.flags.spill = true;
         let catalog = vec![
             test_cap_entry("pdf.index"),
             test_cap_entry("pdf.search"),
-            test_cap_entry("workspace.read"),
-            test_cap_entry("workspace.run"),
-            test_cap_entry("workspace.glob"),
+            read_cap,
+            exec_cap,
+            spill_cap,
         ];
         let mut pptx_trigger = EventRecord::new_root(
             EventKind::Percept,
@@ -1943,15 +1944,15 @@ mod tests {
         let mut dyn_caps = Vec::new();
         maybe_disclose_attachment_caps(&catalog, &pptx_trigger, &mut dyn_caps);
         let ids: Vec<&str> = dyn_caps.iter().map(|c| c.id.as_str()).collect();
-        assert!(ids.contains(&"workspace.run"));
-        assert!(ids.contains(&"workspace.read"));
-        assert!(ids.contains(&"workspace.glob"));
+        assert!(ids.contains(&"demo.exec"));
+        assert!(ids.contains(&"demo.read"));
+        assert!(ids.contains(&"demo.search"));
         assert!(!ids.contains(&"pdf.index"));
 
         pptx_trigger.attachments.clear();
         dyn_caps.clear();
         maybe_disclose_attachment_caps(&catalog, &pptx_trigger, &mut dyn_caps);
-        assert!(dyn_caps.iter().any(|c| c.id.as_str() == "workspace.run"));
+        assert!(dyn_caps.iter().any(|c| c.id.as_str() == "demo.exec"));
     }
 
     fn dummy_rec(id: u64, ts_ms: u64, actor: &str) -> EventRecord {

@@ -305,6 +305,7 @@ pub fn register_fake_workspace_body(owner: Arc<GatewayOwner>, cap_ids: &[&str]) 
             irreversible: false,
             pin_static_core: false,
             gateway_internal: false,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new(

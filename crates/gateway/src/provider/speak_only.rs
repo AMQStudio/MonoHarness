@@ -70,9 +70,7 @@ pub(super) fn speak_only_requires_action_continuation(
     let has_prompt_caps = !has_action_tools
         && req.messages.iter().flat_map(|m| &m.parts).any(|p| match p {
             MessagePart::Text(t) => {
-                t.contains("artifact.write")
-                    || t.contains("workspace.run")
-                    || t.contains("system.schedule_manage")
+                t.contains("system.schedule_manage")
                     || t.contains("system.config_set")
                     || t.contains("system.soul_manage")
                     || t.contains("skill.read")

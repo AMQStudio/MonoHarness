@@ -4,22 +4,19 @@ import { createContext, memo, useContext, useMemo, useState, type FC } from "rea
 import { type Dictionary } from "../i18n";
 import { cn } from "../lib/utils";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
-import { useStore, workspaceSurfaceAvailable } from "../store";
+import { useStore } from "../store";
 import { type AttachmentInfo, type TurnPart, type UiMessage } from "../api/types";
 import { MarkdownText } from "./assistant-ui/markdown-text";
-import { InlineDiagram } from "./InlineDiagram";
 import { MessageToolbar, OrderedTurnThought, SourcePills, useIsMobileViewport } from "./ThinkingTimeline";
-import { changedFiles, isTurnActive, isTurnHalted, headerMode, segments, questionOf, toolCallsOf } from "../lib/turnParts";
+import { changedFiles, isTurnActive, isTurnHalted, headerMode, segments, questionOf } from "../lib/turnParts";
 import { LinkedArtifactCard, TurnTaskCard, ActivityGroup, TurnChangesCard } from "./TurnActivity";
 import { Button } from "./ui/button";
 import { Popover } from "./ui/popover";
 import { extractAttachmentMarkers } from "./attachmentMarkers";
 import { useT } from "./useT";
 import { TurnQuestionCard } from "./TurnQuestionCard";
-import { INLINE_PREVIEWABLE_ASSET_EXTS, extractReferencedWorkspaceAssets } from "./workspaceAssets";
 import { AssistantMediaList } from "./AssistantMedia";
 import { UserText, UserEditBox, UserAttachmentView } from "./UserMessageParts";
-import { InlineAssetCards } from "./InlineAssetCards";
 import { friendlyUsageWindowMessage, friendlyManagedError } from "./managedErrors";
 
 export interface Actions {
@@ -258,10 +255,7 @@ export const MessageItem: FC = memo(function MessageItem() {
   const t = useT();
   const message = useAuiState((s) => s.message);
   const actions = useContext(ActionsCtx);
-  // Code→artifact is a workspace-plugin capability, not a chat primitive.
-  const workspaceAvailable = useStore((s) =>
-    workspaceSurfaceAvailable(s.plugins, s.contributions, s.workspaceArtifactsEnabled),
-  );
+  const hasPluginChatPanels = useStore((s) => (s.contributions?.chat_panels?.length ?? 0) > 0);
   const isUser = message.role === "user";
   const [editing, setEditing] = useState(false);
   const raw = actions.messageById[String(message.id)];
@@ -336,17 +330,12 @@ export const MessageItem: FC = memo(function MessageItem() {
 
   const isLast = actions.isLastAssistant(String(message.id));
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
-  const assets = useMemo(() => {
-    if (!workspaceAvailable || !raw) return [];
-    const completed = toolCallsOf(raw.parts ?? []).filter((call) => call.status === "completed");
-    return extractReferencedWorkspaceAssets(text, completed, raw.attachments, raw.media);
-  }, [workspaceAvailable, raw, text]);
   const previewBlocks = useMemo(
     () =>
-      workspaceAvailable
+      hasPluginChatPanels
         ? blocks
         : blocks.filter((b) => /^(html?|mermaid)$/i.test(b.lang)),
-    [workspaceAvailable, blocks],
+    [hasPluginChatPanels, blocks],
   );
   const hasRenderedText = Boolean(text.trim());
   // INLINE fenced blocks render in-chat only. They are NOT auto-archived
@@ -436,18 +425,7 @@ export const MessageItem: FC = memo(function MessageItem() {
           isInlineHtmlActive={actions.isInlineHtmlActive}
         />
       ) : null}
-      {assets
-        .filter((a) => a.inlineContent && INLINE_PREVIEWABLE_ASSET_EXTS.has(a.ext) && blocks.length === 0)
-        .map((a) => (
-          <InlineDiagram
-            key={`inline-${a.path}`}
-            kind={a.ext === "MMD" || a.ext === "MERMAID" ? "mermaid" : "html"}
-            code={a.inlineContent!}
-            deferred={a.ext !== "MMD" && a.ext !== "MERMAID" && !actions.isInlineHtmlActive(`${raw?.id ?? message.id}:asset:${a.path}`)}
-          />
-        ))}
-      {assets.length > 0 ? <InlineAssetCards assets={assets} /> : null}
-      {previewBlocks.length > 0 ? (
+      {hasPluginChatPanels && previewBlocks.length > 0 ? (
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
           {previewBlocks.map((b, i) => (
             <Button

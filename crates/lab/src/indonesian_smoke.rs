@@ -133,6 +133,7 @@ fn build_chat_capability(place: &str) -> CapabilityDescriptor {
             irreversible: false,
             pin_static_core: true,
             gateway_internal: false,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new("sha256:cap-chat.speak"),

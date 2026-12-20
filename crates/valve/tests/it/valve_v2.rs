@@ -58,6 +58,7 @@ fn v2_snapshot(now: Time) -> ValveSnapshot {
             irreversible: false,
             pin_static_core: true,
             gateway_internal: false,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 40,
         capability_schema_hash: CapabilitySchemaHash::new("h_chat"),
@@ -466,7 +467,7 @@ fn filler_burst_hits_max_pending_queue_and_max_prompts_per_hour() {
 #[test]
 fn three_door_taint_quarantine_prompt_injection_torture_suite() {
     assert_eq!(
-        join_compaction_taint([Taint::Trusted, Taint::Provisional, Taint::Untrusted]),
+        join_compaction_taint([Taint::Trusted, Taint::Untrusted, Taint::Untrusted]),
         Taint::Untrusted
     );
 
@@ -1306,7 +1307,7 @@ fn self_guide_structural_provenance_and_verify_before_abstain() {
     assert!(guide.contains("[TRUSTED_VALVE_SNAPSHOT]"));
     assert!(guide.contains("[OWNER_MEMORY]"));
     assert!(guide.contains("[UNTRUSTED_PERCEPT]"));
-    assert!(guide.contains("[PROVISIONAL]"));
+    assert!(!guide.contains("[PROVISIONAL]"));
     assert!(guide.contains("verify_before_abstain"));
 }
 

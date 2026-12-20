@@ -9,7 +9,7 @@ import {
 } from "./mock";
 import type {
   ActiveTurn, Approval, ApprovalResolution, Artifact, ArtifactPreviewInfo, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
-  Delegation, GlobalEvent, LearnedSkill, MarketplaceEntry, PluginConfigField, PluginContributions, PluginInfo,
+  Delegation, GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContributions, PluginInfo,
   AliasModel, CustomProviderSpec, ProviderInfo, ProviderPreset, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
   ParkReason, Soul, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage, WorkspaceFileEntry,
 } from "./types";
@@ -697,7 +697,7 @@ export const api = {
         .sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "dir" ? -1 : 1));
       return { path: norm, entries };
     }
-    const r = await this.workspaceInvoke("workspace.list_dir", { path }, soulId, pluginId);
+    const r = await this.workspaceInvoke(`${pluginId}.list_dir`, { path }, soulId, pluginId);
     const entries = arr<Raw>(r.entries).map((e): WorkspaceFileEntry => ({
       name: str(e.name),
       path: str(e.path),
@@ -718,7 +718,7 @@ export const api = {
       }
       return;
     }
-    await this.workspaceInvoke("workspace.mkdir", { path }, soulId, pluginId);
+    await this.workspaceInvoke(`${pluginId}.mkdir`, { path }, soulId, pluginId);
   },
   async workspaceRename(from: string, to: string, overwrite = false, soulId?: string, pluginId = "workspace"): Promise<void> {
     if (isMockApi()) {
@@ -733,7 +733,7 @@ export const api = {
       }
       return;
     }
-    await this.workspaceInvoke("workspace.rename", { from, to, overwrite }, soulId, pluginId);
+    await this.workspaceInvoke(`${pluginId}.rename`, { from, to, overwrite }, soulId, pluginId);
   },
   async workspaceDelete(path: string, recursive = true, soulId?: string, pluginId = "workspace"): Promise<void> {
     if (isMockApi()) {
@@ -743,7 +743,7 @@ export const api = {
       }
       return;
     }
-    await this.workspaceInvoke("workspace.delete", { path, recursive }, soulId, pluginId);
+    await this.workspaceInvoke(`${pluginId}.delete`, { path, recursive }, soulId, pluginId);
   },
   async workspaceReadBinary(path: string, soulId?: string, pluginId = "workspace"): Promise<{ path: string; size_bytes: number; mime: string; content_base64: string }> {
     if (isMockApi()) {
@@ -756,7 +756,7 @@ export const api = {
         content_base64: hit.contentBase64 ?? "",
       };
     }
-    const r = await this.workspaceInvoke("workspace.read_binary", { path }, soulId, pluginId);
+    const r = await this.workspaceInvoke(`${pluginId}.read_binary`, { path }, soulId, pluginId);
     return {
       path: str(r.path ?? path),
       size_bytes: Number(r.size_bytes ?? 0),
@@ -787,7 +787,7 @@ export const api = {
       else mockWorkspaceFiles.push({ entry, contentBase64 });
       return;
     }
-    await this.workspaceInvoke("workspace.write_binary", { path, content_base64: contentBase64 }, soulId, pluginId);
+    await this.workspaceInvoke(`${pluginId}.write_binary`, { path, content_base64: contentBase64 }, soulId, pluginId);
   },
   async getArtifactPreviewInfo(id: string, version?: number, soulId?: string, pluginId = "workspace"): Promise<ArtifactPreviewInfo> {
     if (isMockApi()) {
@@ -806,7 +806,7 @@ export const api = {
       };
     }
     const r = await this.workspaceInvoke(
-      "artifact.preview_info",
+      `${pluginId}.preview_info`,
       { id, ...(version != null ? { version } : {}) },
       soulId,
       pluginId,
@@ -981,6 +981,27 @@ export const api = {
     }
     const q = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
     await request(`/api/plugins/${encodeURIComponent(id)}/config${q}`, { method: "PUT", ...json({ config }) });
+  },
+  async listMcpServers(): Promise<McpServerInfo[]> {
+    if (isMockApi()) return [];
+    const r = rec(await request<Raw>("/api/mcp-servers"));
+    return arr(r.mcp_servers).map((item) => {
+      const o = rec(item);
+      return {
+        id: str(o.id),
+        enabled: Boolean(o.enabled ?? true),
+        connected: Boolean(o.connected ?? false),
+        error: typeof o.error === "string" ? o.error : null,
+        tools: arr(o.tools).map((x) => str(x)),
+        transport: str(o.transport) === "streamable_http" ? "streamable_http" : "stdio",
+        command: typeof o.command === "string" ? o.command : null,
+        args: arr(o.args).map((a) => str(a)),
+        url: typeof o.url === "string" ? o.url : null,
+        env_keys: arr(o.env_keys).map((k) => str(k)),
+        header_keys: arr(o.header_keys).map((k) => str(k)),
+        assistant_scope: typeof o.assistant_scope === "string" ? o.assistant_scope : null,
+      };
+    });
   },
   async *streamPairing(id: string, signal?: AbortSignal): AsyncGenerator<GlobalEvent> {
     if (isMockApi()) {

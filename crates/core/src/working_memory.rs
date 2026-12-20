@@ -524,12 +524,11 @@ impl WorkingMemoryState {
     }
 }
 
-/// Returns `true` if `cap_id` belongs to workspace, filesystem, or shell/exec capability namespaces.
+/// Returns `true` if `cap_id` belongs to generic filesystem or shell/exec capability namespaces.
 #[must_use]
 pub fn is_workspace_or_shell_capability(cap_id: &str) -> bool {
     let lower = cap_id.trim().to_ascii_lowercase();
-    lower.starts_with("workspace.")
-        || lower.starts_with("fs.")
+    lower.starts_with("fs.")
         || lower.starts_with("file.")
         || lower.starts_with("shell.")
         || lower.starts_with("exec.")
@@ -540,12 +539,11 @@ pub fn is_workspace_or_shell_capability(cap_id: &str) -> bool {
         || lower == "exec"
 }
 
-/// Returns `true` if `cap_id` belongs to web-search, fetch, or MCP capability namespaces.
+/// Returns `true` if `cap_id` belongs to generic web, search, fetch, or MCP capability namespaces.
 #[must_use]
 pub fn is_web_or_mcp_capability(cap_id: &str) -> bool {
     let lower = cap_id.trim().to_ascii_lowercase();
     lower.starts_with("web.")
-        || lower.starts_with("web_search.")
         || lower.starts_with("search.")
         || lower.starts_with("mcp.")
         || lower.starts_with("fetch.")
@@ -560,19 +558,7 @@ fn is_verification_command_capability(cap_id: &str) -> bool {
         || lower.starts_with("bash.")
         || lower == "shell"
         || lower == "exec"
-        || matches!(
-            lower.as_str(),
-            "workspace.exec"
-                | "workspace.run"
-                | "workspace.shell"
-                | "workspace.test"
-                | "workspace.build"
-                | "workspace.lint"
-                | "workspace.check"
-                | "workspace.clippy"
-                | "workspace.cargo"
-                | "fs.exec"
-        )
+        || lower == "fs.exec"
 }
 
 fn is_artifact_file_capability(cap_id: &str) -> bool {
@@ -580,7 +566,7 @@ fn is_artifact_file_capability(cap_id: &str) -> bool {
     let Some((ns, op)) = lower.split_once('.') else {
         return false;
     };
-    if !matches!(ns, "workspace" | "fs" | "file") {
+    if !matches!(ns, "fs" | "file") {
         return false;
     }
     matches!(
@@ -630,9 +616,21 @@ pub fn extract_working_memory_update_from_receipt(
         .as_ref()
         .is_some_and(|v| v.get("command").is_some() || v.get("cmd").is_some());
 
-    if is_verification_command_capability(cap_str)
-        || (is_workspace_or_shell_capability(cap_str) && has_command_field)
-    {
+    let has_path_field = action_json.as_ref().is_some_and(|v| {
+        [
+            "path",
+            "file_path",
+            "target_file",
+            "file",
+            "to",
+            "dest",
+            "files",
+        ]
+        .iter()
+        .any(|k| v.get(k).is_some())
+    });
+
+    if is_verification_command_capability(cap_str) || has_command_field {
         let command = extract_command_from_action(cap_str, action_json.as_ref(), action_text);
         let status = infer_verification_status(outcome, detail_json.as_ref(), detail);
         let summary = infer_verification_summary(status, reason_code, detail_json.as_ref(), detail);
@@ -648,7 +646,7 @@ pub fn extract_working_memory_update_from_receipt(
             error_trace,
             recorded_at_ms: now,
         });
-    } else if is_artifact_file_capability(cap_str) {
+    } else if is_artifact_file_capability(cap_str) || has_path_field {
         let mut paths = Vec::new();
         if let Some(j) = &action_json {
             for key in ["path", "file_path", "target_file", "file", "to", "dest"] {
@@ -1319,7 +1317,6 @@ mod tests {
 
     #[test]
     fn capability_classifiers_distinguish_workspace_and_web_namespaces() {
-        assert!(is_workspace_or_shell_capability("workspace.read"));
         assert!(is_workspace_or_shell_capability("fs.write"));
         assert!(is_workspace_or_shell_capability("shell.exec"));
         assert!(is_workspace_or_shell_capability("exec.run"));
@@ -1329,7 +1326,6 @@ mod tests {
         assert!(is_web_or_mcp_capability("web.search"));
         assert!(is_web_or_mcp_capability("search.docs"));
         assert!(is_web_or_mcp_capability("mcp.context7.query"));
-        assert!(!is_web_or_mcp_capability("workspace.search"));
         assert!(!is_web_or_mcp_capability("memory.recall"));
     }
 }

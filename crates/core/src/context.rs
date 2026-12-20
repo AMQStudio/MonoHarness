@@ -1346,6 +1346,7 @@ mod tests {
                         irreversible: false,
                         pin_static_core: true,
                         gateway_internal: false,
+                        ..CapabilityFlags::default()
                     },
                     typical_latency_ms: 50,
                     capability_schema_hash: CapabilitySchemaHash::new("h-custom"),
@@ -1361,6 +1362,7 @@ mod tests {
                         irreversible: false,
                         pin_static_core: false,
                         gateway_internal: false,
+                        ..CapabilityFlags::default()
                     },
                     typical_latency_ms: 50,
                     capability_schema_hash: CapabilitySchemaHash::new("h-unflagged"),

@@ -33,7 +33,7 @@ pub use events::{
     replay_events_with_seed, trace_events,
 };
 pub use export::{ExportLearning, JobCtl, build_mem_store, export_learning};
-pub use inspector::{CedarRule, PolicyReport, extract_cedar_rule_summaries, policy_report};
+pub use inspector::{PolicyReport, PolicyRuleEntry, policy_report};
 pub use jobs::Jobs;
 
 /// Methods served by [`governance_call`] (for docs and tests).

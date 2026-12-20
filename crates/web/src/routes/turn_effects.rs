@@ -304,7 +304,7 @@ pub(super) fn build_cap_ui_meta_map(state: &AppState) -> HashMap<String, CapUiEn
             "Membaca skill",
         ),
         (
-            "artifact.read",
+            "receipt.read",
             "Reading artifact",
             "Membaca artefak",
             "Read artifact",

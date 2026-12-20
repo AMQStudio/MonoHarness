@@ -175,7 +175,7 @@ pub(crate) fn record_convention_event<S: Store>(
         place.clone(),
         Audience::new([core.state().soul_actor_id.clone()]),
         OriginActor::new(peer_actor.clone()),
-        Taint::Provisional,
+        Taint::Untrusted,
         NumericFeatures::default(),
         OpaquePayload::default(),
         Vec::new(),

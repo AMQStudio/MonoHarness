@@ -432,6 +432,7 @@ fn bench_snapshot(active_audience: Audience) -> ValveSnapshot {
             irreversible: false,
             pin_static_core: true,
             gateway_internal: false,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 0,
         capability_schema_hash: CapabilitySchemaHash::new("eng-bench-chat-speak-v1"),

@@ -36,7 +36,7 @@ pub struct AppState {
     pub auth: Arc<AuthState>,
     /// Local owner credentials (`web_auth.json`) + login rate limiter.
     pub owner_auth: Arc<OwnerAuth>,
-    /// Plugin install/source roots scanned for `[ui]` contributions and
+    /// Plugin install/source roots scanned for `[contributes.ui]` contributions and
     /// assets (env-overridable at construction; interior-mutable for tests).
     pub plugin_roots: Arc<Mutex<Vec<PathBuf>>>,
     pub data_dir: PathBuf,

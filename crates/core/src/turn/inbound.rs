@@ -747,7 +747,7 @@ pub(super) fn handle_actor_facts_input<S: Store>(
         if actor_facts.trusted_origin {
             Taint::Trusted
         } else {
-            Taint::Provisional
+            Taint::Untrusted
         },
         NumericFeatures::default(),
         OpaquePayload::from_bytes(encode_actor_facts_from_msg(&actor_facts)),

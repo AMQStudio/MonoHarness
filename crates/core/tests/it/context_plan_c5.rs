@@ -161,7 +161,7 @@ fn slot_0_anchor_principles_trigger_and_overdue_commitments_survive_tight_budget
             p.place.clone(),
             p.audience.clone(),
             monoharness_protocol::OriginActor::new(p.actor.clone()),
-            Taint::Provisional,
+            Taint::Untrusted,
             Default::default(),
             p.payload.clone(),
             Vec::new(),
@@ -180,7 +180,7 @@ fn slot_0_anchor_principles_trigger_and_overdue_commitments_survive_tight_budget
                 actor: p.actor.clone(),
                 origin_actor: monoharness_protocol::OriginActor::new(p.actor.clone()),
                 basis: monoharness_core::MemoryBasis::Observed,
-                taint: Taint::Provisional,
+                taint: Taint::Untrusted,
                 audience: p.audience.clone(),
                 attachments: Vec::new(),
                 activation: tr,
@@ -1593,6 +1593,7 @@ fn chat_speak_is_pinned_in_static_core_and_approval_prompt_is_excluded() {
                 irreversible: false,
                 pin_static_core: false,
                 gateway_internal: true,
+                ..CapabilityFlags::default()
             },
             ..cap_desc(
                 "approval.prompt",
@@ -1616,6 +1617,7 @@ fn chat_speak_is_pinned_in_static_core_and_approval_prompt_is_excluded() {
                 irreversible: false,
                 pin_static_core: true,
                 gateway_internal: false,
+                ..CapabilityFlags::default()
             },
             ..cap_desc("chat.speak", "reply to user", "hash-speak", true, false)
         },
@@ -1725,6 +1727,7 @@ fn non_communicative_tool_receipt_preserves_detail_and_wakes_follow_up_on_conver
                     irreversible: false,
                     pin_static_core: true,
                     gateway_internal: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 0,
                 capability_schema_hash: CapabilitySchemaHash::new("h-speak"),

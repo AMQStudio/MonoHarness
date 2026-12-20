@@ -141,10 +141,8 @@ fn looks_like_tool_result_object(obj: &serde_json::Map<String, Value>) -> bool {
     let has_command = obj.contains_key("command");
     (has_exit && (has_stream || has_command || obj.contains_key("cwd")))
         || (has_command && has_stream)
-        || obj
-            .get("capability_id")
-            .and_then(Value::as_str)
-            .is_some_and(|c| c.starts_with("workspace."))
+        || (obj.contains_key("capability_id")
+            && (has_exit || has_stream || obj.contains_key("result") || obj.contains_key("output")))
 }
 
 fn strip_tool_result_json_blocks(text: &str) -> String {
@@ -185,7 +183,7 @@ fn redact_url_prefix(text: &mut String, prefix: &str, replacement: &str) {
 }
 
 /// Targeted sanitizer for assistant speech: strips raw tool-result JSON blocks
-/// (e.g. `workspace.run` command/exit_code/stdout dumps) and redacts internal
+/// (e.g. command/exit_code/stdout dumps) and redacts internal
 /// loopback service URLs and XML namespace URLs. Normal prose, code, and
 /// user-requested JSON are left untouched.
 #[must_use]

@@ -8,6 +8,53 @@ Pre-release policy: no backward compatibility, no migration or adapter code. Cha
 release is reset on rollout (delete `web_turn_traces.json`; for MonoSaaS run
 `qa/parity/run-parity.sh reset` and recreate tenant data).
 
+Guardrails two trust levels & plain policy table (`guardrails-two-trust-levels`):
+
+- `Taint::Provisional` is removed from `protocol::facts::Taint` (now strictly two levels:
+  `Untrusted < Trusted`). Wire JSON no longer accepts `"provisional"`, binary event taint codes
+  are `0 = Untrusted, 1 = Trusted`, and `ProvenanceFrame::Provisional` / `"[PROVISIONAL]"` are
+  removed. All previous provisional sites fail closed to `Taint::Untrusted`; persisted events
+  containing `Provisional` are reset without migration.
+- Replaced `cedar-policy` and `cedar-policy-symcc` (cvc5), `DEFAULT_CEDAR_POLICIES`,
+  `DEFAULT_CEDAR_SCHEMA`, `ProofStatus`, `SymccProofReport`, `PolicyError::SolverUnavailable`,
+  `CedarRule`, `extract_cedar_rule_summaries`, `default.cedar`, and `default.cedarschema` with a
+  plain deterministic `PolicyBundle` allow/ask/deny table (`DEFAULT_POLICY_RULES`, `PolicyEffect`,
+  `Decision`) encoding all 9 rules with Absolute Line 1 enforced directly in Rust before any table
+  lookup. Inspector JSON removes `symcc_proof`.
+
+Plugin / MCP separation (`plugin-mcp-separation`):
+
+- Built-in plugin preset `mcp-bridge` (`body-mcp-bridge`, `AMQStudio/mono-mcp-bridge`) is removed
+  from `BUILTIN_PLUGIN_SPECS`, `OFFICIAL_PLUGIN_RELEASE_REPOS`, `official_plugin_icon_svg`, and
+  the WebUI mock marketplace catalog. Old `[plugins.mcp-bridge]` entries are not migrated and are
+  reset; configure MCP servers directly under `[mcp_servers.<id>]` (`transport`, `command`,
+  `args`, `url`, `env`, `headers`, `assistant_scope`, `enabled`).
+- Added direct gateway MCP client (`gateway::mcp_client`) for `tools/list`, `tools/call`,
+  `resources/list`, `resources/read`, and optional MCP Apps UI metadata (`_meta.ui.resourceUri`)
+  with every tool call gated by Guardrails, plus `GET /api/mcp-servers` and a separate **MCP
+  Servers** tab in `PluginsDirectoryPage`.
+
+Extension API & plugin-neutral kernel (`extension-api`):
+
+- Manifest `[ui]` is renamed to `[contributes.ui]` with three new contribution points:
+  `chat_panels`, `message_parts`, and `composer_actions`. Added `[contributes.capabilities.<id>]`
+  (`kind = "read" | "write" | "exec" | "network"`, `spill = true|false`, `label`),
+  `[contributes.channel]` (`place_prefixes`, `text_path`), `[contributes.events]` (`observe`,
+  time-bounded narrowing `hooks`), and `activation_events` (`on_startup`, `on_capability:<id>`,
+  `on_place:<prefix>`, `on_ui:<surface>`).
+- Added generic blob download route `GET /api/plugins/{id}/blob/{handle}` with HTTP `Range`
+  (`206 Partial Content`) support and fail-closed `503 plugin_unavailable` when offline.
+- Removed plugin-specific routes (`/api/artifacts*`, `/api/workspace/file`), `ArtifactStore`
+  (`web_artifacts.json`), `ArtifactSplitPane`, `WorkspaceFilesPanel`, `InlineAssetCards`,
+  `workspaceAssets`, and `BUILTIN_PLUGIN_SPECS`. Official plugin presets, release repos, and icons
+  are read solely from `official-catalog.json`.
+- Renamed the internal kernel spillover-reader tool from `artifact.read` to `receipt.read` so it
+  does not collide with plugin capability namespaces.
+- Session deletion now emits `session.deleted` to plugins subscribed via `[contributes.events].observe`
+  instead of invoking plugin capabilities from the web shell.
+- Added plugin neutrality enforcement to `scripts/check-architecture.py` (with unit tests in
+  `scripts/test_check_architecture.py`).
+
 Workspace pruning (`prune-workspace`):
 
 - `crates/lab` (`monoharness-lab`) is now a standalone Cargo workspace excluded from the root

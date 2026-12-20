@@ -15,7 +15,6 @@ export { Sidebar, NewBotModal, EditBotModal } from "./MultiBotSidebar";
 export { DeleteChatModal } from "./DeleteChatModal";
 export { InlineDiagram, SandboxedHtmlPreview, stripCodeFences } from "./InlineDiagram";
 export { Chat, type ShareRequest, type ShareResult } from "./ChatCanvas";
-export { ArtifactSplitPane } from "./ArtifactSplitPane";
 export {
   UniversalFilePreview, classifyPreviewKind, parseDelimitedTable,
   type PreviewKind, type UniversalFilePreviewProps,

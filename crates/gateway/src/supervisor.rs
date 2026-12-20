@@ -425,6 +425,11 @@ impl PluginSupervisor {
                 bad.insert(plugin.id.clone());
                 continue;
             }
+            if let Some(c) = plugin_contributes_for_config(&plugin)
+                && !c.matches_activation("on_startup")
+            {
+                continue;
+            }
             if let Ok(FirstOutcome::Failed | FirstOutcome::NeedsSetup) =
                 self.start(&plugin.id).await
             {
@@ -492,6 +497,43 @@ impl PluginSupervisor {
                 .set_state(id, PluginState::Stopped, None, None, None, None);
         }
         Ok(())
+    }
+
+    /// True if plugin `id` declares no `activation_events` or matches `event`.
+    #[must_use]
+    pub fn should_activate_for(&self, id: &str, event: &str) -> bool {
+        let cfg = self
+            .inner
+            .table
+            .lock_unpoisoned("supervisor table lock")
+            .slots
+            .get(id)
+            .map(|s| s.config.clone());
+        match cfg.and_then(|c| plugin_contributes_for_config(&c)) {
+            Some(c) => c.matches_activation(event),
+            None => true,
+        }
+    }
+
+    /// Plugin ids subscribed to `event` via `[contributes.events].observe`.
+    #[must_use]
+    pub fn observers_for_event(&self, event: &str) -> Vec<String> {
+        let t = self.inner.table.lock_unpoisoned("supervisor table lock");
+        t.order
+            .iter()
+            .filter_map(|id| {
+                let slot = t.slots.get(id)?;
+                if !slot.config.enabled {
+                    return None;
+                }
+                let c = plugin_contributes_for_config(&slot.config)?;
+                c.events
+                    .observe
+                    .iter()
+                    .any(|e| e == event)
+                    .then(|| id.clone())
+            })
+            .collect()
     }
 
     /// Stops then starts a plugin.
@@ -1148,4 +1190,46 @@ async fn graceful_stop(
         .router
         .handle_body_disconnect_async(body_id, "stopped by owner")
         .await;
+}
+
+/// Loads `[contributes]` from a plugin's binary directory when present on disk.
+#[must_use]
+pub fn plugin_contributes_for_config(
+    config: &PluginConfig,
+) -> Option<crate::plugins::PluginContributes> {
+    let BodyTransportConfig::Stdio { command, .. } = &config.transport else {
+        return None;
+    };
+    let dir = std::path::Path::new(command).parent()?;
+    crate::plugins::load_plugin_contributes(dir)
+}
+
+/// Applies a plugin hook decision strictly as a narrowing filter over Guardrails.
+/// Returns `(effective_allowed, hook_ignored)`. A hook returning `allow` when
+/// Guardrails denied is ignored so plugins can never widen permissions.
+#[must_use]
+pub const fn narrow_hook_decision(
+    guardrail_allowed: bool,
+    hook_allowed: Option<bool>,
+) -> (bool, bool) {
+    match (guardrail_allowed, hook_allowed) {
+        (false, Some(true)) => (false, true),
+        (false, _) => (false, false),
+        (true, Some(false)) => (false, false),
+        (true, _) => (true, false),
+    }
+}
+
+#[cfg(test)]
+mod extension_api_tests {
+    use super::*;
+
+    #[test]
+    fn hook_cannot_widen_guardrail_denial() {
+        assert_eq!(narrow_hook_decision(false, Some(true)), (false, true));
+        assert_eq!(narrow_hook_decision(false, Some(false)), (false, false));
+        assert_eq!(narrow_hook_decision(true, Some(false)), (false, false));
+        assert_eq!(narrow_hook_decision(true, Some(true)), (true, false));
+        assert_eq!(narrow_hook_decision(true, None), (true, false));
+    }
 }

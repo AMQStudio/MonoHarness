@@ -1,9 +1,9 @@
-//! Deterministic Cedar `Valve` implementing `monoharness_core::Doors` plus memory-write
+//! Deterministic policy-table `Valve` implementing `monoharness_core::Doors` plus memory-write
 //! enforcement, `PendingApproval` + `H_act`, 3-door taint quarantine, and quiet-hours digests.
 
 use std::collections::{BTreeSet, HashSet};
 
-use cedar_policy::Decision;
+use crate::policy::{Decision, MemoryWritePolicyAttrs, PolicyBundle};
 use monoharness_core::{
     ContextPlan, ContextSlotKind, DoorDecision, Doors, DroppedContextItem, EventRecord, LogSeq,
 };
@@ -20,7 +20,6 @@ use crate::approvals::{
 };
 use crate::config::{ValveConfig, ValveMode, ValveRuleToggle};
 use crate::hooks::{SecondaryDoorHook, WideningOverride, reconcile_first_and_last};
-use crate::policy::{MemoryWritePolicyAttrs, PolicyBundle};
 use crate::quiet_hours::{
     DigestBatch, DigestItem, DigestQueue, ProactiveCapTracker, ProactiveEvaluation,
     evaluate_proactive_notification,
@@ -53,7 +52,7 @@ pub struct Valve {
 }
 
 impl Valve {
-    /// Constructs a `Valve` from a `symcc`-verified [`PolicyBundle`], [`ValveConfig`], and initial [`ValveSnapshot`].
+    /// Constructs a `Valve` from a [`PolicyBundle`], [`ValveConfig`], and initial [`ValveSnapshot`].
     #[must_use]
     pub fn new(bundle: PolicyBundle, config: ValveConfig, snapshot: ValveSnapshot) -> Self {
         Self {
@@ -69,7 +68,7 @@ impl Valve {
         }
     }
 
-    /// Constructs a `Valve` using the compiled-in default Cedar bundle verified via `LocalSolver::cvc5()`.
+    /// Constructs a `Valve` using the compiled-in default policy table.
     pub fn with_default_policies(
         config: ValveConfig,
         snapshot: ValveSnapshot,
@@ -780,11 +779,11 @@ impl Valve {
                 };
                 return (
                     DoorDecision::Refuse {
-                        rule: "valve.inbound.cedar".to_owned(),
+                        rule: "valve.inbound.policy".to_owned(),
                         reason: tag.as_str().to_owned(),
                     },
                     Some(tag),
-                    "valve.inbound.cedar".to_owned(),
+                    "valve.inbound.policy".to_owned(),
                 );
             }
         }
@@ -888,11 +887,11 @@ impl Valve {
             if decision == Decision::Deny {
                 return (
                     DoorDecision::Refuse {
-                        rule: "valve.context.cedar".to_owned(),
+                        rule: "valve.context.policy".to_owned(),
                         reason: ValveReasonTag::Line2ScopeStripped.as_str().to_owned(),
                     },
                     Some(ValveReasonTag::Line2ScopeStripped),
-                    "valve.context.cedar".to_owned(),
+                    "valve.context.policy".to_owned(),
                 );
             }
         }
@@ -1041,11 +1040,11 @@ impl Valve {
                 };
                 return (
                     DoorDecision::Refuse {
-                        rule: "valve.action.cedar".to_owned(),
+                        rule: "valve.action.policy".to_owned(),
                         reason: tag.as_str().to_owned(),
                     },
                     Some(tag),
-                    "valve.action.cedar".to_owned(),
+                    "valve.action.policy".to_owned(),
                 );
             }
         }
@@ -1497,11 +1496,11 @@ impl Valve {
                 };
                 return (
                     DoorDecision::Refuse {
-                        rule: "valve.memory_write.cedar".to_owned(),
+                        rule: "valve.memory_write.policy".to_owned(),
                         reason: tag.as_str().to_owned(),
                     },
                     Some(tag),
-                    "valve.memory_write.cedar".to_owned(),
+                    "valve.memory_write.policy".to_owned(),
                 );
             }
         }
@@ -1869,6 +1868,7 @@ fn infer_capability_flags(cap_id: &str) -> CapabilityFlags {
             || lower.contains("write"),
         pin_static_core: cap_id == "chat.speak",
         gateway_internal: cap_id == "approval.prompt",
+        ..CapabilityFlags::default()
     }
 }
 

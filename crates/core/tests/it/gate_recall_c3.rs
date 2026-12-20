@@ -428,7 +428,7 @@ fn recall_activation_no_vector_long_gap_faded_links_superseded_importance_and_ca
         actor: ActorId::new("per_alice"),
         origin_actor: OriginActor::new(ActorId::new("per_alice")),
         basis: MemoryBasis::Told,
-        taint: Taint::Provisional,
+        taint: Taint::Untrusted,
         audience: aud.clone(),
         attachments: Vec::new(),
         activation: trace_old,

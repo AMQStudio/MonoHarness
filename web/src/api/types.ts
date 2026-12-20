@@ -383,6 +383,9 @@ export interface PluginContribution {
 export interface PluginContributions {
   sidebar_views: PluginContribution[];
   right_panels: PluginContribution[];
+  chat_panels: PluginContribution[];
+  message_parts: PluginContribution[];
+  composer_actions: PluginContribution[];
   status_bar: PluginContribution[];
   settings_sections: PluginContribution[];
   commands: PluginContribution[];
@@ -410,8 +413,26 @@ const asArr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
  * flat contract lives; both the live client and the mock use it.
  */
 export function flattenContributions(r: RawRecord): PluginContributions {
-  const surfaces: ContributionSurface[] = ["sidebar_views", "right_panels", "status_bar", "settings_sections", "commands"];
-  const out: PluginContributions = { sidebar_views: [], right_panels: [], status_bar: [], settings_sections: [], commands: [] };
+  const surfaces: ContributionSurface[] = [
+    "sidebar_views",
+    "right_panels",
+    "chat_panels",
+    "message_parts",
+    "composer_actions",
+    "status_bar",
+    "settings_sections",
+    "commands",
+  ];
+  const out: PluginContributions = {
+    sidebar_views: [],
+    right_panels: [],
+    chat_panels: [],
+    message_parts: [],
+    composer_actions: [],
+    status_bar: [],
+    settings_sections: [],
+    commands: [],
+  };
   const stamp = (surface: ContributionSurface, items: unknown, pluginId: string, pluginName?: string) => {
     for (const c of asArr<RawRecord>(items)) {
       out[surface].push({
@@ -603,6 +624,21 @@ export interface PluginConfigField {
   required?: boolean;
   secret?: boolean;
   options?: string[];
+}
+
+export interface McpServerInfo {
+  id: string;
+  enabled: boolean;
+  connected?: boolean;
+  error?: string | null;
+  tools?: string[];
+  transport: "stdio" | "streamable_http";
+  command?: string | null;
+  args: string[];
+  url?: string | null;
+  env_keys: string[];
+  header_keys: string[];
+  assistant_scope?: string | null;
 }
 
 export interface PluginInfo {

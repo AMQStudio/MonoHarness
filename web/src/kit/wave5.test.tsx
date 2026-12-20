@@ -1,13 +1,13 @@
 import { fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Chat, extractReferencedWorkspaceAssets, friendlyUsageWindowMessage } from "./ChatCanvas";
+import { Chat, friendlyUsageWindowMessage } from "./ChatCanvas";
 import { defaultApiClient } from "./client";
 import { DICTS } from "../i18n";
 import { extractUsageResetLabel, isArtifactPresentation, isKnownEffort, mediaPreviewPath, normalizeMediaPresentation } from "../lib/utils";
 import { selectIsPlaceStreaming, useStore } from "../store";
 import { completedTurn, ev, frames, streamOf } from "../test-utils/turnFrames";
 import { setMonoApiClient, type MonoApiClient } from "./client";
-import type { AttachmentInfo, ToolCallInfo, TurnEnvelope, UiMessage } from "../api/types";
+import type { AttachmentInfo, TurnEnvelope, UiMessage } from "../api/types";
 import { renderWithStore, chatStoreState } from "../test-utils/render";
 
 type AnyEvent = TurnEnvelope;
@@ -139,14 +139,8 @@ describe("Wave 5 #18/#12/N4: one file card, immediate + full-path Preview", () =
       { id: "m2", kind: "document", filename: "anggaran.xlsx", path: "docs-audit3/anggaran.xlsx", presentation: "artifact" },
     ],
   };
-  const xlsxToolCalls: ToolCallInfo[] = [
-    { id: "tc-w", name: "workspace.write_binary", args: { path: "docs-audit3/anggaran.xlsx" }, result: { path: "docs-audit3/anggaran.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size_bytes: 4907 } },
-    { id: "tc-s", name: "chat.send_media", result: { path: "docs-audit3/anggaran.xlsx", filename: "anggaran.xlsx" } },
-  ];
 
-  it("extractReferencedWorkspaceAssets excludes chat.send_media and msg.media files", () => {
-    expect(extractReferencedWorkspaceAssets("", xlsxToolCalls, [], xlsxMessage.media)).toEqual([]);
-    expect(extractReferencedWorkspaceAssets("", [{ id: "t", name: "chat.send_media", result: { path: "docs-audit3/anggaran.xlsx" } }])).toEqual([]);
+  it("normalizes and detects media presentation values", () => {
     expect(normalizeMediaPresentation("artifact")).toBe("artifact");
     expect(normalizeMediaPresentation("other")).toBeUndefined();
     expect(isArtifactPresentation({ presentation: "artifact" })).toBe(true);

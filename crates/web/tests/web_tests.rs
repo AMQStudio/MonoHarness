@@ -315,34 +315,6 @@ async fn attachments_artifacts_providers_and_ops_endpoints() {
         Some("nosniff")
     );
 
-    // Artifacts CRUD + versions (requires a connected Waist-2 workspace body).
-    register_fake_workspace_body(Arc::clone(&env.state.owner));
-    let r = json_req(
-        "POST",
-        "/api/artifacts",
-        &json!({ "title": "Note", "content": "v1", "mime_type": "text/plain" }),
-        &env,
-        true,
-    );
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let art: Value = serde_json::from_str(&body).expect("artifact json");
-    let aid = art["id"].as_str().expect("artifact id").to_owned();
-    let r = json_req(
-        "POST",
-        &format!("/api/artifacts/{aid}/versions"),
-        &json!({ "content": "v2" }),
-        &env,
-        true,
-    );
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains("\"v2\""), "{body}");
-    let r = json_req("GET", "/api/artifacts", &json!({}), &env, false);
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains(&aid), "{body}");
-
     // Providers: ollama is keyless -> no setup needed; secret write never echoes.
     let r = json_req("GET", "/api/setup/status", &json!({}), &env, false);
     let (status, _, body) = call(&env.app, r).await;
@@ -586,7 +558,7 @@ async fn plugin_ui_contributions_assets_traversal_and_invoke() {
     std::fs::write(demo_dir.join("ui").join("index.html"), "<h1>demo ui</h1>").expect("asset");
     std::fs::write(
         demo_dir.join("mono.plugin.toml"),
-        "[[ui.sidebar_views]]\nid = \"chat\"\ntitle = \"Chat\"\nentry = \"index.html\"\n[[ui.commands]]\nid = \"demo.ping\"\ntitle = \"Ping\"\n",
+        "[[contributes.ui.sidebar_views]]\nid = \"chat\"\ntitle = \"Chat\"\nentry = \"index.html\"\n[[contributes.ui.commands]]\nid = \"demo.ping\"\ntitle = \"Ping\"\n",
     )
     .expect("manifest");
     let env = boot_with_config(
@@ -768,10 +740,7 @@ async fn plugins_display_name_icon_url_and_traversal_rejection() {
         .find(|p| p["id"] == "home-guard-prototype")
         .expect("home-guard-prototype");
     assert_eq!(home["display_name"], json!("Home Guard Prototype"));
-    assert_eq!(
-        home["icon_url"],
-        json!("/api/plugins/home-guard-prototype/icon")
-    );
+    assert_eq!(home["icon_url"], Value::Null);
 
     let evil = plugins
         .iter()
@@ -850,9 +819,8 @@ async fn plugins_display_name_icon_url_and_traversal_rejection() {
         &env,
         false,
     );
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains("<svg"), "{body}");
+    let (status, _, _) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     let r = json_req(
         "GET",
@@ -1298,142 +1266,10 @@ fn register_fake_workspace_body(owner: Arc<GatewayOwner>) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn workspace_artifacts_fail_closed_and_waist2_proxy_roundtrip() {
+async fn generic_plugin_ui_invoke_calls_live_waist2_capability() {
     let env = boot().await;
-    let legacy_path = env.dir.path().join("web_artifacts.json");
-
-    // 1. Disconnected (fail-closed): GET returns workspace_plugin_enabled=false & empty list.
-    let r = json_req("GET", "/api/artifacts", &json!({}), &env, false);
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let v: Value = serde_json::from_str(&body).expect("list json");
-    assert_eq!(v["workspace_plugin_enabled"], json!(false), "{body}");
-    assert_eq!(v["surface"], json!("workspace"), "{body}");
-    assert_eq!(v["artifacts"], json!([]), "{body}");
-
-    // POST / GET /{id} / POST /{id}/versions all fail closed with 503 workspace_plugin_unavailable.
-    let r = json_req(
-        "POST",
-        "/api/artifacts",
-        &json!({ "title": "Fail", "content": "x" }),
-        &env,
-        true,
-    );
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert!(body.contains("workspace_plugin_unavailable"), "{body}");
-
-    let r = json_req("GET", "/api/artifacts/art_missing", &json!({}), &env, false);
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert!(body.contains("workspace_plugin_unavailable"), "{body}");
-
-    let r = json_req(
-        "POST",
-        "/api/artifacts/art_missing/versions",
-        &json!({ "content": "v2" }),
-        &env,
-        true,
-    );
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert!(body.contains("workspace_plugin_unavailable"), "{body}");
-    assert!(
-        !legacy_path.exists(),
-        "fail-closed routes must never create web_artifacts.json"
-    );
-
-    // 2. Connect a real Waist-2 workspace body advertising artifact.* capabilities.
     register_fake_workspace_body(Arc::clone(&env.state.owner));
     assert!(env.state.owner.has_live_capability("artifact.list", None));
-
-    // POST -> 201 Created
-    let r = json_req(
-        "POST",
-        "/api/artifacts",
-        &json!({ "title": "Spec", "kind": "markdown", "content": "v1", "mime_type": "text/markdown" }),
-        &env,
-        true,
-    );
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let created: Value = serde_json::from_str(&body).expect("created json");
-    let aid = created["id"].as_str().expect("id").to_owned();
-    assert_eq!(created["current_version"], json!(1), "{body}");
-
-    // GET list -> 200 OK with workspace_plugin_enabled=true and created artifact.
-    let r = json_req("GET", "/api/artifacts", &json!({}), &env, false);
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let list_v: Value = serde_json::from_str(&body).expect("list json");
-    assert_eq!(list_v["workspace_plugin_enabled"], json!(true), "{body}");
-    assert_eq!(list_v["artifacts"].as_array().unwrap().len(), 1, "{body}");
-    assert_eq!(list_v["artifacts"][0]["id"], json!(aid), "{body}");
-
-    // GET /{id} -> 200 OK
-    let r = json_req(
-        "GET",
-        &format!("/api/artifacts/{aid}"),
-        &json!({}),
-        &env,
-        false,
-    );
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let fetched: Value = serde_json::from_str(&body).expect("get json");
-    assert_eq!(fetched["id"], json!(aid), "{body}");
-
-    // POST /{id}/versions -> 200 OK, v2
-    let r = json_req(
-        "POST",
-        &format!("/api/artifacts/{aid}/versions"),
-        &json!({ "content": "v2" }),
-        &env,
-        true,
-    );
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let rev: Value = serde_json::from_str(&body).expect("version json");
-    assert_eq!(rev["current_version"], json!(2), "{body}");
-    assert_eq!(rev["content"], json!("v2"), "{body}");
-
-    // Error mappings: ERR_NOT_FOUND -> 404, ERR_QUOTA_EXCEEDED -> 507, ERR_FILE_TOO_LARGE -> 413, ERR_PATH_OUTSIDE_SANDBOX -> 400.
-    let r = json_req("GET", "/api/artifacts/no_such_id", &json!({}), &env, false);
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-
-    let r = json_req(
-        "POST",
-        "/api/artifacts",
-        &json!({ "title": "Quota", "content": "__QUOTA__" }),
-        &env,
-        true,
-    );
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{body}");
-    assert!(body.contains("quota_exceeded"), "{body}");
-
-    let r = json_req(
-        "POST",
-        "/api/artifacts",
-        &json!({ "title": "Huge", "content": "__TOO_LARGE__" }),
-        &env,
-        true,
-    );
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
-    assert!(body.contains("file_too_large"), "{body}");
-
-    let r = json_req(
-        "POST",
-        "/api/artifacts",
-        &json!({ "title": "../escape", "content": "bad" }),
-        &env,
-        true,
-    );
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("path_outside_sandbox"), "{body}");
 
     // Generic plugin UI invoke falls back to live Waist-2 capability invocation
     // without requiring a slash-command wrapper.
@@ -1448,34 +1284,14 @@ async fn workspace_artifacts_fail_closed_and_waist2_proxy_roundtrip() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let inv: Value = serde_json::from_str(&body).expect("invoke json");
     assert_eq!(inv["ok"], json!(true), "{body}");
-    assert_eq!(inv["result"]["count"], json!(1), "{body}");
+    assert_eq!(inv["result"]["count"], json!(0), "{body}");
 
-    assert!(
-        !legacy_path.exists(),
-        "workspace proxy must never fall back to web_artifacts.json"
-    );
     drop(env.rt);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn large_non_pdf_upload_workspace_staging_and_artifact_patch_delete_roundtrip() {
+async fn large_non_pdf_upload_workspace_staging_roundtrip() {
     let env = boot().await;
-    let legacy_path = env.dir.path().join("web_artifacts.json");
-
-    // PATCH & DELETE artifacts fail closed when workspace body is offline.
-    let r = json_req(
-        "PATCH",
-        "/api/artifacts/art_1",
-        &json!({ "title": "Offline" }),
-        &env,
-        true,
-    );
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-
-    let r = json_req("DELETE", "/api/artifacts/art_1", &json!({}), &env, true);
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
 
     // 900 KiB PPTX upload (> 256 KiB inline cap, < 50 MiB upload limit) succeeds via staged blob.
     let boundary = "XLARGEPPTX";
@@ -1507,48 +1323,7 @@ async fn large_non_pdf_upload_workspace_staging_and_artifact_patch_delete_roundt
     let handle = up["handle"].as_str().expect("handle").to_owned();
     assert_eq!(up["size_bytes"], json!(900 * 1024), "{body}");
 
-    // Connect Waist-2 fake workspace body with rename/pin/delete/stage_blob.
     register_fake_workspace_body(Arc::clone(&env.state.owner));
-
-    // Create + PATCH (rename & pin) + DELETE artifact roundtrip.
-    let r = json_req(
-        "POST",
-        "/api/artifacts",
-        &json!({ "title": "Draft Doc", "content": "hello", "pinned": false, "origin": "manual" }),
-        &env,
-        true,
-    );
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let created: Value = serde_json::from_str(&body).expect("created json");
-    let aid = created["id"].as_str().expect("aid").to_owned();
-
-    let r = json_req(
-        "PATCH",
-        &format!("/api/artifacts/{aid}"),
-        &json!({ "title": "Pinned Final", "pinned": true }),
-        &env,
-        true,
-    );
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let patched: Value = serde_json::from_str(&body).expect("patched");
-    assert_eq!(
-        patched["artifact"]["title"],
-        json!("Pinned Final"),
-        "{body}"
-    );
-    assert_eq!(patched["artifact"]["pinned"], json!(true), "{body}");
-
-    let r = json_req(
-        "DELETE",
-        &format!("/api/artifacts/{aid}"),
-        &json!({}),
-        &env,
-        true,
-    );
-    let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
 
     // Sending chat with non-PDF handle auto-titles session and stages file cleanly.
     let r = json_req(
@@ -1564,7 +1339,6 @@ async fn large_non_pdf_upload_workspace_staging_and_artifact_patch_delete_roundt
     assert!(body.contains("Analyze this deck"), "{body}");
     assert!(terminal_status(&body).is_some(), "{body}");
 
-    assert!(!legacy_path.exists());
     drop(env.rt);
 }
 
@@ -1976,103 +1750,6 @@ command = "/bin/false"
     let guide_text = monoharness_reason::render_self_guide(&self_snap, None);
     assert!(guide_text.contains("App Mono"), "{guide_text}");
     assert!(!guide_text.contains("WebUI"), "{guide_text}");
-
-    drop(env.rt);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn workspace_file_endpoint_supports_range_streaming_and_download() {
-    let env = boot().await;
-    register_fake_workspace_body(Arc::clone(&env.state.owner));
-
-    // 1. Full response -> 200 OK with inline disposition and Accept-Ranges: bytes
-    let r = json_req(
-        "GET",
-        "/api/workspace/file?path=videos%2Fdemo.mp4",
-        &json!({}),
-        &env,
-        false,
-    );
-    let (status, headers, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, "0123456789abcdef0123456789abcdef");
-    assert_eq!(
-        headers.get("content-type").and_then(|v| v.to_str().ok()),
-        Some("video/mp4")
-    );
-    assert_eq!(
-        headers.get("accept-ranges").and_then(|v| v.to_str().ok()),
-        Some("bytes")
-    );
-    assert_eq!(
-        headers
-            .get("content-disposition")
-            .and_then(|v| v.to_str().ok()),
-        Some("inline; filename=\"demo.mp4\"")
-    );
-
-    // 2. Single byte range -> 206 Partial Content
-    let mut r = json_req(
-        "GET",
-        "/api/workspace/file?path=videos%2Fdemo.mp4",
-        &json!({}),
-        &env,
-        false,
-    );
-    r.headers_mut()
-        .insert("range", "bytes=0-15".parse().expect("range header"));
-    let (status, headers, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::PARTIAL_CONTENT, "{body}");
-    assert_eq!(body, "0123456789abcdef");
-    assert_eq!(
-        headers.get("content-range").and_then(|v| v.to_str().ok()),
-        Some("bytes 0-15/32")
-    );
-
-    // 3. Invalid range -> 416 Range Not Satisfiable
-    let mut r = json_req(
-        "GET",
-        "/api/workspace/file?path=videos%2Fdemo.mp4",
-        &json!({}),
-        &env,
-        false,
-    );
-    r.headers_mut()
-        .insert("range", "bytes=999-1200".parse().expect("range header"));
-    let (status, headers, _) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
-    assert_eq!(
-        headers.get("content-range").and_then(|v| v.to_str().ok()),
-        Some("bytes */32")
-    );
-
-    // 4. download=1 -> Content-Disposition: attachment
-    let r = json_req(
-        "GET",
-        "/api/workspace/file?path=videos%2Fdemo.mp4&download=1",
-        &json!({}),
-        &env,
-        false,
-    );
-    let (status, headers, _) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        headers
-            .get("content-disposition")
-            .and_then(|v| v.to_str().ok()),
-        Some("attachment; filename=\"demo.mp4\"")
-    );
-
-    // 5. Missing file -> 404
-    let r = json_req(
-        "GET",
-        "/api/workspace/file?path=missing.bin",
-        &json!({}),
-        &env,
-        false,
-    );
-    let (status, _, _) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
 
     drop(env.rt);
 }
@@ -2973,119 +2650,6 @@ async fn served_uploads_and_workspace_files_are_sandboxed() {
     let (status, headers, _) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(csp_of(&headers).as_deref(), Some("sandbox"), "uploaded SVG");
-
-    register_fake_workspace_body(Arc::clone(&env.state.owner));
-    let r = json_req(
-        "GET",
-        "/api/workspace/file?path=videos%2Fdemo.mp4",
-        &json!({}),
-        &env,
-        false,
-    );
-    let (status, headers, _) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        csp_of(&headers).as_deref(),
-        Some("sandbox"),
-        "workspace file"
-    );
-    drop(env.rt);
-}
-
-/// Audit S5: a file the model sends with `chat.send_media` is shown in the chat, but is never
-/// written to the workspace artifacts behind the action door (no event, no receipt).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sent_media_is_not_saved_as_an_artifact_outside_the_action_door() {
-    use monoharness_protocol::{BlobPutParams, OpaquePayload, Waist2Headers};
-
-    let place = "web:soul";
-    let media = json!({
-        "attachments": [{ "kind": "document", "path": "exports/report.pdf", "presentation": "artifact" }]
-    })
-    .to_string();
-    let send = json!({"acts":[{"act":"act","capability_id":"chat.send_media","places":[place],"people":[],"motivation":4,"confidence_0_20":15,"used_ids":[],"payload":media}]}).to_string();
-    let speak = json!({"acts":[{"act":"act","capability_id":"chat.speak","places":[place],"people":[],"motivation":4,"confidence_0_20":15,"used_ids":[],"payload":"Here is the report."}]}).to_string();
-    let provider = Arc::new(monoharness_reason::ScriptedModelProvider::from_replies([
-        monoharness_reason::ScriptedReply::text(send),
-        monoharness_reason::ScriptedReply::text(speak),
-    ]));
-    let base = serve_fake();
-    let toml_text = ollama_config(&base, "[valve]\npending_approval = false\n");
-    let dir = tempfile::Builder::new()
-        .prefix("web-s5-")
-        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
-        .expect("tempdir");
-    let cfg: GatewayConfig =
-        parse_config_str(&toml_text, Path::new("monoharness.toml"), Path::new("."))
-            .expect("parse config");
-    let env = common::finish_boot(cfg, dir, Some(provider)).await;
-    common_register_fake_workspace_body(
-        Arc::clone(&env.state.owner),
-        &["artifact.list", "artifact.write", "workspace.export_blob"],
-    );
-    let bytes = b"%PDF-1.4 report".to_vec();
-    let staged = env
-        .state
-        .owner
-        .handle()
-        .attachment_store_for_root(&env.state.data_dir)
-        .expect("the gateway owns the attachment store")
-        .lock()
-        .unwrap()
-        .put_staged_blob(
-            Some("web"),
-            BlobPutParams {
-                headers: Waist2Headers::new("s5-test"),
-                sha256: monoharness_gateway::sha256_hex(&bytes),
-                byte_len: bytes.len() as u64,
-                inline_bytes: Some(OpaquePayload::from_bytes(bytes)),
-            },
-            env.state.owner.handle().clock().now(),
-        )
-        .expect("stage export");
-    common::stage_workspace_export("exports/report.pdf", &staged.blob_ref);
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !env
-            .state
-            .owner
-            .has_live_capability("workspace.export_blob", None)
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("workspace body must come up");
-
-    let req = json_req(
-        "POST",
-        "/api/sessions/web%3Asoul/chat",
-        &json!({ "text": "send me the report" }),
-        &env,
-        true,
-    );
-    let (status, _, body) = call(&env.app, req).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        body.contains("report.pdf"),
-        "the media card must reach the chat: {body}"
-    );
-
-    // The old auto-registration wrote the artifact on a spawned task; give it time to show.
-    for _ in 0..30 {
-        let (status, _, list) = call(
-            &env.app,
-            json_req("GET", "/api/artifacts", &json!({}), &env, false),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{list}");
-        let v: Value = serde_json::from_str(&list).expect("list json");
-        assert_eq!(
-            v["artifacts"],
-            json!([]),
-            "sent media must not become an artifact: {list}"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
     drop(env.rt);
 }
 

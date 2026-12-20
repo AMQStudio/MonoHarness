@@ -95,7 +95,6 @@ pub fn canonical_h_act_details(
 fn taint_label(taint: Taint) -> &'static str {
     match taint {
         Taint::Trusted => "trusted",
-        Taint::Provisional => "provisional",
         Taint::Untrusted => "untrusted",
     }
 }

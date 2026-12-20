@@ -79,11 +79,11 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
             "plugin",
             "install",
             "telegram",
-            "workspace",
+            "whatsapp",
             "--no-download",
         ])
         .output()
-        .expect("run plugin install telegram workspace");
+        .expect("run plugin install telegram whatsapp");
     assert!(
         install_builtins.status.success(),
         "stderr={}",
@@ -133,10 +133,6 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
     let tg = find_cfg("telegram");
     assert_eq!(tg["kind"], "adapter");
     assert_eq!(tg["enabled"], true);
-    assert_eq!(
-        tg["args"],
-        serde_json::json!(["--token-env", "TELEGRAM_BOT_TOKEN"])
-    );
     assert!(
         tg["command"]
             .as_str()
@@ -145,29 +141,25 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
         tg["command"]
     );
 
-    let ws = find_cfg("workspace");
-    assert_eq!(ws["kind"], "capability");
-    assert_eq!(ws["optional_dependencies"], serde_json::json!(["rbac"]));
+    let wa = find_cfg("whatsapp");
+    assert_eq!(wa["kind"], "adapter");
+    assert_eq!(wa["enabled"], true);
+    assert!(
+        wa["command"]
+            .as_str()
+            .is_some_and(|c| c.contains("body-whatsapp")),
+        "expected body-whatsapp command, got {:?}",
+        wa["command"]
+    );
 
     let catalog = list_json["catalog"].as_array().expect("catalog array");
     let catalog_ids: std::collections::BTreeSet<&str> =
         catalog.iter().filter_map(|c| c["id"].as_str()).collect();
-    let expected_catalog_ids: std::collections::BTreeSet<&str> = [
-        "telegram",
-        "whatsapp",
-        "web-search",
-        "workspace",
-        "mcp-bridge",
-        "a2a-bridge",
-        "ros2-bridge",
-        "voice",
-        "sim-actuator",
-    ]
-    .into_iter()
-    .collect();
+    let expected_catalog_ids: std::collections::BTreeSet<&str> =
+        ["telegram", "whatsapp"].into_iter().collect();
     assert_eq!(
         catalog_ids, expected_catalog_ids,
-        "catalog must list exactly the current built-in preset ids (cli retired)"
+        "catalog must list the official data catalog preset ids"
     );
     assert!(!catalog.iter().any(|c| c["id"] == "soul-tuning"));
     let tg_cat = catalog.iter().find(|c| c["id"] == "telegram").unwrap();
@@ -240,7 +232,7 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
     assert!(final_raw.contains("# Soul configuration"));
     assert!(!final_raw.contains("[plugins.custom-tool]"));
     assert!(final_raw.contains("[plugins.telegram]"));
-    assert!(final_raw.contains("[plugins.workspace]"));
+    assert!(final_raw.contains("[plugins.whatsapp]"));
 
     // 6. Verify missing plugin errors cleanly on enable/disable/remove and unknown install.
     for args in [
@@ -270,11 +262,11 @@ fn cli_plugin_install_bootstraps_default_config_when_missing() {
             cfg_path.to_str().unwrap(),
             "plugin",
             "install",
-            "web-search",
+            "telegram",
             "--no-download",
         ])
         .output()
-        .expect("install web-search into missing config");
+        .expect("install telegram into missing config");
 
     assert!(
         out.status.success(),
@@ -284,8 +276,8 @@ fn cli_plugin_install_bootstraps_default_config_when_missing() {
     assert!(cfg_path.is_file());
     let raw = fs::read_to_string(&cfg_path).expect("read bootstrapped config");
     assert!(raw.contains("version = 1"));
-    assert!(raw.contains("[plugins.web-search]"));
-    assert!(raw.contains("kind = \"capability\""));
+    assert!(raw.contains("[plugins.telegram]"));
+    assert!(raw.contains("kind = \"adapter\""));
 }
 
 #[test]

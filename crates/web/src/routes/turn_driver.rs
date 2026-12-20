@@ -340,7 +340,7 @@ impl TurnDriver {
         }
         self.final_spoken = false;
         // Synchronous actions can finish without a separate asynchronous receipt.
-        if cap != "artifact.read" {
+        if cap != "receipt.read" {
             self.pending_tool_ids.insert(aid.to_owned());
         }
         let args = ev.get("payload").cloned().map(decode_payload_value);
@@ -442,11 +442,13 @@ impl TurnDriver {
         if cap == "chat.send_media" {
             self.media(&data);
         }
-        if cap == "artifact.write"
-            && let Some(id) = data["id"].as_str().filter(|s| !s.is_empty())
+        if let Some(part_type) = data["part_type"]
+            .as_str()
+            .filter(|s| s.starts_with("plugin:"))
         {
+            let id = data["id"].as_str().filter(|s| !s.is_empty()).unwrap_or(aid);
             self.part(
-                format!("artifact:{id}"),
+                format!("{part_type}:{id}"),
                 PartStatus::Done,
                 artifact_part_body(id, &data),
             );

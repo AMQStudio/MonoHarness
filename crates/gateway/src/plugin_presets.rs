@@ -45,198 +45,60 @@ pub struct PluginPreset {
     pub build_hint: String,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct BuiltinPluginSpec {
-    id: &'static str,
-    display_name: &'static str,
-    description: &'static str,
-    kind: PluginKind,
-    tier: PluginTier,
-    binary: &'static str,
-    default_args: &'static [&'static str],
-    dependencies: &'static [&'static str],
-    optional_dependencies: &'static [&'static str],
-    secret_hints: &'static [&'static str],
-    needs_pairing: bool,
-    build_hint: &'static str,
+fn catalog_presets() -> &'static [PluginPreset] {
+    static PRESETS: std::sync::OnceLock<Vec<PluginPreset>> = std::sync::OnceLock::new();
+    PRESETS.get_or_init(|| {
+        let Ok(catalog) =
+            crate::marketplace::OfficialCatalog::parse(crate::marketplace::OFFICIAL_CATALOG_JSON)
+        else {
+            return Vec::new();
+        };
+        catalog
+            .entries
+            .into_iter()
+            .map(|e| {
+                let build_hint = e.release_repo.as_deref().map_or_else(
+                    || format!("install plugin '{}' from marketplace", e.id),
+                    |repo| format!("install from {repo}"),
+                );
+                PluginPreset {
+                    id: e.id,
+                    display_name: e.display_name,
+                    description: e.description,
+                    kind: e.kind,
+                    tier: e.tier,
+                    binary: e.binary,
+                    default_args: Vec::new(),
+                    dependencies: Vec::new(),
+                    optional_dependencies: Vec::new(),
+                    secret_hints: e.requested_access.secrets,
+                    needs_pairing: e.requested_access.pairing_required,
+                    build_hint,
+                }
+            })
+            .collect()
+    })
 }
 
-const BUILTIN_PLUGIN_SPECS: &[BuiltinPluginSpec] = &[
-    BuiltinPluginSpec {
-        id: "telegram",
-        display_name: "Telegram",
-        description: "Telegram Bot API adapter for private chats and groups.",
-        kind: PluginKind::Adapter,
-        tier: PluginTier::Production,
-        binary: "body-telegram",
-        default_args: &["--token-env", "TELEGRAM_BOT_TOKEN"],
-        dependencies: &[],
-        optional_dependencies: &[],
-        secret_hints: &["TELEGRAM_BOT_TOKEN"],
-        needs_pairing: false,
-        build_hint: "cargo build --release in sibling mono-telegram repo",
-    },
-    BuiltinPluginSpec {
-        id: "whatsapp",
-        display_name: "WhatsApp",
-        description: "WhatsApp Web multi-device adapter with QR/phone pairing.",
-        kind: PluginKind::Adapter,
-        tier: PluginTier::Production,
-        binary: "body-whatsapp",
-        default_args: &["--live"],
-        dependencies: &[],
-        optional_dependencies: &[],
-        secret_hints: &[],
-        needs_pairing: true,
-        build_hint: "cargo build --release in sibling mono-whatsapp repo",
-    },
-    BuiltinPluginSpec {
-        id: "web-search",
-        display_name: "Web Search",
-        description: "Web search and page fetch capability (SearXNG, Tavily, Brave, DuckDuckGo).",
-        kind: PluginKind::Capability,
-        tier: PluginTier::Production,
-        binary: "plugin-web-search",
-        default_args: &[],
-        dependencies: &[],
-        optional_dependencies: &[],
-        secret_hints: &["TAVILY_API_KEY", "BRAVE_API_KEY"],
-        needs_pairing: false,
-        build_hint: "cargo build --release in sibling mono-web-search repo",
-    },
-    BuiltinPluginSpec {
-        id: "workspace",
-        display_name: "Workspace",
-        description: "Sandboxed local file read/write and workspace tool capability.",
-        kind: PluginKind::Capability,
-        tier: PluginTier::Production,
-        binary: "plugin-workspace",
-        default_args: &[],
-        dependencies: &[],
-        optional_dependencies: &["rbac"],
-        secret_hints: &[],
-        needs_pairing: false,
-        build_hint: "cargo build --release in sibling mono-workspace repo",
-    },
-    BuiltinPluginSpec {
-        id: "mcp-bridge",
-        display_name: "MCP Bridge",
-        description: "Bridges external Model Context Protocol (MCP) tool servers as capabilities.",
-        kind: PluginKind::Capability,
-        tier: PluginTier::Production,
-        binary: "body-mcp-bridge",
-        default_args: &[],
-        dependencies: &[],
-        optional_dependencies: &[],
-        secret_hints: &[],
-        needs_pairing: false,
-        build_hint: "cargo build --release in sibling mono-mcp-bridge repo",
-    },
-    BuiltinPluginSpec {
-        id: "a2a-bridge",
-        display_name: "A2A Bridge",
-        description: "Experimental Agent-to-Agent (A2A) federation capability bridge.",
-        kind: PluginKind::Capability,
-        tier: PluginTier::Experimental,
-        binary: "plugin-a2a-bridge",
-        default_args: &[],
-        dependencies: &[],
-        optional_dependencies: &[],
-        secret_hints: &[],
-        needs_pairing: false,
-        build_hint: "cargo build --release in sibling mono-a2a-bridge repo (mock: --mock-in-memory)",
-    },
-    BuiltinPluginSpec {
-        id: "ros2-bridge",
-        display_name: "ROS2 Bridge",
-        description: "Experimental ROS 2 robotics sensor/actuator adapter bridge.",
-        kind: PluginKind::Adapter,
-        tier: PluginTier::Experimental,
-        binary: "plugin-ros2-bridge",
-        default_args: &[],
-        dependencies: &[],
-        optional_dependencies: &[],
-        secret_hints: &[],
-        needs_pairing: false,
-        build_hint: "cargo build --release in sibling mono-ros2-bridge repo (mock: --mock-in-memory)",
-    },
-    BuiltinPluginSpec {
-        id: "voice",
-        display_name: "Voice",
-        description: "Experimental voice input/output adapter.",
-        kind: PluginKind::Adapter,
-        tier: PluginTier::Experimental,
-        binary: "body-voice",
-        default_args: &[],
-        dependencies: &[],
-        optional_dependencies: &[],
-        secret_hints: &[],
-        needs_pairing: false,
-        build_hint: "cargo build --release in sibling mono-voice repo",
-    },
-    BuiltinPluginSpec {
-        id: "sim-actuator",
-        display_name: "Sim Actuator",
-        description: "Experimental simulated actuator adapter for hardware testing.",
-        kind: PluginKind::Adapter,
-        tier: PluginTier::Experimental,
-        binary: "body-sim-actuator",
-        default_args: &[],
-        dependencies: &[],
-        optional_dependencies: &[],
-        secret_hints: &[],
-        needs_pairing: false,
-        build_hint: "cargo build --release in sibling mono-sim-actuator repo",
-    },
-];
-
-impl BuiltinPluginSpec {
-    fn to_preset(self) -> PluginPreset {
-        PluginPreset {
-            id: self.id.to_owned(),
-            display_name: self.display_name.to_owned(),
-            description: self.description.to_owned(),
-            kind: self.kind,
-            tier: self.tier,
-            binary: self.binary.to_owned(),
-            default_args: self.default_args.iter().map(|s| (*s).to_owned()).collect(),
-            dependencies: self.dependencies.iter().map(|s| (*s).to_owned()).collect(),
-            optional_dependencies: self
-                .optional_dependencies
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect(),
-            secret_hints: self.secret_hints.iter().map(|s| (*s).to_owned()).collect(),
-            needs_pairing: self.needs_pairing,
-            build_hint: self.build_hint.to_owned(),
-        }
-    }
-}
-
-/// Returns all built-in plugin presets in canonical display order (Production first, then Experimental).
+/// Returns all official plugin presets read from the embedded data catalog.
 #[must_use]
 pub fn all_plugin_presets() -> Vec<PluginPreset> {
-    BUILTIN_PLUGIN_SPECS
-        .iter()
-        .copied()
-        .map(BuiltinPluginSpec::to_preset)
-        .collect()
+    catalog_presets().to_vec()
 }
 
-/// Looks up a built-in plugin preset by canonical `id`.
+/// Looks up an official plugin preset by canonical `id`.
 #[must_use]
 pub fn find_plugin_preset(id: &str) -> Option<PluginPreset> {
-    BUILTIN_PLUGIN_SPECS
-        .iter()
-        .find(|spec| spec.id == id)
-        .copied()
-        .map(BuiltinPluginSpec::to_preset)
+    catalog_presets().iter().find(|spec| spec.id == id).cloned()
 }
 
-/// Returns all known built-in plugin preset IDs in canonical order.
+/// Returns all known official plugin preset IDs in catalog order.
 #[must_use]
 pub fn known_plugin_preset_ids() -> Vec<&'static str> {
-    BUILTIN_PLUGIN_SPECS.iter().map(|spec| spec.id).collect()
+    catalog_presets()
+        .iter()
+        .map(|spec| spec.id.as_str())
+        .collect()
 }
 
 fn exe_filename(bin_name: &str) -> String {
@@ -386,10 +248,14 @@ mod tests {
     #[test]
     fn registry_contains_all_expected_production_and_experimental_presets() {
         let presets = all_plugin_presets();
-        assert_eq!(presets.len(), 9);
+        assert!(!presets.is_empty(), "catalog must contain official presets");
 
         let ids: BTreeSet<&str> = presets.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids.len(), presets.len(), "preset IDs must be unique");
+        assert!(
+            !ids.contains("mcp-bridge"),
+            "removed mcp-bridge plugin preset must not appear (MCP servers use [mcp_servers.*])"
+        );
         assert!(
             !ids.contains("soul-tuning"),
             "removed soul-tuning plugin must not appear in presets"
@@ -400,32 +266,15 @@ mod tests {
         );
         assert!(
             !ids.contains("pdf-reader"),
-            "merged pdf-reader capability must not appear as its own preset (workspace serves it)"
+            "merged pdf-reader capability must not appear as its own preset"
         );
 
-        let expected_production = [
-            "telegram",
-            "whatsapp",
-            "web-search",
-            "workspace",
-            "mcp-bridge",
-        ];
-        for id in expected_production {
-            let p = find_plugin_preset(id).unwrap_or_else(|| panic!("missing preset '{id}'"));
-            assert_eq!(p.tier, PluginTier::Production, "'{id}' must be Production");
-            assert!(!p.display_name.is_empty());
-            assert!(!p.description.is_empty());
-            assert!(!p.binary.is_empty());
-            assert!(!p.build_hint.is_empty());
-        }
-
-        let expected_experimental = ["a2a-bridge", "ros2-bridge", "voice", "sim-actuator"];
-        for id in expected_experimental {
-            let p = find_plugin_preset(id).unwrap_or_else(|| panic!("missing preset '{id}'"));
+        for p in &presets {
             assert_eq!(
                 p.tier,
-                PluginTier::Experimental,
-                "'{id}' must be Experimental"
+                PluginTier::Production,
+                "'{}' must be Production",
+                p.id
             );
             assert!(!p.display_name.is_empty());
             assert!(!p.description.is_empty());
@@ -439,18 +288,12 @@ mod tests {
         let tg = find_plugin_preset("telegram").expect("telegram");
         assert_eq!(tg.kind, PluginKind::Adapter);
         assert_eq!(tg.binary, "body-telegram");
-        assert_eq!(tg.default_args, vec!["--token-env", "TELEGRAM_BOT_TOKEN"]);
         assert_eq!(tg.secret_hints, vec!["TELEGRAM_BOT_TOKEN"]);
         assert!(!tg.needs_pairing);
 
         let wa = find_plugin_preset("whatsapp").expect("whatsapp");
         assert_eq!(wa.kind, PluginKind::Adapter);
-        assert_eq!(wa.default_args, vec!["--live"]);
         assert!(wa.needs_pairing);
-
-        let ws = find_plugin_preset("workspace").expect("workspace");
-        assert_eq!(ws.kind, PluginKind::Capability);
-        assert_eq!(ws.optional_dependencies, vec!["rbac"]);
 
         let presets = all_plugin_presets();
         let json = serde_json::to_string(&presets).expect("serialize presets");
