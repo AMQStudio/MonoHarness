@@ -51,20 +51,47 @@ pub struct PendingSleepRun {
     pub tokens_used: u64,
 }
 
-/// Evaluates whether snapshot-isolated sleep consolidation should trigger (`>= sleep_min_episodes` AND `idle >= sleep_idle_ms`).
+/// Minimum elapsed time since last sleep before the 03:00 local night fallback fires (24 h).
+pub const NIGHT_FALLBACK_INTERVAL_MS: u64 = 86_400_000;
+/// Local hour (0..=23) for the night fallback sleep consolidation window.
+pub const NIGHT_FALLBACK_HOUR: u32 = 3;
+/// Automatic daily cost cap (USD) for sleep consolidation runs.
+pub const DEFAULT_SLEEP_DAILY_COST_CAP_USD: f64 = 0.25;
+
+/// Returns `true` when a soul has pending episodes, has not slept in 24 h, and is in the 03:00 local hour.
+#[must_use]
+pub fn is_night_fallback_due(
+    unconsolidated_count: usize,
+    last_sleep_ms: Option<Time>,
+    now_ms: Time,
+    local_hour: Option<u32>,
+) -> bool {
+    unconsolidated_count > 0
+        && local_hour == Some(NIGHT_FALLBACK_HOUR)
+        && last_sleep_ms
+            .is_none_or(|last| now_ms.saturating_sub_ms(last) >= NIGHT_FALLBACK_INTERVAL_MS)
+}
+
+/// Evaluates whether snapshot-isolated sleep consolidation should trigger via idle
+/// (`>= sleep_min_episodes` AND `idle >= sleep_idle_ms`) or 03:00 local night fallback
+/// when `local_hour` (in the soul's IANA timezone) is provided.
 #[must_use]
 pub fn evaluate_sleep_trigger(
     unconsolidated_count: usize,
     last_activity_ms: Option<Time>,
-    _last_sleep_ms: Option<Time>,
+    last_sleep_ms: Option<Time>,
     now_ms: Time,
+    local_hour: Option<u32>,
     config: &CoreConfig,
 ) -> SleepTriggerStatus {
     let idle_elapsed_ms = last_activity_ms.map_or(0, |last| now_ms.saturating_sub_ms(last));
     let effective_t_idle_ms = config.sleep_idle_ms;
-    let should_trigger = unconsolidated_count >= config.sleep_min_episodes
+    let idle_due = unconsolidated_count >= config.sleep_min_episodes
         && last_activity_ms.is_some()
         && idle_elapsed_ms >= effective_t_idle_ms;
+    let night_due = is_night_fallback_due(unconsolidated_count, last_sleep_ms, now_ms, local_hour);
+    let should_trigger =
+        config.sleep_enabled && unconsolidated_count > 0 && (idle_due || night_due);
 
     SleepTriggerStatus {
         should_trigger,
@@ -98,4 +125,47 @@ pub fn remaining_unconsolidated_episodes(
         .copied()
         .filter(|id| !completed.contains(id))
         .collect()
+}
+
+#[cfg(test)]
+mod sleep_schedule_tests {
+    use super::*;
+
+    #[test]
+    fn night_fallback_requires_pending_episodes_24h_gap_local_03_and_sleep_enabled() {
+        let cfg = CoreConfig::default();
+        let now = Time::from_millis(2 * NIGHT_FALLBACK_INTERVAL_MS);
+        let old = Time::from_millis(NIGHT_FALLBACK_INTERVAL_MS);
+        let recent = Time::from_millis(2 * NIGHT_FALLBACK_INTERVAL_MS - 1_000);
+        assert!(evaluate_sleep_trigger(1, None, Some(old), now, Some(3), &cfg).should_trigger);
+        assert!(!evaluate_sleep_trigger(1, None, Some(old), now, Some(2), &cfg).should_trigger);
+        assert!(!evaluate_sleep_trigger(1, None, Some(old), now, None, &cfg).should_trigger);
+        assert!(!evaluate_sleep_trigger(1, None, Some(recent), now, Some(3), &cfg).should_trigger);
+        assert!(!evaluate_sleep_trigger(0, None, Some(old), now, Some(3), &cfg).should_trigger);
+        let mut off = cfg;
+        off.sleep_enabled = false;
+        assert!(
+            !evaluate_sleep_trigger(4, Some(Time::from_millis(0)), Some(old), now, Some(3), &off)
+                .should_trigger
+        );
+    }
+
+    #[test]
+    fn ensure_night_sleep_monitor_arms_core_book_03_cron_entry() {
+        let mut core = crate::Core::open(crate::MemStore::new(), CoreConfig::default()).unwrap();
+        let now = Time::from_millis(1_000);
+        crate::ensure_night_sleep_monitor(&mut core, now).unwrap();
+        let monitors: Vec<_> = core
+            .state()
+            .expectation_book
+            .expectations
+            .values()
+            .filter(|e| {
+                e.kind == monoharness_protocol::ExpectKind::Monitor
+                    && e.condition == "system:night_sleep_fallback"
+            })
+            .collect();
+        assert_eq!(monitors.len(), 1);
+        assert!(monitors[0].is_active());
+    }
 }

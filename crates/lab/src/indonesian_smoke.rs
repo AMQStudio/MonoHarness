@@ -24,13 +24,13 @@ use monoharness_protocol::{
     Taint, Time,
 };
 use monoharness_reason::embed::{EmbedInput, Embedder, TaskPrefix};
-use monoharness_reason::info_gap_clf::InfoGapClassifier;
 use monoharness_reason::model::{ModelOutput, ModelProvider, ScriptedModelProvider, ScriptedReply};
 use monoharness_reason::{RenderExtras, render_context_plan_with};
 use serde::{Deserialize, Serialize};
 
 use crate::LabError;
 use crate::clock::VirtualClock;
+use crate::info_gap_clf::InfoGapClassifier;
 use crate::scenario::ensure_not_sealed_path;
 
 /// Configuration for [`run_indonesian_smoke`].
@@ -133,6 +133,7 @@ fn build_chat_capability(place: &str) -> CapabilityDescriptor {
             irreversible: false,
             pin_static_core: true,
             gateway_internal: false,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new("sha256:cap-chat.speak"),

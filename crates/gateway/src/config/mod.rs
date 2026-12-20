@@ -5,10 +5,13 @@ use core::fmt;
 use std::collections::BTreeMap;
 
 mod embed;
+pub mod mcp;
 mod model;
 mod people;
 mod plugins;
 mod valve;
+
+pub use mcp::{McpServerConfig, McpTransport};
 
 use std::path::{Path, PathBuf};
 
@@ -582,10 +585,6 @@ impl Default for WebConfig {
 /// Selected pre-queue embedder backend kind in `[embed]` (`4.5`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 pub enum EmbedBackendKind {
-    /// # None
-    /// No pre-queue embedding
-    #[serde(rename = "none")]
-    None,
     /// # Hash
     /// Deterministic hash embedder (no model needed)
     #[serde(rename = "hash")]
@@ -613,7 +612,6 @@ impl EmbedBackendKind {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::None => "none",
             Self::Hash => "hash",
             Self::EmbeddingGemma2Http => "embeddinggemma2_http",
             Self::EmbeddingGemma2Stdio => "embeddinggemma2_stdio",
@@ -624,7 +622,6 @@ impl EmbedBackendKind {
 
     fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
-            "none" => Some(Self::None),
             "hash" => Some(Self::Hash),
             "embeddinggemma2_http" | "sidecar_http" => Some(Self::EmbeddingGemma2Http),
             "embeddinggemma2_stdio" | "sidecar_stdio" => Some(Self::EmbeddingGemma2Stdio),
@@ -708,6 +705,7 @@ pub struct GatewayConfig {
     pub persons: Vec<PersonMappingConfig>,
     pub bodies: Vec<BodyPluginConfig>,
     pub plugins: Vec<PluginConfig>,
+    pub mcp_servers: Vec<McpServerConfig>,
     pub rbac: Option<RbacConfig>,
     pub registry: RegistryConfig,
 }
@@ -739,6 +737,7 @@ impl Default for GatewayConfig {
             persons: Vec::new(),
             bodies: Vec::new(),
             plugins: Vec::new(),
+            mcp_servers: Vec::new(),
             rbac: None,
             registry: RegistryConfig::default(),
         }
@@ -1294,6 +1293,7 @@ struct RawConfig {
     valve: Option<valve::RawValve>,
     bodies: Option<Vec<plugins::RawBody>>,
     plugins: Option<Entries<plugins::RawPlugin>>,
+    mcp_servers: Option<Entries<mcp::RawMcpServer>>,
     embed: Option<embed::RawEmbed>,
     identity: Option<people::RawIdentity>,
     person: Option<Vec<people::RawPerson>>,
@@ -1393,6 +1393,7 @@ fn validate_config(raw: RawConfig, root: &Table) -> Result<GatewayConfig, Config
         valve::validate_valve(valve, &mut cfg.valve)?;
     }
     plugins::validate_bodies_and_plugins(raw.bodies, raw.plugins, root, &mut cfg)?;
+    mcp::validate_mcp_servers(raw.mcp_servers, &mut cfg)?;
     if let Some(embed) = raw.embed {
         embed::validate_embed(embed, &mut cfg.embed)?;
     }

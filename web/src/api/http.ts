@@ -13,18 +13,6 @@ export function prefixApiUrl(url: string): string {
   return url.startsWith("/api/") && monoApiBasePrefix ? `${monoApiBasePrefix}${url}` : url;
 }
 
-export function buildWorkspaceFileUrl(
-  path: string,
-  options?: { soulId?: string; pluginId?: string; download?: boolean },
-): string {
-  const params = new URLSearchParams();
-  params.set("path", path);
-  if (options?.soulId) params.set("soul_id", options.soulId);
-  if (options?.pluginId) params.set("plugin_id", options.pluginId);
-  if (options?.download) params.set("download", "1");
-  return prefixApiUrl(`/api/workspace/file?${params.toString()}`);
-}
-
 export function isMockApi(): boolean {
   // Consumer-neutral mock switch: localStorage only, so the same source runs
   // under Vite and other bundlers/consumers without build-tool env leaks.

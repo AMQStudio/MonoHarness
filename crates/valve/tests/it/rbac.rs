@@ -46,6 +46,7 @@ fn base_rbac_snapshot() -> ValveSnapshot {
                 irreversible: false,
                 pin_static_core: true,
                 gateway_internal: false,
+                ..CapabilityFlags::default()
             },
         ),
         (
@@ -415,7 +416,7 @@ fn valve_action_rbac_narrows_and_strict_mode_holds_with_pending_approval() {
             if rule == "valve.approval.pending" && reason == "PendingApproval"
     ));
     assert!(strict_chat.h_act.is_some());
-    assert_eq!(valve.approval_manager().pending().len(), 1);
+    assert_eq!(valve.snapshot().pending_approvals.len(), 1);
 
     // Approving out-of-band with owner signature lets the exact held action pass on retry.
     let grant = valve.approve_action_signed(&strict_chat, false, ActorId::new("owner:alice"));

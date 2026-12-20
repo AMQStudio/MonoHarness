@@ -1,4 +1,4 @@
-//! Deterministic Cedar policy Valve for the Inbound, Context, Action and memory-write doors.
+//! Deterministic policy-table Valve for the Inbound, Context, Action and memory-write doors.
 //! May call `core`, `protocol`. Invariants: decides from facts, never via a model; never widened.
 
 #![forbid(unsafe_code)]
@@ -22,12 +22,12 @@ pub use approvals::{
     ApprovalLogRecord, ApprovalManager, ApprovalResolveError, ApprovalResolveOutcome,
     CONCIERGE_MUTATING_CAPABILITIES, CONCIERGE_READONLY_CAPABILITIES, DEDUP_COOLDOWN_S,
     HoldRequestContext, MAX_PENDING_QUEUE, MAX_PROMPTS_PER_HOUR, MAX_RETRY_ON_HELD,
-    MAX_UNTRUSTED_PROMPTS_PER_HOUR, MIN_TRUSTED_SLOTS_PER_HOUR, RUBBER_STAMP_LATENCY_MS, RiskTier,
-    approval_signing_preimage, canonical_json_bytes, classify_action_risk, compute_h_act,
-    default_test_approval_mac_key, derive_approval_mac_key, flatten_config_patch_keys,
-    is_concierge_mutating_capability, is_concierge_readonly_capability,
-    is_security_sensitive_config_key, requires_mandatory_owner_approval, sign_approval_resolution,
-    verify_approval_signature,
+    MAX_UNTRUSTED_PROMPTS_PER_HOUR, MIN_TRUSTED_SLOTS_PER_HOUR, ProjectedPendingApproval,
+    RUBBER_STAMP_LATENCY_MS, RiskTier, approval_signing_preimage, canonical_json_bytes,
+    classify_action_risk, compute_h_act, default_test_approval_mac_key, derive_approval_mac_key,
+    flatten_config_patch_keys, is_concierge_mutating_capability, is_concierge_readonly_capability,
+    is_security_sensitive_config_key, project_pending_approvals_from_events,
+    requires_mandatory_owner_approval, sign_approval_resolution, verify_approval_signature,
 };
 pub use config::{
     DEFAULT_MAX_A2A_HOPS, DEFAULT_MAX_CONSECUTIVE_AUTOMATED_TURNS, ValveConfig, ValveMode,
@@ -35,8 +35,8 @@ pub use config::{
 };
 pub use hooks::{SecondaryDoorHook, WideningOverride, reconcile_first_and_last};
 pub use policy::{
-    DEFAULT_CEDAR_POLICIES, DEFAULT_CEDAR_SCHEMA, MemoryWritePolicyAttrs, PolicyBundle,
-    PolicyError, ProofStatus, SymccProofReport,
+    DEFAULT_POLICY_RULES, Decision, MemoryWritePolicyAttrs, PolicyBundle, PolicyEffect,
+    PolicyError, PolicyRule,
 };
 pub use quiet_hours::{
     DIGEST_HOURS_LOCAL, DigestBatch, DigestItem, DigestLogRecord, DigestQueue,

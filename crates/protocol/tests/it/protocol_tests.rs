@@ -120,6 +120,7 @@ fn all_waist1_messages_round_trip() {
                 irreversible: false,
                 pin_static_core: true,
                 gateway_internal: false,
+                ..CapabilityFlags::default()
             },
             typical_latency_ms: 120,
             capability_schema_hash: CapabilitySchemaHash::new("sha256:abcd"),
@@ -847,12 +848,11 @@ fn waist2_typed_error_codes_and_taint_monotonicity() {
         round_trip(&err);
     }
 
-    assert!(Taint::Untrusted < Taint::Provisional);
-    assert!(Taint::Provisional < Taint::Trusted);
+    assert!(Taint::Untrusted < Taint::Trusted);
     assert_eq!(Taint::Trusted.combine(Taint::Untrusted), Taint::Untrusted);
     assert_eq!(
-        Taint::join_min([Taint::Trusted, Taint::Provisional, Taint::Trusted]),
-        Taint::Provisional
+        Taint::join_min([Taint::Trusted, Taint::Untrusted, Taint::Trusted]),
+        Taint::Untrusted
     );
 }
 
@@ -932,6 +932,7 @@ fn legacy_capability_flags_deserialize_with_additive_defaults() {
         irreversible: false,
         pin_static_core: true,
         gateway_internal: true,
+        ..CapabilityFlags::default()
     };
     round_trip(&full);
 }

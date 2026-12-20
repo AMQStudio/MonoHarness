@@ -1,5 +1,5 @@
 //! Criterion microbenchmarks (`R-40`) for `Core::open` across `10^5`/`10^6`/`10^7` events
-//! and filtered `VectorIndex` search at `1%` selectivity across `usearch`, `hnsw_rs`, and `Flat`.
+//! and filtered `VectorIndex` search at `1%` selectivity using `BruteForceFlat`.
 
 use std::hint::black_box;
 
@@ -11,10 +11,7 @@ use monoharness_core::{
 use monoharness_protocol::{
     ActorId, Audience, EmbeddingTag, EventId, OpaquePayload, OriginActor, PlaceId, Taint, Time,
 };
-use monoharness_store::{
-    BruteForceFlatIndex, HnswRsVectorIndex, IdBitmap, UsearchQuantization, UsearchVectorIndex,
-    VectorIndex,
-};
+use monoharness_store::{BruteForceFlatIndex, IdBitmap, VectorIndex};
 
 #[derive(Clone)]
 struct BenchSnapshotStore {
@@ -193,17 +190,11 @@ fn bench_filtered_vector_1pct(c: &mut Criterion) {
     };
 
     let mut flat = BruteForceFlatIndex::new();
-    let mut usearch_i8 = UsearchVectorIndex::new(UsearchQuantization::I8);
-    let mut usearch_bf16 = UsearchVectorIndex::new(UsearchQuantization::Bf16);
-    let mut hnsw_rs = HnswRsVectorIndex::new();
 
     for i in 1..=total {
         let eid = EventId::new(i as u64);
         let vec = make_vec(i);
         flat.insert(&tag, eid, &vec).unwrap();
-        usearch_i8.insert(&tag, eid, &vec).unwrap();
-        usearch_bf16.insert(&tag, eid, &vec).unwrap();
-        hnsw_rs.insert(&tag, eid, &vec).unwrap();
     }
 
     let visible_ids: Vec<EventId> = (1..=total)
@@ -216,15 +207,6 @@ fn bench_filtered_vector_1pct(c: &mut Criterion) {
     let mut group = c.benchmark_group("r40_vector_1pct");
     group.bench_function("BruteForceFlat", |b| {
         b.iter(|| black_box(flat.search(&tag, &query, 10, &bitmap).unwrap()))
-    });
-    group.bench_function("Usearch_I8", |b| {
-        b.iter(|| black_box(usearch_i8.search(&tag, &query, 10, &bitmap).unwrap()))
-    });
-    group.bench_function("Usearch_Bf16", |b| {
-        b.iter(|| black_box(usearch_bf16.search(&tag, &query, 10, &bitmap).unwrap()))
-    });
-    group.bench_function("HnswRs", |b| {
-        b.iter(|| black_box(hnsw_rs.search(&tag, &query, 10, &bitmap).unwrap()))
     });
     group.finish();
 }

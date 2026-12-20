@@ -9,7 +9,7 @@ use monoharness_core::{FrozenDialogueActHead, sigmoid};
 use monoharness_protocol::{EmbeddingTag, TaggedEmbedding};
 use serde::{Deserialize, Serialize};
 
-use crate::embed::{EmbedInput, Embedder, check_partition_match};
+use monoharness_reason::embed::{EmbedInput, Embedder, check_partition_match};
 
 /// Errors produced when constructing or strictly evaluating [`InfoGapClassifier`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,9 +188,8 @@ impl InfoGapClassifier {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::embed::hash::HashEmbedder;
-    use crate::embed::none::NoneEmbedder;
-    use crate::embed::{EmbedError, EmbedModality, TaskPrefix};
+    use monoharness_reason::embed::hash::HashEmbedder;
+    use monoharness_reason::embed::{EmbedError, EmbedModality, TaskPrefix};
 
     fn tag(model_ver: &str, dim_d: u32, regime: &str) -> EmbeddingTag {
         EmbeddingTag {
@@ -459,8 +458,11 @@ mod tests {
             ev.score
         );
 
-        // NoneEmbedder: prior + explicit reason.
-        let ev = c.score_with_embedder("anything", &NoneEmbedder);
+        // Stub None: graceful path with prior + explicit reason.
+        let stub_none = StubEmbedder {
+            outcome: StubOutcome::None,
+        };
+        let ev = c.score_with_embedder("anything", &stub_none);
         assert!(!ev.used_vector);
         assert_eq!(ev.score, prior);
         assert!(
@@ -470,14 +472,6 @@ mod tests {
             "reason={:?}",
             ev.fallback_reason
         );
-
-        // Stub None: same graceful path.
-        let stub_none = StubEmbedder {
-            outcome: StubOutcome::None,
-        };
-        let ev = c.score_with_embedder("anything", &stub_none);
-        assert!(!ev.used_vector);
-        assert_eq!(ev.score, prior);
 
         // Embedder failure: prior + reason naming the failure.
         let stub_err = StubEmbedder {

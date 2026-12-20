@@ -1,4 +1,4 @@
-import { Check, Code2, Copy, Eye, FolderOpen } from "lucide-react";
+import { Check, Code2, Copy, Eye } from "lucide-react";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { DICTS } from "../i18n";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
@@ -163,7 +163,6 @@ export const InlineDiagram = memo(function InlineDiagram({
   const t = DICTS[useStore((s) => s.resolvedLocale)];
   const dark = useIsDark();
   const { isCopied, copyToClipboard } = useCopyToClipboard();
-  const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
   const [mode, setMode] = useState<"preview" | "code">("preview");
   const [activated, setActivated] = useState(false);
   const [svg, setSvg] = useState<string | null>(null);
@@ -256,18 +255,6 @@ export const InlineDiagram = memo(function InlineDiagram({
           ) : null}
         </div>
         <div className="flex items-center gap-1">
-          {!compactHeader ? (
-            <button
-              type="button"
-              onClick={() => void createArtifactFromCode(code, kind === "mermaid" ? "mermaid" : "html", title, { open: true, origin: "manual" })}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-fg2 transition-colors hover:bg-surface hover:text-fg"
-              aria-label={t.openAsArtifact}
-              title={t.openAsArtifact}
-            >
-              <FolderOpen className="size-3" aria-hidden="true" />
-              <span className="hidden sm:inline">{t.artifacts}</span>
-            </button>
-          ) : null}
           <button
             type="button"
             onClick={() => copyToClipboard(code)}

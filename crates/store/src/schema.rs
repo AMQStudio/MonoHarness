@@ -34,57 +34,20 @@ impl SynchronousMode {
     }
 }
 
-/// Scalar quantization format for the primary `usearch` HNSW backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum UsearchQuantization {
-    #[default]
-    Bf16,
-    I8,
-}
-
-/// Explicit selection of the [`crate::VectorIndex`] backend implementation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VectorBackendConfig {
-    #[cfg(feature = "usearch")]
-    Usearch {
-        quantization: UsearchQuantization,
-    },
-    HnswRs,
-    BruteForceFlat,
-}
-
-#[allow(clippy::derivable_impls)]
-impl Default for VectorBackendConfig {
-    fn default() -> Self {
-        #[cfg(feature = "usearch")]
-        {
-            Self::Usearch {
-                quantization: UsearchQuantization::default(),
-            }
-        }
-        #[cfg(not(feature = "usearch"))]
-        {
-            Self::HnswRs
-        }
-    }
-}
-
 /// Configuration for opening a [`crate::SegmentedStore`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreConfig {
     pub root_dir: PathBuf,
     pub synchronous: SynchronousMode,
-    pub vector_backend: VectorBackendConfig,
 }
 
 impl StoreConfig {
-    /// Creates a `StoreConfig` rooted at `root_dir` with default durability and vector backend.
+    /// Creates a `StoreConfig` rooted at `root_dir` with default durability.
     #[must_use]
     pub fn new(root_dir: impl Into<PathBuf>) -> Self {
         Self {
             root_dir: root_dir.into(),
             synchronous: SynchronousMode::default(),
-            vector_backend: VectorBackendConfig::default(),
         }
     }
 
@@ -92,13 +55,6 @@ impl StoreConfig {
     #[must_use]
     pub const fn with_synchronous(mut self, synchronous: SynchronousMode) -> Self {
         self.synchronous = synchronous;
-        self
-    }
-
-    /// Sets an explicit vector index backend configuration.
-    #[must_use]
-    pub const fn with_vector_backend(mut self, vector_backend: VectorBackendConfig) -> Self {
-        self.vector_backend = vector_backend;
         self
     }
 

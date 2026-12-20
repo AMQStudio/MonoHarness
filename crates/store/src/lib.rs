@@ -33,14 +33,12 @@ pub use prior_file::{
 };
 pub use schema::{
     HOT_DB_FILENAME, SHARDS_DIR_NAME, SNAPSHOTS_DIR_NAME, STORE_SCHEMA_VERSION, StoreConfig,
-    SynchronousMode, UsearchQuantization, VectorBackendConfig,
+    SynchronousMode,
 };
 pub use shards::ShardInfo;
-#[cfg(feature = "usearch")]
-pub use vectors::UsearchVectorIndex;
 pub use vectors::{
-    BruteForceFlatIndex, DEFAULT_FADE_THRESHOLD, FadeCandidate, FadeReport, HnswRsVectorIndex,
-    IdBitmap, VectorBackendKind, VectorIndex, build_vector_index, select_faded_events,
+    BruteForceFlatIndex, DEFAULT_FADE_THRESHOLD, FadeCandidate, FadeReport, IdBitmap, VectorIndex,
+    select_faded_events,
 };
 
 use crate::schema::{
@@ -61,7 +59,6 @@ impl fmt::Debug for SegmentedStore {
         f.debug_struct("SegmentedStore")
             .field("root_dir", &self.config.root_dir)
             .field("synchronous", &self.config.synchronous)
-            .field("vector_backend", &self.config.vector_backend)
             .finish()
     }
 }
@@ -78,7 +75,7 @@ impl SegmentedStore {
         configure_hot_connection(&conn, config.synchronous)?;
         init_hot_schema(&conn)?;
 
-        let mut vec_index = build_vector_index(config.vector_backend);
+        let mut vec_index: Box<dyn VectorIndex> = Box::new(BruteForceFlatIndex::new());
         let live_vectors = log::load_all_live_vectors(&conn)?;
         for (eid, tag, values) in live_vectors {
             vec_index.insert(&tag, eid, &values)?;
@@ -103,15 +100,6 @@ impl SegmentedStore {
     #[must_use]
     pub fn config(&self) -> &StoreConfig {
         &self.config
-    }
-
-    /// Returns the active [`VectorBackendKind`].
-    #[must_use]
-    pub fn vector_backend_kind(&self) -> VectorBackendKind {
-        self.vectors
-            .read()
-            .expect("vector index lock poisoned")
-            .backend_kind()
     }
 
     /// Indexes a tagged embedding vector for `event_id` in both `hot.db` and the active [`VectorIndex`].

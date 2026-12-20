@@ -14,18 +14,16 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{delete, get, patch, post};
 use axum::{Router, extract::Request};
 use futures_util::StreamExt;
 use monoharness_gateway::interactions::{InteractionKind, InteractionSession, InteractionState};
 use monoharness_gateway::{
-    AdminError, AssistantScope, ERR_CAPABILITY_UNAVAILABLE, GatewayOwner,
-    MAX_UPLOAD_ATTACHMENT_BYTES, PreviewEvent, SoulMemoryStats, sha256_hex,
-    upload_modality_slot_for_mime,
+    AdminError, AssistantScope, GatewayOwner, MAX_UPLOAD_ATTACHMENT_BYTES, PreviewEvent,
+    SoulMemoryStats, sha256_hex, upload_modality_slot_for_mime,
 };
 use monoharness_protocol::{
-    BlobPutParams, MAX_INLINE_ATTACHMENT_BYTES, ModalitySlot, OpaquePayload, Receipt,
-    ReceiptOutcome, Waist2Headers,
+    BlobPutParams, MAX_INLINE_ATTACHMENT_BYTES, ModalitySlot, OpaquePayload, Waist2Headers,
 };
 use serde_json::{Map, Value, json};
 
@@ -41,12 +39,11 @@ use crate::sse::{
 use crate::turn_fold::{
     Activity, ActivityKind, CostSource, InlineInfo, JobState, NoticeLevel, Part, PartBody,
     PartStatus, QuestionState, SpeechRole, ToolState, TurnEnvelope, TurnErrorInfo, TurnEv,
-    TurnStatus, TurnView,
+    TurnStatus,
 };
-use crate::turn_registry::{ActiveTurnRegistry, ModelCallSample, TurnEvent, TurnTrace};
+use crate::turn_registry::{ActiveTurnRegistry, ModelCallSample, TurnEvent};
 use crate::working_context::{QuestionOption, TurnQuestionItem, WorkingTask, WorkingTaskStatus};
 mod approvals;
-mod artifacts;
 mod attachments;
 mod auth;
 mod chat;
@@ -65,9 +62,8 @@ mod turn_driver;
 mod turn_effects;
 mod turn_error;
 pub use self::{
-    approvals::*, artifacts::*, attachments::*, auth::*, chat::*, config::*, events::*,
-    messages::*, operator::*, plugins::*, promises::*, questions::*, sessions::*, skills::*,
-    souls::*, status::*,
+    approvals::*, attachments::*, auth::*, chat::*, config::*, events::*, messages::*, operator::*,
+    plugins::*, promises::*, questions::*, sessions::*, skills::*, souls::*, status::*,
 };
 use self::{turn_driver::*, turn_effects::*, turn_error::*};
 
@@ -182,10 +178,6 @@ async fn all_events_for_soul(
         .unwrap_or_default())
 }
 
-async fn all_events(owner: &GatewayOwner) -> Result<Vec<Value>, AdminError> {
-    all_events_for_soul(owner, DEFAULT_SOUL_ID).await
-}
-
 fn event_timestamp_ms(ev: &Value) -> u64 {
     ev.get("timestamp_ms")
         .or_else(|| ev.get("ts_ms"))
@@ -269,29 +261,13 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             )),
         )
         .route("/attachments/{handle}", get(attachment_get_handler))
-        .route("/workspace/file", get(workspace_file_get_handler))
-        .route(
-            "/artifacts",
-            get(artifacts_list_handler).post(artifacts_create_handler),
-        )
-        .route(
-            "/artifacts/{id}",
-            get(artifacts_get_handler)
-                .put(artifacts_put_handler)
-                .patch(artifacts_patch_handler)
-                .delete(artifacts_delete_handler),
-        )
-        .route(
-            "/artifacts/{id}/save",
-            put(artifacts_save_handler).post(artifacts_save_handler),
-        )
-        .route("/artifacts/{id}/versions", post(artifacts_version_handler))
         .route("/config/schema", get(config_schema_handler))
         .route(
             "/config",
             get(config_get_handler).patch(config_patch_handler),
         )
         .route("/providers/presets", get(providers_presets_handler))
+        .route("/mcp-servers", get(mcp_servers_list_handler))
         .route(
             "/providers",
             get(providers_list_handler).post(providers_add_handler),
@@ -334,6 +310,10 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route(
             "/plugins/{id}/ui/invoke",
             post(crate::plugin_ui::ui_invoke_handler),
+        )
+        .route(
+            "/plugins/{id}/blob/{handle}",
+            get(crate::plugin_ui::plugin_blob_handler),
         )
         .route("/usage", get(usage_handler))
         .route("/people", get(people_handler))
@@ -527,38 +507,6 @@ mod tests {
     }
 
     #[test]
-    fn promises_from_events_reads_promise_records_and_skips_other_kinds() {
-        let events = vec![
-            json!({"id": 1, "place": "web:soul", "kind": "expectation_record_opened",
-                   "detail": {"detail_kind": "expectation_record_opened",
-                              "expectation_id": 42, "kind": "promise",
-                              "condition": "Send the Q4 report tomorrow",
-                              "due_ms": {"ms": 1_700_000_000_000_i64},
-                              "places": ["web:soul"], "people": ["per_owner"]}}),
-            json!({"id": 2, "place": "web:soul", "kind": "expectation_record_opened",
-                   "detail": {"detail_kind": "expectation_record_opened",
-                              "expectation_id": 43, "kind": "response",
-                              "condition": "Awaiting a reply"}}),
-            // A later revision of expectation 42 wins over the first opening.
-            json!({"id": 3, "place": "web:soul", "kind": "expectation_record_opened",
-                   "detail": {"detail_kind": "expectation_record_opened",
-                              "expectation_id": 42, "kind": "promise",
-                              "condition": "Send the Q4 report Friday",
-                              "due_ms": 1_700_086_400_000_i64,
-                              "places": ["web:soul"]}}),
-        ];
-        let items = promises_from_events(&events, None, 0);
-        assert_eq!(items.len(), 1, "{items:?}");
-        assert_eq!(items[0]["id"], json!("42"));
-        assert_eq!(items[0]["text"], json!("Send the Q4 report Friday"));
-        assert_eq!(items[0]["due_ms"], json!(1_700_086_400_000_i64));
-        assert_eq!(items[0]["places"], json!(["web:soul"]));
-        assert_eq!(items[0]["people"], json!([]));
-        // Soul filtering drops other souls' promises.
-        assert!(promises_from_events(&events, Some("sushi"), 0).is_empty());
-    }
-
-    #[test]
     fn extract_turn_error_reads_receipt_reason_code() {
         let events = vec![
             json!({"id": 1, "place": "web:soul", "kind": "percept"}),
@@ -732,133 +680,6 @@ mod tests {
         assert!(parse_approval_decision(&json!({ "decision": "maybe" })).is_err());
     }
 
-    fn test_trace(
-        turn_id: &str,
-        user_text: &str,
-        (started_at, finished_at): (u64, u64),
-        parts: Vec<(&str, PartBody)>,
-        error: Option<TurnErrorInfo>,
-    ) -> TurnTrace {
-        let mut log: Vec<TurnEnvelope> = parts
-            .into_iter()
-            .enumerate()
-            .map(|(i, (id, body))| {
-                let status = if error.is_some() && id == "notice:error" {
-                    PartStatus::Error
-                } else {
-                    PartStatus::Done
-                };
-                TurnEnvelope::new(
-                    turn_id,
-                    i as u64 + 1,
-                    finished_at,
-                    TurnEv::PartUpsert {
-                        part: Part::new(id, status, body),
-                    },
-                )
-            })
-            .collect();
-        let seq = log.len() as u64 + 1;
-        let failed = error.is_some();
-        log.push(TurnEnvelope::new(
-            turn_id,
-            seq,
-            finished_at,
-            TurnEv::Status {
-                status: if failed {
-                    TurnStatus::Failed
-                } else {
-                    TurnStatus::Completed
-                },
-                reason: None,
-                error,
-            },
-        ));
-        TurnTrace {
-            turn_id: turn_id.to_owned(),
-            user_text: user_text.to_owned(),
-            started_at,
-            finished_at,
-            duration_ms: finished_at - started_at,
-            log,
-            ..TurnTrace::default()
-        }
-    }
-
-    fn test_speech(text: &str) -> PartBody {
-        PartBody::Speech {
-            role: SpeechRole::Final,
-            text: text.to_owned(),
-        }
-    }
-
-    fn test_reasoning(text: &str) -> PartBody {
-        PartBody::Reasoning {
-            text: text.to_owned(),
-            model_ms: Some(10),
-        }
-    }
-
-    #[test]
-    fn merge_traces_restores_parts_and_synthesizes_failed_turn_error() {
-        let msgs = vec![
-            json!({ "id": "1", "role": "user", "text": "hello", "timestamp_ms": 1000 }),
-            json!({ "id": "2", "role": "assistant", "text": "hi!", "timestamp_ms": 1500 }),
-            json!({ "id": "3", "role": "user", "text": "build 3d game", "timestamp_ms": 2000 }),
-        ];
-        let traces = vec![
-            test_trace(
-                "t1",
-                "hello",
-                (1000, 1500),
-                vec![
-                    ("reasoning:1", test_reasoning("greeting plan")),
-                    ("speech:a", test_speech("hi!")),
-                ],
-                None,
-            ),
-            test_trace(
-                "t2",
-                "build 3d game",
-                (2000, 47000),
-                vec![
-                    ("reasoning:1", test_reasoning("designing scene")),
-                    (
-                        "notice:error",
-                        PartBody::Notice {
-                            level: NoticeLevel::Error,
-                            code: Some("provider_timeout".to_owned()),
-                            text: "The AI provider timed out before answering.".to_owned(),
-                        },
-                    ),
-                ],
-                Some(TurnErrorInfo {
-                    code: "provider_timeout".to_owned(),
-                    message: "The AI provider timed out before answering.".to_owned(),
-                    detail: Some("idle timeout".to_owned()),
-                    upstream_status: Some(504),
-                }),
-            ),
-        ];
-        let merged = merge_traces_into_messages(msgs, &traces, "web:s1");
-        assert_eq!(merged.len(), 4);
-        assert_eq!(merged[1]["status"], json!("completed"));
-        assert_eq!(merged[1]["parts"][0]["kind"], json!("reasoning"));
-        assert_eq!(merged[1]["parts"][0]["text"], json!("greeting plan"));
-        assert_eq!(merged[1]["meta"]["duration_ms"], json!(500));
-        assert_eq!(merged[1]["text"], json!("hi!"));
-        assert_eq!(merged[3]["role"], json!("assistant"));
-        assert_eq!(merged[3]["status"], json!("failed"));
-        assert_eq!(merged[3]["parts"][0]["text"], json!("designing scene"));
-        assert_eq!(
-            merged[3]["meta"]["error"]["code"],
-            json!("provider_timeout")
-        );
-        assert_eq!(merged[3]["meta"]["error"]["upstream_status"], json!(504));
-        assert_eq!(merged[3]["meta"]["duration_ms"], json!(45000));
-        assert!(merged[1].get("reasoning").is_none() && merged[1].get("tool_calls").is_none());
-    }
-
     #[test]
     fn plugin_install_err_maps_upstream_404_and_download_failures() {
         let not_found = plugin_install_err(&AdminError::server(
@@ -880,29 +701,6 @@ mod tests {
             "No prebuilt release published yet for AMQStudio/mono-whatsapp".to_owned(),
         ));
         assert_eq!(no_release.status(), StatusCode::NOT_FOUND);
-    }
-
-    #[test]
-    fn merge_traces_coalesces_duplicate_assistant_echoes() {
-        let msgs = vec![
-            json!({ "id": "1", "role": "user", "text": "halo", "timestamp_ms": 1000 }),
-            json!({ "id": "2", "role": "assistant", "text": "Hai!", "timestamp_ms": 1200 }),
-            json!({ "id": "3", "role": "assistant", "text": "Hai!", "timestamp_ms": 1201 }),
-        ];
-        let traces = vec![test_trace(
-            "t1",
-            "halo",
-            (1000, 1200),
-            vec![
-                ("reasoning:1", test_reasoning("greeting")),
-                ("speech:a", test_speech("Hai!")),
-            ],
-            None,
-        )];
-        let merged = merge_traces_into_messages(msgs, &traces, "web:soul");
-        assert_eq!(merged.len(), 2);
-        assert_eq!(merged[1]["parts"][0]["text"], json!("greeting"));
-        assert_eq!(merged[1]["meta"]["duration_ms"], json!(200));
     }
 
     #[test]
@@ -944,41 +742,6 @@ mod tests {
         ];
         let d_err = extract_turn_error(&doom, "web:soul").expect("doom error");
         assert_eq!(d_err.code, "doom_loop");
-    }
-
-    #[test]
-    fn promises_from_events_reflects_opened_and_changed_status() {
-        let events = vec![
-            json!({
-                "id": 10,
-                "place": "web:soul",
-                "kind": "expectation_record_opened",
-                "detail": {
-                    "detail_kind": "expectation_record_opened",
-                    "expectation_id": 10,
-                    "kind": "promise",
-                    "condition": "Send daily status report",
-                    "places": ["web:soul"],
-                    "people": ["owner"],
-                    "due_ms": 2000,
-                    "expiry_ms": 5000
-                }
-            }),
-            json!({
-                "id": 11,
-                "place": "web:soul",
-                "kind": "expectation_changed",
-                "detail": {
-                    "detail_kind": "expectation_changed",
-                    "expectation_id": 10,
-                    "new_state": "kept"
-                }
-            }),
-        ];
-        let rows = promises_from_events(&events, None, 1500);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["text"], json!("Send daily status report"));
-        assert_eq!(rows[0]["status"], json!("kept"));
     }
 
     #[test]
@@ -1051,32 +814,6 @@ mod tests {
         assert_eq!(cnt2, 1);
         assert!(!alert2);
         assert_eq!(unread2, 0);
-    }
-
-    #[test]
-    fn merge_traces_restores_parts_when_user_text_had_attachment_tags() {
-        let messages = vec![
-            json!({ "role": "user", "text": "Jelaskan gambar ini", "timestamp_ms": 1_000 }),
-            json!({ "role": "assistant", "text": "Ini gambar gunung.", "timestamp_ms": 2_000 }),
-        ];
-        let traces = vec![test_trace(
-            "t-1",
-            "[attachment:att-1 image/png 10B]\nJelaskan gambar ini",
-            (1_000, 2_000),
-            vec![
-                (
-                    "reasoning:1",
-                    test_reasoning("Inspecting the attached image details first."),
-                ),
-                ("speech:a", test_speech("Ini gambar gunung.")),
-            ],
-            None,
-        )];
-        let merged = merge_traces_into_messages(messages, &traces, "web:soul");
-        assert_eq!(
-            merged[1]["parts"][0]["text"],
-            json!("Inspecting the attached image details first.")
-        );
     }
 
     #[test]

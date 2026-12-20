@@ -12,10 +12,10 @@ use monoharness_protocol::{
 use crate::activation::{DEFAULT_PETROV_D, closeness_from_trace};
 use crate::consolidation::{DEFAULT_PROC_UCB_C, EpisodeBook};
 use crate::context::{
-    AutoRecallTriggerState, CapabilityCatalogEntry, CommitmentSlotItem, ContextSections,
-    ContextSegment, ContextSlotKind, CoreSelfSnapshot, ModelTask, ProcedureEntry, SelectedToolSet,
-    SimLessonContextItem, ToolSelectionBudget, enforce_context_budget, segment_from_event,
-    segment_from_recalled, select_tools_for_context_with_ucb,
+    CapabilityCatalogEntry, CommitmentSlotItem, ContextSections, ContextSegment, ContextSlotKind,
+    CoreSelfSnapshot, ModelTask, ProcedureEntry, SelectedToolSet, SimLessonContextItem,
+    ToolSelectionBudget, enforce_context_budget, segment_from_event, segment_from_recalled,
+    select_tools_for_context_with_ucb,
 };
 use crate::event::{
     DecisionOutcome, DoorKind, EventDetail, EventKind, EventRecord, ExpectationLifecycleState,
@@ -34,17 +34,33 @@ use crate::{Core, CoreError, Effect};
 use super::sleep_and_beliefs::{maybe_extract_procedure_from_goal, tr_cause_fallback};
 mod artifact_read;
 use self::artifact_read::*;
-mod memory_recall;
-pub(in crate::turn) use self::memory_recall::*;
 mod tasks;
 pub(in crate::turn) use self::tasks::*;
 
 const ANCHOR_CHECK_INTERVAL_WAKES: u64 = 32;
-const AUTO_RECALL_MAX_ATTEMPTS: u8 = 2;
+const AUTO_RECALL_MIN_SCORE: f64 = 0.05;
 const WORKING_SET_FULL_OBS_LIMIT: usize = 12;
 const PLACE_TAIL_LIMIT: usize = 16;
 const DEFAULT_PATIENCE_MS: u64 = 2_000;
-const DEFAULT_RESPONSE_EXPIRY_QUANTILE: f64 = 0.90;
+
+/// Scales the auto-recall item limit monotonically with the active model's context window.
+#[must_use]
+fn adaptive_recall_limit(context_window: Option<u64>, base_max: usize) -> usize {
+    if base_max == 0 {
+        return 0;
+    }
+    let Some(win) = context_window else {
+        return base_max;
+    };
+    let scaled = match win {
+        0..=16_384 => 4,
+        16_385..=32_768 => 8,
+        32_769..=65_536 => 12,
+        65_537..=131_072 => 16,
+        _ => 24,
+    };
+    scaled.min(base_max).max(1)
+}
 
 pub(super) fn wake_reasoning_for_event<S: Store>(
     core: &mut Core<S>,
@@ -59,6 +75,49 @@ pub(super) fn wake_reasoning_for_event_with_extra<S: Store>(
     core: &mut Core<S>,
     trigger: &EventRecord,
     extra_items: &[EventId],
+    now: Time,
+    doors: &mut dyn Doors,
+) -> Result<Vec<Effect>, CoreError> {
+    wake_reasoning_for_event_inner(core, trigger, extra_items, true, now, doors)
+}
+
+/// Wakes reasoning for a continuation step after a tool receipt / background job result
+/// without re-running automatic memory recall within the same turn.
+pub(super) fn wake_reasoning_without_recall<S: Store>(
+    core: &mut Core<S>,
+    trigger: &EventRecord,
+    extra_items: &[EventId],
+    now: Time,
+    doors: &mut dyn Doors,
+) -> Result<Vec<Effect>, CoreError> {
+    wake_reasoning_for_event_inner(core, trigger, extra_items, false, now, doors)
+}
+
+fn build_auto_recall_query_text(
+    trigger: &EventRecord,
+    state: &CoreState,
+    scope: &VisibleScope,
+    now: Time,
+) -> Option<String> {
+    let body = String::from_utf8_lossy(trigger.payload.as_bytes());
+    let body = body.trim();
+    let title = visible_working_memory(state, scope, now)
+        .and_then(|wm| wm.active_goal)
+        .map(|g| g.trim().to_owned())
+        .filter(|g| !g.is_empty());
+    match (title.as_deref(), !body.is_empty()) {
+        (Some(t), true) if !body.contains(t) => Some(format!("{t}\n{body}")),
+        (Some(t), _) => Some(t.to_owned()),
+        (None, true) => Some(body.to_owned()),
+        (None, false) => None,
+    }
+}
+
+fn wake_reasoning_for_event_inner<S: Store>(
+    core: &mut Core<S>,
+    trigger: &EventRecord,
+    extra_items: &[EventId],
+    run_auto_recall: bool,
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
@@ -82,23 +141,30 @@ pub(super) fn wake_reasoning_for_event_with_extra<S: Store>(
             wake_people.push(m.clone());
         }
     }
-    let effective_recall_limit = core.config().max_recalled_memories.max(1);
+    let effective_recall_limit = adaptive_recall_limit(None, core.config().max_recalled_memories);
 
-    let mut query = RecallQuery::new(scope.clone());
-    query.query_event_id = Some(trigger.id);
-    query.partition_tag = query_embeddings.first().map(|e| e.tag.clone());
-    query.query_embeddings = query_embeddings;
-    query.wake_place = Some(trigger.place.clone());
-    query.wake_people = wake_people;
-    query.limit = effective_recall_limit;
-    query.record_uses = true;
-    query.time_mode = RecallTimeMode::CurrentOnly;
+    let recall =
+        if !run_auto_recall || !core.config().auto_recall_enabled || effective_recall_limit == 0 {
+            crate::recall::RecallResult::default()
+        } else {
+            let mut query = RecallQuery::new(scope.clone());
+            query.query_event_id = Some(trigger.id);
+            query.query_text = build_auto_recall_query_text(trigger, core.state(), &scope, now);
+            query.partition_tag = query_embeddings.first().map(|e| e.tag.clone());
+            query.query_embeddings = query_embeddings.clone();
+            query.wake_place = Some(trigger.place.clone());
+            query.wake_people = wake_people;
+            query.limit = effective_recall_limit;
+            query.record_uses = true;
+            query.time_mode = RecallTimeMode::CurrentOnly;
+            run_recall(core.store(), core.state(), &query, now, core.config())?
+        };
 
-    let recall = if effective_recall_limit == 0 {
-        crate::recall::RecallResult::default()
-    } else {
-        run_recall(core.store(), core.state(), &query, now, core.config())?
-    };
+    let filtered_items: Vec<RecalledItem> = recall
+        .items
+        .into_iter()
+        .filter(|item| item.total_score >= AUTO_RECALL_MIN_SCORE)
+        .collect();
 
     let mut plan = assemble_full_context_plan(
         core,
@@ -106,8 +172,8 @@ pub(super) fn wake_reasoning_for_event_with_extra<S: Store>(
         trigger.id,
         &trigger.place,
         scope,
-        &query.query_embeddings,
-        &recall.items,
+        &query_embeddings,
+        &filtered_items,
         extra_items,
         now,
     )?;
@@ -162,7 +228,6 @@ fn assemble_full_context_plan<S: Store>(
         now,
         tool_budget,
     );
-    ensure_memory_recall_in_static_core(&mut selected_tools.static_core);
     maybe_disclose_working_memory_update(&catalog, &mut selected_tools);
     maybe_disclose_artifact_read(core.state(), &scope, now, &mut selected_tools.dynamic_caps);
     maybe_disclose_attachment_caps(&catalog, trigger, &mut selected_tools.dynamic_caps);
@@ -187,29 +252,10 @@ fn assemble_full_context_plan<S: Store>(
             st.anchor_check_pending_post_sleep = false;
         }
     }
-    let auto_recall_state = core
-        .state()
-        .auto_recall_states
-        .get(&trigger_event_id)
-        .or_else(|| {
-            trigger
-                .caused_by
-                .iter()
-                .find_map(|cid| core.state().auto_recall_states.get(cid))
-        })
-        .cloned()
-        .unwrap_or(AutoRecallTriggerState {
-            active: false,
-            attempt: 0,
-            max_attempts: AUTO_RECALL_MAX_ATTEMPTS,
-            coarser_grain_allowed: false,
-            last_reason: None,
-        });
     let self_guide_snapshot = if core.config().self_guide_enabled {
         Some(CoreSelfSnapshot::build(
             CURRENT_PROTOCOL_VERSION,
             &scope,
-            auto_recall_state,
             receipt_cues.clone(),
         ))
     } else {
@@ -386,9 +432,19 @@ fn assemble_full_context_plan<S: Store>(
         })
         .collect();
 
-    // 6. Recalled & Trigger segments.
+    // 6. Recalled & Trigger segments (deduplicate against items already in active context).
+    let mut already_in_context: BTreeSet<EventId> = BTreeSet::new();
+    already_in_context.insert(trigger.id);
+    already_in_context.insert(trigger_event_id);
+    already_in_context.extend(extra_items.iter().copied());
+    for seg in working_set.iter().chain(place_tail.iter()) {
+        if let Some(eid) = seg.event_id {
+            already_in_context.insert(eid);
+        }
+    }
     let recalled: Vec<ContextSegment> = recalled_items
         .iter()
+        .filter(|item| !already_in_context.contains(&item.event_id))
         .map(|item| segment_from_recalled(item, &soul_id))
         .collect();
     let trigger_seg = Some(segment_from_event(
@@ -494,9 +550,8 @@ fn assemble_full_context_plan<S: Store>(
         .chain(sections.dynamic_caps.iter())
         .map(|c| c.id.clone())
         .collect();
-    disclosed_capabilities.insert(CapabilityId::new("memory.recall"));
     disclosed_capabilities.insert(CapabilityId::new("working_memory.update"));
-    disclosed_capabilities.insert(CapabilityId::new("artifact.read"));
+    disclosed_capabilities.insert(CapabilityId::new("receipt.read"));
 
     let turn_allocated = core.state().lookup_turn_allocated(trigger);
     core.state_mut().active_wake_snapshots.insert(
@@ -523,36 +578,6 @@ fn assemble_full_context_plan<S: Store>(
     };
     plan.refresh_static_prefix_digest();
     Ok(plan)
-}
-
-/// Ensures built-in `memory.recall` is exposed in `[STATIC_CORE_CAPABILITIES]` with empty
-/// `places` so `static_prefix` remains cache-identical across place switches.
-fn ensure_memory_recall_in_static_core(static_core: &mut Vec<CapabilityDescriptor>) {
-    if static_core.iter().any(|c| c.id.as_str() == "memory.recall") {
-        return;
-    }
-    let recall_cap = CapabilityDescriptor {
-        id: CapabilityId::new("memory.recall"),
-        description: "Search visible long-term memory with keywords or JSON {\"query\":\"...\",\"place\":\"...\",\"after_ms\":...,\"before_ms\":...,\"limit\":...} using places=[trigger place] when initial recall lacks details.".to_owned(),
-        places: Vec::new(),
-        flags: CapabilityFlags {
-            communicative: false,
-            identity_changing: false,
-            irreversible: false,
-            pin_static_core: true,
-            ..CapabilityFlags::default()
-        },
-        typical_latency_ms: 5,
-        capability_schema_hash: CapabilitySchemaHash::new("core:memory.recall:v1"),
-        sensed_effect: None,
-    };
-    if static_core.len() < 4 {
-        static_core.push(recall_cap);
-        sort_capabilities(static_core);
-    } else if let Some(pos) = static_core.iter().rposition(|c| !c.flags.pin_static_core) {
-        static_core[pos] = recall_cap;
-        sort_capabilities(static_core);
-    }
 }
 
 fn visible_working_memory(
@@ -620,14 +645,16 @@ fn maybe_disclose_working_memory_update(
 /// attachment or staged workspace file arrives on the trigger percept:
 /// - PDF attachments disclose `pdf.*` (avoiding nondeterministic BM25 misses).
 /// - Staged/non-PDF attachments (`.pptx`, `.docx`, `.xlsx`, `.csv`, `.zip`, etc.)
-///   disclose `workspace.*` (`workspace.run`, `workspace.read`, `workspace.glob`,
-///   `workspace.grep`, `workspace.stage_blob`) so the agent inspects them in
-///   the isolated workspace via Python/scripts rather than failing in `pdf.index`.
+///   disclose capabilities whose declared `CapabilityKind` metadata is `Read` or
+///   `Exec`, or whose `spill` flag is set, so the agent can inspect them without
+///   hardcoding plugin capability names.
 fn maybe_disclose_attachment_caps(
     catalog: &[CapabilityCatalogEntry],
     trigger: &EventRecord,
     dynamic_caps: &mut Vec<CapabilityDescriptor>,
 ) {
+    use monoharness_protocol::CapabilityKind;
+
     let raw_text = String::from_utf8_lossy(trigger.payload.as_bytes());
     let lower = raw_text.to_ascii_lowercase();
     let has_staged_ws = lower.contains("[staged_workspace_file:");
@@ -647,7 +674,7 @@ fn maybe_disclose_attachment_caps(
 
     let mentions_pdf = lower.contains(".pdf") || lower.contains("application/pdf");
     let disclose_pdf = has_sensor_blob && (mentions_pdf || (!has_staged_ws && !has_non_pdf_ext));
-    let disclose_workspace = has_staged_ws || has_non_pdf_ext;
+    let disclose_file_tools = has_staged_ws || has_non_pdf_ext;
 
     let mut push_if_missing = |desc: &CapabilityDescriptor| {
         if !dynamic_caps.iter().any(|c| c.id == desc.id) {
@@ -662,17 +689,13 @@ fn maybe_disclose_attachment_caps(
             }
         }
     }
-    if disclose_workspace {
+    if disclose_file_tools {
         for cap in catalog {
             if cap.active
-                && matches!(
-                    cap.descriptor.id.as_str(),
-                    "workspace.run"
-                        | "workspace.read"
-                        | "workspace.glob"
-                        | "workspace.grep"
-                        | "workspace.stage_blob"
-                )
+                && (matches!(
+                    cap.descriptor.flags.kind,
+                    Some(CapabilityKind::Read | CapabilityKind::Exec)
+                ) || cap.descriptor.flags.spill)
             {
                 push_if_missing(&cap.descriptor);
             }
@@ -680,8 +703,8 @@ fn maybe_disclose_attachment_caps(
     }
 }
 
-/// Discloses built-in `artifact.read` in `[DYNAMIC_CAPABILITIES]` whenever at least one
-/// receipt spillover artifact is visible in `scope`.
+/// Discloses built-in `receipt.read` in `[DYNAMIC_CAPABILITIES]` whenever at least one
+/// receipt spillover entry is visible in `scope`.
 fn maybe_disclose_artifact_read(
     state: &CoreState,
     scope: &VisibleScope,
@@ -692,16 +715,12 @@ fn maybe_disclose_artifact_read(
         .receipt_artifacts
         .values()
         .any(|art| scope.allows(&art.audience, None, now));
-    if !has_visible_artifact
-        || dynamic_caps
-            .iter()
-            .any(|c| c.id.as_str() == "artifact.read")
-    {
+    if !has_visible_artifact || dynamic_caps.iter().any(|c| c.id.as_str() == "receipt.read") {
         return;
     }
     dynamic_caps.push(CapabilityDescriptor {
-        id: CapabilityId::new("artifact.read"),
-        description: "Read a spilled tool receipt artifact like cat/grep using JSON {\"hash\":\"<16-hex>\"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains. Use places=[trigger place].".to_owned(),
+        id: CapabilityId::new("receipt.read"),
+        description: "Read a spilled tool receipt like cat/grep using JSON {\"hash\":\"<16-hex>\"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains. Use places=[trigger place].".to_owned(),
         places: Vec::new(),
         flags: CapabilityFlags {
             communicative: false,
@@ -711,7 +730,7 @@ fn maybe_disclose_artifact_read(
             ..CapabilityFlags::default()
         },
         typical_latency_ms: 2,
-        capability_schema_hash: CapabilitySchemaHash::new("core:artifact.read:v1"),
+        capability_schema_hash: CapabilitySchemaHash::new("core:receipt.read:v1"),
         sensed_effect: None,
     });
 }
@@ -736,9 +755,10 @@ fn maybe_disclose_concierge_caps(
     }
 }
 
-/// Ensures active, scope-visible `workspace.*`, `artifact.write`, and `chat.send_media`
-/// capabilities remain disclosed in `dynamic_caps` even when `ToolSelectionBudget::k_cap`
-/// (`<= 8`) fills with other tools, so native tool calling always exposes them.
+/// Ensures active, scope-visible capabilities carrying declared kind/spill metadata
+/// and `chat.send_media` remain disclosed in `dynamic_caps` even when
+/// `ToolSelectionBudget::k_cap` (`<= 8`) fills with other tools, so native tool
+/// calling always exposes them.
 fn maybe_disclose_workspace_and_media_caps(
     catalog: &[CapabilityCatalogEntry],
     scope: &VisibleScope,
@@ -753,8 +773,9 @@ fn maybe_disclose_workspace_and_media_caps(
             continue;
         }
         let id = cap.descriptor.id.as_str();
-        let keep =
-            id.starts_with("workspace.") || id == "artifact.write" || id == "chat.send_media";
+        let keep = cap.descriptor.flags.kind.is_some()
+            || cap.descriptor.flags.spill
+            || id == "chat.send_media";
         if keep && !dynamic_caps.iter().any(|c| c.id == cap.descriptor.id) {
             dynamic_caps.push(cap.descriptor.clone());
         }
@@ -882,9 +903,8 @@ fn run_context_door_and_emit<S: Store>(
             .chain(plan.sections.dynamic_caps.iter())
             .map(|c| c.id.clone())
             .collect();
-        updated.insert(CapabilityId::new("memory.recall"));
         updated.insert(CapabilityId::new("working_memory.update"));
-        updated.insert(CapabilityId::new("artifact.read"));
+        updated.insert(CapabilityId::new("receipt.read"));
         snap.disclosed_capabilities = updated;
     }
     let blocked_reason = match door_decision {
@@ -1138,7 +1158,7 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
     core: &mut Core<S>,
     causing_thought: &EventRecord,
     mut action: Action,
-    used_ids: &[EventId],
+    _used_ids: &[EventId],
     people: &[ActorId],
     linked_exp_id: Option<EventId>,
     act_embeddings: &[TaggedEmbedding],
@@ -1203,24 +1223,7 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                 }
             }
 
-            if action.capability_id.as_str() == "memory.recall" {
-                let query_ev = used_ids
-                    .first()
-                    .copied()
-                    .or_else(|| causing_thought.caused_by.first().copied());
-                if let Some(eff) = execute_memory_recall_act(
-                    core,
-                    &stored_action,
-                    &action,
-                    query_ev,
-                    &primary_place,
-                    people,
-                    now,
-                    doors,
-                )? {
-                    effects.push(eff);
-                }
-            } else if action.capability_id.as_str() == "working_memory.update" {
+            if action.capability_id.as_str() == "working_memory.update" {
                 execute_working_memory_update_act(
                     core,
                     &stored_action,
@@ -1228,7 +1231,7 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                     &primary_place,
                     now,
                 )?;
-            } else if action.capability_id.as_str() == "artifact.read" {
+            } else if action.capability_id.as_str() == "receipt.read" {
                 if let Some(eff) = execute_artifact_read_act(
                     core,
                     &stored_action,
@@ -1342,16 +1345,7 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                 // Open Response prediction.
                 {
                     let medium = ChannelId::new(action.capability_id.as_str());
-                    let resp_window_ms = core
-                        .state()
-                        .expectation_book
-                        .response_latency
-                        .estimate_window_ms(
-                            &primary_place,
-                            &medium,
-                            body_declared_ms,
-                            DEFAULT_RESPONSE_EXPIRY_QUANTILE,
-                        );
+                    let resp_window_ms = body_declared_ms.max(1);
                     let accept_done_receipt = cap_desc
                         .as_ref()
                         .map_or_else(|| people.is_empty(), |d| !d.flags.communicative);
@@ -1647,8 +1641,7 @@ pub(super) fn wake_reasoning_for_expectation<S: Store>(
 const fn taint_rank(t: Taint) -> u8 {
     match t {
         Taint::Untrusted => 0,
-        Taint::Provisional => 1,
-        Taint::Trusted => 2,
+        Taint::Trusted => 1,
     }
 }
 
@@ -1911,14 +1904,20 @@ mod tests {
     }
 
     #[test]
-    fn non_pdf_staged_attachment_discloses_workspace_tools_instead_of_pdf() {
-        use monoharness_protocol::AttachmentHandle;
+    fn non_pdf_staged_attachment_discloses_kind_tagged_tools_instead_of_pdf() {
+        use monoharness_protocol::{AttachmentHandle, CapabilityKind};
+        let mut read_cap = test_cap_entry("demo.read");
+        read_cap.descriptor.flags.kind = Some(CapabilityKind::Read);
+        let mut exec_cap = test_cap_entry("demo.exec");
+        exec_cap.descriptor.flags.kind = Some(CapabilityKind::Exec);
+        let mut spill_cap = test_cap_entry("demo.search");
+        spill_cap.descriptor.flags.spill = true;
         let catalog = vec![
             test_cap_entry("pdf.index"),
             test_cap_entry("pdf.search"),
-            test_cap_entry("workspace.read"),
-            test_cap_entry("workspace.run"),
-            test_cap_entry("workspace.glob"),
+            read_cap,
+            exec_cap,
+            spill_cap,
         ];
         let mut pptx_trigger = EventRecord::new_root(
             EventKind::Percept,
@@ -1945,15 +1944,15 @@ mod tests {
         let mut dyn_caps = Vec::new();
         maybe_disclose_attachment_caps(&catalog, &pptx_trigger, &mut dyn_caps);
         let ids: Vec<&str> = dyn_caps.iter().map(|c| c.id.as_str()).collect();
-        assert!(ids.contains(&"workspace.run"));
-        assert!(ids.contains(&"workspace.read"));
-        assert!(ids.contains(&"workspace.glob"));
+        assert!(ids.contains(&"demo.exec"));
+        assert!(ids.contains(&"demo.read"));
+        assert!(ids.contains(&"demo.search"));
         assert!(!ids.contains(&"pdf.index"));
 
         pptx_trigger.attachments.clear();
         dyn_caps.clear();
         maybe_disclose_attachment_caps(&catalog, &pptx_trigger, &mut dyn_caps);
-        assert!(dyn_caps.iter().any(|c| c.id.as_str() == "workspace.run"));
+        assert!(dyn_caps.iter().any(|c| c.id.as_str() == "demo.exec"));
     }
 
     fn dummy_rec(id: u64, ts_ms: u64, actor: &str) -> EventRecord {

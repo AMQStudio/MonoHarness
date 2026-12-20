@@ -3,11 +3,11 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 
 use monoharness_core::{
-    AutoRecallTriggerState, CommitmentSlotItem, ContextPlan, ContextSections, ContextSegment,
-    ContextSlotKind, Core, CoreConfig, CoreSelfCard, CoreSelfSnapshot, Effect, IdentityAnchor,
-    Input, LogSeq, MemStore, MemoryBasis, ModelPurpose, NoopDoors, PrincipleDescriptor,
-    PrincipleSeverity, ProcedureEntry, RecollectionConstraint, SourceLedgerCard, TrustSegmentKind,
-    ValveSelfSnapshot, VisibleScopeSummary, self_guide_template_table,
+    CommitmentSlotItem, ContextPlan, ContextSections, ContextSegment, ContextSlotKind, Core,
+    CoreConfig, CoreSelfCard, CoreSelfSnapshot, Effect, IdentityAnchor, Input, LogSeq, MemStore,
+    MemoryBasis, ModelPurpose, NoopDoors, PrincipleDescriptor, PrincipleSeverity, ProcedureEntry,
+    RecollectionConstraint, SourceLedgerCard, TrustSegmentKind, ValveSelfSnapshot,
+    VisibleScopeSummary, self_guide_template_table,
 };
 use monoharness_protocol::{
     ActionId, ActorId, Audience, BodyId, BodyState, BodyStatus, CURRENT_PROTOCOL_VERSION,
@@ -81,7 +81,6 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
         Some(CoreSelfSnapshot::build(
             CURRENT_PROTOCOL_VERSION,
             &scope,
-            AutoRecallTriggerState::default(),
             Vec::new(),
         ))
     } else {
@@ -91,10 +90,7 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
     let sections = ContextSections {
         slot_0_anchor: Some(anchor),
         slot_0_principles: vec![principle],
-        static_core_caps: vec![
-            cap_desc("memory.recall", "recall visible memories", "h-mem-1", false),
-            cap_desc("chat.send", "send chat message", "h-chat-1", true),
-        ],
+        static_core_caps: vec![cap_desc("chat.send", "send chat message", "h-chat-1", true)],
         self_guide_snapshot,
         dynamic_caps: vec![cap_desc(
             "calendar.lookup",
@@ -180,7 +176,7 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
             event_id: Some(EventId::new(7)),
             place: Some(PlaceId::new("room:main")),
             origin_actor: OriginActor::new(ActorId::new("alice")),
-            taint: Taint::Provisional,
+            taint: Taint::Untrusted,
             timestamp_ms: Some(t(1_699_900_000_000)),
             basis: Some(MemoryBasis::Told),
             recollection: Some(RecollectionConstraint {
@@ -263,7 +259,7 @@ fn identical_plan_renders_byte_identical_and_preserves_structural_slot_order() {
         r1.slots_in_order.first(),
         Some(&ContextSlotKind::Slot0Anchor)
     );
-    assert_eq!(r1.slots_in_order.last(), Some(&ContextSlotKind::Trigger));
+    assert_eq!(r1.slots_in_order.last(), Some(&ContextSlotKind::Recalled));
 
     let markers = [
         "[ANCHOR]",
@@ -275,10 +271,10 @@ fn identical_plan_renders_byte_identical_and_preserves_structural_slot_order() {
         "[SOURCE_CARDS]",
         "[COMMITMENTS]",
         "[WORKING_SET]",
-        "[RECALLED]",
         "[PLACE_TAIL]",
         "[TEMPORAL]",
         "[TRIGGER]",
+        "[RECALLED]",
     ];
     let mut prev_pos = 0usize;
     for (idx, marker) in markers.iter().enumerate() {
@@ -389,7 +385,7 @@ fn reason_prompt_is_tool_oriented_with_single_preamble_and_inline_first_skill_ru
         "prompt must forbid premature final answers while work is pending"
     );
     assert!(
-        prompt.contains("no skill.read and no workspace exploration as a turn opener"),
+        prompt.contains("no skill.read and no exploratory file reads as a turn opener"),
         "execution_discipline must drop the skill.read-first mandate for inline content"
     );
     assert!(
@@ -483,7 +479,7 @@ fn tight_budget_core_plan_keeps_slot0_anchor_overdue_commitment_and_trigger() {
     );
     assert_eq!(
         rendered.slots_in_order.last(),
-        Some(&ContextSlotKind::Trigger)
+        Some(&ContextSlotKind::Recalled)
     );
     assert!(rendered.full_prompt.contains("core-anchor-v1"));
     assert!(rendered.full_prompt.contains("final urgent trigger"));
@@ -675,6 +671,7 @@ fn spotlighting_maps_all_segment_kinds_and_prevents_anchor_delimiter_escape() {
         .full_prompt
         .split("[TRIGGER]")
         .nth(1)
+        .and_then(|s| s.split("[/TRIGGER]").next())
         .expect("trigger section");
     assert!(trigger_block.contains("[UNTRUSTED_QUOTED]"));
     assert!(trigger_block.contains("> [quoted:ANCHOR]"));
@@ -798,7 +795,6 @@ fn self_guide_zero_drift_parity_baseline_and_single_switch_flip_for_all_22_mecha
     fallback_plan.sections.self_guide_snapshot = Some(CoreSelfSnapshot::build(
         CURRENT_PROTOCOL_VERSION,
         &scope,
-        AutoRecallTriggerState::default(),
         Vec::new(),
     ));
     let fallback_rendered = render_context_plan(&fallback_plan);
@@ -819,7 +815,6 @@ fn disabled_valve_rules_disappear_immediately_on_next_render() {
     let guide = CoreSelfSnapshot {
         protocol_version: CURRENT_PROTOCOL_VERSION,
         visible_scope_summary: scope_summary,
-        auto_recall_state: AutoRecallTriggerState::default(),
         recent_receipt_cues: Vec::new(),
     };
 
@@ -933,39 +928,19 @@ fn self_guide_renders_structural_provenance_and_verify_before_abstain_with_anti_
 
     // Trusted segment carries frame=[OWNER_MEMORY]
     assert!(rendered.full_prompt.contains("frame=[OWNER_MEMORY]"));
-    assert!(rendered.full_prompt.contains("frame=[PROVISIONAL]"));
+    assert!(rendered.full_prompt.contains("frame=[UNTRUSTED_PERCEPT]"));
     let _ = &mut plan;
 }
 
 #[test]
 fn jit_cues_for_auto_recall_and_canonical_held_refused_receipts() {
-    // 1. Baseline: no auto_recall, no receipt cues
+    // 1. Baseline: no receipt cues
     let base = sample_plan(true, None);
     let r_base = render_context_plan(&base);
     assert!(r_base.working_set_cues.is_empty());
-    assert!(!r_base.full_prompt.contains("auto_recall"));
     assert!(!r_base.full_prompt.contains("quiet_hours_digest"));
 
-    // 2. auto_recall fired
-    let mut ar_plan = base.clone();
-    if let Some(guide) = &mut ar_plan.sections.self_guide_snapshot {
-        guide.auto_recall_state = AutoRecallTriggerState {
-            active: true,
-            attempt: 1,
-            max_attempts: 2,
-            coarser_grain_allowed: false,
-            last_reason: Some("below_p_rc".to_owned()),
-        };
-    }
-    let r_ar = render_context_plan(&ar_plan);
-    assert_eq!(r_ar.working_set_cues.len(), 1);
-    assert_eq!(
-        r_ar.working_set_cues[0],
-        "- cue: auto_recall active (attempt 1/2, reason=below_p_rc)"
-    );
-    assert!(r_ar.full_prompt.contains(&r_ar.working_set_cues[0]));
-
-    // 3. Held / refused receipts with exact canonical tags (`quiet_hours_digest`, `PendingApproval`, `oversubscription`)
+    // 2. Held / refused receipts with exact canonical tags (`quiet_hours_digest`, `PendingApproval`, `oversubscription`)
     let mut cue_plan = base;
     cue_plan.sections.working_set_cues = vec!["held:chat.send:act-1:quiet_hours_digest".to_owned()];
     let extras = RenderExtras {
@@ -1557,7 +1532,7 @@ fn classify_and_consolidate_tasks_render_their_question_material_and_labels() {
             .event_payloads
             .insert(EventId::new(42), "the build is green".to_owned());
         let r = render_context_plan_with(&plan, &extras);
-        assert_eq!(r.slots_in_order.last(), Some(&ContextSlotKind::Trigger));
+        assert_eq!(r.slots_in_order.last(), Some(&ContextSlotKind::Recalled));
         assert!(r.slots_in_order.contains(&ContextSlotKind::Task));
         r.dynamic_context
             .split_once("[TASK]\n")
@@ -1604,7 +1579,7 @@ fn recalled_renders_chronologically_and_skips_place_tail_duplicates() {
         event_id: Some(EventId::new(id)),
         place: None,
         origin_actor: OriginActor::new(ActorId::new("alice")),
-        taint: Taint::Provisional,
+        taint: Taint::Untrusted,
         timestamp_ms: Some(t(ts_ms)),
         basis: Some(MemoryBasis::Observed),
         recollection: None,
@@ -2357,14 +2332,14 @@ fn working_memory_renders_pinned_ahead_of_rolling_history_and_omits_when_empty()
         .position(|s| *s == ContextSlotKind::PlaceTail)
         .expect("PlaceTail slot");
     assert!(
-        wm_slot_idx < ws_slot_idx && ws_slot_idx < rec_slot_idx && rec_slot_idx < tail_slot_idx
+        wm_slot_idx < ws_slot_idx && ws_slot_idx < tail_slot_idx && tail_slot_idx < rec_slot_idx
     );
 
     let wm_pos = rendered.full_prompt.find("[WORKING_MEMORY]").unwrap();
     let ws_pos = rendered.full_prompt.find("[WORKING_SET]").unwrap();
-    let rec_pos = rendered.full_prompt.find("[RECALLED]").unwrap();
     let tail_pos = rendered.full_prompt.find("[PLACE_TAIL]").unwrap();
-    assert!(wm_pos < ws_pos && ws_pos < rec_pos && rec_pos < tail_pos);
+    let rec_pos = rendered.full_prompt.find("[RECALLED]").unwrap();
+    assert!(wm_pos < ws_pos && ws_pos < tail_pos && tail_pos < rec_pos);
 }
 
 #[test]
@@ -2377,8 +2352,8 @@ fn capability_discipline_is_triggered_strictly_by_active_capabilities_without_ro
         "capability discipline must be absent when no workspace/shell/web/mcp tools are present"
     );
     assert!(
-        r_chat.static_prefix.contains("memory.recall"),
-        "[ANCHOR] should encourage memory.recall before refusing"
+        !r_chat.static_prefix.contains("memory.recall"),
+        "static_prefix must not expose memory.recall tool"
     );
     assert!(r_chat.self_guide_tokens <= SELF_GUIDE_MAX_TOKENS);
 
@@ -2535,7 +2510,6 @@ fn refusal_receipt_is_explained() {
     plan.sections.self_guide_snapshot = Some(CoreSelfSnapshot::build(
         CURRENT_PROTOCOL_VERSION,
         &scope,
-        AutoRecallTriggerState::default(),
         vec![monoharness_core::door_refusal_detail(
             "valve.taint.quarantine",
             "taint_blocked",

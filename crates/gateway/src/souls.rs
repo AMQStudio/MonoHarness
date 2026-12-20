@@ -724,7 +724,7 @@ pub struct DelegationTask {
     pub visited_souls: Vec<String>,
     pub state: String,
     pub message_text: Option<String>,
-    pub result_summary: Option<String>,
+    pub report: Option<monoharness_protocol::TaskReport>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
     pub idempotency_key: String,
@@ -749,7 +749,8 @@ impl DelegationTask {
             "visited_souls": self.visited_souls,
             "state": self.state,
             "message": if include_text { self.message_text.clone().map(Value::from) } else { None },
-            "result": if include_text { self.result_summary.as_ref().map(|s| json!({ "summary": s })) } else { None },
+            "report": if include_text { self.report.as_ref().and_then(|r| serde_json::to_value(r).ok()) } else { None },
+            "result": if include_text { self.report.as_ref().map(|r| json!({ "summary": r.result, "status": r.status, "report": r })) } else { None },
             "error": self.error_code.as_ref().map(|c| json!({ "code": c, "message": self.error_message })),
             "reply_to_task_id": self.reply_to_task_id,
             "cancel_requested": self.cancel_requested,
@@ -761,10 +762,17 @@ impl DelegationTask {
     /// List projection: includes `result` (deterministic completion) but omits message text.
     pub fn view_list(&self) -> Value {
         let mut v = self.view(false);
-        if let Some(summary) = &self.result_summary
+        if let Some(report) = &self.report
             && let Some(obj) = v.as_object_mut()
         {
-            obj.insert("result".to_owned(), json!({ "summary": summary }));
+            obj.insert(
+                "report".to_owned(),
+                serde_json::to_value(report).unwrap_or(Value::Null),
+            );
+            obj.insert(
+                "result".to_owned(),
+                json!({ "summary": report.result, "status": report.status, "report": report }),
+            );
         }
         v
     }
@@ -819,13 +827,13 @@ enum JournalRecord {
         revoked_at_ms: u64,
     },
     TaskSubmitted {
-        task: DelegationTask,
+        task: Box<DelegationTask>,
     },
     TaskState {
         task_id: String,
         state: String,
         updated_at_ms: u64,
-        result_summary: Option<String>,
+        report: Option<monoharness_protocol::TaskReport>,
         error_code: Option<String>,
         error_message: Option<String>,
         cancel_requested: bool,
@@ -984,7 +992,7 @@ impl SoulRegistry {
                 task_id: task_id.clone(),
                 state: "unknown".to_owned(),
                 updated_at_ms: now_ms,
-                result_summary: None,
+                report: None,
                 error_code: Some("restart_unknown".to_owned()),
                 error_message: Some(
                     "gateway restarted while task in flight; outcome unknown".to_owned(),
@@ -1121,13 +1129,13 @@ impl SoulRegistry {
                     format!("{}|{}", task.requester, task.idempotency_key),
                     task.task_id.clone(),
                 );
-                self.tasks.insert(task.task_id.clone(), task);
+                self.tasks.insert(task.task_id.clone(), *task);
             }
             JournalRecord::TaskState {
                 task_id,
                 state,
                 updated_at_ms,
-                result_summary,
+                report,
                 error_code,
                 error_message,
                 cancel_requested,
@@ -1135,8 +1143,8 @@ impl SoulRegistry {
                 if let Some(t) = self.tasks.get_mut(&task_id) {
                     t.state = state;
                     t.updated_at_ms = updated_at_ms;
-                    if result_summary.is_some() {
-                        t.result_summary = result_summary;
+                    if report.is_some() {
+                        t.report = report;
                     }
                     if error_code.is_some() {
                         t.error_code = error_code;
@@ -2155,7 +2163,7 @@ impl SoulRegistry {
             visited_souls: visited,
             state: "queued".to_owned(),
             message_text: message.clone(),
-            result_summary: None,
+            report: None,
             error_code: None,
             error_message: None,
             idempotency_key: idem.clone(),
@@ -2165,7 +2173,9 @@ impl SoulRegistry {
             created_at_ms: now_ms,
             updated_at_ms: now_ms,
         };
-        let rec = JournalRecord::TaskSubmitted { task: task.clone() };
+        let rec = JournalRecord::TaskSubmitted {
+            task: Box::new(task.clone()),
+        };
         self.append(&rec)?;
         self.apply(rec);
         Ok((task, true))
@@ -2176,7 +2186,7 @@ impl SoulRegistry {
         task_id: &str,
         state: &str,
         now_ms: u64,
-        result_summary: Option<String>,
+        report: Option<monoharness_protocol::TaskReport>,
         error_code: Option<String>,
         error_message: Option<String>,
     ) -> Result<(), AdminError> {
@@ -2189,7 +2199,7 @@ impl SoulRegistry {
             task_id: task_id.to_owned(),
             state: state.to_owned(),
             updated_at_ms: now_ms,
-            result_summary,
+            report,
             error_code,
             error_message,
             cancel_requested,
@@ -2266,7 +2276,7 @@ impl SoulRegistry {
                     task_id: task_id.clone(),
                     state: task.state.clone(),
                     updated_at_ms: now_ms,
-                    result_summary: None,
+                    report: None,
                     error_code: None,
                     error_message: None,
                     cancel_requested: true,

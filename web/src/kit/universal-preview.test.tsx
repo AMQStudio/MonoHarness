@@ -2,13 +2,10 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import JSZip from "jszip";
 import { MotionConfig } from "motion/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildWorkspaceFileUrl, setMonoApiBasePrefix } from "../api/client";
+import { setMonoApiBasePrefix } from "../api/client";
 import { useStore } from "../store";
-import { extractReferencedWorkspaceAssets } from "./ChatCanvas";
 import { MonoClientProvider } from "./MonoClientProvider";
 import { UniversalFilePreview, classifyPreviewKind, parseDelimitedTable } from "./UniversalFilePreview";
-import { WorkspaceFilesPanel } from "./WorkspaceFilesPanel";
-import { defaultApiClient } from "./client";
 import { renderWithStore } from "../test-utils/render";
 
 // Warm the lazy viewer chunks once so per-test findBy* never races cold dynamic imports under CI load.
@@ -82,13 +79,7 @@ beforeEach(() => {
     messages: [{ id: "m1", role: "user", text: "Hi" }],
     models: [{ alias: "mono-fast", display_name: "Mono Fast", floating: false, retired: false, current: true }],
     plugins: [{ id: "plugin-workspace", name: "Workspace", status: "running", enabled: true }],
-    workspaceArtifactsEnabled: true,
-    artifacts: [],
-    selectedArtifact: null,
-    artifactOpen: false,
-    previewWorkspaceFile: null,
     pendingAttachments: [],
-    pendingArtifactRefs: [],
     isStreaming: false,
     resolvedLocale: "en",
     localeSetting: "en",
@@ -137,16 +128,6 @@ describe("UniversalFilePreview & Asset Cards", () => {
       ["Ada, Lovelace", "Engineer", "Line 1\nLine 2"],
       ["Bob", "Designer", 'Reads "specs"'],
     ]);
-  });
-
-  it("builds workspaceFileUrl respecting monoApiBasePrefix", () => {
-    expect(buildWorkspaceFileUrl("videos/demo.mp4", { soulId: "soul", download: true })).toBe(
-      "/api/workspace/file?path=videos%2Fdemo.mp4&soul_id=soul&download=1",
-    );
-    setMonoApiBasePrefix("/api/harness/");
-    expect(buildWorkspaceFileUrl("videos/demo.mp4")).toBe(
-      "/api/harness/api/workspace/file?path=videos%2Fdemo.mp4",
-    );
   });
 
   it("renders video, audio, image (with zoom), SVG, PDF, HTML, Mermaid, CSV (with filter), JSON, code, and binary fallback", () => {
@@ -320,35 +301,4 @@ describe("UniversalFilePreview & Asset Cards", () => {
     }
   });
 
-  it("extracts Claude.ai-style Inline Asset Cards from workspace tool results", () => {
-    const extracted = extractReferencedWorkspaceAssets(
-      "Saved `reports/summary.docx` and skipped https://docs.amqs.net/guide.html and unbacked `phantom/not-created.mp4`",
-      [
-        {
-          id: "tc1",
-          name: "workspace.write_binary",
-          args: { path: "renders/promo.mp4" },
-          result: { path: "renders/promo.mp4", mime: "video/mp4", size_bytes: 204800 },
-          is_error: false,
-        },
-        {
-          id: "tc2",
-          name: "workspace.write",
-          args: { path: "reports/summary.docx" },
-          result: { path: "reports/summary.docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", size_bytes: 12000 },
-          is_error: false,
-        },
-      ],
-    );
-    expect(extracted.map((a) => a.path)).toEqual(["renders/promo.mp4", "reports/summary.docx"]);
-  });
-
-  it("WorkspaceFilesPanel uses managed Connector copy when deploymentMode is managed", async () => {
-    vi.spyOn(defaultApiClient, "workspaceListDir").mockRejectedValue(new Error("404 workspace unavailable"));
-    useStore.setState({ deploymentMode: "managed" });
-    renderWithStore(<WorkspaceFilesPanel workspacePluginId="plugin-workspace" />);
-    const unavail = await screen.findByTestId("workspace-files-unavailable");
-    expect(unavail).toHaveTextContent(/Settings → Connectors/i);
-    expect(within(unavail).getByRole("button", { name: /Open Connectors/i })).toBeInTheDocument();
-  });
 });

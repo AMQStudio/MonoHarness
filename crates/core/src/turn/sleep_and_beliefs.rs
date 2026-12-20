@@ -175,7 +175,7 @@ pub(crate) fn record_convention_event<S: Store>(
         place.clone(),
         Audience::new([core.state().soul_actor_id.clone()]),
         OriginActor::new(peer_actor.clone()),
-        Taint::Provisional,
+        Taint::Untrusted,
         NumericFeatures::default(),
         OpaquePayload::default(),
         Vec::new(),
@@ -348,20 +348,30 @@ pub(super) fn maybe_run_sleep_consolidation<S: Store>(
                     covered_event_ids: run.covered_event_ids,
                     produced_ids: run.produced_gist_ids,
                     tokens_used: run.tokens_used,
+                    episodes_processed: run.completed_episode_ids.len() as u64,
+                    cost_usd: 0.0,
                     completed: true,
                 }),
             );
             append_and_apply(core, done_rec)?;
+            ensure_night_sleep_monitor(core, now)?;
             return Ok(Vec::new());
         }
         return emit_consolidate_effects_for_episodes(core, &remaining, run.snapshot_ms, doors);
     }
 
+    let local_hour = core.state().local_cron_mapper.and_then(|mapper| {
+        let tz = core.state().soul_timezone.as_str();
+        (!tz.trim().is_empty())
+            .then(|| mapper.0(tz, now.as_millis() as i64).map(|f| f.hour))
+            .flatten()
+    });
     let trigger_status = evaluate_sleep_trigger(
         core.state().unconsolidated_count,
         core.state().last_global_activity_ms,
         core.state().last_sleep_ms,
         now,
+        local_hour,
         core.config(),
     );
     if !trigger_status.should_trigger {
@@ -505,6 +515,8 @@ pub(super) fn maybe_run_sleep_consolidation<S: Store>(
                 covered_event_ids,
                 produced_ids: Vec::new(),
                 tokens_used: 0,
+                episodes_processed: 0,
+                cost_usd: 0.0,
                 completed: true,
             }),
         );
@@ -529,6 +541,8 @@ pub(super) fn maybe_run_sleep_consolidation<S: Store>(
             covered_event_ids: covered_event_ids.clone(),
             produced_ids: Vec::new(),
             tokens_used: 0,
+            episodes_processed: 0,
+            cost_usd: 0.0,
             completed: false,
         }),
     );
@@ -575,8 +589,33 @@ fn emit_consolidate_effects_for_episodes<S: Store>(
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
+    const EST_EPISODE_COST_USD: f64 = 0.01;
+    let day_start_ms = (now.as_millis() / 86_400_000) * 86_400_000;
+    let mut daily_cost_usd = core
+        .store()
+        .read_in_order(None, usize::MAX)
+        .ok()
+        .map_or(0.0, |evs| {
+            evs.iter()
+                .filter(|e| e.timestamp_ms.as_millis() >= day_start_ms)
+                .filter_map(|e| match &e.detail {
+                    Some(EventDetail::SleepRun {
+                        completed: true,
+                        cost_usd,
+                        ..
+                    }) => Some(*cost_usd),
+                    _ => None,
+                })
+                .sum()
+        });
     let mut effects = Vec::new();
     for &ep_id in episode_ids {
+        // Stop cleanly at episode boundary when the next episode would exceed the daily sleep cost cap.
+        if daily_cost_usd + EST_EPISODE_COST_USD
+            > crate::consolidation::DEFAULT_SLEEP_DAILY_COST_CAP_USD
+        {
+            break;
+        }
         let Some(ep) = core.state().episode_book.episodes.get(&ep_id).cloned() else {
             continue;
         };
@@ -622,6 +661,7 @@ fn emit_consolidate_effects_for_episodes<S: Store>(
         };
         match doors.context(&mut plan) {
             DoorDecision::Allow | DoorDecision::Strip { .. } => {
+                daily_cost_usd += EST_EPISODE_COST_USD;
                 effects.push(Effect::Model {
                     purpose: ModelPurpose::Consolidate,
                     plan,
@@ -631,6 +671,135 @@ fn emit_consolidate_effects_for_episodes<S: Store>(
         }
     }
     Ok(effects)
+}
+
+/// Arms or re-arms the 03:00 local night-fallback sleep wake as a core `ExpectKind::Monitor` entry.
+pub fn ensure_night_sleep_monitor<S: Store>(
+    core: &mut Core<S>,
+    now: Time,
+) -> Result<(), CoreError> {
+    if !core.config().sleep_enabled {
+        return Ok(());
+    }
+    const COND: &str = "system:night_sleep_fallback";
+    if core
+        .state()
+        .expectation_book
+        .expectations
+        .values()
+        .any(|e| e.kind == ExpectKind::Monitor && e.is_active() && e.condition == COND)
+    {
+        return Ok(());
+    }
+    let tz = core.state().soul_timezone.as_str();
+    let due_ms = crate::expectations::next_cron_due_ms_with_tz(
+        "0 3 * * *",
+        now,
+        tz,
+        core.state().local_cron_mapper,
+    )
+    .unwrap_or_else(|_| now.saturating_add_ms(crate::consolidation::NIGHT_FALLBACK_INTERVAL_MS));
+    let exp_id = EventId::new(core.state().last_seq.as_u64().saturating_add(1).max(1));
+    let soul = core.state().soul_actor_id.clone();
+    let rec = EventRecord::new_root(
+        EventKind::ExpectationOpened,
+        now,
+        ActorId::new("core"),
+        PlaceId::new("core:sleep"),
+        Audience::new([soul.clone()]),
+        OriginActor::new(soul),
+        Taint::Trusted,
+        NumericFeatures::default(),
+        OpaquePayload::default(),
+        Vec::new(),
+        Some(EventDetail::ExpectationRecordOpened {
+            expectation_id: exp_id,
+            origin_event_id: exp_id,
+            target_event_id: exp_id,
+            kind: ExpectKind::Monitor,
+            places: vec![PlaceId::new("core:sleep")],
+            people: Vec::new(),
+            domain: None,
+            condition: COND.to_owned(),
+            condition_embeddings: Vec::new(),
+            due_ms,
+            expiry_ms: Time::from_millis(u64::MAX / 2),
+            recurrence: Some(monoharness_protocol::RecurrenceSpec {
+                schedule: monoharness_protocol::RecurrenceSchedule::Cron("0 3 * * *".to_owned()),
+                catchup: monoharness_protocol::CatchupPolicy::CoalesceOne,
+            }),
+            promise_meta: None,
+            urgency_weight: 0.5,
+            action_id: None,
+            capability_id: None,
+            channel: None,
+            lat_min_ms: 0,
+            lat_max_ms: 0,
+            delta_pred: None,
+            sigma_channel: None,
+            correlation_id: None,
+            declared_sensor: false,
+            act_embeddings: Vec::new(),
+            expected_reply_embeddings: Vec::new(),
+            is_judged_silence: false,
+            silence_propensity: None,
+            silence_sender: None,
+            stakes: 0.0,
+            medium: None,
+            about_ids: Vec::new(),
+            accept_done_receipt: false,
+            expected_latency_ms: 0,
+        }),
+    );
+    append_and_apply(core, rec)?;
+    Ok(())
+}
+
+/// Feeds `TaskReport.lessons` directly into `SkillBook` as trial candidates using the
+/// report's event references as provenance (no model call).
+pub fn ingest_task_report_lessons<S: Store>(
+    core: &mut Core<S>,
+    report: &monoharness_protocol::TaskReport,
+    audience: Audience,
+    taint: Taint,
+    now: Time,
+) -> usize {
+    let mut count = 0usize;
+    for lesson in &report.lessons {
+        if lesson.text.trim().is_empty() {
+            continue;
+        }
+        let mut refs = if lesson.source_event_ids.is_empty() {
+            report.event_refs.clone()
+        } else {
+            lesson.source_event_ids.clone()
+        };
+        if refs.is_empty() {
+            continue;
+        }
+        // Duplicate single provenance ref only when needed to meet LESSON_MIN_EPISODES? No: let SkillBook enforce its invariant.
+        refs.sort();
+        refs.dedup();
+        if core
+            .state_mut()
+            .skill_book
+            .record_consolidated_lesson(crate::consolidation::RecordLessonParams {
+                lesson_id: None,
+                pattern: lesson.text.clone(),
+                failure_signature: "task_report_lesson".to_owned(),
+                failure_ids: refs,
+                contrastive_success_ids: Vec::new(),
+                domain: None,
+                audience: audience.clone(),
+                taint,
+                now_ms: now,
+            })
+            .is_some()
+        {
+            count += 1;
+        }
+    }
+    count
 }
 
 pub(super) fn tr_cause_fallback(exp: &ExpectationRecord) -> EventRecord {

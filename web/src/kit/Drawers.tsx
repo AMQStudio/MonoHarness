@@ -215,9 +215,9 @@ export function DelegationsDrawer() {
                 <span>{d.to_soul}</span>
                 <span className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-fg2">{d.status}</span>
               </p>
-              {d.result_summary ? (
+              {d.report?.result ? (
                 <p className="mt-1 text-sm text-fg2">
-                  <span className="text-mutedfg">{t.resultSummary}: </span>{d.result_summary}
+                  <span className="text-mutedfg">{t.resultSummary}: </span>{d.report.result}
                 </p>
               ) : null}
               {d.created_at ? <p className="mt-0.5 text-[11px] text-mutedfg">{d.created_at}</p> : null}

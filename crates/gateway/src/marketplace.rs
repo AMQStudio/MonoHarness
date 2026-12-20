@@ -186,25 +186,32 @@ impl fmt::Display for MarketplaceError {
 
 impl std::error::Error for MarketplaceError {}
 
-/// Canonical GitHub `owner/repo` release repositories for published first-party plugins ONLY.
-/// Private and experimental bodies (`a2a-bridge`, `ros2-bridge`, `voice`, `sim-actuator`)
-/// are deliberately excluded and never published here.
-pub const OFFICIAL_PLUGIN_RELEASE_REPOS: &[(&str, &str)] = &[
-    ("telegram", "AMQStudio/mono-telegram"),
-    ("whatsapp", "AMQStudio/mono-whatsapp"),
-    ("workspace", "AMQStudio/mono-workspace"),
-    ("web-search", "AMQStudio/mono-web-search"),
-    ("mcp-bridge", "AMQStudio/mono-mcp-bridge"),
-];
-
 /// Returns the canonical GitHub `owner/repo` for a published official plugin `id`,
-/// or `None` for experimental/private or unknown plugins.
+/// read directly from the embedded data catalog.
 #[must_use]
 pub fn official_release_repo(id: &str) -> Option<&'static str> {
-    OFFICIAL_PLUGIN_RELEASE_REPOS
+    static REPOS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    let repos = REPOS.get_or_init(|| {
+        serde_json::from_str::<serde_json::Value>(OFFICIAL_CATALOG_JSON)
+            .ok()
+            .and_then(|d| {
+                d.get("entries")
+                    .and_then(serde_json::Value::as_array)
+                    .cloned()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|e| {
+                let pid = e.get("id")?.as_str()?.to_owned();
+                let repo = e.get("release_repo")?.as_str()?.to_owned();
+                Some((pid, repo))
+            })
+            .collect()
+    });
+    repos
         .iter()
-        .find(|(plugin_id, _)| *plugin_id == id)
-        .map(|(_, repo)| *repo)
+        .find(|(plugin_id, _)| plugin_id == id)
+        .map(|(_, repo)| repo.as_str())
 }
 
 /// Supported Rust release target triples for prebuilt plugin archives.
@@ -1470,43 +1477,32 @@ pub fn official_catalog() -> Result<OfficialCatalog, MarketplaceError> {
     Ok(catalog)
 }
 
-/// Returns the shipped inline `icon_svg` synced from official `mono-*/plugin-metadata.json`
-/// files so uninstalled marketplace entries still render icons cleanly.
+/// Returns the shipped inline `icon_svg` read directly from the embedded data catalog
+/// so uninstalled marketplace entries still render icons cleanly.
 #[must_use]
 pub fn official_plugin_icon_svg(id: &str) -> Option<&'static str> {
-    match id {
-        "telegram" => Some(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M21.5 3.5 2.5 11l6.5 2.5L18 7l-6.5 8.5 5 4.5 5-16.5z\"/><path d=\"M9 13.5v4.5l2.5-2.5\"/></svg>",
-        ),
-        "whatsapp" => Some(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M21 11.5a8.5 8.5 0 0 1-12.6 7.4L3 20.5l1.6-5.1A8.5 8.5 0 1 1 21 11.5z\"/><path d=\"M9.2 8.8c.2-.4.5-.4.8-.4h.6c.2 0 .4.1.5.4l.7 1.7c.1.2 0 .5-.1.6l-.5.6c-.1.1-.1.3 0 .5.5.9 1.2 1.6 2.1 2.1.2.1.4.1.5 0l.6-.5c.2-.1.4-.2.6-.1l1.7.7c.3.1.4.3.4.5v.6c0 .3 0 .6-.4.8-.6.3-1.6.5-3.1-.1-1.9-.8-3.6-2.5-4.4-4.4-.6-1.5-.4-2.5-.1-3.1z\"/></svg>",
-        ),
-        "web-search" => Some(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"M4.6 11h12.8\"/><path d=\"M11 4a10.5 10.5 0 0 1 2.7 7 10.5 10.5 0 0 1-2.7 7 10.5 10.5 0 0 1-2.7-7A10.5 10.5 0 0 1 11 4z\"/><path d=\"m20 20-3.8-3.8\"/></svg>",
-        ),
-        "workspace" => Some(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z\"/><path d=\"M8 12h8\"/><path d=\"M8 16h5\"/></svg>",
-        ),
-        "mcp-bridge" => Some(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M10 3v4\"/><path d=\"M14 3v4\"/><path d=\"M7 7h10v4a5 5 0 0 1-10 0V7z\"/><path d=\"M12 16v5\"/><path d=\"M8 21h8\"/></svg>",
-        ),
-        "a2a-bridge" => Some(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"6\" cy=\"7\" r=\"3\"/><circle cx=\"18\" cy=\"17\" r=\"3\"/><path d=\"M9 7h7a2 2 0 0 1 2 2v3\"/><path d=\"m15 9 3 3 3-3\"/><path d=\"M15 17H8a2 2 0 0 1-2-2v-3\"/><path d=\"m9 15-3-3-3 3\"/></svg>",
-        ),
-        "ros2-bridge" => Some(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"6\" cy=\"6\" r=\"2.5\"/><circle cx=\"18\" cy=\"6\" r=\"2.5\"/><circle cx=\"6\" cy=\"18\" r=\"2.5\"/><circle cx=\"18\" cy=\"18\" r=\"2.5\"/><path d=\"M8.5 6h7\"/><path d=\"M6 8.5v7\"/><path d=\"M18 8.5v7\"/><path d=\"M8.5 18h7\"/></svg>",
-        ),
-        "voice" => Some(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"9\" y=\"3\" width=\"6\" height=\"10\" rx=\"3\"/><path d=\"M5 10a7 7 0 0 0 14 0\"/><path d=\"M12 17v4\"/><path d=\"M8 21h8\"/></svg>",
-        ),
-        "sim-actuator" => Some(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M12 2v3\"/><path d=\"M12 19v3\"/><path d=\"m4.93 4.93 2.12 2.12\"/><path d=\"m16.95 16.95 2.12 2.12\"/><path d=\"M2 12h3\"/><path d=\"M19 12h3\"/><path d=\"m4.93 19.07 2.12-2.12\"/><path d=\"m16.95 7.05 2.12-2.12\"/></svg>",
-        ),
-        "home-guard-prototype" => Some(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 2 4 5.5v6c0 5.2 3.4 9.7 8 10.5 4.6-.8 8-5.3 8-10.5v-6L12 2z\"/><circle cx=\"12\" cy=\"11\" r=\"2\"/><path d=\"M12 13v3\"/></svg>",
-        ),
-        _ => None,
-    }
+    static ICONS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    let icons = ICONS.get_or_init(|| {
+        serde_json::from_str::<serde_json::Value>(OFFICIAL_CATALOG_JSON)
+            .ok()
+            .and_then(|d| {
+                d.get("entries")
+                    .and_then(serde_json::Value::as_array)
+                    .cloned()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|e| {
+                let pid = e.get("id")?.as_str()?.to_owned();
+                let svg = e.get("icon_svg")?.as_str()?.to_owned();
+                Some((pid, svg))
+            })
+            .collect()
+    });
+    icons
+        .iter()
+        .find(|(plugin_id, _)| plugin_id == id)
+        .map(|(_, svg)| svg.as_str())
 }
 
 #[cfg(test)]
@@ -1542,13 +1538,7 @@ mod tests {
                 .as_deref()
                 .is_some_and(|s| s.contains("<svg"))
         );
-        for id in [
-            "telegram",
-            "whatsapp",
-            "web-search",
-            "workspace",
-            "mcp-bridge",
-        ] {
+        for id in ["telegram", "whatsapp"] {
             let svg = official_plugin_icon_svg(id).expect("synced official icon_svg");
             assert!(crate::plugins::validate_icon_svg(svg).is_ok());
         }
@@ -1854,18 +1844,7 @@ mod tests {
             official_release_repo("whatsapp"),
             Some("AMQStudio/mono-whatsapp")
         );
-        assert_eq!(
-            official_release_repo("workspace"),
-            Some("AMQStudio/mono-workspace")
-        );
-        assert_eq!(
-            official_release_repo("web-search"),
-            Some("AMQStudio/mono-web-search")
-        );
-        assert_eq!(
-            official_release_repo("mcp-bridge"),
-            Some("AMQStudio/mono-mcp-bridge")
-        );
+        assert_eq!(official_release_repo("mcp-bridge"), None);
         for private_or_experimental in ["a2a-bridge", "ros2-bridge", "voice", "sim-actuator"] {
             assert_eq!(
                 official_release_repo(private_or_experimental),

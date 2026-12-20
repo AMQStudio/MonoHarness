@@ -4,9 +4,176 @@
 
 ### Breaking changes
 
+Extension API (`extension-api`):
+
+- Removed `presentation="artifact"` from `chat.send_media` in the kernel (`web_body` schema
+  description and receipt stamping). `chat.send_media` is for in-chat delivery only
+  (`presentation="inline"`). Durable deliverables are stored by plugin tools and rendered via
+  receipt `ui_parts` (`plugin:<plugin_id>/<kind>`).
+
 Pre-release policy: no backward compatibility, no migration or adapter code. Chat data from before this
 release is reset on rollout (delete `web_turn_traces.json`; for MonoSaaS run
 `qa/parity/run-parity.sh reset` and recreate tenant data).
+
+Guardrails two trust levels & plain policy table (`guardrails-two-trust-levels`):
+
+- `Taint::Provisional` is removed from `protocol::facts::Taint` (now strictly two levels:
+  `Untrusted < Trusted`). Wire JSON no longer accepts `"provisional"`, binary event taint codes
+  are `0 = Untrusted, 1 = Trusted`, and `ProvenanceFrame::Provisional` / `"[PROVISIONAL]"` are
+  removed. All previous provisional sites fail closed to `Taint::Untrusted`; persisted events
+  containing `Provisional` are reset without migration.
+- Replaced `cedar-policy` and `cedar-policy-symcc` (cvc5), `DEFAULT_CEDAR_POLICIES`,
+  `DEFAULT_CEDAR_SCHEMA`, `ProofStatus`, `SymccProofReport`, `PolicyError::SolverUnavailable`,
+  `CedarRule`, `extract_cedar_rule_summaries`, `default.cedar`, and `default.cedarschema` with a
+  plain deterministic `PolicyBundle` allow/ask/deny table (`DEFAULT_POLICY_RULES`, `PolicyEffect`,
+  `Decision`) encoding all 9 rules with Absolute Line 1 enforced directly in Rust before any table
+  lookup. Inspector JSON removes `symcc_proof`.
+
+Plugin / MCP separation (`plugin-mcp-separation`):
+
+- Built-in plugin preset `mcp-bridge` (`body-mcp-bridge`, `AMQStudio/mono-mcp-bridge`) is removed
+  from `BUILTIN_PLUGIN_SPECS`, `OFFICIAL_PLUGIN_RELEASE_REPOS`, `official_plugin_icon_svg`, and
+  the WebUI mock marketplace catalog. Old `[plugins.mcp-bridge]` entries are not migrated and are
+  reset; configure MCP servers directly under `[mcp_servers.<id>]` (`transport`, `command`,
+  `args`, `url`, `env`, `headers`, `assistant_scope`, `enabled`).
+- Added direct gateway MCP client (`gateway::mcp_client`) for `tools/list`, `tools/call`,
+  `resources/list`, `resources/read`, and optional MCP Apps UI metadata (`_meta.ui.resourceUri`)
+  with every tool call gated by Guardrails, plus `GET /api/mcp-servers` and a separate **MCP
+  Servers** tab in `PluginsDirectoryPage`.
+
+Extension API & plugin-neutral kernel (`extension-api`):
+
+- Manifest `[ui]` is renamed to `[contributes.ui]` with three new contribution points:
+  `chat_panels`, `message_parts`, and `composer_actions`. Added `[contributes.capabilities.<id>]`
+  (`kind = "read" | "write" | "exec" | "network"`, `spill = true|false`, `label`),
+  `[contributes.channel]` (`place_prefixes`, `text_path`), `[contributes.events]` (`observe`,
+  time-bounded narrowing `hooks`), and `activation_events` (`on_startup`, `on_capability:<id>`,
+  `on_place:<prefix>`, `on_ui:<surface>`).
+- Added generic blob download route `GET /api/plugins/{id}/blob/{handle}` with HTTP `Range`
+  (`206 Partial Content`) support and fail-closed `503 plugin_unavailable` when offline.
+- Removed plugin-specific routes (`/api/artifacts*`, `/api/workspace/file`), `ArtifactStore`
+  (`web_artifacts.json`), `ArtifactSplitPane`, `WorkspaceFilesPanel`, `InlineAssetCards`,
+  `workspaceAssets`, and `BUILTIN_PLUGIN_SPECS`. Official plugin presets, release repos, and icons
+  are read solely from `official-catalog.json`.
+- Renamed the internal kernel spillover-reader tool from `artifact.read` to `receipt.read` so it
+  does not collide with plugin capability namespaces.
+- Session deletion now emits `session.deleted` to plugins subscribed via `[contributes.events].observe`
+  instead of invoking plugin capabilities from the web shell.
+- Added plugin neutrality enforcement to `scripts/check-architecture.py` (with unit tests in
+  `scripts/test_check_architecture.py`).
+
+Workspace pruning (`prune-workspace`):
+
+- `crates/lab` (`monoharness-lab`) is now a standalone Cargo workspace excluded from the root
+  workspace members and standard CI builds.
+- Embedder config value `embed.backend = "none"` (`EmbedBackendKind::None`) and the
+  `NoneEmbedder`, `ScriptedEmbedder`, and `EmbeddingGemma300mEmbedder` (plus
+  `EmbeddingGemma300mConfig`) types are removed. Use `hash`, `embeddinggemma2_http`,
+  `embeddinggemma2_stdio`, `embeddinggemma2_remote`, or `openai_compatible`.
+- Vector index backends `HnswRsVectorIndex`, `UsearchVectorIndex`, `UsearchQuantization`, the
+  `monoharness-store/usearch` Cargo feature, the `usearch` / `hnsw_rs` workspace dependencies,
+  `VectorBackendKind`, `VectorBackendConfig`, `StoreConfig::vector_backend`,
+  `StoreConfig::with_vector_backend`, `SegmentedStore::vector_backend_kind`, and
+  `build_vector_index` are removed. `BruteForceFlatIndex` is the sole `VectorIndex` backend.
+- `InfoGapClassifier` (`info_gap_clf`, `InfoGapError`, `InfoGapEvaluation`) moved out of
+  `monoharness-reason` into `monoharness-lab` because only Lab calls it.
+
+Commitment single book (`commitment-single-book`):
+
+- Removed unused calibrators and statistics from `monoharness-core`'s `ExpectationBook`:
+  `WakeGateCalibrator`, `ConditionVerdictRecord`, `PlaceDistanceStats`, `ContentMissReport`,
+  `ResponseLatencyTracker`, `LatencySketch` (deleted `crates/core/src/expectations/patience_sketch.rs`),
+  and `Core::try_adopt_wake_gate_upper_band`. Response/silence windows now use body-declared
+  `typical_latency_ms` or fixed `DEFAULT_PATIENCE_MS`, and free-text condition classification uses
+  fixed `DEFAULT_WAKE_GATE_LO` (`0.35`). `ExpectationBook` snapshot encoding changes accordingly;
+  old snapshots are reset.
+- Removed duplicate pending approval maps (`pending`, `pending_actions`, `pending_taints`,
+  `pending_embodied`) and methods (`pending`, `pending_action`, `pending_taint`,
+  `pending_is_embodied`, `remember_held_action`) from `monoharness-valve::ApprovalManager`.
+  `ApprovalManager` retains grant verification, single-use consumption, and anti-flood quotas;
+  `project_pending_approvals_from_events` provides the shared event-sourced projection for
+  `Valve::replay_from_events`, `gateway::governance::approvals`, and CLI.
+- Removed the separate concierge `schedules.json` file store (`load_schedules_sync`,
+  `save_schedules_sync`, `list_persisted_schedules`); concierge schedules now live as
+  `ExpectKind::Monitor` records with `RecurrenceSpec` and IANA timezone inside `ExpectationBook`
+  (exposed via `monoharness_gateway::list_schedules`). Existing `schedules.json` files are not
+  migrated.
+- Removed `promises_from_events` raw event-log rescanning from `crates/web/src/routes/promises.rs`.
+  `/api/promises`, `/api/jobs`, and session bell projections read directly from the core
+  `ExpectationBook` (`promises.list` and `list_schedules`).
+- Delegation waits (`gateway::owner::delegations`) live only as `ExpectKind::Wait` records in
+  `ExpectationBook`; timeout and cancel go through the book's due-time path.
+- User questions (`crates/web/src/working_context.rs`, `crates/web/src/routes/questions.rs`) live
+  only as `ExpectKind::Response` records (`question:` condition prefix) in `ExpectationBook`.
+  `PendingQuestionRegistry` now stores only live turn wakers (`oneshot::Sender<QuestionOutcome>`)
+  keyed by expectation id; removed `ask`, `register_card`, `reply`, `dismiss`, `cancel_for_turn`,
+  `get`, and `list` from web state. Answering or dismissing settles the book record, rejects
+  duplicates with `409 Conflict`, wakes a waiting turn if live, and starts a normal turn after a
+  restart.
+
+Memory auto-injection (`memory-auto-injection`):
+
+- The model-callable `memory.recall` tool and `crates/core/src/turn/context_emit/memory_recall.rs`
+  are removed from tool disclosure, action dispatch, prompt contracts, Valve exemptions, and Web
+  turn tracking. Memory recall is now performed automatically by Core only on head turn start,
+  thread task start, and new thread messages (not on tool-receipt continuation steps).
+- `AutoRecallTriggerState`, `Core::auto_recall_state`, `CoreState::auto_recall_states`,
+  `CoreSelfSnapshot::auto_recall_state`, and `RenderExtras::auto_recall_override` are removed.
+  Snapshot format changes; old snapshots are reset.
+- `[RECALLED]` is appended at the end of rendered working context (after `[TRIGGER]`) with
+  minimum relevance filtering, active-context `EventId` deduplication, and context-window-scaled
+  limits. Golden prompts in `crates/reason/tests/golden_prompt.*.txt` updated accordingly.
+
+Client-only turn fold (`client-only-turn-fold`):
+
+- Removed server-side fold types and functions (`TurnView`, `apply`, `fold`, `compact`,
+  `resync_envelope`) from `monoharness_web::turn_fold` and `Part::close`.
+- Removed `web_turn_traces.json` persistence, `TurnTrace`, `MAX_TRACES_PER_PLACE`,
+  `ActiveTurnRegistry::live_turn`, `traces_for_place`, `traces_since`, and
+  `merge_traces_into_messages`.
+- `GET /api/sessions/{place}/messages` now overlays durable `events: TurnEnvelope[]` on active
+  turn assistant messages instead of server-folded `TurnView` projections; `web/src/api/normalize.ts`
+  and `web/src/store.ts` fold them via the single TypeScript `foldTurn` implementation.
+- `GET /api/turns/{turn_id}/stream?after=<seq>` replays durable envelopes directly from the
+  retained log without emitting server-folded `resync` views.
+
+Serde state codecs (`serde-state-codecs`):
+
+- Replaced all hand-written binary codecs in `monoharness-core` (`BinWriter`, `BinReader`,
+  `event::codec_{percept,turn,governance}`, `state::snapshot::{core,books,tail}`, and manual
+  encode/decode helpers in `expectations` and `working_memory`) with `#[derive(Serialize, Deserialize)]`
+  and MessagePack (`rmp-serde::to_vec_named` / struct-as-map), preserving all existing `serde`
+  attributes (`#[serde(tag = ...)]`, `skip_serializing_if`) and the JSON wire shape used by the
+  web API.
+- Event records (`MGEV`) now use version `3` with frame layout
+  `[4-byte magic b"MGEV"][u16 LE format_version][rmp_serde(EventRecord)]`. Legacy `v1`/`v2` event
+  records are no longer upcast and fail closed with `EventFormatError::UnsupportedLegacyVersion`.
+  `EventRecord::encode_v1_bytes` is removed.
+- Snapshots (`MGSN`) now use version `18` with frame layout
+  `[4-byte magic b"MGSN"][u16 LE format_version][32-byte blake3 checksum][rmp_serde(CoreState)]`.
+  Legacy snapshot versions (`<= 17`), bad magic, checksum mismatches, corrupt bodies, and trailing
+  bytes fail closed with `EventFormatError::MalformedRecord`. Old event logs and snapshots are
+  reset on rollout.
+
+Task reports (`task-report`):
+
+- Added structured `TaskReport`, `TaskReportStatus`, `TaskArtifact`, and `TaskLesson` types in
+  `monoharness-protocol`, and deterministic `build_fallback_task_report` in `monoharness-core`
+  (builds an `incomplete` report with last tool call, recorded artifacts, and `event_refs` from
+  the log with no model call). Background completion markers (`turn.background_completed`) now
+  carry a `report` object.
+- Replaced flat `result_summary` on `gateway::souls::DelegationTask` and `JournalRecord::TaskState`
+  with `report: Option<TaskReport>`. WebUI `Delegation` type now carries `report?: TaskReport`
+  instead of `result_summary?: string`. Old delegation journals are reset without migration.
+
+Sleep scheduling (`sleep-schedule`):
+
+- `EventDetail::SleepRun` now includes `episodes_processed: u64` and `cost_usd: f64` (binary codec
+  updated). `gateway::governance::activity` emits one activity row per completed sleep run.
+- `CoreConfig` adds `sleep_enabled: bool` (default `true`, the sole user-facing switch).
+  `core::consolidation::evaluate_sleep_trigger` now uses `last_sleep_ms` with
+  `is_night_fallback_due` (24 h without sleep + 03:00 local window + pending episodes) and defines
+  `NIGHT_FALLBACK_INTERVAL_MS`, `NIGHT_FALLBACK_HOUR`, and `DEFAULT_SLEEP_DAILY_COST_CAP_USD`.
 
 Valve refusals (`valve-self-receipt-taint`):
 

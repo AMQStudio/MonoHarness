@@ -1,7 +1,7 @@
 import type {
-  Approval, Artifact, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
+  Approval, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   AliasModel, Delegation, LearnedSkill, MarketplaceEntry, PluginInfo,
-  ProviderInfo, RbacState, ScheduleJob, Session, Soul, StatusResponse, TurnPart, UiMessage, WorkspaceFileEntry,
+  ProviderInfo, RbacState, ScheduleJob, Session, Soul, StatusResponse, TurnPart, UiMessage,
 } from "./types";
 
 /* -- local owner auth (mock) -------------------------------------------
@@ -90,12 +90,12 @@ export const mockConfigSchema: ConfigSchema = {
 
 export const mockRbac: RbacState = {
   roles: ["owner", "member", "guest"],
-  domains: ["chat.converse", "memory.read", "memory.write", "workspace.read", "workspace.write", "plugin-workspace", "plugin-whatsapp"],
+  domains: ["chat.converse", "memory.read", "memory.write", "files.read", "files.write", "plugin-files", "plugin-channel"],
   custom_patterns: ["notes.*"],
   matrix: {
     "chat.converse": { owner: "allow", member: "allow", guest: "fallback" },
     "memory.write": { owner: "allow", member: "deny", guest: "deny" },
-    "workspace.write": { owner: "allow", member: "fallback", guest: "deny" },
+    "files.write": { owner: "allow", member: "fallback", guest: "deny" },
   },
   actors: [
     { id: "owner", kind: "user", roles: ["owner"] },
@@ -103,7 +103,7 @@ export const mockRbac: RbacState = {
   ],
   places: [
     { id: "web:home", roles: ["owner"] },
-    { id: "telegram:family", roles: ["member"] },
+    { id: "demo:family", roles: ["member"] },
   ],
 };
 
@@ -144,8 +144,8 @@ export const mockUsage: Record<string, unknown> = {
 };
 
 export const mockPeople: Record<string, unknown>[] = [
-  { id: "person-owner", name: "Owner", places: ["web:home", "telegram:dm"], linked: true },
-  { id: "person-family", name: "Family (Telegram)", places: ["telegram:family"], linked: false },
+  { id: "person-owner", name: "Owner", places: ["web:home", "demo:dm"], linked: true },
+  { id: "person-family", name: "Family", places: ["demo:family"], linked: false },
 ];
 
 export const mockPromises: Record<string, unknown>[] = [
@@ -239,7 +239,6 @@ export const mockPlugins: PluginInfo[] = [
 export const mockMarketplace: MarketplaceEntry[] = [
   { id: "mono-telegram", name: "Telegram", description: "Telegram bridge", repo: "AMQStudio/mono-telegram" },
   { id: "mono-web-search", name: "Web Search", description: "Search capability", repo: "AMQStudio/mono-web-search" },
-  { id: "mono-mcp-bridge", name: "MCP Bridge", description: "MCP client bridge", repo: "AMQStudio/mono-mcp-bridge" },
 ];
 
 export const mockApprovals: Approval[] = [
@@ -247,11 +246,11 @@ export const mockApprovals: Approval[] = [
     id: "ap-1",
     soul_id: "soul",
     soul_name: "Mono",
-    action: "workspace.write",
+    action: "files.write",
     summary: "Write notes.md",
     human_prompt: "May I write the project summary to notes.md?",
     risk_tier: "R2",
-    h_act: "H_act:workspace.write:notes.md",
+    h_act: "H_act:files.write:notes.md",
     payload: { path: "notes.md", content: "# Project summary\n\nMonoHarness approvals are now human-first." },
     status: "pending",
     created_at: "2026-12-14T09:00:00Z",
@@ -259,38 +258,12 @@ export const mockApprovals: Approval[] = [
 ];
 
 export const mockDelegations: Delegation[] = [
-  { id: "d1", from_soul: "Mono", to_soul: "Sushi", status: "completed", result_summary: "Suggested three dinner ideas.", created_at: "2026-12-14T09:00:00Z" },
+  { id: "d1", from_soul: "Mono", to_soul: "Sushi", status: "completed", report: { status: "completed", result: "Suggested three dinner ideas." }, created_at: "2026-12-14T09:00:00Z" },
 ];
 
 export const mockCustomSkills: CustomSkill[] = [];
 export const mockPluginSkills: CustomSkill[] = [];
 export const mockLearnedSkills: LearnedSkill[] = [];
-
-export const mockArtifacts: Artifact[] = [
-  {
-    id: "art-1",
-    title: "Welcome page",
-    kind: "html",
-    content: "<!doctype html><html><body style=\"font-family:sans-serif;padding:24px\"><h1>Hello</h1><p>Artifact preview</p></body></html>",
-    current_version: 1,
-    versions: [{ version: 1, content: "<!doctype html><html><body style=\"font-family:sans-serif;padding:24px\"><h1>Hello</h1><p>Artifact preview</p></body></html>" }],
-    pinned: true,
-    origin: "manual",
-    updated_at_ms: 1700000002000,
-  },
-];
-
-export const mockWorkspaceFiles: { entry: WorkspaceFileEntry; contentBase64?: string }[] = [
-  { entry: { name: "docs", path: "docs", kind: "dir", modified_ms: 1700000000000 } },
-  {
-    entry: { name: "notes.md", path: "notes.md", kind: "file", size_bytes: 28, modified_ms: 1700000001000, mime: "text/markdown" },
-    contentBase64: typeof btoa === "function" ? btoa("# Workspace notes\n\nReady.\n") : "",
-  },
-  {
-    entry: { name: "readme.txt", path: "docs/readme.txt", kind: "file", size_bytes: 18, modified_ms: 1700000002000, mime: "text/plain" },
-    contentBase64: typeof btoa === "function" ? btoa("Docs folder file.\n") : "",
-  },
-];
 
 export const mockConfig: Record<string, unknown> = {
   theme: "system", locale: "auto", model: "muse-ember-1.1", effort: "medium",

@@ -1,9 +1,9 @@
-//! Deterministic Cedar `Valve` implementing `monoharness_core::Doors` plus memory-write
+//! Deterministic policy-table `Valve` implementing `monoharness_core::Doors` plus memory-write
 //! enforcement, `PendingApproval` + `H_act`, 3-door taint quarantine, and quiet-hours digests.
 
 use std::collections::{BTreeSet, HashSet};
 
-use cedar_policy::Decision;
+use crate::policy::{Decision, MemoryWritePolicyAttrs, PolicyBundle};
 use monoharness_core::{
     ContextPlan, ContextSlotKind, DoorDecision, Doors, DroppedContextItem, EventRecord, LogSeq,
 };
@@ -20,7 +20,6 @@ use crate::approvals::{
 };
 use crate::config::{ValveConfig, ValveMode, ValveRuleToggle};
 use crate::hooks::{SecondaryDoorHook, WideningOverride, reconcile_first_and_last};
-use crate::policy::{MemoryWritePolicyAttrs, PolicyBundle};
 use crate::quiet_hours::{
     DigestBatch, DigestItem, DigestQueue, ProactiveCapTracker, ProactiveEvaluation,
     evaluate_proactive_notification,
@@ -53,7 +52,7 @@ pub struct Valve {
 }
 
 impl Valve {
-    /// Constructs a `Valve` from a `symcc`-verified [`PolicyBundle`], [`ValveConfig`], and initial [`ValveSnapshot`].
+    /// Constructs a `Valve` from a [`PolicyBundle`], [`ValveConfig`], and initial [`ValveSnapshot`].
     #[must_use]
     pub fn new(bundle: PolicyBundle, config: ValveConfig, snapshot: ValveSnapshot) -> Self {
         Self {
@@ -69,7 +68,7 @@ impl Valve {
         }
     }
 
-    /// Constructs a `Valve` using the compiled-in default Cedar bundle verified via `LocalSolver::cvc5()`.
+    /// Constructs a `Valve` using the compiled-in default policy table.
     pub fn with_default_policies(
         config: ValveConfig,
         snapshot: ValveSnapshot,
@@ -92,6 +91,9 @@ impl Valve {
     /// Updates the pure `(log_seq, t_now)` snapshot evaluated by all four doors.
     pub fn update_snapshot(&mut self, snapshot: ValveSnapshot) {
         self.approvals.prune_at(snapshot.t_now);
+        self.snapshot
+            .pending_approvals
+            .retain(|_, p| snapshot.t_now <= p.expires_at_ms);
         self.context_turn_taint = None;
         self.snapshot = snapshot;
     }
@@ -187,6 +189,9 @@ impl Valve {
     /// Registers an owner [`ApprovalGrant`] bound to `action_id`, `H_act`, `state_epoch`, and TTL.
     pub fn grant_approval(&mut self, grant: ApprovalGrant) {
         let h_act = grant.h_act.clone();
+        self.snapshot
+            .pending_approvals
+            .retain(|_, p| p.h_act != h_act);
         self.approvals.register_grant(grant);
         self.audit_log.record_config_change(
             self.snapshot.log_seq,
@@ -243,7 +248,13 @@ impl Valve {
         &mut self,
         params: &ApprovalResolveParams,
     ) -> Result<ApprovalResolveOutcome, ApprovalResolveError> {
+        let pending = self
+            .snapshot
+            .pending_approvals
+            .get(&params.action_id)
+            .cloned();
         let res = self.approvals.resolve_out_of_band(
+            pending.as_ref(),
             &params.action_id,
             &params.h_act,
             params.state_epoch,
@@ -255,6 +266,9 @@ impl Valve {
             self.snapshot.owner_actor_id.as_ref(),
             &self.config,
         );
+        if matches!(&res, Ok(_) | Err(ApprovalResolveError::Expired)) {
+            self.snapshot.pending_approvals.remove(&params.action_id);
+        }
         match &res {
             Ok(outcome) => {
                 let rule = if params.approved {
@@ -293,11 +307,17 @@ impl Valve {
 
     /// Reconstructs `ApprovalManager`, `DigestQueue`, and `item_audiences` state deterministically from append-only events.
     pub fn replay_from_events(&mut self, events: &[EventRecord]) -> u64 {
-        let replayed_epoch = self.approvals.replay_from_events(
+        let mut projected = std::collections::BTreeMap::new();
+        let replayed_epoch = self.approvals.replay_with_projection(
             events,
             self.snapshot.owner_actor_id.as_ref(),
             &self.config,
+            Some(&mut projected),
         );
+        self.snapshot.pending_approvals = projected
+            .into_iter()
+            .map(|(aid, p)| (aid, p.pending))
+            .collect();
         self.snapshot.state_epoch = self.snapshot.state_epoch.max(replayed_epoch);
         self.digest_queue.replay_from_events(events);
         self.sync_event_audiences(events);
@@ -759,11 +779,11 @@ impl Valve {
                 };
                 return (
                     DoorDecision::Refuse {
-                        rule: "valve.inbound.cedar".to_owned(),
+                        rule: "valve.inbound.policy".to_owned(),
                         reason: tag.as_str().to_owned(),
                     },
                     Some(tag),
-                    "valve.inbound.cedar".to_owned(),
+                    "valve.inbound.policy".to_owned(),
                 );
             }
         }
@@ -867,11 +887,11 @@ impl Valve {
             if decision == Decision::Deny {
                 return (
                     DoorDecision::Refuse {
-                        rule: "valve.context.cedar".to_owned(),
+                        rule: "valve.context.policy".to_owned(),
                         reason: ValveReasonTag::Line2ScopeStripped.as_str().to_owned(),
                     },
                     Some(ValveReasonTag::Line2ScopeStripped),
-                    "valve.context.cedar".to_owned(),
+                    "valve.context.policy".to_owned(),
                 );
             }
         }
@@ -946,16 +966,14 @@ impl Valve {
                     );
                 }
             }
-            if action.capability_id.as_str() != "memory.recall"
-                && action.places.iter().any(|p| {
-                    self.snapshot
-                        .consecutive_automated_turns_by_place
-                        .get(p)
-                        .copied()
-                        .unwrap_or(0)
-                        >= self.config.max_consecutive_automated_turns
-                })
-            {
+            if action.places.iter().any(|p| {
+                self.snapshot
+                    .consecutive_automated_turns_by_place
+                    .get(p)
+                    .copied()
+                    .unwrap_or(0)
+                    >= self.config.max_consecutive_automated_turns
+            }) {
                 return (
                     DoorDecision::Refuse {
                         rule: "valve.action.peer_loop_brake".to_owned(),
@@ -1022,11 +1040,11 @@ impl Valve {
                 };
                 return (
                     DoorDecision::Refuse {
-                        rule: "valve.action.cedar".to_owned(),
+                        rule: "valve.action.policy".to_owned(),
                         reason: tag.as_str().to_owned(),
                     },
                     Some(tag),
-                    "valve.action.cedar".to_owned(),
+                    "valve.action.policy".to_owned(),
                 );
             }
         }
@@ -1057,6 +1075,7 @@ impl Valve {
             match self.approvals.check_approval_or_toctou(
                 action,
                 &computed_h_act,
+                self.snapshot.pending_approvals.get(&action.action_id),
                 self.snapshot.owner_actor_id.as_ref(),
                 self.snapshot.state_epoch,
                 self.snapshot.t_now,
@@ -1192,7 +1211,15 @@ impl Valve {
         if !bypass_taint_via_rbac && matches!(taint_check, Some(TaintActionCheck::RequireApproval))
         {
             if self.config.is_rule_active(ValveRuleToggle::PendingApproval) {
-                let (dec, tag) = self.approvals.try_hold(
+                self.snapshot
+                    .pending_approvals
+                    .retain(|_, p| self.snapshot.t_now <= p.expires_at_ms);
+                let already_held = self
+                    .snapshot
+                    .pending_approvals
+                    .contains_key(&action.action_id);
+                let queue_len = self.snapshot.pending_approvals.len();
+                let (dec, tag, held) = self.approvals.try_hold(
                     action,
                     computed_h_act,
                     HoldRequestContext {
@@ -1203,8 +1230,15 @@ impl Valve {
                         is_trusted_owner_chain,
                         summary: mandatory_summary,
                     },
+                    already_held,
+                    queue_len,
                     &self.config,
                 );
+                if let Some(pending) = held {
+                    self.snapshot
+                        .pending_approvals
+                        .insert(action.action_id.clone(), pending);
+                }
                 let rule = decision_rule_name(&dec, "valve.taint.quarantine");
                 return (dec, Some(tag), rule);
             }
@@ -1232,7 +1266,15 @@ impl Valve {
             if has_valid_grant {
                 self.approvals.consume_grant(&computed_h_act);
             } else {
-                let (dec, tag) = self.approvals.try_hold(
+                self.snapshot
+                    .pending_approvals
+                    .retain(|_, p| self.snapshot.t_now <= p.expires_at_ms);
+                let already_held = self
+                    .snapshot
+                    .pending_approvals
+                    .contains_key(&action.action_id);
+                let queue_len = self.snapshot.pending_approvals.len();
+                let (dec, tag, held) = self.approvals.try_hold(
                     action,
                     computed_h_act,
                     HoldRequestContext {
@@ -1243,8 +1285,15 @@ impl Valve {
                         is_trusted_owner_chain,
                         summary: mandatory_summary,
                     },
+                    already_held,
+                    queue_len,
                     &self.config,
                 );
+                if let Some(pending) = held {
+                    self.snapshot
+                        .pending_approvals
+                        .insert(action.action_id.clone(), pending);
+                }
                 let rule = decision_rule_name(&dec, "valve.approval.pending");
                 return (dec, Some(tag), rule);
             }
@@ -1447,11 +1496,11 @@ impl Valve {
                 };
                 return (
                     DoorDecision::Refuse {
-                        rule: "valve.memory_write.cedar".to_owned(),
+                        rule: "valve.memory_write.policy".to_owned(),
                         reason: tag.as_str().to_owned(),
                     },
                     Some(tag),
-                    "valve.memory_write.cedar".to_owned(),
+                    "valve.memory_write.policy".to_owned(),
                 );
             }
         }
@@ -1476,9 +1525,7 @@ impl Valve {
         }
         let lower = action.capability_id.as_str().to_ascii_lowercase();
         ActionRiskMetadata {
-            is_read_only: lower.starts_with("memory.recall")
-                || lower.ends_with(".read")
-                || is_concierge_readonly_capability(&lower),
+            is_read_only: lower.ends_with(".read") || is_concierge_readonly_capability(&lower),
             is_financial_or_credential: lower.contains("pay")
                 || lower.contains("transfer")
                 || lower.contains("secret")
@@ -1821,6 +1868,7 @@ fn infer_capability_flags(cap_id: &str) -> CapabilityFlags {
             || lower.contains("write"),
         pin_static_core: cap_id == "chat.speak",
         gateway_internal: cap_id == "approval.prompt",
+        ..CapabilityFlags::default()
     }
 }
 

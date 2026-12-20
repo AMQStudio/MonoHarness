@@ -1,16 +1,15 @@
 //! Backend-owned active turn registry for HTTP/SSE-disconnect resilience,
 //! reload re-attachment, and cross-chat activity tracking.
 //!
-//! Every turn owns one durable envelope log and one folded [`TurnView`]
-//! (see `turn_fold`). `TurnRecord::apply` is the single place that maps the
-//! internal [`TurnEvent`]s produced by the turn driver onto envelopes.
+//! Every turn owns one durable envelope log and broadcasts envelopes over SSE.
+//! The server never folds turn views; the WebUI client is the single fold site.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
@@ -18,19 +17,15 @@ use crate::turn_fold::{
     Activity, ActivityKind, ApprovalDecision, CostSource, JobState, METRICS_PART_ID, NoticeLevel,
     ParkReason, Part, PartBody, PartStatus, QuestionState, RetryState, SPEECH_DRAFT_ID,
     TURN_LOG_CAPACITY, ToolState, TurnEnvelope, TurnErrorInfo, TurnEv, TurnMetrics, TurnStatus,
-    TurnView, apply as fold_apply, fold, resync_envelope,
 };
 
 /// Retention duration for completed/failed turn tombstones so reloads and
-/// late re-attach requests still observe the terminal snapshot.
+/// late re-attach requests still observe the terminal event log.
 pub const TOMBSTONE_TTL: Duration = Duration::from_secs(60);
-/// Maximum persisted turn traces retained per conversation place.
-pub const MAX_TRACES_PER_PLACE: usize = 64;
 /// Idle heartbeat period for `turn.activity` while a turn is quiet.
 pub const ACTIVITY_HEARTBEAT_MS: u64 = 15_000;
 const TURN_CHANNEL_CAPACITY: usize = 1024;
 const GLOBAL_CHANNEL_CAPACITY: usize = 256;
-const TRACES_FILENAME: &str = "web_turn_traces.json";
 
 const KNOWN_DOT_EXTENSIONS_OR_TLDS: &[&str] = &[
     "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "rs", "py", "go", "rb", "java", "c",
@@ -206,57 +201,6 @@ pub enum TurnEvent {
     Cancelled,
 }
 
-/// Persisted per-turn trace: metadata plus the compacted durable log.
-/// `fold(log)` equals the last live view.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct TurnTrace {
-    pub turn_id: String,
-    pub soul_id: String,
-    pub place: String,
-    pub user_text: String,
-    pub started_at: u64,
-    pub finished_at: u64,
-    pub duration_ms: u64,
-    pub log: Vec<TurnEnvelope>,
-}
-
-impl TurnTrace {
-    #[must_use]
-    pub fn view(&self) -> TurnView {
-        fold(&self.log)
-    }
-
-    /// Terminal metrics part, when the turn recorded one.
-    #[must_use]
-    pub fn metrics(&self) -> Option<TurnMetrics> {
-        self.view().parts.into_iter().find_map(|p| match p.body {
-            PartBody::Metrics { metrics } => Some(metrics),
-            _ => None,
-        })
-    }
-}
-
-/// Re-expresses `view` as a compacted durable log (one upsert per part at its
-/// stable position, then the last status).
-fn view_to_log(turn_id: &str, ts: u64, view: &TurnView) -> Vec<TurnEnvelope> {
-    let mut log: Vec<TurnEnvelope> = view
-        .parts
-        .iter()
-        .map(|p| TurnEnvelope::new(turn_id, p.seq, ts, TurnEv::PartUpsert { part: p.clone() }))
-        .collect();
-    log.push(TurnEnvelope::new(
-        turn_id,
-        view.last_seq.max(log.last().map_or(0, |e| e.seq) + 1),
-        ts,
-        TurnEv::Status {
-            status: view.status,
-            reason: view.reason,
-            error: view.error.clone(),
-        },
-    ));
-    log
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct TurnSnapshot {
     pub turn_id: String,
@@ -284,16 +228,17 @@ pub struct TurnAttach {
 struct Applied {
     envelopes: Vec<TurnEnvelope>,
     global: Option<Value>,
-    trace: Option<TurnTrace>,
 }
 
 struct TurnRecord {
     turn_id: String,
     soul_id: String,
     place: String,
-    user_text: String,
     started_at_ms: u64,
-    view: TurnView,
+    status: TurnStatus,
+    reason: Option<ParkReason>,
+    error: Option<TurnErrorInfo>,
+    last_seq: u64,
     log: VecDeque<TurnEnvelope>,
     step: u32,
     activity: Option<Activity>,
@@ -368,16 +313,46 @@ fn activity_for_phase(
 }
 
 impl TurnRecord {
+    fn latest_part(&self, id: &str) -> Option<&Part> {
+        self.log.iter().rev().find_map(|env| match &env.ev {
+            TurnEv::PartUpsert { part } if part.id == id => Some(part),
+            _ => None,
+        })
+    }
+
+    fn latest_parts(&self) -> Vec<&Part> {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut out = Vec::new();
+        for env in self.log.iter().rev() {
+            if let TurnEv::PartUpsert { part } = &env.ev
+                && seen.insert(part.id.as_str())
+            {
+                out.push(part);
+            }
+        }
+        out
+    }
+
     fn emit(&mut self, ev: TurnEv, now: u64, out: &mut Applied) {
         let durable = ev.is_durable();
         let seq = if durable {
-            self.view.last_seq + 1
+            self.last_seq += 1;
+            self.last_seq
         } else {
-            self.view.last_seq
+            self.last_seq
         };
+        if let TurnEv::Status {
+            status,
+            reason,
+            error,
+        } = &ev
+        {
+            self.status = *status;
+            self.reason = *reason;
+            self.error.clone_from(error);
+        }
         let env = TurnEnvelope::new(&self.turn_id, seq, now, ev);
         if durable {
-            fold_apply(&mut self.view, &env);
             self.log.push_back(env.clone());
             while self.log.len() > TURN_LOG_CAPACITY {
                 self.log.pop_front();
@@ -394,7 +369,7 @@ impl TurnRecord {
         now: u64,
         out: &mut Applied,
     ) {
-        if self.view.status == status && self.view.reason == reason && self.view.error == error {
+        if self.status == status && self.reason == reason && self.error == error {
             return;
         }
         if let Some((since, parked_on)) = self.park_since
@@ -425,7 +400,7 @@ impl TurnRecord {
     }
 
     fn upsert(&mut self, mut part: Part, now: u64, out: &mut Applied) {
-        if let Some(existing) = self.view.part(&part.id) {
+        if let Some(existing) = self.latest_part(&part.id) {
             if existing.body == part.body
                 && existing.status == part.status
                 && existing.incomplete_reason == part.incomplete_reason
@@ -499,45 +474,6 @@ impl TurnRecord {
         self.upsert(part, now, out);
     }
 
-    fn draft_parts(&self) -> Vec<Part> {
-        let seq = self.view.last_seq + 1;
-        let mut parts = Vec::new();
-        if !self.reasoning.is_empty() {
-            let mut p = Part::new(
-                format!("reasoning:{}", self.step),
-                PartStatus::Running,
-                PartBody::Reasoning {
-                    text: join_reasoning_chunks(&self.reasoning),
-                    model_ms: None,
-                },
-            );
-            p.seq = seq;
-            p.step = self.step;
-            p.t0 = self.reasoning_t0;
-            parts.push(p);
-        }
-        if !self.speech_draft.is_empty() {
-            let mut p = Part::new(
-                SPEECH_DRAFT_ID,
-                PartStatus::Running,
-                PartBody::Speech {
-                    role: crate::turn_fold::SpeechRole::Progress,
-                    text: self.speech_draft.clone(),
-                },
-            );
-            p.seq = seq;
-            p.step = self.step;
-            parts.push(p);
-        }
-        parts
-    }
-
-    fn live_view(&self) -> TurnView {
-        let mut view = self.view.clone();
-        view.parts.extend(self.draft_parts());
-        view
-    }
-
     fn set_activity(
         &mut self,
         kind: ActivityKind,
@@ -565,9 +501,8 @@ impl TurnRecord {
 
     fn resume_retries(&mut self, now: u64, out: &mut Applied) {
         let waiting: Vec<Part> = self
-            .view
-            .parts
-            .iter()
+            .latest_parts()
+            .into_iter()
             .filter(|p| {
                 matches!(
                     p.body,
@@ -602,26 +537,24 @@ impl TurnRecord {
             self.flush_reasoning(now, out);
             self.set_status(TurnStatus::RequiresAction, Some(reason), None, now, out);
         } else {
-            if self.view.status == TurnStatus::RequiresAction
-                || self.view.status == TurnStatus::Queued
-            {
+            if self.status == TurnStatus::RequiresAction || self.status == TurnStatus::Queued {
                 self.set_status(TurnStatus::Running, None, None, now, out);
             }
             if phase == "retry" {
                 self.flush_reasoning(now, out);
-                self.settle_speech_draft(
-                    &format!("speech:retried:{}", self.view.parts.len()),
-                    crate::turn_fold::IncompleteReason::Retried,
-                    now,
-                    out,
-                );
-                let n = self
-                    .view
-                    .parts
+                let parts = self.latest_parts();
+                let retried_idx = parts.len();
+                let n = parts
                     .iter()
                     .filter(|p| matches!(p.body, PartBody::Retry { .. }))
                     .count() as u64
                     + 1;
+                self.settle_speech_draft(
+                    &format!("speech:retried:{retried_idx}"),
+                    crate::turn_fold::IncompleteReason::Retried,
+                    now,
+                    out,
+                );
                 self.upsert_new(
                     &format!("retry:{n}"),
                     PartStatus::Running,
@@ -688,7 +621,7 @@ impl TurnRecord {
             m.upstream_model.clone_from(&last.upstream_model);
             m.effort.clone_from(&last.effort);
         }
-        for part in &self.view.parts {
+        for part in self.latest_parts() {
             match &part.body {
                 PartBody::Retry { state, .. } if *state != RetryState::Exhausted => m.retries += 1,
                 PartBody::Tool { state, .. } => match state {
@@ -772,23 +705,10 @@ impl TurnRecord {
         self.finished_at = Some(Instant::now());
     }
 
-    fn trace(&self, finished_at: u64) -> TurnTrace {
-        TurnTrace {
-            turn_id: self.turn_id.clone(),
-            soul_id: self.soul_id.clone(),
-            place: self.place.clone(),
-            user_text: self.user_text.clone(),
-            started_at: self.started_at_ms,
-            finished_at,
-            duration_ms: finished_at.saturating_sub(self.started_at_ms),
-            log: view_to_log(&self.turn_id, finished_at, &self.view),
-        }
-    }
-
     /// Maps one internal event onto zero or more envelopes (the single mapping site).
     fn apply(&mut self, event: TurnEvent, now: u64) -> Applied {
         let mut out = Applied::default();
-        if self.view.status.is_terminal() {
+        if self.status.is_terminal() {
             return out;
         }
         if !matches!(event, TurnEvent::ModelCall(_)) {
@@ -808,8 +728,7 @@ impl TurnRecord {
             TurnEvent::Thinking { text } => {
                 if self.reasoning.is_empty() {
                     if self
-                        .view
-                        .part(&format!("reasoning:{}", self.step))
+                        .latest_part(&format!("reasoning:{}", self.step))
                         .is_some()
                     {
                         self.step += 1;
@@ -911,7 +830,7 @@ impl TurnRecord {
                 output_preview,
             } => {
                 let id = format!("job:{job_id}");
-                if self.view.part(&id).is_none() {
+                if self.latest_part(&id).is_none() {
                     let body = PartBody::Job {
                         job_id,
                         command,
@@ -1052,23 +971,22 @@ impl TurnRecord {
             }
             TurnEvent::Cancelled => self.finish(TurnStatus::Interrupted, now, &mut out),
         }
-        if self.view.status.is_terminal() {
+        if self.status.is_terminal() {
             out.global = Some(json!({
                 "type": "turn.completed",
                 "turn_id": self.turn_id,
                 "soul_id": self.soul_id,
                 "place": self.place,
-                "ok": self.view.status == TurnStatus::Completed,
-                "status": self.view.status,
+                "ok": self.status == TurnStatus::Completed,
+                "status": self.status,
                 "finished_at_ms": now,
             }));
-            out.trace = Some(self.trace(now));
         }
         out
     }
 
     fn update_part(&mut self, id: &str, now: u64, out: &mut Applied, f: impl FnOnce(&mut Part)) {
-        if let Some(existing) = self.view.part(id) {
+        if let Some(existing) = self.latest_part(id) {
             let mut part = existing.clone();
             f(&mut part);
             self.upsert(part, now, out);
@@ -1081,23 +999,12 @@ impl TurnRecord {
             soul_id: self.soul_id.clone(),
             place: self.place.clone(),
             started_at_ms: self.started_at_ms,
-            status: self.view.status,
-            reason: self.view.reason,
+            status: self.status,
+            reason: self.reason,
             activity: self.activity.clone(),
             finished_at_ms: self.finished_at_ms,
-            is_tombstone: self.view.status.is_terminal(),
+            is_tombstone: self.status.is_terminal(),
         }
-    }
-
-    /// Resync frame for `rec` including in-flight drafts (snapshot wins over deltas).
-    fn resync(&self, now: u64) -> TurnEnvelope {
-        resync_envelope(
-            &self.turn_id,
-            now,
-            &self.view,
-            self.draft_parts(),
-            self.activity.clone(),
-        )
     }
 }
 
@@ -1111,52 +1018,25 @@ const fn job_status(state: JobState) -> PartStatus {
 struct RegistryInner {
     turns: HashMap<(String, String), TurnRecord>,
     by_id: HashMap<String, (String, String)>,
+    last_turn_by_place: BTreeMap<String, String>,
     next_seq: u64,
-    traces: BTreeMap<String, Vec<TurnTrace>>,
 }
 
 type PlaceGate = Arc<tokio::sync::Mutex<()>>;
 type PlaceGateMap = HashMap<(String, String), PlaceGate>;
 
 /// In-memory registry of active (and recently finished tombstone) chat turns
-/// keyed by `(soul_id, place)`, with atomic per-place trace persistence.
+/// keyed by `(soul_id, place)`. Streams and replays durable envelopes only.
 pub struct ActiveTurnRegistry {
     inner: Mutex<RegistryInner>,
     place_gates: Mutex<PlaceGateMap>,
     global_tx: broadcast::Sender<Value>,
     tombstone_ttl: Duration,
-    traces_path: Option<PathBuf>,
-    persist_lock: Mutex<()>,
 }
 
 impl Default for ActiveTurnRegistry {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-fn load_traces_file(path: &Path) -> BTreeMap<String, Vec<TurnTrace>> {
-    let Ok(bytes) = std::fs::read(path) else {
-        return BTreeMap::new();
-    };
-    let mut map: BTreeMap<String, Vec<TurnTrace>> =
-        serde_json::from_slice(&bytes).unwrap_or_default();
-    for list in map.values_mut() {
-        if list.len() > MAX_TRACES_PER_PLACE {
-            let excess = list.len() - MAX_TRACES_PER_PLACE;
-            list.drain(..excess);
-        }
-    }
-    map
-}
-
-fn write_traces_atomic(path: &Path, json_bytes: &[u8]) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, json_bytes).is_ok() {
-        let _ = std::fs::rename(tmp, path);
     }
 }
 
@@ -1166,38 +1046,30 @@ impl ActiveTurnRegistry {
         Self::with_tombstone_ttl(TOMBSTONE_TTL)
     }
 
-    fn build(
-        tombstone_ttl: Duration,
-        traces: BTreeMap<String, Vec<TurnTrace>>,
-        traces_path: Option<PathBuf>,
-    ) -> Self {
+    fn build(tombstone_ttl: Duration) -> Self {
         let (global_tx, _) = broadcast::channel(GLOBAL_CHANNEL_CAPACITY);
         Self {
             inner: Mutex::new(RegistryInner {
                 turns: HashMap::new(),
                 by_id: HashMap::new(),
+                last_turn_by_place: BTreeMap::new(),
                 next_seq: 0,
-                traces,
             }),
             place_gates: Mutex::new(HashMap::new()),
             global_tx,
             tombstone_ttl,
-            traces_path,
-            persist_lock: Mutex::new(()),
         }
     }
 
     #[must_use]
     pub fn with_tombstone_ttl(tombstone_ttl: Duration) -> Self {
-        Self::build(tombstone_ttl, BTreeMap::new(), None)
+        Self::build(tombstone_ttl)
     }
 
-    /// Creates a registry backed by `<data_dir>/web_turn_traces.json`.
+    /// Creates a registry. Folded server-side trace persistence has been removed.
     #[must_use]
-    pub fn with_data_dir(data_dir: &Path) -> Self {
-        let traces_path = data_dir.join(TRACES_FILENAME);
-        let traces = load_traces_file(&traces_path);
-        Self::build(TOMBSTONE_TTL, traces, Some(traces_path))
+    pub fn with_data_dir(_data_dir: &Path) -> Self {
+        Self::build(TOMBSTONE_TTL)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, RegistryInner> {
@@ -1252,7 +1124,7 @@ impl ActiveTurnRegistry {
         place: String,
         started_at_ms: u64,
         auto_title: Option<String>,
-        user_text: String,
+        _user_text: String,
     ) -> (String, broadcast::Receiver<TurnEnvelope>) {
         let mut inner = self.lock();
         Self::prune_expired(&mut inner, self.tombstone_ttl);
@@ -1270,9 +1142,11 @@ impl ActiveTurnRegistry {
             turn_id: turn_id.clone(),
             soul_id: soul_id.clone(),
             place: place.clone(),
-            user_text,
             started_at_ms,
-            view: TurnView::default(),
+            status: TurnStatus::Queued,
+            reason: None,
+            error: None,
+            last_seq: 0,
             log: VecDeque::new(),
             step: 1,
             activity: None,
@@ -1307,6 +1181,9 @@ impl ActiveTurnRegistry {
             let _ = record.tx.send(env);
         }
         inner.by_id.insert(turn_id.clone(), key.clone());
+        inner
+            .last_turn_by_place
+            .insert(place.clone(), turn_id.clone());
         inner.turns.insert(key, record);
         drop(inner);
 
@@ -1329,7 +1206,7 @@ impl ActiveTurnRegistry {
             .by_id
             .get(turn_id)
             .and_then(|k| inner.turns.get(k))
-            .is_some_and(|r| !r.view.status.is_terminal())
+            .is_some_and(|r| !r.status.is_terminal())
     }
 
     /// Notifies any active running turn at `(soul_id, place)` that a held approval was resolved
@@ -1370,9 +1247,12 @@ impl ActiveTurnRegistry {
         let inner = self.lock();
         let key = format!("{field}:{id}");
         let rec = inner.turns.values().find(|rec| {
-            !rec.view.status.is_terminal()
+            !rec.status.is_terminal()
                 && soul_id.is_none_or(|s| rec.soul_id == s)
-                && rec.view.parts.iter().any(|p| part_is_pending_for(p, &key))
+                && rec
+                    .latest_parts()
+                    .iter()
+                    .any(|p| part_is_pending_for(p, &key))
         })?;
         Some((rec.soul_id.clone(), rec.place.clone(), rec.turn_id.clone()))
     }
@@ -1409,8 +1289,8 @@ impl ActiveTurnRegistry {
             .by_id
             .get(turn_id)
             .and_then(|key| inner.turns.get(key))
-            .filter(|r| r.view.status == TurnStatus::RequiresAction)
-            .and_then(|r| r.view.reason)
+            .filter(|r| r.status == TurnStatus::RequiresAction)
+            .and_then(|r| r.reason)
     }
 
     /// Returns the non-terminal turn id for `(soul_id, place)`, if any.
@@ -1420,7 +1300,7 @@ impl ActiveTurnRegistry {
         inner
             .turns
             .get(&(soul_id.to_owned(), place.to_owned()))
-            .filter(|r| !r.view.status.is_terminal())
+            .filter(|r| !r.status.is_terminal())
             .map(|r| r.turn_id.clone())
     }
 
@@ -1435,27 +1315,51 @@ impl ActiveTurnRegistry {
         true
     }
 
-    /// Returns persisted turn traces for `place` in chronological order.
+    /// Returns the most recently started turn id for `place`.
     #[must_use]
-    pub fn traces_for_place(&self, place: &str) -> Vec<TurnTrace> {
-        self.lock().traces.get(place).cloned().unwrap_or_default()
+    pub fn last_turn_id_for_place(&self, place: &str) -> Option<String> {
+        self.lock().last_turn_by_place.get(place).cloned()
     }
 
-    /// Terminal traces with `finished_at >= since_ms`, ordered by finish time (metrics export).
+    /// Returns terminal/active turn metrics entries recorded in memory since `since_ms`.
     #[must_use]
-    pub fn traces_since(&self, since_ms: u64) -> Vec<TurnTrace> {
+    pub fn metrics_since(
+        &self,
+        since_ms: u64,
+        soul: Option<&str>,
+        place: Option<&str>,
+    ) -> Vec<Value> {
         let inner = self.lock();
-        let mut out: Vec<TurnTrace> = inner
-            .traces
-            .values()
-            .flatten()
-            .filter(|t| t.finished_at >= since_ms)
-            .cloned()
-            .collect();
+        let mut out = Vec::new();
+        for rec in inner.turns.values() {
+            let finished = rec.finished_at_ms.unwrap_or(rec.last_event_ms);
+            if finished < since_ms {
+                continue;
+            }
+            if soul.is_some_and(|v| rec.soul_id != v) || place.is_some_and(|v| rec.place != v) {
+                continue;
+            }
+            let metrics = rec
+                .latest_part(METRICS_PART_ID)
+                .and_then(|p| match &p.body {
+                    PartBody::Metrics { metrics } => Some(metrics),
+                    _ => None,
+                });
+            out.push(json!({
+                "turn_id": rec.turn_id,
+                "soul_id": rec.soul_id,
+                "place": rec.place,
+                "started_at": rec.started_at_ms,
+                "finished_at": rec.finished_at_ms,
+                "status": rec.status,
+                "metrics": metrics,
+            }));
+        }
         out.sort_by(|a, b| {
-            a.finished_at
-                .cmp(&b.finished_at)
-                .then_with(|| a.turn_id.cmp(&b.turn_id))
+            let fa = a["finished_at"].as_u64().unwrap_or(0);
+            let fb = b["finished_at"].as_u64().unwrap_or(0);
+            fa.cmp(&fb)
+                .then_with(|| a["turn_id"].as_str().cmp(&b["turn_id"].as_str()))
         });
         out
     }
@@ -1466,22 +1370,21 @@ impl ActiveTurnRegistry {
         self.active_turn_id_for_place(soul_id, place).is_some()
     }
 
-    /// Live view (durable parts plus in-flight drafts) and start time of an active or
-    /// tombstoned turn.
+    /// Durable envelope stream and start time of an active or tombstoned turn.
+    /// The server does not fold `TurnView`; the client folds these envelopes.
     #[must_use]
-    pub fn live_turn(&self, turn_id: &str) -> Option<(TurnView, u64)> {
+    pub fn live_events(&self, turn_id: &str) -> Option<(Vec<TurnEnvelope>, TurnStatus, u64)> {
         let inner = self.lock();
         let key = inner.by_id.get(turn_id)?;
         inner
             .turns
             .get(key)
-            .map(|r| (r.live_view(), r.started_at_ms))
+            .map(|r| (r.log.iter().cloned().collect(), r.status, r.started_at_ms))
     }
 
-    /// Applies one lifecycle event: updates the durable view/log, broadcasts the envelopes
-    /// to subscribers, and persists the compacted trace when the turn becomes terminal.
+    /// Applies one lifecycle event: appends durable envelopes to the log and
+    /// broadcasts them to subscribers without folding a server-side `TurnView`.
     pub fn publish(&self, turn_id: &str, event: TurnEvent, now_ms: u64) {
-        let mut snapshot_to_write: Option<Vec<u8>> = None;
         let global = {
             let mut inner = self.lock();
             let Some(key) = inner.by_id.get(turn_id).cloned() else {
@@ -1494,25 +1397,10 @@ impl ActiveTurnRegistry {
             for env in applied.envelopes {
                 let _ = rec.tx.send(env);
             }
-            if let Some(trace) = applied.trace {
-                let list = inner.traces.entry(trace.place.clone()).or_default();
-                list.push(trace);
-                if list.len() > MAX_TRACES_PER_PLACE {
-                    let excess = list.len() - MAX_TRACES_PER_PLACE;
-                    list.drain(..excess);
-                }
-                if self.traces_path.is_some() {
-                    snapshot_to_write = serde_json::to_vec_pretty(&inner.traces).ok();
-                }
-            }
             applied.global
         };
         if let Some(ev) = global {
             let _ = self.global_tx.send(ev);
-        }
-        if let (Some(path), Some(bytes)) = (&self.traces_path, snapshot_to_write) {
-            let _guard = self.persist_lock.lock().unwrap_or_else(|e| e.into_inner());
-            write_traces_atomic(path, &bytes);
         }
     }
 
@@ -1526,7 +1414,7 @@ impl ActiveTurnRegistry {
         let Some(rec) = inner.turns.get_mut(&key) else {
             return;
         };
-        if rec.view.status.is_terminal()
+        if rec.status.is_terminal()
             || now_ms.saturating_sub(rec.last_activity_emit_ms) < ACTIVITY_HEARTBEAT_MS
         {
             return;
@@ -1544,7 +1432,7 @@ impl ActiveTurnRegistry {
         rec.last_activity_emit_ms = now_ms;
         let env = TurnEnvelope::new(
             &rec.turn_id,
-            rec.view.last_seq,
+            rec.last_seq,
             now_ms,
             TurnEv::Activity { activity },
         );
@@ -1590,31 +1478,18 @@ impl ActiveTurnRegistry {
         out
     }
 
-    /// Attaches to `turn_id`. With a cursor the durable tail after `after` replays when the log
-    /// still covers it; otherwise a single `resync` carries the full view. The live subscription
-    /// is taken under the registry lock so no event falls between replay and live.
+    /// Attaches to `turn_id` and replays durable envelopes with `seq > after` (or the full
+    /// durable log when `after` is omitted or `0`). No server-side fold is performed.
     #[must_use]
-    pub fn reattach(&self, turn_id: &str, after: Option<u64>, now_ms: u64) -> Option<TurnAttach> {
+    pub fn reattach(&self, turn_id: &str, after: Option<u64>, _now_ms: u64) -> Option<TurnAttach> {
         let mut inner = self.lock();
         Self::prune_expired(&mut inner, self.tombstone_ttl);
         let key = inner.by_id.get(turn_id)?.clone();
         let rec = inner.turns.get(&key)?;
-        let rx = (!rec.view.status.is_terminal()).then(|| rec.tx.subscribe());
-        let covered = after.filter(|a| *a > 0).filter(|a| {
-            let first = rec.log.front().map_or(rec.view.last_seq + 1, |e| e.seq);
-            *a + 1 >= first && *a <= rec.view.last_seq
-        });
-        let initial = match covered {
-            Some(after) => {
-                let mut frames: Vec<TurnEnvelope> =
-                    rec.log.iter().filter(|e| e.seq > after).cloned().collect();
-                if !rec.draft_parts().is_empty() {
-                    frames.push(rec.resync(now_ms));
-                }
-                frames
-            }
-            None => vec![rec.resync(now_ms)],
-        };
+        let rx = (!rec.status.is_terminal()).then(|| rec.tx.subscribe());
+        let cursor = after.unwrap_or(0);
+        let initial: Vec<TurnEnvelope> =
+            rec.log.iter().filter(|e| e.seq > cursor).cloned().collect();
         Some(TurnAttach { initial, rx })
     }
 
@@ -1629,7 +1504,107 @@ impl ActiveTurnRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::turn_fold::{SpeechRole, TurnView};
+    use crate::turn_fold::{IncompleteReason, SpeechRole};
+
+    #[derive(Debug, Clone, Default)]
+    struct TestView {
+        status: TurnStatus,
+        reason: Option<ParkReason>,
+        error: Option<TurnErrorInfo>,
+        parts: Vec<Part>,
+        last_seq: u64,
+    }
+
+    impl TestView {
+        fn part(&self, id: &str) -> Option<&Part> {
+            self.parts.iter().find(|p| p.id == id)
+        }
+
+        fn speech_text(&self) -> String {
+            self.parts
+                .iter()
+                .filter(|p| {
+                    !(p.status == PartStatus::Incomplete
+                        && p.incomplete_reason == Some(IncompleteReason::Retried))
+                })
+                .filter_map(|p| match &p.body {
+                    PartBody::Speech { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        }
+    }
+
+    fn fold_apply(view: &mut TestView, env: &TurnEnvelope) {
+        match &env.ev {
+            TurnEv::Status {
+                status,
+                reason,
+                error,
+            } => {
+                if env.seq <= view.last_seq {
+                    return;
+                }
+                view.last_seq = env.seq;
+                view.status = *status;
+                view.reason = *reason;
+                view.error.clone_from(error);
+                if status.is_terminal() {
+                    let (reason, qstate) = if *status == TurnStatus::Interrupted {
+                        (IncompleteReason::Cancelled, QuestionState::Cancelled)
+                    } else {
+                        (IncompleteReason::TurnFailed, QuestionState::Expired)
+                    };
+                    for p in &mut view.parts {
+                        let mut closed = p.status == PartStatus::Running;
+                        match &mut p.body {
+                            PartBody::Tool { state, .. } if state.is_open() => {
+                                *state = ToolState::Cancelled;
+                                closed = true;
+                            }
+                            PartBody::Job { state, .. } if *state == JobState::Running => {
+                                *state = JobState::Lost;
+                                closed = true;
+                            }
+                            PartBody::Question { state, .. }
+                                if *state == QuestionState::Pending =>
+                            {
+                                *state = qstate;
+                                closed = true;
+                            }
+                            PartBody::Approval { decision, .. }
+                                if *decision == ApprovalDecision::Pending =>
+                            {
+                                *decision = ApprovalDecision::Expired;
+                                closed = true;
+                            }
+                            _ => {}
+                        }
+                        if closed {
+                            p.status = PartStatus::Incomplete;
+                            p.incomplete_reason = Some(reason);
+                        }
+                    }
+                }
+            }
+            TurnEv::PartUpsert { part } => {
+                if env.seq <= view.last_seq {
+                    return;
+                }
+                view.last_seq = env.seq;
+                let mut part = part.clone();
+                if let Some(slot) = view.parts.iter_mut().find(|p| p.id == part.id) {
+                    part.seq = slot.seq;
+                    *slot = part;
+                } else {
+                    part.seq = env.seq;
+                    view.parts.push(part);
+                }
+            }
+            _ => {}
+        }
+    }
     use crate::working_context::{TurnQuestionItem, WorkingTask, WorkingTaskStatus};
 
     fn start(reg: &ActiveTurnRegistry, now: u64) -> (String, broadcast::Receiver<TurnEnvelope>) {
@@ -1701,8 +1676,13 @@ mod tests {
         out
     }
 
-    fn view_of(reg: &ActiveTurnRegistry, id: &str) -> TurnView {
-        reg.live_turn(id).expect("turn").0
+    fn view_of(reg: &ActiveTurnRegistry, id: &str) -> TestView {
+        let (events, _status, _started) = reg.live_events(id).expect("turn");
+        let mut v = TestView::default();
+        for env in &events {
+            fold_apply(&mut v, env);
+        }
+        v
     }
 
     #[test]
@@ -1747,7 +1727,7 @@ mod tests {
         assert!(attach.rx.is_some());
         // A client that folded everything up to seq 3 plus the tail equals the full view.
         let full = view_of(&reg, &tid);
-        let mut client = TurnView::default();
+        let mut client = TestView::default();
         let all = reg.reattach(&tid, None, 0).expect("resync").initial;
         for env in &all {
             fold_apply(&mut client, env);
@@ -1756,25 +1736,20 @@ mod tests {
     }
 
     #[test]
-    fn reattach_out_of_buffer_falls_back_to_resync() {
+    fn reattach_replays_retained_durable_log() {
         let reg = ActiveTurnRegistry::new();
         let (tid, _rx) = start(&reg, 1000);
         for i in 0..(TURN_LOG_CAPACITY as u64 + 50) {
             reg.publish(&tid, speech(&i.to_string(), "t"), 1001 + i);
         }
         let attach = reg.reattach(&tid, Some(3), 9_999).expect("attach");
-        assert_eq!(attach.initial.len(), 1);
-        match &attach.initial[0].ev {
-            TurnEv::Resync { parts, status, .. } => {
-                assert_eq!(parts.len(), TURN_LOG_CAPACITY + 50, "no part is lost");
-                assert_eq!(*status, TurnStatus::Running);
-            }
-            other => panic!("expected resync, got {other:?}"),
-        }
+        assert_eq!(attach.initial.len(), TURN_LOG_CAPACITY);
+        assert!(attach.initial.iter().all(|e| e.ev.is_durable()));
+        assert!(attach.initial.windows(2).all(|w| w[1].seq == w[0].seq + 1));
     }
 
     #[test]
-    fn lagged_receiver_emits_resync() {
+    fn lagged_receiver_resubscribes_with_fresh_stream() {
         let reg = ActiveTurnRegistry::new();
         let (tid, mut rx) = start(&reg, 1000);
         for i in 0..(TURN_CHANNEL_CAPACITY as u64 + 200) {
@@ -1785,10 +1760,8 @@ mod tests {
             Err(broadcast::error::TryRecvError::Lagged(_))
         ));
         let attach = reg.resubscribe(&tid, 5_000).expect("resubscribe");
-        let TurnEv::Resync { parts, .. } = &attach.initial[0].ev else {
-            panic!("a lagged client must receive a resync");
-        };
-        assert_eq!(parts.len(), TURN_CHANNEL_CAPACITY + 200, "no part is lost");
+        assert!(!attach.initial.is_empty());
+        assert!(attach.initial.iter().all(|e| e.ev.is_durable()));
         assert!(attach.rx.is_some_and(|mut fresh| fresh.try_recv().is_err()));
     }
 
@@ -1828,17 +1801,13 @@ mod tests {
             .collect();
         assert_eq!(reasoning.len(), 2, "one reasoning part per model step");
         assert_eq!(reasoning[0].0, "reasoning:1");
-        match reasoning[0].1 {
-            PartBody::Reasoning { text, model_ms } => {
-                assert_eq!(text, "plan. Next.");
-                assert_eq!(
-                    *model_ms,
-                    Some(200),
-                    "model time only: first chunk to close"
-                );
+        assert_eq!(
+            reasoning[0].1,
+            &PartBody::Reasoning {
+                text: "plan. Next.".to_owned(),
+                model_ms: Some(200),
             }
-            _ => panic!("reasoning body"),
-        }
+        );
         assert_eq!(reasoning[1].0, "reasoning:2");
         let ephemeral = drain(&mut rx)
             .into_iter()
@@ -2141,11 +2110,11 @@ mod tests {
         );
         reg.publish(&tid, call(None, None, 0, None), 42_100);
         reg.publish(&tid, TurnEvent::Done { ok: true }, 43_000);
-        let metrics = reg
-            .traces_for_place("web:soul:t")
-            .last()
-            .and_then(TurnTrace::metrics)
-            .expect("terminal metrics part");
+        let live = view_of(&reg, &tid);
+        let Some(PartBody::Metrics { metrics }) = live.part(METRICS_PART_ID).map(|p| &p.body)
+        else {
+            panic!("terminal metrics part");
+        };
         assert_eq!(metrics.model_calls, 3);
         assert_eq!(metrics.input_tokens, 1200);
         assert_eq!(
@@ -2175,16 +2144,9 @@ mod tests {
             ),
             ("alpha", "custom", "vendor/alpha-up", Some("high"))
         );
-        // Live view and reload agree on the metrics part.
-        let live = view_of(&reg, &tid);
-        assert_eq!(
-            live.part(METRICS_PART_ID),
-            reg.traces_for_place("web:soul:t")
-                .last()
-                .map(TurnTrace::view)
-                .as_ref()
-                .and_then(|v| v.part(METRICS_PART_ID))
-        );
+        let exported = reg.metrics_since(0, Some("soul"), Some("web:soul:t"));
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0]["status"], json!("completed"));
     }
 
     #[test]
@@ -2193,11 +2155,11 @@ mod tests {
         let (tid, _rx) = start(&reg, 1000);
         reg.publish(&tid, call(Some(100), None, 10, None), 1100);
         reg.publish(&tid, TurnEvent::Done { ok: true }, 1200);
-        let m = reg
-            .traces_for_place("web:soul:t")
-            .last()
-            .and_then(TurnTrace::metrics)
-            .expect("metrics");
+        let live = view_of(&reg, &tid);
+        let Some(PartBody::Metrics { metrics: m }) = live.part(METRICS_PART_ID).map(|p| &p.body)
+        else {
+            panic!("metrics");
+        };
         assert_eq!((m.cost_usd, m.cost_source), (None, None));
         assert_eq!(
             m.cached_input_tokens, None,
@@ -2206,7 +2168,7 @@ mod tests {
     }
 
     #[test]
-    fn trace_v2_roundtrip_equals_live_view() {
+    fn live_events_preserve_error_and_incomplete_parts_without_server_fold() {
         let dir = tempfile::tempdir().expect("tempdir");
         let reg = ActiveTurnRegistry::with_data_dir(dir.path());
         let (tid, _rx) = start(&reg, 1000);
@@ -2238,24 +2200,17 @@ mod tests {
         reg.publish(&tid, TurnEvent::Error { payload: json!({"code": "provider_timeout", "user_message": "Timed out", "upstream_status": 504}) }, 1004);
         reg.publish(&tid, TurnEvent::Done { ok: false }, 1005);
         let live = view_of(&reg, &tid);
-        let reopened = ActiveTurnRegistry::with_data_dir(dir.path());
-        let trace = reopened
-            .traces_for_place("web:soul:t")
-            .pop()
-            .expect("trace");
-        let persisted = trace.view();
-        assert_eq!(persisted.status, live.status);
-        assert_eq!(persisted.parts, live.parts);
+        assert_eq!(live.status, TurnStatus::Failed);
         assert_eq!(
-            persisted.error.as_ref().map(|e| e.upstream_status),
+            live.error.as_ref().map(|e| e.upstream_status),
             Some(Some(504))
         );
         assert!(
-            persisted.parts.iter().any(
-                |p| p.incomplete_reason == Some(crate::turn_fold::IncompleteReason::TurnFailed)
-            )
+            live.parts
+                .iter()
+                .any(|p| p.incomplete_reason == Some(IncompleteReason::TurnFailed))
         );
-        assert_eq!(trace.duration_ms, 5);
+        assert!(!dir.path().join("web_turn_traces.json").exists());
     }
 
     #[test]
@@ -2267,13 +2222,13 @@ mod tests {
             .reattach(&tid, None, 1100)
             .expect("tombstone reattaches");
         assert!(attach.rx.is_none());
-        assert!(matches!(
-            &attach.initial[0].ev,
-            TurnEv::Resync {
+        assert!(attach.initial.iter().any(|e| matches!(
+            e.ev,
+            TurnEv::Status {
                 status: TurnStatus::Completed,
                 ..
             }
-        ));
+        )));
         std::thread::sleep(Duration::from_millis(45));
         assert!(reg.list_active().is_empty());
         assert!(reg.reattach(&tid, None, 1200).is_none());

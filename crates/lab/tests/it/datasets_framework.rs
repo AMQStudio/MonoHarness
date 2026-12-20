@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::test_embedders::{NoneEmbedder, ScriptedEmbedder};
 use monoharness_core::CoreConfig;
 use monoharness_lab::datasets::{
     ChecksumsRecorded, ContaminationRisk, ConvertedDataset, Converter, CoreApplicability,
@@ -19,8 +20,7 @@ use monoharness_lab::{
 };
 use monoharness_protocol::{ActorId, Audience, PlaceId, VisibleScope};
 use monoharness_reason::embed::{
-    Embedder, EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, NoneEmbedder,
-    ScriptedEmbedder,
+    Embedder, EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder,
 };
 use monoharness_reason::model::{ScriptedModelProvider, ScriptedReply};
 use serde::Deserialize;

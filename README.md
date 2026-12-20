@@ -178,7 +178,7 @@ mono replay                               # Replay past sessions offline with ze
 MonoHarness keeps the core small and runs every channel and tool as an isolated plugin over an open JSON-RPC protocol:
 
 - **Messaging Adapters:** Terminal CLI/TUI, Telegram (`mono-telegram`), WhatsApp (`mono-whatsapp`)
-- **Capabilities & Tools:** Local Workspace (`mono-workspace`), Web Search (`mono-web-search`), MCP Bridge (`mono-mcp-bridge` — connect any Model Context Protocol server)
+- **Capabilities & Tools:** Local Workspace (`mono-workspace`), Web Search (`mono-web-search`), and native MCP servers configured directly under `[mcp_servers.*]`
 - **Install Official or Third-Party Plugins:** `mono plugin install <id>` for official releases, or `mono plugin install --repo owner/repo` for any third-party Waist-2 plugin (SHA-256 verified fail-closed)
 - **Write your own in any language:** Official clean-room SDKs in **Rust**, **TypeScript**, and **Python** live in [`AMQStudio/mono-sdk`](https://github.com/AMQStudio/mono-sdk), validated by `mono conformance`
 
@@ -216,7 +216,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 | Directory | Role |
 |---|---|
-| `crates/{protocol,core,store,reason,valve,gateway}` | Core runtime, SQLite/FTS5/HNSW store, model providers & `EmbeddingGemma 2`, Cedar Valve, Gateway |
+| `crates/{protocol,core,store,reason,valve,gateway}` | Core runtime, SQLite/FTS5/vector store, model providers & `EmbeddingGemma 2`, Cedar Valve, Gateway |
 | `crates/{tui,cli}` | Interactive Ratatui TUI and `mono` / `monoharness` CLI |
 | `crates/{conformance,lab}` | Black-box conformance test suite and offline/live evaluation harness |
 | `examples/cleanroom-body` | Minimal standalone Waist-2 external adapter proof |

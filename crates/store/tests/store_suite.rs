@@ -4,21 +4,19 @@ use std::fs;
 use std::io::Write;
 
 use monoharness_core::{
-    ActivationTrace, Core, CoreConfig, CoreError, EventFormatError, EventKind, EventRecord,
-    EventRecordV1, Input, LogSeq, NoopDoors, NumericFeatures, RecallQuery, ReplayMode, Store,
-    StoreError, decay_exponent, replay_from_checkpoint,
+    ActivationTrace, Core, CoreConfig, CoreError, EventFormatError, EventKind, EventRecord, Input,
+    LogSeq, NoopDoors, NumericFeatures, RecallQuery, ReplayMode, Store, StoreError, decay_exponent,
+    replay_from_checkpoint,
 };
 use monoharness_protocol::{
     ActorId, AttachmentHandle, Audience, EmbeddingTag, EventId, ModalitySlot, OpaquePayload,
     OriginActor, Percept, PlaceId, TaggedEmbedding, Taint, Time,
 };
 use monoharness_store::{
-    BruteForceFlatIndex, DEFAULT_FADE_THRESHOLD, FadeCandidate, ForgetSelector, HnswRsVectorIndex,
-    IdBitmap, SegmentedStore, StoreConfig, SynchronousMode, VectorBackendConfig, VectorIndex,
-    raw_byte_scan_dir, shards, snapshots, text,
+    BruteForceFlatIndex, DEFAULT_FADE_THRESHOLD, FadeCandidate, ForgetSelector, IdBitmap,
+    SegmentedStore, StoreConfig, SynchronousMode, VectorIndex, raw_byte_scan_dir, shards,
+    snapshots, text,
 };
-#[cfg(feature = "usearch")]
-use monoharness_store::{UsearchQuantization, UsearchVectorIndex};
 use proptest::prelude::*;
 use tempfile::TempDir;
 
@@ -173,42 +171,32 @@ fn format_version_upcast_does_not_rewrite_stored_bytes_and_rejects_future_versio
     let dir = TempDir::new().unwrap();
     let mut store = SegmentedStore::open(StoreConfig::new(dir.path())).unwrap();
 
-    let v1 = EventRecordV1 {
-        id: EventId::new(10),
-        kind: EventKind::Percept,
-        format_version: 1,
-        timestamp_ms: Time::from_millis(500),
-        actor: ActorId::new("bob"),
-        place: PlaceId::new("chat"),
-        audience: Audience::new([ActorId::new("bob"), ActorId::new("soul")]),
-        origin_actor: OriginActor::new(ActorId::new("bob")),
-        taint: Taint::Provisional,
-        caused_by: None,
-        payload: OpaquePayload::from_bytes(b"legacy v1 payload"),
-    };
-    let raw_v1 = EventRecord::encode_v1_bytes(&v1);
+    let raw_legacy =
+        EventRecord::encode_with_version_for_test(EventKind::Percept, 1, EventId::new(10));
     let seq1 = store
         .insert_raw_record_bytes(
-            v1.id,
-            v1.kind,
+            EventId::new(10),
+            EventKind::Percept,
             1,
-            v1.timestamp_ms,
-            &v1.actor,
-            &v1.place,
-            &v1.audience,
-            &v1.origin_actor,
-            v1.taint,
-            raw_v1.clone(),
+            Time::from_millis(500),
+            &ActorId::new("bob"),
+            &PlaceId::new("chat"),
+            &Audience::new([ActorId::new("bob"), ActorId::new("soul")]),
+            &OriginActor::new(ActorId::new("bob")),
+            Taint::Untrusted,
+            raw_legacy.clone(),
         )
         .unwrap();
 
-    let loaded = store.get(EventId::new(10)).unwrap().unwrap();
-    assert_eq!(loaded.format_version, EventKind::Percept.current_version());
-    assert_eq!(loaded.payload.as_bytes(), b"legacy v1 payload");
+    let legacy_err = store.get(EventId::new(10)).unwrap_err();
+    assert!(matches!(
+        legacy_err,
+        StoreError::EventFormat(EventFormatError::UnsupportedLegacyVersion { .. })
+    ));
     assert_eq!(
         store.raw_bytes_at(seq1).unwrap().as_deref(),
-        Some(raw_v1.as_slice()),
-        "store must never rewrite stored bytes on upcast"
+        Some(raw_legacy.as_slice()),
+        "store must never rewrite stored bytes on rejected version"
     );
 
     // Future version must fail loudly naming format and both versions.
@@ -224,7 +212,7 @@ fn format_version_upcast_does_not_rewrite_stored_bytes_and_rejects_future_versio
             &PlaceId::new("chat"),
             &Audience::new([ActorId::new("bob")]),
             &OriginActor::new(ActorId::new("bob")),
-            Taint::Provisional,
+            Taint::Untrusted,
             future_raw,
         )
         .unwrap();
@@ -323,17 +311,6 @@ fn default_backend_selection_and_reopen_vector_reload() {
     let cfg = StoreConfig::new(dir.path());
     let mut store = SegmentedStore::open(cfg.clone()).unwrap();
 
-    #[cfg(feature = "usearch")]
-    assert!(matches!(
-        store.vector_backend_kind(),
-        monoharness_store::VectorBackendKind::Usearch(_)
-    ));
-    #[cfg(not(feature = "usearch"))]
-    assert_eq!(
-        store.vector_backend_kind(),
-        monoharness_store::VectorBackendKind::HnswRs
-    );
-
     let id = store
         .append(make_percept_record(
             "alice",
@@ -365,24 +342,12 @@ fn default_backend_selection_and_reopen_vector_reload() {
 fn vector_backends_all_pass_trait_conformance_suite() {
     let mut flat = BruteForceFlatIndex::new();
     run_vector_backend_conformance(&mut flat);
-
-    let mut hnsw = HnswRsVectorIndex::new();
-    run_vector_backend_conformance(&mut hnsw);
-
-    #[cfg(feature = "usearch")]
-    {
-        let mut us_bf16 = UsearchVectorIndex::new(UsearchQuantization::Bf16);
-        run_vector_backend_conformance(&mut us_bf16);
-
-        let mut us_i8 = UsearchVectorIndex::new(UsearchQuantization::I8);
-        run_vector_backend_conformance(&mut us_i8);
-    }
 }
 
 #[test]
 fn snapshot_round_trip_and_corruption_detection_with_core_open() {
     let dir = TempDir::new().unwrap();
-    let cfg = StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::HnswRs);
+    let cfg = StoreConfig::new(dir.path());
 
     {
         let store = SegmentedStore::open(cfg.clone()).unwrap();
@@ -702,7 +667,7 @@ proptest! {
     fn prop_logseq_strictly_monotonic_across_appends_and_sealing(seal_at in 1usize..=8, total in 8usize..=16) {
         let dir = TempDir::new().unwrap();
         let mut store = SegmentedStore::open(
-            StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::BruteForceFlat)
+            StoreConfig::new(dir.path())
         ).unwrap();
 
         let mut ids = Vec::with_capacity(total);
@@ -801,10 +766,7 @@ fn hard_forget_never_erases_config_loaded_and_post_erasure_replay_uses_recorded_
     use monoharness_store::ForgetSelector;
 
     let dir = TempDir::new().unwrap();
-    let store = SegmentedStore::open(
-        StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::BruteForceFlat),
-    )
-    .unwrap();
+    let store = SegmentedStore::open(StoreConfig::new(dir.path())).unwrap();
 
     let cfg_b = CoreConfig {
         seed: 77,
@@ -836,10 +798,7 @@ fn hard_forget_never_erases_config_loaded_and_post_erasure_replay_uses_recorded_
     drop(core);
 
     // Even if someone passes config_loaded's EventId and actor="core" to hard_forget, it survives!
-    let mut store = SegmentedStore::open(
-        StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::BruteForceFlat),
-    )
-    .unwrap();
+    let mut store = SegmentedStore::open(StoreConfig::new(dir.path())).unwrap();
     store
         .seal_through_seq(LogSeq::new(1), Time::from_millis(1_500))
         .unwrap();
@@ -1193,10 +1152,7 @@ fn e2e_segmented_store_recall_respects_vector_top_k_at_1000_memories() {
     use monoharness_protocol::VisibleScope;
 
     let dir = TempDir::new().unwrap();
-    let store = SegmentedStore::open(
-        StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::BruteForceFlat),
-    )
-    .unwrap();
+    let store = SegmentedStore::open(StoreConfig::new(dir.path())).unwrap();
     let cfg = CoreConfig {
         recall_vector_top_k: 40,
         ..CoreConfig::default()
@@ -1317,8 +1273,7 @@ fn e2e_working_memory_persists_across_segmented_store_snapshot_and_reopen() {
     };
 
     let dir = TempDir::new().unwrap();
-    let store_cfg =
-        StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::BruteForceFlat);
+    let store_cfg = StoreConfig::new(dir.path());
     let store = SegmentedStore::open(store_cfg.clone()).unwrap();
     let core_cfg = CoreConfig {
         sleep_min_episodes: 2,

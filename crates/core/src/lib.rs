@@ -60,15 +60,14 @@ pub use consolidation::{
     remaining_unconsolidated_episodes, schema_matches_catalog, select_fade_candidates,
 };
 pub use context::{
-    AutoRecallTriggerState, CapabilityCatalogEntry, CommitmentSlotItem, ContextSections,
-    ContextSegment, ContextSlotKind, CoreSelfCard, CoreSelfSnapshot, DroppedContextItem,
-    IdentityAnchor, ModelTask, PrincipleAuditVerdict, PrincipleDescriptor, PrincipleSeverity,
-    ProcedureEntry, SelectedToolSet, SelfGuideTemplateEntry, SimLessonContextItem,
-    SourceLedgerCard, ToolSelectionBudget, TrustSegmentKind, ValveSelfSnapshot,
-    VisibleScopeSummary, calibrate_confidence_0_20, classify_trust_segment,
-    compute_report_threshold, compute_static_prefix_digest, enforce_context_budget,
-    estimate_record_bytes, segment_from_event, segment_from_recalled, select_tools_for_context,
-    self_guide_template_table,
+    CapabilityCatalogEntry, CommitmentSlotItem, ContextSections, ContextSegment, ContextSlotKind,
+    CoreSelfCard, CoreSelfSnapshot, DroppedContextItem, IdentityAnchor, ModelTask,
+    PrincipleAuditVerdict, PrincipleDescriptor, PrincipleSeverity, ProcedureEntry, SelectedToolSet,
+    SelfGuideTemplateEntry, SimLessonContextItem, SourceLedgerCard, ToolSelectionBudget,
+    TrustSegmentKind, ValveSelfSnapshot, VisibleScopeSummary, calibrate_confidence_0_20,
+    classify_trust_segment, compute_report_threshold, compute_static_prefix_digest,
+    enforce_context_budget, estimate_record_bytes, segment_from_event, segment_from_recalled,
+    select_tools_for_context, self_guide_template_table,
 };
 pub use event::{
     CredenceRebaseRecord, DecisionOutcome, DomainTransitionKind, DomainTransitionRecord, DoorKind,
@@ -76,10 +75,9 @@ pub use event::{
     ExpectationLifecycleState, LogSeq, NumericFeatures,
 };
 pub use expectations::{
-    ConditionVerdictRecord, ContentMissReport, DeferredDependentAct, EffectPredictionSpec,
-    ExpectationBook, ExpectationRecord, LatencySketch, LocalCronFields, LocalCronMapper,
-    MonitorState, PendingClassifyKind, PlaceDistanceStats, PromiseConflict, ResponseLatencyTracker,
-    ResponsePredictionSpec, WakeGateCalibrator, advance_recurrence_schedule,
+    DEFAULT_WAKE_GATE_LO, DeferredDependentAct, EffectPredictionSpec, ExpectationBook,
+    ExpectationRecord, LocalCronFields, LocalCronMapper, MonitorState, PendingClassifyKind,
+    PromiseConflict, ResponsePredictionSpec, advance_recurrence_schedule,
     advance_recurrence_schedule_with_tz, is_fulfilled_state, is_positive_verdict_label,
     is_terminal_state, map_resolve_outcome, next_cron_due_ms_with_tz, validate_cron_expr,
 };
@@ -121,7 +119,10 @@ pub use state::{
     PendingApprovalEntry, RECEIPT_SPILLOVER_THRESHOLD_BYTES, ReceiptArtifact, ToolCallFingerprint,
     ToolErrorStreak, WakeSnapshotRecord,
 };
-pub use turn::{TurnExitReason, door_refusal_detail};
+pub use turn::{
+    TurnExitReason, build_fallback_task_report, door_refusal_detail, ensure_night_sleep_monitor,
+    ingest_task_report_lessons,
+};
 pub use working_memory::{
     PlanStep, PlanStepStatus, TouchedArtifact, VerificationEntry, VerificationStatus,
     WorkingMemoryState, WorkingMemoryUpdate, extract_working_memory_update_from_receipt,
@@ -413,14 +414,6 @@ impl<S: Store> Core<S> {
         }
     }
 
-    /// Attempts to adopt `candidate_hi` as the upper similarity band (`wake_gate_hi`) by the rule of three.
-    pub fn try_adopt_wake_gate_upper_band(&mut self, candidate_hi: f64) -> bool {
-        self.state
-            .expectation_book
-            .wake_gate
-            .try_adopt_upper_band(candidate_hi)
-    }
-
     /// Checks whether a candidate `PromiseMeta` conflicts with active promises in the expectation book.
     #[must_use]
     pub fn check_promise_conflict(
@@ -638,12 +631,6 @@ impl<S: Store> Core<S> {
     /// Configures a per-domain logistic calibration offset used by `calibrate_confidence_0_20`.
     pub fn set_domain_calibration(&mut self, domain: DomainId, offset: f64) {
         self.state.domain_calibration_offsets.insert(domain, offset);
-    }
-
-    /// Returns auto-recall state for a trigger event, if any (`7.4`).
-    #[must_use]
-    pub fn auto_recall_state(&self, trigger_id: EventId) -> Option<&AutoRecallTriggerState> {
-        self.state.auto_recall_states.get(&trigger_id)
     }
 
     /// Runs Trace-Pinned Replay verification over the underlying store from the latest snapshot.

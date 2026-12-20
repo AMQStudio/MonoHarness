@@ -225,6 +225,108 @@ def check_docs_and_hygiene(errors: list[str]) -> None:
             errors.append(f"[HYGIENE] Forbidden tracked file in git: {tracked}")
 
 
+def load_official_plugin_ids(root: Path = ROOT) -> set[str]:
+    import json
+
+    catalog = root / "crates/gateway/src/official-catalog.json"
+    if not catalog.exists():
+        return set()
+    data = json.loads(catalog.read_text(encoding="utf-8"))
+    return {entry["id"] for entry in data.get("entries", []) if isinstance(entry.get("id"), str)}
+
+
+PLUGIN_NEUTRALITY_ALLOWLIST = {
+    "crates/gateway/src/official-catalog.json",
+    "web/src/kit/ShareChatModal.tsx",
+}
+
+FORBIDDEN_CAP_PREFIXES = ("workspace.", "web_search.")
+FORBIDDEN_PLUGIN_ARTIFACT_CAPS = (
+    "artifact.list",
+    "artifact.get",
+    "artifact.write",
+    "artifact.rename",
+    "artifact.delete",
+    "artifact.preview_info",
+)
+FORBIDDEN_PLACE_PREFIXES = ("telegram:", "wa:", "whatsapp:")
+
+
+def _is_test_path(rel: str) -> bool:
+    return (
+        "/tests/" in rel
+        or rel.endswith((".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx"))
+        or rel.startswith("web/src/test-utils/")
+    )
+
+
+def _strip_rust_cfg_test(text: str) -> list[tuple[int, str]]:
+    """Returns (1-based lineno, line) excluding trailing `#[cfg(test)]` module."""
+    lines = text.splitlines()
+    out: list[tuple[int, str]] = []
+    for idx, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        if stripped == "#[cfg(test)]":
+            break
+        if stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*"):
+            continue
+        out.append((idx, line))
+    return out
+
+
+def check_plugin_neutrality(errors: list[str], root: Path = ROOT) -> None:
+    plugin_ids = load_official_plugin_ids(root)
+    patterns: list[tuple[str, re.Pattern[str]]] = [
+        ("plugin capability", re.compile(r'["\'](?:workspace|web_search)\.[a-z0-9_]+["\']')),
+        (
+            "plugin artifact capability",
+            re.compile(r'["\'](?:' + "|".join(re.escape(c) for c in FORBIDDEN_PLUGIN_ARTIFACT_CAPS) + r')["\']'),
+        ),
+        (
+            "channel place prefix",
+            re.compile(r'["\'](?:' + "|".join(re.escape(p) for p in FORBIDDEN_PLACE_PREFIXES) + r')'),
+        ),
+    ]
+    if plugin_ids:
+        id_alt = "|".join(re.escape(pid) for pid in sorted(plugin_ids))
+        patterns.append(("official plugin id", re.compile(rf'["\'](?:{id_alt})["\']')))
+
+    # Catch plugin ids inside regex literals (e.g. `/^(plugin-|mono-)?workspace$/`).
+    regex_terms = sorted(plugin_ids | {p.rstrip(".") for p in FORBIDDEN_CAP_PREFIXES})
+    regex_literal_re = re.compile(r'(?:^|[\s(=,\[!?:;&|])/(?!/)((?:\\.|[^/\\\r\n])+)/[gimsuyd]*')
+    regex_term_re = re.compile(r'(?:^|[^A-Za-z0-9_])(?:' + "|".join(re.escape(t) for t in regex_terms) + r')(?:$|[^A-Za-z0-9_])')
+
+    scan_roots = [
+        *(root / "crates" / c / "src" for c in ("protocol", "core", "store", "reason", "valve", "gateway", "web", "cli")),
+        root / "web" / "src",
+    ]
+    for base in scan_roots:
+        if not base.exists():
+            continue
+        for path in sorted(base.rglob("*")):
+            if not path.is_file() or path.suffix not in (".rs", ".ts", ".tsx"):
+                continue
+            rel = path.relative_to(root).as_posix()
+            if rel in PLUGIN_NEUTRALITY_ALLOWLIST or _is_test_path(rel):
+                continue
+            raw = path.read_text(encoding="utf-8", errors="ignore")
+            rows = _strip_rust_cfg_test(raw) if path.suffix == ".rs" else list(enumerate(raw.splitlines(), start=1))
+            for lineno, line in rows:
+                for label, pat in patterns:
+                    m = pat.search(line)
+                    if m:
+                        errors.append(
+                            f"[NEUTRALITY] {rel}:{lineno} mentions {label} {m.group(0)}"
+                        )
+                if path.suffix in (".ts", ".tsx"):
+                    for rm in regex_literal_re.finditer(line):
+                        tm = regex_term_re.search(rm.group(1))
+                        if tm:
+                            errors.append(
+                                f"[NEUTRALITY] {rel}:{lineno} mentions plugin id in regex literal /{rm.group(1)}/"
+                            )
+
+
 def main() -> int:
     errors: list[str] = []
     check_dependency_dag(errors)
@@ -232,6 +334,7 @@ def main() -> int:
     check_workspace_boundaries(errors)
     check_orphan_modules(errors)
     check_docs_and_hygiene(errors)
+    check_plugin_neutrality(errors)
 
     if errors:
         print("Architecture & Hygiene Guard FAILED:", file=sys.stderr)
@@ -245,6 +348,7 @@ def main() -> int:
     print("  - Workspace boundaries verified (no in-tree plugins/ or sdk/)")
     print("  - Orphan Rust module check verified across all 10 crates")
     print(f"  - Docs relative links & git hygiene verified across {len(DOC_FILES_TO_CHECK)} docs")
+    print("  - Plugin neutrality verified across runtime crates and web/src")
     return 0
 
 

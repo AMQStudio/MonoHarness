@@ -55,8 +55,8 @@ fn resolve_cli_approval(
     let target_id = ActionId::new(action_id);
     let pending = controller
         .valve()
-        .approval_manager()
-        .pending()
+        .snapshot()
+        .pending_approvals
         .get(&target_id)
         .cloned()
         .ok_or_else(|| format!("no pending approval found for action '{action_id}'"))?;

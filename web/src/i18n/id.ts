@@ -482,7 +482,6 @@ export const id: Dictionary = {
   renameFile: "Ganti nama",
   deleteFile: "Hapus",
   emptyDirectory: "Folder ini kosong. Unggah file atau seret ke sini.",
-  workspacePluginDisconnected: "Hubungkan plugin Workspace di Pengaturan → Plugin untuk mengelola file.",
   openPluginSettings: "Buka Plugin",
   previewNotSupported: "Pratinjau file biner tidak tersedia. Klik Unduh untuk menyimpannya.",
   artifactPreviewOnly: "Dibuka sebagai pratinjau sementara (penyimpanan artefak dinonaktifkan).",

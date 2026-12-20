@@ -11,7 +11,7 @@ use crate::blake3;
 use crate::config::CoreConfig;
 use crate::event::{
     DecisionOutcome, EventDetail, EventKind, EventRecord, ExpectationLifecycleState, LogSeq,
-    NumericFeatures, encode_core_config,
+    NumericFeatures,
 };
 use crate::expectations::{ExpectationRecord, advance_recurrence_schedule_with_tz};
 use crate::gate::DecisionReason;
@@ -127,9 +127,8 @@ pub(crate) fn open_core<S: Store>(mut store: S, config: CoreConfig) -> Result<Co
         let ts = state
             .last_timestamp_ms
             .unwrap_or_else(|| Time::from_millis(0));
-        let mut cfg_w = crate::event::BinWriter::new();
-        encode_core_config(&mut cfg_w, &config);
-        let config_blake3 = blake3::hash(&cfg_w.finish());
+        let cfg_bytes = crate::event::encode_msgpack_value(&config, "CoreConfig");
+        let config_blake3 = blake3::hash(&cfg_bytes);
         let mut rec = EventRecord::new_root(
             EventKind::ConfigLoaded,
             ts,

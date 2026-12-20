@@ -1,32 +1,32 @@
 import { humanizePluginName } from "../kit/PluginIcon";
-import { trimSlashes } from "../lib/utils";
 import {
-  mockActivity, mockApprovals, mockArtifacts, mockAuthState, mockConfig, mockConfigSchema,
+  mockActivity, mockApprovals, mockAuthState, mockConfig, mockConfigSchema,
   mockContributionsGrouped, mockCustomSkills, mockDelegations, mockDoctor, mockHiddenPluginUi, mockJobs, mockLearnedSkills, mockLogin, mockLogout, mockMarketplace, mockPluginSkills,
   mockMessages, mockModels, mockPeople, mockPlugins, mockPolicy, mockPromises, mockProviders, mockRbac, mockUsage,
-  mockSessions, mockSouls, mockStatus, mockStreamChat, mockUpload, mockWorkspaceFiles,
+  mockSessions, mockSouls, mockStatus, mockStreamChat, mockUpload,
   mockRegister as mockRegisterAuth,
 } from "./mock";
 import type {
-  ActiveTurn, Approval, ApprovalResolution, Artifact, ArtifactPreviewInfo, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
-  Delegation, GlobalEvent, LearnedSkill, MarketplaceEntry, PluginConfigField, PluginContributions, PluginInfo,
+  ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
+  Delegation, GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContributions, PluginInfo,
   AliasModel, CustomProviderSpec, ProviderInfo, ProviderPreset, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
-  ParkReason, Soul, StatusResponse, TurnActivity, TurnEnvelope, TurnPart, TurnStatus, TurnQuestionItem, UiMessage, WorkspaceFileEntry,
+  ParkReason, Soul, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
 import {
-  arr, buildWorkspaceFileUrl, isMockApi, json, post, prefixApiUrl, readCsrf, readSseStream, rec, setCsrfToken, str,
+  arr, isMockApi, json, post, prefixApiUrl, readCsrf, readSseStream, rec, setCsrfToken, str,
   ApiRequestError, type Raw,
 } from "./http";
 import {
-  isInternalExpectationFragment, normAliasModel, normApproval, normArtifact, normAttachment, normBundleFiles, normMessage,
-  normPlugin, normPluginConfigSchema, normProvider, normQuestionItem, normScheduleJob, normSession, normSoul, normTurnPart,
-  TURN_STATUSES,
+  isInternalExpectationFragment, normAliasModel, normApproval, normAttachment, normMessage,
+  normPlugin, normPluginConfigSchema, normProvider, normQuestionItem, normScheduleJob, normSession, normSoul,
+  parseEnvelope, TURN_STATUSES,
 } from "./normalize";
+export { parseEnvelope };
 
 export { expandDottedPatch, flattenContributions };
-export { ApiRequestError, buildWorkspaceFileUrl, getMonoApiBasePrefix, isMockApi, readSseStream, setCsrfToken, setMonoApiBasePrefix } from "./http";
-export { isInternalExpectationFragment, normArtifact, normProvider } from "./normalize";
+export { ApiRequestError, getMonoApiBasePrefix, isMockApi, readSseStream, setCsrfToken, setMonoApiBasePrefix } from "./http";
+export { isInternalExpectationFragment, normProvider } from "./normalize";
 
 async function request<T>(path: string, init: RequestInit = {}, _retriedCsrf = false): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
@@ -98,22 +98,6 @@ async function request<T>(path: string, init: RequestInit = {}, _retriedCsrf = f
     throw new Error(`Unexpected non-JSON response (${res.status})`);
   }
   return parsed as T;
-}
-
-/** Accepts only v2 turn envelopes; anything else on a turn stream is ignored. */
-export function parseEnvelope(r: Raw): ChatEvent | null {
-  if (r.v !== 2 || typeof r.seq !== "number" || !r.ev || typeof r.ev !== "object") return null;
-  const ev = r.ev as Raw;
-  if (typeof ev.type !== "string") return null;
-  if (ev.type === "part.upsert") {
-    const part = normTurnPart(rec(ev.part));
-    return part ? ({ ...(r as unknown as TurnEnvelope), ev: { type: "part.upsert", part } }) : null;
-  }
-  if (ev.type === "resync") {
-    const parts = arr<Raw>(ev.parts).map(normTurnPart).filter((p): p is TurnPart => p !== null);
-    return { ...(r as unknown as TurnEnvelope), ev: { ...(ev as unknown as Extract<TurnEnvelope["ev"], { type: "resync" }>), parts } };
-  }
-  return r as unknown as TurnEnvelope;
 }
 
 async function* consumeChatSse(res: Response, signal?: AbortSignal): AsyncGenerator<ChatEvent> {
@@ -413,109 +397,6 @@ export const api = {
     return prefixApiUrl(`/api/attachments/${encodeURIComponent(handle)}`);
   },
 
-  async listArtifactsState(): Promise<{ artifacts: Artifact[]; workspacePluginEnabled: boolean }> {
-    if (isMockApi()) return { artifacts: [...mockArtifacts], workspacePluginEnabled: true };
-    const r = await request<Raw | Raw[]>("/api/artifacts");
-    const artifacts = arr<Raw>(Array.isArray(r) ? r : r.artifacts).map(normArtifact);
-    const workspacePluginEnabled = Array.isArray(r)
-      ? true
-      : r.workspace_plugin_enabled === undefined
-        ? true
-        : Boolean(r.workspace_plugin_enabled);
-    return { artifacts, workspacePluginEnabled };
-  },
-  async listArtifacts(): Promise<Artifact[]> {
-    return (await this.listArtifactsState()).artifacts;
-  },
-  async createArtifact(body: { title: string; kind: string; content: string; session_place?: string; pinned?: boolean; origin?: "auto" | "manual" | "saved" }): Promise<Artifact> {
-    if (isMockApi()) {
-      const now = Date.now();
-      const a: Artifact = {
-        id: `art-${now}`,
-        title: body.title,
-        kind: body.kind,
-        content: body.content,
-        current_version: 1,
-        versions: [{ version: 1, content: body.content }],
-        pinned: Boolean(body.pinned),
-        origin: body.origin ?? "manual",
-        updated_at: new Date(now).toISOString(),
-        updated_at_ms: now,
-      };
-      mockArtifacts.push(a);
-      return a;
-    }
-    return normArtifact(rec(await request("/api/artifacts", post(body))));
-  },
-  async patchArtifact(id: string, patch: { title?: string; pinned?: boolean; origin?: "auto" | "manual" | "saved" }): Promise<Artifact> {
-    if (isMockApi()) {
-      const a = mockArtifacts.find((x) => x.id === id);
-      if (!a) throw new Error("Artifact not found");
-      if (patch.title !== undefined) a.title = patch.title;
-      if (patch.pinned !== undefined) a.pinned = patch.pinned;
-      if (patch.origin !== undefined) a.origin = patch.origin;
-      const now = Date.now();
-      a.updated_at_ms = now;
-      a.updated_at = new Date(now).toISOString();
-      return { ...a };
-    }
-    const r = rec(await request<Raw>(`/api/artifacts/${encodeURIComponent(id)}`, { method: "PATCH", ...json(patch) }));
-    return normArtifact(rec(r.artifact ?? r));
-  },
-  async updateArtifact(
-    id: string,
-    patch: { title?: string; content?: string; kind?: string; pinned?: boolean; origin?: "auto" | "manual" | "saved" },
-  ): Promise<Artifact> {
-    if (isMockApi()) {
-      const a = mockArtifacts.find((x) => x.id === id);
-      if (!a) throw new Error("Artifact not found");
-      if (patch.title !== undefined) a.title = patch.title;
-      if (patch.kind !== undefined) a.kind = patch.kind;
-      if (patch.pinned !== undefined) a.pinned = patch.pinned;
-      if (patch.origin !== undefined) a.origin = patch.origin;
-      if (patch.content !== undefined) {
-        const v = a.current_version + 1;
-        a.versions = [...(a.versions ?? []), { version: v, content: patch.content }];
-        a.content = patch.content;
-        a.current_version = v;
-      }
-      const now = Date.now();
-      a.updated_at_ms = now;
-      a.updated_at = new Date(now).toISOString();
-      return { ...a };
-    }
-    const r = rec(await request<Raw>(`/api/artifacts/${encodeURIComponent(id)}`, { method: "PUT", ...json(patch) }));
-    return normArtifact(rec(r.artifact ?? r));
-  },
-  async deleteArtifact(id: string): Promise<void> {
-    if (isMockApi()) {
-      const i = mockArtifacts.findIndex((x) => x.id === id);
-      if (i >= 0) mockArtifacts.splice(i, 1);
-      return;
-    }
-    await request(`/api/artifacts/${encodeURIComponent(id)}`, { method: "DELETE" });
-  },
-  async getArtifact(id: string): Promise<Artifact> {
-    if (isMockApi()) {
-      const a = mockArtifacts.find((x) => x.id === id);
-      if (!a) throw new Error("Artifact not found");
-      return a;
-    }
-    const r = rec(await request<Raw>(`/api/artifacts/${encodeURIComponent(id)}`));
-    return normArtifact(rec(r.artifact ?? r));
-  },
-  async addArtifactVersion(id: string, content: string): Promise<Artifact> {
-    if (isMockApi()) {
-      const a = mockArtifacts.find((x) => x.id === id);
-      if (!a) throw new Error("Artifact not found");
-      const v = a.current_version + 1;
-      a.versions = [...(a.versions ?? []), { version: v, content }];
-      a.content = content; a.current_version = v;
-      return a;
-    }
-    return normArtifact(rec(await request(`/api/artifacts/${encodeURIComponent(id)}/versions`, post({ content }))));
-  },
-
   async getConfigSchema(): Promise<ConfigSchema> {
     if (isMockApi()) return mockConfigSchema;
     const r = rec(await request<Raw>("/api/config/schema"));
@@ -681,164 +562,6 @@ export const api = {
       post({ capability, payload, ...(soulId ? { soul_id: soulId } : {}) }),
     );
   },
-  async workspaceInvoke(capability: string, payload: unknown, soulId?: string, pluginId = "workspace"): Promise<Raw> {
-    const candidates = pluginId === "workspace" ? ["workspace", "plugin-workspace"] : [pluginId, "workspace"];
-    let lastErr: Error | null = null;
-    for (const pid of candidates) {
-      try {
-        const res = rec(await this.pluginUiInvoke(pid, capability, payload, soulId));
-        if (res.ok === false) {
-          throw new Error(str(res.detail ?? res.error ?? "Workspace operation failed"));
-        }
-        return rec(res.result ?? res);
-      } catch (e) {
-        lastErr = e instanceof Error ? e : new Error(String(e));
-        if (!lastErr.message.includes("plugin_not_found") && !lastErr.message.includes("404")) {
-          throw lastErr;
-        }
-      }
-    }
-    throw lastErr ?? new Error("Workspace plugin unavailable");
-  },
-  async workspaceListDir(path = "", soulId?: string, pluginId = "workspace"): Promise<{ path: string; entries: WorkspaceFileEntry[] }> {
-    if (isMockApi()) {
-      const norm = trimSlashes(path);
-      const entries = mockWorkspaceFiles
-        .filter(({ entry }) => {
-          const parent = entry.path.includes("/") ? entry.path.slice(0, entry.path.lastIndexOf("/")) : "";
-          return parent === norm;
-        })
-        .map(({ entry }) => ({ ...entry }))
-        .sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "dir" ? -1 : 1));
-      return { path: norm, entries };
-    }
-    const r = await this.workspaceInvoke("workspace.list_dir", { path }, soulId, pluginId);
-    const entries = arr<Raw>(r.entries).map((e): WorkspaceFileEntry => ({
-      name: str(e.name),
-      path: str(e.path),
-      kind: e.kind === "dir" ? "dir" : "file",
-      size_bytes: e.size_bytes != null ? Number(e.size_bytes) : undefined,
-      modified_ms: e.modified_ms != null ? Number(e.modified_ms) : undefined,
-      mime: e.mime ? str(e.mime) : undefined,
-    }));
-    return { path: str(r.path ?? path), entries };
-  },
-  async workspaceMkdir(path: string, soulId?: string, pluginId = "workspace"): Promise<void> {
-    if (isMockApi()) {
-      const clean = trimSlashes(path);
-      if (!clean) return;
-      if (!mockWorkspaceFiles.some((f) => f.entry.path === clean)) {
-        const name = clean.includes("/") ? clean.slice(clean.lastIndexOf("/") + 1) : clean;
-        mockWorkspaceFiles.push({ entry: { name, path: clean, kind: "dir", modified_ms: Date.now() } });
-      }
-      return;
-    }
-    await this.workspaceInvoke("workspace.mkdir", { path }, soulId, pluginId);
-  },
-  async workspaceRename(from: string, to: string, overwrite = false, soulId?: string, pluginId = "workspace"): Promise<void> {
-    if (isMockApi()) {
-      const cleanTo = trimSlashes(to);
-      for (const item of mockWorkspaceFiles) {
-        if (item.entry.path === from) {
-          item.entry.path = cleanTo;
-          item.entry.name = cleanTo.includes("/") ? cleanTo.slice(cleanTo.lastIndexOf("/") + 1) : cleanTo;
-        } else if (item.entry.path.startsWith(`${from}/`)) {
-          item.entry.path = `${cleanTo}${item.entry.path.slice(from.length)}`;
-        }
-      }
-      return;
-    }
-    await this.workspaceInvoke("workspace.rename", { from, to, overwrite }, soulId, pluginId);
-  },
-  async workspaceDelete(path: string, recursive = true, soulId?: string, pluginId = "workspace"): Promise<void> {
-    if (isMockApi()) {
-      for (let i = mockWorkspaceFiles.length - 1; i >= 0; i -= 1) {
-        const p = mockWorkspaceFiles[i].entry.path;
-        if (p === path || p.startsWith(`${path}/`)) mockWorkspaceFiles.splice(i, 1);
-      }
-      return;
-    }
-    await this.workspaceInvoke("workspace.delete", { path, recursive }, soulId, pluginId);
-  },
-  async workspaceReadBinary(path: string, soulId?: string, pluginId = "workspace"): Promise<{ path: string; size_bytes: number; mime: string; content_base64: string }> {
-    if (isMockApi()) {
-      const hit = mockWorkspaceFiles.find((f) => f.entry.path === path);
-      if (!hit || hit.entry.kind === "dir") throw new Error("File not found");
-      return {
-        path: hit.entry.path,
-        size_bytes: hit.entry.size_bytes ?? 0,
-        mime: hit.entry.mime ?? "application/octet-stream",
-        content_base64: hit.contentBase64 ?? "",
-      };
-    }
-    const r = await this.workspaceInvoke("workspace.read_binary", { path }, soulId, pluginId);
-    return {
-      path: str(r.path ?? path),
-      size_bytes: Number(r.size_bytes ?? 0),
-      mime: str(r.mime ?? "application/octet-stream"),
-      content_base64: str(r.content_base64),
-    };
-  },
-  workspaceFileUrl(
-    path: string,
-    options?: { soulId?: string; pluginId?: string; download?: boolean },
-  ): string {
-    return buildWorkspaceFileUrl(path, options);
-  },
-  async workspaceWriteBinary(path: string, contentBase64: string, soulId?: string, pluginId = "workspace"): Promise<void> {
-    if (isMockApi()) {
-      const clean = trimSlashes(path);
-      const name = clean.includes("/") ? clean.slice(clean.lastIndexOf("/") + 1) : clean;
-      const idx = mockWorkspaceFiles.findIndex((f) => f.entry.path === clean);
-      const entry: WorkspaceFileEntry = {
-        name,
-        path: clean,
-        kind: "file",
-        size_bytes: Math.floor((contentBase64.length * 3) / 4),
-        modified_ms: Date.now(),
-        mime: "application/octet-stream",
-      };
-      if (idx >= 0) mockWorkspaceFiles[idx] = { entry, contentBase64 };
-      else mockWorkspaceFiles.push({ entry, contentBase64 });
-      return;
-    }
-    await this.workspaceInvoke("workspace.write_binary", { path, content_base64: contentBase64 }, soulId, pluginId);
-  },
-  async getArtifactPreviewInfo(id: string, version?: number, soulId?: string, pluginId = "workspace"): Promise<ArtifactPreviewInfo> {
-    if (isMockApi()) {
-      const a = mockArtifacts.find((x) => x.id === id);
-      if (!a) throw new Error("Artifact not found");
-      return {
-        id: a.id,
-        title: a.title,
-        version: version ?? a.current_version,
-        bundle_kind: a.bundle_kind ?? "single",
-        previewable: a.kind === "html" || a.kind === "svg" || a.kind === "markdown",
-        preview_kind: a.kind,
-        entry_file: a.entry_file,
-        entry_content: a.content,
-        files: a.files,
-      };
-    }
-    const r = await this.workspaceInvoke(
-      "artifact.preview_info",
-      { id, ...(version != null ? { version } : {}) },
-      soulId,
-      pluginId,
-    );
-    return {
-      id: str(r.id ?? id),
-      title: r.title ? str(r.title) : undefined,
-      version: r.version != null ? Number(r.version) : undefined,
-      bundle_kind: r.bundle_kind === "project" || r.bundle_kind === "single" ? (r.bundle_kind as "project" | "single") : undefined,
-      previewable: typeof r.previewable === "boolean" ? r.previewable : undefined,
-      preview_kind: r.preview_kind ? str(r.preview_kind) : undefined,
-      entry_file: r.entry_file ? str(r.entry_file) : undefined,
-      entry_mime: r.entry_mime ? str(r.entry_mime) : undefined,
-      entry_content: typeof r.entry_content === "string" ? r.entry_content : undefined,
-      files: normBundleFiles(r.files),
-    };
-  },
   async getConfig(soulId?: string): Promise<Record<string, unknown>> {
     if (isMockApi()) return { ...mockConfig };
     const q = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
@@ -996,6 +719,27 @@ export const api = {
     }
     const q = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
     await request(`/api/plugins/${encodeURIComponent(id)}/config${q}`, { method: "PUT", ...json({ config }) });
+  },
+  async listMcpServers(): Promise<McpServerInfo[]> {
+    if (isMockApi()) return [];
+    const r = rec(await request<Raw>("/api/mcp-servers"));
+    return arr(r.mcp_servers).map((item) => {
+      const o = rec(item);
+      return {
+        id: str(o.id),
+        enabled: Boolean(o.enabled ?? true),
+        connected: Boolean(o.connected ?? false),
+        error: typeof o.error === "string" ? o.error : null,
+        tools: arr(o.tools).map((x) => str(x)),
+        transport: str(o.transport) === "streamable_http" ? "streamable_http" : "stdio",
+        command: typeof o.command === "string" ? o.command : null,
+        args: arr(o.args).map((a) => str(a)),
+        url: typeof o.url === "string" ? o.url : null,
+        env_keys: arr(o.env_keys).map((k) => str(k)),
+        header_keys: arr(o.header_keys).map((k) => str(k)),
+        assistant_scope: typeof o.assistant_scope === "string" ? o.assistant_scope : null,
+      };
+    });
   },
   async *streamPairing(id: string, signal?: AbortSignal): AsyncGenerator<GlobalEvent> {
     if (isMockApi()) {
@@ -1203,7 +947,8 @@ export const api = {
     const r = await request<Raw | Raw[]>("/api/delegations");
     return arr<Raw>(Array.isArray(r) ? r : r.delegations).map((d) => ({
       id: str(d.id), from_soul: str(d.from_soul ?? d.from), to_soul: str(d.to_soul ?? d.to),
-      status: str(d.status ?? "unknown"), result_summary: d.result_summary ? str(d.result_summary) : undefined,
+      status: str(d.status ?? "unknown"),
+      report: (d.report && typeof d.report === "object" ? d.report : d.result && typeof d.result === "object" && (d.result as Record<string, unknown>).report ? (d.result as Record<string, unknown>).report : undefined) as Delegation["report"],
       created_at: d.created_at ? str(d.created_at) : undefined,
     }));
   },

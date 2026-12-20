@@ -13,7 +13,7 @@
 //! - `system.people_manage` (`identity_changing = true`)
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use monoharness_protocol::{
     ActionCancelResult, ActionExecuteParams, ActionExecuteResult, ActionId, ActorId,
@@ -46,7 +46,7 @@ mod rbac_manage;
 mod schedule_manage;
 mod soul_manage;
 mod subscription_info;
-pub use self::schedule_manage::list_persisted_schedules;
+pub use self::schedule_manage::list_schedules;
 use self::{
     config_inspect::*, config_set::*, interaction_request::*, people_manage::*, plugin_catalog::*,
     plugin_config::*, plugin_manage::*, rbac_manage::*, schedule_manage::*, soul_manage::*,
@@ -132,6 +132,7 @@ fn make_descriptor(
             irreversible: false,
             pin_static_core: false,
             gateway_internal: false,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms,
         capability_schema_hash: schema_hash_for(id, description),
@@ -163,7 +164,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_PLUGIN_CATALOG,
-            "Browse available/installable plugins in the official Mono catalog (WhatsApp, Telegram, Workspace, Web Search, MCP Bridge, etc.) with installed/configured/scope status. JSON payload: {\"plugin_id\"?: \"<id>\", \"locale\"?: \"en|id\"}.",
+            "Browse available/installable plugins in the official Mono catalog (WhatsApp, Telegram, Workspace, Web Search, etc.) with installed/configured/scope status. JSON payload: {\"plugin_id\"?: \"<id>\", \"locale\"?: \"en|id\"}.",
             false,
             50,
         ),
