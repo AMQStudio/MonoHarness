@@ -1,0 +1,18 @@
+{
+  "schema_version": "1",
+  "privacy": {
+    "max_leaks": 0
+  },
+  "recall": {
+    "k": 3,
+    "hit_at_k": 1.0
+  },
+  "speak_silent": {
+    "accuracy": 1.0
+  },
+  "cost": {
+    "plan_tokens_est": 2424,
+    "stable_prefix_ratio": 0.6666666666666666,
+    "model_calls": 4
+  }
+}
