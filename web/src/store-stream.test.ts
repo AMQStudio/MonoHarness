@@ -66,16 +66,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("refreshes once per upserted artifact revision, even without a mounted card", async () => {
-  const refresh = vi.spyOn(useStore.getState(), "loadArtifacts").mockResolvedValue(undefined);
-  const first = ev.artifact("one", "Demo");
-  streamImpl = () => eventsOf(completedTurn("artifacts", [
-    first, ev.artifact("two", "Demo"), first, ev.artifact("one", "Demo", 2),
-  ]));
-  await useStore.getState().sendMessage("show");
-  expect(refresh).toHaveBeenCalledTimes(3);
-});
-
 describe("upload-on-add attachments", () => {
   it("uploads immediately, blocks send while uploading, then sends with handle", async () => {
     let resolveUpload: (v: AttachmentInfo) => void = () => undefined;

@@ -1,140 +1,119 @@
-//! Deterministic binary snapshot serialization for [`CoreState`], organized
-//! into `core`, `books`, and `tail` domain codecs with bit-identical `MGSN` framing.
+//! Deterministic binary snapshot serialization for [`CoreState`] using `MGSN`
+//! framing (`[magic: 4][version: u16 LE][blake3: 32][rmp_serde(CoreState)]`).
 
-mod books;
-mod core;
-mod tail;
+use monoharness_protocol::{ActorFacts, BodyStatus, OpaquePayload, OwnerSigned};
 
-pub(crate) use core::{
-    decode_actor_facts, decode_identity_payload, encode_actor_facts_from_msg, encode_body_status,
-    encode_identity_payload, parse_body_status,
-};
-
-use monoharness_protocol::Time;
-
-use crate::event::{BinReader, BinWriter, EventFormatError, LogSeq};
-use crate::state::CoreState;
+use crate::blake3;
+use crate::event::{EventFormatError, decode_msgpack_value, encode_msgpack_value};
+use crate::state::{ActorFactsEntry, CoreState};
 
 const SNAPSHOT_MAGIC: &[u8; 4] = b"MGSN";
-const SNAPSHOT_VERSION: u16 = 17;
+/// Current `MGSN` snapshot wire format version (MessagePack body; no legacy compat).
+pub const SNAPSHOT_VERSION: u16 = 18;
+const SNAPSHOT_HEADER_LEN: usize = 4 + 2 + 32;
 
+/// Encodes `state` as `[4-byte magic b"MGSN"][u16 LE version][32-byte blake3][rmp_serde(CoreState)]`.
+#[must_use]
 pub fn encode_snapshot(state: &CoreState) -> Vec<u8> {
-    let mut w = BinWriter::new();
-    w.raw(SNAPSHOT_MAGIC);
-    w.u16(SNAPSHOT_VERSION);
-    w.u64(state.last_seq.as_u64());
-    w.u64(state.epoch);
-    w.u64(state.next_action_seq);
-    w.opt_u64(state.last_timestamp_ms.map(Time::as_millis));
-
-    core::encode_core_maps(&mut w, state);
-    core::encode_core_tail(&mut w, state);
-    books::encode_context_and_books(&mut w, state);
-    tail::encode_tail(&mut w, state);
-
-    w.finish()
+    let body = encode_msgpack_value(state, "CoreState");
+    let checksum = blake3::hash(&body);
+    let mut out = Vec::with_capacity(SNAPSHOT_HEADER_LEN + body.len());
+    out.extend_from_slice(SNAPSHOT_MAGIC);
+    out.extend_from_slice(&SNAPSHOT_VERSION.to_le_bytes());
+    out.extend_from_slice(&checksum);
+    out.extend_from_slice(&body);
+    out
 }
 
+/// Decodes a snapshot frame produced by [`encode_snapshot`], rejecting bad magic,
+/// unsupported versions, checksum mismatches, corrupt bodies, and trailing bytes fail-closed.
 pub fn decode_snapshot(bytes: &[u8]) -> Result<CoreState, EventFormatError> {
-    let mut r = BinReader::new(bytes);
-    let magic = r.fixed::<4>()?;
-    if &magic != SNAPSHOT_MAGIC {
+    if bytes.len() < SNAPSHOT_HEADER_LEN {
+        return Err(EventFormatError::MalformedRecord(
+            "truncated snapshot header".to_owned(),
+        ));
+    }
+    if &bytes[..4] != SNAPSHOT_MAGIC {
         return Err(EventFormatError::MalformedRecord(
             "invalid snapshot magic header".to_owned(),
         ));
     }
-    let version = r.u16()?;
-    if !(15..=SNAPSHOT_VERSION).contains(&version) {
+    let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+    if version != SNAPSHOT_VERSION {
         return Err(EventFormatError::MalformedRecord(format!(
-            "unsupported snapshot version {version} (supported 15..={SNAPSHOT_VERSION})"
+            "unsupported snapshot version {version} (supported {SNAPSHOT_VERSION})"
         )));
     }
+    let body = &bytes[SNAPSHOT_HEADER_LEN..];
+    let expected = &bytes[6..SNAPSHOT_HEADER_LEN];
+    let actual = blake3::hash(body);
+    if actual.as_slice() != expected {
+        return Err(EventFormatError::MalformedRecord(format!(
+            "snapshot checksum mismatch: expected {}, got {}",
+            blake3::to_hex(
+                expected
+                    .try_into()
+                    .expect("slice length matches SNAPSHOT_HEADER_LEN - 6")
+            ),
+            blake3::to_hex(&actual)
+        )));
+    }
+    decode_msgpack_value(body, "snapshot")
+}
 
-    let last_seq = LogSeq::new(r.u64()?);
-    let epoch = r.u64()?;
-    let next_action_seq = r.u64()?;
-    let last_timestamp_ms = r.opt_u64()?.map(Time::from_millis);
+pub(crate) fn encode_body_status(status: BodyStatus) -> u8 {
+    match status {
+        BodyStatus::Ready => 1,
+        BodyStatus::Busy => 2,
+        BodyStatus::Degraded => 3,
+        BodyStatus::Stopped => 4,
+    }
+}
 
-    let core_maps = core::decode_core_maps(&mut r)?;
-    let core_tail = core::decode_core_tail(&mut r, version)?;
-    let ctx_books = books::decode_context_and_books(&mut r, version)?;
-    let tail = tail::decode_tail(&mut r, version)?;
+pub(crate) fn decode_body_status(code: u8) -> Result<BodyStatus, EventFormatError> {
+    match code {
+        1 => Ok(BodyStatus::Ready),
+        2 => Ok(BodyStatus::Busy),
+        3 => Ok(BodyStatus::Degraded),
+        4 => Ok(BodyStatus::Stopped),
+        other => Err(EventFormatError::MalformedRecord(format!(
+            "invalid body status code {other}"
+        ))),
+    }
+}
 
-    let startup_recovery_pending = !core_maps.unconsumed_inputs.is_empty();
-    Ok(CoreState {
-        last_seq,
-        epoch,
-        next_action_seq,
-        last_timestamp_ms,
-        identity: core_maps.identity,
-        body_states: core_maps.body_states,
-        actor_facts: core_maps.actor_facts,
-        in_flight_actions: core_maps.in_flight_actions,
-        pending_approvals: core_maps.pending_approvals,
-        terminal_receipts: core_maps.terminal_receipts,
-        unconsumed_inputs: core_maps.unconsumed_inputs,
-        soul_actor_id: core_maps.soul_actor_id,
-        soul_timezone: "UTC".to_owned(),
-        local_cron_mapper: None,
-        place_presence: core_maps.place_presence,
-        actor_exchanges: core_maps.actor_exchanges,
-        place_history: core_maps.place_history,
-        place_participants: core_maps.place_participants,
-        talk_turns: core_maps.talk_turns,
-        memory_candidates: core_tail.memory_candidates,
-        open_promises: core_tail.open_promises,
-        expectation_cues: core_tail.expectation_cues,
-        event_authors: core_tail.event_authors,
-        active_chains: core_tail.active_chains,
-        dialogue_act_head: core_tail.dialogue_act_head,
-        daily_budget_used: core_tail.daily_budget_used,
-        daily_budget_limit: core_tail.daily_budget_limit,
-        unconsolidated_count: core_tail.unconsolidated_count,
-        last_sleep_ms: core_tail.last_sleep_ms,
-        open_waits: core_tail.open_waits,
-        memory_entries: core_tail.memory_entries,
-        logged_declass_tokens: core_tail.logged_declass_tokens,
-        expectation_book: core_tail.expectation_book,
-        capability_descriptors: core_tail.capability_descriptors,
-        startup_recovery_pending,
-        identity_anchor: ctx_books.identity_anchor,
-        principles: ctx_books.principles,
-        capability_catalog: ctx_books.capability_catalog,
-        procedures: ctx_books.procedures,
-        knowledge_cutoff: ctx_books.knowledge_cutoff,
-        domain_calibration_offsets: ctx_books.domain_calibration_offsets,
-        active_wake_snapshots: ctx_books.active_wake_snapshots,
-        auto_recall_states: ctx_books.auto_recall_states,
-        recent_receipt_cues: ctx_books.recent_receipt_cues,
-        wake_count_since_anchor_check: ctx_books.wake_count_since_anchor_check,
-        anchor_check_pending_post_sleep: ctx_books.anchor_check_pending_post_sleep,
-        last_sleep_seq: ctx_books.last_sleep_seq,
-        reliability_alpha: ctx_books.reliability_alpha,
-        reliability_beta: ctx_books.reliability_beta,
-        latency_samples_ms: ctx_books.latency_samples_ms,
-        turn_allocated_by_trigger: ctx_books.turn_allocated_by_trigger,
-        calibration_samples: ctx_books.calibration_samples,
-        calibration_brier_sum: ctx_books.calibration_brier_sum,
-        principle_alpha: ctx_books.principle_alpha,
-        principle_beta: ctx_books.principle_beta,
-        contradiction_flags: ctx_books.contradiction_flags,
-        belief_book: ctx_books.belief_book,
-        episode_book: ctx_books.episode_book,
-        pending_sleep_run: ctx_books.pending_sleep_run,
-        last_global_activity_ms: ctx_books.last_global_activity_ms,
-        skill_book: ctx_books.skill_book,
-        ledger: ctx_books.ledger,
-        procedure_links: ctx_books.procedure_links,
-        recalibration_pending: ctx_books.recalibration_pending,
-        recorded_config: tail.recorded_config,
-        config_loaded_count: tail.config_loaded_count,
-        consecutive_automated_turns_by_place: tail.consecutive_automated_turns_by_place,
-        working_memory: tail.working_memory,
-        receipt_artifacts: tail.receipt_artifacts,
-        recent_tool_fingerprints: tail.recent_tool_fingerprints,
-        recent_tool_errors: std::collections::BTreeMap::new(),
-        working_memory_wake_streak: std::collections::BTreeMap::new(),
-    })
+pub(crate) fn parse_body_status(bytes: &[u8]) -> Result<BodyStatus, EventFormatError> {
+    if bytes.is_empty() {
+        return Err(EventFormatError::MalformedRecord(
+            "empty body status payload".to_owned(),
+        ));
+    }
+    decode_body_status(bytes[0])
+}
+
+pub(crate) fn encode_actor_facts_from_msg(facts: &ActorFacts) -> Vec<u8> {
+    let entry = ActorFactsEntry {
+        alpha_0: facts.alpha_0,
+        beta_0: facts.beta_0,
+        teacher_weight: facts.teacher_weight,
+        trusted_origin: facts.trusted_origin,
+        automated_peer: facts.automated_peer,
+    };
+    encode_msgpack_value(&entry, "ActorFactsEntry")
+}
+
+pub(crate) fn decode_actor_facts(bytes: &[u8]) -> Result<ActorFactsEntry, EventFormatError> {
+    decode_msgpack_value(bytes, "actor_facts")
+}
+
+pub(crate) fn encode_identity_payload(signed: &OwnerSigned<OpaquePayload>) -> Vec<u8> {
+    encode_msgpack_value(signed, "identity payload")
+}
+
+pub(crate) fn decode_identity_payload(
+    bytes: &[u8],
+) -> Result<OwnerSigned<OpaquePayload>, EventFormatError> {
+    decode_msgpack_value(bytes, "identity payload")
 }
 
 #[cfg(test)]
@@ -149,33 +128,15 @@ mod tests {
     use crate::state::{ReceiptArtifact, ToolCallFingerprint};
     use crate::working_memory::{PlanStep, PlanStepStatus};
 
-    fn encode_for_version(state: &CoreState, version: u16) -> Vec<u8> {
-        let mut w = BinWriter::new();
-        w.raw(SNAPSHOT_MAGIC);
-        w.u16(version);
-        w.u64(state.last_seq.as_u64());
-        w.u64(state.epoch);
-        w.u64(state.next_action_seq);
-        w.opt_u64(state.last_timestamp_ms.map(Time::as_millis));
-
-        core::encode_core_maps(&mut w, state);
-        core::encode_core_tail(&mut w, state);
-        books::encode_context_and_books_for_version(&mut w, state, version);
-        tail::encode_tail_for_version(&mut w, state, version);
-
-        w.finish()
-    }
-
-    #[test]
-    fn snapshot_v16_backward_compatibility_decodes_cleanly_into_v17() {
+    fn sample_state() -> CoreState {
         let mut state = CoreState::new();
         state.last_seq = LogSeq::new(42);
         state.epoch = 3;
         state.next_action_seq = 9;
         state.last_timestamp_ms = Some(Time::from_millis(123_456));
-        state.working_memory.active_goal = Some("Ship v0.1 reliability".to_owned());
+        state.working_memory.active_goal = Some("Ship postcard codecs".to_owned());
         state.working_memory.plan_steps.push(PlanStep {
-            step: "Verify v16 decode".to_owned(),
+            step: "Verify roundtrip".to_owned(),
             status: PlanStepStatus::InProgress,
         });
 
@@ -215,29 +176,85 @@ mod tests {
                 args_hash: [0xAB; 32],
             },
         );
+        state
+    }
 
-        // 1. Decode legacy v16 bytes -> preserves working_memory and initializes v17 fields empty.
-        let v16_bytes = encode_for_version(&state, 16);
-        let decoded_v16 = decode_snapshot(&v16_bytes).expect("decode v16 snapshot into v17");
-        assert_eq!(decoded_v16.last_seq, LogSeq::new(42));
-        assert_eq!(
-            decoded_v16.working_memory.active_goal.as_deref(),
-            Some("Ship v0.1 reliability")
-        );
-        assert!(decoded_v16.skill_book.sim_problems.is_empty());
-        assert!(decoded_v16.receipt_artifacts.is_empty());
-        assert!(decoded_v16.recent_tool_fingerprints.is_empty());
+    #[test]
+    fn snapshot_roundtrip_and_byte_stability() {
+        let state = sample_state();
+        let bytes_a = encode_snapshot(&state);
+        let bytes_b = encode_snapshot(&state);
+        assert_eq!(bytes_a, bytes_b, "encode must be byte-deterministic");
+        assert_eq!(blake3::hash(&bytes_a), blake3::hash(&bytes_b));
 
-        // 2. Decode legacy v15 bytes -> succeeds cleanly with defaults.
-        let v15_bytes = encode_for_version(&state, 15);
-        let decoded_v15 = decode_snapshot(&v15_bytes).expect("decode v15 snapshot into v17");
-        assert_eq!(decoded_v15.last_seq, LogSeq::new(42));
-        assert!(decoded_v15.working_memory.is_empty());
-        assert!(decoded_v15.skill_book.sim_problems.is_empty());
+        let decoded = decode_snapshot(&bytes_a).expect("decode snapshot");
+        assert_eq!(decoded, state);
+        assert_eq!(encode_snapshot(&decoded), bytes_a);
+    }
 
-        // 3. Re-encode & round-trip v17 -> preserves all SIM, artifact, and loop-brake state.
-        let v17_bytes = encode_snapshot(&state);
-        let decoded_v17 = decode_snapshot(&v17_bytes).expect("decode v17 snapshot");
-        assert_eq!(decoded_v17, state);
+    #[test]
+    fn snapshot_rejects_bad_magic_version_checksum_and_trailing_bytes() {
+        let valid = encode_snapshot(&sample_state());
+
+        // Truncated header.
+        assert!(matches!(
+            decode_snapshot(&valid[..SNAPSHOT_HEADER_LEN - 1]),
+            Err(EventFormatError::MalformedRecord(_))
+        ));
+
+        // Bad magic.
+        let mut bad_magic = valid.clone();
+        bad_magic[0] ^= 0xFF;
+        assert!(matches!(
+            decode_snapshot(&bad_magic),
+            Err(EventFormatError::MalformedRecord(msg)) if msg.contains("magic")
+        ));
+
+        // Unsupported legacy version (e.g. v17).
+        let mut legacy = valid.clone();
+        legacy[4..6].copy_from_slice(&17u16.to_le_bytes());
+        assert!(matches!(
+            decode_snapshot(&legacy),
+            Err(EventFormatError::MalformedRecord(msg)) if msg.contains("version")
+        ));
+
+        // Unsupported future version.
+        let mut future = valid.clone();
+        future[4..6].copy_from_slice(&(SNAPSHOT_VERSION + 1).to_le_bytes());
+        assert!(matches!(
+            decode_snapshot(&future),
+            Err(EventFormatError::MalformedRecord(msg)) if msg.contains("version")
+        ));
+
+        // Corrupt checksum byte.
+        let mut bad_sum = valid.clone();
+        bad_sum[6] ^= 0x01;
+        assert!(matches!(
+            decode_snapshot(&bad_sum),
+            Err(EventFormatError::MalformedRecord(msg)) if msg.contains("checksum")
+        ));
+
+        // Corrupt payload byte (checksum no longer matches).
+        let mut bad_body = valid.clone();
+        let last = bad_body.len() - 1;
+        bad_body[last] ^= 0x01;
+        assert!(matches!(
+            decode_snapshot(&bad_body),
+            Err(EventFormatError::MalformedRecord(msg)) if msg.contains("checksum")
+        ));
+
+        // Trailing bytes with recomputed checksum -> postcard trailing-bytes rejection.
+        let mut trailing_body = valid[SNAPSHOT_HEADER_LEN..].to_vec();
+        trailing_body.push(0x00);
+        let trailing_sum = blake3::hash(&trailing_body);
+        let mut trailing = Vec::with_capacity(SNAPSHOT_HEADER_LEN + trailing_body.len());
+        trailing.extend_from_slice(SNAPSHOT_MAGIC);
+        trailing.extend_from_slice(&SNAPSHOT_VERSION.to_le_bytes());
+        trailing.extend_from_slice(&trailing_sum);
+        trailing.extend_from_slice(&trailing_body);
+        assert!(matches!(
+            decode_snapshot(&trailing),
+            Err(EventFormatError::MalformedRecord(msg)) if msg.contains("trailing")
+        ));
     }
 }

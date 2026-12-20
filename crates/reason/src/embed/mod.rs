@@ -12,21 +12,15 @@ use serde::{Deserialize, Serialize};
 
 pub mod embeddinggemma2;
 pub mod hash;
-pub mod none;
 pub mod openai;
-pub mod scripted;
 pub mod sidecar;
 
 pub use embeddinggemma2::{
     EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER,
-    EMBEDDING_GEMMA_300M_CTX_TOKENS, EMBEDDING_GEMMA_300M_DEFAULT_DIM, EMBEDDING_GEMMA_300M_VER,
     EmbeddingGemma2Backend, EmbeddingGemma2Config, EmbeddingGemma2Embedder,
-    EmbeddingGemma300mConfig, EmbeddingGemma300mEmbedder,
 };
 pub use hash::HashEmbedder;
-pub use none::NoneEmbedder;
 pub use openai::{OpenAiEmbedConfig, OpenAiEmbedder};
-pub use scripted::ScriptedEmbedder;
 pub use sidecar::{ENV_ADAPTER_PYTHON, LocalEmbedSidecar, resolve_adapter_python};
 
 /// Mandatory task instruction prefixes (`A-15`, `R-37`).
@@ -341,10 +335,10 @@ pub trait Embedder: Send + Sync {
     /// Human-readable backend identifier.
     fn backend_name(&self) -> &str;
 
-    /// Model version identifier (`None` for [`NoneEmbedder`]).
+    /// Model version identifier (`None` when embeddings are disabled).
     fn model_ver(&self) -> Option<&str>;
 
-    /// Output vector dimension (`None` for [`NoneEmbedder`]).
+    /// Output vector dimension (`None` when embeddings are disabled).
     fn dim_d(&self) -> Option<u32>;
 
     /// Maximum supported context tokens, if bounded.
@@ -353,10 +347,10 @@ pub trait Embedder: Send + Sync {
     /// Supported input modalities.
     fn supported_modalities(&self) -> &'static [EmbedModality];
 
-    /// Constructs the partition [`EmbeddingTag`] for `task` (`None` for [`NoneEmbedder`]).
+    /// Constructs the partition [`EmbeddingTag`] for `task` (`None` when embeddings are disabled).
     fn tag_for(&self, task: TaskPrefix) -> Option<EmbeddingTag>;
 
-    /// Embeds `input`, returning `Ok(None)` when embeddings are disabled (`NoneEmbedder`).
+    /// Embeds `input`, returning `Ok(None)` when embeddings are disabled.
     fn embed(&self, input: &EmbedInput<'_>) -> Result<Option<TaggedEmbedding>, EmbedError>;
 }
 

@@ -1,14 +1,11 @@
 import { Check, ChevronDown, CircleSlash, FileText, Loader2, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
-import type { Artifact, BgTaskInfo, ToolCallInfo, TurnPart, TurnTaskInfo } from "../api/types";
-import { SandboxedHtmlPreview } from "./InlineDiagram";
-import { useMonoApi } from "./MonoClientProvider";
+import type { BgTaskInfo, ToolCallInfo, TurnPart, TurnTaskInfo } from "../api/types";
 import { DICTS, type Dictionary } from "../i18n";
 import { cn, formatElapsedShort, normalizeReasoningSpacing } from "../lib/utils";
 import { jobOf, thoughtDurationMs, toolCallOf, type TurnSegment } from "../lib/turnParts";
 import { useStore } from "../store";
 import { toolStepLabel, useIsMobileViewport } from "./ThinkingTimeline";
-import { Button } from "./ui/button";
 
 /** Keyboard users must be able to focus and scroll overflowing output regions. */
 const SCROLLABLE_TAB_INDEX = 0;
@@ -501,42 +498,19 @@ function TurnJobCard({ job }: { job: BgTaskInfo }) {
 }
 
 export function LinkedArtifactCard({ artifact }: { artifact: Extract<TurnPart, { kind: "artifact" }> }) {
-  const { artifact_id: id, version, inline, title } = artifact;
-  const api = useMonoApi();
-  const [loaded, setLoaded] = useState<Artifact>();
-  const openArtifact = useStore((s) => s.openArtifact);
-  useEffect(() => {
-    let active = true;
-    void api.getArtifact(id).then((a) => { if (active && a.id === id) setLoaded(a); }).catch(() => undefined);
-    return () => { active = false; };
-  }, [api, id, version]);
-  const revision = loaded?.versions?.find((v) => v.version === version);
-  const content = loaded?.id === id ? revision?.content ?? (loaded.current_version === version && loaded.content) : undefined;
-  const mime = inline?.mime ?? "text/plain";
-  const binary = mime.startsWith("video/") || (mime.startsWith("image/") && mime !== "image/svg+xml");
-  const url = content && (binary ? `data:${mime};base64,${content}` : `data:text/plain;charset=utf-8,${encodeURIComponent(content)}`);
+  const { artifact_id: id, title } = artifact;
   const t = DICTS[useStore((s) => s.resolvedLocale)];
-  return <div className="overflow-hidden rounded-xl border border-border">
-    {inline?.eligible && content && url && (binary
-      ? mime.startsWith("video/") ? <video controls preload="metadata" className="max-h-80" src={url} /> : <img loading="lazy" className="max-h-80" alt={title} src={url} />
-      : <SandboxedHtmlPreview autoResize fitContent title={title} code={content} />)}
-    <div data-testid="linked-artifact-card" data-artifact-id={id} className="flex flex-wrap items-center gap-2 border-t border-border bg-surface2/40 px-3 py-2 text-xs first:border-t-0">
+  return (
+    <div data-testid="linked-artifact-card" data-artifact-id={id} className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface2/40 px-3 py-2 text-xs">
       <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />
-      <span className="min-w-0 flex-1 break-words font-semibold text-fg">{artifact.title || t.artifacts}</span>
-      <Button type="button" size="xs" variant="outline" disabled={!content} onClick={() => {
-        if (content && loaded) openArtifact({ ...loaded, ...revision, current_version: version, content });
-      }}>
-        {t.preview}
-      </Button>
-      {url && <a href={url} download={revision?.entry_file || loaded?.entry_file || title}>{t.download}</a>}
+      <span className="min-w-0 flex-1 break-words font-semibold text-fg">{title || t.artifacts}</span>
     </div>
-  </div>;
+  );
 }
 
-/** Compact per-turn summary of files the agent wrote; each name opens the existing file preview. */
+/** Compact per-turn summary of files the agent wrote. */
 export function TurnChangesCard({ paths }: { paths: readonly string[] }) {
   const t = DICTS[useStore((s) => s.resolvedLocale)];
-  const openPreview = useStore((s) => s.openWorkspaceFilePreview);
   if (paths.length === 0) return null;
   return (
     <div role="group" aria-label={t.changedFilesTitle} data-testid="turn-changes-card" className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-surface2/40 px-3 py-1.5 text-xs leading-4">
@@ -545,10 +519,10 @@ export function TurnChangesCard({ paths }: { paths: readonly string[] }) {
       {paths.map((path) => {
         const name = path.slice(path.lastIndexOf("/") + 1);
         return (
-          <button key={path} type="button" title={path} data-testid="turn-changes-file" onClick={() => openPreview({ path, name })} className="inline-flex h-5 min-w-0 items-center gap-1 rounded-md px-1.5 leading-4 text-fg2 hover:bg-surface2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <span key={path} title={path} data-testid="turn-changes-file" className="inline-flex h-5 min-w-0 items-center gap-1 rounded-md px-1.5 leading-4 text-fg2">
             <FileText className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="block truncate">{name}</span>
-          </button>
+          </span>
         );
       })}
     </div>

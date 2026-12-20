@@ -13,8 +13,8 @@ function useT() {
 }
 
 const CORE_CAPABILITIES = [
-  "chat.converse", "memory.read", "memory.write", "workspace.read", "workspace.write",
-  "delegations.submit", "artifacts.create", "tools.execute",
+  "chat.converse", "memory.read", "memory.write", "files.read", "files.write",
+  "delegations.submit", "tools.execute",
 ];
 
 const DECISIONS = ["allow", "deny", "fallback"] as const;

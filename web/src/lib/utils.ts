@@ -144,23 +144,6 @@ export function sortSessionsRecentFirst<T extends { last_activity_ms?: number; u
   return [...sessions].sort((a, b) => ts(b) - ts(a));
 }
 
-export function sortArtifactsPinnedFirst<
-  T extends { pinned?: boolean; updated_at_ms?: number; updated_at?: string; created_at?: string },
->(artifacts: readonly T[]): T[] {
-  const ts = (a: T) => {
-    if (typeof a.updated_at_ms === "number" && Number.isFinite(a.updated_at_ms)) return a.updated_at_ms;
-    const u = a.updated_at ? Date.parse(a.updated_at) : Number.NaN;
-    if (Number.isFinite(u)) return u;
-    const c = a.created_at ? Date.parse(a.created_at) : Number.NaN;
-    return Number.isFinite(c) ? c : 0;
-  };
-  return [...artifacts].sort((a, b) => {
-    const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
-    if (pinDiff !== 0) return pinDiff;
-    return ts(b) - ts(a);
-  });
-}
-
 export function trimSlashes(value: string): string {
   let start = 0;
   let end = value.length;

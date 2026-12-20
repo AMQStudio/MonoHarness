@@ -2,7 +2,6 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "./ChatCanvas";
-import { LinkedArtifactCard } from "./TurnActivity";
 import { InlineDiagram, buildSandboxedHtmlDoc } from "./InlineDiagram";
 import { MonoClientProvider } from "./MonoClientProvider";
 import { Sidebar } from "./MultiBotSidebar";
@@ -46,15 +45,7 @@ beforeEach(() => {
     marketplace: [
       { id: "plugin-web-search", name: "Web Search", description: "Search the web", repo: "AMQStudio/mono-web-search", installed: false },
     ],
-    workspaceArtifactsEnabled: true,
-    artifacts: [
-      { id: "art-1", title: "SpecNotes", kind: "markdown", content: "# Spec", current_version: 1 },
-      { id: "art-2", title: "LaunchDeck", kind: "html", content: "<h1>Deck</h1>", current_version: 1 },
-    ],
-    selectedArtifact: null,
-    artifactOpen: false,
     pendingAttachments: [],
-    pendingArtifactRefs: [],
     isStreaming: false,
     sidebarCollapsed: false,
     mobileSidebarOpen: false,
@@ -195,21 +186,6 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     expect(frame.style.height).toBe("560px");
   });
 
-  it("T32 renders and opens the recorded artifact revision, even if the current version changed", async () => {
-    const saved = { id: "diagram", title: "diagram.html", kind: "html", content: "new", current_version: 2,
-      versions: [{ version: 1, content: "<p>first</p>" }] };
-    useStore.setState({ artifacts: [saved], workspaceArtifactsEnabled: true });
-    mockApi({ getArtifact: saved });
-    renderWithStore(<LinkedArtifactCard artifact={{ kind: "artifact", artifact_kind: "html", artifact_id: saved.id, version: 1,
-      id: "artifact:diagram", status: "done", seq: 1, step: 1, t0: 1, title: saved.title, inline: { mime: "text/html", eligible: true } }} />);
-    const frame = await screen.findByTestId("inline-html-iframe");
-    expect(frame.getAttribute("srcdoc")).toContain("<p>first</p>");
-    const card = within(screen.getByTestId("linked-artifact-card"));
-    expect(card.getByRole("link")).toHaveAttribute("download", "diagram.html");
-    fireEvent.click(card.getByRole("button", { name: "Preview" }));
-    expect(useStore.getState().selectedArtifact).toMatchObject({ current_version: 1, content: "<p>first</p>" });
-  });
-
   it("Item #11: ScopedSettings in managed mode uses Connectors/Active/Inactive, hides providers/runtime/daemon/Raw TOML/Git repo controls", async () => {
     useStore.setState({
       deploymentMode: "managed",
@@ -294,46 +270,6 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     await waitFor(() => expect(actionSpy).toHaveBeenCalledWith("plugin-whatsapp", "enable"));
   });
 
-  it("Item #13: hierarchical @ composer menu shows Artifacts > category row and drills down with search and Back/ArrowLeft", async () => {
-    renderWithStore(<Chat />);
-    const input = (await screen.findByPlaceholderText(/Message Mono/i)) as HTMLTextAreaElement;
-    input.focus();
-
-    fireEvent.change(input, { target: { value: "Check @", selectionStart: 7 } });
-    const menu = await screen.findByTestId("composer-mention-popover");
-    const catRow = within(menu).getByTestId("mention-category-artifacts");
-    expect(within(catRow).getByTestId("mention-artifacts-count")).toHaveTextContent("2");
-    expect(menu).not.toHaveTextContent("SpecNotes");
-    expect(menu).not.toHaveTextContent("LaunchDeck");
-
-    // Drill down via clicking category row
-    fireEvent.click(catRow);
-    const submenu = await screen.findByTestId("mention-artifacts-submenu");
-    expect(menu).toHaveTextContent("SpecNotes");
-    expect(menu).toHaveTextContent("LaunchDeck");
-
-    // Filter inside submenu
-    const search = within(submenu).getByTestId("mention-artifacts-search");
-    fireEvent.change(search, { target: { value: "Launch" } });
-    expect(menu).toHaveTextContent("LaunchDeck");
-    expect(menu).not.toHaveTextContent("SpecNotes");
-
-    // ArrowLeft returns to root menu without closing popover
-    fireEvent.keyDown(input, { key: "ArrowLeft" });
-    await waitFor(() => expect(screen.queryByTestId("mention-artifacts-submenu")).not.toBeInTheDocument());
-    expect(screen.getByTestId("mention-category-artifacts")).toBeInTheDocument();
-
-    // ArrowRight on Artifacts category drills back in; selecting inserts @SpecNotes
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.keyDown(input, { key: "ArrowRight" });
-    await screen.findByTestId("mention-artifacts-submenu");
-    fireEvent.click(within(menu).getByText("SpecNotes"));
-    await waitFor(() => expect(input.value).toBe("Check @SpecNotes "));
-  });
 
   it("ScopedSettings hides Approval mode preset cards in per-bot Valve settings when managed and shows them in local mode", () => {
     useStore.setState({

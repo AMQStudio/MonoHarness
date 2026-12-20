@@ -160,7 +160,7 @@ id: 5
   "place": "web:soul",
   "messages": [
     {
-      "id": 10,
+      "id": 11,
       "role": "user",
       "text": "Hello there",
       "content": "Hello there",
@@ -170,63 +170,14 @@ id: 5
       "turn_id": "<turn_id:string>"
     },
     {
-      "id": 16,
+      "id": 17,
       "role": "assistant",
       "text": "Hello! How can I help today?",
       "content": "Hello! How can I help today?",
       "kind": "action",
       "place": "web:soul",
       "timestamp_ms": "<timestamp_ms:number>",
-      "turn_id": "<turn_id:string>",
-      "status": "completed",
-      "parts": [
-        {
-          "id": "turn.metrics",
-          "seq": 2,
-          "step": 1,
-          "status": "done",
-          "t0": "<t0:number>",
-          "t1": "<t1:number>",
-          "kind": "metrics",
-          "metrics": {
-            "input_tokens": 32,
-            "cached_input_tokens": 16,
-            "output_tokens": 70,
-            "reasoning_tokens": null,
-            "usage_unknown_calls": 0,
-            "model_calls": 1,
-            "retries": 0,
-            "tool_calls_ok": 0,
-            "tool_calls_failed": 0,
-            "wall_ms": "<wall_ms:number>",
-            "model_ms": "<model_ms:number>",
-            "waiting_user_ms": "<waiting_user_ms:number>",
-            "waiting_background_ms": "<waiting_background_ms:number>",
-            "cost_usd": null,
-            "cost_source": null,
-            "model_alias": "alpha",
-            "provider_route": "scripted",
-            "upstream_model": "alpha",
-            "effort": null
-          }
-        },
-        {
-          "id": "speech:act-1",
-          "seq": 3,
-          "step": 1,
-          "status": "done",
-          "t0": "<t0:number>",
-          "t1": "<t1:number>",
-          "kind": "speech",
-          "role": "final",
-          "text": "Hello! How can I help today?"
-        }
-      ],
-      "meta": {
-        "started_at": "<started_at:string>",
-        "finished_at": "<finished_at:string>",
-        "duration_ms": "<duration_ms:number>"
-      }
+      "turn_id": "<turn_id:string>"
     }
   ]
 }

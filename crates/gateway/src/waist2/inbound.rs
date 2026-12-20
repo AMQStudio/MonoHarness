@@ -276,7 +276,7 @@ impl BodyRouter {
                 .read_unpoisoned("command ctx lock")
                 .is_reserved_actor(&raw_actor);
         if let Some(bid) = body_id {
-            let pseudonymize = claims_reserved_actor || raw_actor.as_str().starts_with("wa:user:");
+            let pseudonymize = claims_reserved_actor || raw_actor.as_str().contains(":user:");
             let resolved = if let Some(id_seam) = &self.seams.identity {
                 match id_seam.resolve_registered(bid, raw_actor.as_str()) {
                     Some(canonical) => canonical,

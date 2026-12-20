@@ -3,7 +3,6 @@ import { ActivityGroup } from "./TurnActivity";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ArtifactSplitPane, buildProjectSrcDoc } from "./ArtifactSplitPane";
 import { Chat } from "./ChatCanvas";
 import { InlineDiagram, stripCodeFences } from "./InlineDiagram";
 import { MonoClientProvider } from "./MonoClientProvider";
@@ -14,7 +13,6 @@ import type { ProviderInfo, UiMessage } from "../api/types";
 import { OrderedTurnThought } from "./ThinkingTimeline";
 import { asstMsg, completedTurn, ev } from "../test-utils/turnFrames";
 import { TimezonePicker } from "./TimezonePicker";
-import { WorkspaceFilesPanel } from "./WorkspaceFilesPanel";
 import { MarkdownErrorBoundary, sharedMarkdownElements } from "./assistant-ui/markdown-text";
 import { defaultApiClient } from "./client";
 import ReactMarkdown from "react-markdown";
@@ -46,12 +44,7 @@ beforeEach(() => {
       { alias: "gpt-4o-2024", display_name: "GPT-4o", supports_reasoning: true, efforts: ["low", "medium", "high"], floating: false, retired: false, current: false },
     ],
     plugins: [{ id: "workspace", name: "Workspace", status: "running", enabled: true }],
-    workspaceArtifactsEnabled: true,
-    artifacts: [],
-    selectedArtifact: null,
-    artifactOpen: false,
     pendingAttachments: [],
-    pendingArtifactRefs: [],
     isStreaming: false,
     settingsOpen: false,
     settingsScope: "global",
@@ -70,31 +63,13 @@ afterEach(() => {
 });
 
 describe("Wave 3-5 WebUI features", () => {
-  it("#1 & #5: drag-drop hint has proper padding inside rounded-[28px] and ThinkingTimeline renders waiting_model pill", () => {
-    const sampleArt = { id: "a1", title: "Spec", kind: "markdown", content: "# Spec", current_version: 1 };
-    useStore.setState({ artifacts: [sampleArt] });
+  it("#5: ThinkingTimeline renders waiting_model pill", () => {
     renderWithStore(<>
       <Chat />
       <OrderedTurnThought
         message={{ id: "a-wait", role: "assistant", text: "", pending: true, status: "running", started_at: new Date(Date.now() - 2000).toISOString(), phase: "waiting_model" }}
       />
     </>);
-
-    const dropzone = screen.getByTestId("chat-composer-dropzone");
-    const dt = {
-      types: ["application/x-mono-artifact"],
-      files: [] as unknown as FileList,
-      dropEffect: "none",
-      getData: () => JSON.stringify(sampleArt),
-    };
-    fireEvent.dragEnter(dropzone, { dataTransfer: dt });
-    fireEvent.dragEnter(dropzone, { dataTransfer: dt });
-    fireEvent.dragLeave(dropzone, { dataTransfer: dt });
-    // Still active because depth > 0
-    const hint = screen.getByTestId("artifact-drop-hint");
-    expect(hint.className).toContain("px-5");
-    expect(hint.className).toContain("pt-2.5");
-    expect(hint.className).toContain("pb-1");
 
     const pillText = screen.getByTestId("ordered-turn-status");
     expect(pillText).toHaveTextContent(/Waiting for the provider…\s*·\s*\d+s/);
@@ -274,85 +249,7 @@ describe("Wave 3-5 WebUI features", () => {
     }
 
     renderWithStore(<Sidebar />);
-    expect(screen.getByRole("button", { name: "Workspace" })).toBeInTheDocument();
-  });
-
-  it("#25 & #26: Unified Workspace pane supports multi-file project bundles and interactive Files manager", async () => {
-    const compiled = buildProjectSrcDoc(
-      '<html><head><link rel="stylesheet" href="style.css"></head><body><script src="./main.js"></script></body></html>',
-      [
-        { path: "index.html", content: "..." },
-        { path: "style.css", content: "body{color:red}" },
-        { path: "main.js", content: "console.log(1)" },
-      ],
-    );
-    expect(compiled).toContain("body{color:red}");
-    expect(compiled).toContain("console.log(1)");
-
-    const projectArtifact = {
-      id: "art-proj-1",
-      title: "3D Cube Game",
-      kind: "project",
-      bundle_kind: "project" as const,
-      entry_file: "index.html",
-      content: "<!doctype html><html><body><canvas></canvas><script src=\"game.js\"></script></body></html>",
-      files: [
-        { path: "index.html", content: "<!doctype html><html><body><canvas></canvas><script src=\"game.js\"></script></body></html>" },
-        { path: "game.js", content: "const cube = true;" },
-      ],
-      current_version: 1,
-      pinned: true,
-    };
-
-    const listDirSpy = mockApi({
-      workspaceListDir: {
-        path: "",
-        entries: [
-          { name: "assets", path: "assets", kind: "dir" },
-          { name: "README.md", path: "README.md", kind: "file", size_bytes: 12, mime: "text/markdown" },
-        ],
-      },
-    }).workspaceListDir;
-    const mkdirSpy = vi.spyOn(defaultApiClient, "workspaceMkdir").mockResolvedValue();
-    const deleteSpy = vi.spyOn(defaultApiClient, "workspaceDelete").mockResolvedValue();
-    const readSpy = mockApi({
-      workspaceReadBinary: {
-        path: "README.md",
-        size_bytes: 12,
-        mime: "text/markdown",
-        content_base64: btoa("# Hello File"),
-      },
-    }).workspaceReadBinary;
-
-    useStore.setState({
-      artifactOpen: true,
-      selectedArtifact: projectArtifact,
-      artifacts: [projectArtifact],
-    });
-    renderWithStore(<ArtifactSplitPane />);
-
-    expect(await screen.findByTestId("project-file-tree")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /game\.js/i }));
-    expect(screen.getByText(/const cube = true;/)).toBeInTheDocument();
-
-    // Switch to Files tab
-    fireEvent.click(screen.getByRole("tab", { name: "Files" }));
-    await waitFor(() => expect(listDirSpy).toHaveBeenCalled());
-    expect(await screen.findByText("README.md")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /New folder/i }));
-    fireEvent.change(screen.getByLabelText(/New folder/i), { target: { value: "sprites" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Create$/i }));
-    await waitFor(() => expect(mkdirSpy).toHaveBeenCalledWith("sprites", "soul", "workspace"));
-
-    fireEvent.click(screen.getByRole("button", { name: /Preview: README\.md/i }));
-    await waitFor(() => expect(readSpy).toHaveBeenCalledWith("README.md", "soul", "workspace"));
-    const previewPane = await screen.findByTestId("workspace-file-preview");
-    expect(within(previewPane).getByText("Hello File")).toBeInTheDocument();
-    fireEvent.click(within(previewPane).getByRole("button", { name: /^Close$/i }));
-
-    fireEvent.click(await screen.findByRole("button", { name: /Delete: README\.md/i }));
-    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith("README.md", true, "soul", "workspace"));
+    expect(screen.queryByRole("button", { name: "Workspace" })).not.toBeInTheDocument();
   });
 
   it("Bug & Gap 3: the status line hides model slugs, uses the brand loader, and the finished Thought is a clean disclosure", () => {
@@ -460,27 +357,12 @@ describe("Wave 3-5 WebUI features", () => {
     expect(document.body.textContent).not.toContain("Syntax error in text");
     rogue.remove();
 
-    // Unified HTML preview between InlineDiagram and ArtifactSplitPane
-    const htmlArt = {
-      id: "art-3d",
-      title: "3D Game",
-      kind: "html",
-      content: '<!doctype html><html><head><script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script></head><body><canvas id="c"></canvas></body></html>',
-      current_version: 1,
-    };
-    useStore.setState({ artifactOpen: true, selectedArtifact: htmlArt, artifacts: [htmlArt] });
-    renderWithStore(<>
-      <InlineDiagram kind="html" code={htmlArt.content} />
-      <ArtifactSplitPane />
-    </>);
+    // Sandboxed inline HTML preview
+    const htmlContent = '<!doctype html><html><head><script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script></head><body><canvas id="c"></canvas></body></html>';
+    renderWithStore(<InlineDiagram kind="html" code={htmlContent} />);
     const inlineFrame = screen.getByTestId("inline-html-iframe");
-    const artifactFrame = screen.getByTestId("artifact-html-iframe");
     expect(inlineFrame.getAttribute("sandbox")).toBe("allow-scripts");
-    expect(artifactFrame.getAttribute("sandbox")).toBe("allow-scripts");
     expect(inlineFrame.getAttribute("srcdoc")).toContain("https:");
-    expect(artifactFrame.getAttribute("srcdoc")).toContain("https:");
-    expect(artifactFrame.className).toContain("bg-canvas");
-    expect(artifactFrame.className).not.toContain("bg-white");
 
     // Tricky Markdown: tables, fenced code, inline code, links (blocking javascript:), partial streaming fence, ErrorBoundary
     const trickyMd = [
@@ -506,31 +388,9 @@ describe("Wave 3-5 WebUI features", () => {
     expect(container.textContent).toContain("const partial = true;");
   });
 
-  it("QA polish: 403 artifact_writes_disabled opens ephemeral preview, PluginIcon uses CSS mask, composer + closes on textarea focus, and Concierge soul_manage refreshes souls", async () => {
+  it("QA polish: PluginIcon uses CSS mask, composer + closes on textarea focus, and Concierge soul_manage refreshes souls", async () => {
     localStorage.setItem("mono_mock_api", "1");
-    // 1. 403 artifact_writes_disabled -> ephemeral in-memory preview + quiet info toast
-    const err403 = Object.assign(new Error("Artifact writes disabled"), {
-      status: 403,
-      code: "artifact_writes_disabled",
-    });
-    const createArtSpy = vi.spyOn(defaultApiClient, "createArtifact").mockRejectedValueOnce(err403);
-    useStore.setState({
-      workspaceArtifactsEnabled: true,
-      artifactOpen: false,
-      selectedArtifact: null,
-      toasts: [],
-    });
-    const created = await useStore
-      .getState()
-      .createArtifactFromCode("<div>Hello</div>", "html", "Ephemeral Demo", { open: true, origin: "manual" });
-    expect(created).not.toBeNull();
-    expect(created?.id).toMatch(/^ephemeral-/);
-    expect(useStore.getState().artifactOpen).toBe(true);
-    expect(useStore.getState().selectedArtifact?.title).toBe("Ephemeral Demo");
-    expect(useStore.getState().toasts.some((t) => t.kind === "info")).toBe(true);
-    createArtSpy.mockRestore();
-
-    // 2. Composer + menu closes when focusing/clicking into chat textarea
+    // 1. Composer + menu closes when focusing/clicking into chat textarea
     const { unmount } = renderWithStore(<Chat />);
     fireEvent.click(await screen.findByRole("button", { name: /^Add$/i }));
     expect(await screen.findByTestId("composer-plus-menu")).toBeInTheDocument();
@@ -554,7 +414,7 @@ describe("Wave 3-5 WebUI features", () => {
     loadSoulsSpy.mockRestore();
   });
 
-  it("Live cross-check fixes: no duplicate Copy/model, no dropHint, full XHigh/Max efforts, Brandkit loader, no cross-soul session leak, no chat ghosting, and WorkspaceFilesPanel clicks", async () => {
+  it("Live cross-check fixes: no duplicate Copy/model, no dropHint, full XHigh/Max efforts, Brandkit loader, no cross-soul session leak, and no chat ghosting", async () => {
     // 1. ModelSelect deduplicates inheritedModel from grouped folder (no double Muse Ember entry)
     useStore.setState({
       composerModel: "",
@@ -623,49 +483,6 @@ describe("Wave 3-5 WebUI features", () => {
     expect(lastAfterEmpty?.error_code).toBe("empty_reply");
     expect(useStore.getState().isStreaming).toBe(false);
     emptyStreamSpy.mockRestore();
-
-    // 4. WorkspaceFilesPanel clicks: folder navigation, file preview, stopPropagation on action buttons, activeSoulId reset
-    const listDirSpy = vi.spyOn(defaultApiClient, "workspaceListDir").mockImplementation(async (dirPath) => {
-      if (dirPath === "src") {
-        return {
-          path: "/src/",
-          entries: [{ name: "app.ts", path: "src/app.ts", kind: "file", size_bytes: 42, mime: "text/typescript" }],
-        };
-      }
-      return {
-        path: "",
-        entries: [
-          { name: "src", path: "src", kind: "dir" },
-          { name: "readme.md", path: "readme.md", kind: "file", size_bytes: 12, mime: "text/markdown" },
-        ],
-      };
-    });
-    const readBinSpy = mockApi({
-      workspaceReadBinary: {
-        path: "src/app.ts",
-        mime: "text/typescript",
-        content_base64: btoa("console.log(1);"),
-        size_bytes: 15,
-      },
-    }).workspaceReadBinary;
-    useStore.setState({ activeSoulId: "soul" });
-    const filesRender = renderWithStore(<WorkspaceFilesPanel workspacePluginId="workspace" />);
-    const srcFolderBtn = await screen.findByRole("button", { name: /^src\b/i });
-    // Clicking Rename on readme.md does NOT trigger row preview
-    fireEvent.click(screen.getByRole("button", { name: /Rename: readme\.md/i }));
-    expect(readBinSpy).not.toHaveBeenCalled();
-    expect(screen.getByDisplayValue("readme.md")).toBeInTheDocument();
-    fireEvent.keyDown(screen.getByDisplayValue("readme.md"), { key: "Escape" });
-    expect(screen.queryByDisplayValue("readme.md")).not.toBeInTheDocument();
-
-    // Navigate into folder -> click file -> opens preview
-    fireEvent.click(srcFolderBtn);
-    const appBtn = await screen.findByRole("button", { name: /^app\.ts/i });
-    fireEvent.click(appBtn);
-    expect(await screen.findByTestId("workspace-file-preview")).toHaveTextContent("console.log(1);");
-    filesRender.unmount();
-    listDirSpy.mockRestore();
-    readBinSpy.mockRestore();
   });
 
   it("REG-021: resolveApproval prunes stale/expired approvals and emits quiet info toast", async () => {

@@ -860,6 +860,40 @@ mod projection {
     }
 
     #[derive(JsonSchema)]
+    struct McpServerEntrySchema {
+        /// # Enabled
+        /// Whether the gateway connects to this MCP server directly.
+        #[schemars(extend("x-section" = "mcp_servers", "x-subsection" = "MCP Servers", "x-tier" = "primary", "x-apply" = "live", "x-default" = true, "x-view" = "mcp_servers"))]
+        enabled: bool,
+        /// # Transport
+        /// Direct MCP transport (`stdio` or `streamable_http`).
+        #[schemars(extend(
+            "x-section" = "mcp_servers", "x-subsection" = "MCP Servers", "x-apply" = "live", "x-default" = "stdio", "x-view" = "mcp_servers",
+            "x-enum" = [
+                {"value": "stdio", "label": "Stdio", "description": "Spawn local MCP server over stdin/stdout"},
+                {"value": "streamable_http", "label": "Streamable HTTP", "description": "Connect to remote MCP server over HTTP"}
+            ]
+        ))]
+        transport: String,
+        /// # Command
+        /// Executable launched for stdio MCP servers.
+        #[schemars(extend("x-section" = "mcp_servers", "x-subsection" = "MCP Servers", "x-path" = "any", "x-apply" = "live", "x-view" = "mcp_servers"))]
+        command: Option<PathBuf>,
+        /// # URL
+        /// Endpoint URL for streamable_http MCP servers.
+        #[schemars(extend("x-section" = "mcp_servers", "x-subsection" = "MCP Servers", "x-apply" = "live", "x-view" = "mcp_servers"))]
+        url: Option<String>,
+        /// # Arguments
+        /// Command-line arguments passed to stdio MCP servers.
+        #[schemars(extend("x-section" = "mcp_servers", "x-subsection" = "MCP Servers", "x-apply" = "live", "x-default" = [], "x-view" = "mcp_servers"))]
+        args: Vec<String>,
+        /// # Soul Scope
+        /// Optional soul ID restriction (empty means global).
+        #[schemars(extend("x-section" = "mcp_servers", "x-subsection" = "MCP Servers", "x-apply" = "live", "x-view" = "mcp_servers"))]
+        assistant_scope: Option<String>,
+    }
+
+    #[derive(JsonSchema)]
     pub(super) struct GatewaySchemaRoot {
         soul: SoulConfig,
         model: ModelSchemaRoot,
@@ -885,6 +919,8 @@ mod projection {
         person: PersonSchema,
         #[schemars(extend("x-map-key" = "<id>"))]
         plugins: BTreeMap<String, PluginEntrySchema>,
+        #[schemars(extend("x-map-key" = "<id>"))]
+        mcp_servers: BTreeMap<String, McpServerEntrySchema>,
         /// # Data Directory
         /// Directory storing the event log, logs, and sockets (empty uses the XDG/default path).
         #[schemars(extend("x-section" = "runtime", "x-subsection" = "Storage", "x-path" = "any"))]
@@ -981,6 +1017,11 @@ pub fn config_schema() -> ConfigSchema {
             "plugins",
             "Plugins",
             "Supervised adapter and capability plugins.",
+        ),
+        sec(
+            "mcp_servers",
+            "MCP Servers",
+            "Direct Model Context Protocol (MCP) server connections (separate from plugins).",
         ),
         sec(
             "runtime",
@@ -1314,7 +1355,7 @@ mod tests {
             "version = 1\n",
             "[soul]\nseed = 42\n",
             "[runtime]\naction_timeout_ms = 45000\n",
-            "[embed]\nbackend = \"none\"\n",
+            "[embed]\nbackend = \"openai_compatible\"\n",
             "[identity]\nlink_challenge_ttl_s = 300\n",
         ));
         assert_eq!(

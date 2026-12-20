@@ -1,9 +1,8 @@
-import { Box, Download, Eye, FileArchive, FileText, Film, FolderOpen, Image as ImageIcon, Music, Table2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Box, Download, Eye, FileArchive, FileText, Film, Image as ImageIcon, Music, Table2 } from "lucide-react";
+import { useEffect, useState } from "react";
 import { dedupeMediaItems, formatBytes, isArtifactPresentation, mediaFilePath, mediaPreviewPath } from "../lib/utils";
-import { useStore } from "../store";
-import { isMockApi } from "../api/client";
 import { type MediaDeliveryItem } from "../api/types";
+import { useStore } from "../store";
 import { classifyPreviewKind } from "./UniversalFilePreview";
 import { InlineDiagram, SandboxedHtmlPreview } from "./InlineDiagram";
 import { useMonoApi } from "./MonoClientProvider";
@@ -53,15 +52,8 @@ export function AssistantMediaList({
 }) {
   const t = useT();
   const api = useMonoApi();
-  const activeSoulId = useStore((s) => s.activeSoulId);
-  const plugins = useStore((s) => s.plugins);
-  const openWorkspaceFilePreview = useStore((s) => s.openWorkspaceFilePreview);
-  const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
+  const setPluginPreview = useStore((s) => s.setPluginPreview);
   const [lightboxItem, setLightboxItem] = useState<{ src: string; label: string } | null>(null);
-  const workspacePluginId = useMemo(
-    () => plugins.find((p) => /^(plugin-|mono-)?workspace$/.test(p.id))?.id ?? "workspace",
-    [plugins],
-  );
 
   const dedupedItems = dedupeMediaItems(items);
   if (dedupedItems.length === 0) return null;
@@ -74,19 +66,13 @@ export function AssistantMediaList({
         const label = (rawLabel.includes("/") ? rawLabel.split("/").pop() : rawLabel) || `media-${idx + 1}`;
         const lowerLabel = label.toLowerCase();
         const mime = (item.mime_type ?? "").toLowerCase();
-        const resolvedHandle = item.handle || item.id;
-        const src =
-          item.url ??
-          (resolvedHandle
-            ? api.attachmentUrl(resolvedHandle)
-            : item.path && typeof api.workspaceFileUrl === "function"
-              ? api.workspaceFileUrl(item.path, { soulId: activeSoulId ?? undefined, pluginId: workspacePluginId })
-              : undefined);
+        const resolvedHandle = item.handle || item.id || item.blob_ref;
+        const src = item.url ?? (resolvedHandle ? api.attachmentUrl(resolvedHandle) : undefined);
         const downloadHref =
-          item.path && !isMockApi() && typeof api.workspaceFileUrl === "function"
-            ? api.workspaceFileUrl(item.path, { soulId: activeSoulId ?? undefined, pluginId: workspacePluginId, download: true })
-            : item.content && !item.handle ? `data:text/plain;charset=utf-8,${encodeURIComponent(item.content)}` : src;
-        const key = item.id || item.path || resolvedHandle || item.blob_ref || `${idx}-${label}`;
+          item.content && !resolvedHandle
+            ? `data:text/plain;charset=utf-8,${encodeURIComponent(item.content)}`
+            : src;
+        const key = item.id || item.path || resolvedHandle || `${idx}-${label}`;
 
         const mermaid = item.kind === "mermaid" || lowerLabel.endsWith(".mmd") || lowerLabel.endsWith(".mermaid");
         const isHtml = isHtmlMedia(item);
@@ -144,17 +130,6 @@ export function AssistantMediaList({
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="truncate font-medium text-fg">{item.caption || label}</span>
                 <div className="flex items-center gap-1.5">
-                  {previewPath ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={() => openWorkspaceFilePreview({ path: previewPath, name: label, mime: item.mime_type })}
-                    >
-                      <Eye className="size-3" aria-hidden="true" />
-                      {t.expandPreview}
-                    </Button>
-                  ) : null}
                   {downloadHref ? (
                     <a
                       href={downloadHref}
@@ -198,19 +173,11 @@ export function AssistantMediaList({
           );
         }
 
-        // Artifact presentation routes to the artifact pane; a workspace
-        // path always wins (full path, N4) over inline content previews.
-        const saveToArtifactsAction = () => {
-          if (!item.content) return;
-          const kind = item.kind === "mermaid" ? "mermaid" : item.kind === "svg" ? "svg" : isHtml ? "html" : "markdown";
-          void createArtifactFromCode(item.content, kind, label, { open: true, origin: "manual" });
-        };
-        const filePath = mediaFilePath(item);
-        const previewSrc = item.handle ? api.attachmentUrl(item.handle) : filePath
-          ? api.workspaceFileUrl(filePath, { soulId: activeSoulId ?? undefined, pluginId: workspacePluginId }) : undefined;
-        const saveArtifact = filePath
-          ? () => openWorkspaceFilePreview({ path: filePath, name: label, mime: item.mime_type })
-          : saveToArtifactsAction;
+        // Render delivered media from url, handle/blob_ref attachment URL, or inline content only.
+        const previewSrc = src;
+        const openPreview = previewSrc || item.content
+          ? () => setPluginPreview({ name: label, mime: item.mime_type, streamUrl: previewSrc, text: previewSrc ? undefined : item.content })
+          : undefined;
 
         return (
           <div key={key} className="overflow-hidden rounded-xl border border-border">
@@ -232,16 +199,10 @@ export function AssistantMediaList({
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
-              {filePath || item.content ? (
-                <Button type="button" size="xs" variant="outline" onClick={saveArtifact}>
+              {openPreview ? (
+                <Button type="button" size="xs" variant="outline" onClick={openPreview}>
                   <Eye className="size-3" aria-hidden="true" />
                   {t.preview}
-                </Button>
-              ) : null}
-              {item.content ? (
-                <Button type="button" size="xs" variant="outline" onClick={saveToArtifactsAction}>
-                  <FolderOpen className="size-3" aria-hidden="true" />
-                  {t.saveToArtifacts}
                 </Button>
               ) : null}
               {downloadHref ? (

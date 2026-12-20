@@ -10,8 +10,7 @@ use monoharness_protocol::{
 use crate::beliefs::{DEFAULT_DOMAIN_ID, parse_basis_str, verify_claimed_basis};
 use crate::consolidation::{RecordLessonParams, RegisterProcedureParams, join_episode_taint};
 use crate::context::{
-    AutoRecallTriggerState, ModelTask, PrincipleSeverity, calibrate_confidence_0_20,
-    compute_report_threshold,
+    ModelTask, PrincipleSeverity, calibrate_confidence_0_20, compute_report_threshold,
 };
 use crate::event::{
     DecisionOutcome, DoorKind, EventDetail, EventKind, EventRecord, ExpectationLifecycleState,
@@ -26,7 +25,7 @@ use crate::{Core, CoreError, Effect};
 
 use super::context_emit::{
     append_and_apply, build_task_plan, check_citation_lock, dispatch_action_and_open_predictions,
-    execute_memory_recall_act, find_linked_expectation_for_act, join_min_taint, record_act_refused,
+    find_linked_expectation_for_act, join_min_taint, record_act_refused,
     record_act_refused_with_reason, record_classify_refusal, record_withheld, task_segment_for,
     wake_reasoning_for_event, wake_reasoning_for_event_with_extra,
 };
@@ -34,7 +33,6 @@ use super::sleep_and_beliefs::maybe_extract_procedure_from_goal;
 use super::wake::flush_deferred_dependents;
 
 const DEFAULT_GOAL_EXPIRY_MS: u64 = 86_400_000;
-const AUTO_RECALL_MAX_ATTEMPTS: u8 = 2;
 const DEFAULT_SPEAKING_BAR: u8 = 3;
 
 pub(super) fn handle_model_result_input<S: Store>(
@@ -142,8 +140,7 @@ pub(super) fn handle_model_result_input<S: Store>(
         ThoughtAct::Act { capability_id, .. } => {
             capability_id.as_str() != "working_memory.update"
                 && !is_communicative_capability(core.state(), capability_id)
-                && (capability_id.as_str() == "memory.recall"
-                    || capability_id.as_str() == "artifact.read"
+                && (capability_id.as_str() == "receipt.read"
                     || core.state().capability_descriptors.is_empty()
                     || wake_snapshot.as_ref().map_or_else(
                         || {
@@ -795,6 +792,8 @@ pub(super) fn handle_model_result_input<S: Store>(
                                 covered_event_ids: done_run.covered_event_ids,
                                 produced_ids: done_run.produced_gist_ids,
                                 tokens_used: done_run.tokens_used,
+                                episodes_processed: done_run.completed_episode_ids.len() as u64,
+                                cost_usd: 0.0,
                                 completed: true,
                             }),
                         );
@@ -1073,9 +1072,8 @@ pub(super) fn handle_model_result_input<S: Store>(
                 }
 
                 // Guard 2: Unknown / non-disclosed capability (7.5)
-                if capability_id.as_str() != "memory.recall"
-                    && capability_id.as_str() != "working_memory.update"
-                    && capability_id.as_str() != "artifact.read"
+                if capability_id.as_str() != "working_memory.update"
+                    && capability_id.as_str() != "receipt.read"
                     && !core.state().capability_descriptors.is_empty()
                 {
                     let disclosed = wake_snapshot.as_ref().map_or_else(
@@ -1206,9 +1204,8 @@ pub(super) fn handle_model_result_input<S: Store>(
                 // so an early preamble cannot end the turn prematurely.
 
                 // Guard 5: `[0, 20]` confidence + `1-5` motivation bars & `P_rc` report control (7.4)
-                if capability_id.as_str() != "memory.recall"
-                    && capability_id.as_str() != "working_memory.update"
-                    && capability_id.as_str() != "artifact.read"
+                if capability_id.as_str() != "working_memory.update"
+                    && capability_id.as_str() != "receipt.read"
                 {
                     let (think_val, think_cost, think_dom) = match &last_think_stakes {
                         Some((v, c, d)) => (*v, *c, d.clone()),
@@ -1241,138 +1238,19 @@ pub(super) fn handle_model_result_input<S: Store>(
                     }
 
                     let has_explicit_stakes = think_val.is_some() || think_cost.is_some();
-                    let existing_ar = core.state().auto_recall_states.get(&request_id).cloned();
-                    let should_check_prc =
-                        !turn_allocated || has_explicit_stakes || existing_ar.is_some();
+                    let should_check_prc = !turn_allocated || has_explicit_stakes;
 
                     if should_check_prc && c_cal < p_rc {
-                        let is_communicative =
-                            is_communicative_capability(core.state(), &capability_id);
-                        let mut ar = existing_ar.unwrap_or(AutoRecallTriggerState {
-                            active: true,
-                            attempt: 0,
-                            max_attempts: AUTO_RECALL_MAX_ATTEMPTS,
-                            coarser_grain_allowed: false,
-                            last_reason: None,
-                        });
-                        if core.config().auto_recall_enabled
-                            && ar.attempt < AUTO_RECALL_MAX_ATTEMPTS
-                        {
-                            ar.attempt = ar.attempt.saturating_add(1);
-                            ar.active = true;
-                            ar.max_attempts = AUTO_RECALL_MAX_ATTEMPTS;
-                            ar.last_reason = Some("below_p_rc".to_owned());
-                            core.state_mut()
-                                .auto_recall_states
-                                .insert(request_id, ar.clone());
-                            core.state_mut()
-                                .auto_recall_states
-                                .insert(stored_thought.id, ar.clone());
-
-                            let recall_action_seq = core.state().next_action_seq.max(1);
-                            let recall_action_id =
-                                ActionId::new(format!("act-{recall_action_seq}"));
-                            let primary_place = places
-                                .first()
-                                .cloned()
-                                .unwrap_or_else(|| stored_thought.place.clone());
-                            let recall_action = Action {
-                                protocol_version: CURRENT_PROTOCOL_VERSION,
-                                action_id: recall_action_id.clone(),
-                                capability_id: CapabilityId::new("memory.recall"),
-                                places: vec![primary_place.clone()],
-                                audience: stored_thought.audience.clone(),
-                                origin_actor: stored_thought.origin_actor.clone(),
-                                taint: stored_thought.taint,
-                                payload: OpaquePayload::from_bytes(b"auto_recall"),
-                                correlation_id: None,
-                                expected_effect: None,
-                                h_act: None,
-                                timestamp_ms: now,
-                            };
-                            let recall_rec = EventRecord::derived_from(
-                                &stored_thought,
-                                EventKind::Action,
-                                now,
-                                ActorId::new("soul"),
-                                primary_place.clone(),
-                                stored_thought.audience.clone(),
-                                None,
-                                NumericFeatures::default(),
-                                recall_action.payload.clone(),
-                                Vec::new(),
-                                Some(EventDetail::Action {
-                                    action_id: recall_action_id,
-                                    capability_id: CapabilityId::new("memory.recall"),
-                                    h_act: None,
-                                    correlation_id: None,
-                                }),
-                            );
-                            let stored_recall_act = append_and_apply(core, recall_rec)?;
-                            core.state_mut()
-                                .turn_allocated_by_trigger
-                                .insert(stored_recall_act.id, turn_allocated);
-                            core.state_mut()
-                                .auto_recall_states
-                                .insert(stored_recall_act.id, ar.clone());
-                            let query_ev = used_ids
-                                .first()
-                                .copied()
-                                .or_else(|| causing.as_ref().map(|c| c.id));
-                            if let Some(eff) = execute_memory_recall_act(
-                                core,
-                                &stored_recall_act,
-                                &recall_action,
-                                query_ev,
-                                &primary_place,
-                                &people,
-                                now,
-                                doors,
-                            )? {
-                                if let Effect::Model { plan, .. } = &eff
-                                    && let Some(new_tid) = plan.trigger_event_id
-                                {
-                                    core.state_mut()
-                                        .auto_recall_states
-                                        .insert(new_tid, ar.clone());
-                                    core.state_mut()
-                                        .turn_allocated_by_trigger
-                                        .insert(new_tid, turn_allocated);
-                                }
-                                effects.push(eff);
-                            }
-                            continue;
-                        } else if is_communicative && !ar.coarser_grain_allowed {
-                            ar.coarser_grain_allowed = true;
-                            ar.active = true;
-                            ar.last_reason = Some("coarser_grain_requested".to_owned());
-                            core.state_mut()
-                                .auto_recall_states
-                                .insert(request_id, ar.clone());
-                            core.state_mut()
-                                .auto_recall_states
-                                .insert(stored_thought.id, ar.clone());
-                            let mut wake_effects = wake_reasoning_for_event_with_extra(
-                                core,
-                                &stored_thought,
-                                &[request_id],
-                                now,
-                                doors,
-                            )?;
-                            effects.append(&mut wake_effects);
-                            continue;
-                        } else {
-                            record_withheld(
-                                core,
-                                &stored_thought,
-                                confidence_0_20,
-                                c_cal,
-                                p_rc,
-                                "below_p_rc",
-                                now,
-                            )?;
-                            continue;
-                        }
+                        record_withheld(
+                            core,
+                            &stored_thought,
+                            confidence_0_20,
+                            c_cal,
+                            p_rc,
+                            "below_p_rc",
+                            now,
+                        )?;
+                        continue;
                     } else if !turn_allocated && c_cal < core.config().certainty_bar {
                         record_withheld(
                             core,
@@ -1511,11 +1389,11 @@ pub(super) fn handle_model_result_input<S: Store>(
                     continue;
                 }
 
-                // Successful-call loop brake for `artifact.read`: identical reads (same
+                // Successful-call loop brake for `receipt.read`: identical reads (same
                 // hash + same args) repeated >= 3 times are refused with a recovery cue
                 // telling the model to advance the cursor or change the query. Different
                 // args (e.g. the next offset_bytes) have a different fingerprint and pass.
-                if capability_id.as_str() == "artifact.read"
+                if capability_id.as_str() == "receipt.read"
                     && tool_fp.as_ref().is_some_and(|fp| {
                         core.state()
                             .identical_tool_fingerprint_count(&loop_place, fp)
@@ -1523,7 +1401,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                     })
                 {
                     let recovery_cue = format!(
-                        "tool_loop_brake: [artifact_read_loop] stopped identical artifact.read for target '{}' after 3 repeats; use the next_cursor (offset_bytes/offset_line) from the previous slice, a different query, or answer with what you already read.",
+                        "tool_loop_brake: [receipt_read_loop] stopped identical receipt.read for target '{}' after 3 repeats; use the next_cursor (offset_bytes/offset_line) from the previous slice, a different query, or answer with what you already read.",
                         tool_target
                     );
                     let before_refusal = core.state().last_seq;

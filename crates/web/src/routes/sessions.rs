@@ -106,6 +106,7 @@ pub async fn sessions_list_handler(
     let events = all_events_for_soul(&s.owner, &soul_id)
         .await
         .unwrap_or_default();
+    let schedules = monoharness_gateway::list_schedules(&s.owner, Some(&soul_id)).await;
     let meta = session_meta(&s);
     let mut places: Vec<String> = Vec::new();
     let mut latest_by_place: BTreeMap<String, u64> = BTreeMap::new();
@@ -146,7 +147,6 @@ pub async fn sessions_list_handler(
         push(&mut places, place);
     }
     push(&mut places, &default_place);
-    let schedules = monoharness_gateway::list_persisted_schedules(&s.data_dir, Some(&soul_id));
     let mut sessions: Vec<Value> = places
         .iter()
         .map(|p| {
@@ -210,6 +210,7 @@ pub async fn all_sessions_list_handler(
         let events = all_events_for_soul(&s.owner, &sid)
             .await
             .unwrap_or_default();
+        let schedules = monoharness_gateway::list_schedules(&s.owner, Some(&sid)).await;
         let meta = session_meta(&s);
         let mut latest_by_place: BTreeMap<String, u64> = BTreeMap::new();
         let mut event_places: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -242,7 +243,6 @@ pub async fn all_sessions_list_handler(
             }
             latest_by_place.entry(place.clone()).or_insert(0);
         }
-        let schedules = monoharness_gateway::list_persisted_schedules(&s.data_dir, Some(&sid));
         for (place, ts) in latest_by_place {
             if !meta.is_hidden(&place) && seen_places.insert(place.clone()) {
                 let read_eid = meta.read_event_id(&place);
@@ -281,7 +281,7 @@ pub async fn session_get_handler(State(s): State<AppState>, Path(place): Path<St
         .map(event_timestamp_ms)
         .max()
         .unwrap_or(0);
-    let schedules = monoharness_gateway::list_persisted_schedules(&s.data_dir, Some(&soul_id));
+    let schedules = monoharness_gateway::list_schedules(&s.owner, Some(&soul_id)).await;
     let meta = session_meta(&s);
     if meta.is_hidden(&place) {
         return err_json(StatusCode::NOT_FOUND, "session_not_found");
@@ -605,24 +605,64 @@ pub async fn session_delete_handler(
         serde_json::from_slice::<SessionDeleteBody>(&body).is_ok_and(|b| b.delete_files);
     let delete_files = delete_files_query || delete_files_body;
     let soul = soul_from_place(&place);
-    if delete_files
-        && workspace_plugin_enabled(&s, Some(&soul))
-        && let Ok(res) = s
-            .owner
-            .invoke_body_capability("artifact.list", json!({ "place": place }), Some(&soul))
-            .await
-        && let Ok(val) = map_workspace_artifact_receipt(Ok(res))
-        && let Some(items) = val.get("artifacts").and_then(Value::as_array)
-    {
-        for item in items {
-            if let Some(id) = item.get("id").and_then(Value::as_str) {
-                let _ = s
-                    .owner
-                    .invoke_body_capability("artifact.delete", json!({ "id": id }), Some(&soul))
-                    .await;
-            }
+    session_meta(&s).hide(&place);
+    emit_plugin_event(
+        &s,
+        "session.deleted",
+        json!({ "place": place, "soul_id": soul, "delete_files": delete_files }),
+    );
+    ok_json(json!({ "ok": true, "place": place, "delete_files": delete_files }))
+}
+
+/// Publishes a host lifecycle event (`session.deleted`, `soul.deleted`, `turn.completed`)
+/// to each enabled, running plugin subscribed via `[contributes.events].observe`
+/// without blocking the caller.
+pub(crate) fn emit_plugin_event_for_owner(
+    owner: &std::sync::Arc<monoharness_gateway::GatewayOwner>,
+    event: &str,
+    payload: Value,
+) {
+    let subscribers = owner.plugin_observers_for_event(event);
+    if subscribers.is_empty() {
+        return;
+    }
+    let sup = owner.supervisor();
+    for plugin_id in subscribers {
+        let Some(info) = sup.info(&plugin_id) else {
+            continue;
+        };
+        if !info.enabled || !matches!(info.state, monoharness_gateway::PluginState::Running) {
+            continue;
+        }
+        let body_id = info
+            .body_id
+            .as_deref()
+            .map(monoharness_protocol::BodyId::new)
+            .unwrap_or_else(|| monoharness_protocol::BodyId::new(&plugin_id));
+        let owner = std::sync::Arc::clone(owner);
+        let event_owned = event.to_owned();
+        let payload_clone = payload.clone();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                if let Err(err) = owner
+                    .handle()
+                    .router()
+                    .notify_body_event(&body_id, &event_owned, payload_clone)
+                    .await
+                {
+                    owner.runlog().warn(
+                        "gateway",
+                        &format!(
+                            "plugin event '{event_owned}' delivery to '{plugin_id}' failed: {err}"
+                        ),
+                    );
+                }
+            });
         }
     }
-    session_meta(&s).hide(&place);
-    ok_json(json!({ "ok": true, "place": place, "delete_files": delete_files }))
+}
+
+/// Convenience wrapper for HTTP handlers holding [`AppState`].
+pub(crate) fn emit_plugin_event(s: &AppState, event: &str, payload: Value) {
+    emit_plugin_event_for_owner(&s.owner, event, payload);
 }

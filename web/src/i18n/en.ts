@@ -480,7 +480,6 @@ export const en = {
   renameFile: "Rename",
   deleteFile: "Delete",
   emptyDirectory: "This folder is empty. Upload files or drop them here.",
-  workspacePluginDisconnected: "Connect the Workspace plugin in Settings → Plugins to browse and manage files.",
   openPluginSettings: "Open Plugins",
   previewNotSupported: "Binary file preview is not available. Click Download to save it.",
   artifactPreviewOnly: "Opened in-memory preview (saving artifacts is disabled).",

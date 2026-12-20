@@ -208,3 +208,52 @@ pub struct ClassificationVerdict {
     pub score: Option<f32>,
     pub rationale: Option<String>,
 }
+
+/// Terminal outcome status of a structured [`TaskReport`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TaskReportStatus {
+    Completed,
+    Incomplete,
+    Failed,
+    Cancelled,
+}
+
+/// Artifact produced by a delegation or background task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct TaskArtifact {
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// Candidate lesson emitted by a task for downstream Learning reflection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct TaskLesson {
+    pub text: String,
+    #[serde(default)]
+    pub source_event_ids: Vec<EventId>,
+}
+
+/// Structured closing report for delegations and background tasks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct TaskReport {
+    pub status: TaskReportStatus,
+    pub result: String,
+    #[serde(default)]
+    pub artifacts: Vec<TaskArtifact>,
+    #[serde(default)]
+    pub decisions: Vec<String>,
+    #[serde(default)]
+    pub remaining_work_or_risks: Vec<String>,
+    #[serde(default)]
+    pub lessons: Vec<TaskLesson>,
+    #[serde(default)]
+    pub event_refs: Vec<EventId>,
+}

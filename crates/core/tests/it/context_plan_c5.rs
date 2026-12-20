@@ -161,7 +161,7 @@ fn slot_0_anchor_principles_trigger_and_overdue_commitments_survive_tight_budget
             p.place.clone(),
             p.audience.clone(),
             monoharness_protocol::OriginActor::new(p.actor.clone()),
-            Taint::Provisional,
+            Taint::Untrusted,
             Default::default(),
             p.payload.clone(),
             Vec::new(),
@@ -180,7 +180,7 @@ fn slot_0_anchor_principles_trigger_and_overdue_commitments_survive_tight_budget
                 actor: p.actor.clone(),
                 origin_actor: monoharness_protocol::OriginActor::new(p.actor.clone()),
                 basis: monoharness_core::MemoryBasis::Observed,
-                taint: Taint::Provisional,
+                taint: Taint::Untrusted,
                 audience: p.audience.clone(),
                 attachments: Vec::new(),
                 activation: tr,
@@ -1030,65 +1030,14 @@ fn report_control_formula_auto_recall_coarser_grain_and_allocated_vs_unallocated
     );
 
     // 3. Report control (`value=1, cost=3 -> P_rc = 0.75`):
-    // Attempt 1 & 2 (`confidence=10 -> 0.50 < 0.75`) trigger explicit `memory.recall` wakes;
-    // Attempt 3 offers coarser-grain wake in chat; coarser answer with `confidence=16 -> 0.80 >= 0.75` dispatches!
-    let mut current_wake = wake_a;
-    for attempt in 1..=2 {
-        let out_rc = core.step(
-            Input::ModelResult {
-                request_id: current_wake,
-                acts: vec![
-                    ThoughtAct::Think {
-                        thought: format!("unsure attempt {attempt}"),
-                        motivation: 4,
-                        confidence_0_20: 10,
-                        used_ids: vec![],
-                        importance: None,
-                        basis: None,
-                        value: Some(1.0),
-                        cost: Some(3.0),
-                        domain: None,
-                    },
-                    ThoughtAct::Act {
-                        capability_id: CapabilityId::new("chat.send"),
-                        places: vec![PlaceId::new("room:chat")],
-                        people: vec![ActorId::new("bob")],
-                        payload: OpaquePayload::from_bytes(b"uncertain claim"),
-                        motivation: 4,
-                        confidence_0_20: 10,
-                        used_ids: vec![],
-                        expected: None,
-                        domain: None,
-                    },
-                ],
-            },
-            t(300 + attempt * 20),
-            &mut doors,
-        )?;
-        assert!(!out_rc.iter().any(|e| matches!(e, Effect::Dispatch(_))));
-        current_wake = out_rc
-            .iter()
-            .find_map(|e| match e {
-                Effect::Model {
-                    purpose: ModelPurpose::Reason,
-                    plan,
-                } => plan.trigger_event_id,
-                _ => None,
-            })
-            .expect("auto-recall must wake reasoning again");
-        assert_eq!(
-            core.auto_recall_state(current_wake).map(|s| s.attempt),
-            Some(attempt as u8)
-        );
-    }
-
-    // 3rd unsure attempt in communicative body -> requests coarser grain wake
-    let out_coarse_req = core.step(
+    // With `memory.recall` tool removed, `confidence=10 -> 0.50 < 0.75` is withheld directly
+    // (no auto-recall retry loop).
+    let out_rc = core.step(
         Input::ModelResult {
-            request_id: current_wake,
+            request_id: wake_a,
             acts: vec![
                 ThoughtAct::Think {
-                    thought: "still unsure after 2 recalls".to_owned(),
+                    thought: "unsure claim".to_owned(),
                     motivation: 4,
                     confidence_0_20: 10,
                     used_ids: vec![],
@@ -1102,7 +1051,7 @@ fn report_control_formula_auto_recall_coarser_grain_and_allocated_vs_unallocated
                     capability_id: CapabilityId::new("chat.send"),
                     places: vec![PlaceId::new("room:chat")],
                     people: vec![ActorId::new("bob")],
-                    payload: OpaquePayload::from_bytes(b"still too specific"),
+                    payload: OpaquePayload::from_bytes(b"uncertain claim"),
                     motivation: 4,
                     confidence_0_20: 10,
                     used_ids: vec![],
@@ -1111,63 +1060,17 @@ fn report_control_formula_auto_recall_coarser_grain_and_allocated_vs_unallocated
                 },
             ],
         },
-        t(380),
+        t(320),
         &mut doors,
     )?;
-    assert!(
-        !out_coarse_req
-            .iter()
-            .any(|e| matches!(e, Effect::Dispatch(_)))
-    );
-    let coarse_wake = out_coarse_req
-        .iter()
-        .find_map(|e| match e {
-            Effect::Model {
-                purpose: ModelPurpose::Reason,
-                plan,
-            } => plan.trigger_event_id,
-            _ => None,
-        })
-        .expect("coarser-grain wake");
-    assert_eq!(
-        core.auto_recall_state(coarse_wake)
-            .map(|s| s.coarser_grain_allowed),
-        Some(true)
-    );
-
-    // Coarser answer clears P_rc=0.75 with confidence 16/20 = 0.80 -> dispatches!
-    let out_cleared = core.step(
-        Input::ModelResult {
-            request_id: coarse_wake,
-            acts: vec![
-                ThoughtAct::Think {
-                    thought: "coarser statement is well-supported".to_owned(),
-                    motivation: 4,
-                    confidence_0_20: 16,
-                    used_ids: vec![],
-                    importance: None,
-                    basis: None,
-                    value: Some(1.0),
-                    cost: Some(3.0),
-                    domain: None,
-                },
-                ThoughtAct::Act {
-                    capability_id: CapabilityId::new("chat.send"),
-                    places: vec![PlaceId::new("room:chat")],
-                    people: vec![ActorId::new("bob")],
-                    payload: OpaquePayload::from_bytes(b"coarser confident reply"),
-                    motivation: 4,
-                    confidence_0_20: 16,
-                    used_ids: vec![],
-                    expected: None,
-                    domain: None,
-                },
-            ],
-        },
-        t(400),
-        &mut doors,
-    )?;
-    assert!(out_cleared.iter().any(|e| matches!(e, Effect::Dispatch(_))));
+    assert!(!out_rc.iter().any(|e| matches!(e, Effect::Dispatch(_))));
+    assert!(!out_rc.iter().any(|e| matches!(
+        e,
+        Effect::Model {
+            purpose: ModelPurpose::Reason,
+            ..
+        }
+    )));
 
     // 4. Embodied capability below P_rc with auto_recall_enabled=false withholds immediately (no coarser grain)
     let mut cfg_e = unit_cfg_low_bar(29);
@@ -1690,6 +1593,7 @@ fn chat_speak_is_pinned_in_static_core_and_approval_prompt_is_excluded() {
                 irreversible: false,
                 pin_static_core: false,
                 gateway_internal: true,
+                ..CapabilityFlags::default()
             },
             ..cap_desc(
                 "approval.prompt",
@@ -1713,6 +1617,7 @@ fn chat_speak_is_pinned_in_static_core_and_approval_prompt_is_excluded() {
                 irreversible: false,
                 pin_static_core: true,
                 gateway_internal: false,
+                ..CapabilityFlags::default()
             },
             ..cap_desc("chat.speak", "reply to user", "hash-speak", true, false)
         },
@@ -1822,6 +1727,7 @@ fn non_communicative_tool_receipt_preserves_detail_and_wakes_follow_up_on_conver
                     irreversible: false,
                     pin_static_core: true,
                     gateway_internal: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 0,
                 capability_schema_hash: CapabilitySchemaHash::new("h-speak"),

@@ -4,7 +4,7 @@ use super::*;
 impl GatewayOwner {
     /// `marketplace.catalog`: versioned official catalog (`entries` preserved) plus
     /// `online_plugins` covering all release-backed built-in presets (`telegram`, `whatsapp`,
-    /// `workspace`, `web-search`, `mcp-bridge`) with local install/config status.
+    /// `workspace`, `web-search`) with local install/config status.
     pub fn marketplace_catalog(&self) -> Result<Value, AdminError> {
         let catalog = crate::marketplace::official_catalog()
             .map_err(|e| AdminError::server(e.to_string()))?;

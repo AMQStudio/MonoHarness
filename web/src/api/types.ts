@@ -248,6 +248,7 @@ type PartBody =
       inline?: { mime: string; eligible: boolean; bytes?: number };
     }
   | { kind: "media"; items: MediaDeliveryItem[] }
+  | { kind: "plugin_part"; part_type: string; plugin_id: string; part_kind: string; data: unknown }
   | { kind: "retry"; attempt: number; max?: number; reason: string; retry_at?: number; state: "waiting" | "resumed" | "exhausted" }
   | { kind: "notice"; level: "info" | "warn" | "error"; code?: string; text: string }
   | { kind: "metrics"; metrics: TurnMetrics };
@@ -299,6 +300,8 @@ export interface UiMessage {
   status?: TurnStatus;
   park_reason?: ParkReason;
   parts?: TurnPart[];
+  /** Durable turn event envelopes returned by the server for client-side folding. */
+  events?: TurnEnvelope[];
   /** In-flight (uncommitted) speech draft of the running turn; never persisted. */
   preview_text?: string;
   /** Latest `turn.activity` (live only; never persisted). */
@@ -381,6 +384,9 @@ export interface PluginContribution {
 export interface PluginContributions {
   sidebar_views: PluginContribution[];
   right_panels: PluginContribution[];
+  chat_panels: PluginContribution[];
+  message_parts: PluginContribution[];
+  composer_actions: PluginContribution[];
   status_bar: PluginContribution[];
   settings_sections: PluginContribution[];
   commands: PluginContribution[];
@@ -408,8 +414,26 @@ const asArr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
  * flat contract lives; both the live client and the mock use it.
  */
 export function flattenContributions(r: RawRecord): PluginContributions {
-  const surfaces: ContributionSurface[] = ["sidebar_views", "right_panels", "status_bar", "settings_sections", "commands"];
-  const out: PluginContributions = { sidebar_views: [], right_panels: [], status_bar: [], settings_sections: [], commands: [] };
+  const surfaces: ContributionSurface[] = [
+    "sidebar_views",
+    "right_panels",
+    "chat_panels",
+    "message_parts",
+    "composer_actions",
+    "status_bar",
+    "settings_sections",
+    "commands",
+  ];
+  const out: PluginContributions = {
+    sidebar_views: [],
+    right_panels: [],
+    chat_panels: [],
+    message_parts: [],
+    composer_actions: [],
+    status_bar: [],
+    settings_sections: [],
+    commands: [],
+  };
   const stamp = (surface: ContributionSurface, items: unknown, pluginId: string, pluginName?: string) => {
     for (const c of asArr<RawRecord>(items)) {
       out[surface].push({
@@ -467,73 +491,6 @@ export function expandDottedPatch(patch: Record<string, unknown>): Record<string
 }
 
 export type ResetMode = "soft" | "hard";
-
-export interface ArtifactBundleFile {
-  path: string;
-  content: string;
-  mime?: string;
-  encoding?: "utf-8" | "base64" | string;
-}
-
-export interface ArtifactPreviewSummary {
-  previewable?: boolean;
-  preview_kind?: string;
-  entry_file?: string;
-  entry_mime?: string;
-  file_count?: number;
-}
-
-export interface ArtifactPreviewInfo {
-  id: string;
-  title?: string;
-  version?: number;
-  bundle_kind?: "single" | "project";
-  previewable?: boolean;
-  preview_kind?: string;
-  entry_file?: string;
-  entry_mime?: string;
-  entry_content?: string;
-  files?: ArtifactBundleFile[];
-}
-
-export interface WorkspaceFileEntry {
-  name: string;
-  path: string;
-  kind: "file" | "dir";
-  size_bytes?: number;
-  modified_ms?: number;
-  mime?: string;
-}
-
-export interface ArtifactVersion {
-  version: number;
-  content: string;
-  created_at?: string;
-  bundle_kind?: "single" | "project";
-  entry_file?: string;
-  files?: ArtifactBundleFile[];
-  workspace_dir?: string;
-}
-
-export interface Artifact {
-  id: string;
-  title: string;
-  kind: string; // html | markdown | code | svg | doc | project
-  content: string;
-  current_version: number;
-  versions?: ArtifactVersion[];
-  bundle_kind?: "single" | "project";
-  entry_file?: string;
-  files?: ArtifactBundleFile[];
-  workspace_dir?: string;
-  preview?: ArtifactPreviewSummary;
-  session_place?: string;
-  created_at?: string;
-  updated_at?: string;
-  updated_at_ms?: number;
-  pinned?: boolean;
-  origin?: "auto" | "manual" | "saved";
-}
 
 /** A provider of the model registry (`GET /api/providers`): key state only, never key material. */
 export interface ProviderInfo {
@@ -601,6 +558,21 @@ export interface PluginConfigField {
   required?: boolean;
   secret?: boolean;
   options?: string[];
+}
+
+export interface McpServerInfo {
+  id: string;
+  enabled: boolean;
+  connected?: boolean;
+  error?: string | null;
+  tools?: string[];
+  transport: "stdio" | "streamable_http";
+  command?: string | null;
+  args: string[];
+  url?: string | null;
+  env_keys: string[];
+  header_keys: string[];
+  assistant_scope?: string | null;
 }
 
 export interface PluginInfo {
@@ -673,12 +645,22 @@ export interface ApprovalResolution {
   stream_url?: string;
 }
 
+export interface TaskReport {
+  status: "completed" | "incomplete" | "failed" | "cancelled";
+  result: string;
+  artifacts?: { id: string; kind: string; path?: string }[];
+  decisions?: string[];
+  remaining_work_or_risks?: string[];
+  lessons?: { text: string; source_event_ids: number[] }[];
+  event_refs?: number[];
+}
+
 export interface Delegation {
   id: string;
   from_soul: string;
   to_soul: string;
   status: string;
-  result_summary?: string;
+  report?: TaskReport;
   created_at?: string;
 }
 

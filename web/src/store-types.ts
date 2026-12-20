@@ -1,6 +1,6 @@
 // Settings tabs and the shapes the app store holds: pending attachments, toasts and State.
 import type {
-  AliasModel, Approval, Artifact, AttachmentInfo, AuthState, Delegation, LocaleSetting, MarketplaceEntry,
+  AliasModel, Approval, AttachmentInfo, AuthState, Delegation, LocaleSetting, MarketplaceEntry,
   PluginContribution, PluginContributions, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul, StatusResponse,
   ThemeSetting, UiMessage,
 } from "./api/types";
@@ -51,6 +51,7 @@ export interface State {
   /** Hidden plugin-UI contribution keys (`"<plugin>:<surface>:<id>"`). */
   hiddenPluginUi: string[];
   activePluginPanel: PluginContribution | null;
+  pluginPreview: { name?: string; mime?: string; streamUrl?: string; text?: string } | null;
   settingsQuery: string;
   souls: Soul[];
   sessionsBySoul: Record<string, Session[]>;
@@ -73,12 +74,6 @@ export interface State {
   models: AliasModel[];
   plugins: PluginInfo[];
   marketplace: MarketplaceEntry[];
-  artifacts: Artifact[];
-  artifactRevision?: string;
-  workspaceArtifactsEnabled: boolean | null;
-  selectedArtifact: Artifact | null;
-  artifactOpen: boolean;
-  previewWorkspaceFile: { path: string; name?: string; mime?: string } | null;
   settingsOpen: boolean;
   settingsScope: string; // "global" | soul id
   settingsTab: SettingsTab;
@@ -90,7 +85,6 @@ export interface State {
   quickSearchOpen: boolean;
   newBotOpen: boolean;
   pendingAttachments: PendingAttachment[];
-  pendingArtifactRefs: Pick<Artifact, "id" | "title" | "kind">[];
   composerModel: string;
   composerEffort: string;
   composerEffortTouched: boolean;
@@ -118,6 +112,7 @@ export interface State {
   setPluginUiVisibility: (hidden: string[]) => Promise<void>;
   togglePluginUiVisibility: (key: string) => Promise<void>;
   setActivePluginPanel: (c: PluginContribution | null) => void;
+  setPluginPreview: (p: { name?: string; mime?: string; streamUrl?: string; text?: string } | null) => void;
   setSettingsQuery: (q: string) => void;
   updateSoul: (id: string, body: Partial<Soul>) => Promise<void>;
   deleteSoul: (id: string) => Promise<void>;
@@ -133,8 +128,6 @@ export interface State {
   addPendingFiles: (files: File[]) => void;
   retryPending: (index: number) => void;
   removePending: (index: number) => void;
-  addPendingArtifactRef: (artifact: Pick<Artifact, "id" | "title" | "kind">) => void;
-  removePendingArtifactRef: (id: string) => void;
   loadApprovals: () => Promise<void>;
   resolveApproval: (id: string, decision: "approved" | "denied") => Promise<void>;
   replyQuestion: (messageId: string, questionId: string, answers: string[]) => Promise<void>;
@@ -144,23 +137,6 @@ export interface State {
   loadProviders: () => Promise<void>;
   loadModels: () => Promise<void>;
   loadPlugins: (soulId?: string) => Promise<void>;
-  loadArtifacts: () => Promise<void>;
-  openArtifact: (artifact: Artifact) => void;
-  openArtifactById: (id: string) => Promise<void>;
-  pinArtifact: (id: string, pinned: boolean) => Promise<void>;
-  renameArtifact: (id: string, title: string) => Promise<void>;
-  updateArtifact: (id: string, patch: { title?: string; content?: string; kind?: string; pinned?: boolean; origin?: "auto" | "manual" | "saved" }) => Promise<Artifact | null>;
-  promoteArtifactSaved: (id: string) => Promise<void>;
-  deleteArtifact: (id: string) => Promise<void>;
-  createArtifactFromCode: (
-    content: string,
-    kind: string,
-    title: string,
-    options?: { open?: boolean; origin?: "auto" | "manual" | "saved" },
-  ) => Promise<Artifact | null>;
-  setArtifactOpen: (open: boolean) => void;
-  openWorkspaceFilePreview: (file: { path: string; name?: string; mime?: string }) => void;
-  clearWorkspaceFilePreview: () => void;
   setSettings: (open: boolean, scope?: string, tab?: SettingsTab) => void;
   setPluginsDirectoryOpen: (open: boolean) => void;
   setNotificationsEnabled: (enabled: boolean) => void;

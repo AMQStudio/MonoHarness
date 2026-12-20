@@ -11,7 +11,9 @@ use crate::event::{EventDetail, EventKind, EventRecord, NumericFeatures};
 use crate::ports::{Doors, Store};
 use crate::{Core, CoreError, Effect};
 
-use super::context_emit::{append_and_apply, wake_reasoning_for_event_with_extra};
+use super::context_emit::{
+    append_and_apply, wake_reasoning_for_event_with_extra, wake_reasoning_without_recall,
+};
 
 pub(super) const STARTED: &str = "turn.started";
 pub(super) const SPEECH: &str = "turn.speech";
@@ -553,7 +555,7 @@ pub(super) fn record_step_action<S: Store>(
                         }
                     }
                     // These actions execute synchronously and supply their own evidence.
-                    "memory.recall" | "artifact.read" => {}
+                    "receipt.read" => {}
                     _ => {
                         turn.record(
                             core,
@@ -865,6 +867,18 @@ pub(super) fn background<S: Store>(
     // The job's output came from outside; keep it out of the owner's Trusted chain.
     evidence.taint = Taint::Untrusted;
     let evidence = append_and_apply(core, evidence)?;
+    let report = {
+        let mut r = build_fallback_task_report(
+            std::slice::from_ref(&evidence),
+            data["job_status"].as_str().unwrap_or("completed"),
+        );
+        if data["job_status"].as_str() == Some("completed") || data["exit_code"].as_i64() == Some(0)
+        {
+            r.status = monoharness_protocol::TaskReportStatus::Completed;
+        }
+        r.event_refs.push(action_record.id);
+        r
+    };
     let marker = turn.record(
         core,
         &evidence,
@@ -877,6 +891,7 @@ pub(super) fn background<S: Store>(
             ("stdout_tail".into(), opt_string(result_tail("stdout_tail"))),
             ("stderr_tail".into(), opt_string(result_tail("stderr_tail"))),
             ("result_event_id".into(), u(evidence.id.as_u64())),
+            ("report".into(), task_report_to_json(&report)),
         ]),
         now,
     )?;
@@ -884,6 +899,106 @@ pub(super) fn background<S: Store>(
         Ok(Vec::new())
     } else {
         turn.wake(core, &marker, now, doors)
+    }
+}
+
+fn task_report_to_json(report: &monoharness_protocol::TaskReport) -> Value {
+    let status = match report.status {
+        monoharness_protocol::TaskReportStatus::Completed => "completed",
+        monoharness_protocol::TaskReportStatus::Incomplete => "incomplete",
+        monoharness_protocol::TaskReportStatus::Failed => "failed",
+        monoharness_protocol::TaskReportStatus::Cancelled => "cancelled",
+    };
+    let artifacts = Value::Arr(
+        report
+            .artifacts
+            .iter()
+            .map(|a| {
+                obj(vec![
+                    ("id".into(), s(&a.id)),
+                    ("kind".into(), s(&a.kind)),
+                    ("path".into(), opt_string(a.path.clone())),
+                ])
+            })
+            .collect(),
+    );
+    let event_refs = Value::Arr(report.event_refs.iter().map(|id| u(id.as_u64())).collect());
+    let risks = Value::Arr(
+        report
+            .remaining_work_or_risks
+            .iter()
+            .map(|r| s(r))
+            .collect(),
+    );
+    obj(vec![
+        ("status".into(), s(status)),
+        ("result".into(), s(&report.result)),
+        ("artifacts".into(), artifacts),
+        ("decisions".into(), Value::Arr(Vec::new())),
+        ("remaining_work_or_risks".into(), risks),
+        ("lessons".into(), Value::Arr(Vec::new())),
+        ("event_refs".into(), event_refs),
+    ])
+}
+
+/// Builds a deterministic fallback [`monoharness_protocol::TaskReport`] from event records
+/// without calling any model (`status = Incomplete`).
+#[must_use]
+pub fn build_fallback_task_report(
+    events: &[EventRecord],
+    reason: &str,
+) -> monoharness_protocol::TaskReport {
+    use monoharness_protocol::{TaskArtifact, TaskReport, TaskReportStatus};
+    let (mut artifacts, mut last_tool, mut event_refs) = (Vec::new(), None, Vec::new());
+    for ev in events {
+        event_refs.push(ev.id);
+        match &ev.detail {
+            Some(EventDetail::Action { capability_id, .. }) => {
+                last_tool = Some(capability_id.as_str().to_owned())
+            }
+            Some(EventDetail::Receipt { capability_id, .. }) => {
+                last_tool.get_or_insert_with(|| capability_id.as_str().to_owned());
+                if let Ok(text) = std::str::from_utf8(ev.payload.as_bytes())
+                    && let Some(v) = crate::mini_json::parse(text)
+                    && let Some(arr) = v.get("artifacts").and_then(Value::as_array)
+                {
+                    for a in arr {
+                        let id = a
+                            .get("id")
+                            .or_else(|| a.get("name"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("artifact")
+                            .to_owned();
+                        let kind = a
+                            .get("kind")
+                            .or_else(|| a.get("mime"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("file")
+                            .to_owned();
+                        artifacts.push(TaskArtifact {
+                            id,
+                            kind,
+                            path: a.get("path").and_then(Value::as_str).map(ToOwned::to_owned),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut remaining_work_or_risks = Vec::new();
+    if let Some(tool) = last_tool {
+        remaining_work_or_risks.push(format!("last_tool_call: {tool}"));
+    }
+    remaining_work_or_risks.push(format!("stopped_before_report: {reason}"));
+    TaskReport {
+        status: TaskReportStatus::Incomplete,
+        result: format!("incomplete ({reason})"),
+        artifacts,
+        decisions: Vec::new(),
+        remaining_work_or_risks,
+        lessons: Vec::new(),
+        event_refs,
     }
 }
 
@@ -963,7 +1078,7 @@ fn background_without_logical_turn<S: Store>(
     if let Some(thought) = thought {
         extra.push(thought.id);
     }
-    wake_reasoning_for_event_with_extra(core, &evidence, &extra, now, doors)
+    wake_reasoning_without_recall(core, &evidence, &extra, now, doors)
 }
 
 /// Cancels the logical turn identified by `correlation_id` (user Stop / regenerate).
@@ -1000,4 +1115,74 @@ pub(super) fn cancel_turn<S: Store>(
         now,
     )?;
     Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod task_report_tests {
+    use super::build_fallback_task_report;
+    use crate::event::{EventDetail, EventKind, EventRecord, NumericFeatures};
+    use monoharness_protocol::{
+        ActionId, ActorId, Audience, CapabilityId, EventId, OpaquePayload, OriginActor, PlaceId,
+        ReceiptOutcome, Taint, TaskReportStatus, Time,
+    };
+
+    #[test]
+    fn fallback_task_report_captures_last_tool_artifacts_and_event_refs() {
+        let mut act = EventRecord::new_root(
+            EventKind::Action,
+            Time::from_millis(10),
+            ActorId::new("soul"),
+            PlaceId::new("web:soul"),
+            Audience::new([ActorId::new("soul")]),
+            OriginActor::new(ActorId::new("soul")),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::default(),
+            Vec::new(),
+            Some(EventDetail::Action {
+                action_id: ActionId::new("a1"),
+                capability_id: CapabilityId::new("ws.write"),
+                h_act: None,
+                correlation_id: None,
+            }),
+        );
+        act.id = EventId::new(10);
+        let mut rec = EventRecord::new_root(
+            EventKind::Receipt,
+            Time::from_millis(20),
+            ActorId::new("body"),
+            PlaceId::new("web:soul"),
+            Audience::new([ActorId::new("soul")]),
+            OriginActor::new(ActorId::new("body")),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(
+                br#"{"artifacts":[{"id":"art-1","kind":"html","path":"out.html"}]}"#,
+            ),
+            Vec::new(),
+            Some(EventDetail::Receipt {
+                action_id: ActionId::new("a1"),
+                capability_id: CapabilityId::new("ws.write"),
+                outcome: ReceiptOutcome::Done,
+                reason_code: None,
+                h_act: None,
+                termination_reason: None,
+                progress: Some(1.0),
+                delivered_units: None,
+                detail: None,
+            }),
+        );
+        rec.id = EventId::new(20);
+        let report = build_fallback_task_report(&[act, rec], "budget_exhausted");
+        assert_eq!(report.status, TaskReportStatus::Incomplete);
+        assert_eq!(report.event_refs, vec![EventId::new(10), EventId::new(20)]);
+        assert_eq!(report.artifacts.len(), 1);
+        assert_eq!(report.artifacts[0].id, "art-1");
+        assert!(
+            report
+                .remaining_work_or_risks
+                .iter()
+                .any(|r| r.contains("ws.write"))
+        );
+    }
 }

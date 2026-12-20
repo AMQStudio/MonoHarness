@@ -562,7 +562,6 @@ fn encode_audience_list(audience: &Audience) -> String {
 fn taint_code(taint: Taint) -> i64 {
     match taint {
         Taint::Untrusted => 0,
-        Taint::Provisional => 1,
-        Taint::Trusted => 2,
+        Taint::Trusted => 1,
     }
 }

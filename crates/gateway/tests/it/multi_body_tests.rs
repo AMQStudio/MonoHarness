@@ -133,6 +133,7 @@ where
                                         irreversible: false,
                                         pin_static_core: cid.as_str() == "chat.speak",
                                         gateway_internal: cid.as_str() == "approval.prompt",
+                                        ..CapabilityFlags::default()
                                     },
                                     typical_latency_ms: 10,
                                     capability_schema_hash: CapabilitySchemaHash::new("h1"),
@@ -354,6 +355,7 @@ async fn shutdown_all_completes_when_body_never_answers_and_clock_frozen() {
                         irreversible: false,
                         pin_static_core: false,
                         gateway_internal: false,
+                        ..CapabilityFlags::default()
                     },
                     typical_latency_ms: 10,
                     capability_schema_hash: CapabilitySchemaHash::new("h-silent"),

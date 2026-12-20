@@ -238,7 +238,7 @@ fn told_credence_cited_vs_uncited_decay_robustness_and_domain_isolation() {
             Some(ActorId::new("alice")),
             Some(dom_sched.clone()),
             vec![],
-            Taint::Provisional,
+            Taint::Untrusted,
             false,
             Time::from_millis(2_000),
         )
@@ -326,7 +326,7 @@ fn told_credence_cited_vs_uncited_decay_robustness_and_domain_isolation() {
             Some(ActorId::new("alice")),
             Some(dom_tech.clone()),
             vec![],
-            Taint::Provisional,
+            Taint::Untrusted,
             false,
             Time::from_millis(70_000),
         )
@@ -350,7 +350,7 @@ fn told_credence_cited_vs_uncited_decay_robustness_and_domain_isolation() {
             Some(ActorId::new("alice")),
             Some(dom_tech.clone()),
             vec![],
-            Taint::Provisional,
+            Taint::Untrusted,
             false,
             Time::from_millis(90_000),
         )
@@ -362,7 +362,7 @@ fn told_credence_cited_vs_uncited_decay_robustness_and_domain_isolation() {
             Some(ActorId::new("alice")),
             Some(dom_sched.clone()),
             vec![],
-            Taint::Provisional,
+            Taint::Untrusted,
             false,
             Time::from_millis(90_500),
         )
@@ -489,7 +489,7 @@ fn k_corrob_taint_never_upgrades_and_conventions_discounted() {
             Some(ActorId::new("carol")),
             Some(DomainId::new("sched")),
             vec![],
-            Taint::Provisional,
+            Taint::Untrusted,
             false,
             Time::from_millis(3_100),
         )
@@ -1265,7 +1265,7 @@ fn hard_forget_recomputes_credence_and_preserves_two_epoch_replay() {
             Some(ActorId::new("bob")),
             Some(dom.clone()),
             vec![],
-            Taint::Provisional,
+            Taint::Untrusted,
             false,
             Time::from_millis(4_000),
         )

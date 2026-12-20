@@ -2076,7 +2076,8 @@ output_limit_param = "max_tokens"
 
 #[test]
 fn standalone_render_dry_run_makes_no_network_calls_and_writes_summary_and_jsonl() {
-    use monoharness_lab::reason_seam::{Embedder, ScriptedEmbedder};
+    use crate::test_embedders::ScriptedEmbedder;
+    use monoharness_lab::reason_seam::Embedder;
     use std::net::TcpListener;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -2129,8 +2130,8 @@ fn standalone_render_dry_run_makes_no_network_calls_and_writes_summary_and_jsonl
 
 #[test]
 fn render_dry_run_renders_classify_with_event_and_condition_text() {
+    use crate::test_embedders::ScriptedEmbedder;
     use monoharness_lab::memory::run_render_dry_run_gate_with_embedder;
-    use monoharness_lab::reason_seam::ScriptedEmbedder;
     use monoharness_protocol::{
         CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash,
     };

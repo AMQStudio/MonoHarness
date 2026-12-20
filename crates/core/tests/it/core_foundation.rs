@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use monoharness_core::{
     CLASS_A_CAPACITY, CLASS_B_CAPACITY, CLASS_C_CAPACITY, ContextPlan, Core, CoreConfig, CoreError,
     DoorDecision, DoorKind, Doors, Effect, EventDetail, EventFormatError, EventKind, EventRecord,
-    EventRecordV1, Input, LogSeq, MemStore, NoopDoors, NumericFeatures, QueueClass, QueueOverflow,
-    Store, StoreError,
+    Input, LogSeq, MemStore, NoopDoors, NumericFeatures, QueueClass, QueueOverflow, Store,
+    StoreError,
 };
 use monoharness_protocol::{
     Action, ActorFacts, ActorId, Audience, BodyId, BodyState, BodyStatus, CapabilityId, EventId,
@@ -98,35 +98,23 @@ fn thirty_canonical_kinds_exhaustive() {
 
 #[test]
 fn upcast_older_version_never_rewrites_bytes_and_newer_version_fails_loudly() {
-    let mut store = MemStore::new();
-    let v1 = EventRecordV1 {
-        id: EventId::new(10),
-        kind: EventKind::Percept,
-        format_version: 1,
-        timestamp_ms: Time::from_millis(1_000),
-        actor: ActorId::new("per_alice"),
-        place: PlaceId::new("cli:0"),
-        audience: Audience::new([ActorId::new("per_alice")]),
-        origin_actor: OriginActor::new(ActorId::new("per_alice")),
-        taint: Taint::Trusted,
-        caused_by: None,
-        payload: OpaquePayload::from_bytes(b"v1-bytes".as_slice()),
-    };
-    let raw_v1 = EventRecord::encode_v1_bytes(&v1);
-    let seq = store.insert_raw_record_bytes(EventId::new(10), raw_v1.clone());
+    // Legacy format versions fail closed without rewriting stored bytes.
+    let mut legacy_store = MemStore::new();
+    let raw_legacy =
+        EventRecord::encode_with_version_for_test(EventKind::Percept, 1, EventId::new(10));
+    let seq = legacy_store.insert_raw_record_bytes(EventId::new(10), raw_legacy.clone());
 
-    // Reading upcasts in memory to current version.
-    let loaded = store
+    let legacy_err = legacy_store
         .get(EventId::new(10))
-        .expect("get succeeds")
-        .expect("present");
-    assert_eq!(loaded.format_version, EventKind::Percept.current_version());
-    assert_eq!(loaded.seq, seq);
-    assert_eq!(loaded.payload.as_bytes(), b"v1-bytes");
+        .expect_err("legacy format version must fail closed");
+    assert!(matches!(
+        legacy_err,
+        StoreError::EventFormat(EventFormatError::UnsupportedLegacyVersion { .. })
+    ));
     // Stored bytes MUST remain unchanged.
-    assert_eq!(store.raw_bytes_at(seq), Some(raw_v1.as_slice()));
+    assert_eq!(legacy_store.raw_bytes_at(seq), Some(raw_legacy.as_slice()));
 
-    // Reading a newer version fails naming the format and both versions.
+    // Reading a newer version fails naming both versions.
     let mut future_store = MemStore::new();
     let raw_future =
         EventRecord::encode_with_version_for_test(EventKind::Decision, 77, EventId::new(11));
@@ -141,7 +129,6 @@ fn upcast_older_version_never_rewrites_bytes_and_newer_version_fails_loudly() {
         ))
     ));
     let msg = err.to_string();
-    assert!(msg.contains("decision"), "missing format name: {msg}");
     assert!(msg.contains("77"), "missing stored version: {msg}");
     assert!(
         msg.contains(&EventKind::Decision.current_version().to_string()),

@@ -11,10 +11,12 @@ pub(crate) mod step;
 pub(crate) mod wake;
 
 pub use context_emit::door_refusal_detail;
+pub use logical::build_fallback_task_report;
 pub(crate) use open::{open_core, run_startup_recovery, take_snapshot};
 pub(crate) use sleep_and_beliefs::{
     apply_gist_verification_verdict, execute_hard_forget_in_core, record_belief_event,
     record_cited_outcome_events, record_convention_event, run_sleep_if_due,
 };
+pub use sleep_and_beliefs::{ensure_night_sleep_monitor, ingest_task_report_lessons};
 pub use step::TurnExitReason;
 pub(crate) use step::execute_turn;

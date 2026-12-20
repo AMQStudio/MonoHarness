@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use monoharness_core::gate::{CommitmentInputs, decide_gate};
 use monoharness_core::tck_hooks::TckHarness;
 use monoharness_core::{
-    ActivationTrace, Core, CoreConfig, DecisionOutcome, EventDetail, EventKind, ImportanceInputs,
-    Input, MemoryBasis, MemoryEntry, NoopDoors, RecallQuery, Store,
+    ActivationTrace, Core, CoreConfig, DecisionOutcome, Effect, EventDetail, EventKind,
+    ImportanceInputs, Input, MemoryBasis, MemoryEntry, NoopDoors, RecallQuery, Store,
 };
 use monoharness_protocol::{
     ActorId, Audience, EmbeddingTag, EventId, OpaquePayload, OrientScore, OriginActor, Percept,
@@ -665,8 +665,8 @@ pub fn run_speak_silent_gate(
 
 /// Scripted multi-step offline cost gate (0 paid API calls).
 ///
-/// Measures the actual `ContextPlan` values captured in `TckRecordingDoors::context_plans` across
-/// a fixed 3-turn conversation driven through `Core`:
+/// Measures the `ContextPlan` of every `Effect::Model` that `Core` emits across a fixed 3-turn
+/// conversation:
 /// - `model_calls`: number of plans emitted.
 /// - `plan_tokens_est`: sum of `serde_json::to_vec(plan).len() / 4` across emitted plans (an
 ///   estimate of the core-assembled context, since rendering lives in `monoharness-reason` which
@@ -688,6 +688,9 @@ pub fn run_cost_gate(baseline: &CostBaseline) -> Result<CostGateResult, String> 
         "Draft a one-line status update.",
     ];
 
+    // Only plans that become a model call count: door-only plans (privacy recalibration) are not
+    // billed and have no cacheable prefix.
+    let mut plans = Vec::new();
     for (idx, msg) in turns.iter().enumerate() {
         let ts = 2_000_u64 + (idx as u64) * 1_000;
         let mut percept = Percept::minimal(
@@ -699,29 +702,26 @@ pub fn run_cost_gate(baseline: &CostBaseline) -> Result<CostGateResult, String> 
         );
         percept.addressees = vec![ActorId::new("soul")];
 
-        h.core
-            .step(
-                Input::Percept(Box::new(percept)),
-                Time::from_millis(ts),
-                &mut h.doors,
-            )
-            .map_err(|e| format!("cost gate turn {idx} failed: {e}"))?;
-    }
-
-    let plans = &h.doors.context_plans;
-    let model_calls = plans.len() as u64;
-    let mut plan_tokens_est = 0_u64;
-    let mut prefix_matches = 0_usize;
-
-    for (idx, plan) in plans.iter().enumerate() {
-        let encoded = serde_json::to_vec(plan)
-            .map_err(|e| format!("failed to serialize ContextPlan {idx}: {e}"))?;
-        plan_tokens_est += (encoded.len() / 4) as u64;
-        if idx > 0 && plan.static_prefix_digest == plans[idx - 1].static_prefix_digest {
-            prefix_matches += 1;
+        let input = Input::Percept(Box::new(percept));
+        let effects = h.core.step(input, Time::from_millis(ts), &mut h.doors);
+        for effect in effects.map_err(|e| format!("cost gate turn {idx} failed: {e}"))? {
+            if let Effect::Model { plan, .. } = effect {
+                plans.push(plan);
+            }
         }
     }
 
+    let model_calls = plans.len() as u64;
+    let plan_tokens_est = plans
+        .iter()
+        .map(|plan| serde_json::to_vec(plan).map(|bytes| (bytes.len() / 4) as u64))
+        .sum::<Result<u64, _>>()
+        .map_err(|e| format!("failed to serialize ContextPlan: {e}"))?;
+
+    let prefix_matches = plans
+        .windows(2)
+        .filter(|w| w[0].static_prefix_digest == w[1].static_prefix_digest)
+        .count();
     let stable_prefix_ratio = if plans.len() <= 1 {
         1.0
     } else {

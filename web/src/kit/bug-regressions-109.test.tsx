@@ -10,14 +10,12 @@ import {
 } from "../lib/utils";
 import { useStore } from "../store";
 import { asstMsg, completedTurn, ev, frames, part } from "../test-utils/turnFrames";
-import { ArtifactSplitPane } from "./ArtifactSplitPane";
-import { Chat, extractReferencedWorkspaceAssets } from "./ChatCanvas";
+import { Chat } from "./ChatCanvas";
 import { Sidebar } from "./MultiBotSidebar";
 import { PluginsDirectoryPage } from "./PluginsDirectoryPage";
 import { SchedulesButton } from "./SchedulesMenu";
 import { ScopedSettings } from "./ScopedSettings";
 import { UniversalFilePreview } from "./UniversalFilePreview";
-import { WorkspaceFilesPanel } from "./WorkspaceFilesPanel";
 import { evaluateFormulaExpression } from "./viewers/SpreadsheetViewer";
 import { RuntimeHub } from "./settings/RuntimeHub";
 import { defaultApiClient } from "./client";
@@ -71,13 +69,7 @@ beforeEach(() => {
       { alias: "muse-ember-1.1", display_name: "Muse Ember 1.1 (Free)", supports_reasoning: true, efforts: ["low", "medium", "high"], floating: false, retired: false, current: true },
     ],
     plugins: [{ id: "plugin-workspace", name: "Workspace", status: "running", enabled: true }],
-    workspaceArtifactsEnabled: true,
-    artifacts: [],
-    selectedArtifact: null,
-    artifactOpen: false,
-    previewWorkspaceFile: null,
     pendingAttachments: [],
-    pendingArtifactRefs: [],
     isStreaming: false,
     sidebarCollapsed: false,
     settingsOpen: false,
@@ -395,30 +387,9 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     });
   });
 
-  describe("Appendix C #4 & #5: Phantom attachment vs genuine workspace file cards", () => {
-    it("does not synthesize phantom Preview: out.mp4 card from assistant prose when no workspace tool created the file", () => {
-      const prose = "The render did not finish, so `remotion-e2e/out.mp4` has not been created yet.";
-      expect(extractReferencedWorkspaceAssets(prose, [])).toEqual([]);
-
-      useStore.setState({
-        messages: [
-          { id: "u1", role: "user", text: "Render video" },
-          {
-            id: "a1",
-            role: "assistant",
-            text: prose,
-            pending: false,
-          },
-        ],
-      });
-
-      renderWithStore(<Chat />);
-
-      expect(screen.queryByRole("button", { name: /Preview: out\.mp4/i })).toBeNull();
-    });
-
+  describe("Appendix C #5: UniversalFilePreview media error state", () => {
     it("Appendix C #5: UniversalFilePreview shows explicit media error state with Retry and Download instead of buffering forever at 0:00", () => {
-      const { container } = renderWithStore(<UniversalFilePreview name="broken.mp4" mime="video/mp4" streamUrl="/api/workspace/file?path=broken.mp4" />);
+      const { container } = renderWithStore(<UniversalFilePreview name="broken.mp4" mime="video/mp4" streamUrl="/api/plugins/plugin-workspace/blob/broken.mp4" />);
       const video = container.querySelector("video");
       expect(video).not.toBeNull();
       fireEvent.error(video!);
@@ -430,125 +401,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     });
   });
 
-  describe("Appendix C #6, #7, #8/#30, #10, #18, #31: Files, Artifacts, Standalone Preview, Layout, Install, Tab Isolation", () => {
-    it("Appendix C #6: WorkspaceFilesPanel clears loading and shows Retry error state when workspaceListDir fails or times out", async () => {
-      const listSpy = vi
-        .spyOn(defaultApiClient, "workspaceListDir")
-        .mockRejectedValueOnce(new Error("Gateway timeout"))
-        .mockResolvedValueOnce({ path: "", entries: [{ name: "notes.txt", path: "notes.txt", kind: "file", size_bytes: 12 }] });
-
-      renderWithStore(<WorkspaceFilesPanel workspacePluginId="plugin-workspace" />);
-      const errPanel = await screen.findByTestId("workspace-files-error");
-      expect(errPanel).toHaveTextContent("Gateway timeout");
-
-      fireEvent.click(within(errPanel).getByRole("button", { name: /Retry/i }));
-      expect(await screen.findByText("notes.txt")).toBeInTheDocument();
-      expect(listSpy).toHaveBeenCalledTimes(2);
-    });
-
-    it("Appendix C #7: renders newly created artifact in ArtifactSplitPane immediately via createArtifactFromCode and refreshes on tab switch", async () => {
-      const listSpy = vi.spyOn(defaultApiClient, "listArtifactsState")
-        .mockResolvedValueOnce({ artifacts: [], workspacePluginEnabled: true })
-        .mockResolvedValueOnce({
-          artifacts: [
-            {
-              id: "art-live-1",
-              title: "Architecture Flow",
-              kind: "mermaid",
-              content: "flowchart TD\nA-->B",
-              current_version: 1,
-              pinned: false,
-              origin: "auto",
-            },
-          ],
-          workspacePluginEnabled: true,
-        });
-      const createSpy = mockApi({
-        createArtifact: {
-          id: "art-live-1",
-          title: "Architecture Flow",
-          kind: "mermaid",
-          content: "flowchart TD\nA-->B",
-          current_version: 1,
-          pinned: false,
-          origin: "auto",
-        },
-      }).createArtifact;
-      mockApi({ workspaceListDir: { path: "", entries: [] } });
-
-      useStore.setState({
-        artifactOpen: true,
-        selectedArtifact: null,
-        artifacts: [],
-      });
-
-      renderWithStore(<ArtifactSplitPane />);
-      expect(await screen.findByText(/Open any code block or document/i)).toBeInTheDocument();
-
-      await act(async () => {
-        await useStore.getState().createArtifactFromCode(
-          "flowchart TD\nA-->B",
-          "mermaid",
-          "Architecture Flow",
-          { open: false, origin: "auto" },
-        );
-      });
-
-      expect(createSpy).toHaveBeenCalledTimes(1);
-      expect(await screen.findByTestId("artifact-row-art-live-1")).toHaveTextContent("Architecture Flow");
-      expect(screen.queryByText(/Open any code block or document/i)).toBeNull();
-
-      // Switching Files -> Artifacts triggers a clean background sync
-      fireEvent.click(screen.getByRole("tab", { name: /^Files$/i }));
-      fireEvent.click(screen.getByRole("tab", { name: /^Artifacts$/i }));
-      await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
-    });
-
-    it("Appendix C #8 & #30: renders inline HTML/Mermaid preview and opens ephemeral split-pane preview even without workspace plugin", async () => {
-      useStore.setState({
-        plugins: [],
-        contributions: null,
-        workspaceArtifactsEnabled: false,
-        artifactOpen: false,
-        selectedArtifact: null,
-        messages: [
-          { id: "u1", role: "user", text: "Show calculator" },
-          {
-            id: "a1",
-            role: "assistant",
-            text: "```html\n<!doctype html><html><body><h1>Calc</h1></body></html>\n```",
-            pending: false,
-          },
-        ],
-      });
-
-      renderWithStore(<>
-        <Chat />
-        <ArtifactSplitPane />
-      </>);
-
-      expect(screen.getByTestId("inline-html-iframe")).toBeInTheDocument();
-      const openBtns = screen.getAllByRole("button", { name: /Open as artifact/i });
-      expect(openBtns.length).toBeGreaterThan(0);
-
-      fireEvent.click(openBtns[0]);
-      expect(await screen.findByTestId("artifact-html-iframe")).toBeInTheDocument();
-      expect(useStore.getState().selectedArtifact?.id).toMatch(/^ephemeral-/);
-    });
-
-    it("Appendix C #10: keeps minimum chat width and overlays ArtifactSplitPane below lg breakpoint", () => {
-      useStore.setState({ artifactOpen: true, selectedArtifact: null });
-      const { container } = renderWithStore(<>
-        <Chat />
-        <ArtifactSplitPane />
-      </>);
-      const main = container.querySelector("main");
-      expect(main?.className).toContain("sm:min-w-[320px]");
-      const pane = screen.getByRole("region", { name: /Workspace/i });
-      expect(pane.className).toContain("lg:static");
-      expect(pane.className).not.toContain("sm:static");
-    });
-
+  describe("Appendix C #18, #31: Install, Tab Isolation", () => {
     it("Appendix C #18 (revised for audit G12): installPlugin never retries from source when the prebuilt release returns 404", async () => {
       localStorage.removeItem("mono_mock_api");
       const payloads: Array<Record<string, unknown>> = [];
@@ -1020,52 +873,10 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(useStore.getState().pluginsDirectoryOpen).toBe(false);
     });
 
-    it("ArtifactSplitPane supports Space type filters, Grid/List view toggle, and mobile touch Attach to prompt button", async () => {
-      mockApi({
-        listArtifactsState: {
-          artifacts: [
-            { id: "art-doc", title: "Notes.md", kind: "markdown", content: "# Doc", current_version: 1, pinned: false, origin: "manual" },
-            { id: "art-html", title: "Cube.html", kind: "html", content: "<html></html>", current_version: 1, pinned: false, origin: "auto" },
-          ],
-          workspacePluginEnabled: true,
-        },
-      });
-      useStore.setState({
-        artifactOpen: true,
-        selectedArtifact: null,
-        pendingArtifactRefs: [],
-        artifacts: [
-          { id: "art-doc", title: "Notes.md", kind: "markdown", content: "# Doc", current_version: 1, pinned: false, origin: "manual" },
-          { id: "art-html", title: "Cube.html", kind: "html", content: "<html></html>", current_version: 1, pinned: false, origin: "auto" },
-        ],
-      });
-
-      renderWithStore(<ArtifactSplitPane />);
-      const pane = await screen.findByTestId("workspace-artifacts-pane");
-      expect(within(pane).getByTestId("artifact-row-art-doc")).toBeInTheDocument();
-      expect(within(pane).getByTestId("artifact-row-art-html")).toBeInTheDocument();
-
-      // Type filter pill
-      fireEvent.click(within(pane).getByRole("button", { name: /^Docs$/i }));
-      expect(within(pane).getByTestId("artifact-row-art-doc")).toBeInTheDocument();
-      expect(within(pane).queryByTestId("artifact-row-art-html")).toBeNull();
-
-      // Back to All & toggle Grid view
-      fireEvent.click(within(pane).getByRole("button", { name: /^All$/i }));
-      const viewToggle = within(pane).getByTestId("space-view-toggle");
-      fireEvent.click(viewToggle);
-      expect(within(pane).getAllByTestId("artifact-collection")[0].className).toContain("grid-cols-1");
-
-      // Mobile touch alternative to drag-and-drop
-      fireEvent.click(within(pane).getByRole("button", { name: /Attach to prompt: Notes\.md/i }));
-      expect(useStore.getState().pendingArtifactRefs).toEqual([{ id: "art-doc", title: "Notes.md", kind: "markdown" }]);
-    });
-
     it("ChatCanvas hides redundant Chat | Work switcher, keeps panel picker, and starter prompts fill composer draft without auto-sending", async () => {
       const sendSpy = vi.fn().mockResolvedValue(undefined);
       useStore.setState({
         messages: [],
-        artifactOpen: false,
         sendMessage: sendSpy,
       });
 
@@ -1088,7 +899,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     it("Sidebar sorts each bot's sessions by priority (promise alert -> schedule -> pinned -> recent), clears fired alert on open, and persists pins", async () => {
       mockApi({
         listMessages: [],
-        listArtifacts: [],
         listJobs: [],
       });
       useStore.setState({
@@ -1269,19 +1079,17 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           ev.media(1, [{ kind: "document", filename: "deck.pptx", path: "out/deck.pptx", presentation: "artifact" }]),
         ]);
       });
-      useStore.setState({ messages: [], activePlace: "web:soul", activeSoulId: "soul", previewWorkspaceFile: null, artifactOpen: false });
+      useStore.setState({ messages: [], activePlace: "web:soul", activeSoulId: "soul" });
       const before = useStore.getState().workspaceMutationSeq;
       await useStore.getState().sendMessage("Build deck");
       expect(useStore.getState().workspaceMutationSeq).toBeGreaterThan(before);
       expect(useStore.getState().messages.at(-1)?.media?.[0]?.filename).toBe("deck.pptx");
-      expect(useStore.getState().previewWorkspaceFile).toBeNull();
 
       vi.spyOn(defaultApiClient, "listMessages").mockResolvedValueOnce([
         { id: "hist-1", role: "assistant", text: "Old deck", media: [{ kind: "document", filename: "old.pptx", path: "out/old.pptx", presentation: "artifact" }] },
       ]);
-      useStore.setState({ previewWorkspaceFile: null, artifactOpen: false, activePlace: "web:other" });
+      useStore.setState({ activePlace: "web:other" });
       await useStore.getState().selectSession("web:hist", "soul");
-      expect(useStore.getState().previewWorkspaceFile).toBeNull();
     });
 
     it("BUG-01: preserves full effort ladder (off..max) and hydrates composerEffort='max' from config without being blocked by auto-clamp", async () => {
@@ -1437,23 +1245,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(evaluateFormulaExpression("=MIN(B2:B4)", getCell)).toBe(10);
       expect(evaluateFormulaExpression("=MAX(B2:B4)", getCell)).toBe(30);
       expect(evaluateFormulaExpression("=B2*2 + B3", getCell)).toBe(40);
-    });
-
-    it("BUG-11: auto-refreshes WorkspaceFilesPanel when workspaceMutationSeq increments", async () => {
-      const listSpy = vi
-        .spyOn(defaultApiClient, "workspaceListDir")
-        .mockResolvedValueOnce({ path: "", entries: [] })
-        .mockResolvedValueOnce({ path: "", entries: [{ name: "out.mp3", path: "out.mp3", kind: "file", size_bytes: 512 }] });
-
-      useStore.setState({ workspaceMutationSeq: 0 });
-      renderWithStore(<WorkspaceFilesPanel workspacePluginId="plugin-workspace" />);
-      await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(1));
-
-      act(() => {
-        useStore.setState((s) => ({ workspaceMutationSeq: s.workspaceMutationSeq + 1 }));
-      });
-      expect(await screen.findByText("out.mp3")).toBeInTheDocument();
-      expect(listSpy).toHaveBeenCalledTimes(2);
     });
 
     it("BUG-17 & Retry: + New chat stays lazy draft until first send, and Retry on error preserves attachments", async () => {
@@ -1645,7 +1436,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       }).forkSession;
       mockApi({
         listMessages: [],
-        listArtifacts: [],
         listJobs: [],
       });
       const shareHandler = vi.fn().mockResolvedValue({ url: "https://mono.example/s/1" });
@@ -1746,153 +1536,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       }
     });
 
-    it("splits Artifacts into Saved (top) & Auto (below), supports Save promotion + in-place Edit, and fixes BUG-12 Workspace Save to Artifacts", async () => {
-      const savedArtifact = {
-        id: "art-saved",
-        title: "Spec.md",
-        kind: "markdown" as const,
-        content: "# Spec",
-        current_version: 1,
-        pinned: false,
-        origin: "saved" as const,
-      };
-      const autoArtifact = {
-        id: "art-auto",
-        title: "Scratch.html",
-        kind: "html" as const,
-        content: "<div>auto</div>",
-        current_version: 1,
-        pinned: false,
-        origin: "auto" as const,
-      };
-      const patchArtifactSpy = vi.spyOn(defaultApiClient, "patchArtifact").mockImplementation(async (id, patch) => ({
-        id,
-        title: "Scratch.html",
-        kind: "html",
-        content: "<div>auto</div>",
-        current_version: 1,
-        pinned: Boolean(patch.pinned),
-        origin: patch.origin ?? "saved",
-      }));
-      const updateArtifactSpy = vi.spyOn(defaultApiClient, "updateArtifact").mockImplementation(async (id, patch) => ({
-        id,
-        title: patch.title ?? (id === "art-auto" ? "Scratch.html" : "Spec.md"),
-        kind: id === "art-auto" ? "html" : "markdown",
-        content: patch.content ?? "# Updated Spec",
-        current_version: 2,
-        pinned: true,
-        origin: patch.origin ?? "saved",
-      }));
-      const createArtifactSpy = mockApi({
-        createArtifact: {
-          id: "art-ws-saved",
-          title: "report.md",
-          kind: "markdown",
-          content: "# Saved report",
-          current_version: 1,
-          pinned: true,
-          origin: "saved",
-        },
-      }).createArtifact;
-      mockApi({
-        listArtifactsState: {
-          artifacts: [autoArtifact, savedArtifact],
-          workspacePluginEnabled: true,
-        },
-      });
-
-      useStore.setState({
-        artifactOpen: true,
-        selectedArtifact: null,
-        artifacts: [autoArtifact, savedArtifact],
-      });
-
-      const paneMount = renderWithStore(<ArtifactSplitPane />);
-      const savedSection = await screen.findByTestId("artifacts-section-saved");
-      const autoSection = await screen.findByTestId("artifacts-section-auto");
-      expect(savedSection.compareDocumentPosition(autoSection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(within(savedSection).getByTestId("artifact-row-art-saved")).toBeInTheDocument();
-      const autoRow = within(autoSection).getByTestId("artifact-row-art-auto");
-      expect(autoRow).toBeInTheDocument();
-
-      // 1-click Save moves Auto artifact into Saved
-      fireEvent.click(within(autoRow).getByTestId("artifact-save-btn"));
-      await waitFor(() => expect(patchArtifactSpy).toHaveBeenCalledWith("art-auto", { origin: "saved" }));
-
-      // Open Spec.md and Edit content in place without duplicating
-      fireEvent.click(within(savedSection).getByText("Spec.md"));
-      fireEvent.click(await screen.findByTestId("artifact-edit-btn"));
-      const editor = screen.getByTestId("artifact-inline-editor");
-      fireEvent.change(within(editor).getByRole("textbox", { name: /Edit content/i }), { target: { value: "# Updated Spec" } });
-      fireEvent.click(within(editor).getByRole("button", { name: /^Save$/i }));
-      await waitFor(() => expect(updateArtifactSpy).toHaveBeenCalledWith("art-saved", { content: "# Updated Spec", origin: "saved" }));
-      expect(useStore.getState().artifacts).toHaveLength(2);
-      paneMount.unmount();
-
-      // BUG-12: WorkspaceFilesPanel Save to Artifacts + mobile attach button in header
-      mockApi({
-        workspaceListDir: {
-          path: "",
-          entries: [{ name: "report.md", path: "report.md", kind: "file", size_bytes: 12 }],
-        },
-        workspaceReadBinary: {
-          path: "report.md",
-          mime: "text/markdown",
-          content_base64: btoa("# Saved report"),
-          size_bytes: 12,
-        },
-      });
-
-      renderWithStore(<WorkspaceFilesPanel workspacePluginId="plugin-workspace" />);
-      fireEvent.click(await screen.findByText("report.md"));
-      const attachBtn = await screen.findByTestId("artifact-attach-to-chat");
-      expect(attachBtn).toBeInTheDocument();
-      fireEvent.click(screen.getByTestId("workspace-save-artifact-btn"));
-      await waitFor(() =>
-        expect(createArtifactSpy).toHaveBeenCalledWith(
-          expect.objectContaining({ title: "report.md", kind: "markdown", origin: "saved" }),
-        ),
-      );
-    });
-
-    it("supports resizable right panel divider with keyboard/double-click, localStorage persistence, and iframe pointer-events shield", () => {
-      Object.defineProperty(window, "innerWidth", { value: 1440, writable: true, configurable: true });
-      useStore.setState({
-        artifactOpen: true,
-        selectedArtifact: {
-          id: "art-html",
-          title: "Demo.html",
-          kind: "html",
-          content: "<p>Hi</p>",
-          current_version: 1,
-          origin: "saved",
-        },
-        artifacts: [
-          { id: "art-html", title: "Demo.html", kind: "html", content: "<p>Hi</p>", current_version: 1, origin: "saved" },
-        ],
-      });
-
-      renderWithStore(<ArtifactSplitPane />);
-      const paneSection = screen.getByRole("region", { name: /^Workspace$/i });
-      const sep = screen.getByTestId("artifact-panel-resizer");
-      expect(sep).toHaveAttribute("role", "separator");
-
-      const initialWidth = parseInt(paneSection.style.width, 10);
-      fireEvent.keyDown(sep, { key: "ArrowLeft" });
-      const widened = parseInt(paneSection.style.width, 10);
-      expect(widened).toBeGreaterThan(initialWidth);
-      expect(Number(localStorage.getItem("mono_right_panel_width"))).toBe(widened);
-
-      // Pointer drag enables pointer-events-none shield on preview container
-      fireEvent.pointerDown(sep, { clientX: 800, pointerId: 1 });
-      expect(screen.getByTestId("artifact-preview-container").className).toContain("pointer-events-none");
-      fireEvent.pointerUp(sep, { clientX: 800, pointerId: 1 });
-
-      // Double-click resets width
-      fireEvent.doubleClick(sep);
-      expect(parseInt(paneSection.style.width, 10)).not.toBe(widened);
-    });
-
     function setupBootstrapEventHarness(
       sessions: Array<{ place: string; soul_id: string; title: string; manual_title?: boolean; last_activity_ms: number }>,
     ) {
@@ -1908,17 +1551,18 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         listProviders: [],
         listModels: [],
         listPlugins: [],
-        listArtifactsState: { artifacts: [], workspacePluginEnabled: false },
         listPluginContributions: {
           sidebar_views: [],
           right_panels: [],
           status_bar: [],
           settings_sections: [],
+          chat_panels: [],
+          message_parts: [],
+          composer_actions: [],
           commands: [],
         },
         getActiveTurns: [],
         listMessages: [],
-        listArtifacts: [],
       });
       vi.spyOn(defaultApiClient, "subscribeEvents").mockImplementation((cb) => {
         emitGlobalEvent = cb;

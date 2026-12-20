@@ -1967,7 +1967,20 @@ function PluginsTab({
                 {(contributions?.settings_sections ?? []).filter((c) => c.plugin_id === p.id).map((c) => (
                   <div key={c.id} className="mt-2.5">
                     <p className="mb-1.5 text-xs font-semibold text-fg2">{c.title}</p>
-                    <PluginWebviewHost contribution={c} embedded />
+                    <PluginWebviewHost
+                      contribution={c}
+                      embedded
+                      onOpenPanel={(panelId) => {
+                        const all = [
+                          ...(contributions?.chat_panels ?? []),
+                          ...(contributions?.right_panels ?? []),
+                          ...(contributions?.sidebar_views ?? []),
+                        ];
+                        const match = all.find((x) => x.id === panelId || `${x.plugin_id}:${x.id}` === panelId);
+                        if (match) useStore.getState().setActivePluginPanel(match);
+                      }}
+                      onPreview={(preview) => useStore.getState().setPluginPreview(preview)}
+                    />
                   </div>
                 ))}
 

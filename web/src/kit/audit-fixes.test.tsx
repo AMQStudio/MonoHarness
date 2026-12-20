@@ -1,10 +1,10 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, normArtifact, normProvider, parseEnvelope } from "../api/client";
-import { ArtifactSplitPane } from "./ArtifactSplitPane";
+import { api, normProvider, parseEnvelope } from "../api/client";
 import { Chat } from "./ChatCanvas";
 import { Modal } from "./Modal";
+import { downloadPluginBlob } from "./PluginWebviewHost";
 import { QuickSearch } from "./QuickSearch";
 import { ScopedSettings } from "./ScopedSettings";
 import { useStore } from "../store";
@@ -37,9 +37,6 @@ beforeEach(() => {
     resolvedLocale: "en",
     localeSetting: "auto",
     composerModel: "",
-    artifacts: [],
-    selectedArtifact: null,
-    artifactOpen: false,
   });
   document.documentElement.classList.remove("dark");
 });
@@ -60,63 +57,28 @@ describe("registry provider normalization", () => {
   });
 });
 
-describe("artifact normalization (audit #5)", () => {
-  it("synthesizes version numbers and current_version from server payloads", () => {
-    const a = normArtifact({
-      id: "art-9",
-      title: "Page",
-      mime_type: "text/html",
-      content: "<p>v2</p>",
-      versions: [
-        { content: "<p>v1</p>", created_at_ms: 1000 },
-        { content: "<p>v2</p>", created_at_ms: 2000 },
-      ],
-    });
-    expect(a.current_version).toBe(2);
-    expect(a.kind).toBe("html");
-    expect(a.versions?.map((v) => v.version)).toEqual([1, 2]);
-    expect(a.versions?.[1]?.content).toBe("<p>v2</p>");
-  });
-
-  it("Revise switches selection to the returned v2 and renders it immediately", async () => {
-    const spy = mockApi({
-      addArtifactVersion: {
-        id: "art-1",
-        title: "Notes",
-        kind: "markdown",
-        content: "# Revised",
-        current_version: 2,
-        versions: [
-          { version: 1, content: "# Original" },
-          { version: 2, content: "# Revised" },
-        ],
-      },
-    }).addArtifactVersion;
-    try {
-      useStore.setState({
-        selectedArtifact: { id: "art-1", title: "Notes", kind: "markdown", content: "# Original", current_version: 1, versions: [{ version: 1, content: "# Original" }] },
-        artifacts: [],
-        artifactOpen: true,
-      });
-      renderWithStore(<ArtifactSplitPane />);
-      expect(await screen.findByText(/Original/)).toBeInTheDocument();
-      fireEvent.change(screen.getByLabelText(/Revise/i), { target: { value: "Make it revised" } });
-      fireEvent.click(screen.getByRole("button", { name: /^Revise$/i }));
-      await waitFor(() => expect(useStore.getState().selectedArtifact?.current_version).toBe(2));
-      expect(await screen.findByText(/Revised/)).toBeInTheDocument();
-      expect(screen.getByLabelText(/Version/i)).toHaveValue("2");
-    } finally {
-      spy.mockRestore();
-    }
-  });
-});
-
 describe("structured SSE errors (audit #4)", () => {
   it("keeps code, upstream_status and detail on the terminal status envelope and rejects non-v2 frames", () => {
     const error = { code: "upstream_502", message: "Upstream failed", upstream_status: 502, detail: "bad gateway from provider" };
     const env = { v: 2, turn_id: "t", seq: 3, ts: 1, ev: { type: "turn.status", status: "failed", error } };
     expect(parseEnvelope(env)).toEqual(env);
     expect(parseEnvelope({ type: "error", message: "legacy" })).toBeNull();
+  });
+
+  it("downloads plugin blobs from the host origin with an encoded handle", () => {
+    const clicked: string[] = [];
+    const spy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push(`${this.getAttribute("href")}|${this.download}`);
+    });
+    downloadPluginBlob("demo", "ws/owner/a b.txt", "a b.txt");
+    spy.mockRestore();
+    expect(clicked).toEqual(["/api/plugins/demo/blob/ws%2Fowner%2Fa%20b.txt|a b.txt"]);
+  });
+
+  it("keeps plugin message parts from the live stream", () => {
+    const part = { id: "p1", seq: 4, kind: "plugin_part", part_type: "plugin:demo/card", plugin_id: "demo", part_kind: "card", data: { title: "Report" } };
+    const env = { v: 2, turn_id: "t", seq: 4, ts: 1, ev: { type: "part.upsert", part } };
+    expect(parseEnvelope(env)).toEqual(env);
   });
 
   it("renders a Technical details disclosure in the inline error card", async () => {

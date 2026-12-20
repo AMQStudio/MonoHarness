@@ -1,11 +1,11 @@
 // Normalisers that turn raw gateway JSON into the typed shapes in ./types.
 import { humanizePluginName } from "../kit/PluginIcon";
-import { deriveMessageFields } from "../lib/turnParts";
+import { deriveMessageFields, foldTurn } from "../lib/turnParts";
 import { dedupeMediaItems, normalizeMediaPresentation } from "../lib/utils";
 import { arr, prefixApiUrl, rec, str, type Raw } from "./http";
 import type {
-  AliasModel, Approval, Artifact, ArtifactBundleFile, AttachmentInfo, CapabilityUiMeta, MediaDeliveryItem, ParkReason,
-  PluginConfigField, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul, TurnPart, TurnQuestionItem, TurnQuestionOption,
+  AliasModel, Approval, AttachmentInfo, CapabilityUiMeta, MediaDeliveryItem, ParkReason,
+  PluginConfigField, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul, TurnEnvelope, TurnPart, TurnQuestionItem, TurnQuestionOption,
   TurnStatus, UiMessage,
 } from "./types";
 
@@ -90,33 +90,38 @@ export function normScheduleJob(r: Raw): ScheduleJob {
     ...(r.due_at ? { due_at: str(r.due_at) } : {}),
   };
 }
+export function parseEnvelope(r: Raw): TurnEnvelope | null {
+  if (r.v !== 2 || typeof r.seq !== "number" || !r.ev || typeof r.ev !== "object") return null;
+  const ev = r.ev as Raw;
+  if (typeof ev.type !== "string") return null;
+  if (ev.type === "part.upsert") {
+    const part = normTurnPart(rec(ev.part));
+    return part ? ({ ...(r as unknown as TurnEnvelope), ev: { type: "part.upsert", part } }) : null;
+  }
+  if (ev.type === "resync") {
+    const parts = arr<Raw>(ev.parts).map(normTurnPart).filter((p): p is TurnPart => p !== null);
+    return { ...(r as unknown as TurnEnvelope), ev: { ...(ev as unknown as Extract<TurnEnvelope["ev"], { type: "resync" }>), parts } };
+  }
+  return r as unknown as TurnEnvelope;
+}
+
 export function normMessage(r: Raw): UiMessage {
-  const parts = Array.isArray(r.parts)
-    ? arr<Raw>(r.parts).map(normTurnPart).filter((part): part is TurnPart => part !== null)
-    : undefined;
+  const events = Array.isArray(r.events) ? arr<Raw>(r.events).map(parseEnvelope).filter((e): e is TurnEnvelope => e !== null) : undefined;
+  const parts = Array.isArray(r.parts) ? arr<Raw>(r.parts).map(normTurnPart).filter((p): p is TurnPart => p !== null) : undefined;
   const meta = rec(r.meta);
   const metaError = meta.error && typeof meta.error === "object" ? (meta.error as Raw) : undefined;
   const status = TURN_STATUSES.has(str(r.status)) ? (str(r.status) as TurnStatus) : undefined;
   const tsMs = parseTimestampMs(r.timestamp_ms);
-  const createdAt = r.created_at
-    ? str(r.created_at)
-    : tsMs !== undefined
-      ? new Date(tsMs).toISOString()
-      : undefined;
+  const createdAt = r.created_at ? str(r.created_at) : tsMs !== undefined ? new Date(tsMs).toISOString() : undefined;
   const mediaItems = dedupeMediaItems(arr<Raw>(r.media).map(normMediaItem));
-  const derived = parts && status
-    ? deriveMessageFields({
-        status,
-        ...(r.park_reason ? { reason: str(r.park_reason) as ParkReason } : {}),
-        parts,
-        last_seq: parts.reduce((m, p) => Math.max(m, p.seq), 0),
-      })
-    : undefined;
+  const folded = events?.length ? foldTurn(events) : parts && status ? { status, ...(r.park_reason ? { reason: str(r.park_reason) as ParkReason } : {}), parts, last_seq: parts.reduce((m, p) => Math.max(m, p.seq), 0) } : undefined;
+  const derived = folded ? deriveMessageFields(folded) : undefined;
   return {
     id: str(r.id ?? crypto.randomUUID?.() ?? "msg"),
     role: r.role === "assistant" ? "assistant" : "user",
     text: str(r.text ?? r.content ?? r.body),
     ...(r.turn_id ? { turn_id: str(r.turn_id) } : {}),
+    ...(events?.length ? { events } : {}),
     ...derived,
     attachments: arr<Raw>(r.attachments).map((a) => normAttachment(a)),
     ...(mediaItems.length ? { media: mediaItems } : {}),
@@ -190,7 +195,7 @@ export function normQuestionItem(r: Raw): TurnQuestionItem | null {
 }
 
 const PART_KINDS = new Set<string>([
-  "speech", "reasoning", "summary", "tool", "tasks", "job", "question", "approval", "artifact", "media", "retry", "notice", "metrics",
+  "speech", "reasoning", "summary", "tool", "tasks", "job", "question", "approval", "artifact", "media", "retry", "notice", "metrics", "plugin_part",
 ]);
 
 /** Validates the closed wire part shape; deep content is trusted from the typed server. */
@@ -216,74 +221,7 @@ export function normAttachment(r: Raw): AttachmentInfo {
     url: r.url ? prefixApiUrl(str(r.url)) : undefined,
   };
 }
-function kindFromMime(mime: unknown): string | undefined {
-  const m = typeof mime === "string" ? mime.toLowerCase() : "";
-  if (m.includes("html")) return "html";
-  if (m.includes("svg")) return "svg";
-  if (m.includes("markdown")) return "markdown";
-  if (m.includes("json")) return "json";
-  return m ? "code" : undefined;
-}
 
-export function normBundleFiles(raw: unknown): ArtifactBundleFile[] | undefined {
-  const items = arr<Raw>(raw);
-  if (!items.length) return undefined;
-  return items.map((f) => ({
-    path: str(f.path),
-    content: str(f.content),
-    mime: f.mime ? str(f.mime) : undefined,
-    encoding: f.encoding ? str(f.encoding) : undefined,
-  }));
-}
-
-export function normArtifact(r: Raw): Artifact {
-  let nextVersion = 0;
-  const versions = arr<Raw>(r.versions).map((v) => ({
-    version: (nextVersion += 1, Number(v.version ?? nextVersion)),
-    content: str(v.content),
-    created_at: v.created_at ? str(v.created_at) : v.created_at_ms != null ? new Date(Number(v.created_at_ms)).toISOString() : undefined,
-    bundle_kind: v.bundle_kind === "project" || v.bundle_kind === "single" ? (v.bundle_kind as "project" | "single") : undefined,
-    entry_file: v.entry_file ? str(v.entry_file) : undefined,
-    files: normBundleFiles(v.files),
-    workspace_dir: v.workspace_dir ? str(v.workspace_dir) : undefined,
-  }));
-  const updatedAtMs = parseTimestampMs(r.updated_at_ms) ?? parseTimestampMs(r.updated_at) ?? parseTimestampMs(r.created_at_ms) ?? parseTimestampMs(r.created_at);
-  const files = normBundleFiles(r.files);
-  const previewRaw = r.preview && typeof r.preview === "object" ? (r.preview as Raw) : null;
-  const bundleKind =
-    r.bundle_kind === "project" || r.bundle_kind === "single"
-      ? (r.bundle_kind as "project" | "single")
-      : files?.length || r.kind === "project"
-        ? "project"
-        : undefined;
-  return {
-    id: str(r.id),
-    title: str(r.title ?? "Artifact"),
-    kind: str(r.kind ?? r.type ?? kindFromMime(r.mime_type) ?? "markdown"),
-    content: str(r.content),
-    current_version: Number(r.current_version ?? versions.length ?? 1) || 1,
-    versions: versions.length ? versions : undefined,
-    bundle_kind: bundleKind,
-    entry_file: r.entry_file ? str(r.entry_file) : undefined,
-    files,
-    workspace_dir: r.workspace_dir ? str(r.workspace_dir) : undefined,
-    preview: previewRaw
-      ? {
-          previewable: typeof previewRaw.previewable === "boolean" ? previewRaw.previewable : undefined,
-          preview_kind: previewRaw.preview_kind ? str(previewRaw.preview_kind) : undefined,
-          entry_file: previewRaw.entry_file ? str(previewRaw.entry_file) : undefined,
-          entry_mime: previewRaw.entry_mime ? str(previewRaw.entry_mime) : undefined,
-          file_count: previewRaw.file_count != null ? Number(previewRaw.file_count) : undefined,
-        }
-      : undefined,
-    session_place: (r.session_place ?? r.place) ? str(r.session_place ?? r.place) : undefined,
-    created_at: r.created_at ? str(r.created_at) : r.created_at_ms != null ? new Date(Number(r.created_at_ms)).toISOString() : undefined,
-    updated_at: r.updated_at ? str(r.updated_at) : updatedAtMs !== undefined ? new Date(updatedAtMs).toISOString() : undefined,
-    ...(updatedAtMs !== undefined ? { updated_at_ms: updatedAtMs } : {}),
-    pinned: Boolean(r.pinned),
-    origin: r.origin === "saved" || r.origin === "manual" || r.origin === "auto" ? r.origin : undefined,
-  };
-}
 export function normAliasModel(m: Raw): AliasModel {
   return {
     alias: str(m.alias),

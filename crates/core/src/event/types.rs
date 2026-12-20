@@ -288,14 +288,14 @@ impl EventKind {
     #[must_use]
     pub const fn min_supported_version(self) -> u16 {
         let _ = self;
-        1
+        super::EVENT_FORMAT_VERSION
     }
 
-    /// Current format version for this kind (`v2` supports `v1 -> v2` upcasting).
+    /// Current format version for this kind (MessagePack framing; no legacy upcasting).
     #[must_use]
     pub const fn current_version(self) -> u16 {
         let _ = self;
-        2
+        super::EVENT_FORMAT_VERSION
     }
 
     /// Returns the current [`EventFormat`] descriptor for this kind.
@@ -403,25 +403,6 @@ pub enum DoorKind {
     Action,
 }
 
-impl DoorKind {
-    pub(super) const fn code(self) -> u8 {
-        match self {
-            Self::Inbound => 1,
-            Self::Context => 2,
-            Self::Action => 3,
-        }
-    }
-
-    pub(super) const fn from_code(code: u8) -> Option<Self> {
-        match code {
-            1 => Some(Self::Inbound),
-            2 => Some(Self::Context),
-            3 => Some(Self::Action),
-            _ => None,
-        }
-    }
-}
-
 /// Gate decision outcome recorded on [`EventKind::Decision`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -431,29 +412,6 @@ pub enum DecisionOutcome {
     Silent,
     DoorBlocked,
     Processed,
-}
-
-impl DecisionOutcome {
-    pub(super) const fn code(self) -> u8 {
-        match self {
-            Self::Go => 1,
-            Self::Note => 2,
-            Self::Silent => 3,
-            Self::DoorBlocked => 4,
-            Self::Processed => 5,
-        }
-    }
-
-    pub(super) const fn from_code(code: u8) -> Option<Self> {
-        match code {
-            1 => Some(Self::Go),
-            2 => Some(Self::Note),
-            3 => Some(Self::Silent),
-            4 => Some(Self::DoorBlocked),
-            5 => Some(Self::Processed),
-            _ => None,
-        }
-    }
 }
 
 /// Lifecycle state for expectations and `PendingApproval` transitions (`R-42`, `R-46`).
@@ -473,45 +431,6 @@ pub enum ExpectationLifecycleState {
     Answered,
     Reached,
     Expired,
-}
-
-impl ExpectationLifecycleState {
-    pub(crate) const fn code(self) -> u8 {
-        match self {
-            Self::Open => 1,
-            Self::PendingApproval => 2,
-            Self::Approved => 3,
-            Self::Rejected => 4,
-            Self::Kept => 5,
-            Self::KeptLate => 6,
-            Self::Renegotiated => 7,
-            Self::Released => 8,
-            Self::Failed => 9,
-            Self::Cancelled => 10,
-            Self::Answered => 11,
-            Self::Reached => 12,
-            Self::Expired => 13,
-        }
-    }
-
-    pub(crate) const fn from_code(code: u8) -> Option<Self> {
-        match code {
-            1 => Some(Self::Open),
-            2 => Some(Self::PendingApproval),
-            3 => Some(Self::Approved),
-            4 => Some(Self::Rejected),
-            5 => Some(Self::Kept),
-            6 => Some(Self::KeptLate),
-            7 => Some(Self::Renegotiated),
-            8 => Some(Self::Released),
-            9 => Some(Self::Failed),
-            10 => Some(Self::Cancelled),
-            11 => Some(Self::Answered),
-            12 => Some(Self::Reached),
-            13 => Some(Self::Expired),
-            _ => None,
-        }
-    }
 }
 
 /// Typed structured metadata attached to specific canonical [`EventKind`] records.
@@ -764,6 +683,10 @@ pub enum EventDetail {
         covered_event_ids: Vec<EventId>,
         produced_ids: Vec<EventId>,
         tokens_used: u64,
+        #[serde(default)]
+        episodes_processed: u64,
+        #[serde(default)]
+        cost_usd: f64,
         completed: bool,
     },
     DomainsUpdated {

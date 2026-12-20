@@ -6,7 +6,6 @@
 
 pub mod attachments;
 pub mod embed;
-pub mod info_gap_clf;
 pub mod model;
 pub mod parse;
 pub mod render;
@@ -18,16 +17,13 @@ pub use attachments::{
     ResolvedAttachment, default_mime_for_modality, resolve_authorized_attachment,
 };
 pub use embed::{
-    EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER,
-    EMBEDDING_GEMMA_300M_CTX_TOKENS, EMBEDDING_GEMMA_300M_DEFAULT_DIM, EMBEDDING_GEMMA_300M_VER,
-    ENV_ADAPTER_PYTHON, EmbedContent, EmbedError, EmbedInput, EmbedModality, Embedder,
-    EmbeddingGemma2Backend, EmbeddingGemma2Config, EmbeddingGemma2Embedder,
-    EmbeddingGemma300mConfig, EmbeddingGemma300mEmbedder, HashEmbedder, LocalEmbedSidecar,
-    NoneEmbedder, OpenAiEmbedConfig, OpenAiEmbedder, PartitionedSearchResult, ScriptedEmbedder,
-    TaskPrefix, check_partition_match, is_l2_normalized, l2_normalize, partitioned_cosine,
-    resolve_adapter_python, same_partition, search_asymmetric_q_to_d, search_partitioned,
+    EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER, ENV_ADAPTER_PYTHON,
+    EmbedContent, EmbedError, EmbedInput, EmbedModality, Embedder, EmbeddingGemma2Backend,
+    EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, LocalEmbedSidecar,
+    OpenAiEmbedConfig, OpenAiEmbedder, PartitionedSearchResult, TaskPrefix, check_partition_match,
+    is_l2_normalized, l2_normalize, partitioned_cosine, resolve_adapter_python, same_partition,
+    search_asymmetric_q_to_d, search_partitioned,
 };
-pub use info_gap_clf::{InfoGapClassifier, InfoGapError, InfoGapEvaluation};
 pub use model::{
     CallOutcome, DEFAULT_DISCOVERY_TIMEOUT, DEFAULT_OUTPUT_LIMIT_PARAM, DiscoveredModel,
     DiscoveryCache, ExtraHeaderValue, GenAiDialect, GenAiModelConfig, GenAiModelProvider,

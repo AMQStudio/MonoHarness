@@ -71,6 +71,9 @@ pub struct CoreConfig {
     pub recall_text_top_k: usize,
     /// Enables automatic retry recall on `need_recall`.
     pub auto_recall_enabled: bool,
+    /// Enables or disables automatic sleep consolidation (the sole user-facing switch).
+    #[serde(default = "default_sleep_enabled")]
+    pub sleep_enabled: bool,
     /// Minimum unconsolidated episodes before idle sleep consolidation triggers (`> 0`).
     pub sleep_min_episodes: usize,
     /// Base idle duration in ms before sleep consolidation triggers (`> 0`).
@@ -81,6 +84,10 @@ pub struct CoreConfig {
     pub self_guide_enabled: bool,
     /// Minimum certainty bar `[0.0, 0.99]` for thought reporting.
     pub certainty_bar: f64,
+}
+
+fn default_sleep_enabled() -> bool {
+    true
 }
 
 impl Default for CoreConfig {
@@ -100,6 +107,7 @@ impl Default for CoreConfig {
             recall_vector_top_k: 40,
             recall_text_top_k: 20,
             auto_recall_enabled: true,
+            sleep_enabled: true,
             sleep_min_episodes: 4,
             sleep_idle_ms: 300_000,
             vector_fade_threshold: -3.29,

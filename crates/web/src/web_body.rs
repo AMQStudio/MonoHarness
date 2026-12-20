@@ -60,6 +60,7 @@ fn speak_descriptor() -> CapabilityDescriptor {
             irreversible: false,
             pin_static_core: true,
             gateway_internal: false,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 10,
         capability_schema_hash: cap_schema_hash(b"monoharness.web.cap.v1|chat.speak|Speak"),
@@ -72,7 +73,7 @@ fn send_media_descriptor() -> CapabilityDescriptor {
         id: CapabilityId::new(SEND_MEDIA_CAPABILITY),
         description: "Deliver verified media files, documents, audio, video, or inline visual/HTML \
                       deliverables into an App Mono conversation place (web:*). \
-                      JSON payload: {\"attachments\":[{\"kind\":\"image|video|audio|voice|document|interactive_html|mermaid|svg\",\"path\"|\"blob_ref\"|\"content\":string,\"caption\"?:string,\"title\"?:string,\"presentation\"?:\"inline\"|\"artifact\"}]}"
+                      JSON payload: {\"attachments\":[{\"kind\":\"image|video|audio|voice|document|interactive_html|mermaid|svg\",\"path\"|\"blob_ref\"|\"content\":string,\"caption\"?:string,\"title\"?:string,\"presentation\"?:\"inline\"}]}"
             .to_owned(),
         places: vec![
             PlaceId::new(WEB_PLACE_ID),
@@ -84,6 +85,7 @@ fn send_media_descriptor() -> CapabilityDescriptor {
             irreversible: false,
             pin_static_core: true,
             gateway_internal: false,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 50,
         capability_schema_hash: cap_schema_hash(
@@ -260,7 +262,7 @@ async fn execute_web_send_media(
         );
     }
 
-    let soul_id = exec.places.iter().find_map(|p| {
+    let _soul_id = exec.places.iter().find_map(|p| {
         p.as_str()
             .strip_prefix("web:")
             .map(|r| r.split(':').next().unwrap_or(""))
@@ -318,25 +320,7 @@ async fn execute_web_send_media(
             .filter(|s| !s.is_empty());
         let (kind, default_mime) =
             infer_media_mime_and_kind(raw_path.or(explicit_filename), raw_kind, raw_mime);
-        let presentation = match obj
-            .get("presentation")
-            .and_then(Value::as_str)
-            .map(str::trim)
-        {
-            Some("inline") => "inline",
-            // The durable mechanism is named `artifact` (persisted in the
-            // Artifacts Saved list, editable/reopenable) — clean rename, no legacy
-            // `dedicated` values are accepted anymore.
-            Some("artifact") => "artifact",
-            _ if matches!(
-                kind,
-                "mermaid" | "svg" | "interactive_html" | "image" | "audio" | "voice" | "video"
-            ) =>
-            {
-                "inline"
-            }
-            _ => "artifact",
-        };
+        let presentation = "inline";
 
         if let Some(content_str) = raw_content {
             let fname = explicit_filename
@@ -367,131 +351,16 @@ async fn execute_web_send_media(
         }
 
         if let Some(path) = raw_path {
-            let exported = match owner
-                .handle()
-                .router()
-                .invoke_capability(
-                    "workspace.export_blob",
-                    json!({ "path": path, "mime": default_mime }),
-                    exec.audience.clone(),
-                    soul_id.as_deref(),
-                )
-                .await
-            {
-                Ok(Some(r)) if r.outcome == ReceiptOutcome::Done => r
-                    .detail
-                    .as_deref()
-                    .and_then(|d| serde_json::from_str::<Value>(d).ok())
-                    .unwrap_or(Value::Null),
-                Ok(Some(r)) => {
-                    let detail_msg = r
-                        .detail
-                        .unwrap_or_else(|| format!("workspace file unavailable: {path}"));
-                    return (
-                        ReceiptOutcome::Refused,
-                        Some("ERR_MEDIA_NOT_FOUND".to_owned()),
-                        json!({
-                            "code": "ERR_MEDIA_NOT_FOUND",
-                            "path": path,
-                            "message": detail_msg,
-                        })
-                        .to_string(),
-                    );
-                }
-                Ok(None) | Err(_) => {
-                    return (
-                        ReceiptOutcome::Refused,
-                        Some("ERR_MEDIA_NOT_FOUND".to_owned()),
-                        json!({
-                            "code": "ERR_MEDIA_NOT_FOUND",
-                            "path": path,
-                            "message": format!("workspace capability unavailable to verify '{path}'"),
-                        })
-                        .to_string(),
-                    );
-                }
-            };
-            let Some(blob_ref) = exported.get("blob_ref").and_then(Value::as_str) else {
-                return (
-                    ReceiptOutcome::Refused,
-                    Some("ERR_MEDIA_NOT_FOUND".to_owned()),
-                    json!({
-                        "code": "ERR_MEDIA_NOT_FOUND",
-                        "path": path,
-                        "message": format!("missing blob_ref from workspace export for '{path}'"),
-                    })
-                    .to_string(),
-                );
-            };
-            let fname = explicit_filename
-                .or_else(|| exported.get("filename").and_then(Value::as_str))
-                .unwrap_or_else(|| path.rsplit('/').next().unwrap_or("file"))
-                .to_owned();
-            let mime = exported
-                .get("mime")
-                .and_then(Value::as_str)
-                .unwrap_or(&default_mime)
-                .to_owned();
-            let size_bytes = exported
-                .get("size_bytes")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let slot = modality_for_media(kind, &mime);
-
-            let (handle_id, url) = if let Some(store_arc) = attachments {
-                let mut store = store_arc.lock().unwrap_or_else(|e| e.into_inner());
-                match store.promote_staged_blob_named(
-                    blob_ref,
-                    "web",
-                    &actor,
-                    None,
-                    slot,
-                    now,
-                    Some(&fname),
-                    Some(&mime),
-                ) {
-                    Ok(h) => {
-                        let u = format!("/api/attachments/{}", encode_handle_for_url(&h.handle_id));
-                        (Some(h.handle_id), Some(u))
-                    }
-                    Err(err) => {
-                        return (
-                            ReceiptOutcome::Refused,
-                            Some("ERR_MEDIA_CUSTODY_FAILED".to_owned()),
-                            json!({
-                                "code": "ERR_MEDIA_CUSTODY_FAILED",
-                                "message": err.to_string(),
-                            })
-                            .to_string(),
-                        );
-                    }
-                }
-            } else {
-                (Some(blob_ref.to_owned()), None)
-            };
-
-            let mut item = json!({
-                "kind": kind,
-                "path": exported.get("path").and_then(Value::as_str).unwrap_or(path),
-                "filename": fname,
-                "mime_type": mime,
-                "size_bytes": size_bytes,
-                "presentation": presentation,
-            });
-            if let Some(h) = handle_id {
-                item["handle"] = json!(h);
-            }
-            if let Some(u) = url {
-                item["url"] = json!(u);
-            }
-            if let Some(ref c) = caption {
-                item["caption"] = json!(c);
-            }
-            if let Some(ref t) = title {
-                item["title"] = json!(t);
-            }
-            verified_items.push(item);
-            continue;
+            return (
+                ReceiptOutcome::Refused,
+                Some("ERR_MEDIA_NOT_FOUND".to_owned()),
+                json!({
+                    "code": "ERR_MEDIA_NOT_FOUND",
+                    "path": path,
+                    "message": format!("media item '{path}' must provide a staged blob_ref"),
+                })
+                .to_string(),
+            );
         }
 
         if let Some(bref) = raw_blob {

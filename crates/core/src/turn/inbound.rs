@@ -24,7 +24,6 @@ use super::sleep_and_beliefs::flush_recalibration_if_pending;
 
 const DEFAULT_SILENCE_SAMPLE_RATE: f64 = 0.20;
 const DEFAULT_PATIENCE_MS: u64 = 2_000;
-const DEFAULT_RESPONSE_EXPIRY_QUANTILE: f64 = 0.90;
 
 pub(super) fn handle_percept_input<S: Store>(
     core: &mut Core<S>,
@@ -162,7 +161,7 @@ pub(super) fn handle_percept_input<S: Store>(
     // and check agency (`self_caused`), response predictions, judged silence, and free-text conditions.
     let mut extra_classify_effects: Vec<Effect> = Vec::new();
     let mut matched_resp_id: Option<EventId> = None;
-    let mut content_miss_event_id: Option<EventId> = None;
+    let content_miss_event_id: Option<EventId> = None;
     if !blocked {
         // Agency check (R-09, R-36): self-caused match suppresses appraisal and reasoning.
         if let Some(eff_id) = core
@@ -426,79 +425,28 @@ pub(super) fn handle_percept_input<S: Store>(
         append_and_apply(core, withheld_rec)?;
     }
 
-    // Now finalize any matched Response prediction (evaluating R-18 content miss).
+    // Finalize any matched Response prediction directly as Answered.
     if let Some(resp_id) = matched_resp_id {
-        let miss_opt = core.state_mut().expectation_book.evaluate_response_content(
-            resp_id,
+        let ans_rec = EventRecord::derived_from(
             &stored,
-            &percept.embeddings,
+            EventKind::ExpectationChanged,
+            now,
+            ActorId::new("core"),
+            stored.place.clone(),
+            stored.audience.clone(),
+            None,
+            NumericFeatures::default(),
+            OpaquePayload::default(),
+            Vec::new(),
+            Some(EventDetail::ExpectationTransition {
+                expectation_id: resp_id,
+                action_id: None,
+                h_act: None,
+                from_state: Some(ExpectationLifecycleState::Open),
+                to_state: ExpectationLifecycleState::Answered,
+            }),
         );
-        if let Some(miss) = miss_opt {
-            let miss_rec = EventRecord::derived_from(
-                &stored,
-                EventKind::ExpectationChanged,
-                now,
-                ActorId::new("core"),
-                stored.place.clone(),
-                stored.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::default(),
-                Vec::new(),
-                Some(EventDetail::ContentMiss {
-                    expectation_id: resp_id,
-                    reply_event_id: stored.id,
-                    who: miss.who,
-                    timing_delta_ms: miss.timing_delta_ms,
-                    distance: miss.distance,
-                    usual_distance: miss.usual_distance,
-                    z_score: miss.z_score,
-                }),
-            );
-            let stored_miss = append_and_apply(core, miss_rec)?;
-            content_miss_event_id = Some(stored_miss.id);
-            let fail_rec = EventRecord::derived_from(
-                &stored,
-                EventKind::ExpectationChanged,
-                now,
-                ActorId::new("core"),
-                stored.place.clone(),
-                stored.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::default(),
-                Vec::new(),
-                Some(EventDetail::ExpectationTransition {
-                    expectation_id: resp_id,
-                    action_id: None,
-                    h_act: None,
-                    from_state: Some(ExpectationLifecycleState::Open),
-                    to_state: ExpectationLifecycleState::Failed,
-                }),
-            );
-            append_and_apply(core, fail_rec)?;
-        } else {
-            let ans_rec = EventRecord::derived_from(
-                &stored,
-                EventKind::ExpectationChanged,
-                now,
-                ActorId::new("core"),
-                stored.place.clone(),
-                stored.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::default(),
-                Vec::new(),
-                Some(EventDetail::ExpectationTransition {
-                    expectation_id: resp_id,
-                    action_id: None,
-                    h_act: None,
-                    from_state: Some(ExpectationLifecycleState::Open),
-                    to_state: ExpectationLifecycleState::Answered,
-                }),
-            );
-            append_and_apply(core, ans_rec)?;
-        }
+        append_and_apply(core, ans_rec)?;
     }
 
     if let Some(gate) = gate_outcome {
@@ -529,16 +477,7 @@ pub(super) fn handle_percept_input<S: Store>(
                     .channel
                     .clone()
                     .unwrap_or_else(|| ChannelId::new(percept.actor.as_str()));
-                let silence_window_ms = core
-                    .state()
-                    .expectation_book
-                    .response_latency
-                    .estimate_window_ms(
-                        &stored.place,
-                        &medium,
-                        DEFAULT_PATIENCE_MS,
-                        DEFAULT_RESPONSE_EXPIRY_QUANTILE,
-                    );
+                let silence_window_ms = DEFAULT_PATIENCE_MS;
                 let silence_open = EventRecord::derived_from(
                     &stored,
                     EventKind::ExpectationOpened,
@@ -808,7 +747,7 @@ pub(super) fn handle_actor_facts_input<S: Store>(
         if actor_facts.trusted_origin {
             Taint::Trusted
         } else {
-            Taint::Provisional
+            Taint::Untrusted
         },
         NumericFeatures::default(),
         OpaquePayload::from_bytes(encode_actor_facts_from_msg(&actor_facts)),
@@ -934,7 +873,7 @@ fn process_judged_silences_on_percept<S: Store>(
             && stored.id != exp.target_event_id
             && !spec.awaiting_reask_classify
         {
-            let lo = core.state().expectation_book.wake_gate.wake_gate_lo;
+            let lo = crate::expectations::DEFAULT_WAKE_GATE_LO;
             let similar = max_matching_cosine(&percept.embeddings, &exp.condition_embeddings)
                 .is_some_and(|s| s >= lo);
             if similar {
@@ -993,8 +932,7 @@ fn process_free_text_conditions_on_percept<S: Store>(
         return Ok(());
     }
 
-    let lo = core.state().expectation_book.wake_gate.wake_gate_lo;
-    let hi = core.state().expectation_book.wake_gate.wake_gate_hi;
+    let lo = crate::expectations::DEFAULT_WAKE_GATE_LO;
 
     let candidates: Vec<ExpectationRecord> = core
         .state()
@@ -1023,30 +961,6 @@ fn process_free_text_conditions_on_percept<S: Store>(
         };
         if sim < lo {
             continue;
-        }
-        if exp.kind != ExpectKind::Goal && hi.is_some_and(|h| sim >= h) {
-            // Adopted upper band skips classification; transition condition expectation to Kept.
-            let tr = EventRecord::derived_from(
-                stored,
-                EventKind::ExpectationChanged,
-                now,
-                ActorId::new("core"),
-                stored.place.clone(),
-                exp.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::default(),
-                Vec::new(),
-                Some(EventDetail::ExpectationTransition {
-                    expectation_id: exp.expectation_id,
-                    action_id: None,
-                    h_act: None,
-                    from_state: Some(exp.state),
-                    to_state: ExpectationLifecycleState::Kept,
-                }),
-            );
-            append_and_apply(core, tr)?;
-            return Ok(());
         }
 
         match build_classify_plan(core, stored, &exp, now, vec![exp.expectation_id, stored.id]) {

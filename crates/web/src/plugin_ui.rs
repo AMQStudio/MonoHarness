@@ -38,9 +38,12 @@ const PLUGIN_UI_CSP: &str =
 
 /// Contribution surfaces a user can hide/show independently (hide ≠ disable:
 /// the plugin's tools keep running; only its menus disappear).
-const UI_SURFACES: [&str; 5] = [
+const UI_SURFACES: [&str; 8] = [
     "sidebar_views",
     "right_panels",
+    "chat_panels",
+    "message_parts",
+    "composer_actions",
     "status_bar",
     "settings_sections",
     "commands",
@@ -366,6 +369,9 @@ pub async fn contributions_handler(
             "plugin_name": plugin_name,
             "sidebar_views": c.sidebar_views,
             "right_panels": c.right_panels,
+            "chat_panels": c.chat_panels,
+            "message_parts": c.message_parts,
+            "composer_actions": c.composer_actions,
             "status_bar": c.status_bar,
             "settings_sections": c.settings_sections,
             "commands": c.commands,
@@ -581,7 +587,11 @@ pub async fn ui_invoke_handler(
     {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     }
-    if plugin_known(&state, &plugin_id).is_none() {
+    if let Some(info) = state.owner.supervisor().info(&plugin_id) {
+        if !info.enabled || !matches!(info.state, monoharness_gateway::PluginState::Running) {
+            return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
+        }
+    } else if plugin_known(&state, &plugin_id).is_none() {
         return err_json(StatusCode::NOT_FOUND, "plugin_not_found");
     }
     // The capability must be declared by the plugin's [ui] commands or
@@ -742,6 +752,149 @@ pub async fn ui_invoke_handler(
     }
 }
 
+/// Parses an HTTP `Range: bytes=start-end` header into an inclusive `(start, end)` pair.
+#[must_use]
+pub fn parse_byte_range(header_val: &str, total: usize) -> Option<(usize, usize)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = header_val.trim().strip_prefix("bytes=")?;
+    let (start_s, end_s) = spec.split_once('-')?;
+    let (start_s, end_s) = (start_s.trim(), end_s.trim());
+    if start_s.is_empty() {
+        let suffix: usize = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        return Some((total.saturating_sub(suffix), total - 1));
+    }
+    let start: usize = start_s.parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end = if end_s.is_empty() {
+        total - 1
+    } else {
+        end_s.parse::<usize>().ok()?.min(total - 1)
+    };
+    (start <= end).then_some((start, end))
+}
+
+/// Validates a decoded plugin blob handle per Contract 3: non-empty, <= 512
+/// bytes, no NUL/control characters, no `\`, and no `..` path segment.
+#[must_use]
+pub fn validate_blob_handle(handle: &str) -> bool {
+    !handle.is_empty()
+        && handle.len() <= 512
+        && !handle.chars().any(char::is_control)
+        && !handle.contains('\\')
+        && !handle.split('/').any(|seg| seg == "..")
+}
+
+/// `GET /api/plugins/{id}/blob/{handle}`: serves a blob belonging to plugin `id`
+/// via Waist-2 `blob/get` with HTTP Range (`206 Partial Content`) support. Fails
+/// closed with `503` (`plugin_unavailable`) when the plugin is not running.
+pub async fn plugin_blob_handler(
+    State(state): State<AppState>,
+    AxumPath((plugin_id, handle)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if !valid_plugin_id(&plugin_id) {
+        return err_json(StatusCode::BAD_REQUEST, "invalid_plugin_id");
+    }
+    if !validate_blob_handle(&handle) {
+        return err_json(StatusCode::BAD_REQUEST, "invalid_blob_handle");
+    }
+    let Some(info) = state.owner.supervisor().info(&plugin_id) else {
+        return err_json(StatusCode::NOT_FOUND, "plugin_not_found");
+    };
+    if !info.enabled || !matches!(info.state, monoharness_gateway::PluginState::Running) {
+        return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
+    }
+    let body_id = info
+        .body_id
+        .as_deref()
+        .map(BodyId::new)
+        .unwrap_or_else(|| BodyId::new(&plugin_id));
+    let val = match state
+        .owner
+        .handle()
+        .router()
+        .get_body_blob(&body_id, &handle)
+        .await
+    {
+        Ok(v) => v,
+        Err(monoharness_gateway::BodyRpcError::Disconnected) => {
+            return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
+        }
+        Err(monoharness_gateway::BodyRpcError::Protocol(err)) => {
+            let lower = err.message.to_ascii_lowercase();
+            if err.code == -32001 || lower.contains("not found") || lower.contains("blob_not_found")
+            {
+                return err_json(StatusCode::NOT_FOUND, "blob_not_found");
+            }
+            if lower.contains("invalid") && lower.contains("handle") {
+                return err_json(StatusCode::BAD_REQUEST, "invalid_blob_handle");
+            }
+            return err_json(StatusCode::BAD_GATEWAY, "blob_fetch_failed");
+        }
+        Err(_) => return err_json(StatusCode::BAD_GATEWAY, "blob_fetch_failed"),
+    };
+    let blob_res: monoharness_protocol::BlobGetResult = match serde_json::from_value(val.clone()) {
+        Ok(r) => r,
+        Err(_) => return err_json(StatusCode::BAD_GATEWAY, "blob_fetch_failed"),
+    };
+    let data = blob_res.bytes.map(|p| p.0).unwrap_or_default();
+    let mime = val
+        .get("mime")
+        .or_else(|| val.get("content_type"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| "application/octet-stream".to_owned());
+    let total = data.len();
+    let range_hdr = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok());
+    let (status, slice, content_range) = if let Some(rh) = range_hdr {
+        match parse_byte_range(rh, total) {
+            Some((start, end)) => (
+                StatusCode::PARTIAL_CONTENT,
+                &data[start..=end],
+                Some(format!("bytes {start}-{end}/{total}")),
+            ),
+            None => {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(
+                        axum::http::header::CONTENT_RANGE,
+                        format!("bytes */{total}"),
+                    )
+                    .body(axum::body::Body::empty())
+                    .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response());
+            }
+        }
+    } else {
+        (StatusCode::OK, data.as_slice(), None)
+    };
+    let mut builder = Response::builder()
+        .status(status)
+        .header(axum::http::header::CONTENT_TYPE, &mime)
+        .header(axum::http::header::ACCEPT_RANGES, "bytes")
+        .header(axum::http::header::CONTENT_LENGTH, slice.len().to_string())
+        .header("x-content-type-options", "nosniff");
+    if let Some(cr) = content_range {
+        builder = builder.header(axum::http::header::CONTENT_RANGE, cr);
+    }
+    if !mime.eq_ignore_ascii_case("application/pdf") {
+        builder = builder.header(axum::http::header::CONTENT_SECURITY_POLICY, "sandbox");
+    }
+    builder
+        .body(axum::body::Body::from(slice.to_vec()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
 /// Canonical plugin UI root for `plugin_id` (diagnostic helper).
 #[must_use]
 pub fn canonical_ui_root(state: &AppState, plugin_id: &str) -> Option<PathBuf> {
@@ -785,5 +938,15 @@ mod tests {
             "{grouped}"
         );
         assert_eq!(grouped["commands"], json!([]), "{grouped}");
+    }
+
+    #[test]
+    fn parse_byte_range_handles_standard_suffix_and_invalid() {
+        assert_eq!(parse_byte_range("bytes=0-1023", 2048), Some((0, 1023)));
+        assert_eq!(parse_byte_range("bytes=100-", 200), Some((100, 199)));
+        assert_eq!(parse_byte_range("bytes=-50", 200), Some((150, 199)));
+        assert_eq!(parse_byte_range("bytes=0-9999", 500), Some((0, 499)));
+        assert_eq!(parse_byte_range("bytes=500-600", 500), None);
+        assert_eq!(parse_byte_range("bytes=0-10", 0), None);
     }
 }

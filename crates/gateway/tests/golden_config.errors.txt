@@ -123,8 +123,8 @@ invalid type: string "yes", expected a boolean
 Parse { path: "monoharness.toml", detail: "TOML parse error at line 3, column 16\n  |\n3 | budget_guard = \"yes\"\n  |                ^^^^^\ninvalid type: string \"yes\", expected a boolean\n" }
 
 ## bad_embed_backend
-config key 'embed.backend' value 'magic' is invalid (expected 'none', 'hash', 'embeddinggemma2_http', 'embeddinggemma2_stdio', 'embeddinggemma2_remote', or 'openai_compatible')
-InvalidValue { key: "embed.backend", value: "magic", expected: "'none', 'hash', 'embeddinggemma2_http', 'embeddinggemma2_stdio', 'embeddinggemma2_remote', or 'openai_compatible'" }
+config key 'embed.backend' value 'magic' is invalid (expected 'hash', 'embeddinggemma2_http', 'embeddinggemma2_stdio', 'embeddinggemma2_remote', or 'openai_compatible')
+InvalidValue { key: "embed.backend", value: "magic", expected: "'hash', 'embeddinggemma2_http', 'embeddinggemma2_stdio', 'embeddinggemma2_remote', or 'openai_compatible'" }
 
 ## embed_dim_zero
 config key 'embed.dim_d' value 0 is out of valid range 1..=8192

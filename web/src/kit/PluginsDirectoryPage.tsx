@@ -2,7 +2,7 @@ import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Copy, Eye, MoreHorizontal,
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { DICTS } from "../i18n";
-import type { CustomSkill, LearnedSkill, MarketplaceEntry, PluginInfo } from "../api/types";
+import type { CustomSkill, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginInfo } from "../api/types";
 import { useStore, type DeploymentMode } from "../store";
 import { cn } from "../lib/utils";
 import { Modal } from "./Modal";
@@ -63,7 +63,8 @@ export function PluginsDirectoryPage({
   const isManagedMode = (deploymentMode ?? storeDeploymentMode) === "managed";
   const titleId = useId();
 
-  const [activeTab, setActiveTab] = useState<"plugins" | "skills">("plugins");
+  const [activeTab, setActiveTab] = useState<"plugins" | "mcp" | "skills">("plugins");
+  const [mcpServers, setMcpServers] = useState<McpServerInfo[]>([]);
   const [query, setQuery] = useState("");
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [customRepo, setCustomRepo] = useState("");
@@ -92,11 +93,19 @@ export function PluginsDirectoryPage({
     } catch { /* ignore */ }
   }, [api, activeSoulId]);
 
+  const loadMcpServers = useCallback(async () => {
+    if (typeof api.listMcpServers !== "function") return;
+    try {
+      setMcpServers(await api.listMcpServers());
+    } catch { /* ignore */ }
+  }, [api]);
+
   useEffect(() => {
     if (!open) return;
     void loadPlugins(activeSoulId ?? undefined);
     void loadSkillsState();
-  }, [open, activeSoulId, loadPlugins, loadSkillsState]);
+    void loadMcpServers();
+  }, [open, activeSoulId, loadPlugins, loadSkillsState, loadMcpServers]);
 
   useEffect(() => {
     if (!open) return;
@@ -386,6 +395,18 @@ export function PluginsDirectoryPage({
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === "mcp"}
+            onClick={() => setActiveTab("mcp")}
+            className={cn(
+              "rounded-full px-3 py-1 text-xs font-medium transition-colors",
+              activeTab === "mcp" ? "bg-surface text-fg shadow-xs" : "text-mutedfg hover:text-fg",
+            )}
+          >
+            MCP Servers
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === "skills"}
             onClick={() => setActiveTab("skills")}
             className={cn(
@@ -488,7 +509,49 @@ export function PluginsDirectoryPage({
 
       <div className="thin-scroll flex-1 overflow-y-auto px-4 py-6 sm:px-6">
         <div className="mx-auto max-w-4xl">
-          {activeTab === "plugins" ? (
+          {activeTab === "mcp" ? (
+            <div data-testid="mcp-servers-tab" className="space-y-3">
+              {mcpServers.filter((srv) => {
+                const q = query.trim().toLowerCase();
+                return !q || srv.id.toLowerCase().includes(q) || (srv.command ?? "").toLowerCase().includes(q) || (srv.url ?? "").toLowerCase().includes(q);
+              }).length === 0 ? (
+                <p className="py-12 text-center text-sm text-mutedfg">
+                  No MCP servers configured. Add <code className="font-mono text-xs">[mcp_servers.&lt;id&gt;]</code> entries in <code className="font-mono text-xs">monoharness.toml</code>.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {mcpServers
+                    .filter((srv) => {
+                      const q = query.trim().toLowerCase();
+                      return !q || srv.id.toLowerCase().includes(q) || (srv.command ?? "").toLowerCase().includes(q) || (srv.url ?? "").toLowerCase().includes(q);
+                    })
+                    .map((srv) => (
+                      <div
+                        key={srv.id}
+                        data-testid={`mcp-server-card-${srv.id}`}
+                        className="flex flex-col gap-1.5 rounded-xl border border-border bg-surface p-3.5"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className={cn("size-2 shrink-0 rounded-full", srv.enabled ? "bg-ok" : "bg-silver")} />
+                          <span className="truncate text-sm font-semibold text-fg">{srv.id}</span>
+                          <span className="ml-auto rounded-full border border-border bg-surface2 px-2 py-0.5 font-mono text-[10px] text-fg2">
+                            {srv.transport}
+                          </span>
+                        </div>
+                        <p className="truncate font-mono text-xs text-mutedfg">
+                          {srv.transport === "streamable_http" ? srv.url : [srv.command, ...srv.args].filter(Boolean).join(" ")}
+                        </p>
+                        {srv.assistant_scope ? (
+                          <span className="w-fit rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] text-fg2">
+                            scope: {srv.assistant_scope}
+                          </span>
+                        ) : null}
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+          ) : activeTab === "plugins" ? (
             items.length === 0 ? (
               <p className="py-12 text-center text-sm text-mutedfg">{t.noResults}</p>
             ) : (

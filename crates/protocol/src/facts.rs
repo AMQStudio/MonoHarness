@@ -103,15 +103,13 @@ impl From<ActorId> for OriginActor {
     }
 }
 
-/// Monotonic minimum-trust provenance taint label (`Untrusted < Provisional < Trusted`).
+/// Monotonic minimum-trust provenance taint label (`Untrusted < Trusted`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Taint {
     /// Lowest trust: external/unverified source or derived from one.
     Untrusted,
-    /// Intermediate trust: corroborated or provisional.
-    Provisional,
     /// Highest trust: verified trusted origin.
     Trusted,
 }
@@ -373,6 +371,18 @@ impl ActionCanonicalInput {
     }
 }
 
+/// Capability classification metadata declared in `[contributes.capabilities.<id>]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityKind {
+    #[default]
+    Read,
+    Write,
+    Exec,
+    Network,
+}
+
 /// Capability behavioral flags declared by a body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -386,6 +396,12 @@ pub struct CapabilityFlags {
     /// Gateway-internal primitive (e.g. out-of-band approval prompts) that Core/Valve must never disclose to the model.
     #[serde(default)]
     pub gateway_internal: bool,
+    /// Behavioral kind declared by the plugin (`read`/`write`/`exec`/`network`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<CapabilityKind>,
+    /// Hint that long outputs from this capability should be spilled into a readable receipt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spill: bool,
 }
 
 /// Optional expected physical/sensor effect declared for a capability (`R-09`).

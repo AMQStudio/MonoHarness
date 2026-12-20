@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::test_embedders::{NoneEmbedder, ScriptedEmbedder};
 use monoharness_core::CoreConfig;
 use monoharness_lab::benchmark::{BenchmarkSuiteReport, standard_benchmark_registry};
 use monoharness_lab::datasets::{
@@ -26,8 +27,7 @@ use monoharness_lab::datasets::{
 };
 use monoharness_lab::pareto::ScorecardStatus;
 use monoharness_lab::reason_seam::embed::{
-    EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, NoneEmbedder, ScriptedEmbedder,
-    TaskPrefix,
+    EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, TaskPrefix,
 };
 use monoharness_lab::reason_seam::model::{ModelProvider, ScriptedModelProvider, ScriptedReply};
 use monoharness_lab::{run_benchmark_suite_with_options, sha256_hex};

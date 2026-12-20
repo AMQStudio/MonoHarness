@@ -1,13 +1,12 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Chat, extractReferencedWorkspaceAssets, friendlyUsageWindowMessage } from "./ChatCanvas";
-import { defaultApiClient } from "./client";
+import { Chat, friendlyUsageWindowMessage } from "./ChatCanvas";
 import { DICTS } from "../i18n";
 import { extractUsageResetLabel, isArtifactPresentation, isKnownEffort, mediaPreviewPath, normalizeMediaPresentation } from "../lib/utils";
 import { selectIsPlaceStreaming, useStore } from "../store";
 import { completedTurn, ev, frames, streamOf } from "../test-utils/turnFrames";
 import { setMonoApiClient, type MonoApiClient } from "./client";
-import type { AttachmentInfo, ToolCallInfo, TurnEnvelope, UiMessage } from "../api/types";
+import type { AttachmentInfo, TurnEnvelope, UiMessage } from "../api/types";
 import { renderWithStore, chatStoreState } from "../test-utils/render";
 
 type AnyEvent = TurnEnvelope;
@@ -33,14 +32,6 @@ function installFakeClient(extra: Record<string, unknown> = {}) {
     listSessions: async () => [],
     listMessages: async () => [],
     getConfig: async () => ({}),
-    createArtifact: async (body: { title: string; kind: string; content: string; origin?: string }) => ({
-      id: "art-fake-1",
-      title: body.title,
-      kind: body.kind,
-      content: body.content,
-      current_version: 1,
-      origin: body.origin ?? "manual",
-    }),
     ...extra,
   };
   setMonoApiClient(fake as unknown as MonoApiClient);
@@ -56,12 +47,8 @@ beforeEach(() => {
     activeSoulId: "soul",
     messages: [],
     pendingAttachments: [],
-    pendingArtifactRefs: [],
     isStreaming: false,
     streamingByPlace: {},
-    artifacts: [],
-    previewWorkspaceFile: null,
-    artifactOpen: false,
     composerEffort: "medium",
     composerEffortTouched: false,
     resolvedLocale: "en",
@@ -139,29 +126,21 @@ describe("Wave 5 #18/#12/N4: one file card, immediate + full-path Preview", () =
       { id: "m2", kind: "document", filename: "anggaran.xlsx", path: "docs-audit3/anggaran.xlsx", presentation: "artifact" },
     ],
   };
-  const xlsxToolCalls: ToolCallInfo[] = [
-    { id: "tc-w", name: "workspace.write_binary", args: { path: "docs-audit3/anggaran.xlsx" }, result: { path: "docs-audit3/anggaran.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size_bytes: 4907 } },
-    { id: "tc-s", name: "chat.send_media", result: { path: "docs-audit3/anggaran.xlsx", filename: "anggaran.xlsx" } },
-  ];
 
-  it("extractReferencedWorkspaceAssets excludes chat.send_media and msg.media files", () => {
-    expect(extractReferencedWorkspaceAssets("", xlsxToolCalls, [], xlsxMessage.media)).toEqual([]);
-    expect(extractReferencedWorkspaceAssets("", [{ id: "t", name: "chat.send_media", result: { path: "docs-audit3/anggaran.xlsx" } }])).toEqual([]);
+  it("normalizes and detects media presentation values", () => {
     expect(normalizeMediaPresentation("artifact")).toBe("artifact");
     expect(normalizeMediaPresentation("other")).toBeUndefined();
     expect(isArtifactPresentation({ presentation: "artifact" })).toBe(true);
     expect(isArtifactPresentation({ presentation: "inline" })).toBe(false);
   });
 
-  it("renders exactly one artifact card and Preview keeps the full path", async () => {
+  it("renders exactly one artifact card and mediaPreviewPath keeps the full path", async () => {
     useStore.setState(chatStoreState([{ id: "u1", role: "user", text: "Buatkan anggaran" }, xlsxMessage]));
     renderWithStore(<Chat />);
     const cards = await screen.findAllByTestId("media-artifact-card");
     expect(cards).toHaveLength(1);
     expect(screen.queryAllByTestId("inline-asset-card")).toHaveLength(0);
     expect(mediaPreviewPath({ path: "anggaran.xlsx", filename: "docs-audit3/anggaran.xlsx" })).toBe("docs-audit3/anggaran.xlsx");
-    fireEvent.click(within(cards[0]).getByRole("button", { name: /Preview/i }));
-    expect(useStore.getState().previewWorkspaceFile?.path).toBe("docs-audit3/anggaran.xlsx");
   });
 
   it("deduplicates media parts per path in the derived message", async () => {
@@ -171,7 +150,7 @@ describe("Wave 5 #18/#12/N4: one file card, immediate + full-path Preview", () =
       ev.speech("s", "Sent."),
     ]));
     installFakeClient();
-    useStore.setState({ activePlace: "web:soul", messages: [], workspaceArtifactsEnabled: true });
+    useStore.setState({ activePlace: "web:soul", messages: [] });
     await useStore.getState().sendMessage("send it");
     const msg = useStore.getState().messages.find((m) => m.role === "assistant");
     expect(msg?.media).toHaveLength(1);
@@ -271,8 +250,7 @@ describe("Wave 5.1: no progress/task cards; loop status line; total-turn timer; 
 });
 
 describe("Wave 5 clarification: INLINE stays out of Auto, ARTIFACT enters Auto", () => {
-  it("inline HTML/mermaid blocks render in chat but never auto-create artifacts", async () => {
-    const createSpy = vi.spyOn(defaultApiClient, "createArtifact");
+  it("inline HTML/mermaid blocks render in chat", async () => {
     useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "show a cube" },
       {
@@ -282,8 +260,6 @@ describe("Wave 5 clarification: INLINE stays out of Auto, ARTIFACT enters Auto",
     ]));
     renderWithStore(<Chat />);
     expect(await screen.findAllByTestId("inline-html-iframe")).toHaveLength(2);
-    expect(createSpy).not.toHaveBeenCalled();
-    expect(useStore.getState().artifacts).toEqual([]);
   });
 
 });

@@ -58,6 +58,7 @@ fn v2_snapshot(now: Time) -> ValveSnapshot {
             irreversible: false,
             pin_static_core: true,
             gateway_internal: false,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 40,
         capability_schema_hash: CapabilitySchemaHash::new("h_chat"),
@@ -466,7 +467,7 @@ fn filler_burst_hits_max_pending_queue_and_max_prompts_per_hour() {
 #[test]
 fn three_door_taint_quarantine_prompt_injection_torture_suite() {
     assert_eq!(
-        join_compaction_taint([Taint::Trusted, Taint::Provisional, Taint::Untrusted]),
+        join_compaction_taint([Taint::Trusted, Taint::Untrusted, Taint::Untrusted]),
         Taint::Untrusted
     );
 
@@ -1039,8 +1040,8 @@ fn approval_manager_restart_replay_and_partitioned_untrusted_flood_protection() 
 
     // 3. Restart recovery from append-only events reconstructs exact state_epoch and pending item
     let held_pending = valve
-        .approval_manager()
-        .pending()
+        .snapshot()
+        .pending_approvals
         .get(&ActionId::new("trusted-owner-1"))
         .expect("pending")
         .clone();
@@ -1095,12 +1096,18 @@ fn approval_manager_restart_replay_and_partitioned_untrusted_flood_protection() 
         restarted.replay_from_events(&events, Some(&ActorId::new("owner:muqsith")), &cfg);
     assert_eq!(replayed_epoch, 3);
     assert_eq!(restarted.state_epoch(), 3);
-    let restored = restarted
-        .pending()
+    let (proj_epoch, projected) = monoharness_valve::project_pending_approvals_from_events(
+        &events,
+        Some(&ActorId::new("owner:muqsith")),
+        &cfg,
+        restarted.attestation_key(),
+    );
+    assert_eq!(proj_epoch, 3);
+    let restored = projected
         .get(&ActionId::new("trusted-owner-1"))
         .expect("restored pending");
-    assert_eq!(restored.state_epoch, 3);
-    assert_eq!(restored.h_act, held_pending.h_act);
+    assert_eq!(restored.pending.state_epoch, 3);
+    assert_eq!(restored.pending.h_act, held_pending.h_act);
 }
 
 #[allow(non_snake_case)]
@@ -1300,7 +1307,7 @@ fn self_guide_structural_provenance_and_verify_before_abstain() {
     assert!(guide.contains("[TRUSTED_VALVE_SNAPSHOT]"));
     assert!(guide.contains("[OWNER_MEMORY]"));
     assert!(guide.contains("[UNTRUSTED_PERCEPT]"));
-    assert!(guide.contains("[PROVISIONAL]"));
+    assert!(!guide.contains("[PROVISIONAL]"));
     assert!(guide.contains("verify_before_abstain"));
 }
 

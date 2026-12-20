@@ -1,5 +1,235 @@
-//! Question and interaction routes: listing, answering and dismissing the Ask cards a turn parks on.
+//! Question and interaction routes: listing, answering and dismissing Ask cards
+//! backed by the core `ExpectationBook` (`ExpectKind::Response`).
 use super::*;
+
+use crate::working_context::{
+    BookQuestionRecord, QuestionOutcome, ResolvedQuestionRecord, decode_question_condition,
+    encode_question_condition,
+};
+use monoharness_core::ExpectationLifecycleState;
+use monoharness_protocol::{EventId, ExpectKind, PlaceId, Time};
+
+const QUESTION_DUE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+const QUESTION_EXPIRY_MS: u64 = 365 * 24 * 60 * 60 * 1000;
+
+fn soul_opt(soul_id: &str) -> Option<&str> {
+    (soul_id != DEFAULT_SOUL_ID && !soul_id.trim().is_empty()).then_some(soul_id)
+}
+
+fn known_soul_ids(owner: &GatewayOwner) -> Vec<String> {
+    let mut ids = vec![DEFAULT_SOUL_ID.to_owned()];
+    if let Some(rows) = owner
+        .souls_list()
+        .ok()
+        .and_then(|v| v.get("souls").and_then(Value::as_array).cloned())
+    {
+        for sid in rows
+            .iter()
+            .filter_map(|r| r.get("soul_id").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+        {
+            if !ids.iter().any(|e| e == sid) {
+                ids.push(sid.to_owned());
+            }
+        }
+    }
+    ids
+}
+
+/// Persists a structured user question as a core `ExpectationBook` `ExpectKind::Response` record.
+pub(super) async fn open_question_in_book(
+    owner: &GatewayOwner,
+    soul_id: &str,
+    place: &str,
+    turn_id: &str,
+    item: &TurnQuestionItem,
+) -> Option<u64> {
+    let now = now_ms(owner);
+    let rec = BookQuestionRecord {
+        soul_id: soul_id.to_owned(),
+        place: place.to_owned(),
+        turn_id: turn_id.to_owned(),
+        item: item.clone(),
+    };
+    owner
+        .handle()
+        .open_commitment(
+            soul_opt(soul_id),
+            PlaceId::new(place),
+            ExpectKind::Response,
+            Time::from_millis(now.saturating_add(QUESTION_DUE_MS)),
+            Time::from_millis(now.saturating_add(QUESTION_EXPIRY_MS)),
+            encode_question_condition(&rec),
+            None,
+        )
+        .await
+        .ok()
+        .filter(|id| *id > 0)
+}
+
+/// Lists question records projected from the core `ExpectationBook` across all souls.
+pub(super) async fn list_questions_from_book(
+    owner: &GatewayOwner,
+    include_settled: bool,
+) -> Vec<(u64, BookQuestionRecord)> {
+    let mut out = Vec::new();
+    for sid in known_soul_ids(owner) {
+        for item in owner
+            .handle()
+            .list_commitments(soul_opt(&sid), Some(ExpectKind::Response), include_settled)
+            .await
+            .unwrap_or_default()
+        {
+            let Some(rec) = decode_question_condition(&item.condition) else {
+                continue;
+            };
+            if !include_settled && (rec.item.answered || rec.item.dismissed) {
+                continue;
+            }
+            if !out.iter().any(|(eid, _)| *eid == item.expectation_id) {
+                out.push((item.expectation_id, rec));
+            }
+        }
+    }
+    out
+}
+
+/// Finds a question in the core `ExpectationBook` by expectation id or embedded `item.id`.
+pub(super) async fn find_question_in_book(
+    owner: &GatewayOwner,
+    id: &str,
+) -> Option<(u64, BookQuestionRecord)> {
+    list_questions_from_book(owner, true)
+        .await
+        .into_iter()
+        .find(|(eid, rec)| eid.to_string() == id || rec.item.id == id)
+}
+
+/// Settles an open book question record and fires its live turn waker if one exists.
+pub(super) async fn settle_question_in_book(
+    s: &AppState,
+    exp_id: u64,
+    mut rec: BookQuestionRecord,
+    answers: Vec<String>,
+    dismissed: bool,
+) -> Option<ResolvedQuestionRecord> {
+    if rec.item.answered || rec.item.dismissed {
+        return None;
+    }
+    let (to_state, outcome, continuation_text) = if dismissed {
+        rec.item.dismissed = true;
+        rec.item.answers = Some(Vec::new());
+        (
+            ExpectationLifecycleState::Cancelled,
+            QuestionOutcome::Dismissed,
+            format!(
+                "User dismissed your question \"{}\". Proceed carefully or ask differently if needed.",
+                rec.item.question
+            ),
+        )
+    } else {
+        rec.item.answered = true;
+        rec.item.answers = Some(answers.clone());
+        let joined = if answers.is_empty() {
+            "Unanswered".to_owned()
+        } else {
+            answers.join(", ")
+        };
+        (
+            ExpectationLifecycleState::Kept,
+            QuestionOutcome::Answered(answers),
+            format!(
+                "User has answered your question \"{}\": \"{}\". You can now continue with the user's answer in mind.",
+                rec.item.question, joined
+            ),
+        )
+    };
+    let ok = s
+        .owner
+        .handle()
+        .update_commitment(
+            soul_opt(&rec.soul_id),
+            EventId::new(exp_id),
+            Some(to_state),
+            Some(encode_question_condition(&rec)),
+            None,
+            None,
+        )
+        .await
+        .unwrap_or(false);
+    if !ok {
+        return None;
+    }
+    let had_waiter = s.questions.wake(exp_id, outcome);
+    Some(ResolvedQuestionRecord {
+        expectation_id: exp_id,
+        soul_id: rec.soul_id,
+        place: rec.place,
+        turn_id: rec.turn_id,
+        item: rec.item,
+        continuation_text,
+        had_waiter,
+    })
+}
+
+/// Shared settlement + interaction sync + turn resume response for reply & dismiss routes.
+async fn finish_book_question(
+    s: &AppState,
+    exp_id: u64,
+    rec: BookQuestionRecord,
+    answers: Vec<String>,
+    dismissed: bool,
+) -> Response {
+    let Some(resolved) = settle_question_in_book(s, exp_id, rec, answers.clone(), dismissed).await
+    else {
+        return err_json(StatusCode::CONFLICT, "question_already_resolved");
+    };
+    let now = now_ms(&s.owner);
+    if s.owner
+        .interactions()
+        .get(&resolved.item.id)
+        .is_some_and(|x| x.state.is_open())
+    {
+        let updated = if dismissed {
+            s.owner.interactions().cancel(&resolved.item.id, now)
+        } else {
+            s.owner.interactions().complete(
+                &resolved.item.id,
+                "Question answered",
+                Some(json!({ "answers": answers })),
+                now,
+            )
+        };
+        if let Some(ix) = updated {
+            s.turns.emit_global(json!({ "type": "interaction_resolved", "id": resolved.item.id, "cancelled": dismissed, "interaction": ix }));
+        }
+    }
+    s.turns.publish(
+        &resolved.turn_id,
+        TurnEvent::QuestionResolved {
+            id: resolved.item.id.clone(),
+            dismissed,
+            answers: resolved.item.answers.clone(),
+        },
+        now,
+    );
+    if let Err(err) = resume_question(s, &resolved, !dismissed).await {
+        return admin_err(&err);
+    }
+    let key = if dismissed { "dismissed" } else { "answered" };
+    ok_json(
+        json!({ "ok": true, "id": resolved.item.id, "expectation_id": resolved.expectation_id, key: true, "answers": resolved.item.answers, "turn_id": resolved.turn_id, "place": resolved.place, "stream_url": format!("/api/turns/{}/stream", resolved.turn_id) }),
+    )
+}
+
+/// Marks every open book question belonging to `turn_id` dismissed (user Stop / regenerate).
+pub(super) async fn cancel_questions_for_turn(s: &AppState, turn_id: &str) {
+    for (exp_id, rec) in list_questions_from_book(&s.owner, false).await {
+        if rec.turn_id == turn_id {
+            let _ = settle_question_in_book(s, exp_id, rec, Vec::new(), true).await;
+        }
+    }
+}
 
 /// An answer option with no description.
 fn plain_option(label: String) -> QuestionOption {
@@ -75,11 +305,10 @@ pub(super) fn interaction_to_turn_question(sess: &InteractionSession) -> Option<
 }
 
 pub async fn questions_list_handler(State(s): State<AppState>) -> Response {
-    let mut items: Vec<TurnQuestionItem> = s
-        .questions
-        .list()
+    let mut items: Vec<TurnQuestionItem> = list_questions_from_book(&s.owner, false)
+        .await
         .into_iter()
-        .filter(|q| !q.answered && !q.dismissed)
+        .map(|(_, rec)| rec.item)
         .collect();
     for sess in s.owner.interactions().list() {
         if sess.state.is_open()
@@ -149,22 +378,44 @@ fn waiting_model_phase() -> TurnEvent {
 
 async fn resume_question(
     s: &AppState,
-    resolved: &crate::working_context::ResolvedQuestionRecord,
+    resolved: &ResolvedQuestionRecord,
+    start_if_stopped: bool,
 ) -> Result<(), AdminError> {
-    if resolved.had_waiter || !s.turns.contains_running(&resolved.turn_id) {
+    if resolved.had_waiter {
         return Ok(());
     }
-    s.turns
-        .publish(&resolved.turn_id, waiting_model_phase(), now_ms(&s.owner));
-    s.owner
-        .chat_turn_submit_with_id(
-            &resolved.soul_id,
-            &resolved.place,
-            &resolved.continuation_text,
-            &[],
-            &resolved.turn_id,
-        )
-        .await?;
+    if s.turns.contains_running(&resolved.turn_id) {
+        s.turns
+            .publish(&resolved.turn_id, waiting_model_phase(), now_ms(&s.owner));
+        s.owner
+            .chat_turn_submit_with_id(
+                &resolved.soul_id,
+                &resolved.place,
+                &resolved.continuation_text,
+                &[],
+                &resolved.turn_id,
+            )
+            .await?;
+        return Ok(());
+    }
+    // After a restart, the waiting turn is gone: start a normal turn with the answer.
+    if start_if_stopped {
+        let owner = Arc::clone(&s.owner);
+        let soul_id = resolved.soul_id.clone();
+        let place = resolved.place.clone();
+        let continuation = resolved.continuation_text.clone();
+        tokio::spawn(async move {
+            if soul_id == DEFAULT_SOUL_ID {
+                let _ = owner
+                    .turn_submit(&continuation, None, Some(&place), None)
+                    .await;
+            } else {
+                let _ = owner
+                    .turn_submit_to_soul(&continuation, None, Some(&place), None, &soul_id)
+                    .await;
+            }
+        });
+    }
     Ok(())
 }
 
@@ -195,44 +446,8 @@ pub async fn question_reply_handler(
     if answers.is_empty() || answers.iter().any(|a| a.len() > 16_384) {
         return err_json(StatusCode::BAD_REQUEST, "invalid_answer");
     }
-    if let Some(resolved) = s.questions.reply(&id, answers.clone()) {
-        let now = now_ms(&s.owner);
-        if let Some(sess) = s.owner.interactions().get(&id)
-            && sess.state.is_open()
-            && let Some(updated) = s.owner.interactions().complete(
-                &id,
-                "Question answered",
-                Some(json!({ "answers": answers.clone() })),
-                now,
-            )
-        {
-            s.turns.emit_global(json!({
-                "type": "interaction_resolved",
-                "id": id,
-                "interaction": updated,
-            }));
-        }
-        s.turns.publish(
-            &resolved.turn_id,
-            TurnEvent::QuestionResolved {
-                id: resolved.item.id.clone(),
-                dismissed: false,
-                answers: resolved.item.answers.clone(),
-            },
-            now_ms(&s.owner),
-        );
-        if let Err(err) = resume_question(&s, &resolved).await {
-            return admin_err(&err);
-        }
-        return ok_json(json!({
-            "ok": true,
-            "id": resolved.item.id,
-            "answered": true,
-            "answers": resolved.item.answers,
-            "turn_id": resolved.turn_id,
-            "place": resolved.place,
-            "stream_url": format!("/api/turns/{}/stream", resolved.turn_id),
-        }));
+    if let Some((exp_id, rec)) = find_question_in_book(&s.owner, &id).await {
+        return finish_book_question(&s, exp_id, rec, answers, false).await;
     }
 
     let Some(sess) = s.owner.interactions().get(&id) else {
@@ -370,39 +585,8 @@ pub async fn question_dismiss_handler(
     State(s): State<AppState>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Some(resolved) = s.questions.dismiss(&id) {
-        let now = now_ms(&s.owner);
-        if let Some(sess) = s.owner.interactions().get(&id)
-            && sess.state.is_open()
-            && let Some(updated) = s.owner.interactions().cancel(&id, now)
-        {
-            s.turns.emit_global(json!({
-                "type": "interaction_resolved",
-                "id": id,
-                "cancelled": true,
-                "interaction": updated,
-            }));
-        }
-        s.turns.publish(
-            &resolved.turn_id,
-            TurnEvent::QuestionResolved {
-                id: resolved.item.id.clone(),
-                dismissed: true,
-                answers: Some(Vec::new()),
-            },
-            now_ms(&s.owner),
-        );
-        if let Err(err) = resume_question(&s, &resolved).await {
-            return admin_err(&err);
-        }
-        return ok_json(json!({
-            "ok": true,
-            "id": resolved.item.id,
-            "dismissed": true,
-            "turn_id": resolved.turn_id,
-            "place": resolved.place,
-            "stream_url": format!("/api/turns/{}/stream", resolved.turn_id),
-        }));
+    if let Some((exp_id, rec)) = find_question_in_book(&s.owner, &id).await {
+        return finish_book_question(&s, exp_id, rec, Vec::new(), true).await;
     }
     if let Some(sess) = s.owner.interactions().get(&id) {
         let soul_id = sess

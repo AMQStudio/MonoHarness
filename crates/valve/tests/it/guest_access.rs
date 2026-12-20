@@ -303,6 +303,7 @@ fn context_door_strips_unauthorized_and_identity_changing_tools_for_member_and_b
             irreversible: false,
             pin_static_core: id == "chat.speak",
             gateway_internal: id == "approval.prompt",
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new(format!("h:{id}")),
