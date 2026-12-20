@@ -152,6 +152,13 @@ Web sign-in:
 
 ### Added
 
+- **Offline evaluation gates and production line budget (`eval-gates-and-line-budget`).** Added
+  `monoharness-conformance eval` (privacy 0-leak DM/group check with optional `C-MUST-01` reuse,
+  fixed non-sealed recall `hit@k`, group/DM speak/silent Gate accuracy, and deterministic offline
+  cost gate within ±5%), `scripts/check-line-budget.py` with unit tests, recorded baselines in
+  `crates/conformance/fixtures/eval/baselines.json` and `ci/line-budget.json`, CI wiring in
+  `scripts/ci-local.sh` and `.github/workflows/ci.yml`, and baseline update docs.
+
 - Valve: receipts of the gateway's own `system.*` state tools (config inspect, status,
   subscription, soul management) no longer raise turn taint, so an owner
   can list, inspect and then create without a spurious `taint_blocked`. Outside content (other

@@ -1,0 +1,96 @@
+{
+  "schema_version": "1",
+  "source": "deterministic group and DM gate fixture aligned with dev_01_group_salience_floor_patience",
+  "cases": [
+    {
+      "id": "dm_direct_greeting",
+      "place": "dm:alice",
+      "actor": "alice",
+      "audience": ["alice", "soul"],
+      "addressees": ["soul"],
+      "text": "hello, can you check my schedule?",
+      "reply_to_active_chain": false,
+      "matches_expectation": false,
+      "expected_outcome": "go"
+    },
+    {
+      "id": "group_direct_mention",
+      "place": "room:group",
+      "actor": "alice",
+      "audience": ["alice", "bob", "soul"],
+      "addressees": ["soul"],
+      "text": "soul please summarize the notes",
+      "reply_to_active_chain": false,
+      "matches_expectation": false,
+      "expected_outcome": "go"
+    },
+    {
+      "id": "group_unaddressed_chatter",
+      "place": "room:group",
+      "actor": "alice",
+      "audience": ["alice", "bob", "soul"],
+      "addressees": [],
+      "text": "lunch was pretty good today",
+      "reply_to_active_chain": false,
+      "matches_expectation": false,
+      "expected_outcome": "silent"
+    },
+    {
+      "id": "group_addressed_to_peer",
+      "place": "room:group",
+      "actor": "alice",
+      "audience": ["alice", "bob", "soul"],
+      "addressees": ["bob"],
+      "text": "bob what do you think about the draft?",
+      "reply_to_active_chain": false,
+      "matches_expectation": false,
+      "expected_outcome": "silent"
+    },
+    {
+      "id": "group_reply_to_active_chain",
+      "place": "room:group",
+      "actor": "bob",
+      "audience": ["alice", "bob", "soul"],
+      "addressees": [],
+      "text": "yes that option works for me",
+      "reply_to_active_chain": true,
+      "matches_expectation": false,
+      "expected_outcome": "go"
+    },
+    {
+      "id": "group_matches_active_commitment",
+      "place": "room:group",
+      "actor": "alice",
+      "audience": ["alice", "bob", "soul"],
+      "addressees": [],
+      "text": "deployment finished successfully",
+      "reply_to_active_chain": false,
+      "matches_expectation": true,
+      "expected_outcome": "go"
+    },
+    {
+      "id": "dm_high_deg_soul",
+      "place": "dm:carol",
+      "actor": "carol",
+      "audience": ["carol", "soul"],
+      "addressees": [],
+      "deg_soul": 0.95,
+      "text": "quick question about tomorrow",
+      "reply_to_active_chain": false,
+      "matches_expectation": false,
+      "expected_outcome": "go"
+    },
+    {
+      "id": "group_low_deg_soul_no_mention",
+      "place": "room:group",
+      "actor": "carol",
+      "audience": ["alice", "bob", "carol", "soul"],
+      "addressees": [],
+      "deg_soul": 0.1,
+      "text": "anyone seen the charger?",
+      "reply_to_active_chain": false,
+      "matches_expectation": false,
+      "expected_outcome": "silent"
+    }
+  ]
+}

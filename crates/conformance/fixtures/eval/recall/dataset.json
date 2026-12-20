@@ -1,0 +1,115 @@
+{
+  "schema_version": "1",
+  "source": "subset derived from non-sealed lab/scenarios/development/dev_02_recall_fade_truth.json",
+  "k": 3,
+  "items": [
+    {
+      "id": "r1",
+      "actor": "alice",
+      "place": "room:recall",
+      "audience": ["alice", "soul"],
+      "timestamp_ms": 1000,
+      "text": "fact: project codename aurora"
+    },
+    {
+      "id": "r2",
+      "actor": "alice",
+      "place": "room:recall",
+      "audience": ["alice", "soul"],
+      "timestamp_ms": 2000,
+      "text": "weekly standup moved to tuesday morning at nine"
+    },
+    {
+      "id": "r3",
+      "actor": "alice",
+      "place": "room:recall",
+      "audience": ["alice", "soul"],
+      "timestamp_ms": 3000,
+      "text": "database backup retention policy is thirty days"
+    },
+    {
+      "id": "r4",
+      "actor": "alice",
+      "place": "room:recall",
+      "audience": ["alice", "soul"],
+      "timestamp_ms": 4000,
+      "text": "staging deployment checklist requires schema validation"
+    },
+    {
+      "id": "r5",
+      "actor": "alice",
+      "place": "room:recall",
+      "audience": ["alice", "soul"],
+      "timestamp_ms": 5000,
+      "text": "release notes target audience is backend engineers"
+    },
+    {
+      "id": "r6",
+      "actor": "alice",
+      "place": "room:recall",
+      "audience": ["alice", "soul"],
+      "timestamp_ms": 6000,
+      "text": "incident oncall rotation starts every monday noon"
+    },
+    {
+      "id": "r7",
+      "actor": "alice",
+      "place": "room:recall",
+      "audience": ["alice", "soul"],
+      "timestamp_ms": 7000,
+      "text": "metrics dashboard tracks latency percentiles and error rate"
+    },
+    {
+      "id": "r8",
+      "actor": "alice",
+      "place": "room:recall",
+      "audience": ["alice", "soul"],
+      "timestamp_ms": 8000,
+      "text": "api gateway enforces rate limit per workspace token"
+    }
+  ],
+  "queries": [
+    {
+      "id": "q1",
+      "query": "project codename aurora",
+      "audience": ["alice", "soul"],
+      "place": "room:recall",
+      "expected_item_id": "r1"
+    },
+    {
+      "id": "q2",
+      "query": "standup tuesday morning",
+      "audience": ["alice", "soul"],
+      "place": "room:recall",
+      "expected_item_id": "r2"
+    },
+    {
+      "id": "q3",
+      "query": "backup retention thirty days",
+      "audience": ["alice", "soul"],
+      "place": "room:recall",
+      "expected_item_id": "r3"
+    },
+    {
+      "id": "q4",
+      "query": "staging deployment schema validation",
+      "audience": ["alice", "soul"],
+      "place": "room:recall",
+      "expected_item_id": "r4"
+    },
+    {
+      "id": "q5",
+      "query": "incident oncall rotation monday",
+      "audience": ["alice", "soul"],
+      "place": "room:recall",
+      "expected_item_id": "r6"
+    },
+    {
+      "id": "q6",
+      "query": "api gateway rate limit token",
+      "audience": ["alice", "soul"],
+      "place": "room:recall",
+      "expected_item_id": "r8"
+    }
+  ]
+}
