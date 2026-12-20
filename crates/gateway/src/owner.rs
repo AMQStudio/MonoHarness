@@ -1148,7 +1148,7 @@ impl GatewayOwner {
             }
         }
         let path = self.registry_path()?;
-        let previous = match std::fs::read_to_string(&path) {
+        let previous = match tokio::fs::read_to_string(&path).await {
             Ok(raw) => Some(raw),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
@@ -1186,7 +1186,7 @@ impl GatewayOwner {
                             let _ = crate::provider_presets::write_file_atomic(&path, content);
                         }
                         None => {
-                            let _ = std::fs::remove_file(&path);
+                            let _ = tokio::fs::remove_file(&path).await;
                         }
                     }
                     return Err(e);
@@ -1217,7 +1217,7 @@ impl GatewayOwner {
             )));
         }
         let path = self.registry_path()?;
-        let raw = std::fs::read_to_string(&path).map_err(|e| {
+        let raw = tokio::fs::read_to_string(&path).await.map_err(|e| {
             AdminError::server(format!("failed to read registry {}: {e}", path.display()))
         })?;
         let mut doc: toml_edit::DocumentMut = raw.parse().map_err(|e| {
