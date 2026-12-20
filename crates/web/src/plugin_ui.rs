@@ -17,13 +17,10 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
-use monoharness_gateway::marketplace::{
-    official_catalog, official_release_repo, parse_github_repo_spec, plugin_install_root,
-    plugin_source_root,
-};
+use monoharness_gateway::marketplace::plugin_install_root;
 use monoharness_gateway::plugins::{
     PluginIconResolution, PluginManifest, PluginUiContributions, load_plugin_manifest,
-    load_plugin_ui_contributions, resolve_plugin_icon_in_dir, resolve_plugin_icon_path,
+    load_plugin_ui_contributions, resolve_plugin_icon_in_dir,
 };
 use monoharness_protocol::{BodyId, PlaceId, ReceiptOutcome};
 use serde_json::{Value, json};
@@ -170,7 +167,7 @@ fn valid_plugin_id(id: &str) -> bool {
 /// checkout root (both honor their `MONO_PLUGIN_*_DIR` env overrides).
 #[must_use]
 pub fn default_plugin_roots() -> Vec<PathBuf> {
-    vec![plugin_install_root(), plugin_source_root()]
+    vec![plugin_install_root()]
 }
 
 /// Candidate dirs for one plugin under the state's configured roots.
@@ -184,16 +181,7 @@ pub fn plugin_candidate_dirs(state: &AppState, plugin_id: &str) -> Vec<PathBuf> 
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let mut dirs: Vec<PathBuf> = roots.iter().map(|root| root.join(plugin_id)).collect();
-    if let Some(repo_slug) = official_release_repo(plugin_id)
-        && let Ok(spec) = parse_github_repo_spec(repo_slug)
-    {
-        let repo_dir = format!("{}__{}", spec.owner, spec.repo);
-        for root in roots {
-            dirs.push(root.join(&repo_dir));
-        }
-    }
-    dirs
+    roots.iter().map(|root| root.join(plugin_id)).collect()
 }
 
 /// Resolves declared manifest metadata (`display_name`, `icon`, `icon_svg`,
@@ -248,24 +236,6 @@ pub fn resolve_plugin_icon_in_state(state: &AppState, plugin_id: &str) -> Plugin
                 return PluginIconResolution::TraversalRejected;
             }
             PluginIconResolution::NotFound => {}
-        }
-    }
-    // Fall back to optional catalog `icon` field when a plugin directory exists
-    // without a local manifest file.
-    if let Ok(catalog) = official_catalog()
-        && let Some(entry) = catalog.find_entry(plugin_id)
-        && let Some(icon_rel) = entry.icon.as_deref()
-    {
-        for dir in &dirs {
-            if dir.is_dir() {
-                match resolve_plugin_icon_path(dir, icon_rel) {
-                    PluginIconResolution::Valid(p) => return PluginIconResolution::Valid(p),
-                    PluginIconResolution::TraversalRejected => {
-                        return PluginIconResolution::TraversalRejected;
-                    }
-                    PluginIconResolution::NotFound => {}
-                }
-            }
         }
     }
     PluginIconResolution::NotFound

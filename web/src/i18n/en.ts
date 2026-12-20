@@ -130,7 +130,7 @@ export const en = {
   enterApiKey: "Enter API key",
   updateKey: "Update key",
   installedPlugins: "Installed plugins",
-  officialCatalog: "Official catalog",
+  officialCatalog: "Plugin catalog",
   customRepo: "Install from Git repository",
   install: "Install",
   installed: "Installed",

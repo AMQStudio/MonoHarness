@@ -50,150 +50,81 @@ fn write_fixture(dir: &Path, name: &str, marker: &str) -> PathBuf {
 }
 
 #[test]
-fn cli_plugin_catalog_lists_official_entries_readonly() {
+fn cli_plugin_catalog_reads_url_and_handles_empty_config() {
     let tmp = TempDir::new().expect("tempdir");
     let cfg_path = write_config(tmp.path());
     let cfg_arg = cfg_path.to_str().unwrap().to_owned();
     let before = fs::read_to_string(&cfg_path).expect("read config before");
 
+    // Empty plugin_catalog_url returns empty list without touching config.
+    let empty_list = run_bin(&["--config", &cfg_arg, "--json", "plugin", "catalog"]);
+    assert_success(&empty_list, "empty plugin catalog --json");
+    let empty_val: Value = serde_json::from_slice(&empty_list.stdout).expect("empty catalog json");
+    assert_eq!(empty_val["schema_version"], 2);
+    assert_eq!(empty_val["source"], "empty");
+    assert_eq!(empty_val["entries"].as_array().unwrap().len(), 0);
+    assert_eq!(fs::read_to_string(&cfg_path).unwrap(), before);
+
+    // Configured loopback catalog URL returns schema_version 2 entries with locale resolution.
+    let catalog_json = serde_json::json!({
+        "schema_version": 2,
+        "entries": [
+            {
+                "id": "alpha",
+                "repo": "acme/plugin-alpha",
+                "display_name": { "en": "Alpha", "id": "Alfa" },
+                "summary": { "en": "Example alpha plugin.", "id": "Contoh plugin alfa." },
+                "kind": "capability"
+            }
+        ]
+    })
+    .to_string();
+    let mut routes = std::collections::HashMap::new();
+    routes.insert(
+        "/catalog.json".to_owned(),
+        (
+            200,
+            "application/json".to_owned(),
+            catalog_json.into_bytes(),
+        ),
+    );
+    let server = online_marketplace_mock_tests::MockHttpServer::start(routes);
+    let cfg_with_url = format!(
+        "plugin_catalog_url = \"{}/catalog.json\"\n{before}",
+        server.base_url
+    );
+    fs::write(&cfg_path, &cfg_with_url).expect("write config with catalog url");
+
     let list = run_bin(&["--config", &cfg_arg, "--json", "plugin", "catalog"]);
     assert_success(&list, "plugin catalog --json");
     let value: Value = serde_json::from_slice(&list.stdout).expect("catalog json");
-    assert_eq!(value["schema_version"], 1);
-    assert_eq!(value["publisher"], "MonoHarness");
-    let entries = value["entries"].as_array().expect("entries array");
-    assert_eq!(entries.len(), 2);
-
-    let telegram = entries
-        .iter()
-        .find(|e| e["id"] == "telegram")
-        .expect("telegram entry");
-    assert_eq!(telegram["publisher"], "MonoHarness");
-    assert_eq!(telegram["version"], "0.1.0");
-    assert_eq!(telegram["platform"], "any");
-    assert_eq!(telegram["kind"], "adapter");
-    assert_eq!(telegram["tier"], "production");
-    assert_eq!(telegram["binary"], "body-telegram");
-    assert_eq!(
-        telegram["requested_access"]["secrets"],
-        serde_json::json!(["TELEGRAM_BOT_TOKEN"])
-    );
-    assert_eq!(telegram["requested_access"]["pairing_required"], false);
-    assert_eq!(telegram["requested_access"]["network_access"], true);
-    assert_eq!(telegram["artifact"]["kind"], "local_build");
-    assert_eq!(telegram["artifact"]["verification_status"], "unverified");
-    assert_eq!(telegram["artifact"]["download_url"], Value::Null);
-    assert_eq!(telegram["artifact"]["sha256"], Value::Null);
-    assert_eq!(telegram["artifact"]["signature"], Value::Null);
-    assert_eq!(telegram["approved_for_online_install"], false);
-
-    let whatsapp = entries
-        .iter()
-        .find(|e| e["id"] == "whatsapp")
-        .expect("whatsapp entry");
-    assert_eq!(whatsapp["binary"], "body-whatsapp");
-    assert_eq!(
-        whatsapp["localized_copy"]["id"]["summary"],
-        "Ngobrol dengan agen Anda dari WhatsApp di ponsel yang sudah Anda bawa."
-    );
-    assert_eq!(whatsapp["localized_copy"]["id"]["display_name"], "WhatsApp");
-    assert_eq!(
-        whatsapp["localized_copy"]["id"]["labels"]["chat.speak"],
-        "Kirim Pesan"
-    );
-    assert!(
-        whatsapp["capabilities"]
-            .as_array()
-            .expect("capabilities array")
-            .iter()
-            .any(|capability| capability == "chat.speak"),
-        "whatsapp capabilities must come from its manifest: {whatsapp}"
-    );
-    assert_eq!(
-        telegram["localized_copy"]["id"]["summary"],
-        "Ngobrol dengan agen Anda di chat pribadi dan grup Telegram."
-    );
-    assert_eq!(whatsapp["requested_access"]["pairing_required"], true);
-    assert_eq!(whatsapp["approved_for_online_install"], false);
-
-    let single = run_bin(&[
-        "--config", &cfg_arg, "--json", "plugin", "catalog", "whatsapp",
-    ]);
-    assert_success(&single, "plugin catalog whatsapp --json");
-    let single_value: Value = serde_json::from_slice(&single.stdout).expect("single json");
-    assert_eq!(single_value["entry"]["id"], "whatsapp");
-    assert_eq!(single_value["entry"]["approved_for_online_install"], false);
-
-    let text = run_bin(&["--config", &cfg_arg, "plugin", "catalog", "whatsapp"]);
-    assert_success(&text, "plugin catalog whatsapp (text)");
-    let text_out = String::from_utf8_lossy(&text.stdout);
-    assert!(text_out.contains("whatsapp"), "text output: {text_out}");
-    assert!(text_out.contains("pairing=true"), "text output: {text_out}");
-    assert!(
-        text_out.contains("approved_for_online_install=false"),
-        "text output: {text_out}"
-    );
-    assert!(
-        text_out.contains("Ngobrol dengan agen Anda dari WhatsApp di ponsel yang sudah Anda bawa."),
-        "default locale (id) summary must lead the text output: {text_out}"
-    );
-    assert!(
-        text_out.contains("Detail teknis:"),
-        "text output: {text_out}"
-    );
-
-    let text_en = run_bin(&[
-        "--config", &cfg_arg, "plugin", "catalog", "whatsapp", "--locale", "en",
-    ]);
-    assert_success(&text_en, "plugin catalog whatsapp --locale en");
-    let text_en_out = String::from_utf8_lossy(&text_en.stdout);
-    assert!(
-        text_en_out.contains("Talk with your agent from WhatsApp on the phone you already carry."),
-        "en summary expected: {text_en_out}"
-    );
-    assert!(
-        !text_en_out.contains("Ngobrol dengan agen Anda dari WhatsApp"),
-        "en output must not fall back to id copy: {text_en_out}"
-    );
+    assert_eq!(value["schema_version"], 2);
+    assert_eq!(value["source"], "remote");
+    assert_eq!(value["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(value["entries"][0]["id"], "alpha");
+    assert_eq!(value["entries"][0]["repo"], "acme/plugin-alpha");
 
     let json_en = run_bin(&[
-        "--config", &cfg_arg, "--json", "plugin", "catalog", "whatsapp", "--locale", "en",
+        "--config", &cfg_arg, "--json", "plugin", "catalog", "alpha", "--locale", "en",
     ]);
-    assert_success(&json_en, "plugin catalog whatsapp --locale en --json");
+    assert_success(&json_en, "plugin catalog alpha --locale en --json");
     let json_en_value: Value = serde_json::from_slice(&json_en.stdout).expect("en json");
-    assert_eq!(json_en_value["resolved_copy"]["display_name"], "WhatsApp");
+    assert_eq!(json_en_value["entry"]["resolved_display_name"], "Alpha");
     assert_eq!(
-        json_en_value["resolved_copy"]["summary"],
-        "Talk with your agent from WhatsApp on the phone you already carry."
-    );
-    assert_eq!(
-        json_en_value["resolved_copy"]["labels"]["chat.speak"],
-        "Send Messages"
+        json_en_value["entry"]["resolved_summary"],
+        "Example alpha plugin."
     );
 
-    // Explicit unsupported locale falls back to en (absent would use id default).
-    let text_fr = run_bin(&[
-        "--config", &cfg_arg, "plugin", "catalog", "whatsapp", "--locale", "fr",
+    let text_id = run_bin(&[
+        "--config", &cfg_arg, "plugin", "catalog", "alpha", "--locale", "id",
     ]);
-    assert_success(&text_fr, "plugin catalog whatsapp --locale fr");
-    let text_fr_out = String::from_utf8_lossy(&text_fr.stdout);
-    assert!(
-        text_fr_out.contains("Talk with your agent from WhatsApp on the phone you already carry."),
-        "fr must fall back to en copy: {text_fr_out}"
-    );
+    assert_success(&text_id, "plugin catalog alpha --locale id");
+    let text_id_out = String::from_utf8_lossy(&text_id.stdout);
+    assert!(text_id_out.contains("Contoh plugin alfa."), "{text_id_out}");
 
     let unknown = run_bin(&["--config", &cfg_arg, "plugin", "catalog", "does-not-exist"]);
-    assert!(
-        !unknown.status.success(),
-        "unknown catalog id must fail: {}",
-        String::from_utf8_lossy(&unknown.stderr)
-    );
-
-    let after = fs::read_to_string(&cfg_path).expect("read config after");
-    assert_eq!(
-        after, before,
-        "catalog query must not modify monoharness.toml"
-    );
+    assert!(!unknown.status.success(), "unknown catalog id must fail");
+    assert_eq!(fs::read_to_string(&cfg_path).unwrap(), cfg_with_url);
 }
 
 #[test]
@@ -291,14 +222,14 @@ mod online_marketplace_mock_tests {
     };
     use std::thread;
 
-    struct MockHttpServer {
-        base_url: String,
+    pub(super) struct MockHttpServer {
+        pub(super) base_url: String,
         stop: Arc<AtomicBool>,
         handle: Option<thread::JoinHandle<()>>,
     }
 
     impl MockHttpServer {
-        fn start(routes: HashMap<String, (u16, String, Vec<u8>)>) -> Self {
+        pub(super) fn start(routes: HashMap<String, (u16, String, Vec<u8>)>) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock http port");
             listener
                 .set_nonblocking(true)
@@ -452,7 +383,10 @@ mod online_marketplace_mock_tests {
                 "--json",
                 "plugin",
                 "install",
-                "telegram",
+                "--repo",
+                "AMQStudio/mono-telegram",
+                "--bin",
+                "body-telegram",
                 "--version",
                 "v0.1.0",
             ],
@@ -462,11 +396,11 @@ mod online_marketplace_mock_tests {
                 ("MONO_PLUGIN_BIN_DIR", &bin_root_arg),
             ],
         );
-        assert_success(&out, "official online plugin install");
+        assert_success(&out, "github online plugin install");
         let parsed: Value = serde_json::from_slice(&out.stdout).expect("install json");
         let installed = parsed["installed"][0].clone();
         assert_eq!(installed["id"], "telegram");
-        assert_eq!(installed["source"], "official");
+        assert_eq!(installed["source"], "github");
         assert_eq!(installed["integrity"], "sha256-verified");
         assert_eq!(installed["repo"], "AMQStudio/mono-telegram");
         assert_eq!(installed["version"], "v0.1.0");
@@ -694,7 +628,7 @@ mod online_marketplace_mock_tests {
         assert_success(&res_ok, "third-party verified install");
         let parsed_ok: Value = serde_json::from_slice(&res_ok.stdout).unwrap();
         assert_eq!(parsed_ok["installed"][0]["id"], "custom");
-        assert_eq!(parsed_ok["installed"][0]["source"], "github-third-party");
+        assert_eq!(parsed_ok["installed"][0]["source"], "github");
         assert_eq!(parsed_ok["installed"][0]["integrity"], "sha256-verified");
         assert_eq!(parsed_ok["installed"][0]["repo"], "acme/mono-custom");
         assert!(bin_root.join("custom").join("my-custom").is_file());
@@ -762,10 +696,7 @@ mod online_marketplace_mock_tests {
         assert_success(&res_allowed, "third-party --allow-unverified");
         let parsed_allowed: Value = serde_json::from_slice(&res_allowed.stdout).unwrap();
         assert_eq!(parsed_allowed["installed"][0]["id"], "unverified");
-        assert_eq!(
-            parsed_allowed["installed"][0]["source"],
-            "github-third-party"
-        );
+        assert_eq!(parsed_allowed["installed"][0]["source"], "github");
         assert_eq!(
             parsed_allowed["installed"][0]["integrity"],
             "unverified-override"
