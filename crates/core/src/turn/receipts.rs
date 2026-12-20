@@ -13,7 +13,7 @@ use crate::working_memory::extract_working_memory_update_from_receipt;
 use crate::{Core, CoreError, Effect};
 
 use super::context_emit::{
-    append_and_apply, join_min_taint, wake_reasoning_for_event_with_extra,
+    append_and_apply, join_min_taint, wake_reasoning_without_recall,
     wake_reasoning_for_expectation,
 };
 use super::sleep_and_beliefs::flush_recalibration_if_pending;
@@ -357,7 +357,7 @@ pub(super) fn handle_receipt_input<S: Store>(
             }
         }
         let mut follow_up =
-            wake_reasoning_for_event_with_extra(core, &wake_trigger, &extra_ids, now, doors)?;
+            wake_reasoning_without_recall(core, &wake_trigger, &extra_ids, now, doors)?;
         effects.append(&mut follow_up);
     }
 

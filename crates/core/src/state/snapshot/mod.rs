@@ -104,7 +104,6 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<CoreState, EventFormatError> {
         knowledge_cutoff: ctx_books.knowledge_cutoff,
         domain_calibration_offsets: ctx_books.domain_calibration_offsets,
         active_wake_snapshots: ctx_books.active_wake_snapshots,
-        auto_recall_states: ctx_books.auto_recall_states,
         recent_receipt_cues: ctx_books.recent_receipt_cues,
         wake_count_since_anchor_check: ctx_books.wake_count_since_anchor_check,
         anchor_check_pending_post_sleep: ctx_books.anchor_check_pending_post_sleep,

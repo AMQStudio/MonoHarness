@@ -1,6 +1,6 @@
 //! Hybrid memory recall (`vector top-40 ∪ text top-20 ∪ bounded SR map`),
 //! pre-Step-5 `VisibleScope` projection (`R-33`), `w_B = 0` neutral ranking (`A-01`),
-//! query partitioning by `(embed_model_ver, dim_d, prompt_regime_id)`, and `memory.recall`.
+//! and query partitioning by `(embed_model_ver, dim_d, prompt_regime_id)`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -72,7 +72,7 @@ pub struct RecallQuery {
     /// Temporal visibility mode controlling whether superseded memories are returned (`RD-Forget`).
     #[serde(default)]
     pub time_mode: RecallTimeMode,
-    /// Optional explicit text query (e.g. from model-authored `memory.recall` acts).
+    /// Optional explicit text query (e.g. from incoming message or task brief + title).
     #[serde(default)]
     pub query_text: Option<String>,
     /// Optional post-`VisibleScope` origin place filter.

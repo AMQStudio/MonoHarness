@@ -41,9 +41,9 @@ use crate::sse::{
 use crate::turn_fold::{
     Activity, ActivityKind, CostSource, InlineInfo, JobState, NoticeLevel, Part, PartBody,
     PartStatus, QuestionState, SpeechRole, ToolState, TurnEnvelope, TurnErrorInfo, TurnEv,
-    TurnStatus, TurnView,
+    TurnStatus,
 };
-use crate::turn_registry::{ActiveTurnRegistry, ModelCallSample, TurnEvent, TurnTrace};
+use crate::turn_registry::{ActiveTurnRegistry, ModelCallSample, TurnEvent};
 use crate::working_context::{QuestionOption, TurnQuestionItem, WorkingTask, WorkingTaskStatus};
 mod approvals;
 mod artifacts;
@@ -732,133 +732,6 @@ mod tests {
         assert!(parse_approval_decision(&json!({ "decision": "maybe" })).is_err());
     }
 
-    fn test_trace(
-        turn_id: &str,
-        user_text: &str,
-        (started_at, finished_at): (u64, u64),
-        parts: Vec<(&str, PartBody)>,
-        error: Option<TurnErrorInfo>,
-    ) -> TurnTrace {
-        let mut log: Vec<TurnEnvelope> = parts
-            .into_iter()
-            .enumerate()
-            .map(|(i, (id, body))| {
-                let status = if error.is_some() && id == "notice:error" {
-                    PartStatus::Error
-                } else {
-                    PartStatus::Done
-                };
-                TurnEnvelope::new(
-                    turn_id,
-                    i as u64 + 1,
-                    finished_at,
-                    TurnEv::PartUpsert {
-                        part: Part::new(id, status, body),
-                    },
-                )
-            })
-            .collect();
-        let seq = log.len() as u64 + 1;
-        let failed = error.is_some();
-        log.push(TurnEnvelope::new(
-            turn_id,
-            seq,
-            finished_at,
-            TurnEv::Status {
-                status: if failed {
-                    TurnStatus::Failed
-                } else {
-                    TurnStatus::Completed
-                },
-                reason: None,
-                error,
-            },
-        ));
-        TurnTrace {
-            turn_id: turn_id.to_owned(),
-            user_text: user_text.to_owned(),
-            started_at,
-            finished_at,
-            duration_ms: finished_at - started_at,
-            log,
-            ..TurnTrace::default()
-        }
-    }
-
-    fn test_speech(text: &str) -> PartBody {
-        PartBody::Speech {
-            role: SpeechRole::Final,
-            text: text.to_owned(),
-        }
-    }
-
-    fn test_reasoning(text: &str) -> PartBody {
-        PartBody::Reasoning {
-            text: text.to_owned(),
-            model_ms: Some(10),
-        }
-    }
-
-    #[test]
-    fn merge_traces_restores_parts_and_synthesizes_failed_turn_error() {
-        let msgs = vec![
-            json!({ "id": "1", "role": "user", "text": "hello", "timestamp_ms": 1000 }),
-            json!({ "id": "2", "role": "assistant", "text": "hi!", "timestamp_ms": 1500 }),
-            json!({ "id": "3", "role": "user", "text": "build 3d game", "timestamp_ms": 2000 }),
-        ];
-        let traces = vec![
-            test_trace(
-                "t1",
-                "hello",
-                (1000, 1500),
-                vec![
-                    ("reasoning:1", test_reasoning("greeting plan")),
-                    ("speech:a", test_speech("hi!")),
-                ],
-                None,
-            ),
-            test_trace(
-                "t2",
-                "build 3d game",
-                (2000, 47000),
-                vec![
-                    ("reasoning:1", test_reasoning("designing scene")),
-                    (
-                        "notice:error",
-                        PartBody::Notice {
-                            level: NoticeLevel::Error,
-                            code: Some("provider_timeout".to_owned()),
-                            text: "The AI provider timed out before answering.".to_owned(),
-                        },
-                    ),
-                ],
-                Some(TurnErrorInfo {
-                    code: "provider_timeout".to_owned(),
-                    message: "The AI provider timed out before answering.".to_owned(),
-                    detail: Some("idle timeout".to_owned()),
-                    upstream_status: Some(504),
-                }),
-            ),
-        ];
-        let merged = merge_traces_into_messages(msgs, &traces, "web:s1");
-        assert_eq!(merged.len(), 4);
-        assert_eq!(merged[1]["status"], json!("completed"));
-        assert_eq!(merged[1]["parts"][0]["kind"], json!("reasoning"));
-        assert_eq!(merged[1]["parts"][0]["text"], json!("greeting plan"));
-        assert_eq!(merged[1]["meta"]["duration_ms"], json!(500));
-        assert_eq!(merged[1]["text"], json!("hi!"));
-        assert_eq!(merged[3]["role"], json!("assistant"));
-        assert_eq!(merged[3]["status"], json!("failed"));
-        assert_eq!(merged[3]["parts"][0]["text"], json!("designing scene"));
-        assert_eq!(
-            merged[3]["meta"]["error"]["code"],
-            json!("provider_timeout")
-        );
-        assert_eq!(merged[3]["meta"]["error"]["upstream_status"], json!(504));
-        assert_eq!(merged[3]["meta"]["duration_ms"], json!(45000));
-        assert!(merged[1].get("reasoning").is_none() && merged[1].get("tool_calls").is_none());
-    }
-
     #[test]
     fn plugin_install_err_maps_upstream_404_and_download_failures() {
         let not_found = plugin_install_err(&AdminError::server(
@@ -880,29 +753,6 @@ mod tests {
             "No prebuilt release published yet for AMQStudio/mono-whatsapp".to_owned(),
         ));
         assert_eq!(no_release.status(), StatusCode::NOT_FOUND);
-    }
-
-    #[test]
-    fn merge_traces_coalesces_duplicate_assistant_echoes() {
-        let msgs = vec![
-            json!({ "id": "1", "role": "user", "text": "halo", "timestamp_ms": 1000 }),
-            json!({ "id": "2", "role": "assistant", "text": "Hai!", "timestamp_ms": 1200 }),
-            json!({ "id": "3", "role": "assistant", "text": "Hai!", "timestamp_ms": 1201 }),
-        ];
-        let traces = vec![test_trace(
-            "t1",
-            "halo",
-            (1000, 1200),
-            vec![
-                ("reasoning:1", test_reasoning("greeting")),
-                ("speech:a", test_speech("Hai!")),
-            ],
-            None,
-        )];
-        let merged = merge_traces_into_messages(msgs, &traces, "web:soul");
-        assert_eq!(merged.len(), 2);
-        assert_eq!(merged[1]["parts"][0]["text"], json!("greeting"));
-        assert_eq!(merged[1]["meta"]["duration_ms"], json!(200));
     }
 
     #[test]
@@ -1051,32 +901,6 @@ mod tests {
         assert_eq!(cnt2, 1);
         assert!(!alert2);
         assert_eq!(unread2, 0);
-    }
-
-    #[test]
-    fn merge_traces_restores_parts_when_user_text_had_attachment_tags() {
-        let messages = vec![
-            json!({ "role": "user", "text": "Jelaskan gambar ini", "timestamp_ms": 1_000 }),
-            json!({ "role": "assistant", "text": "Ini gambar gunung.", "timestamp_ms": 2_000 }),
-        ];
-        let traces = vec![test_trace(
-            "t-1",
-            "[attachment:att-1 image/png 10B]\nJelaskan gambar ini",
-            (1_000, 2_000),
-            vec![
-                (
-                    "reasoning:1",
-                    test_reasoning("Inspecting the attached image details first."),
-                ),
-                ("speech:a", test_speech("Ini gambar gunung.")),
-            ],
-            None,
-        )];
-        let merged = merge_traces_into_messages(messages, &traces, "web:soul");
-        assert_eq!(
-            merged[1]["parts"][0]["text"],
-            json!("Inspecting the attached image details first.")
-        );
     }
 
     #[test]

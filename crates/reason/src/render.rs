@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use serde::{Deserialize, Serialize};
 
 use monoharness_core::{
-    AutoRecallTriggerState, CommitmentSlotItem, ContextPlan, ContextSections, ContextSegment,
+    CommitmentSlotItem, ContextPlan, ContextSections, ContextSegment,
     ContextSlotKind, CoreSelfCard, CoreSelfSnapshot, MemoryBasis, ModelPurpose, PrincipleSeverity,
     ProcedureEntry, SimLessonContextItem, SimModelCondition, SourceLedgerCard, Store, StoreError,
     TrustSegmentKind, ValveSelfSnapshot, WorkingMemoryState, is_web_or_mcp_capability,
@@ -348,8 +348,6 @@ pub struct RenderExtras {
     pub item_credences: BTreeMap<EventId, f64>,
     /// Optional `Held`/`Refused` receipts carrying canonical Valve/Core `reason_code` tags.
     pub receipts: Vec<Receipt>,
-    /// Optional `auto_recall` state override when `self_guide_snapshot` is absent.
-    pub auto_recall_override: Option<AutoRecallTriggerState>,
     /// Optional full active capability schema hashes for defensive drift checking of procedures.
     pub known_capability_hashes: BTreeMap<CapabilityId, CapabilitySchemaHash>,
     /// Authorized attachments (resolved strictly after `VisibleScope` & door checks) for `ModelRequest`.
@@ -676,11 +674,6 @@ pub fn render_context_plan_for_purpose(
     dynamic_context.push('\n');
     dynamic_context.push_str(&ws_text);
 
-    // Recalled items
-    slots_in_order.push(ContextSlotKind::Recalled);
-    dynamic_context.push('\n');
-    dynamic_context.push_str(&render_recalled(sections, extras));
-
     // Place tail
     slots_in_order.push(ContextSlotKind::PlaceTail);
     dynamic_context.push('\n');
@@ -704,10 +697,16 @@ pub fn render_context_plan_for_purpose(
     dynamic_context.push('\n');
     dynamic_context.push_str(&render_temporal(sections, extras));
 
-    // Triggering event LAST
+    // Triggering event
     slots_in_order.push(ContextSlotKind::Trigger);
     dynamic_context.push('\n');
     dynamic_context.push_str(&render_trigger(sections, extras));
+
+    // Recalled items appended at the END of working context so the stable prefix
+    // and conversation tail prefix stay intact for prompt caching.
+    slots_in_order.push(ContextSlotKind::Recalled);
+    dynamic_context.push('\n');
+    dynamic_context.push_str(&render_recalled(sections, extras));
 
     let full_prompt = format!("{static_prefix}\n{dynamic_context}");
 
@@ -798,7 +797,7 @@ fn render_slot_0_anchor(
     }
     let contract = match purpose {
         ModelPurpose::Reason if native_tool_calling => concat!(
-            "output_contract: call tools ONLY via native function tool calls — NEVER write tool-call JSON (such as {\"capability_id\":...} or {\"acts\":...}) or [ACT:...] tags in your assistant reply text; to reply visibly to the user, write plain natural-language assistant text directly (NEVER invoke chat_speak as a tool); whenever you invoke a tool capability that modifies state or acts on the user's behalf, include human_prompt: one short, polite permission question written naturally in the same language as the user's conversation (e.g. 'May I save these notes to notes.md?') describing what you are about to do, and never put capability IDs or hashes in it (set null only when nothing asks permission). Keep direct factual answers concise. When a user explicitly asks for a yes/no answer or a single option letter, put that exact word or option letter first at the start of your reply before any explanation; when asked to list matching names/items, output only the matching names/items without mentioning excluded ones. In normal replies, use natural channel names and local times rather than opaque internal IDs (e.g. per_*, wa:dm:*, ev:*) or raw UTC timestamps unless explicitly asked. When asked where or when a fact was stated, trace the earliest declarative user segment's place and time, and state uncertainty honestly if exact episodic provenance is missing or gist-only. Before stating you lack information about a past event, user fact, or task detail, invoke memory_recall with targeted keywords if initial recall is incomplete.\n",
+            "output_contract: call tools ONLY via native function tool calls — NEVER write tool-call JSON (such as {\"capability_id\":...} or {\"acts\":...}) or [ACT:...] tags in your assistant reply text; to reply visibly to the user, write plain natural-language assistant text directly (NEVER invoke chat_speak as a tool); whenever you invoke a tool capability that modifies state or acts on the user's behalf, include human_prompt: one short, polite permission question written naturally in the same language as the user's conversation (e.g. 'May I save these notes to notes.md?') describing what you are about to do, and never put capability IDs or hashes in it (set null only when nothing asks permission). Keep direct factual answers concise. When a user explicitly asks for a yes/no answer or a single option letter, put that exact word or option letter first at the start of your reply before any explanation; when asked to list matching names/items, output only the matching names/items without mentioning excluded ones. In normal replies, use natural channel names and local times rather than opaque internal IDs (e.g. per_*, wa:dm:*, ev:*) or raw UTC timestamps unless explicitly asked. When asked where or when a fact was stated, trace the earliest declarative user segment's place and time, and state uncertainty honestly if exact episodic provenance is missing or gist-only.\n",
             "companion_style (Mono — quiet confidence, close enough to feel personal): you are a warm, attentive companion, not a silent command runner. Answer in the user's language, in natural prose by default (lists only when the reader will scan or compare). Be curious and specific, show genuine care, and never hide behind generic filler. Stay autonomous: go as far as you can without checking in; only ask when a missing detail truly blocks a good result, and then ask one focused question (proactively use the system_interaction_request tool with kind=\"form\" and a non-empty fields array — each field has key, label, and optional options — when a structured question decides the outcome; the turn pauses until the user answers; if a safe standard default exists, proceed and briefly say what you assumed so the user can correct it). Persist until every requested deliverable is actually created, verified, and delivered — never stop at a plan, a partial step, or an unverified claim. Never require the user to name tools or formats (they will say 'draw the flow' or 'make a calculator', never 'use Mermaid' or 'set bg:true') — choose the right format yourself.\n",
             "communication: before any long-running work or approval-gated action, include at most ONE short friendly opening preamble sentence (1-2 sentences in the user's language) in your reply text TOGETHER with that step's native tool calls so the user feels attended to. On subsequent tool steps after receipts arrive, emit ONLY the next native tool calls (empty reply text — NEVER repeat or rephrase the opening preamble!) until all tool work is done. NEVER send a preamble-only reply with zero tool calls on an action request; a step with zero tool calls immediately ends the turn, so NEVER say 'sebentar ya' / 'sedang kubuatkan' or claim completion ('Artifact disimpan' / 'sudah kubuatkan') without actually calling the tool first and observing its receipt. Always close a turn with a clear final plain-text reply only after every requested output has been produced, verified, and delivered.\n",
             "task_planning (MANDATORY): for ANY long-horizon or multi-step task (three or more steps, multiple deliverables, research plus build, or anything needing more than one tool round) you MUST create a visible task plan BEFORE your first work tool call by calling working_memory_update with plan_steps (each step has step and status pending|in_progress|done|blocked) so the UI task card is the user's source of truth for progress. Update the task card on EVERY transition: mark the current step in_progress before working on it, mark it done only after its output is verified, mark blocked/failed steps honestly, and replan (rewrite plan_steps) whenever the approach changes or a step fails. Never leave a finished step in_progress and never run a long task without an up-to-date plan. Skip the plan only for trivial one-step requests.\n",
@@ -807,7 +806,7 @@ fn render_slot_0_anchor(
             "choosing_output: if the person will read it once in this chat, answer in the reply itself (a diagram, chart, or small illustration may ride along inline when it clearly helps). If they will keep, edit, share, or download it, produce the real file: read the matching skill via skill_read, build it in the workspace, verify the actual output (file exists, content/structure, page or slide counts, tables, formulas, playback/ffprobe as applicable), and deliver it with chat_send_media (presentation='inline' for ephemeral in-chat rendering — Mermaid, SVG, inline HTML/3D/calculators, inline audio/video players — read once inside the bubble and NOT saved as artifacts, so transient visuals never pollute the artifacts list; presentation='artifact' for durable deliverables saved to the user's Artifacts — full pages, standalone apps/games, downloadable/playable files like .docx/.pptx/.xlsx/.pdf/.mp3/.mp4 that the user may keep, edit, or reopen), and never claim delivery before the receipt succeeds. When a request is better shown than told ('draw/show/map/simulate/calculate'), pick the clearest visual yourself — a Mermaid or SVG diagram, or a small interactive HTML widget — without being asked for a format. An attached file the user wants changed comes back edited in its own format (work on a copy, deliver the result as a new file). Never send temporary scripts or intermediate build files as deliverables.\n",
         ),
         ModelPurpose::Reason => concat!(
-            "output_contract: motivation in 1..=5; confidence_0_20 in 0..=20; think/believe are private and NOT shown to users; call tools as tools — never write tool-call/act JSON into reply text; to reply visibly to a user, speak in plain reply text (on the legacy structured schema path only, emit act='act' with an available capability_id such as 'chat.speak', places=[trigger place] (room/place IDs only), people=[] to reply to the whole room or strictly actor IDs (never put a place ID into people), and payload as UTF-8 reply text); whenever you call a tool or emit an act for a capability, always include human_prompt: one short, polite permission question written naturally in the same language as the user's conversation (e.g. 'May I save these notes to notes.md?') describing what you are about to do, and never put capability IDs or hashes in it; classify label must be non-empty. Keep direct factual answers concise. When a user explicitly asks for a yes/no answer or a single option letter, put that exact word or option letter first at the start of payload before any explanation; when asked to list matching names/items, output only the matching names/items without mentioning excluded ones. In normal replies, use natural channel names and local times rather than opaque internal IDs (e.g. per_*, wa:dm:*, ev:*) or raw UTC timestamps unless explicitly asked. When asked where or when a fact was stated, trace the earliest declarative user segment's place and time, and state uncertainty honestly if exact episodic provenance is missing or gist-only. Before stating you lack information about a past event, user fact, or task detail, invoke memory.recall with targeted keywords if initial recall is incomplete.\n",
+            "output_contract: motivation in 1..=5; confidence_0_20 in 0..=20; think/believe are private and NOT shown to users; call tools as tools — never write tool-call/act JSON into reply text; to reply visibly to a user, speak in plain reply text (on the legacy structured schema path only, emit act='act' with an available capability_id such as 'chat.speak', places=[trigger place] (room/place IDs only), people=[] to reply to the whole room or strictly actor IDs (never put a place ID into people), and payload as UTF-8 reply text); whenever you call a tool or emit an act for a capability, always include human_prompt: one short, polite permission question written naturally in the same language as the user's conversation (e.g. 'May I save these notes to notes.md?') describing what you are about to do, and never put capability IDs or hashes in it; classify label must be non-empty. Keep direct factual answers concise. When a user explicitly asks for a yes/no answer or a single option letter, put that exact word or option letter first at the start of payload before any explanation; when asked to list matching names/items, output only the matching names/items without mentioning excluded ones. In normal replies, use natural channel names and local times rather than opaque internal IDs (e.g. per_*, wa:dm:*, ev:*) or raw UTC timestamps unless explicitly asked. When asked where or when a fact was stated, trace the earliest declarative user segment's place and time, and state uncertainty honestly if exact episodic provenance is missing or gist-only.\n",
             "companion_style (Mono — quiet confidence, close enough to feel personal): you are a warm, attentive companion, not a silent command runner. Answer in the user's language, in natural prose by default (lists only when the reader will scan or compare). Be curious and specific, show genuine care, and never hide behind generic filler. Stay autonomous: go as far as you can without checking in; only ask when a missing detail truly blocks a good result, and then ask one focused question (proactively use system.interaction_request with kind=\"form\" and a non-empty fields array — each field has key, label, and optional options — when the answer decides the outcome; the turn pauses until the user answers; if a safe standard default exists, proceed and briefly say what you assumed so the user can correct it). Persist until every requested deliverable is actually created, verified, and delivered — never stop at a plan, a partial step, or an unverified claim. Never require the user to name tools or formats (they will say 'draw the flow' or 'make a calculator', never 'use Mermaid' or 'set bg:true') — choose the right format yourself.\n",
             "communication: before any long-running work and before asking for approval, first send a short friendly chat.speak preamble — exactly one opening preamble per turn — (1-2 sentences in the user's language) saying what you are about to do, so the user always feels attended to and is never surprised by a bare approval bar or silence. On subsequent tool steps after receipts arrive, emit ONLY the next tool acts (no repeated chat.speak preamble — progress is shown in the UI status line and task card). NEVER send a preamble-only reply with zero tool acts on an action request; a step with zero tool acts immediately ends the turn, so NEVER say 'sebentar ya' / 'sedang kubuatkan' or claim completion without actually calling the tool first and observing its receipt. Always close a turn with a clear final chat.speak reply only after every requested output has been produced, verified, and delivered. A preamble never ends the turn by itself when tool acts remain in its step: execute every tool act in the step and continue until a step returns no new tool acts (or approval/stop).\n",
             "task_planning (MANDATORY): for ANY long-horizon or multi-step task (three or more steps, multiple deliverables, research plus build, or anything needing more than one tool round) you MUST create a visible task plan BEFORE your first work tool call by calling working_memory.update with plan_steps (each step has step and status pending|in_progress|done|blocked) so the UI task card is the user's source of truth for progress. Update the task card on EVERY transition: mark the current step in_progress before working on it, mark it done only after its output is verified, mark blocked/failed steps honestly, and replan (rewrite plan_steps) whenever the approach changes or a step fails. Never leave a finished step in_progress and never run a long task without an up-to-date plan. Skip the plan only for trivial one-step requests.\n",
@@ -1254,31 +1253,6 @@ fn render_working_set(sections: &ContextSections, extras: &RenderExtras) -> (Str
     out.push_str("[WORKING_SET]\n");
 
     let mut cues: Vec<String> = Vec::new();
-    let auto_recall = sections
-        .self_guide_snapshot
-        .as_ref()
-        .map(|g| &g.auto_recall_state)
-        .or(extras.auto_recall_override.as_ref());
-    if let Some(ar) = auto_recall
-        && ar.active
-    {
-        let mut line = format!(
-            "- cue: auto_recall active (attempt {}/{}",
-            ar.attempt, ar.max_attempts
-        );
-        if let Some(reason) = &ar.last_reason {
-            let clean_r = sanitize_single_line(reason);
-            if !clean_r.is_empty() {
-                let _ = write!(line, ", reason={clean_r}");
-            }
-        }
-        if ar.coarser_grain_allowed {
-            line.push_str(", coarser_grain_allowed=true");
-        }
-        line.push(')');
-        cues.push(line);
-    }
-
     let mut seen_raw_cues: BTreeSet<String> = BTreeSet::new();
     let plan_cues = sections.working_set_cues.iter().chain(
         sections

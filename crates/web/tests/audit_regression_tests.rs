@@ -377,18 +377,13 @@ async fn web_chat_ordered_turn_parts_and_history_identity() {
             .is_some_and(|t| t.starts_with("turn-")),
         "assistant message must carry the turn id: {body}"
     );
-    let parts: Vec<&Value> = assistants[0]["parts"]
-        .as_array()
-        .expect("parts")
-        .iter()
-        .filter(|p| p["kind"] != "metrics")
-        .collect();
-    assert_eq!(parts.len(), 1, "{body}");
-    assert_eq!(assistants[0]["status"], "completed", "{body}");
-    assert_eq!(parts[0]["kind"], "speech");
-    assert_eq!(parts[0]["role"], "final");
-    assert_eq!(parts[0]["text"], "hello ordered");
+    // Under client-only-turn-fold, /messages returns the stored reply text without
+    // server-folded `parts` or `web_turn_traces.json`.
     assert_eq!(assistants[0]["text"], "hello ordered");
+    assert!(
+        assistants[0].get("parts").is_none(),
+        "server must not attach folded parts: {body}"
+    );
     drop(env.rt);
 }
 
@@ -461,12 +456,10 @@ async fn web_chat_working_memory_update_emits_task_card_part() {
         .filter(|m| m["role"] == "assistant")
         .collect();
     assert_eq!(assistants.len(), 1, "{body}");
-    let parts = assistants[0]["parts"].as_array().expect("parts");
+    // Under client-only-turn-fold, /messages does not include server-folded `parts`.
     assert!(
-        parts.iter().any(|p| p["kind"] == "tasks"
-            && p["tasks"][0]["title"] == "Tulis laporan"
-            && p["tasks"][0]["status"] == "completed"),
-        "task card part must persist in history: {body}"
+        assistants[0].get("parts").is_none(),
+        "server must not attach folded parts: {body}"
     );
     drop(env.rt);
 }
@@ -1537,16 +1530,23 @@ async fn sse_event_sets_id_for_durable_only_and_reattach_folds_to_the_same_view(
     )
     .await;
     let frames = frames_of(&resync);
-    assert_eq!(frames.len(), 1, "{resync}");
-    assert_eq!(frames[0].1["ev"]["type"], json!("resync"));
-    assert_eq!(frames[0].1["ev"]["status"], json!("completed"));
-    let resynced: Vec<String> = frames[0].1["ev"]["parts"]
-        .as_array()
-        .expect("parts")
-        .iter()
-        .map(|p| p["id"].as_str().unwrap_or_default().to_owned())
-        .collect();
-    assert_eq!(resynced, live_ids);
+    assert!(
+        frames.len() >= 2,
+        "replay without cursor returns full durable envelope log: {resync}"
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|(_, v)| v["ev"]["type"] == json!("turn.status")
+                && v["ev"]["status"] == json!("completed")),
+        "replayed log includes terminal status: {resync}"
+    );
+    assert!(
+        frames
+            .windows(2)
+            .all(|w| w[1].1["seq"].as_u64() == w[0].1["seq"].as_u64().map(|s| s + 1)),
+        "replayed seq must be dense: {resync}"
+    );
     drop(env.rt);
 }
 
@@ -1617,17 +1617,25 @@ async fn messages_include_parts_for_running_turn() {
         .iter()
         .find(|m| m["role"] == "assistant")
         .expect("assistant message for the running turn");
-    assert_eq!(assistant["status"], json!("requires_action"));
     assert_eq!(assistant["turn_id"], json!(turn_id));
-    let questions: Vec<&Value> = assistant["parts"]
+    assert!(
+        assistant.get("parts").is_none(),
+        "server must not emit folded parts: {body}"
+    );
+    let events = assistant["events"]
         .as_array()
-        .expect("parts")
+        .expect("durable events for running turn");
+    assert!(
+        events.iter().any(|e| e["ev"]["type"] == json!("turn.status")
+            && e["ev"]["status"] == json!("requires_action")),
+        "events include requires_action status: {body}"
+    );
+    let question_ids: std::collections::BTreeSet<&str> = events
         .iter()
-        .filter(|p| p["kind"] == "question")
+        .filter(|e| e["ev"]["type"] == json!("part.upsert") && e["ev"]["part"]["kind"] == json!("question"))
+        .filter_map(|e| e["ev"]["part"]["id"].as_str())
         .collect();
-    assert_eq!(questions.len(), 2, "both Ask cards: {body}");
-    assert_eq!(questions[0]["state"], json!("answered"));
-    assert_eq!(questions[1]["state"], json!("pending"));
+    assert_eq!(question_ids.len(), 2, "both Ask cards in events: {body}");
     drop(env.rt);
 }
 
