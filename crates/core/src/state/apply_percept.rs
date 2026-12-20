@@ -55,7 +55,7 @@ impl CoreState {
         visible_scope: &VisibleScope,
         addressees: &[ActorId],
         reply_to: Option<EventId>,
-        embeddings: &[monoharness_protocol::TaggedEmbedding],
+        _embeddings: &[monoharness_protocol::TaggedEmbedding],
     ) -> CommitmentInputs {
         let deg_soul = percept
             .numeric_features
@@ -82,21 +82,7 @@ impl CoreState {
             .matches_any_response_prediction(percept, &self.soul_actor_id, reply_to)
             .is_some();
         let matches_goal = self.expectation_book.matches_goal_chain(percept).is_some();
-        let matches_upper_condition =
-            self.expectation_book
-                .wake_gate
-                .wake_gate_hi
-                .is_some_and(|hi| {
-                    self.expectation_book.expectations.values().any(|exp| {
-                        exp.is_active()
-                            && !exp.condition_embeddings.is_empty()
-                            && percept.timestamp_ms <= exp.expiry_ms
-                            && max_matching_cosine(embeddings, &exp.condition_embeddings)
-                                .is_some_and(|s| s >= hi)
-                    })
-                });
-        let fires_or_answers_expectation =
-            answers_cue || answers_response || matches_goal || matches_upper_condition;
+        let fires_or_answers_expectation = answers_cue || answers_response || matches_goal;
         let continues_active_chain = reply_to.is_some_and(|id| self.active_chains.contains(&id))
             || percept
                 .caused_by

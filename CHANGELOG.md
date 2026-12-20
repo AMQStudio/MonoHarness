@@ -34,6 +34,27 @@ Plugin / MCP separation (`plugin-mcp-separation`):
   with every tool call gated by Guardrails, plus `GET /api/mcp-servers` and a separate **MCP
   Servers** tab in `PluginsDirectoryPage`.
 
+Extension API & plugin-neutral kernel (`extension-api`):
+
+- Manifest `[ui]` is renamed to `[contributes.ui]` with three new contribution points:
+  `chat_panels`, `message_parts`, and `composer_actions`. Added `[contributes.capabilities.<id>]`
+  (`kind = "read" | "write" | "exec" | "network"`, `spill = true|false`, `label`),
+  `[contributes.channel]` (`place_prefixes`, `text_path`), `[contributes.events]` (`observe`,
+  time-bounded narrowing `hooks`), and `activation_events` (`on_startup`, `on_capability:<id>`,
+  `on_place:<prefix>`, `on_ui:<surface>`).
+- Added generic blob download route `GET /api/plugins/{id}/blob/{handle}` with HTTP `Range`
+  (`206 Partial Content`) support and fail-closed `503 plugin_unavailable` when offline.
+- Removed plugin-specific routes (`/api/artifacts*`, `/api/workspace/file`), `ArtifactStore`
+  (`web_artifacts.json`), `ArtifactSplitPane`, `WorkspaceFilesPanel`, `InlineAssetCards`,
+  `workspaceAssets`, and `BUILTIN_PLUGIN_SPECS`. Official plugin presets, release repos, and icons
+  are read solely from `official-catalog.json`.
+- Renamed the internal kernel spillover-reader tool from `artifact.read` to `receipt.read` so it
+  does not collide with plugin capability namespaces.
+- Session deletion now emits `session.deleted` to plugins subscribed via `[contributes.events].observe`
+  instead of invoking plugin capabilities from the web shell.
+- Added plugin neutrality enforcement to `scripts/check-architecture.py` (with unit tests in
+  `scripts/test_check_architecture.py`).
+
 Workspace pruning (`prune-workspace`):
 
 - `crates/lab` (`monoharness-lab`) is now a standalone Cargo workspace excluded from the root
@@ -49,6 +70,32 @@ Workspace pruning (`prune-workspace`):
   `build_vector_index` are removed. `BruteForceFlatIndex` is the sole `VectorIndex` backend.
 - `InfoGapClassifier` (`info_gap_clf`, `InfoGapError`, `InfoGapEvaluation`) moved out of
   `monoharness-reason` into `monoharness-lab` because only Lab calls it.
+
+Commitment single book (`commitment-single-book`):
+
+- Removed unused calibrators and statistics from `monoharness-core`'s `ExpectationBook`:
+  `WakeGateCalibrator`, `ConditionVerdictRecord`, `PlaceDistanceStats`, `ContentMissReport`,
+  `ResponseLatencyTracker`, `LatencySketch` (deleted `crates/core/src/expectations/patience_sketch.rs`),
+  and `Core::try_adopt_wake_gate_upper_band`. Response/silence windows now use body-declared
+  `typical_latency_ms` or fixed `DEFAULT_PATIENCE_MS`, and free-text condition classification uses
+  fixed `DEFAULT_WAKE_GATE_LO` (`0.35`). `ExpectationBook` snapshot encoding changes accordingly;
+  old snapshots are reset.
+- Removed duplicate pending approval maps (`pending`, `pending_actions`, `pending_taints`,
+  `pending_embodied`) and methods (`pending`, `pending_action`, `pending_taint`,
+  `pending_is_embodied`, `remember_held_action`) from `monoharness-valve::ApprovalManager`.
+  `ApprovalManager` retains grant verification, single-use consumption, and anti-flood quotas;
+  `project_pending_approvals_from_events` provides the shared event-sourced projection for
+  `Valve::replay_from_events`, `gateway::governance::approvals`, and CLI.
+- Removed the separate concierge `schedules.json` file store (`load_schedules_sync`,
+  `save_schedules_sync`, `list_persisted_schedules`); concierge schedules now live as
+  `ExpectKind::Monitor` records with `RecurrenceSpec` and IANA timezone inside `ExpectationBook`
+  (exposed via `monoharness_gateway::list_schedules`). Existing `schedules.json` files are not
+  migrated.
+- Removed `promises_from_events` raw event-log rescanning from `crates/web/src/routes/promises.rs`.
+  `/api/promises`, `/api/jobs`, and session bell projections read directly from the core
+  `ExpectationBook` (`promises.list` and `list_schedules`).
+- Delegations (`gateway::owner::delegations`) and background lab jobs (`gateway::governance::jobs`)
+  now open and settle `ExpectKind::Wait` / `ExpectKind::Goal` records in `ExpectationBook`.
 
 Valve refusals (`valve-self-receipt-taint`):
 

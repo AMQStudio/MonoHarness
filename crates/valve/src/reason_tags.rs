@@ -261,11 +261,9 @@ pub fn build_valve_self_snapshot(
             .map_or(snapshot.quiet_hours_active, |(_, v)| v.in_quiet_hours)
             || snapshot.quiet_hours_active);
 
+    let _ = approvals;
     let pending_approval_count = if config.pending_approval_enabled {
-        snapshot
-            .pending_approvals
-            .len()
-            .max(approvals.pending().len())
+        snapshot.pending_approvals.len()
     } else {
         0
     };

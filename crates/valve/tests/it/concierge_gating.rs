@@ -407,8 +407,8 @@ fn security_sensitive_concierge_mutations_always_hold_as_pending_approval_and_un
         let h_act = action.h_act.clone().expect("held action must carry H_act");
         assert_eq!(h_act, compute_h_act(&action, valve.snapshot().state_epoch));
         let pending = valve
-            .approval_manager()
-            .pending()
+            .snapshot()
+            .pending_approvals
             .get(&action.action_id)
             .expect("pending approval recorded");
         let summary = pending.reason.as_deref().unwrap_or("");
@@ -421,8 +421,8 @@ fn security_sensitive_concierge_mutations_always_hold_as_pending_approval_and_un
     // Resolve the first held action out-of-band and confirm it unlocks cleanly on replay.
     let target_id = ActionId::new("act_valve_off");
     let pending = valve
-        .approval_manager()
-        .pending()
+        .snapshot()
+        .pending_approvals
         .get(&target_id)
         .cloned()
         .expect("pending act_valve_off");
@@ -485,8 +485,8 @@ fn security_sensitive_concierge_mutations_always_hold_as_pending_approval_and_un
             "expected PendingApproval hold for {cap}, got {dec:?}"
         );
         let summary = valve2
-            .approval_manager()
-            .pending()
+            .snapshot()
+            .pending_approvals
             .get(&act.action_id)
             .and_then(|p| p.reason.as_deref())
             .unwrap_or("");
@@ -586,8 +586,8 @@ fn generic_plugin_lifecycle_config_and_interaction_valve_gating() {
             "expected PendingApproval hold for {cap} ({id}), got {dec:?}"
         );
         let summary = valve
-            .approval_manager()
-            .pending()
+            .snapshot()
+            .pending_approvals
             .get(&act.action_id)
             .and_then(|p| p.reason.as_deref())
             .unwrap_or("");

@@ -127,6 +127,7 @@ fn main() {
                             irreversible: false,
                             pin_static_core: true,
                             gateway_internal: false,
+                            ..CapabilityFlags::default()
                         },
                         typical_latency_ms: 0,
                         capability_schema_hash: CapabilitySchemaHash::new("fake-chat-speak"),

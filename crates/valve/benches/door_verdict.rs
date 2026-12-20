@@ -32,6 +32,7 @@ fn reference_valve_and_action() -> (Valve, Action) {
             irreversible: false,
             pin_static_core: true,
             gateway_internal: false,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 50,
         capability_schema_hash: CapabilitySchemaHash::new("sha256:chat_speak"),

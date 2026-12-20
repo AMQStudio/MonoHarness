@@ -1547,7 +1547,7 @@ async fn unregistered_body_account_claiming_a_reserved_actor_is_recorded_as_a_gu
         .await
         .expect("connect body");
 
-    let claims = ["per_owner", "soul", "core", "ext:user:7"];
+    let claims = ["per_owner", "soul", "core", "ext:account:7", "ext:user:7"];
     for (i, actor) in claims.iter().enumerate() {
         let mut p = Percept::minimal(
             ActorId::new(*actor),
@@ -1594,7 +1594,12 @@ async fn unregistered_body_account_claiming_a_reserved_actor_is_recorded_as_a_gu
             "a body claiming `{reserved}` must be recorded as a guest, got `{actor}`"
         );
     }
-    assert_eq!(recorded["ext:user:7"], "ext:user:7");
+    assert_eq!(recorded["ext:account:7"], "ext:account:7");
+    assert!(
+        recorded["ext:user:7"].starts_with("guest_"),
+        "generic `:user:` account must be pseudonymized, got `{}`",
+        recorded["ext:user:7"]
+    );
 
     body_task.abort();
     rt.shutdown().await;

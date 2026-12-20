@@ -267,13 +267,12 @@ pub(super) fn handle_receipt_input<S: Store>(
                     &target,
                     None,
                 );
-                if receipt.capability_id.as_str() == "workspace.bg_status"
-                    && receipt.detail.as_deref().is_some_and(|raw| {
-                        let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
-                        compact.contains("\"running\":true")
-                            || compact.contains("\"status\":\"running\"")
-                    })
-                {
+                if receipt.detail.as_deref().is_some_and(|raw| {
+                    let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+                    compact.contains("\"job_id\"")
+                        && (compact.contains("\"running\":true")
+                            || compact.contains("\"status\":\"running\""))
+                }) {
                     core.state_mut()
                         .clear_tool_fingerprints_for_cap(&conv_place, &receipt.capability_id);
                 }

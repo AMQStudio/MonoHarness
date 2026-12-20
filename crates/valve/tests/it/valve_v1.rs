@@ -9,8 +9,8 @@ use monoharness_protocol::{
 };
 use monoharness_valve::{
     AttestedPhysicalPresence, AttestedPlacePresence, DEFAULT_POLICY_RULES, Decision,
-    MemoryWriteRequest, PolicyBundle, PolicyEffect, SecondaryDoorHook, Valve,
-    ValveConfig, ValveMode, ValveReasonTag, ValveRuleToggle, ValveSnapshot, WakeDispatchHint,
+    MemoryWriteRequest, PolicyBundle, PolicyEffect, SecondaryDoorHook, Valve, ValveConfig,
+    ValveMode, ValveReasonTag, ValveRuleToggle, ValveSnapshot, WakeDispatchHint,
     compile_attested_roles, valve_guide_entry, valve_guide_table,
 };
 
@@ -40,6 +40,7 @@ fn base_snapshot() -> ValveSnapshot {
             irreversible: false,
             pin_static_core: true,
             gateway_internal: false,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 50,
         capability_schema_hash: CapabilitySchemaHash::new("h1"),
@@ -470,6 +471,7 @@ fn policy_table_enforces_all_nine_rules_and_absolute_line_1() {
         communicative: false,
         gateway_internal: false,
         pin_static_core: false,
+        ..CapabilityFlags::default()
     };
     assert_eq!(bundle.eval_self_modify(non_owner), Decision::Deny);
     assert_eq!(bundle.eval_self_modify(owner), Decision::Allow);

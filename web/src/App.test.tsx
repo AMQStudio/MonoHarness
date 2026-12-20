@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { MotionConfig } from "motion/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import App from "./App";
-import { ArtifactSplitPane, MonoClientProvider, SetupWizard } from "./kit";
+import { MonoClientProvider, SetupWizard } from "./kit";
 import { resolveLocaleSetting } from "./i18n";
 import { bucketForHour } from "./lib/greetings";
 import { useStore } from "./store";
@@ -172,41 +172,6 @@ describe("chat streaming + attachments", () => {
   });
 });
 
-describe("artifact sandbox", () => {
-  it("renders HTML in a sandboxed iframe with opaque origin protections", async () => {
-    useStore.setState({
-      selectedArtifact: {
-        id: "art-test",
-        title: "Demo",
-        kind: "html",
-        content: "<!doctype html><html><body><h1>Hi</h1></body></html>",
-        current_version: 2,
-        versions: [
-          { version: 1, content: "<p>v1</p>" },
-          { version: 2, content: "<!doctype html><html><body><h1>Hi</h1></body></html>" },
-        ],
-      },
-      artifactOpen: true,
-    });
-    const { container } = render(
-      <MotionConfig reducedMotion="user">
-        <MonoClientProvider>
-          <ArtifactSplitPane />
-        </MonoClientProvider>
-      </MotionConfig>,
-    );
-    const iframe = await waitFor(() => container.querySelector("iframe"));
-    expect(iframe).not.toBeNull();
-    expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
-    expect(iframe?.getAttribute("referrerpolicy")).toBe("no-referrer");
-    expect(iframe?.getAttribute("srcdoc")).toContain("<h1>Hi</h1>");
-    // Version switcher + Preview/Code toggle present.
-    expect(screen.getByLabelText(/Version/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: /^Code$/i }));
-    expect(await screen.findByText(/<!doctype html>/i)).toBeInTheDocument();
-  });
-});
-
 describe("setup wizard", () => {
   it("shows the animated tour, then prefs, then provider catalog and write-only key field", async () => {
     render(
@@ -246,8 +211,8 @@ describe("approvals drawer", () => {
     const details = dialog.querySelector("details");
     expect(details).not.toBeNull();
     expect(details?.hasAttribute("open")).toBe(false);
-    expect(details?.textContent).toContain("H_act:workspace.write:notes.md");
-    expect(details?.textContent).toContain("workspace.write");
+    expect(details?.textContent).toContain("H_act:files.write:notes.md");
+    expect(details?.textContent).toContain("files.write");
     expect(details?.textContent).toContain("notes.md");
     expect(within(dialog).getByRole("button", { name: /^Approve$/ })).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: /^Deny$/ })).toBeInTheDocument();

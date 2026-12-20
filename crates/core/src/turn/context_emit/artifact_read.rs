@@ -1,4 +1,4 @@
-//! The `artifact.read` act: paging, grepping and slicing a spilled artifact.
+//! The `receipt.read` act: paging, grepping and slicing a spilled receipt.
 use super::*;
 
 #[derive(Debug, Default)]

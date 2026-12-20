@@ -34,7 +34,7 @@ use crate::event::{
 };
 use crate::expectations::{
     EffectPredictionSpec, ExpectationBook, ExpectationRecord, MonitorState, ResponsePredictionSpec,
-    is_terminal_state, max_matching_cosine,
+    is_terminal_state,
 };
 use crate::gate::{
     CandidateMemory, CommitmentInputs, DecisionReason, DecisionTrace, ExpectationCue,
@@ -48,14 +48,13 @@ use crate::working_memory::WorkingMemoryState;
 const MAX_PLACE_HISTORY_ENTRIES: usize = 64;
 const MAX_TALK_TURNS_PER_PLACE: usize = 512;
 pub(crate) const DEFAULT_DEG_ALLOC_THRESHOLD: f64 = 0.50;
-const DEFAULT_LATENCY_DECAY_RHO: f64 = 0.995;
 /// Maximum number of content-addressed receipt artifacts kept in [`CoreState`].
 pub const MAX_RECEIPT_ARTIFACTS: usize = 64;
 /// Maximum stored bytes per [`ReceiptArtifact`] (256 KiB).
 pub const MAX_RECEIPT_ARTIFACT_BYTES: usize = 256 * 1024;
 /// Threshold above which tool receipt text spills over into [`CoreState::receipt_artifacts`].
 pub const RECEIPT_SPILLOVER_THRESHOLD_BYTES: usize = 4_096;
-/// Maximum bytes returned by a single internal `artifact.read` slice.
+/// Maximum bytes returned by a single internal `receipt.read` slice.
 pub const ARTIFACT_READ_MAX_BYTES: usize = 4_096;
 /// Maximum recent tool-call fingerprints retained per place for loop detection.
 pub const MAX_RECENT_TOOL_FINGERPRINTS: usize = 16;
@@ -912,7 +911,7 @@ fn ceil_char_boundary_from_end(s: &str, max_tail_bytes: usize) -> usize {
 }
 
 /// Computes content-addressed spillover content (`<= 256 KiB`) and a deterministic
-/// `<= 4,096`-byte head (~1,800B) + tail (~1,800B) summary with an `artifact.read` pointer.
+/// `<= 4,096`-byte head (~1,800B) + tail (~1,800B) summary with a `receipt.read` pointer.
 #[must_use]
 pub(crate) fn build_receipt_spillover(full_text: &str) -> ReceiptSpilloverResult {
     let stored_end = floor_char_boundary(full_text, MAX_RECEIPT_ARTIFACT_BYTES);
@@ -932,7 +931,7 @@ pub(crate) fn build_receipt_spillover(full_text: &str) -> ReceiptSpilloverResult
         let tail = &stored_content[tail_start..];
         let truncated = total_bytes.saturating_sub(head.len() + tail.len());
         let pointer = format!(
-            "[artifact:blake3:{short_hash} bytes={total_bytes} lines={total_lines} truncated={truncated} — call artifact.read(hash=\"{short_hash}\", offset_bytes=0, limit_bytes=4000) or artifact.read(hash=\"{short_hash}\", offset_line=1, limit_lines=120) to inspect; use query to grep]"
+            "[artifact:blake3:{short_hash} bytes={total_bytes} lines={total_lines} truncated={truncated} — call receipt.read(hash=\"{short_hash}\", offset_bytes=0, limit_bytes=4000) or receipt.read(hash=\"{short_hash}\", offset_line=1, limit_lines=120) to inspect; use query to grep]"
         );
         summary = format!("{head}\n...\n{pointer}\n...\n{tail}");
         if summary.len() <= RECEIPT_SPILLOVER_THRESHOLD_BYTES {

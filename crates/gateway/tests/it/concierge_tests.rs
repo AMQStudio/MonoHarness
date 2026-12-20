@@ -1980,9 +1980,9 @@ async fn plugin_manage_auto_registers_unregistered_preset_on_setup_and_enable() 
             .config_snapshot()
             .effective_plugins()
             .into_iter()
-            .find(|p| p.id == "workspace")
+            .find(|p| p.id == "whatsapp")
     };
-    assert!(configured(&h).is_none(), "workspace starts unregistered");
+    assert!(configured(&h).is_none(), "whatsapp starts unregistered");
 
     async fn run_approved_turn(
         h: &ConciergeHarness,
@@ -2051,27 +2051,27 @@ async fn plugin_manage_auto_registers_unregistered_preset_on_setup_and_enable() 
     // setup on an unregistered built-in preset auto-registers, then proceeds.
     let (outcome, code, plug_json) = run_approved_turn(
         &h,
-        "setup workspace plugin",
-        json!({ "action": "setup", "plugin_id": "workspace" }),
+        "setup whatsapp plugin",
+        json!({ "action": "setup", "plugin_id": "whatsapp" }),
     )
     .await;
     assert_eq!(outcome, ReceiptOutcome::Done, "{code:?} {plug_json}");
-    assert!(configured(&h).is_some(), "setup auto-registered workspace");
+    assert!(configured(&h).is_some(), "setup auto-registered whatsapp");
 
     // Unregister again, then enable must also auto-sequence.
     let (outcome, code, plug_json) = run_approved_turn(
         &h,
-        "unregister workspace plugin",
-        json!({ "action": "unregister", "plugin_id": "workspace" }),
+        "unregister whatsapp plugin",
+        json!({ "action": "unregister", "plugin_id": "whatsapp" }),
     )
     .await;
     assert_eq!(outcome, ReceiptOutcome::Done, "{code:?} {plug_json}");
-    assert!(configured(&h).is_none(), "workspace unregistered again");
+    assert!(configured(&h).is_none(), "whatsapp unregistered again");
 
     let (outcome, code, plug_json) = run_approved_turn(
         &h,
-        "enable workspace plugin",
-        json!({ "action": "enable", "plugin_id": "workspace" }),
+        "enable whatsapp plugin",
+        json!({ "action": "enable", "plugin_id": "whatsapp" }),
     )
     .await;
     assert_ne!(
@@ -2079,10 +2079,11 @@ async fn plugin_manage_auto_registers_unregistered_preset_on_setup_and_enable() 
         Some("UNKNOWN_PLUGIN"),
         "{outcome:?} {plug_json}"
     );
-    let after = configured(&h).expect("enable auto-registered workspace");
-    assert!(
-        after.enabled,
-        "auto-registered preset is enabled: {plug_json}"
+    let _after = configured(&h).expect("enable auto-registered whatsapp");
+    assert_eq!(
+        code.as_deref(),
+        Some("NEEDS_SETUP"),
+        "whatsapp auto-registers then stops at pairing readiness gate: {plug_json}"
     );
 
     // A custom (non-preset) id keeps today's refusal, now carrying its

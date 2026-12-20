@@ -230,6 +230,7 @@ pub(crate) fn spawn_ndjson_mock_body(
                                         irreversible: false,
                                         pin_static_core: cid.as_str() == "chat.speak",
                                         gateway_internal: cid.as_str() == "approval.prompt",
+                                        ..CapabilityFlags::default()
                                     },
                                     typical_latency_ms: 10,
                                     capability_schema_hash: CapabilitySchemaHash::new("h1"),
@@ -2339,7 +2340,7 @@ fn waist2_attested_oob_body_approval_resolve_deny_and_restart_replay() {
         Valve::with_default_policies(ValveConfig::default(), replayed_snap).expect("v");
     replayed_valve.set_approval_attestation_key(mac_key);
     replayed_valve.replay_from_events(&persisted);
-    assert!(replayed_valve.approval_manager().pending().is_empty());
+    assert!(replayed_valve.snapshot().pending_approvals.is_empty());
 }
 
 #[test]

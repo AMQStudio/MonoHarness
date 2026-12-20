@@ -1690,6 +1690,7 @@ fn chat_speak_is_pinned_in_static_core_and_approval_prompt_is_excluded() {
                 irreversible: false,
                 pin_static_core: false,
                 gateway_internal: true,
+                ..CapabilityFlags::default()
             },
             ..cap_desc(
                 "approval.prompt",
@@ -1713,6 +1714,7 @@ fn chat_speak_is_pinned_in_static_core_and_approval_prompt_is_excluded() {
                 irreversible: false,
                 pin_static_core: true,
                 gateway_internal: false,
+                ..CapabilityFlags::default()
             },
             ..cap_desc("chat.speak", "reply to user", "hash-speak", true, false)
         },
@@ -1822,6 +1824,7 @@ fn non_communicative_tool_receipt_preserves_detail_and_wakes_follow_up_on_conver
                     irreversible: false,
                     pin_static_core: true,
                     gateway_internal: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 0,
                 capability_schema_hash: CapabilitySchemaHash::new("h-speak"),

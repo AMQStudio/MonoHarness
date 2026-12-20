@@ -22,22 +22,11 @@ use crate::event::{
     encode_expect_kind, encode_opt_promise_meta, encode_opt_recurrence_spec,
     encode_opt_sensed_effect, encode_tagged_embeddings_bin, encode_taint, encode_term_reason,
 };
-pub mod patience_sketch;
-
 use crate::gate::{ExpectationCue, PromiseSummary, cosine_similarity};
-pub use patience_sketch::{
-    LatencySketch, PATIENCE_NUM_BUCKETS, bucket_midpoint_ms, bucket_upper_ms, normal_cdf,
-};
 
-const DEFAULT_LATENCY_SIGMA_LN: f64 = 1.2;
-const DEFAULT_LATENCY_PRIOR_N0: f64 = 4.0;
-const DEFAULT_LATENCY_PLACE_N0: f64 = 4.0;
-const DEFAULT_WAKE_GATE_LO: f64 = 0.35;
-const DEFAULT_WAKE_GATE_MARGIN: f64 = 0.05;
-const DEFAULT_WAKE_GATE_HI_EPSILON: f64 = 0.06;
+/// Fixed cosine similarity threshold for free-text condition classification wake-ups.
+pub const DEFAULT_WAKE_GATE_LO: f64 = 0.35;
 const DEFAULT_AGENCY_TOLERANCE_K: f64 = 2.5;
-const DEFAULT_CONTENT_MISS_Z_THRESHOLD: f64 = 2.0;
-const DEFAULT_CONTENT_MISS_MIN_SAMPLES: usize = 3;
 
 /// Physical/sensor effect prediction metadata attached to an [`ExpectKind::Effect`] record (`R-09`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -284,284 +273,11 @@ pub enum PendingClassifyKind {
     },
 }
 
-/// Hierarchically shrunk latency quantile estimator for response expiry and silence windows (`R-08`, `A-08`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ResponseLatencyTracker {
-    pub by_place_medium: BTreeMap<(PlaceId, ChannelId), LatencySketch>,
-    pub by_medium: BTreeMap<ChannelId, LatencySketch>,
-}
-
-impl ResponseLatencyTracker {
-    /// Records an observed addressee/participant reply latency for `(place, medium)`.
-    pub fn observe_response(
-        &mut self,
-        place: &PlaceId,
-        medium: &ChannelId,
-        latency_ms: u64,
-        rho: f64,
-    ) {
-        self.by_place_medium
-            .entry((place.clone(), medium.clone()))
-            .or_default()
-            .observe(latency_ms, true, rho);
-        self.by_medium
-            .entry(medium.clone())
-            .or_default()
-            .observe(latency_ms, true, rho);
-    }
-
-    /// Records a right-censored response/silence window expiry for `(place, medium)`.
-    pub fn observe_censored(
-        &mut self,
-        place: &PlaceId,
-        medium: &ChannelId,
-        window_ms: u64,
-        rho: f64,
-    ) {
-        self.by_place_medium
-            .entry((place.clone(), medium.clone()))
-            .or_default()
-            .observe(window_ms, false, rho);
-        self.by_medium
-            .entry(medium.clone())
-            .or_default()
-            .observe(window_ms, false, rho);
-    }
-
-    /// Estimates a shrunk response/silence window in milliseconds for `(place, medium)`.
-    ///
-    /// When no latency has been observed for `(place, medium)` or `medium`, returns `body_declared_ms`
-    /// directly so a new place uses the body-declared typical latency (`expectations/spec.md`).
-    #[must_use]
-    pub fn estimate_window_ms(
-        &self,
-        place: &PlaceId,
-        medium: &ChannelId,
-        body_declared_ms: u64,
-        quantile: f64,
-    ) -> u64 {
-        let declared = body_declared_ms.max(1);
-
-        let (w_med, cdf_med) = self
-            .by_medium
-            .get(medium)
-            .map_or((0.0, Vec::new()), LatencySketch::kaplan_meier_cdf);
-        let (w_pm, cdf_pm) = self
-            .by_place_medium
-            .get(&(place.clone(), medium.clone()))
-            .map_or((0.0, Vec::new()), LatencySketch::kaplan_meier_cdf);
-
-        if w_pm <= 0.0 && w_med <= 0.0 {
-            return declared;
-        }
-
-        let ln_l_typ = (declared as f64).ln();
-        let sigma_ln = DEFAULT_LATENCY_SIGMA_LN;
-        let n0_global = DEFAULT_LATENCY_PRIOR_N0;
-        let n0_place = DEFAULT_LATENCY_PLACE_N0;
-        let q = quantile.clamp(0.01, 0.99);
-
-        let mut chosen_bucket = PATIENCE_NUM_BUCKETS - 1;
-        for k in 0..PATIENCE_NUM_BUCKETS {
-            let u_k = bucket_upper_ms(k as u16);
-            let f0 = normal_cdf((u_k.max(1.0).ln() - ln_l_typ) / sigma_ln);
-
-            let f_med = if w_med > 0.0 && (n0_global + w_med) > 0.0 {
-                (n0_global * f0 + w_med * cdf_med[k]) / (n0_global + w_med)
-            } else {
-                f0
-            };
-
-            let f_pm = if w_pm > 0.0 && (n0_place + w_pm) > 0.0 {
-                (n0_place * f_med + w_pm * cdf_pm[k]) / (n0_place + w_pm)
-            } else {
-                f_med
-            };
-
-            if f_pm >= q {
-                chosen_bucket = k;
-                break;
-            }
-        }
-
-        bucket_midpoint_ms(chosen_bucket as u16).round().max(1.0) as u64
-    }
-}
-
-/// Welford running statistics of unrepaired reply distances per place (`R-18`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct PlaceDistanceStats {
-    pub count: usize,
-    pub mean: f64,
-    pub m2: f64,
-}
-
-impl PlaceDistanceStats {
-    /// Records one unrepaired reply distance `d`.
-    pub fn observe(&mut self, distance: f64) {
-        if !distance.is_finite() {
-            return;
-        }
-        self.count = self.count.saturating_add(1);
-        let delta = distance - self.mean;
-        self.mean += delta / (self.count as f64);
-        let delta2 = distance - self.mean;
-        self.m2 += delta * delta2;
-    }
-
-    /// Evaluates whether `distance` is unusually far relative to the place's usual distance.
-    ///
-    /// Returns `Some((mean, z_score))` when `count >= min_samples` and `z_score > z_threshold`.
-    #[must_use]
-    pub fn check_miss(
-        &self,
-        distance: f64,
-        z_threshold: f64,
-        min_samples: usize,
-    ) -> Option<(f64, f64)> {
-        if !distance.is_finite() || self.count < min_samples.max(1) {
-            return None;
-        }
-        let variance = if self.count > 1 {
-            (self.m2 / ((self.count - 1) as f64)).max(0.0)
-        } else {
-            0.0
-        };
-        let std = variance.sqrt().max(0.05);
-        let z = (distance - self.mean) / std;
-        if z > z_threshold {
-            Some((self.mean, z))
-        } else {
-            None
-        }
-    }
-}
-
-/// Content-miss evaluation output (`R-18`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ContentMissReport {
-    pub expectation_id: EventId,
-    pub reply_event_id: EventId,
-    pub who: ActorId,
-    pub timing_delta_ms: i64,
-    pub distance: f64,
-    pub usual_distance: f64,
-    pub z_score: f64,
-}
-
-/// Recorded free-text condition verdict (`(similarity, met)`) for wake-gate calibration.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ConditionVerdictRecord {
-    pub event_id: EventId,
-    pub expectation_id: EventId,
-    pub similarity: f64,
-    pub met: bool,
-}
-
-/// Free-text condition wake-gate state enforcing `wake_gate_lo` and rule-of-three `wake_gate_hi` (`A-08`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WakeGateCalibrator {
-    pub wake_gate_lo: f64,
-    pub wake_gate_hi: Option<f64>,
-    pub verdicts: Vec<ConditionVerdictRecord>,
-}
-
-impl Default for WakeGateCalibrator {
-    fn default() -> Self {
-        Self {
-            wake_gate_lo: DEFAULT_WAKE_GATE_LO,
-            wake_gate_hi: None,
-            verdicts: Vec::new(),
-        }
-    }
-}
-
-impl WakeGateCalibrator {
-    /// Required clean confirmations `n >= ceil(3 / epsilon)` (rule of three, `epsilon = 0.06 -> 50`).
-    #[must_use]
-    pub fn rule_of_three_required(epsilon: f64) -> usize {
-        let eps = if epsilon.is_finite() {
-            epsilon.clamp(0.01, 0.50)
-        } else {
-            0.06
-        };
-        (3.0 / eps).ceil() as usize
-    }
-
-    /// Records a classifier verdict with its similarity, updating `wake_gate_lo` (`q_0.10`)
-    /// and invalidating `wake_gate_hi` if any verdict at or above it was negative.
-    pub fn record_verdict(
-        &mut self,
-        event_id: EventId,
-        expectation_id: EventId,
-        similarity: f64,
-        met: bool,
-    ) {
-        if !similarity.is_finite() {
-            return;
-        }
-        self.verdicts.push(ConditionVerdictRecord {
-            event_id,
-            expectation_id,
-            similarity,
-            met,
-        });
-        if !met && self.wake_gate_hi.is_some_and(|hi| similarity >= hi) {
-            self.wake_gate_hi = None;
-        }
-
-        // Update wake_gate_lo toward shrunk q_0.10 of positive verdicts minus margin.
-        let mut positives: Vec<f64> = self
-            .verdicts
-            .iter()
-            .filter(|v| v.met)
-            .map(|v| v.similarity)
-            .collect();
-        if !positives.is_empty() {
-            positives.sort_by(f64::total_cmp);
-            let idx = ((positives.len() as f64 - 1.0) * 0.10).floor().max(0.0) as usize;
-            let q10 = (positives[idx] - DEFAULT_WAKE_GATE_MARGIN).clamp(0.0, 1.0);
-            let n = positives.len() as f64;
-            let n0 = DEFAULT_LATENCY_PRIOR_N0;
-            self.wake_gate_lo = ((n0 * DEFAULT_WAKE_GATE_LO + n * q10) / (n0 + n)).clamp(0.0, 1.0);
-        }
-    }
-
-    /// Attempts to adopt `candidate_hi` as the upper band (`wake_gate_hi`).
-    ///
-    /// Succeeds ONLY if at least `ceil(3 / epsilon)` verdicts with `similarity >= candidate_hi`
-    /// have been recorded AND none of them were negative (`met == false`).
-    pub fn try_adopt_upper_band(&mut self, candidate_hi: f64) -> bool {
-        if !candidate_hi.is_finite() || !(0.0..=1.0).contains(&candidate_hi) {
-            return false;
-        }
-        let required = Self::rule_of_three_required(DEFAULT_WAKE_GATE_HI_EPSILON);
-        let mut above_count = 0usize;
-        for v in &self.verdicts {
-            if v.similarity >= candidate_hi {
-                if !v.met {
-                    return false;
-                }
-                above_count += 1;
-            }
-        }
-        if above_count >= required {
-            self.wake_gate_hi = Some(candidate_hi);
-            true
-        } else {
-            false
-        }
-    }
-}
-
 /// Complete `expectations` book state projected deterministically from the event log.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ExpectationBook {
     pub expectations: BTreeMap<EventId, ExpectationRecord>,
     pub deferred_acts: Vec<DeferredDependentAct>,
-    pub response_latency: ResponseLatencyTracker,
-    pub place_distances: BTreeMap<PlaceId, PlaceDistanceStats>,
-    pub wake_gate: WakeGateCalibrator,
     pub pending_classify: BTreeMap<EventId, PendingClassifyKind>,
 }
 
@@ -904,85 +620,6 @@ impl ExpectationBook {
             .collect()
     }
 
-    /// Evaluates content miss for a reply against a `Response` prediction (`R-18`).
-    ///
-    /// Returns `Ok(Some(ContentMissReport))` if unusually far (or `repair == Some(true)`),
-    /// `Ok(None)` if ordinary (updating `place_distances` for unrepaired replies).
-    pub fn evaluate_response_content(
-        &mut self,
-        exp_id: EventId,
-        reply: &EventRecord,
-        reply_embeddings: &[TaggedEmbedding],
-    ) -> Option<ContentMissReport> {
-        let exp = self.expectations.get(&exp_id)?;
-        let spec = exp.response_spec.as_ref()?;
-        let place = reply.place.clone();
-
-        let sim_act = max_matching_cosine(reply_embeddings, &spec.act_embeddings);
-        let sim_expected = max_matching_cosine(reply_embeddings, &spec.expected_reply_embeddings);
-        let max_sim = match (sim_act, sim_expected) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        };
-
-        let timing_delta_ms = (reply.timestamp_ms.as_millis() as i64)
-            - (exp
-                .created_at_ms
-                .saturating_add_ms(spec.expected_latency_ms)
-                .as_millis() as i64);
-
-        let Some(sim) = max_sim else {
-            if reply.numeric_features.repair == Some(true) {
-                return Some(ContentMissReport {
-                    expectation_id: exp_id,
-                    reply_event_id: reply.id,
-                    who: reply.actor.clone(),
-                    timing_delta_ms,
-                    distance: 1.0,
-                    usual_distance: self.place_distances.get(&place).map_or(0.0, |s| s.mean),
-                    z_score: DEFAULT_CONTENT_MISS_Z_THRESHOLD + 1.0,
-                });
-            }
-            return None;
-        };
-
-        let distance = (1.0 - sim).clamp(0.0, 2.0);
-        if reply.numeric_features.repair == Some(true) {
-            let usual = self.place_distances.get(&place).map_or(0.0, |s| s.mean);
-            return Some(ContentMissReport {
-                expectation_id: exp_id,
-                reply_event_id: reply.id,
-                who: reply.actor.clone(),
-                timing_delta_ms,
-                distance,
-                usual_distance: usual,
-                z_score: DEFAULT_CONTENT_MISS_Z_THRESHOLD + 1.0,
-            });
-        }
-
-        let stats = self.place_distances.entry(place).or_default();
-        if let Some((usual, z_score)) = stats.check_miss(
-            distance,
-            DEFAULT_CONTENT_MISS_Z_THRESHOLD,
-            DEFAULT_CONTENT_MISS_MIN_SAMPLES,
-        ) {
-            return Some(ContentMissReport {
-                expectation_id: exp_id,
-                reply_event_id: reply.id,
-                who: reply.actor.clone(),
-                timing_delta_ms,
-                distance,
-                usual_distance: usual,
-                z_score,
-            });
-        }
-
-        stats.observe(distance);
-        None
-    }
-
     /// Removes references to erased events or actors on `HardForget` (`R-34`).
     pub fn forget(&mut self, event_ids: &[EventId], actor_ids: &[ActorId]) {
         self.expectations.retain(|eid, exp| {
@@ -996,9 +633,6 @@ impl ExpectationBook {
         self.deferred_acts.retain(|d| {
             !event_ids.contains(&d.expectation_id) && !event_ids.contains(&d.depends_on)
         });
-        self.wake_gate
-            .verdicts
-            .retain(|v| !event_ids.contains(&v.event_id) && !event_ids.contains(&v.expectation_id));
         self.pending_classify.retain(|k, _| !event_ids.contains(k));
     }
 
@@ -1022,33 +656,6 @@ impl ExpectationBook {
             w.f64(d.stakes);
             encode_tagged_embeddings_bin(w, &d.act_embeddings);
             encode_tagged_embeddings_bin(w, &d.expected_reply_embeddings);
-        }
-        w.u32(self.response_latency.by_place_medium.len() as u32);
-        for ((place, med), sk) in &self.response_latency.by_place_medium {
-            w.str(place.as_str());
-            w.str(med.as_str());
-            encode_sketch(w, sk);
-        }
-        w.u32(self.response_latency.by_medium.len() as u32);
-        for (med, sk) in &self.response_latency.by_medium {
-            w.str(med.as_str());
-            encode_sketch(w, sk);
-        }
-        w.u32(self.place_distances.len() as u32);
-        for (place, stats) in &self.place_distances {
-            w.str(place.as_str());
-            w.u64(stats.count as u64);
-            w.f64(stats.mean);
-            w.f64(stats.m2);
-        }
-        w.f64(self.wake_gate.wake_gate_lo);
-        w.opt_f64(self.wake_gate.wake_gate_hi);
-        w.u32(self.wake_gate.verdicts.len() as u32);
-        for v in &self.wake_gate.verdicts {
-            w.u64(v.event_id.as_u64());
-            w.u64(v.expectation_id.as_u64());
-            w.f64(v.similarity);
-            w.u8(u8::from(v.met));
         }
         w.u32(self.pending_classify.len() as u32);
         for (&req_id, kind) in &self.pending_classify {
@@ -1124,42 +731,6 @@ impl ExpectationBook {
                 expected_reply_embeddings,
             });
         }
-        let pm_len = r.u32()? as usize;
-        let mut by_place_medium = BTreeMap::new();
-        for _ in 0..pm_len {
-            let place = PlaceId::new(r.string()?);
-            let med = ChannelId::new(r.string()?);
-            let sk = decode_sketch(r)?;
-            by_place_medium.insert((place, med), sk);
-        }
-        let med_len = r.u32()? as usize;
-        let mut by_medium = BTreeMap::new();
-        for _ in 0..med_len {
-            let med = ChannelId::new(r.string()?);
-            let sk = decode_sketch(r)?;
-            by_medium.insert(med, sk);
-        }
-        let pd_len = r.u32()? as usize;
-        let mut place_distances = BTreeMap::new();
-        for _ in 0..pd_len {
-            let place = PlaceId::new(r.string()?);
-            let count = r.u64()? as usize;
-            let mean = r.f64()?;
-            let m2 = r.f64()?;
-            place_distances.insert(place, PlaceDistanceStats { count, mean, m2 });
-        }
-        let wake_gate_lo = r.f64()?;
-        let wake_gate_hi = r.opt_f64()?;
-        let v_len = r.u32()? as usize;
-        let mut verdicts = Vec::with_capacity(v_len.min(4096));
-        for _ in 0..v_len {
-            verdicts.push(ConditionVerdictRecord {
-                event_id: EventId::new(r.u64()?),
-                expectation_id: EventId::new(r.u64()?),
-                similarity: r.f64()?,
-                met: r.u8()? != 0,
-            });
-        }
         let pc_len = r.u32()? as usize;
         let mut pending_classify = BTreeMap::new();
         for _ in 0..pc_len {
@@ -1200,16 +771,6 @@ impl ExpectationBook {
         Ok(Self {
             expectations,
             deferred_acts,
-            response_latency: ResponseLatencyTracker {
-                by_place_medium,
-                by_medium,
-            },
-            place_distances,
-            wake_gate: WakeGateCalibrator {
-                wake_gate_lo,
-                wake_gate_hi,
-                verdicts,
-            },
             pending_classify,
         })
     }
@@ -1893,41 +1454,10 @@ fn decode_expectation_record(r: &mut BinReader<'_>) -> Result<ExpectationRecord,
     })
 }
 
-fn encode_sketch(w: &mut BinWriter, sk: &LatencySketch) {
-    w.u32(sk.events.len() as u32);
-    for (&b, &v) in &sk.events {
-        w.u16(b);
-        w.f64(v);
-    }
-    w.u32(sk.censored.len() as u32);
-    for (&b, &v) in &sk.censored {
-        w.u16(b);
-        w.f64(v);
-    }
-}
-
-fn decode_sketch(r: &mut BinReader<'_>) -> Result<LatencySketch, EventFormatError> {
-    let ev_len = r.u32()? as usize;
-    let mut events = BTreeMap::new();
-    for _ in 0..ev_len {
-        events.insert(r.u16()?, r.f64()?);
-    }
-    let cen_len = r.u32()? as usize;
-    let mut censored = BTreeMap::new();
-    for _ in 0..cen_len {
-        censored.insert(r.u16()?, r.f64()?);
-    }
-    Ok(LatencySketch { events, censored })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        PlaceDistanceStats, ResponseLatencyTracker, WakeGateCalibrator, advance_recurrence_schedule,
-    };
-    use monoharness_protocol::{ChannelId, EventId, PlaceId, RecurrenceSchedule, Time};
-
-    const DEFAULT_RESPONSE_EXPIRY_QUANTILE: f64 = 0.90;
+    use super::advance_recurrence_schedule;
+    use monoharness_protocol::{RecurrenceSchedule, Time};
 
     #[test]
     fn interval_and_cron_recurrence_advance_without_storms() {
@@ -1999,66 +1529,5 @@ mod tests {
             Some(super::LocalCronMapper(plus7_mapper)),
         );
         assert_eq!(utc_fb_next, Time::from_millis(28_800_000));
-    }
-
-    #[test]
-    fn rule_of_three_blocks_premature_upper_band_and_negative_verdict() {
-        let mut gate = WakeGateCalibrator::default();
-        assert_eq!(WakeGateCalibrator::rule_of_three_required(0.06), 50);
-
-        for i in 1..=49 {
-            gate.record_verdict(EventId::new(i), EventId::new(1), 0.95, true);
-        }
-        assert!(
-            !gate.try_adopt_upper_band(0.90),
-            "49 verdicts < 50 must not adopt upper band"
-        );
-
-        // One negative verdict above 0.90 blocks adoption even at 50+.
-        gate.record_verdict(EventId::new(50), EventId::new(1), 0.92, false);
-        assert!(!gate.try_adopt_upper_band(0.90));
-
-        // Clean 50 verdicts above 0.96 -> allowed.
-        let mut clean = WakeGateCalibrator::default();
-        for i in 1..=50 {
-            clean.record_verdict(EventId::new(i), EventId::new(1), 0.97, true);
-        }
-        assert!(clean.try_adopt_upper_band(0.96));
-        assert_eq!(clean.wake_gate_hi, Some(0.96));
-    }
-
-    #[test]
-    fn response_latency_uses_declared_on_new_place_and_learns_slow_place() {
-        let mut tracker = ResponseLatencyTracker::default();
-        let place = PlaceId::new("slow_email");
-        let med = ChannelId::new("email");
-
-        assert_eq!(
-            tracker.estimate_window_ms(&place, &med, 12_000, DEFAULT_RESPONSE_EXPIRY_QUANTILE),
-            12_000
-        );
-
-        for _ in 0..15 {
-            tracker.observe_response(&place, &med, 7_200_000, 1.0); // 2 hours
-        }
-        let learned =
-            tracker.estimate_window_ms(&place, &med, 12_000, DEFAULT_RESPONSE_EXPIRY_QUANTILE);
-        assert!(
-            learned >= 3_600_000,
-            "slow place must learn hour-scale duration, got {learned} ms"
-        );
-    }
-
-    #[test]
-    fn content_miss_stats_flag_outlier_distance() {
-        let mut stats = PlaceDistanceStats::default();
-        stats.observe(0.10);
-        stats.observe(0.12);
-        stats.observe(0.11);
-        assert!(stats.check_miss(0.13, 2.0, 3).is_none());
-        let miss = stats
-            .check_miss(0.85, 2.0, 3)
-            .expect("outlier distance flagged");
-        assert!(miss.1 > 2.0);
     }
 }

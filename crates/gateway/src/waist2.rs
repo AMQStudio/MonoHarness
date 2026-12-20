@@ -1332,7 +1332,7 @@ impl BodyRouter {
         self.dispatch_action_for_soul(action, None).await;
     }
 
-    async fn auto_resolve_send_media_paths(&self, action: &mut Action, soul_id: Option<&str>) {
+    async fn auto_resolve_send_media_paths(&self, action: &mut Action, _soul_id: Option<&str>) {
         let Ok(mut payload_val) = serde_json::from_slice::<Value>(action.payload.as_bytes()) else {
             return;
         };
@@ -1342,7 +1342,7 @@ impl BodyRouter {
         else {
             return;
         };
-        let mut changed = false;
+        let changed = false;
         for item in items.iter_mut() {
             let Some(obj) = item.as_object_mut() else {
                 continue;
@@ -1367,32 +1367,7 @@ impl BodyRouter {
             if has_blob || has_content {
                 continue;
             }
-            if let Ok(Some(receipt)) = self
-                .invoke_capability(
-                    "workspace.export_blob",
-                    serde_json::json!({ "path": raw_path }),
-                    action.audience.clone(),
-                    soul_id,
-                )
-                .await
-                && receipt.outcome == ReceiptOutcome::Done
-                && let Some(detail) = receipt.detail.as_deref()
-                && let Ok(exported) = serde_json::from_str::<Value>(detail)
-                && let Some(blob_ref) = exported.get("blob_ref").and_then(Value::as_str)
-            {
-                obj.insert("blob_ref".to_owned(), Value::String(blob_ref.to_owned()));
-                if !obj.contains_key("filename")
-                    && let Some(fname) = exported.get("filename").and_then(Value::as_str)
-                {
-                    obj.insert("filename".to_owned(), Value::String(fname.to_owned()));
-                }
-                if !obj.contains_key("mime_type")
-                    && let Some(mime) = exported.get("mime").and_then(Value::as_str)
-                {
-                    obj.insert("mime_type".to_owned(), Value::String(mime.to_owned()));
-                }
-                changed = true;
-            }
+            let _ = raw_path;
         }
         if changed && let Ok(bytes) = serde_json::to_vec(&payload_val) {
             action.payload = monoharness_protocol::OpaquePayload::from_bytes(bytes);

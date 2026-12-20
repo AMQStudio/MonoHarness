@@ -67,17 +67,17 @@ pub use concierge::{
     CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_SCHEDULE_MANAGE,
     CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID,
     CONCIERGE_PLACE_ID, ConciergeBody, concierge_capabilities, execute_concierge_action,
-    list_persisted_schedules,
+    list_schedules,
 };
 pub use config::{
     BodyPluginConfig, BodyTransportConfig, CONFIG_FILENAME, CURRENT_CONFIG_VERSION, ConfigError,
-    EmbedBackendKind, EmbedConfig, GatewayConfig, IdentityConfig, LoadedGatewayEnv, McpServerConfig,
-    McpTransport, ModelConfig,
-    ModelFallbackConfig, ModelPrice, PersonAccountConfig, PersonMappingConfig, PluginConfig,
-    PluginKind, PolicySections, PurposeModelConfig, RegistryConfig, ResolvedPaths, RuntimeConfig,
-    SECRETS_FILENAME, SoulConfig, ValveRuleToggles, ValveSectionConfig, default_config_document,
-    extract_cli_config_arg, load_config_file, load_or_init_gateway_env, parse_config_str,
-    resolve_paths, resolve_paths_with, update_config_with_backup, write_default_config,
+    EmbedBackendKind, EmbedConfig, GatewayConfig, IdentityConfig, LoadedGatewayEnv,
+    McpServerConfig, McpTransport, ModelConfig, ModelFallbackConfig, ModelPrice,
+    PersonAccountConfig, PersonMappingConfig, PluginConfig, PluginKind, PolicySections,
+    PurposeModelConfig, RegistryConfig, ResolvedPaths, RuntimeConfig, SECRETS_FILENAME, SoulConfig,
+    ValveRuleToggles, ValveSectionConfig, default_config_document, extract_cli_config_arg,
+    load_config_file, load_or_init_gateway_env, parse_config_str, resolve_paths,
+    resolve_paths_with, update_config_with_backup, write_default_config,
 };
 pub use config_schema::{
     ApplyMode, CONFIG_SCHEMA_VERSION, ConfigSchema, EnumOption, ExcludedSetting, SchemaWalkOptions,
@@ -108,12 +108,11 @@ pub use lock::{
 pub use logging::{DiagnosticRecord, DiagnosticSink, LogLevel};
 pub use marketplace::{
     ArtifactKind, ArtifactMetadata, GitHubRepoSpec, InstallProvenance, LocalizedCopy,
-    MarketplaceError, OFFICIAL_CATALOG_JSON, OFFICIAL_CATALOG_SCHEMA_VERSION,
-    OFFICIAL_PLUGIN_RELEASE_REPOS, OfficialCatalog, OfficialCatalogEntry, RequestedAccess,
-    SUPPORTED_RELEASE_TARGETS, VerificationStatus, Waist2Compatibility, current_release_target,
-    looks_like_github_target, official_catalog, official_plugin_icon_svg, official_release_repo,
-    parse_github_repo_spec, parse_sha256sums_entry, release_target_for_platform,
-    verify_bytes_with_sha256sums,
+    MarketplaceError, OFFICIAL_CATALOG_JSON, OFFICIAL_CATALOG_SCHEMA_VERSION, OfficialCatalog,
+    OfficialCatalogEntry, RequestedAccess, SUPPORTED_RELEASE_TARGETS, VerificationStatus,
+    Waist2Compatibility, current_release_target, looks_like_github_target, official_catalog,
+    official_plugin_icon_svg, official_release_repo, parse_github_repo_spec,
+    parse_sha256sums_entry, release_target_for_platform, verify_bytes_with_sha256sums,
 };
 pub use notices::{
     DEFAULT_SOUL_LANGUAGE, GatewayNoticeKind, SUPPORTED_SOUL_LANGUAGES, normalize_soul_language,
@@ -129,15 +128,18 @@ pub use plugin_presets::{
     known_plugin_preset_ids, resolve_builtin_command,
 };
 pub use plugins::{
-    AssistantScope, CapabilityUiMeta, ENV_BODY_STATE_DIR, ENV_PLUGIN_CONFIG, ENV_PLUGIN_STATE_DIR,
-    ENV_RBAC_ENABLED, MAX_ICON_SVG_BYTES, PluginBootPlan, PluginConfigField, PluginEnvContext,
+    AssistantScope, CapabilityKind, CapabilityUiMeta, ENV_BODY_STATE_DIR, ENV_PLUGIN_CONFIG,
+    ENV_PLUGIN_STATE_DIR, ENV_RBAC_ENABLED, MAX_ICON_SVG_BYTES, MAX_PLUGIN_HOOK_TIMEOUT_MS,
+    PluginBootPlan, PluginCapabilityMeta, PluginChannelContributes, PluginConfigField,
+    PluginContributes, PluginEnvContext, PluginEventsContributes, PluginHookSpec,
     PluginIconResolution, PluginManifest, PluginStartupReport, PluginUiContribution,
     PluginUiContributions, PluginVisualMetadata, SkippedPlugin, build_plugin_env,
-    default_plugin_candidate_dirs, load_plugin_manifest, load_plugin_manifest_from_dirs,
-    load_plugin_ui_contributions, parse_plugin_manifest, parse_plugin_metadata_json,
-    parse_plugin_ui_contributions, resolve_plugin_boot_order, resolve_plugin_display_name,
-    resolve_plugin_icon_from_dirs, resolve_plugin_icon_in_dir, resolve_plugin_icon_path,
-    validate_icon_svg, validate_plugin_icon_path,
+    default_plugin_candidate_dirs, load_plugin_contributes, load_plugin_manifest,
+    load_plugin_manifest_from_dirs, load_plugin_ui_contributions, parse_plugin_contributes,
+    parse_plugin_manifest, parse_plugin_metadata_json, parse_plugin_ui_contributions,
+    resolve_plugin_boot_order, resolve_plugin_display_name, resolve_plugin_icon_from_dirs,
+    resolve_plugin_icon_in_dir, resolve_plugin_icon_path, validate_icon_svg,
+    validate_plugin_icon_path,
 };
 pub use prequeue::{
     EmbedInitError, PreQueueEnrichReport, PreQueueService, ToolRagHit, ToolRagIndex,

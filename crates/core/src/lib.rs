@@ -76,10 +76,9 @@ pub use event::{
     ExpectationLifecycleState, LogSeq, NumericFeatures,
 };
 pub use expectations::{
-    ConditionVerdictRecord, ContentMissReport, DeferredDependentAct, EffectPredictionSpec,
-    ExpectationBook, ExpectationRecord, LatencySketch, LocalCronFields, LocalCronMapper,
-    MonitorState, PendingClassifyKind, PlaceDistanceStats, PromiseConflict, ResponseLatencyTracker,
-    ResponsePredictionSpec, WakeGateCalibrator, advance_recurrence_schedule,
+    DEFAULT_WAKE_GATE_LO, DeferredDependentAct, EffectPredictionSpec, ExpectationBook,
+    ExpectationRecord, LocalCronFields, LocalCronMapper, MonitorState, PendingClassifyKind,
+    PromiseConflict, ResponsePredictionSpec, advance_recurrence_schedule,
     advance_recurrence_schedule_with_tz, is_fulfilled_state, is_positive_verdict_label,
     is_terminal_state, map_resolve_outcome, next_cron_due_ms_with_tz, validate_cron_expr,
 };
@@ -411,14 +410,6 @@ impl<S: Store> Core<S> {
                 }
             }
         }
-    }
-
-    /// Attempts to adopt `candidate_hi` as the upper similarity band (`wake_gate_hi`) by the rule of three.
-    pub fn try_adopt_wake_gate_upper_band(&mut self, candidate_hi: f64) -> bool {
-        self.state
-            .expectation_book
-            .wake_gate
-            .try_adopt_upper_band(candidate_hi)
     }
 
     /// Checks whether a candidate `PromiseMeta` conflicts with active promises in the expectation book.

@@ -629,6 +629,7 @@ pub(super) fn decode_detail_turn(
                         irreversible,
                         pin_static_core,
                         gateway_internal,
+                        ..CapabilityFlags::default()
                     },
                     typical_latency_ms,
                     capability_schema_hash,

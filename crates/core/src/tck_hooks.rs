@@ -119,6 +119,7 @@ impl TckHarness {
                     irreversible: false,
                     pin_static_core: cap_name == "chat.speak",
                     gateway_internal: false,
+                    ..CapabilityFlags::default()
                 },
                 typical_latency_ms: 200,
                 capability_schema_hash: CapabilitySchemaHash::new(schema_hash),

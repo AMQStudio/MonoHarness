@@ -1949,9 +1949,8 @@ impl GatewayModelExecutor {
                     .and_then(|s| s.target_place.as_ref())
             })
             .map(PlaceId::as_str);
-        let is_messaging_channel = place_str.is_some_and(|p| {
-            p.starts_with("telegram:") || p.starts_with("wa:") || p.starts_with("whatsapp:")
-        });
+        let is_messaging_channel =
+            place_str.is_some_and(|p| p != "web" && !p.starts_with("web:") && p.contains(':'));
         // Cap messaging replies to 4k tokens only when reasoning is explicitly off;
         // with reasoning active that cap would be consumed entirely by reasoning.
         let reasoning_off = rcfg.reasoning_effort == Some(monoharness_reason::ReasoningEffort::Off);
@@ -2675,7 +2674,7 @@ mod tests {
         assert!(desc.contains("kind='form'"), "{desc}");
         assert!(desc.contains("fields"), "{desc}");
 
-        let read = native_tool_parameters_for("artifact.read");
+        let read = native_tool_parameters_for("receipt.read");
         for key in [
             "hash",
             "offset_bytes",
@@ -2688,10 +2687,10 @@ mod tests {
         ] {
             assert!(
                 read["properties"].get(key).is_some(),
-                "artifact.read schema missing {key}: {read}"
+                "receipt.read schema missing {key}: {read}"
             );
         }
-        let read_desc = native_tool_description_for("artifact.read", "base");
+        let read_desc = native_tool_description_for("receipt.read", "base");
         assert!(read_desc.contains("cat/grep"), "{read_desc}");
     }
 
@@ -3203,6 +3202,7 @@ mod tests {
                     irreversible: false,
                     pin_static_core: false,
                     gateway_internal: false,
+                    ..monoharness_protocol::CapabilityFlags::default()
                 },
                 typical_latency_ms: 1,
                 capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new(
@@ -3222,6 +3222,7 @@ mod tests {
                     irreversible: false,
                     pin_static_core: false,
                     gateway_internal: true,
+                    ..monoharness_protocol::CapabilityFlags::default()
                 },
                 typical_latency_ms: 1,
                 capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new(

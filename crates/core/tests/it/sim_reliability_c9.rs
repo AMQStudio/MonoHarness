@@ -542,7 +542,7 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
             .sections
             .dynamic_caps
             .iter()
-            .any(|c| c.id.as_str() == "artifact.read"),
+            .any(|c| c.id.as_str() == "receipt.read"),
         "artifact.read should be disclosed when visible artifact exists"
     );
     let trig_id = wake_plan.trigger_event_id.expect("receipt trigger id");
@@ -550,7 +550,7 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
     let trig_text = String::from_utf8_lossy(trig_rec.payload.as_bytes());
     assert!(trig_text.len() <= RECEIPT_SPILLOVER_THRESHOLD_BYTES);
     assert!(trig_text.contains(&format!("[artifact:blake3:{short_hash}")));
-    assert!(trig_text.contains(&format!("artifact.read(hash=\"{short_hash}\"")));
+    assert!(trig_text.contains(&format!("receipt.read(hash=\"{short_hash}\"")));
 
     // Owner calls artifact.read for lines 40..64 -> Done receipt + follow-up wake with line slice <= 4096B.
     let read_payload =
@@ -559,7 +559,7 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
         Input::ModelResult {
             request_id: trig_id,
             acts: vec![ThoughtAct::Act {
-                capability_id: CapabilityId::new("artifact.read"),
+                capability_id: CapabilityId::new("receipt.read"),
                 places: vec![PlaceId::new("cli:terminal")],
                 people: Vec::new(),
                 payload: OpaquePayload::from_bytes(read_payload.as_bytes()),
@@ -602,7 +602,7 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
             .sections
             .dynamic_caps
             .iter()
-            .any(|c| c.id.as_str() == "artifact.read"),
+            .any(|c| c.id.as_str() == "receipt.read"),
         "guest must not see artifact.read for owner-only artifacts"
     );
     let guest_req = guest_plan.trigger_event_id.expect("guest req");
@@ -610,7 +610,7 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
         Input::ModelResult {
             request_id: guest_req,
             acts: vec![ThoughtAct::Act {
-                capability_id: CapabilityId::new("artifact.read"),
+                capability_id: CapabilityId::new("receipt.read"),
                 places: vec![PlaceId::new("room:guest")],
                 people: Vec::new(),
                 payload: OpaquePayload::from_bytes(read_payload.as_bytes()),
@@ -1136,7 +1136,7 @@ fn artifact_read_supports_cat_grep_cursors_and_brakes_identical_loops() -> Resul
         .expect("req");
 
     let read_act = |payload: String| ThoughtAct::Act {
-        capability_id: CapabilityId::new("artifact.read"),
+        capability_id: CapabilityId::new("receipt.read"),
         places: vec![PlaceId::new("cli:terminal")],
         people: Vec::new(),
         payload: OpaquePayload::from_bytes(payload.as_bytes()),
@@ -1252,7 +1252,7 @@ fn artifact_read_supports_cat_grep_cursors_and_brakes_identical_loops() -> Resul
                 .expect("req");
         } else {
             assert!(
-                receipt_text.contains("artifact_read_loop"),
+                receipt_text.contains("receipt_read_loop"),
                 "4th identical read must be braked: {receipt_text}"
             );
             assert!(

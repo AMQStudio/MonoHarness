@@ -389,7 +389,7 @@ fn reason_prompt_is_tool_oriented_with_single_preamble_and_inline_first_skill_ru
         "prompt must forbid premature final answers while work is pending"
     );
     assert!(
-        prompt.contains("no skill.read and no workspace exploration as a turn opener"),
+        prompt.contains("no skill.read and no exploratory file reads as a turn opener"),
         "execution_discipline must drop the skill.read-first mandate for inline content"
     );
     assert!(

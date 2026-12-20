@@ -120,6 +120,7 @@ fn all_waist1_messages_round_trip() {
                 irreversible: false,
                 pin_static_core: true,
                 gateway_internal: false,
+                ..CapabilityFlags::default()
             },
             typical_latency_ms: 120,
             capability_schema_hash: CapabilitySchemaHash::new("sha256:abcd"),
@@ -931,6 +932,7 @@ fn legacy_capability_flags_deserialize_with_additive_defaults() {
         irreversible: false,
         pin_static_core: true,
         gateway_internal: true,
+        ..CapabilityFlags::default()
     };
     round_trip(&full);
 }

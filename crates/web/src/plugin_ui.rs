@@ -38,9 +38,12 @@ const PLUGIN_UI_CSP: &str =
 
 /// Contribution surfaces a user can hide/show independently (hide ≠ disable:
 /// the plugin's tools keep running; only its menus disappear).
-const UI_SURFACES: [&str; 5] = [
+const UI_SURFACES: [&str; 8] = [
     "sidebar_views",
     "right_panels",
+    "chat_panels",
+    "message_parts",
+    "composer_actions",
     "status_bar",
     "settings_sections",
     "commands",
@@ -366,6 +369,9 @@ pub async fn contributions_handler(
             "plugin_name": plugin_name,
             "sidebar_views": c.sidebar_views,
             "right_panels": c.right_panels,
+            "chat_panels": c.chat_panels,
+            "message_parts": c.message_parts,
+            "composer_actions": c.composer_actions,
             "status_bar": c.status_bar,
             "settings_sections": c.settings_sections,
             "commands": c.commands,
@@ -742,6 +748,114 @@ pub async fn ui_invoke_handler(
     }
 }
 
+/// Parses an HTTP `Range: bytes=start-end` header into an inclusive `(start, end)` pair.
+#[must_use]
+pub fn parse_byte_range(header_val: &str, total: usize) -> Option<(usize, usize)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = header_val.trim().strip_prefix("bytes=")?;
+    let (start_s, end_s) = spec.split_once('-')?;
+    let (start_s, end_s) = (start_s.trim(), end_s.trim());
+    if start_s.is_empty() {
+        let suffix: usize = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        return Some((total.saturating_sub(suffix), total - 1));
+    }
+    let start: usize = start_s.parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end = if end_s.is_empty() {
+        total - 1
+    } else {
+        end_s.parse::<usize>().ok()?.min(total - 1)
+    };
+    (start <= end).then_some((start, end))
+}
+
+/// `GET /api/plugins/{id}/blob/{handle}`: serves a blob belonging to plugin `id`
+/// with HTTP Range (`206 Partial Content`) support. Fails closed with `503`
+/// (`plugin_unavailable`) when the plugin is not connected.
+pub async fn plugin_blob_handler(
+    State(state): State<AppState>,
+    AxumPath((plugin_id, handle)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if !valid_plugin_id(&plugin_id) {
+        return err_json(StatusCode::BAD_REQUEST, "invalid_plugin_id");
+    }
+    if handle.is_empty() || handle.contains('/') || handle.contains('\\') || handle.contains("..") {
+        return err_json(StatusCode::BAD_REQUEST, "invalid_blob_handle");
+    }
+    let Some(info) = state.owner.supervisor().info(&plugin_id) else {
+        return err_json(StatusCode::NOT_FOUND, "plugin_not_found");
+    };
+    if !matches!(info.state, monoharness_gateway::PluginState::Running) {
+        return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
+    }
+    let now = state.owner.handle().clock().now();
+    let (bytes_res, stored_meta) = {
+        let mut store = state.attachments.lock().unwrap_or_else(|e| e.into_inner());
+        let res = store.fetch_scoped_bytes(&plugin_id, &handle, now);
+        let meta = store.get_scoped_metadata(&plugin_id, &handle);
+        (res, meta)
+    };
+    let data = match bytes_res {
+        Ok(b) => b,
+        Err(monoharness_gateway::AttachmentCustodyError::NotFound { .. }) => {
+            return err_json(StatusCode::NOT_FOUND, "blob_not_found");
+        }
+        Err(_) => return err_json(StatusCode::FORBIDDEN, "blob_access_denied"),
+    };
+    let mime = stored_meta
+        .as_ref()
+        .and_then(|(_, m)| m.as_deref())
+        .unwrap_or("application/octet-stream");
+    let total = data.len();
+    let range_hdr = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok());
+    let (status, slice, content_range) = if let Some(rh) = range_hdr {
+        match parse_byte_range(rh, total) {
+            Some((start, end)) => (
+                StatusCode::PARTIAL_CONTENT,
+                &data[start..=end],
+                Some(format!("bytes {start}-{end}/{total}")),
+            ),
+            None => {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(
+                        axum::http::header::CONTENT_RANGE,
+                        format!("bytes */{total}"),
+                    )
+                    .body(axum::body::Body::empty())
+                    .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response());
+            }
+        }
+    } else {
+        (StatusCode::OK, data.as_slice(), None)
+    };
+    let mut builder = Response::builder()
+        .status(status)
+        .header(axum::http::header::CONTENT_TYPE, mime)
+        .header(axum::http::header::ACCEPT_RANGES, "bytes")
+        .header(axum::http::header::CONTENT_LENGTH, slice.len().to_string())
+        .header("x-content-type-options", "nosniff");
+    if let Some(cr) = content_range {
+        builder = builder.header(axum::http::header::CONTENT_RANGE, cr);
+    }
+    if !mime.eq_ignore_ascii_case("application/pdf") {
+        builder = builder.header(axum::http::header::CONTENT_SECURITY_POLICY, "sandbox");
+    }
+    builder
+        .body(axum::body::Body::from(slice.to_vec()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
 /// Canonical plugin UI root for `plugin_id` (diagnostic helper).
 #[must_use]
 pub fn canonical_ui_root(state: &AppState, plugin_id: &str) -> Option<PathBuf> {
@@ -785,5 +899,15 @@ mod tests {
             "{grouped}"
         );
         assert_eq!(grouped["commands"], json!([]), "{grouped}");
+    }
+
+    #[test]
+    fn parse_byte_range_handles_standard_suffix_and_invalid() {
+        assert_eq!(parse_byte_range("bytes=0-1023", 2048), Some((0, 1023)));
+        assert_eq!(parse_byte_range("bytes=100-", 200), Some((100, 199)));
+        assert_eq!(parse_byte_range("bytes=-50", 200), Some((150, 199)));
+        assert_eq!(parse_byte_range("bytes=0-9999", 500), Some((0, 499)));
+        assert_eq!(parse_byte_range("bytes=500-600", 500), None);
+        assert_eq!(parse_byte_range("bytes=0-10", 0), None);
     }
 }
