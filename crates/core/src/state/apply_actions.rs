@@ -647,36 +647,6 @@ impl CoreState {
                 if is_terminal_state(*to_state) {
                     exp.next_retry_at_ms = None;
                     exp.retry_action = None;
-                    if exp.kind == ExpectKind::Response
-                        && let Some(rs) = &exp.response_spec
-                    {
-                        let elapsed = record.timestamp_ms.saturating_sub_ms(exp.created_at_ms);
-                        let place = exp
-                            .places
-                            .first()
-                            .cloned()
-                            .unwrap_or_else(|| record.place.clone());
-                        match to_state {
-                            ExpectationLifecycleState::Answered => {
-                                self.expectation_book.response_latency.observe_response(
-                                    &place,
-                                    &rs.medium,
-                                    elapsed,
-                                    DEFAULT_LATENCY_DECAY_RHO,
-                                );
-                            }
-                            ExpectationLifecycleState::Expired
-                            | ExpectationLifecycleState::Failed => {
-                                self.expectation_book.response_latency.observe_censored(
-                                    &place,
-                                    &rs.medium,
-                                    elapsed,
-                                    DEFAULT_LATENCY_DECAY_RHO,
-                                );
-                            }
-                            _ => {}
-                        }
-                    }
                 }
             }
             self.sync_expectation_entry(*expectation_id);

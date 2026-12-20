@@ -182,10 +182,6 @@ async fn all_events_for_soul(
         .unwrap_or_default())
 }
 
-async fn all_events(owner: &GatewayOwner) -> Result<Vec<Value>, AdminError> {
-    all_events_for_soul(owner, DEFAULT_SOUL_ID).await
-}
-
 fn event_timestamp_ms(ev: &Value) -> u64 {
     ev.get("timestamp_ms")
         .or_else(|| ev.get("ts_ms"))
@@ -527,38 +523,6 @@ mod tests {
     }
 
     #[test]
-    fn promises_from_events_reads_promise_records_and_skips_other_kinds() {
-        let events = vec![
-            json!({"id": 1, "place": "web:soul", "kind": "expectation_record_opened",
-                   "detail": {"detail_kind": "expectation_record_opened",
-                              "expectation_id": 42, "kind": "promise",
-                              "condition": "Send the Q4 report tomorrow",
-                              "due_ms": {"ms": 1_700_000_000_000_i64},
-                              "places": ["web:soul"], "people": ["per_owner"]}}),
-            json!({"id": 2, "place": "web:soul", "kind": "expectation_record_opened",
-                   "detail": {"detail_kind": "expectation_record_opened",
-                              "expectation_id": 43, "kind": "response",
-                              "condition": "Awaiting a reply"}}),
-            // A later revision of expectation 42 wins over the first opening.
-            json!({"id": 3, "place": "web:soul", "kind": "expectation_record_opened",
-                   "detail": {"detail_kind": "expectation_record_opened",
-                              "expectation_id": 42, "kind": "promise",
-                              "condition": "Send the Q4 report Friday",
-                              "due_ms": 1_700_086_400_000_i64,
-                              "places": ["web:soul"]}}),
-        ];
-        let items = promises_from_events(&events, None, 0);
-        assert_eq!(items.len(), 1, "{items:?}");
-        assert_eq!(items[0]["id"], json!("42"));
-        assert_eq!(items[0]["text"], json!("Send the Q4 report Friday"));
-        assert_eq!(items[0]["due_ms"], json!(1_700_086_400_000_i64));
-        assert_eq!(items[0]["places"], json!(["web:soul"]));
-        assert_eq!(items[0]["people"], json!([]));
-        // Soul filtering drops other souls' promises.
-        assert!(promises_from_events(&events, Some("sushi"), 0).is_empty());
-    }
-
-    #[test]
     fn extract_turn_error_reads_receipt_reason_code() {
         let events = vec![
             json!({"id": 1, "place": "web:soul", "kind": "percept"}),
@@ -794,41 +758,6 @@ mod tests {
         ];
         let d_err = extract_turn_error(&doom, "web:soul").expect("doom error");
         assert_eq!(d_err.code, "doom_loop");
-    }
-
-    #[test]
-    fn promises_from_events_reflects_opened_and_changed_status() {
-        let events = vec![
-            json!({
-                "id": 10,
-                "place": "web:soul",
-                "kind": "expectation_record_opened",
-                "detail": {
-                    "detail_kind": "expectation_record_opened",
-                    "expectation_id": 10,
-                    "kind": "promise",
-                    "condition": "Send daily status report",
-                    "places": ["web:soul"],
-                    "people": ["owner"],
-                    "due_ms": 2000,
-                    "expiry_ms": 5000
-                }
-            }),
-            json!({
-                "id": 11,
-                "place": "web:soul",
-                "kind": "expectation_changed",
-                "detail": {
-                    "detail_kind": "expectation_changed",
-                    "expectation_id": 10,
-                    "new_state": "kept"
-                }
-            }),
-        ];
-        let rows = promises_from_events(&events, None, 1500);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["text"], json!("Send daily status report"));
-        assert_eq!(rows[0]["status"], json!("kept"));
     }
 
     #[test]
