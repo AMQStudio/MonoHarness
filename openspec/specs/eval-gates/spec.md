@@ -34,20 +34,20 @@ Runner gerbang evaluasi di `monoharness-conformance` SHALL menjalankan rangkaian
 - **WHEN** tugas standar menggunakan lebih dari `105%` token baseline, lebih dari `105%` jumlah panggilan model baseline, atau rasio cache hit di bawah `95%` baseline
 - **THEN** gerbang biaya gagal dan melaporkan selisih metrik terhadap baseline
 
-### Requirement: Pemeriksaan anggaran baris kode produksi memblokir kenaikan per crate
-Skrip pemeriksaan anggaran baris SHALL menghitung baris kode produksi Rust per crate (mengecualikan `tests/` dan modul `#[cfg(test)]`) serta baris kode produksi TypeScript di `web/src` (mengecualikan berkas tes), membandingkannya dengan berkas anggaran terversi di repositori, dan SHALL gagal jika angka pada crate mana pun atau `web/src` meningkat. Pemeriksaan ini SHALL terpasang pada `scripts/ci-local.sh --full` dan workflow CI GitHub Actions.
-
-#### Scenario: Penambahan baris produksi di satu crate menggagalkan CI
-- **WHEN** perubahan menambah baris kode produksi di salah satu crate melebihi batas pada berkas anggaran
-- **THEN** skrip anggaran baris keluar dengan status bukan nol dan menampilkan crate beserta selisih barisnya
-
-#### Scenario: Penambahan baris di berkas tes tidak memicu kegagalan anggaran baris
-- **WHEN** perubahan hanya menambah baris pada direktori `tests/`, blok `#[cfg(test)]`, atau berkas `*.test.ts` di `web/src`
-- **THEN** jumlah baris produksi tidak berubah dan pemeriksaan anggaran baris lulus
-
 ### Requirement: Pembaruan baseline bersifat eksplisit dan terdokumentasi
-Berkas baseline evaluasi dan anggaran baris SHALL direkam dari `main` dan tidak pernah ditimpa secara otomatis saat CI berjalan. Pembaruan baseline SHALL hanya dilakukan melalui flag atau perintah pembaruan eksplisit dengan panduan tertulis di repositori.
+Berkas baseline evaluasi (privasi, recall, speak/silent, biaya di `crates/conformance/fixtures/eval/baselines.json`) SHALL direkam dari `main`, tetap bersifat memblokir di CI, dan tidak pernah ditimpa secara otomatis saat CI berjalan. Pembaruan baseline evaluasi SHALL hanya dilakukan melalui flag atau perintah pembaruan eksplisit dengan panduan tertulis di repositori. Laporan baris produksi tidak lagi memiliki berkas baseline maupun flag `--update-baseline`.
 
 #### Scenario: Eksekusi CI standar tidak mengubah berkas baseline
-- **WHEN** gerbang evaluasi dan pemeriksaan anggaran baris berjalan di `scripts/ci-local.sh --full` atau GitHub Actions
-- **THEN** tidak ada berkas baseline yang dimodifikasi di working tree
+- **WHEN** gerbang evaluasi dan laporan baris produksi berjalan di `scripts/ci-local.sh --full` atau GitHub Actions
+- **THEN** tidak ada berkas baseline evaluasi yang dimodifikasi di working tree
+
+### Requirement: Laporan jumlah baris kode produksi bersifat non-blocking
+Skrip `scripts/check-line-budget.py` SHALL menghitung baris kode produksi Rust per crate (tanpa `tests/` dan `#[cfg(test)]`) serta `web/src` (tanpa berkas tes), menampilkan delta terhadap `git merge-base HEAD origin/main` (fallback ke `main`, lalu tanpa delta) tanpa checkout, dan SHALL keluar `0` kecuali terjadi kesalahan runtime nyata. Laporan ini tetap terpasang di `scripts/ci-local.sh` dan GitHub Actions tanpa berkas baseline `ci/line-budget.json`.
+
+#### Scenario: Penambahan baris produksi di satu crate tetap keluar 0 dan menampilkan delta
+- **WHEN** perubahan menambah baris kode produksi di salah satu crate dibanding merge-base `origin/main` (atau `main`)
+- **THEN** skrip laporan baris tetap keluar dengan kode `0` dan menampilkan jumlah baris terbaru beserta delta positifnya
+
+#### Scenario: Penambahan baris di berkas tes tidak mengubah hitungan baris produksi
+- **WHEN** perubahan hanya menambah baris pada direktori `tests/`, blok `#[cfg(test)]`, atau berkas `*.test.ts` di `web/src`
+- **THEN** jumlah baris produksi dan delta yang dilaporkan tidak berubah

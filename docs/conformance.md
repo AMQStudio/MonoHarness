@@ -166,11 +166,11 @@ Observed output (`181` LOC, exit `0`, `--level must`):
 }
 ```
 
-## Offline Evaluation Gates & Line Budget
+## Offline Evaluation Gates & Line Count Report
 
 In addition to black-box Waist-2 TCK checks, `monoharness-conformance eval` runs four offline,
-deterministic regression gates (no paid model calls) and `scripts/check-line-budget.py` enforces
-per-crate production line budgets:
+deterministic regression gates (no paid model calls) and `scripts/check-line-budget.py` prints a
+non-blocking production line-count report:
 
 - **Privacy**: cross-audience DM -> group recall, working-context `source_cards`, and speak trigger
   checks must report `0` leaks (reuses `C-MUST-01` when `--core-target` is passed).
@@ -188,9 +188,10 @@ per-crate production line budgets:
   the first whose `static_prefix_digest` equals the previous plan's digest, as a
   cache-friendliness signal). Fails if `plan_tokens_est` or `model_calls` exceed baseline by
   `> 5%`, or if `stable_prefix_ratio` drops by `> 5%`.
-- **Line budget**: counts non-empty, non-comment production lines under `crates/*/src` (excluding
-  `tests/` and `#[cfg(test)]` items/blocks) and `web/src` (excluding `*.test.ts(x)`,
-  `*.spec.ts(x)`, `__tests__/`, and `test-utils/`). Any increase fails CI.
+- **Line count report (non-blocking)**: counts non-empty, non-comment production lines under
+  `crates/*/src` (excluding `tests/` and `#[cfg(test)]` items/blocks) and `web/src` (excluding
+  `*.test.ts(x)`, `*.spec.ts(x)`, `__tests__/`, and `test-utils/`), and reports the delta against
+  `git merge-base HEAD origin/main` (falling back to `main`, then no delta) without failing CI.
 
 Run them locally:
 
@@ -201,15 +202,13 @@ python3 -m unittest scripts/test_line_budget.py
 python3 scripts/check-line-budget.py
 ```
 
-### Updating Baselines (Owner Review Required)
+### Updating Eval Baselines (Owner Review Required)
 
-CI runs strictly read-only and never overwrites baseline files. Update baselines only intentionally
-(for example, to lock in lower line counts after a simplification step or when intentionally
-revising an eval fixture):
+CI runs strictly read-only and never overwrites eval baseline files. Update eval baselines only
+intentionally (for example, when revising an eval fixture):
 
 ```bash
 cargo run -p monoharness-conformance --bin monoharness-conformance -- eval --update-baseline
-python3 scripts/check-line-budget.py --update-baseline
 ```
 
 Every baseline update commit/PR must explain why the baseline changed and receive owner review.
