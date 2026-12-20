@@ -338,6 +338,16 @@ def compare_against_budget(
     return violations
 
 
+def resolve_baseline_path(root: Path, baseline: Path) -> Path:
+    """Return `baseline` resolved inside `root`; refuse paths outside it or non-JSON files."""
+    root_dir = root.resolve()
+    candidate = baseline if baseline.is_absolute() else root_dir / baseline
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(root_dir) or resolved.suffix != ".json":
+        raise SystemExit(f"ERROR: baseline must be a .json file inside {root_dir}: {baseline}")
+    return resolved
+
+
 def write_baseline_atomic(path: Path, data: dict[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
@@ -357,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args(argv)
 
+    args.baseline = resolve_baseline_path(args.root, args.baseline)
     actual = measure_line_counts(args.root)
 
     if args.update_baseline:
