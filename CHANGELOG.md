@@ -2,6 +2,22 @@
 
 ## v0.1.0-rc.2 (unreleased)
 
+### First-run & WebUI (`out-of-box-first-run`)
+
+- Runtime WebUI discovery now checks `MONOHARNESS_WEB_DIR`, the build checkout's `web/dist`
+  (when the embedded bundle is only the placeholder), and a `web` folder next to the executable;
+  if none contains a built SPA, the server serves a fix-it page explaining how to build or point to
+  one.
+- Release workflow verifies that `web/dist/index.html` is not the placeholder page before
+  building `monoharness-cli`.
+- First run writes an initial empty `models.toml` and sets `[registry] path = "models.toml"` in
+  `monoharness.toml` only when absent; existing user-edited files are never overwritten.
+- `builtin-concierge` reports `model.configured: false` and a clear `"No model configured yet"`
+  message in `system.status_diagnose` when no registry is loaded.
+- WebUI `AuthGate` maps server auth error codes (`boot_link_required`, `invalid_credentials`,
+  `rate_limited`, `already_registered`, `invalid_username`, `invalid_password`, `hosted_mode`) to
+  distinct English and Indonesian messages instead of always showing "Invalid username or password".
+
 ### Breaking changes
 
 Extension API (`extension-api`):

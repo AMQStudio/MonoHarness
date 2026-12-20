@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { ApiRequestError } from "./api/http";
 import { getMonoApiClient, type MonoApiClient } from "./kit/client";
 
 /**
@@ -607,6 +608,7 @@ export const useStore = create<State>((set, get) => ({
   loadingSessionPlace: null,
   loadedSessionPlace: null,
   auth: null,
+  authError: null,
   setupWizardOpen: false,
   contributions: null,
   allContributions: null,
@@ -732,23 +734,39 @@ export const useStore = create<State>((set, get) => ({
     await get().setPluginUiVisibility(next);
   },
   login: async (username, password) => {
+    set({ authError: null });
     try {
       const res = await api.login(username, password);
-      if (!res.ok) { get().toast("err", res.message ?? "Sign in failed"); return false; }
-      set({ auth: { registered: true, authenticated: true, username: res.username ?? username, needs_setup: res.needs_setup ?? get().needsSetup ?? undefined } });
+      if (!res.ok) {
+        set({ authError: res.code ?? res.message ?? "invalid_credentials" });
+        return false;
+      }
+      set({ authError: null, auth: { registered: true, authenticated: true, username: res.username ?? username, needs_setup: res.needs_setup ?? get().needsSetup ?? undefined } });
       await get().init();
       return true;
-    } catch (e) { get().toast("err", e instanceof Error ? e.message : "Sign in failed"); return false; }
+    } catch (e) {
+      const code = e instanceof ApiRequestError ? (e.code ?? e.message) : (e instanceof Error ? e.message : "auth_failed");
+      set({ authError: code });
+      return false;
+    }
   },
   register: async (username, password) => {
+    set({ authError: null });
     try {
       const res = await api.register(username, password);
-      if (!res.ok) { get().toast("err", res.message ?? "Registration failed"); return false; }
+      if (!res.ok) {
+        set({ authError: res.code ?? res.message ?? "auth_failed" });
+        return false;
+      }
       try { localStorage.removeItem("mono_setup_skipped"); } catch { /* noop */ }
-      set({ auth: { registered: true, authenticated: true, username: res.username ?? username, needs_setup: res.needs_setup ?? true } });
+      set({ authError: null, auth: { registered: true, authenticated: true, username: res.username ?? username, needs_setup: res.needs_setup ?? true } });
       await get().init();
       return true;
-    } catch (e) { get().toast("err", e instanceof Error ? e.message : "Registration failed"); return false; }
+    } catch (e) {
+      const code = e instanceof ApiRequestError ? (e.code ?? e.message) : (e instanceof Error ? e.message : "auth_failed");
+      set({ authError: code });
+      return false;
+    }
   },
   logout: async () => {
     await api.logout().catch(() => undefined);

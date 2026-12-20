@@ -5,15 +5,15 @@
     "cli": 5641,
     "conformance": 3267,
     "core": 23539,
-    "gateway": 43132,
+    "gateway": 43174,
     "lab": 35314,
     "protocol": 2444,
     "reason": 11997,
     "store": 3159,
     "valve": 5565,
-    "web": 13380
+    "web": 13426
   },
-  "rust_total": 147438,
-  "web_src": 20678,
-  "total": 168116
+  "rust_total": 147526,
+  "web_src": 20740,
+  "total": 168266
 }

@@ -12,6 +12,7 @@ This in-repo `docs/` directory holds only the **normative technical contracts** 
 
 | Document | Scope |
 |---|---|
+| [`install.md`](install.md) | Installing from release or source, WebUI asset discovery, first-run `models.toml` initialization, and owner boot link registration. |
 | [`memory-architecture.md`](memory-architecture.md) | Hybrid memory recall (bounded Petrov recency + cosine + BM25 RRF, `[YYYY-MM-DD] actor: text`, gated vector fade, `memory.recall`), event-sourced `[WORKING_MEMORY]`, capability-triggered `[CAPABILITY_DISCIPLINE]`, and lossless technical sleep compaction. |
 | [`multi-soul.md`](multi-soul.md) | Multi-soul single-process isolation, per-soul differing model pins & `config.apply` refresh, full per-soul config/RBAC/Valve/plugins, complete `hard_forget` across all souls + `UserMemoryStore`, Admin Socket parity, TUI `/marketplace`, and CLI `souls` / `delegations` / `user-memory`. |
 | [`waist2.md`](waist2.md) | Waist-2 (`monoharness.body.v1`) JSON-RPC 2.0 NDJSON protocol, 12 methods, dynamic place ownership, attachments (`<= 256 KiB` inline + `blob/put\|get`), error codes, and Rust/TS/Python SDK examples. |
