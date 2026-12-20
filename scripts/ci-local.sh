@@ -11,7 +11,7 @@
 #   bash scripts/ci-local.sh --parity   # Full CI + MonoSaaS Production-Parity Playwright E2E
 #   bash scripts/ci-local.sh --deep     # State-machine proptest + mutation tests + combinatorial/chaos
 #   bash scripts/ci-local.sh --release  # Full CI + OpenSpec strict + Production-Parity + strict report gate
-#   bash scripts/ci-local.sh --job <id> # Single job: arch|security|quality|web|rust|conformance|e2e|desloppify|parity|deep|release|sonar|codeql
+#   bash scripts/ci-local.sh --job <id> # Single job: arch|line-budget|security|quality|web|rust|conformance|eval|e2e|desloppify|parity|deep|release|sonar|codeql
 #   bash scripts/ci-local.sh --sonar    # Also run sonar-scanner when installed and SONAR_TOKEN is set
 #   bash scripts/ci-local.sh --codeql   # Also run codeql CLI analysis when installed
 
@@ -105,6 +105,21 @@ run_arch() {
   step_banner "Architecture & Abstraction Guard (DAG, unsafe, orphans & hygiene)"
   require_cmd python3
   python3 scripts/check-architecture.py
+}
+
+run_line_budget() {
+  step_banner "Production Line Budget (crates/*/src and web/src)"
+  require_cmd python3
+  python3 -m unittest scripts/test_line_budget.py
+  python3 scripts/check-line-budget.py
+}
+
+run_eval_gates() {
+  step_banner "Offline Eval Gates (privacy, recall, speak/silent, cost)"
+  require_cmd cargo
+  cargo build --locked --bin monoharness-conformance --bin tck-core-harness
+  ./target/debug/monoharness-conformance eval \
+    --core-target ./target/debug/tck-core-harness
 }
 
 run_security() {
@@ -370,6 +385,7 @@ run_release() {
 case "$MODE" in
   fast)
     run_arch
+    run_line_budget
     run_security
     run_rustfmt_changed
     run_web
@@ -377,33 +393,39 @@ case "$MODE" in
     ;;
   full)
     run_arch
+    run_line_budget
     run_security
     run_quality
     run_web
     run_clippy
     run_rust_tests
     run_conformance
+    run_eval_gates
     run_e2e
     ;;
   all)
     run_arch
+    run_line_budget
     run_security
     run_quality
     run_web
     run_clippy
     run_rust_tests
     run_conformance
+    run_eval_gates
     run_e2e
     run_desloppify
     ;;
   parity)
     run_arch
+    run_line_budget
     run_security
     run_quality
     run_web
     run_clippy
     run_rust_tests
     run_conformance
+    run_eval_gates
     run_e2e
     run_parity
     ;;
@@ -416,6 +438,7 @@ case "$MODE" in
   single)
     case "$SINGLE_JOB" in
       arch) run_arch ;;
+      line-budget) run_line_budget ;;
       security) run_security ;;
       quality) run_quality ;;
       web) run_web ;;
@@ -424,6 +447,7 @@ case "$MODE" in
         run_rust_tests
         ;;
       conformance) run_conformance ;;
+      eval) run_eval_gates ;;
       e2e) run_e2e ;;
       desloppify) run_desloppify ;;
       parity) run_parity ;;
@@ -432,7 +456,7 @@ case "$MODE" in
       sonar) run_sonar ;;
       codeql) run_codeql ;;
       *)
-        echo "ERROR: Unknown job: $SINGLE_JOB (expected: arch|security|quality|web|rust|conformance|e2e|desloppify|sonar|codeql)" >&2
+        echo "ERROR: Unknown job: $SINGLE_JOB (expected: arch|line-budget|security|quality|web|rust|conformance|eval|e2e|desloppify|sonar|codeql)" >&2
         exit 2
         ;;
     esac

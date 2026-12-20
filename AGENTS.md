@@ -27,8 +27,9 @@ refactors.
 
 ## Code Intelligence Policy
 
-- **Claude Code** (main agent + subagents): **CodeGraph first** (`codegraph_explore` MCP with `projectPath` = this repo, or `codegraph explore "<query>"` CLI) for understanding/locating code and before every edit, then **`ast-grep`** for structural search and refactoring.
-- **Other harnesses** (Codex, Gemini/Swarm workers, OpenCode, `omp`, Orca workers): **LSP** for semantic lookup and diagnostics — `rust-analyzer` (Rust crates), `typescript-language-server` / `tsc --noEmit` (`web/`, `kit/`) — plus **`ast-grep`** for structural search and refactoring; `codegraph explore` CLI is allowed where installed.
+- **Every harness** (Claude Code, Codex, Gemini/Antigravity, OpenCode, `omp`, Orca workers): **CodeGraph first** for understanding or locating code and before every edit — `codegraph explore "<symbols or question>"` CLI, or the `codegraph_explore` MCP tool with `projectPath` = this repo. In a fresh worktree run `codegraph init -y --local-only .` once. Treat the source it returns as already read.
+- Then **`ast-grep`** for structural search and refactoring, and **LSP** (`rust-analyzer`, `typescript-language-server`, `cargo check`, `tsc --noEmit`) for exact types, references and diagnostics.
+- Do not list or walk directories (`ls -la`, `find`) to discover code, and do not re-read a file you already read. Read large files by symbol through CodeGraph, not in fixed line chunks.
 - All harnesses: **`debugmcp` CLI** (DAP) for runtime bugs, crashes, hangs, and state inspection; `cargo test` / `vitest` for fast verification.
 - Use Context7 for up-to-date library and API documentation.
 - Use Engram to persist architectural decisions, discovered bugs, and verified findings.

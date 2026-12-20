@@ -6,6 +6,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod eval_gates;
+
 use core::fmt;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
@@ -2333,6 +2335,17 @@ impl CoreProbeSession {
         let _ = self.child.wait();
         self.waited = true;
     }
+}
+
+pub(crate) fn run_c_must_01_for_target(
+    target: &str,
+    extra_args: &[String],
+) -> Result<ConformanceCheckResult, ConformanceError> {
+    let state_dir = TempDir::new().map_err(|e| ConformanceError::Io(e.to_string()))?;
+    let mut session = CoreProbeSession::spawn(target, extra_args, state_dir.path())?;
+    let check = run_c_must_01(&mut session);
+    session.shutdown_and_wait();
+    Ok(check)
 }
 
 fn run_c_must_01(session: &mut CoreProbeSession) -> ConformanceCheckResult {

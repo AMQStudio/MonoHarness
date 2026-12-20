@@ -165,3 +165,51 @@ Observed output (`181` LOC, exit `0`, `--level must`):
   ]
 }
 ```
+
+## Offline Evaluation Gates & Line Budget
+
+In addition to black-box Waist-2 TCK checks, `monoharness-conformance eval` runs four offline,
+deterministic regression gates (no paid model calls) and `scripts/check-line-budget.py` enforces
+per-crate production line budgets:
+
+- **Privacy**: cross-audience DM -> group recall, working-context `source_cards`, and speak trigger
+  checks must report `0` leaks (reuses `C-MUST-01` when `--core-target` is passed).
+- **Recall**: fixed non-sealed subset in `crates/conformance/fixtures/eval/recall/dataset.json`
+  must keep `hit@k >= baseline.hit_at_k`. Note: this gate uses deterministic offline hash
+  embeddings (not EmbeddingGemma), so it guards retrieval, audience-scope, and ranking logic,
+  not embedding quality.
+- **Speak/Silent**: group and DM fixture in `crates/conformance/fixtures/eval/speak_silent/cases.json`
+  must keep Gate decision accuracy `>= baseline.accuracy`.
+- **Cost**: scripted 3-turn task measured directly from the `ContextPlan` values captured in
+  `TckRecordingDoors::context_plans`. Checks `model_calls` (number of plans emitted),
+  `plan_tokens_est` (sum of `serde_json::to_vec(plan).len() / 4` — an estimate of the
+  core-assembled context, since prompt rendering lives in `monoharness-reason` which
+  `monoharness-conformance` must not depend on), and `stable_prefix_ratio` (share of plans after
+  the first whose `static_prefix_digest` equals the previous plan's digest, as a
+  cache-friendliness signal). Fails if `plan_tokens_est` or `model_calls` exceed baseline by
+  `> 5%`, or if `stable_prefix_ratio` drops by `> 5%`.
+- **Line budget**: counts non-empty, non-comment production lines under `crates/*/src` (excluding
+  `tests/` and `#[cfg(test)]` items/blocks) and `web/src` (excluding `*.test.ts(x)`,
+  `*.spec.ts(x)`, `__tests__/`, and `test-utils/`). Any increase fails CI.
+
+Run them locally:
+
+```bash
+cargo run -p monoharness-conformance --bin monoharness-conformance -- eval \
+  --core-target ./target/debug/tck-core-harness
+python3 -m unittest scripts/test_line_budget.py
+python3 scripts/check-line-budget.py
+```
+
+### Updating Baselines (Owner Review Required)
+
+CI runs strictly read-only and never overwrites baseline files. Update baselines only intentionally
+(for example, to lock in lower line counts after a simplification step or when intentionally
+revising an eval fixture):
+
+```bash
+cargo run -p monoharness-conformance --bin monoharness-conformance -- eval --update-baseline
+python3 scripts/check-line-budget.py --update-baseline
+```
+
+Every baseline update commit/PR must explain why the baseline changed and receive owner review.
