@@ -164,9 +164,7 @@ impl CoreState {
                             }
                         }
                     }
-                } else if *outcome == ReceiptOutcome::Refused
-                    && reason_code.as_deref() == Some("tool_loop_brake")
-                {
+                } else if *outcome == ReceiptOutcome::Refused && reason_code.is_some() {
                     let cue = detail
                         .as_deref()
                         .map(str::trim)
@@ -174,7 +172,8 @@ impl CoreState {
                         .map(str::to_owned)
                         .unwrap_or_else(|| {
                             format!(
-                                "tool_loop_brake:{}:{}",
+                                "{}:{}:{}",
+                                reason_code.as_deref().unwrap_or("refused"),
                                 capability_id.as_str(),
                                 action_id.as_str()
                             )

@@ -2552,3 +2552,180 @@ async fn interaction_request_accepts_question_alias_choices_and_actionable_error
 
     h.shutdown().await;
 }
+
+fn receipts_for<'a>(events: &'a [EventRecord], cap: &str) -> Vec<&'a EventRecord> {
+    events
+        .iter()
+        .filter(|e| {
+            matches!(&e.detail, Some(EventDetail::Receipt { capability_id, .. })
+                if capability_id.as_str() == cap)
+        })
+        .collect()
+}
+
+fn enforcing_config() -> GatewayConfig {
+    let mut cfg = GatewayConfig::default();
+    cfg.valve.mode = "enforcing".to_owned();
+    cfg.valve.taint_blocking = true;
+    cfg
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn self_receipt_does_not_taint() {
+    let h = ConciergeHarness::boot(enforcing_config(), None, Vec::new()).await;
+
+    // The gateway's own state keeps the owner's trust.
+    let (outcome, _, v) = h
+        .run_owner_concierge_turn(CAP_CONFIG_INSPECT, &json!({}), "inspect my settings")
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done, "{v}");
+    let events = h.owner.handle().read_events().await.expect("events");
+    let own = receipts_for(&events, CAP_CONFIG_INSPECT);
+    assert_eq!(own.len(), 1);
+    assert_eq!(
+        own[0].taint,
+        Taint::Trusted,
+        "own-state receipt must not taint"
+    );
+
+    // Content read from outside (a skill file) still taints.
+    let _ = h
+        .run_owner_concierge_turn(CAP_SKILL_READ, &json!({ "name": "nope" }), "read a skill")
+        .await;
+    let events = h.owner.handle().read_events().await.expect("events");
+    let outside = receipts_for(&events, CAP_SKILL_READ);
+    assert_eq!(outside.len(), 1);
+    assert!(
+        outside[0].taint < Taint::Trusted,
+        "outside content must keep tainting, got {:?}",
+        outside[0].taint
+    );
+    h.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn owner_creates_soul_after_inspect() {
+    let h = ConciergeHarness::boot(enforcing_config(), None, Vec::new()).await;
+    let marker = "Bisa buatkan bot baru ?";
+    let place = CONCIERGE_PLACE_ID;
+    h.provider.when_prompt_emit_act(
+        marker,
+        CAP_SOUL_MANAGE,
+        place,
+        &[OWNER_ID],
+        &json!({ "action": "list" }),
+    );
+    h.provider
+        .when_prompt_emit_act(marker, CAP_CONFIG_INSPECT, place, &[OWNER_ID], &json!({}));
+    h.provider.when_prompt_emit_act(
+        marker,
+        CAP_SOUL_MANAGE,
+        place,
+        &[OWNER_ID],
+        &json!({ "action": "create", "display_name": "Sushi", "instructions": "Help." }),
+    );
+    h.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Trusted, marker)
+        .await;
+
+    let events = h
+        .wait_for_events(|evs| receipts_for(evs, CAP_SOUL_MANAGE).len() >= 2)
+        .await;
+    let souls = receipts_for(&events, CAP_SOUL_MANAGE);
+    let Some(EventDetail::Receipt { outcome, .. }) = &souls[1].detail else {
+        panic!("expected receipt");
+    };
+    // Creating a soul waits for the owner's approval; it is never refused for taint.
+    assert!(
+        matches!(outcome, ReceiptOutcome::Done | ReceiptOutcome::Held),
+        "create must be allowed, got {outcome:?}"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(&e.detail,
+            Some(EventDetail::DoorVerdict { verdict, .. }) if verdict.contains("taint_blocked"))),
+        "no taint verdict expected"
+    );
+    h.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_refusal_stops_turn() {
+    let mut cfg = enforcing_config();
+    cfg.valve.pending_approval = false;
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+    let marker = "change soul language again and again";
+    for _ in 0..3 {
+        h.provider.when_prompt_emit_act(
+            marker,
+            CAP_CONFIG_SET,
+            CONCIERGE_PLACE_ID,
+            &[OWNER_ID],
+            &json!({ "soul.language": "id" }),
+        );
+    }
+    let actor = ActorId::new(OWNER_ID);
+    let mut p = Percept::minimal(
+        actor.clone(),
+        PlaceId::new(OWNER_PLACE),
+        Audience::new([actor, ActorId::new("soul")]),
+        h.clock.now(),
+        OpaquePayload::from_bytes(marker.as_bytes()),
+    );
+    p.taint = Taint::Untrusted;
+    p.addressees = vec![ActorId::new("soul")];
+    p.correlation_id = Some(monoharness_protocol::CorrelationId::new("turn-refused-1"));
+    h.owner
+        .handle()
+        .submit_and_wait(Input::Percept(Box::new(p)))
+        .await
+        .expect("submit percept");
+
+    let events = h
+        .wait_for_events(|evs| {
+            evs.iter().any(|e| {
+                matches!(&e.detail, Some(EventDetail::Verdict { label, .. }) if label == "turn.failed")
+            })
+        })
+        .await;
+    let refusals = receipts_for(&events, CAP_CONFIG_SET)
+        .iter()
+        .filter(|e| {
+            matches!(
+                &e.detail,
+                Some(EventDetail::Receipt {
+                    outcome: ReceiptOutcome::Refused,
+                    ..
+                })
+            )
+        })
+        .count();
+    assert_eq!(refusals, 2, "the second identical refusal ends the turn");
+    let failed = events
+        .iter()
+        .find(|e| matches!(&e.detail, Some(EventDetail::Verdict { label, .. }) if label == "turn.failed"))
+        .expect("turn.failed");
+    let why = String::from_utf8_lossy(failed.payload.as_bytes()).to_string();
+    assert!(why.contains("repeated_refusal"), "{why}");
+    assert!(why.contains("Do not retry"), "{why}");
+    let refused = receipts_for(&events, CAP_CONFIG_SET)[0];
+    let Some(EventDetail::Receipt {
+        reason_code,
+        detail,
+        ..
+    }) = &refused.detail
+    else {
+        panic!("expected receipt");
+    };
+    assert_eq!(reason_code.as_deref(), Some("valve.taint.quarantine"));
+    assert!(
+        detail
+            .as_deref()
+            .is_some_and(|d| d.contains("Do not retry"))
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        h.captured.lock().expect("captured").len(),
+        2,
+        "no third model call"
+    );
+    h.shutdown().await;
+}

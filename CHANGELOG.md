@@ -8,6 +8,12 @@ Pre-release policy: no backward compatibility, no migration or adapter code. Cha
 release is reset on rollout (delete `web_turn_traces.json`; for MonoSaaS run
 `qa/parity/run-parity.sh reset` and recreate tenant data).
 
+Valve refusals (`valve-self-receipt-taint`):
+
+- A turn that stops after the same action is refused twice ends with the new error code
+  `action_refused` (web turn error) instead of `turn_failed`. Refusal receipts from a door now
+  persist `reason_code` (the rule) and a `detail` explanation.
+
 Turn event & parts model (`unify-turn-event-parts`):
 
 - **New SSE contract for chat turns.** Every frame of `POST /api/sessions/{place}/chat` and
@@ -134,5 +140,13 @@ Web sign-in:
 - **Registering from the boot link's browser spends the boot link.** When the owner account is created through the setup cookie, that browser is already signed in, so a later visit to the same boot URL no longer issues another owner session. A script that registers with `boot_token` in the body still leaves the link's one sign-in for the browser it opens.
 
 ### Added
+
+- Valve: receipts of the gateway's own `system.*` state tools (config inspect, status,
+  subscription, soul management) no longer raise turn taint, so an owner
+  can list, inspect and then create without a spurious `taint_blocked`. Outside content (other
+  people, web, files, plugin output, the plugin catalog, schedules) still taints.
+- Valve: a refused action sends the model the rule, a plain-language reason, and an instruction
+  not to retry but to explain or ask for approval. A second identical refusal in one turn stops
+  the turn with that explanation.
 
 - **`[web] dictation`** (default `true`): admins can hide the composer microphone (browser speech recognition, no server cost). Exposed to the web as `web.dictation` in `GET /api/config`; the mic stays visible while loading or when unknown.
