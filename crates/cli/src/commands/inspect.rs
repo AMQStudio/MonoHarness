@@ -243,12 +243,10 @@ pub(crate) fn cmd_inspector(
         }
     }
 
-    let proof = &report.symcc_proof;
     let rules = &report.active_rule_names;
     let payload = json!({
         "valve_mode": report.valve_mode,
         "rule_toggles": report.rule_toggles,
-        "symcc_proof": proof,
         "active_rule_names": rules,
         "canonical_reason_tags": report.canonical_reason_tags,
         "traceparent_filter": args.traceparent,
@@ -260,8 +258,9 @@ pub(crate) fn cmd_inspector(
     } else {
         writeln!(
             out,
-            "valve_mode={} symcc_status={:?} solver={} counterexamples={}",
-            report.valve_mode, proof.status, proof.solver, proof.counterexamples
+            "valve_mode={} rules={}",
+            report.valve_mode,
+            rules.len()
         )
         .map_err(|e| e.to_string())?;
         let t = report.rule_toggles;

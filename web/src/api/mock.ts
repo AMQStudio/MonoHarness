@@ -239,7 +239,6 @@ export const mockPlugins: PluginInfo[] = [
 export const mockMarketplace: MarketplaceEntry[] = [
   { id: "mono-telegram", name: "Telegram", description: "Telegram bridge", repo: "AMQStudio/mono-telegram" },
   { id: "mono-web-search", name: "Web Search", description: "Search capability", repo: "AMQStudio/mono-web-search" },
-  { id: "mono-mcp-bridge", name: "MCP Bridge", description: "MCP client bridge", repo: "AMQStudio/mono-mcp-bridge" },
 ];
 
 export const mockApprovals: Approval[] = [

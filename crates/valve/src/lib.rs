@@ -1,4 +1,4 @@
-//! Deterministic Cedar policy Valve for the Inbound, Context, Action and memory-write doors.
+//! Deterministic policy-table Valve for the Inbound, Context, Action and memory-write doors.
 //! May call `core`, `protocol`. Invariants: decides from facts, never via a model; never widened.
 
 #![forbid(unsafe_code)]
@@ -35,8 +35,8 @@ pub use config::{
 };
 pub use hooks::{SecondaryDoorHook, WideningOverride, reconcile_first_and_last};
 pub use policy::{
-    DEFAULT_CEDAR_POLICIES, DEFAULT_CEDAR_SCHEMA, MemoryWritePolicyAttrs, PolicyBundle,
-    PolicyError, ProofStatus, SymccProofReport,
+    DEFAULT_POLICY_RULES, Decision, MemoryWritePolicyAttrs, PolicyBundle, PolicyEffect,
+    PolicyError, PolicyRule,
 };
 pub use quiet_hours::{
     DIGEST_HOURS_LOCAL, DigestBatch, DigestItem, DigestLogRecord, DigestQueue,

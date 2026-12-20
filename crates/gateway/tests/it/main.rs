@@ -5,6 +5,7 @@ mod gateway_tests;
 mod governance_tests;
 mod guest_tests;
 mod identity_tests;
+mod mcp_integration_tests;
 mod model_registry_tests;
 mod multi_body_tests;
 mod ownership_tests;

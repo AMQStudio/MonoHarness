@@ -847,12 +847,11 @@ fn waist2_typed_error_codes_and_taint_monotonicity() {
         round_trip(&err);
     }
 
-    assert!(Taint::Untrusted < Taint::Provisional);
-    assert!(Taint::Provisional < Taint::Trusted);
+    assert!(Taint::Untrusted < Taint::Trusted);
     assert_eq!(Taint::Trusted.combine(Taint::Untrusted), Taint::Untrusted);
     assert_eq!(
-        Taint::join_min([Taint::Trusted, Taint::Provisional, Taint::Trusted]),
-        Taint::Provisional
+        Taint::join_min([Taint::Trusted, Taint::Untrusted, Taint::Trusted]),
+        Taint::Untrusted
     );
 }
 

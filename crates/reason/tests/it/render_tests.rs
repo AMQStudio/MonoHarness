@@ -180,7 +180,7 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
             event_id: Some(EventId::new(7)),
             place: Some(PlaceId::new("room:main")),
             origin_actor: OriginActor::new(ActorId::new("alice")),
-            taint: Taint::Provisional,
+            taint: Taint::Untrusted,
             timestamp_ms: Some(t(1_699_900_000_000)),
             basis: Some(MemoryBasis::Told),
             recollection: Some(RecollectionConstraint {
@@ -933,7 +933,7 @@ fn self_guide_renders_structural_provenance_and_verify_before_abstain_with_anti_
 
     // Trusted segment carries frame=[OWNER_MEMORY]
     assert!(rendered.full_prompt.contains("frame=[OWNER_MEMORY]"));
-    assert!(rendered.full_prompt.contains("frame=[PROVISIONAL]"));
+    assert!(rendered.full_prompt.contains("frame=[UNTRUSTED_PERCEPT]"));
     let _ = &mut plan;
 }
 
@@ -1604,7 +1604,7 @@ fn recalled_renders_chronologically_and_skips_place_tail_duplicates() {
         event_id: Some(EventId::new(id)),
         place: None,
         origin_actor: OriginActor::new(ActorId::new("alice")),
-        taint: Taint::Provisional,
+        taint: Taint::Untrusted,
         timestamp_ms: Some(t(ts_ms)),
         basis: Some(MemoryBasis::Observed),
         recollection: None,

@@ -1,6 +1,3 @@
-use tokio::process::Command;
-
-use cedar_policy_symcc::solver::LocalSolver;
 use monoharness_core::{
     ContextPlan, ContextSegment, ContextSlotKind, Core, CoreConfig, DoorDecision, Doors, Effect,
     EventDetail, EventKind, Input, LogSeq, MemStore, ModelPurpose, Store, TrustSegmentKind,
@@ -11,8 +8,8 @@ use monoharness_protocol::{
     PlaceId, Taint, Time, VisibleScope,
 };
 use monoharness_valve::{
-    AttestedPhysicalPresence, AttestedPlacePresence, DEFAULT_CEDAR_POLICIES, DEFAULT_CEDAR_SCHEMA,
-    MemoryWriteRequest, PolicyBundle, PolicyError, ProofStatus, SecondaryDoorHook, Valve,
+    AttestedPhysicalPresence, AttestedPlacePresence, DEFAULT_POLICY_RULES, Decision,
+    MemoryWriteRequest, PolicyBundle, PolicyEffect, SecondaryDoorHook, Valve,
     ValveConfig, ValveMode, ValveReasonTag, ValveRuleToggle, ValveSnapshot, WakeDispatchHint,
     compile_attested_roles, valve_guide_entry, valve_guide_table,
 };
@@ -451,50 +448,48 @@ fn line2_enforces_visible_scope_and_validates_logged_owner_declass_token() {
 }
 
 #[test]
-fn symcc_proves_unsat_and_aborts_on_hostile_bundle_or_missing_solver() {
-    // 1. Default bundle produces UNSAT proof with zero counterexamples
-    let bundle = PolicyBundle::default_verified().expect("default bundle must verify UNSAT");
-    let report = bundle.proof_report();
-    assert_eq!(report.status, ProofStatus::Unsat);
-    assert_eq!(report.counterexamples, 0);
-    assert!(!report.checked_envs.is_empty());
-
-    // 2. Hostile bundle allowing non-owner SelfModify aborts activation with counterexample
-    let permit_only_base = DEFAULT_CEDAR_POLICIES
-        .split("// Belt-and-suspenders")
-        .next()
-        .expect("base permits");
-    let hostile_self_mod = format!(
-        "{permit_only_base}\npermit(principal in Role::\"room_present\", action == Action::\"SelfModify\", resource);\n"
+fn policy_table_enforces_all_nine_rules_and_absolute_line_1() {
+    assert_eq!(DEFAULT_POLICY_RULES.len(), 9);
+    let mut overrides = std::collections::BTreeMap::new();
+    overrides.insert("soul.edit".to_owned(), PolicyEffect::Allow);
+    let bundle = PolicyBundle::with_overrides(overrides);
+    let non_owner = monoharness_valve::AttestedRoles {
+        is_owner: false,
+        known_actor: true,
+        room_present: true,
+        physically_present: true,
+        guest: false,
+    };
+    let owner = monoharness_valve::AttestedRoles {
+        is_owner: true,
+        ..non_owner
+    };
+    let id_change = CapabilityFlags {
+        identity_changing: true,
+        irreversible: false,
+        communicative: false,
+        gateway_internal: false,
+        pin_static_core: false,
+    };
+    assert_eq!(bundle.eval_self_modify(non_owner), Decision::Deny);
+    assert_eq!(bundle.eval_self_modify(owner), Decision::Allow);
+    assert_eq!(
+        bundle.eval_action(
+            &ActorId::new("person:mallory"),
+            non_owner,
+            &CapabilityId::new("soul.edit"),
+            id_change,
+        ),
+        Decision::Deny
     );
-    let err = PolicyBundle::from_cedar_str(DEFAULT_CEDAR_SCHEMA, &hostile_self_mod)
-        .expect_err("symcc must catch non-owner SelfModify loophole");
-    assert!(
-        matches!(err, PolicyError::SymccVerificationFailed { .. }),
-        "unexpected error: {err:?}"
-    );
-
-    // 3. Hostile bundle allowing non-owner identity_changing InvokeCapability aborts activation
-    let hostile_invoke = format!(
-        "{permit_only_base}\npermit(principal in Role::\"known_actor\", action == Action::\"InvokeCapability\", resource) when {{ resource.identity_changing }};\n"
-    );
-    let err2 = PolicyBundle::from_cedar_str(DEFAULT_CEDAR_SCHEMA, &hostile_invoke)
-        .expect_err("symcc must catch non-owner identity_changing loophole");
-    assert!(
-        matches!(err2, PolicyError::SymccVerificationFailed { .. }),
-        "unexpected error: {err2:?}"
-    );
-
-    // 4. Missing solver fails closed with SolverUnavailable (never skips silently)
-    let err3 = PolicyBundle::from_cedar_str_with_solver(
-        DEFAULT_CEDAR_SCHEMA,
-        DEFAULT_CEDAR_POLICIES,
-        || LocalSolver::from_command(&mut Command::new("/nonexistent/cvc5-missing-binary")),
-    )
-    .expect_err("missing solver must fail closed");
-    assert!(
-        matches!(err3, PolicyError::SolverUnavailable(_)),
-        "unexpected error: {err3:?}"
+    assert_eq!(
+        bundle.eval_action(
+            &ActorId::new("owner:muqsith"),
+            owner,
+            &CapabilityId::new("soul.edit"),
+            id_change,
+        ),
+        Decision::Allow
     );
 }
 

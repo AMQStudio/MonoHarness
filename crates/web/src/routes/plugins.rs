@@ -503,3 +503,35 @@ pub async fn plugin_pair_handler(State(s): State<AppState>, Path(id): Path<Strin
     resp.headers_mut().extend(headers_event_stream());
     resp
 }
+
+/// `GET /api/mcp-servers`: lists direct MCP servers declared under `[mcp_servers.*]`,
+/// enriched with live connection status and discovered tools. Only env/header key names are projected.
+pub async fn mcp_servers_list_handler(State(s): State<AppState>) -> Response {
+    let statuses = s.owner.mcp_server_statuses();
+    let servers: Vec<Value> = s
+        .owner
+        .config_snapshot()
+        .mcp_servers
+        .iter()
+        .map(|srv| {
+            let st = statuses.iter().find(|x| x.id == srv.id);
+            let env_keys: Vec<&String> = srv.env.keys().collect();
+            let header_keys: Vec<&String> = srv.headers.keys().collect();
+            json!({
+                "id": srv.id,
+                "enabled": srv.enabled,
+                "connected": st.is_some_and(|x| x.connected),
+                "error": st.and_then(|x| x.error.as_deref()),
+                "tools": st.map_or(&[][..], |x| x.tools.as_slice()),
+                "transport": srv.transport.as_str(),
+                "command": srv.command,
+                "args": srv.args,
+                "url": srv.url,
+                "env_keys": env_keys,
+                "header_keys": header_keys,
+                "assistant_scope": srv.assistant_scope,
+            })
+        })
+        .collect();
+    Json(json!({ "mcp_servers": servers })).into_response()
+}

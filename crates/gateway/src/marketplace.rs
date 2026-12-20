@@ -194,7 +194,6 @@ pub const OFFICIAL_PLUGIN_RELEASE_REPOS: &[(&str, &str)] = &[
     ("whatsapp", "AMQStudio/mono-whatsapp"),
     ("workspace", "AMQStudio/mono-workspace"),
     ("web-search", "AMQStudio/mono-web-search"),
-    ("mcp-bridge", "AMQStudio/mono-mcp-bridge"),
 ];
 
 /// Returns the canonical GitHub `owner/repo` for a published official plugin `id`,
@@ -1487,9 +1486,6 @@ pub fn official_plugin_icon_svg(id: &str) -> Option<&'static str> {
         "workspace" => Some(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z\"/><path d=\"M8 12h8\"/><path d=\"M8 16h5\"/></svg>",
         ),
-        "mcp-bridge" => Some(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M10 3v4\"/><path d=\"M14 3v4\"/><path d=\"M7 7h10v4a5 5 0 0 1-10 0V7z\"/><path d=\"M12 16v5\"/><path d=\"M8 21h8\"/></svg>",
-        ),
         "a2a-bridge" => Some(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"6\" cy=\"7\" r=\"3\"/><circle cx=\"18\" cy=\"17\" r=\"3\"/><path d=\"M9 7h7a2 2 0 0 1 2 2v3\"/><path d=\"m15 9 3 3 3-3\"/><path d=\"M15 17H8a2 2 0 0 1-2-2v-3\"/><path d=\"m9 15-3-3-3 3\"/></svg>",
         ),
@@ -1542,13 +1538,7 @@ mod tests {
                 .as_deref()
                 .is_some_and(|s| s.contains("<svg"))
         );
-        for id in [
-            "telegram",
-            "whatsapp",
-            "web-search",
-            "workspace",
-            "mcp-bridge",
-        ] {
+        for id in ["telegram", "whatsapp", "web-search", "workspace"] {
             let svg = official_plugin_icon_svg(id).expect("synced official icon_svg");
             assert!(crate::plugins::validate_icon_svg(svg).is_ok());
         }
@@ -1862,10 +1852,7 @@ mod tests {
             official_release_repo("web-search"),
             Some("AMQStudio/mono-web-search")
         );
-        assert_eq!(
-            official_release_repo("mcp-bridge"),
-            Some("AMQStudio/mono-mcp-bridge")
-        );
+        assert_eq!(official_release_repo("mcp-bridge"), None);
         for private_or_experimental in ["a2a-bridge", "ros2-bridge", "voice", "sim-actuator"] {
             assert_eq!(
                 official_release_repo(private_or_experimental),

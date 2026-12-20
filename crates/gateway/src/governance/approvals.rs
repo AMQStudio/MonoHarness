@@ -97,7 +97,6 @@ pub fn canonical_h_act_details(
 fn taint_label(taint: Taint) -> &'static str {
     match taint {
         Taint::Trusted => "trusted",
-        Taint::Provisional => "provisional",
         Taint::Untrusted => "untrusted",
     }
 }
@@ -311,7 +310,7 @@ pub fn pending_approvals_with_router_for_soul(
                 places: pending.places.clone(),
                 audience: Audience::new([owner_actor.clone()]),
                 origin_actor: OriginActor::new(owner_actor.clone()),
-                taint: manager.pending_taint(aid).unwrap_or(Taint::Provisional),
+                taint: manager.pending_taint(aid).unwrap_or(Taint::Untrusted),
                 payload: OpaquePayload::default(),
                 correlation_id: None,
                 expected_effect: None,

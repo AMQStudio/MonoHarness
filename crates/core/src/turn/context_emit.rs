@@ -1647,8 +1647,7 @@ pub(super) fn wake_reasoning_for_expectation<S: Store>(
 const fn taint_rank(t: Taint) -> u8 {
     match t {
         Taint::Untrusted => 0,
-        Taint::Provisional => 1,
-        Taint::Trusted => 2,
+        Taint::Trusted => 1,
     }
 }
 

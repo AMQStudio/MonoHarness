@@ -8,6 +8,32 @@ Pre-release policy: no backward compatibility, no migration or adapter code. Cha
 release is reset on rollout (delete `web_turn_traces.json`; for MonoSaaS run
 `qa/parity/run-parity.sh reset` and recreate tenant data).
 
+Guardrails two trust levels & plain policy table (`guardrails-two-trust-levels`):
+
+- `Taint::Provisional` is removed from `protocol::facts::Taint` (now strictly two levels:
+  `Untrusted < Trusted`). Wire JSON no longer accepts `"provisional"`, binary event taint codes
+  are `0 = Untrusted, 1 = Trusted`, and `ProvenanceFrame::Provisional` / `"[PROVISIONAL]"` are
+  removed. All previous provisional sites fail closed to `Taint::Untrusted`; persisted events
+  containing `Provisional` are reset without migration.
+- Replaced `cedar-policy` and `cedar-policy-symcc` (cvc5), `DEFAULT_CEDAR_POLICIES`,
+  `DEFAULT_CEDAR_SCHEMA`, `ProofStatus`, `SymccProofReport`, `PolicyError::SolverUnavailable`,
+  `CedarRule`, `extract_cedar_rule_summaries`, `default.cedar`, and `default.cedarschema` with a
+  plain deterministic `PolicyBundle` allow/ask/deny table (`DEFAULT_POLICY_RULES`, `PolicyEffect`,
+  `Decision`) encoding all 9 rules with Absolute Line 1 enforced directly in Rust before any table
+  lookup. Inspector JSON removes `symcc_proof`.
+
+Plugin / MCP separation (`plugin-mcp-separation`):
+
+- Built-in plugin preset `mcp-bridge` (`body-mcp-bridge`, `AMQStudio/mono-mcp-bridge`) is removed
+  from `BUILTIN_PLUGIN_SPECS`, `OFFICIAL_PLUGIN_RELEASE_REPOS`, `official_plugin_icon_svg`, and
+  the WebUI mock marketplace catalog. Old `[plugins.mcp-bridge]` entries are not migrated and are
+  reset; configure MCP servers directly under `[mcp_servers.<id>]` (`transport`, `command`,
+  `args`, `url`, `env`, `headers`, `assistant_scope`, `enabled`).
+- Added direct gateway MCP client (`gateway::mcp_client`) for `tools/list`, `tools/call`,
+  `resources/list`, `resources/read`, and optional MCP Apps UI metadata (`_meta.ui.resourceUri`)
+  with every tool call gated by Guardrails, plus `GET /api/mcp-servers` and a separate **MCP
+  Servers** tab in `PluginsDirectoryPage`.
+
 Workspace pruning (`prune-workspace`):
 
 - `crates/lab` (`monoharness-lab`) is now a standalone Cargo workspace excluded from the root

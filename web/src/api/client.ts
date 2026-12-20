@@ -9,7 +9,7 @@ import {
 } from "./mock";
 import type {
   ActiveTurn, Approval, ApprovalResolution, Artifact, ArtifactPreviewInfo, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
-  Delegation, GlobalEvent, LearnedSkill, MarketplaceEntry, PluginConfigField, PluginContributions, PluginInfo,
+  Delegation, GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContributions, PluginInfo,
   AliasModel, CustomProviderSpec, ProviderInfo, ProviderPreset, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
   ParkReason, Soul, StatusResponse, TurnActivity, TurnEnvelope, TurnPart, TurnStatus, TurnQuestionItem, UiMessage, WorkspaceFileEntry,
 } from "./types";
@@ -996,6 +996,27 @@ export const api = {
     }
     const q = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
     await request(`/api/plugins/${encodeURIComponent(id)}/config${q}`, { method: "PUT", ...json({ config }) });
+  },
+  async listMcpServers(): Promise<McpServerInfo[]> {
+    if (isMockApi()) return [];
+    const r = rec(await request<Raw>("/api/mcp-servers"));
+    return arr(r.mcp_servers).map((item) => {
+      const o = rec(item);
+      return {
+        id: str(o.id),
+        enabled: Boolean(o.enabled ?? true),
+        connected: Boolean(o.connected ?? false),
+        error: typeof o.error === "string" ? o.error : null,
+        tools: arr(o.tools).map((x) => str(x)),
+        transport: str(o.transport) === "streamable_http" ? "streamable_http" : "stdio",
+        command: typeof o.command === "string" ? o.command : null,
+        args: arr(o.args).map((a) => str(a)),
+        url: typeof o.url === "string" ? o.url : null,
+        env_keys: arr(o.env_keys).map((k) => str(k)),
+        header_keys: arr(o.header_keys).map((k) => str(k)),
+        assistant_scope: typeof o.assistant_scope === "string" ? o.assistant_scope : null,
+      };
+    });
   },
   async *streamPairing(id: string, signal?: AbortSignal): AsyncGenerator<GlobalEvent> {
     if (isMockApi()) {

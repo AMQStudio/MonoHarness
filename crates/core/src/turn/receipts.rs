@@ -117,7 +117,7 @@ pub(super) fn handle_receipt_input<S: Store>(
                 PlaceId::new("unknown"),
                 Audience::new([ActorId::new("core")]),
                 OriginActor::new(ActorId::new("core")),
-                Taint::Provisional,
+                Taint::Untrusted,
                 None,
             ),
         };

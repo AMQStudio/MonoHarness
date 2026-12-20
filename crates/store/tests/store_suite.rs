@@ -180,7 +180,7 @@ fn format_version_upcast_does_not_rewrite_stored_bytes_and_rejects_future_versio
         place: PlaceId::new("chat"),
         audience: Audience::new([ActorId::new("bob"), ActorId::new("soul")]),
         origin_actor: OriginActor::new(ActorId::new("bob")),
-        taint: Taint::Provisional,
+        taint: Taint::Untrusted,
         caused_by: None,
         payload: OpaquePayload::from_bytes(b"legacy v1 payload"),
     };
@@ -222,7 +222,7 @@ fn format_version_upcast_does_not_rewrite_stored_bytes_and_rejects_future_versio
             &PlaceId::new("chat"),
             &Audience::new([ActorId::new("bob")]),
             &OriginActor::new(ActorId::new("bob")),
-            Taint::Provisional,
+            Taint::Untrusted,
             future_raw,
         )
         .unwrap();
