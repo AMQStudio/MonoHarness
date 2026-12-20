@@ -348,7 +348,7 @@ run_parity() {
 run_deep() {
   step_banner "Deep Verification (proptest + cargo-mutants + MonoSaaS combinatorial/chaos)"
   require_cmd cargo
-  cargo test -p monoharness-web --test turn_state_machine_proptest
+  cargo test -p monoharness-web --test it turn_state_machine_proptest
   if [[ -x "$ROOT_DIR/qa/mutation/run-mutants.sh" ]]; then
     if command -v cargo-mutants >/dev/null 2>&1 || [[ "${CI_RUN_MUTANTS:-0}" == "1" ]]; then
       bash "$ROOT_DIR/qa/mutation/run-mutants.sh"

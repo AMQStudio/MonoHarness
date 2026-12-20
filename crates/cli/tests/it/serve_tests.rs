@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 
-mod common;
+use crate::common;
 use common::MODEL_SECTIONS;
 fn monoharness_bin() -> &'static str {
     env!("CARGO_BIN_EXE_monoharness")
