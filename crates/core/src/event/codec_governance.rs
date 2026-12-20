@@ -260,6 +260,7 @@ pub(crate) fn encode_core_config(w: &mut BinWriter, c: &CoreConfig) {
     w.u64(c.recall_vector_top_k as u64);
     w.u64(c.recall_text_top_k as u64);
     w.u8(u8::from(c.auto_recall_enabled));
+    w.u8(u8::from(c.sleep_enabled));
     w.u64(c.sleep_min_episodes as u64);
     w.u64(c.sleep_idle_ms);
     w.f64(c.vector_fade_threshold);
@@ -287,6 +288,7 @@ pub(crate) fn decode_core_config(r: &mut BinReader<'_>) -> Result<CoreConfig, Ev
     let recall_vector_top_k = r.u64()? as usize;
     let recall_text_top_k = r.u64()? as usize;
     let auto_recall_enabled = r.u8()? != 0;
+    let sleep_enabled = r.u8()? != 0;
     let sleep_min_episodes = r.u64()? as usize;
     let sleep_idle_ms = r.u64()?;
     let vector_fade_threshold = r.f64()?;
@@ -307,6 +309,7 @@ pub(crate) fn decode_core_config(r: &mut BinReader<'_>) -> Result<CoreConfig, Ev
         recall_vector_top_k,
         recall_text_top_k,
         auto_recall_enabled,
+        sleep_enabled,
         sleep_min_episodes,
         sleep_idle_ms,
         vector_fade_threshold,

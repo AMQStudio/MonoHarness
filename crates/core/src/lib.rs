@@ -120,7 +120,10 @@ pub use state::{
     PendingApprovalEntry, RECEIPT_SPILLOVER_THRESHOLD_BYTES, ReceiptArtifact, ToolCallFingerprint,
     ToolErrorStreak, WakeSnapshotRecord,
 };
-pub use turn::{TurnExitReason, door_refusal_detail};
+pub use turn::{
+    TurnExitReason, build_fallback_task_report, door_refusal_detail, ensure_night_sleep_monitor,
+    ingest_task_report_lessons,
+};
 pub use working_memory::{
     PlanStep, PlanStepStatus, TouchedArtifact, VerificationEntry, VerificationStatus,
     WorkingMemoryState, WorkingMemoryUpdate, extract_working_memory_update_from_receipt,

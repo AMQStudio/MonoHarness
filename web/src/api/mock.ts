@@ -259,7 +259,7 @@ export const mockApprovals: Approval[] = [
 ];
 
 export const mockDelegations: Delegation[] = [
-  { id: "d1", from_soul: "Mono", to_soul: "Sushi", status: "completed", result_summary: "Suggested three dinner ideas.", created_at: "2026-12-14T09:00:00Z" },
+  { id: "d1", from_soul: "Mono", to_soul: "Sushi", status: "completed", report: { status: "completed", result: "Suggested three dinner ideas." }, created_at: "2026-12-14T09:00:00Z" },
 ];
 
 export const mockCustomSkills: CustomSkill[] = [];

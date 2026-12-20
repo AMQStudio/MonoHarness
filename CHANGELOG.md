@@ -50,6 +50,26 @@ Commitment single book (`commitment-single-book`):
 - Delegations (`gateway::owner::delegations`) and background lab jobs (`gateway::governance::jobs`)
   now open and settle `ExpectKind::Wait` / `ExpectKind::Goal` records in `ExpectationBook`.
 
+Task reports (`task-report`):
+
+- Added structured `TaskReport`, `TaskReportStatus`, `TaskArtifact`, and `TaskLesson` types in
+  `monoharness-protocol`, and deterministic `build_fallback_task_report` in `monoharness-core`
+  (builds an `incomplete` report with last tool call, recorded artifacts, and `event_refs` from
+  the log with no model call). Background completion markers (`turn.background_completed`) now
+  carry a `report` object.
+- Replaced flat `result_summary` on `gateway::souls::DelegationTask` and `JournalRecord::TaskState`
+  with `report: Option<TaskReport>`. WebUI `Delegation` type now carries `report?: TaskReport`
+  instead of `result_summary?: string`. Old delegation journals are reset without migration.
+
+Sleep scheduling (`sleep-schedule`):
+
+- `EventDetail::SleepRun` now includes `episodes_processed: u64` and `cost_usd: f64` (binary codec
+  updated). `gateway::governance::activity` emits one activity row per completed sleep run.
+- `CoreConfig` adds `sleep_enabled: bool` (default `true`, the sole user-facing switch).
+  `core::consolidation::evaluate_sleep_trigger` now uses `last_sleep_ms` with
+  `is_night_fallback_due` (24 h without sleep + 03:00 local window + pending episodes) and defines
+  `NIGHT_FALLBACK_INTERVAL_MS`, `NIGHT_FALLBACK_HOUR`, and `DEFAULT_SLEEP_DAILY_COST_CAP_USD`.
+
 Valve refusals (`valve-self-receipt-taint`):
 
 - A turn that stops after the same action is refused twice ends with the new error code

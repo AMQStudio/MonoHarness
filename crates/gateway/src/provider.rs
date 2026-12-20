@@ -369,6 +369,73 @@ struct LiveRoutes {
     soul_routes: std::collections::BTreeMap<String, LiveRoutes>,
     purposes: HashMap<ModelPurpose, Route>,
     fallback_policy: crate::config::ModelFallbackConfig,
+    prices: std::collections::BTreeMap<String, crate::config::ModelPrice>,
+}
+
+/// Selects the cheapest model alias by `input_per_mtok + output_per_mtok`; ties or empty prices keep `default_model`.
+#[must_use]
+pub fn select_cheapest_model(
+    default_model: &str,
+    prices: &std::collections::BTreeMap<String, crate::config::ModelPrice>,
+) -> String {
+    let default_cost = prices
+        .get(default_model)
+        .map(|p| p.input_per_mtok + p.output_per_mtok);
+    let mut best: Option<(&str, f64)> = default_cost.map(|c| (default_model, c));
+    for (alias, price) in prices {
+        let total = price.input_per_mtok + price.output_per_mtok;
+        if best.is_none_or(|(_, b)| total < b) {
+            best = Some((alias.as_str(), total));
+        }
+    }
+    best.map_or_else(|| default_model.to_owned(), |(a, _)| a.to_owned())
+}
+
+#[cfg(test)]
+mod cheapest_model_tests {
+    use super::select_cheapest_model;
+    use crate::config::ModelPrice;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn selects_cheapest_model_and_keeps_default_on_tie() {
+        let mut prices = BTreeMap::new();
+        prices.insert(
+            "main".to_owned(),
+            ModelPrice {
+                input_per_mtok: 3.0,
+                output_per_mtok: 15.0,
+            },
+        );
+        prices.insert(
+            "cheap".to_owned(),
+            ModelPrice {
+                input_per_mtok: 0.1,
+                output_per_mtok: 0.4,
+            },
+        );
+        assert_eq!(select_cheapest_model("main", &prices), "cheap");
+        let live = super::LiveModel::new(super::tests::test_routes("main"));
+        live.set_model_prices(prices);
+        assert_eq!(live.route_for(super::ModelPurpose::Consolidate).1, "cheap");
+        assert_eq!(live.route_for(super::ModelPurpose::Reason).1, "main");
+        let mut tie = BTreeMap::new();
+        tie.insert(
+            "a-tie".to_owned(),
+            ModelPrice {
+                input_per_mtok: 1.0,
+                output_per_mtok: 1.0,
+            },
+        );
+        tie.insert(
+            "main".to_owned(),
+            ModelPrice {
+                input_per_mtok: 1.0,
+                output_per_mtok: 1.0,
+            },
+        );
+        assert_eq!(select_cheapest_model("main", &tie), "main");
+    }
 }
 
 impl LiveRoutes {
@@ -389,11 +456,20 @@ impl LiveRoutes {
             purposes: r.purposes.into_iter().map(|(k, v)| (k, wrap(v))).collect(),
             soul_routes: std::collections::BTreeMap::new(),
             fallback_policy: r.fallback_policy,
+            prices: std::collections::BTreeMap::new(),
         }
     }
 
     fn route(&self, purpose: ModelPurpose) -> &Route {
         self.purposes.get(&purpose).unwrap_or(&self.main)
+    }
+
+    fn resolved_route(&self, purpose: ModelPurpose) -> Route {
+        let mut r = self.route(purpose).clone();
+        if purpose == ModelPurpose::Consolidate && !self.purposes.contains_key(&purpose) {
+            r.model = select_cheapest_model(&r.model, &self.prices);
+        }
+        r
     }
 }
 
@@ -490,20 +566,31 @@ impl LiveModel {
         *guard = Arc::new(next);
     }
 
+    /// Updates the model price table used when choosing the cheapest `Consolidate` model.
+    pub fn set_model_prices(
+        &self,
+        prices: std::collections::BTreeMap<String, crate::config::ModelPrice>,
+    ) {
+        let mut guard = self.routes.lock_unpoisoned("live model lock");
+        let mut next = (**guard).clone();
+        next.prices = prices;
+        *guard = Arc::new(next);
+    }
+
     fn route_for_soul(&self, soul_id: &str, purpose: ModelPurpose) -> Option<Route> {
         let snap = Arc::clone(&self.routes.lock_unpoisoned("live routes lock"));
         if soul_id == crate::souls::DEFAULT_SOUL_ID {
-            return Some(snap.route(purpose).clone());
+            return Some(snap.resolved_route(purpose));
         }
         snap.soul_routes
             .get(soul_id)
-            .map(|lr| lr.route(purpose).clone())
+            .map(|lr| lr.resolved_route(purpose))
     }
 
     #[must_use]
     pub fn route_for(&self, purpose: ModelPurpose) -> (Arc<dyn ModelProvider>, String) {
         let snap = self.snapshot();
-        let r = snap.route(purpose);
+        let r = snap.resolved_route(purpose);
         (
             Arc::clone(
                 r.provider
@@ -2723,7 +2810,7 @@ mod tests {
         assert!(deadline.contains("after 120000ms"), "{deadline}");
     }
 
-    fn test_routes(model: &str) -> ModelRoutes {
+    pub(super) fn test_routes(model: &str) -> ModelRoutes {
         let mut cfg = GatewayConfig::default();
         cfg.model.model = model.to_owned();
         ModelRoutes::single(Arc::new(ScriptedModelProvider::new()), &cfg)

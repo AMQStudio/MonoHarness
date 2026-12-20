@@ -673,12 +673,22 @@ export interface ApprovalResolution {
   stream_url?: string;
 }
 
+export interface TaskReport {
+  status: "completed" | "incomplete" | "failed" | "cancelled";
+  result: string;
+  artifacts?: { id: string; kind: string; path?: string }[];
+  decisions?: string[];
+  remaining_work_or_risks?: string[];
+  lessons?: { text: string; source_event_ids: number[] }[];
+  event_refs?: number[];
+}
+
 export interface Delegation {
   id: string;
   from_soul: string;
   to_soul: string;
   status: string;
-  result_summary?: string;
+  report?: TaskReport;
   created_at?: string;
 }
 

@@ -23,9 +23,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::clock::Clock;
 use crate::commands::CommandRegistry;
-use crate::config::{
-    BodyPluginConfig, BodyTransportConfig, GatewayConfig, PluginConfig,
-};
+use crate::config::{BodyPluginConfig, BodyTransportConfig, GatewayConfig, PluginConfig};
 use crate::cues::CueRecorder;
 use crate::identity::IdentityResolver;
 use crate::logging::{DiagnosticSink, LogLevel};
@@ -361,13 +359,18 @@ pub fn commitment_list_items(
         .map(|r| CommitmentListItem {
             id: r.expectation_id.as_u64().to_string(),
             expectation_id: r.expectation_id.as_u64(),
-            kind: r.kind, state: r.state, due_ms: r.due_ms.as_millis(), expiry_ms: r.expiry_ms.as_millis(),
-            created_at_ms: r.created_at_ms.as_millis(), updated_at_ms: r.updated_at_ms.as_millis(),
+            kind: r.kind,
+            state: r.state,
+            due_ms: r.due_ms.as_millis(),
+            expiry_ms: r.expiry_ms.as_millis(),
+            created_at_ms: r.created_at_ms.as_millis(),
+            updated_at_ms: r.updated_at_ms.as_millis(),
             overdue: r.is_overdue || (r.is_active() && now_ms >= r.due_ms.as_millis()),
             due_woken: r.due_woken,
             places: r.places.iter().map(|p| p.as_str().to_owned()).collect(),
             people: r.people.iter().map(|a| a.as_str().to_owned()).collect(),
-            condition: r.condition.clone(), recurrence: r.recurrence.clone(),
+            condition: r.condition.clone(),
+            recurrence: r.recurrence.clone(),
         })
         .collect();
     items.sort_by_key(|i| i.due_ms);
@@ -375,24 +378,94 @@ pub fn commitment_list_items(
 }
 
 pub(crate) enum CommitmentOp {
-    List { kind: Option<ExpectKind>, include_inactive: bool, reply: oneshot::Sender<Result<Vec<CommitmentListItem>, GatewayError>> },
-    Open { place: PlaceId, kind: ExpectKind, due_ms: Time, expiry_ms: Time, condition: String, recurrence: Option<monoharness_protocol::RecurrenceSpec>, reply: oneshot::Sender<Result<u64, GatewayError>> },
-    Update { expectation_id: EventId, to_state: Option<monoharness_core::ExpectationLifecycleState>, condition: Option<String>, due_ms: Option<Time>, expiry_ms: Option<Time>, reply: oneshot::Sender<Result<bool, GatewayError>> },
+    List {
+        kind: Option<ExpectKind>,
+        include_inactive: bool,
+        reply: oneshot::Sender<Result<Vec<CommitmentListItem>, GatewayError>>,
+    },
+    Open {
+        place: PlaceId,
+        kind: ExpectKind,
+        due_ms: Time,
+        expiry_ms: Time,
+        condition: String,
+        recurrence: Option<monoharness_protocol::RecurrenceSpec>,
+        reply: oneshot::Sender<Result<u64, GatewayError>>,
+    },
+    Update {
+        expectation_id: EventId,
+        to_state: Option<monoharness_core::ExpectationLifecycleState>,
+        condition: Option<String>,
+        due_ms: Option<Time>,
+        expiry_ms: Option<Time>,
+        reply: oneshot::Sender<Result<bool, GatewayError>>,
+    },
+    IngestLessons {
+        report: Box<monoharness_protocol::TaskReport>,
+        reply: oneshot::Sender<Result<usize, GatewayError>>,
+    },
 }
 
 fn handle_commitment_op<S: Store>(core: Option<&mut Core<S>>, op: CommitmentOp, now: Time) {
     match op {
-        CommitmentOp::List { kind, include_inactive, reply } => {
-            let items = core.map_or_else(Vec::new, |c| commitment_list_items(&c.state().expectation_book, kind, include_inactive, now.as_millis()));
+        CommitmentOp::List {
+            kind,
+            include_inactive,
+            reply,
+        } => {
+            let items = core.map_or_else(Vec::new, |c| {
+                commitment_list_items(
+                    &c.state().expectation_book,
+                    kind,
+                    include_inactive,
+                    now.as_millis(),
+                )
+            });
             let _ = reply.send(Ok(items));
         }
-        CommitmentOp::Open { place, kind, due_ms, expiry_ms, condition, recurrence, reply } => {
-            let res = core.map_or(Ok(0), |c| open_commitment_on_core(c, place, kind, due_ms, expiry_ms, condition, recurrence, now));
+        CommitmentOp::Open {
+            place,
+            kind,
+            due_ms,
+            expiry_ms,
+            condition,
+            recurrence,
+            reply,
+        } => {
+            let res = core.map_or(Ok(0), |c| {
+                open_commitment_on_core(
+                    c, place, kind, due_ms, expiry_ms, condition, recurrence, now,
+                )
+            });
             let _ = reply.send(res);
         }
-        CommitmentOp::Update { expectation_id, to_state, condition, due_ms, expiry_ms, reply } => {
-            let res = core.map_or(Ok(false), |c| update_commitment_on_core(c, expectation_id, to_state, condition, due_ms, expiry_ms, now));
+        CommitmentOp::Update {
+            expectation_id,
+            to_state,
+            condition,
+            due_ms,
+            expiry_ms,
+            reply,
+        } => {
+            let res = core.map_or(Ok(false), |c| {
+                update_commitment_on_core(
+                    c,
+                    expectation_id,
+                    to_state,
+                    condition,
+                    due_ms,
+                    expiry_ms,
+                    now,
+                )
+            });
             let _ = reply.send(res);
+        }
+        CommitmentOp::IngestLessons { report, reply } => {
+            let count = core.map_or(0, |c| {
+                let aud = Audience::new([c.state().soul_actor_id.clone()]);
+                monoharness_core::ingest_task_report_lessons(c, &report, aud, Taint::Trusted, now)
+            });
+            let _ = reply.send(Ok(count));
         }
     }
 }
@@ -429,7 +502,10 @@ pub(crate) enum ControlCommand {
         soul_id: String,
         reply: oneshot::Sender<Result<Vec<PromiseListItem>, GatewayError>>,
     },
-    Commitment { soul_id: Option<String>, op: CommitmentOp },
+    Commitment {
+        soul_id: Option<String>,
+        op: CommitmentOp,
+    },
     ListLearnedSkillsForSoul {
         soul_id: String,
         reply: oneshot::Sender<Result<Vec<crate::skills::LearnedSkillSummary>, GatewayError>>,
@@ -830,26 +906,110 @@ impl GatewayHandle {
         }
     }
 
-    async fn send_commitment<T>(&self, soul_id: Option<&str>, op: CommitmentOp, rx: oneshot::Receiver<Result<T, GatewayError>>) -> Result<T, GatewayError> {
-        self.control_tx.send(ControlCommand::Commitment { soul_id: soul_id.map(ToOwned::to_owned), op }).await.map_err(|_| GatewayError::OwnerExited)?;
+    async fn send_commitment<T>(
+        &self,
+        soul_id: Option<&str>,
+        op: CommitmentOp,
+        rx: oneshot::Receiver<Result<T, GatewayError>>,
+    ) -> Result<T, GatewayError> {
+        self.control_tx
+            .send(ControlCommand::Commitment {
+                soul_id: soul_id.map(ToOwned::to_owned),
+                op,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
         rx.await.map_err(|_| GatewayError::OwnerExited)?
     }
 
-    pub async fn list_commitments(&self, soul_id: Option<&str>, kind: Option<ExpectKind>, include_inactive: bool) -> Result<Vec<CommitmentListItem>, GatewayError> {
+    pub async fn list_commitments(
+        &self,
+        soul_id: Option<&str>,
+        kind: Option<ExpectKind>,
+        include_inactive: bool,
+    ) -> Result<Vec<CommitmentListItem>, GatewayError> {
         let (tx, rx) = oneshot::channel();
-        self.send_commitment(soul_id, CommitmentOp::List { kind, include_inactive, reply: tx }, rx).await
+        self.send_commitment(
+            soul_id,
+            CommitmentOp::List {
+                kind,
+                include_inactive,
+                reply: tx,
+            },
+            rx,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub async fn open_commitment(&self, soul_id: Option<&str>, place: PlaceId, kind: ExpectKind, due_ms: Time, expiry_ms: Time, condition: String, recurrence: Option<monoharness_protocol::RecurrenceSpec>) -> Result<u64, GatewayError> {
+    pub async fn open_commitment(
+        &self,
+        soul_id: Option<&str>,
+        place: PlaceId,
+        kind: ExpectKind,
+        due_ms: Time,
+        expiry_ms: Time,
+        condition: String,
+        recurrence: Option<monoharness_protocol::RecurrenceSpec>,
+    ) -> Result<u64, GatewayError> {
         let (tx, rx) = oneshot::channel();
-        self.send_commitment(soul_id, CommitmentOp::Open { place, kind, due_ms, expiry_ms, condition, recurrence, reply: tx }, rx).await
+        self.send_commitment(
+            soul_id,
+            CommitmentOp::Open {
+                place,
+                kind,
+                due_ms,
+                expiry_ms,
+                condition,
+                recurrence,
+                reply: tx,
+            },
+            rx,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub async fn update_commitment(&self, soul_id: Option<&str>, expectation_id: EventId, to_state: Option<monoharness_core::ExpectationLifecycleState>, condition: Option<String>, due_ms: Option<Time>, expiry_ms: Option<Time>) -> Result<bool, GatewayError> {
+    pub async fn update_commitment(
+        &self,
+        soul_id: Option<&str>,
+        expectation_id: EventId,
+        to_state: Option<monoharness_core::ExpectationLifecycleState>,
+        condition: Option<String>,
+        due_ms: Option<Time>,
+        expiry_ms: Option<Time>,
+    ) -> Result<bool, GatewayError> {
         let (tx, rx) = oneshot::channel();
-        self.send_commitment(soul_id, CommitmentOp::Update { expectation_id, to_state, condition, due_ms, expiry_ms, reply: tx }, rx).await
+        self.send_commitment(
+            soul_id,
+            CommitmentOp::Update {
+                expectation_id,
+                to_state,
+                condition,
+                due_ms,
+                expiry_ms,
+                reply: tx,
+            },
+            rx,
+        )
+        .await
+    }
+
+    pub async fn ingest_task_report_lessons(
+        &self,
+        soul_id: Option<&str>,
+        report: monoharness_protocol::TaskReport,
+    ) -> Result<usize, GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.send_commitment(
+            soul_id,
+            CommitmentOp::IngestLessons {
+                report: Box::new(report),
+                reply: tx,
+            },
+            rx,
+        )
+        .await
     }
 
     /// Lists learned procedures & contrastive lessons in `SkillBook` for `soul_id`.
@@ -1224,6 +1384,8 @@ impl GatewayHandle {
         }
         self.live_model
             .replace_with_souls(default_routes, refreshed_souls);
+        self.live_model
+            .set_model_prices(config.model.prices.clone());
         Ok(())
     }
 
@@ -1975,8 +2137,8 @@ async fn run_core_owner_task<S, F, D>(
         &ctx.base_config.soul.timezone,
         Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
     );
-
     let startup_now = ctx.clock.now();
+    let _ = monoharness_core::ensure_night_sleep_monitor(&mut core, startup_now);
     let startup_events = core
         .store()
         .read_in_order(None, usize::MAX)
@@ -3554,7 +3716,10 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             false
         }
         ControlCommand::Commitment { soul_id, op } => {
-            let key = soul_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+            let key = soul_id
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
             let now = ctx.clock.now();
             match bundles.get_mut(key) {
                 Some(SoulBundle::Default(c)) => handle_commitment_op(Some(c), op, now),
@@ -4072,24 +4237,62 @@ fn list_promises_for_soul_inner<S: Store, D: DoorController>(
 
 #[allow(clippy::too_many_arguments)]
 fn open_commitment_on_core<S: Store>(
-    core: &mut Core<S>, place: PlaceId, kind: ExpectKind, due_ms: Time, expiry_ms: Time,
-    condition: String, recurrence: Option<monoharness_protocol::RecurrenceSpec>, now: Time,
+    core: &mut Core<S>,
+    place: PlaceId,
+    kind: ExpectKind,
+    due_ms: Time,
+    expiry_ms: Time,
+    condition: String,
+    recurrence: Option<monoharness_protocol::RecurrenceSpec>,
+    now: Time,
 ) -> Result<u64, GatewayError> {
     let exp_id = EventId::new(core.state().last_seq.as_u64().saturating_add(1).max(1));
     let soul = core.state().soul_actor_id.clone();
     let rec = EventRecord::new_root(
-        EventKind::ExpectationOpened, now, soul.clone(), place.clone(), Audience::new([soul]),
-        OriginActor::new(ActorId::new("core")), Taint::Trusted, NumericFeatures::default(),
-        OpaquePayload::default(), Vec::new(),
+        EventKind::ExpectationOpened,
+        now,
+        soul.clone(),
+        place.clone(),
+        Audience::new([soul]),
+        OriginActor::new(ActorId::new("core")),
+        Taint::Trusted,
+        NumericFeatures::default(),
+        OpaquePayload::default(),
+        Vec::new(),
         Some(monoharness_core::EventDetail::ExpectationRecordOpened {
-            expectation_id: exp_id, origin_event_id: exp_id, target_event_id: exp_id, kind,
-            places: vec![place], people: Vec::new(), domain: None, condition, condition_embeddings: Vec::new(),
-            due_ms, expiry_ms, recurrence, promise_meta: None, urgency_weight: 1.0, action_id: None,
-            capability_id: None, channel: None, lat_min_ms: 0, lat_max_ms: 0, delta_pred: None,
-            sigma_channel: None, correlation_id: None, declared_sensor: false, act_embeddings: Vec::new(),
-            expected_reply_embeddings: Vec::new(), is_judged_silence: false, silence_propensity: None,
-            silence_sender: None, stakes: 0.0, medium: None, about_ids: Vec::new(),
-            accept_done_receipt: false, expected_latency_ms: 0,
+            expectation_id: exp_id,
+            origin_event_id: exp_id,
+            target_event_id: exp_id,
+            kind,
+            places: vec![place],
+            people: Vec::new(),
+            domain: None,
+            condition,
+            condition_embeddings: Vec::new(),
+            due_ms,
+            expiry_ms,
+            recurrence,
+            promise_meta: None,
+            urgency_weight: 1.0,
+            action_id: None,
+            capability_id: None,
+            channel: None,
+            lat_min_ms: 0,
+            lat_max_ms: 0,
+            delta_pred: None,
+            sigma_channel: None,
+            correlation_id: None,
+            declared_sensor: false,
+            act_embeddings: Vec::new(),
+            expected_reply_embeddings: Vec::new(),
+            is_judged_silence: false,
+            silence_propensity: None,
+            silence_sender: None,
+            stakes: 0.0,
+            medium: None,
+            about_ids: Vec::new(),
+            accept_done_receipt: false,
+            expected_latency_ms: 0,
         }),
     );
     core.append_seeded_event(rec)?;
@@ -4097,28 +4300,71 @@ fn open_commitment_on_core<S: Store>(
 }
 
 fn update_commitment_on_core<S: Store>(
-    core: &mut Core<S>, expectation_id: EventId,
+    core: &mut Core<S>,
+    expectation_id: EventId,
     to_state: Option<monoharness_core::ExpectationLifecycleState>,
-    condition: Option<String>, due_ms: Option<Time>, expiry_ms: Option<Time>, now: Time,
+    condition: Option<String>,
+    due_ms: Option<Time>,
+    expiry_ms: Option<Time>,
+    now: Time,
 ) -> Result<bool, GatewayError> {
-    let Some(ex) = core.state().expectation_book.expectations.get(&expectation_id).cloned() else { return Ok(false); };
-    let place = ex.places.first().cloned().unwrap_or_else(|| PlaceId::new("core:commitments"));
+    let Some(ex) = core
+        .state()
+        .expectation_book
+        .expectations
+        .get(&expectation_id)
+        .cloned()
+    else {
+        return Ok(false);
+    };
+    let place = ex
+        .places
+        .first()
+        .cloned()
+        .unwrap_or_else(|| PlaceId::new("core:commitments"));
     let soul = core.state().soul_actor_id.clone();
-    let emit = |core: &mut Core<S>, detail| core.append_seeded_event(EventRecord::new_root(
-        EventKind::ExpectationChanged, now, soul.clone(), place.clone(), ex.audience.clone(),
-        OriginActor::new(ActorId::new("core")), Taint::Trusted, NumericFeatures::default(),
-        OpaquePayload::default(), Vec::new(), Some(detail),
-    ));
+    let emit = |core: &mut Core<S>, detail| {
+        core.append_seeded_event(EventRecord::new_root(
+            EventKind::ExpectationChanged,
+            now,
+            soul.clone(),
+            place.clone(),
+            ex.audience.clone(),
+            OriginActor::new(ActorId::new("core")),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::default(),
+            Vec::new(),
+            Some(detail),
+        ))
+    };
     if condition.is_some() || due_ms.is_some() || expiry_ms.is_some() {
-        emit(core, monoharness_core::EventDetail::ExpectationRevised {
-            expectation_id, wake_event_id: expectation_id, new_version: ex.version.saturating_add(1),
-            condition, due_ms, expiry_ms, places: ex.places.clone(), people: ex.people.clone(), domain: None,
-        })?;
+        emit(
+            core,
+            monoharness_core::EventDetail::ExpectationRevised {
+                expectation_id,
+                wake_event_id: expectation_id,
+                new_version: ex.version.saturating_add(1),
+                condition,
+                due_ms,
+                expiry_ms,
+                places: ex.places.clone(),
+                people: ex.people.clone(),
+                domain: None,
+            },
+        )?;
     }
     if let Some(to_state) = to_state {
-        emit(core, monoharness_core::EventDetail::ExpectationTransition {
-            expectation_id, action_id: None, h_act: None, from_state: Some(ex.state), to_state,
-        })?;
+        emit(
+            core,
+            monoharness_core::EventDetail::ExpectationTransition {
+                expectation_id,
+                action_id: None,
+                h_act: None,
+                from_state: Some(ex.state),
+                to_state,
+            },
+        )?;
     }
     Ok(true)
 }

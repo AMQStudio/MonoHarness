@@ -249,7 +249,11 @@ impl Valve {
         &mut self,
         params: &ApprovalResolveParams,
     ) -> Result<ApprovalResolveOutcome, ApprovalResolveError> {
-        let pending = self.snapshot.pending_approvals.get(&params.action_id).cloned();
+        let pending = self
+            .snapshot
+            .pending_approvals
+            .get(&params.action_id)
+            .cloned();
         let res = self.approvals.resolve_out_of_band(
             pending.as_ref(),
             &params.action_id,

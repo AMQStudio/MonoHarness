@@ -795,6 +795,8 @@ pub(super) fn handle_model_result_input<S: Store>(
                                 covered_event_ids: done_run.covered_event_ids,
                                 produced_ids: done_run.produced_gist_ids,
                                 tokens_used: done_run.tokens_used,
+                                episodes_processed: done_run.completed_episode_ids.len() as u64,
+                                cost_usd: 0.0,
                                 completed: true,
                             }),
                         );

@@ -86,6 +86,28 @@ pub fn activity_rows_with_router(
     }
     let mut rows = Vec::new();
     for ev in events {
+        if let Some(EventDetail::SleepRun {
+            completed: true,
+            episodes_processed,
+            tokens_used,
+            cost_usd,
+            ..
+        }) = &ev.detail
+        {
+            rows.push(ActivityRow {
+                trace: ev.id.as_u64(),
+                seq: ev.seq.as_u64(),
+                timestamp_ms: ev.timestamp_ms.as_millis(),
+                plugin: "core".to_owned(),
+                place: "core:sleep".to_owned(),
+                actor: "soul".to_owned(),
+                summary: format!(
+                    "sleep: {episodes_processed} episodes, {tokens_used} tokens, ${cost_usd:.4}"
+                ),
+                outcome: Outcome::Silent,
+            });
+            continue;
+        }
         if ev.kind != EventKind::Percept || !is_adapter_place(ev.place.as_str()) {
             continue;
         }

@@ -1203,7 +1203,8 @@ export const api = {
     const r = await request<Raw | Raw[]>("/api/delegations");
     return arr<Raw>(Array.isArray(r) ? r : r.delegations).map((d) => ({
       id: str(d.id), from_soul: str(d.from_soul ?? d.from), to_soul: str(d.to_soul ?? d.to),
-      status: str(d.status ?? "unknown"), result_summary: d.result_summary ? str(d.result_summary) : undefined,
+      status: str(d.status ?? "unknown"),
+      report: (d.report && typeof d.report === "object" ? d.report : d.result && typeof d.result === "object" && (d.result as Record<string, unknown>).report ? (d.result as Record<string, unknown>).report : undefined) as Delegation["report"],
       created_at: d.created_at ? str(d.created_at) : undefined,
     }));
   },

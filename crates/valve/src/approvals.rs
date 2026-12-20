@@ -1086,66 +1086,141 @@ impl ApprovalManager {
                     }
                 }
                 EventKind::Action => {
-                    if let Some(EventDetail::Action { action_id, capability_id, h_act, correlation_id }) = &ev.detail {
+                    if let Some(EventDetail::Action {
+                        action_id,
+                        capability_id,
+                        h_act,
+                        correlation_id,
+                    }) = &ev.detail
+                    {
                         if open_out.is_some() {
                             let act = Action {
                                 protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
-                                action_id: action_id.clone(), capability_id: capability_id.clone(),
-                                places: vec![ev.place.clone()], audience: ev.audience.clone(),
-                                origin_actor: ev.origin_actor.clone(), taint: ev.taint,
-                                payload: ev.payload.clone(), correlation_id: correlation_id.clone(),
-                                expected_effect: None, h_act: h_act.clone(), timestamp_ms: ev.timestamp_ms,
+                                action_id: action_id.clone(),
+                                capability_id: capability_id.clone(),
+                                places: vec![ev.place.clone()],
+                                audience: ev.audience.clone(),
+                                origin_actor: ev.origin_actor.clone(),
+                                taint: ev.taint,
+                                payload: ev.payload.clone(),
+                                correlation_id: correlation_id.clone(),
+                                expected_effect: None,
+                                h_act: h_act.clone(),
+                                timestamp_ms: ev.timestamp_ms,
                             };
                             recorded_actions.insert(action_id.clone(), (act, ev.taint));
                         }
-                        if let Some(h) = h_act && self.grants.contains_key(h) { self.consume_grant(h); }
+                        if let Some(h) = h_act
+                            && self.grants.contains_key(h)
+                        {
+                            self.consume_grant(h);
+                        }
                     }
                 }
                 EventKind::DoorVerdict => {
-                    if let Ok(log_rec) = serde_json::from_slice::<ApprovalLogRecord>(ev.payload.as_bytes()) {
+                    if let Ok(log_rec) =
+                        serde_json::from_slice::<ApprovalLogRecord>(ev.payload.as_bytes())
+                    {
                         match log_rec {
-                            ApprovalLogRecord::Held { pending, taint, is_embodied, action } => {
+                            ApprovalLogRecord::Held {
+                                pending,
+                                taint,
+                                is_embodied,
+                                action,
+                            } => {
                                 let aid = pending.action_id.clone();
                                 hold_requested_at.insert(aid.clone(), pending.requested_at_ms);
-                                self.dedup_last_prompt_ms.insert(pending.h_act.clone(), pending.requested_at_ms);
+                                self.dedup_last_prompt_ms
+                                    .insert(pending.h_act.clone(), pending.requested_at_ms);
                                 if seen_hold_prompts.insert(aid.clone()) {
-                                    let trusted = taint == Taint::Trusted && owner_actor_id.is_some_and(|o| &ev.origin_actor.0 == o);
+                                    let trusted = taint == Taint::Trusted
+                                        && owner_actor_id.is_some_and(|o| &ev.origin_actor.0 == o);
                                     self.record_prompt_timestamp(pending.requested_at_ms, trusted);
                                 }
                                 if let Some(open) = open_out.as_deref_mut() {
-                                    open.insert(aid, ProjectedPendingApproval { pending, action, taint, is_embodied });
+                                    open.insert(
+                                        aid,
+                                        ProjectedPendingApproval {
+                                            pending,
+                                            action,
+                                            taint,
+                                            is_embodied,
+                                        },
+                                    );
                                 }
                             }
                             ApprovalLogRecord::Resolved {
-                                action_id, h_act, state_epoch, approved, resolver, resolved_at_ms,
-                                expires_at_ms, is_embodied, out_of_band_channel, signature,
+                                action_id,
+                                h_act,
+                                state_epoch,
+                                approved,
+                                resolver,
+                                resolved_at_ms,
+                                expires_at_ms,
+                                is_embodied,
+                                out_of_band_channel,
+                                signature,
                             } => {
                                 if let Some(req_at) = hold_requested_at.remove(&action_id) {
-                                    self.record_resolution_latency(resolved_at_ms.saturating_sub_ms(req_at));
+                                    self.record_resolution_latency(
+                                        resolved_at_ms.saturating_sub_ms(req_at),
+                                    );
                                 }
-                                if let Some(open) = open_out.as_deref_mut() { open.remove(&action_id); }
+                                if let Some(open) = open_out.as_deref_mut() {
+                                    open.remove(&action_id);
+                                }
                                 if approved
                                     && out_of_band_channel
                                     && owner_actor_id.is_some_and(|o| &resolver == o)
-                                    && verify_approval_signature(&self.attestation_key, &action_id, &h_act, state_epoch, true, resolved_at_ms, &signature)
+                                    && verify_approval_signature(
+                                        &self.attestation_key,
+                                        &action_id,
+                                        &h_act,
+                                        state_epoch,
+                                        true,
+                                        resolved_at_ms,
+                                        &signature,
+                                    )
                                     && !self.consumed_grants.contains(&h_act)
                                 {
-                                    self.grants.insert(h_act.clone(), ApprovalGrant {
-                                        action_id, h_act, state_epoch, granted_at_ms: resolved_at_ms,
-                                        expires_at_ms, signer: resolver, signature, is_embodied, out_of_band_channel: true,
-                                    });
+                                    self.grants.insert(
+                                        h_act.clone(),
+                                        ApprovalGrant {
+                                            action_id,
+                                            h_act,
+                                            state_epoch,
+                                            granted_at_ms: resolved_at_ms,
+                                            expires_at_ms,
+                                            signer: resolver,
+                                            signature,
+                                            is_embodied,
+                                            out_of_band_channel: true,
+                                        },
+                                    );
                                 } else if !approved {
                                     self.denied_actions.insert(action_id);
                                 }
                             }
-                            ApprovalLogRecord::GrantConsumed { h_act } => self.consume_grant(&h_act),
+                            ApprovalLogRecord::GrantConsumed { h_act } => {
+                                self.consume_grant(&h_act)
+                            }
                         }
                     }
                 }
                 EventKind::Receipt => {
-                    if let Some(EventDetail::Receipt { action_id, capability_id, outcome, h_act, .. }) = &ev.detail {
+                    if let Some(EventDetail::Receipt {
+                        action_id,
+                        capability_id,
+                        outcome,
+                        h_act,
+                        ..
+                    }) = &ev.detail
+                    {
                         if *outcome == ReceiptOutcome::Held {
-                            let (act_opt, taint) = recorded_actions.get(action_id).map(|(a, t)| (Some(a.clone()), *t)).unwrap_or((None, ev.taint));
+                            let (act_opt, taint) = recorded_actions
+                                .get(action_id)
+                                .map(|(a, t)| (Some(a.clone()), *t))
+                                .unwrap_or((None, ev.taint));
                             let computed_h = h_act.clone().unwrap_or_else(|| match &act_opt {
                                 Some(act) => compute_h_act(act, self.state_epoch),
                                 None => HAct::new(format!("blake3:held-{}", action_id.as_str())),
@@ -1157,38 +1232,80 @@ impl ApprovalManager {
                                 && !self.consumed_grants.contains(&computed_h)
                             {
                                 let is_embodied = is_embodied_cap(capability_id.as_str());
-                                let ttl_s = if is_embodied { config.approval_ttl_embodied_s } else { config.approval_ttl_chat_s };
-                                let places = act_opt.as_ref().map(|a| a.places.clone()).unwrap_or_else(|| vec![ev.place.clone()]);
-                                let pending = PendingApproval {
-                                    action_id: action_id.clone(), capability_id: capability_id.clone(), h_act: computed_h.clone(),
-                                    state_epoch: self.state_epoch, requested_at_ms: ev.timestamp_ms,
-                                    expires_at_ms: ev.timestamp_ms.saturating_add_ms(ttl_s.saturating_mul(1000)),
-                                    places, reason: Some(ValveReasonTag::PendingApproval.as_str().to_owned()),
+                                let ttl_s = if is_embodied {
+                                    config.approval_ttl_embodied_s
+                                } else {
+                                    config.approval_ttl_chat_s
                                 };
-                                open.insert(action_id.clone(), ProjectedPendingApproval { pending, action: act_opt, taint, is_embodied });
+                                let places = act_opt
+                                    .as_ref()
+                                    .map(|a| a.places.clone())
+                                    .unwrap_or_else(|| vec![ev.place.clone()]);
+                                let pending = PendingApproval {
+                                    action_id: action_id.clone(),
+                                    capability_id: capability_id.clone(),
+                                    h_act: computed_h.clone(),
+                                    state_epoch: self.state_epoch,
+                                    requested_at_ms: ev.timestamp_ms,
+                                    expires_at_ms: ev
+                                        .timestamp_ms
+                                        .saturating_add_ms(ttl_s.saturating_mul(1000)),
+                                    places,
+                                    reason: Some(
+                                        ValveReasonTag::PendingApproval.as_str().to_owned(),
+                                    ),
+                                };
+                                open.insert(
+                                    action_id.clone(),
+                                    ProjectedPendingApproval {
+                                        pending,
+                                        action: act_opt,
+                                        taint,
+                                        is_embodied,
+                                    },
+                                );
                             }
-                            hold_requested_at.entry(action_id.clone()).or_insert(ev.timestamp_ms);
-                            self.dedup_last_prompt_ms.insert(computed_h, ev.timestamp_ms);
+                            hold_requested_at
+                                .entry(action_id.clone())
+                                .or_insert(ev.timestamp_ms);
+                            self.dedup_last_prompt_ms
+                                .insert(computed_h, ev.timestamp_ms);
                             if seen_hold_prompts.insert(action_id.clone()) {
-                                let trusted = taint == Taint::Trusted && owner_actor_id.is_some_and(|o| &ev.origin_actor.0 == o);
+                                let trusted = taint == Taint::Trusted
+                                    && owner_actor_id.is_some_and(|o| &ev.origin_actor.0 == o);
                                 self.record_prompt_timestamp(ev.timestamp_ms, trusted);
                             }
                         } else {
                             hold_requested_at.remove(action_id);
-                            if let Some(open) = open_out.as_deref_mut() { open.remove(action_id); }
-                            if let Some(h) = h_act && self.grants.contains_key(h) { self.consume_grant(h); }
+                            if let Some(open) = open_out.as_deref_mut() {
+                                open.remove(action_id);
+                            }
+                            if let Some(h) = h_act
+                                && self.grants.contains_key(h)
+                            {
+                                self.consume_grant(h);
+                            }
                         }
                     }
                 }
                 EventKind::ExpectationChanged => {
-                    if let Some(EventDetail::ExpectationTransition { action_id: Some(aid), to_state, .. }) = &ev.detail
-                        && matches!(to_state, monoharness_core::ExpectationLifecycleState::Approved
-                            | monoharness_core::ExpectationLifecycleState::Rejected
-                            | monoharness_core::ExpectationLifecycleState::Cancelled
-                            | monoharness_core::ExpectationLifecycleState::Expired)
+                    if let Some(EventDetail::ExpectationTransition {
+                        action_id: Some(aid),
+                        to_state,
+                        ..
+                    }) = &ev.detail
+                        && matches!(
+                            to_state,
+                            monoharness_core::ExpectationLifecycleState::Approved
+                                | monoharness_core::ExpectationLifecycleState::Rejected
+                                | monoharness_core::ExpectationLifecycleState::Cancelled
+                                | monoharness_core::ExpectationLifecycleState::Expired
+                        )
                     {
                         hold_requested_at.remove(aid);
-                        if let Some(open) = open_out.as_deref_mut() { open.remove(aid); }
+                        if let Some(open) = open_out.as_deref_mut() {
+                            open.remove(aid);
+                        }
                     }
                 }
                 _ => {}

@@ -195,6 +195,8 @@ pub(super) fn encode_detail_percept(w: &mut BinWriter, detail: &EventDetail) -> 
             covered_event_ids,
             produced_ids,
             tokens_used,
+            episodes_processed,
+            cost_usd,
             completed,
         } => {
             w.u8(30);
@@ -209,6 +211,8 @@ pub(super) fn encode_detail_percept(w: &mut BinWriter, detail: &EventDetail) -> 
                 w.u64(id.as_u64());
             }
             w.u64(*tokens_used);
+            w.u64(*episodes_processed);
+            w.f64(*cost_usd);
             w.u8(u8::from(*completed));
         }
         EventDetail::DomainsUpdated {
@@ -587,6 +591,8 @@ pub(super) fn decode_detail_percept(
                 produced_ids.push(EventId::new(r.u64()?));
             }
             let tokens_used = r.u64()?;
+            let episodes_processed = r.u64()?;
+            let cost_usd = r.f64()?;
             let completed = r.u8()? != 0;
             Ok(Some(EventDetail::SleepRun {
                 snapshot_ms,
@@ -594,6 +600,8 @@ pub(super) fn decode_detail_percept(
                 covered_event_ids,
                 produced_ids,
                 tokens_used,
+                episodes_processed,
+                cost_usd,
                 completed,
             }))
         }

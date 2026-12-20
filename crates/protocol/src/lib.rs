@@ -31,7 +31,8 @@ pub use message::{
     FModal, ModalitySlot, OpaquePayload, OrientScore, Percept, TaggedEmbedding,
 };
 pub use thought::{
-    ClassificationVerdict, ConsolidateOutput, ExpectKind, ResolveOutcome, ThoughtAct, ThoughtBatch,
+    ClassificationVerdict, ConsolidateOutput, ExpectKind, ResolveOutcome, TaskArtifact, TaskLesson,
+    TaskReport, TaskReportStatus, ThoughtAct, ThoughtBatch,
 };
 pub use version::{CURRENT_PROTOCOL_VERSION, ProtocolVersion, VersionError, check_version};
 pub use waist2::{

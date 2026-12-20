@@ -764,6 +764,10 @@ pub enum EventDetail {
         covered_event_ids: Vec<EventId>,
         produced_ids: Vec<EventId>,
         tokens_used: u64,
+        #[serde(default)]
+        episodes_processed: u64,
+        #[serde(default)]
+        cost_usd: f64,
         completed: bool,
     },
     DomainsUpdated {

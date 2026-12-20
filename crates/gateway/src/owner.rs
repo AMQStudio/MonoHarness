@@ -1012,9 +1012,7 @@ impl GatewayOwner {
             let cache = Arc::clone(&self.discovery_cache);
             let (id, base_url) = (p.id.clone(), p.base_url.clone());
             lookups.spawn(async move {
-                let discovered = cache
-                    .get_or_fetch(&id, &base_url, api_key.as_deref())
-                    .await;
+                let discovered = cache.get_or_fetch(&id, &base_url, api_key.as_deref()).await;
                 (id, discovered)
             });
         }
