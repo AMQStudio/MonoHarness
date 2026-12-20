@@ -9,7 +9,7 @@ refactors.
 - `openspec list`
 - `openspec validate <change-name> --strict`
 - `openspec archive <change-name>`
-- Domain index: `openspec/specs/INDEX.md` (maps all 73 specs into 8 canonical domains)
+- Domain index: `openspec/specs/INDEX.md` (maps all 43 active specs into 7 canonical domains; legacy archive in `openspec/legacy/`)
 - Official docs & AI knowledge portal: `https://docs.amqs.net` (`/llms.txt`, `/mcp`, `/architecture.json`, `/file-map.json`)
 
 ## Workspace Boundaries

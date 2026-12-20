@@ -191,7 +191,7 @@ Want to dig into the internals or build from source?
 - **[`docs.amqs.net`](https://docs.amqs.net)** — Official bilingual (EN/ID) User & Developer Documentation, C4 Architecture, Multi-Soul, Memory Deep Dive, 10-Crate Reference, File Atlas, plus AI-native [`/llms.txt`](https://docs.amqs.net/llms.txt) & `/mcp`
 - **`ARCHITECTURE.md`** — Core invariants, four-layer design (`Bodies ↔ Gateway ↔ Valve ↔ Core`), and safety proofs
 - **[`docs/README.md`](docs/README.md)** — In-repo technical contracts (Memory & Working Memory, Multi-Soul & Privacy, Waist-2, Valve, Conformance, Lab Datasets, Eval Logs)
-- **`openspec/specs/INDEX.md`** — Canonical behavior specifications (69 specs across 8 domains)
+- **`openspec/specs/INDEX.md`** — Canonical behavior specifications (43 active specs across 7 domains; legacy archive in `openspec/legacy/`)
 
 <details>
 <summary><strong>Build from source &amp; workspace layout</strong></summary>

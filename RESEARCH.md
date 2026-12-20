@@ -3,7 +3,7 @@
 Every formula, safety mechanism, kernel principle, and protocol contract behind MonoHarness' **Core**, **Valve**, and **Gateway**: what each symbol means, its verified literature source, and where full ablation derivations live. [`ARCHITECTURE.md`](ARCHITECTURE.md) states *what* the architecture guarantees (strict invariants owned by the repository owner); this index summarizes *how* and *why* each subsystem operates so both human reviewers and coding agents stay synchronized.
 
 - **Full Research Compendia** (raw notes live in `research/`, unlinked on purpose so they can be moved freely): `2026-11-15-run-1.md` (`R-01`–`R-40` initial baseline + `R-28` citation audit) · `2026-11-16-run-2.md` (`A-01`–`A-16` spec audit & open-note resolutions + `R-29`–`R-50` full stack) · `run-2-notes/` (`15` detailed technical reports).
-- **Active OpenSpec Changes:** [`core-and-lab`](openspec/changes/core-and-lab/design.md) (`22` Brain Map functions) · [`waist-valve-and-bodies`](openspec/changes/waist-valve-and-bodies/design.md) (`monoharness.body.v1`, Cedar Valve, Gateway, Conformance TCK).
+- **Legacy OpenSpec References:** [`2026-11-21-core-and-lab`](openspec/legacy/changes/2026-11-21-core-and-lab/design.md) (`22` Brain Map functions) · [`2026-12-13-waist-valve-and-bodies`](openspec/legacy/changes/2026-12-13-waist-valve-and-bodies/design.md) (`monoharness.body.v1`, Cedar Valve, Gateway, Conformance TCK).
 - **Source Tags:** `[PR]` peer-reviewed · `[PP]` preprint · `[IND]` industry specification, crate, standard, or regulation. Parameters in `code font` are calibratable prior defaults; **start values** sit in bounded ranges tuned deterministically in `monoharness-lab`.
 
 ---
@@ -17,7 +17,7 @@ We model **resource-rational cognitive functions** [Lieder & Griffiths 2020, `[P
 - **Complete Mediation & Ports:** Every percept, context plan, and action passes deterministic doors [Saltzer & Schroeder 1975; Wright et al. 2002 LSM, `[PR]`], while devices & text indexes sit behind explicit ports [Cockburn 2005, `[IND]`].
 - **Event Sourcing & Process Isolation:** Every mutation is an immutable versioned event enabling deterministic replay [Fowler 2005, `[IND]`], and external bodies run across process/RPC isolation (`Waist 2`) with an unbreaking ABI.
 
-> **Architecture & Legacy Section Crosswalk (`§§1–26` → `§§1–11`):** Early documents (`architecture.md`, `host`, `dispatch door`, Core `"owner"`, Core text search) were reconciled to [`ARCHITECTURE.md`](ARCHITECTURE.md) (`Gateway`, `Valve`/`Doors`, `Waist 1`, `Waist 2`, per-actor Gateway weights, `Store` ID-returning text search). Where [`core-and-lab/design.md`](openspec/changes/core-and-lab/design.md) cites `§§1–26` numbers, map them as follows:
+> **Architecture & Legacy Section Crosswalk (`§§1–26` → `§§1–11`):** Early documents (`architecture.md`, `host`, `dispatch door`, Core `"owner"`, Core text search) were reconciled to [`ARCHITECTURE.md`](ARCHITECTURE.md) (`Gateway`, `Valve`/`Doors`, `Waist 1`, `Waist 2`, per-actor Gateway weights, `Store` ID-returning text search). Where [`2026-11-21-core-and-lab/design.md`](openspec/legacy/changes/2026-11-21-core-and-lab/design.md) cites `§§1–26` numbers, map them as follows:
 >
 > | Legacy `§` | Current Section | Topic |
 > |---|---|---|
@@ -156,7 +156,7 @@ Throughout this index, $\sigma(x) = \frac{1}{1 + e^{-x}}$. Every signal computes
 
 ## 11. Open Empirical Calibration Items (Code, Lab & Hardware Required)
 
-All architectural contracts and equations above are settled for Phases 0–3; remaining unknowns are strictly **empirical engineering/UX numbers** deferred to Lab sweeps & target hardware profiling (non-blocking for Phase 0–1 implementation; see [`core-and-lab/design.md`](openspec/changes/core-and-lab/design.md#L407-L419)):
+All architectural contracts and equations above are settled for Phases 0–3; remaining unknowns are strictly **empirical engineering/UX numbers** deferred to Lab sweeps & target hardware profiling (non-blocking for Phase 0–1 implementation; see [`2026-11-21-core-and-lab/design.md`](openspec/legacy/changes/2026-11-21-core-and-lab/design.md)):
 
 | Open Calibration Item | Run / Scope | Resolution Path |
 |---|---|---|

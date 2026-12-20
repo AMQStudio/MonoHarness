@@ -84,3 +84,10 @@ held or refused dispatches with canonical `door_verdict` reason tags consumed by
 #### Scenario: Held or refused action exposes canonical reason tag
 - **WHEN** `Valve` defers an outbound act to quiet hours (`quiet_hours_digest`) or blocks/holds via `PendingApproval`, `stale_or_mismatched_approval`, `oversight_budget_exhausted`, or `taint_blocked`
 - **THEN** the emitted `Receipt` and `door_verdict` carry that canonical reason tag without exposing internal Cedar policy internals or formula constants
+
+### Requirement: Receipt state gateway sendiri tidak menaikkan taint
+Valve SHALL NOT menaikkan taint giliran untuk receipt alat `system.*` yang hanya membaca state gateway sendiri, dan SHALL mengirim penolakan ke model sebagai receipt terstruktur dengan alasan yang bisa dibaca.
+
+#### Scenario: Owner membuat bot baru dengan valve enforcing
+- **WHEN** owner meminta bot baru dan agen lebih dulu memanggil `system.soul_manage` (list) dan `system.config_inspect`
+- **THEN** aksi `system.soul_manage` (create) berikutnya tidak ditolak dengan `taint_blocked`
