@@ -42,6 +42,7 @@ export interface AuthResult {
   username?: string;
   needs_setup?: boolean;
   message?: string;
+  code?: string;
 }
 
 export interface Session {

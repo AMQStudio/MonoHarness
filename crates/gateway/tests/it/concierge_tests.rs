@@ -2810,3 +2810,36 @@ async fn repeated_refusal_stops_turn() {
     );
     h.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn builtin_bodies_without_registry() {
+    let mut cfg = GatewayConfig::default();
+    cfg.registry.path = None;
+    let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
+
+    // 1. Registry is absent, yet providers_list / models_list return empty cleanly.
+    assert!(h.owner.registry_view().is_none());
+    let providers = h
+        .owner
+        .providers_list()
+        .expect("providers_list without registry");
+    assert_eq!(providers["providers"].as_array().map(Vec::len), Some(0));
+    let models = h.owner.models_list().await;
+    assert_eq!(models["models"].as_array().map(Vec::len), Some(0));
+
+    // 2. `builtin-concierge` stays connected and reports no model configured yet.
+    let (outcome, _, diag) = h
+        .run_owner_concierge_turn(CAP_STATUS_DIAGNOSE, &json!({}), "diagnose without registry")
+        .await;
+    assert_eq!(outcome, ReceiptOutcome::Done);
+    assert_eq!(diag["ok"], true);
+    assert_eq!(diag["model"]["registry_loaded"], false);
+    assert_eq!(diag["model"]["configured"], false);
+    let msg = diag["model"]["message"].as_str().expect("no-model message");
+    assert!(
+        msg.to_ascii_lowercase().contains("no model"),
+        "expected 'no model' message, got: {msg}"
+    );
+
+    h.shutdown().await;
+}

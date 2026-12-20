@@ -208,11 +208,13 @@ cargo build --release -p monoharness-cli
 
 # Run tests & strict lint
 cargo test -p monoharness-protocol -p monoharness-store -p monoharness-reason -p monoharness-core
-cargo test -p monoharness-valve -p monoharness-gateway -p monoharness-tui -p monoharness-cli
+cargo test -p monoharness-valve -p monoharness-gateway -p monoharness-cli
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-**WebUI assets:** Run `cd web && npm ci && npm run build` before `cargo build --release` to embed the real WebUI SPA (otherwise the binary embeds a placeholder and logs a warning at build and startup). At runtime, `monoharness web` looks for built assets in order: `MONOHARNESS_WEB_DIR`, a `web` directory next to the executable, and finally the embedded build.
+**WebUI assets:** Run `cd web && npm ci && npm run build` before `cargo build --release` to embed the real WebUI SPA (otherwise the binary embeds a placeholder and logs a warning at build and startup). At runtime, when the embedded bundle is a placeholder, `monoharness web` looks for built assets in order: `MONOHARNESS_WEB_DIR`, the checkout's `web/dist` directory, and a `web` directory next to the executable; if none is found, it serves a page explaining how to fix it.
+
+**First run:** On first run (when `monoharness.toml` does not exist yet), MonoHarness writes an initial `models.toml` (only if absent) and sets `[registry] path = "models.toml"` in `monoharness.toml`. Existing user-edited files are never overwritten. See [`docs/install.md`](docs/install.md) for details.
 
 | Directory | Role |
 |---|---|

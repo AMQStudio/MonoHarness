@@ -117,6 +117,16 @@ jobs:
           npm ci --ignore-scripts
           npm run build
 
+      - name: Verify built WebUI is not placeholder
+        if: hashFiles('web/package.json') != ''
+        shell: bash
+        run: |
+          test -f web/dist/index.html
+          if grep -q "MonoHarness WebUI (placeholder:" web/dist/index.html; then
+            echo "error: web/dist/index.html is still the placeholder page" >&2
+            exit 1
+          fi
+
       - name: Build monoharness-cli (release)
         run: cargo build --locked --release --target ${{ matrix.target }} -p monoharness-cli
 

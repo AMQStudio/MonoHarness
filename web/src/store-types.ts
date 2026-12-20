@@ -44,6 +44,7 @@ export interface State {
   loadingSessionPlace: string | null;
   loadedSessionPlace: string | null;
   auth: AuthState | null;
+  authError: string | null;
   setupWizardOpen: boolean;
   contributions: PluginContributions | null;
   /** All declared contributions incl. hidden ones (for the toggler UI). */

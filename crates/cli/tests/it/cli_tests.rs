@@ -1369,3 +1369,59 @@ fn bare_binary_non_tty_fails_cleanly_without_hanging() {
         "unexpected stderr: {stderr}"
     );
 }
+
+#[test]
+fn first_run_writes_registry_once() {
+    let tmp = TempDir::new().expect("tempdir");
+    let cfg_path = tmp.path().join("monoharness.toml");
+    let models_path = tmp.path().join("models.toml");
+
+    // 1. First run creates both monoharness.toml (with [registry] path) and models.toml.
+    let first = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None)
+        .expect("first run init");
+    assert!(first.created_default);
+    assert!(cfg_path.exists());
+    assert!(models_path.exists());
+    let cfg_text = std::fs::read_to_string(&cfg_path).expect("read monoharness.toml");
+    assert!(
+        cfg_text.contains("[registry]"),
+        "missing [registry]: {cfg_text}"
+    );
+    assert!(
+        cfg_text.contains("path = \"models.toml\""),
+        "missing registry path: {cfg_text}"
+    );
+    let models_text = std::fs::read_to_string(&models_path).expect("read models.toml");
+    assert!(models_text.contains("schema = 1"));
+    assert_eq!(
+        first.config.registry.path.as_deref(),
+        Some(models_path.as_path())
+    );
+
+    // 2. Subsequent runs never overwrite an existing user-edited models.toml or monoharness.toml.
+    let custom_models = "schema = 1\n# user edit\n[providers]\n\n[models]\n";
+    let custom_cfg = format!("{cfg_text}\n# user config comment\n");
+    std::fs::write(&models_path, custom_models).expect("edit models.toml");
+    std::fs::write(&cfg_path, &custom_cfg).expect("edit monoharness.toml");
+    let second = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None)
+        .expect("second run load");
+    assert!(!second.created_default);
+    assert_eq!(
+        std::fs::read_to_string(&models_path).expect("read edited models.toml"),
+        custom_models
+    );
+    assert_eq!(
+        std::fs::read_to_string(&cfg_path).expect("read edited monoharness.toml"),
+        custom_cfg
+    );
+
+    // 3. Re-creating a missing monoharness.toml still preserves an existing models.toml.
+    std::fs::remove_file(&cfg_path).expect("remove monoharness.toml");
+    let third = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None)
+        .expect("re-init monoharness.toml");
+    assert!(third.created_default);
+    assert_eq!(
+        std::fs::read_to_string(&models_path).expect("read preserved models.toml"),
+        custom_models
+    );
+}

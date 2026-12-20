@@ -11,6 +11,34 @@ function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
 }
 
+/** Maps a server auth error code to a localized, actionable user message. */
+export function authErrorMessage(
+  code: string | null,
+  t: (typeof DICTS)[keyof typeof DICTS],
+  isRegister: boolean,
+): string {
+  switch (code) {
+    case "boot_link_required":
+      return t.authBootLinkRequired;
+    case "invalid_credentials":
+      return t.invalidCredentials;
+    case "rate_limited":
+      return t.authRateLimited;
+    case "already_registered":
+      return t.authAlreadyRegistered;
+    case "invalid_username":
+    case "missing_username":
+      return t.authInvalidUsername;
+    case "invalid_password":
+    case "missing_password":
+      return t.passwordMin;
+    case "hosted_mode":
+      return t.authHostedMode;
+    default:
+      return isRegister ? t.authFailed : t.invalidCredentials;
+  }
+}
+
 /**
  * Built-in local owner auth gate. First visit (`!registered`) shows the
  * calm Create Owner Account screen; returning visits show Sign In.
@@ -41,8 +69,12 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
     setBusy(true);
     try {
       const ok = isRegister ? await register(username.trim(), password) : await login(username.trim(), password);
-      if (!ok) setError(password.length < 8 && isRegister ? t.passwordMin : t.invalidCredentials);
-      else onAuthenticated?.();
+      if (!ok) {
+        const errCode = useStore.getState().authError;
+        setError(authErrorMessage(errCode, t, isRegister));
+      } else {
+        onAuthenticated?.();
+      }
     } finally {
       setBusy(false);
     }
