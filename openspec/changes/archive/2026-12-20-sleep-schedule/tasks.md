@@ -13,5 +13,5 @@
 ## 3. Dokumentasi, eval gate, dan anggaran baris
 
 - [x] 3.1 Catat perubahan skema `EventDetail::SleepRun` dan penyederhanaan konfigurasi tidur ke satu sakelar di `CHANGELOG.md` bagian `Breaking changes`. Verifikasi: tinjau entri `CHANGELOG.md` dan `openspec validate sleep-schedule --strict`.
-- [ ] 3.2 Jalankan seluruh eval gate (`eval-gates-and-line-budget`: privacy, recall, speak/silent, cost, line budget) bersama `bash scripts/ci-local.sh --full`. Verifikasi: semua gate lulus tanpa kebocoran lintas audiens.
-- [ ] 3.3 Konfirmasi anggaran baris produksi (`line budget`) turun atau tetap di bawah batas setelah pemangkasan setelan tidur berlebih. Verifikasi: laporan gate `line budget` lulus.
+- [x] 3.2 Jalankan seluruh eval gate (`eval-gates-and-line-budget`: privacy, recall, speak/silent, cost, line budget) bersama `bash scripts/ci-local.sh --full`. Verifikasi: semua gate lulus tanpa kebocoran lintas audiens.
+- [x] 3.3 Konfirmasi anggaran baris produksi (`line budget`) turun atau tetap di bawah batas setelah pemangkasan setelan tidur berlebih. Verifikasi: laporan gate `line budget` lulus.
