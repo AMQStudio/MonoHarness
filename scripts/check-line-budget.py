@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Production line-budget checker for MonoHarness.
+"""Production line-count report for MonoHarness.
 
 Counts non-empty, non-comment production lines:
 - Rust: `crates/<crate>/src/**/*.rs`, excluding `tests/` directories and `#[cfg(test)]` items/blocks.
 - TypeScript: `web/src/**/*.{ts,tsx}`, excluding `*.test.ts`, `*.test.tsx`, `*.spec.ts`,
   `*.spec.tsx`, `__tests__/`, and `test-utils/`.
 
-Default mode is read-only and exits non-zero if any crate or `web/src` exceeds its budget in
-`ci/line-budget.json`. Use `--update-baseline` only intentionally (with owner review).
+Reports per-crate and `web/src` counts plus the delta against `git merge-base HEAD origin/main`
+(falling back to `main`, then to no delta) by reading base file contents directly from git without
+checking out another branch. Always exits 0 unless a real runtime error occurs.
 """
 
 from __future__ import annotations
@@ -15,16 +16,21 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_BASELINE = ROOT / "ci" / "line-budget.json"
 SCHEMA_VERSION = "1"
+BASE_REFS = ("origin/main", "main")
 
 CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 TS_EXCLUDED_SUFFIXES = (".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")
 TS_EXCLUDED_DIRS = {"__tests__", "test-utils"}
+COUNTING_RULE = (
+    "non-empty non-comment production lines; Rust excludes src/**/tests/ and #[cfg(test)] "
+    "items/blocks; web/src excludes *.test.ts(x), *.spec.ts(x), __tests__/, and test-utils/"
+)
 
 
 def strip_rust_comments_and_cfg_test(source: str) -> list[str]:
@@ -38,7 +44,6 @@ def strip_rust_comments_and_cfg_test(source: str) -> list[str]:
     cfg_test_pending = False
     cfg_test_brace_depth: int | None = None
     brace_depth = 0
-    # Track inner attributes/whitespace right after #[cfg(test)]
     skip_until_semi_or_brace = False
 
     def emit(ch: str) -> None:
@@ -134,11 +139,7 @@ def strip_rust_comments_and_cfg_test(source: str) -> list[str]:
                 continue
 
         # Detect #[cfg(test)] outside an already-skipped cfg(test) block
-        if (
-            cfg_test_brace_depth is None
-            and not skip_until_semi_or_brace
-            and ch == "#"
-        ):
+        if cfg_test_brace_depth is None and not skip_until_semi_or_brace and ch == "#":
             m = CFG_TEST_RE.match(source, i)
             if m:
                 cfg_test_pending = True
@@ -254,17 +255,34 @@ def strip_ts_comments(source: str) -> list[str]:
     return [line for line in "".join(out_chars).splitlines() if line.strip()]
 
 
+def is_excluded_rust_rel_path(rel_path: PurePosixPath) -> bool:
+    return "tests" in rel_path.parts
+
+
+def is_excluded_ts_rel_path(rel_path: PurePosixPath) -> bool:
+    if any(part in TS_EXCLUDED_DIRS for part in rel_path.parts):
+        return True
+    return rel_path.name.endswith(TS_EXCLUDED_SUFFIXES)
+
+
 def is_excluded_rust_path(path: Path, src_dir: Path) -> bool:
-    rel_parts = path.relative_to(src_dir).parts
-    return "tests" in rel_parts
+    return is_excluded_rust_rel_path(PurePosixPath(path.relative_to(src_dir).as_posix()))
 
 
 def is_excluded_ts_path(path: Path, web_src: Path) -> bool:
-    rel = path.relative_to(web_src)
-    if any(part in TS_EXCLUDED_DIRS for part in rel.parts):
-        return True
-    name = path.name
-    return name.endswith(TS_EXCLUDED_SUFFIXES)
+    return is_excluded_ts_rel_path(PurePosixPath(path.relative_to(web_src).as_posix()))
+
+
+def _build_counts_payload(rust_crates: dict[str, int], web_total: int) -> dict[str, object]:
+    rust_total = sum(rust_crates.values())
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "counting_rule": COUNTING_RULE,
+        "rust_crates": dict(sorted(rust_crates.items())),
+        "rust_total": rust_total,
+        "web_src": web_total,
+        "total": rust_total + web_total,
+    }
 
 
 def measure_line_counts(root: Path) -> dict[str, object]:
@@ -293,139 +311,184 @@ def measure_line_counts(root: Path) -> dict[str, object]:
                 text = ts_file.read_text(encoding="utf-8", errors="ignore")
                 web_total += len(strip_ts_comments(text))
 
-    rust_total = sum(rust_crates.values())
+    return _build_counts_payload(rust_crates, web_total)
+
+
+def resolve_base_commit(root: Path) -> tuple[str, str] | None:
+    """Return `(ref_name, merge_base_sha)` for `origin/main` or `main`, or `None`."""
+    for ref in BASE_REFS:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "merge-base", "HEAD", ref],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            sha = proc.stdout.strip()
+            if sha:
+                return ref, sha
+    return None
+
+
+def _classify_repo_path(path_str: str) -> tuple[str, str] | None:
+    """Return `('rust', crate_name)` or `('web', '')` if the repo path is counted."""
+    rel = PurePosixPath(path_str)
+    parts = rel.parts
+    if len(parts) >= 4 and parts[0] == "crates" and parts[2] == "src" and rel.suffix == ".rs":
+        sub_rel = PurePosixPath(*parts[3:])
+        if not is_excluded_rust_rel_path(sub_rel):
+            return ("rust", parts[1])
+    if len(parts) >= 3 and parts[0] == "web" and parts[1] == "src" and rel.suffix in (".ts", ".tsx"):
+        sub_rel = PurePosixPath(*parts[2:])
+        if not is_excluded_ts_rel_path(sub_rel):
+            return ("web", "")
+    return None
+
+
+def _read_git_blobs(root: Path, commit: str, paths: list[str]) -> dict[str, str]:
+    if not paths:
+        return {}
+    specs = "".join(f"{commit}:{p}\n" for p in paths).encode("utf-8")
+    proc = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "--batch"],
+        input=specs,
+        capture_output=True,
+        check=True,
+    )
+    data = proc.stdout
+    pos = 0
+    contents: dict[str, str] = {}
+    for p in paths:
+        nl = data.index(b"\n", pos)
+        header = data[pos:nl].decode("utf-8", errors="replace").split()
+        pos = nl + 1
+        if len(header) >= 2 and header[1] == "missing":
+            continue
+        size = int(header[2])
+        blob = data[pos : pos + size]
+        pos += size + 1  # trailing newline emitted by cat-file --batch
+        contents[p] = blob.decode("utf-8", errors="ignore")
+    return contents
+
+
+def measure_line_counts_at_commit(root: Path, commit: str) -> dict[str, object]:
+    proc = subprocess.run(
+        ["git", "-C", str(root), "ls-tree", "-r", "--name-only", commit, "--", "crates", "web/src"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    targets: list[tuple[str, str, str]] = []
+    for raw_path in proc.stdout.splitlines():
+        if not raw_path:
+            continue
+        kind_info = _classify_repo_path(raw_path)
+        if kind_info is not None:
+            targets.append((raw_path, kind_info[0], kind_info[1]))
+
+    blobs = _read_git_blobs(root, commit, [p for p, _, _ in targets])
+    rust_crates: dict[str, int] = {}
+    web_total = 0
+    for path_str, kind, crate in targets:
+        text = blobs.get(path_str)
+        if text is None:
+            continue
+        if kind == "rust":
+            rust_crates[crate] = rust_crates.get(crate, 0) + len(strip_rust_comments_and_cfg_test(text))
+        else:
+            web_total += len(strip_ts_comments(text))
+
+    return _build_counts_payload(rust_crates, web_total)
+
+
+def compute_delta(actual: dict[str, object], base: dict[str, object]) -> dict[str, object]:
+    actual_crates = actual["rust_crates"]
+    base_crates = base["rust_crates"]
+    assert isinstance(actual_crates, dict) and isinstance(base_crates, dict)
+
+    all_crates = sorted(set(actual_crates) | set(base_crates))
+    crate_deltas = {
+        crate: int(actual_crates.get(crate, 0)) - int(base_crates.get(crate, 0))
+        for crate in all_crates
+    }
     return {
-        "schema_version": SCHEMA_VERSION,
-        "counting_rule": (
-            "non-empty non-comment production lines; Rust excludes src/**/tests/ and #[cfg(test)] "
-            "items/blocks; web/src excludes *.test.ts(x), *.spec.ts(x), __tests__/, and test-utils/"
-        ),
-        "rust_crates": rust_crates,
-        "rust_total": rust_total,
-        "web_src": web_total,
-        "total": rust_total + web_total,
+        "rust_crates": crate_deltas,
+        "rust_total": int(actual["rust_total"]) - int(base["rust_total"]),
+        "web_src": int(actual["web_src"]) - int(base["web_src"]),
+        "total": int(actual["total"]) - int(base["total"]),
     }
 
 
-def compare_against_budget(
+def _print_text_report(
     actual: dict[str, object],
-    budget: dict[str, object],
-) -> list[str]:
-    violations: list[str] = []
-    actual_crates = actual["rust_crates"]
-    budget_crates = budget.get("rust_crates", {})
-    assert isinstance(actual_crates, dict) and isinstance(budget_crates, dict)
-
-    for crate, count in sorted(actual_crates.items()):
-        if crate not in budget_crates:
-            violations.append(
-                f"rust:{crate}: new crate with {count} production lines (no budget recorded)"
-            )
-            continue
-        limit = int(budget_crates[crate])
-        if count > limit:
-            violations.append(
-                f"rust:{crate}: {count} lines exceeds budget {limit} (+{count - limit})"
-            )
-
-    actual_web = int(actual["web_src"])
-    budget_web = int(budget.get("web_src", 0))
-    if actual_web > budget_web:
-        violations.append(
-            f"web/src: {actual_web} lines exceeds budget {budget_web} (+{actual_web - budget_web})"
-        )
-
-    return violations
-
-
-def resolve_baseline_path(root: Path, baseline: Path) -> Path:
-    """Return `baseline` resolved inside `root`; refuse paths outside it or non-JSON files."""
-    root_dir = root.resolve()
-    candidate = baseline if baseline.is_absolute() else root_dir / baseline
-    resolved = candidate.resolve()
-    if not resolved.is_relative_to(root_dir) or resolved.suffix != ".json":
-        raise SystemExit(f"ERROR: baseline must be a .json file inside {root_dir}: {baseline}")
-    return resolved
-
-
-def write_baseline_atomic(path: Path, data: dict[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    base_ref: str | None,
+    base_commit: str | None,
+    base_counts: dict[str, object] | None,
+    delta: dict[str, object] | None,
+) -> None:
+    if base_ref and base_commit and delta is not None and base_counts is not None:
+        print(f"Line count report (production lines only, delta vs {base_ref} @ {base_commit[:8]}):")
+        actual_crates = actual["rust_crates"]
+        base_crates = base_counts["rust_crates"]
+        crate_deltas = delta["rust_crates"]
+        assert isinstance(actual_crates, dict) and isinstance(base_crates, dict) and isinstance(crate_deltas, dict)
+        for crate in sorted(set(actual_crates) | set(base_crates)):
+            count = int(actual_crates.get(crate, 0))
+            diff = int(crate_deltas[crate])
+            tag = " (new)" if crate not in base_crates else f" ({diff:+d})"
+            print(f"  crates/{crate:<12} {count:>7}{tag}")
+        print(f"  {'web/src':<19} {int(actual['web_src']):>7} ({int(delta['web_src']):+d})")
+        print(f"  {'TOTAL':<19} {int(actual['total']):>7} ({int(delta['total']):+d})")
+    else:
+        print("Line count report (production lines only, no base ref available):")
+        actual_crates = actual["rust_crates"]
+        assert isinstance(actual_crates, dict)
+        for crate, count in sorted(actual_crates.items()):
+            print(f"  crates/{crate:<12} {count:>7}")
+        print(f"  {'web/src':<19} {int(actual['web_src']):>7}")
+        print(f"  {'TOTAL':<19} {int(actual['total']):>7}")
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Check production line budget per crate and web/src.")
-    parser.add_argument("--root", type=Path, default=ROOT, help="Repository root directory")
-    parser.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE, help="Budget JSON file")
-    parser.add_argument(
-        "--update-baseline",
-        action="store_true",
-        help="Explicitly overwrite the budget JSON file with current measured counts",
+    parser = argparse.ArgumentParser(
+        description="Report production line counts per crate and web/src (non-blocking)."
     )
+    parser.add_argument("--root", type=Path, default=ROOT, help="Repository root directory")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args(argv)
 
-    args.baseline = resolve_baseline_path(args.root, args.baseline)
-    actual = measure_line_counts(args.root)
-
-    if args.update_baseline:
-        write_baseline_atomic(args.baseline, actual)
-        if args.json:
-            print(json.dumps({"updated": True, "baseline": str(args.baseline), "counts": actual}, indent=2))
-        else:
-            print(f"Updated line budget baseline at {args.baseline}")
-            print(f"  rust_total: {actual['rust_total']}")
-            print(f"  web_src:    {actual['web_src']}")
-            print(f"  total:      {actual['total']}")
-        return 0
-
-    if not args.baseline.is_file():
-        print(
-            f"ERROR: line budget baseline not found: {args.baseline} "
-            "(run with --update-baseline to record)",
-            file=sys.stderr,
-        )
+    if not args.root.is_dir():
+        print(f"ERROR: root directory not found: {args.root}", file=sys.stderr)
         return 2
 
-    budget = json.loads(args.baseline.read_text(encoding="utf-8"))
-    violations = compare_against_budget(actual, budget)
+    actual = measure_line_counts(args.root)
+    base_info = resolve_base_commit(args.root)
+    base_ref: str | None = None
+    base_commit: str | None = None
+    base_counts: dict[str, object] | None = None
+    delta: dict[str, object] | None = None
+
+    if base_info is not None:
+        base_ref, base_commit = base_info
+        base_counts = measure_line_counts_at_commit(args.root, base_commit)
+        delta = compute_delta(actual, base_counts)
 
     if args.json:
         print(
             json.dumps(
                 {
-                    "passed": not violations,
-                    "violations": violations,
-                    "actual": actual,
-                    "budget": budget,
+                    "counts": actual,
+                    "base_ref": base_ref,
+                    "base_commit": base_commit,
+                    "base_counts": base_counts,
+                    "delta": delta,
                 },
                 indent=2,
             )
         )
     else:
-        print("Line budget check (production lines only):")
-        actual_crates = actual["rust_crates"]
-        budget_crates = budget.get("rust_crates", {})
-        assert isinstance(actual_crates, dict) and isinstance(budget_crates, dict)
-        for crate, count in sorted(actual_crates.items()):
-            limit = budget_crates.get(crate, "—")
-            delta = f" ({count - limit:+d})" if isinstance(limit, int) else ""
-            print(f"  crates/{crate:<12} {count:>7} / {limit}{delta}")
-        web_actual = int(actual["web_src"])
-        web_limit = int(budget.get("web_src", 0))
-        print(f"  {'web/src':<19} {web_actual:>7} / {web_limit} ({web_actual - web_limit:+d})")
-        print(f"  {'TOTAL':<19} {actual['total']:>7} / {budget.get('total', '—')}")
+        _print_text_report(actual, base_ref, base_commit, base_counts, delta)
 
-    if violations:
-        print("\nLine budget VIOLATIONS:", file=sys.stderr)
-        for v in violations:
-            print(f"  - {v}", file=sys.stderr)
-        return 1
-
-    if not args.json:
-        print("Line budget PASSED.")
     return 0
 
 

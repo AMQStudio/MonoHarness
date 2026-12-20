@@ -7,7 +7,7 @@ Konvensi verifikasi:
 
 ## 1. Data
 
-- [ ] 1.1 Pastikan batas putaran (wake/model_call) tersedia di event bagian giliran yang dikirim ke web. Verifikasi: `cargo test -p monoharness-web turn_fold_reasoning_per_round` + fixture turn-fold.
+- [x] 1.1 Pastikan batas putaran (wake/model_call) tersedia di event bagian giliran yang dikirim ke web. Verifikasi: `Part.step` dan `TurnRecord.step` di `crates/web/src/turn_fold.rs` & `crates/web/src/turn_registry.rs` + `web/src/kit/reasoning-blocks.test.tsx`.
 
 ## 2. UI
 

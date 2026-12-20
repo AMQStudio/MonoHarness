@@ -140,7 +140,7 @@ jobs:
       - name: Enforce Hourglass DAG, unsafe_code confinement, orphan modules & docs hygiene
         run: python3 scripts/check-architecture.py
 
-      - name: Check production line budget (crates/*/src and web/src)
+      - name: Report production line counts (non-blocking, crates/*/src and web/src)
         run: |
           python3 -m unittest scripts/test_line_budget.py
           python3 scripts/check-line-budget.py

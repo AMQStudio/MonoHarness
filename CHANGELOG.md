@@ -2,6 +2,13 @@
 
 ## v0.1.0-rc.2 (unreleased)
 
+### CI & Developer Experience (`line-budget-report`)
+
+- Turned `scripts/check-line-budget.py` into a non-blocking production line-count report comparing
+  each crate and `web/src` against `git merge-base HEAD origin/main` (falling back to `main`, then
+  no delta). Removed `ci/line-budget.json` and `--update-baseline`; offline eval gates (privacy,
+  recall, speak/silent, cost) remain blocking.
+
 ### First-run & WebUI (`out-of-box-first-run`)
 
 - Runtime WebUI discovery now checks `MONOHARNESS_WEB_DIR`, the build checkout's `web/dist`
