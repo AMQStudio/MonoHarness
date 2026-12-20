@@ -12,7 +12,7 @@ const api: MonoApiClient = new Proxy({} as MonoApiClient, {
 import type { ActiveTurn, Artifact, ChatEvent, Session, TurnActivity, TurnError, TurnView, UiMessage } from "./api/types";
 import { detectLocale, DICTS } from "./i18n";
 import { MAX_ATTACHMENT_BYTES, extractUsageResetLabel, isUsageWindowExceeded, sortArtifactsPinnedFirst, sortSessionsRecentFirst } from "./lib/utils";
-import { applyFrame, deriveMessageFields, emptyView, isTerminalStatus } from "./lib/turnParts";
+import { applyFrame, deriveMessageFields, emptyView, foldTurn, isTerminalStatus } from "./lib/turnParts";
 import {
   applyTheme, isSetupSkipped, persistActiveSelection, persistPinnedPlaces, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, storedActivePlace,
   storedActiveSoulId, storedLocale, storedPinnedPlaces, storedSidebarCollapsed, storedSidebarWidth, storedTheme,
@@ -219,9 +219,11 @@ async function consumeChatStream(
   const startMsg = getAssistantMsg();
   let turnId = startMsg?.turn_id;
   if (turnId) openTurnStreams.add(turnId);
-  let view: TurnView = (turnId && turnViews.get(turnId)) || (startMsg?.parts && startMsg.status
-    ? { status: startMsg.status, reason: startMsg.park_reason, parts: startMsg.parts, last_seq: startMsg.parts.reduce((m, p) => Math.max(m, p.seq), 0) }
-    : emptyView());
+  let view: TurnView = (turnId && turnViews.get(turnId))
+    || (startMsg?.events && startMsg.events.length > 0 ? foldTurn(startMsg.events) : undefined)
+    || (startMsg?.parts && startMsg.status
+      ? { status: startMsg.status, reason: startMsg.park_reason, parts: startMsg.parts, last_seq: startMsg.parts.reduce((m, p) => Math.max(m, p.seq), 0) }
+      : emptyView());
   let activity: TurnActivity | undefined;
   let sawContent = view.parts.length > 0;
   let receivedError: string | null = null;

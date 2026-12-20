@@ -60,7 +60,7 @@ pub use consolidation::{
     remaining_unconsolidated_episodes, schema_matches_catalog, select_fade_candidates,
 };
 pub use context::{
-    AutoRecallTriggerState, CapabilityCatalogEntry, CommitmentSlotItem, ContextSections,
+    CapabilityCatalogEntry, CommitmentSlotItem, ContextSections,
     ContextSegment, ContextSlotKind, CoreSelfCard, CoreSelfSnapshot, DroppedContextItem,
     IdentityAnchor, ModelTask, PrincipleAuditVerdict, PrincipleDescriptor, PrincipleSeverity,
     ProcedureEntry, SelectedToolSet, SelfGuideTemplateEntry, SimLessonContextItem,
@@ -638,12 +638,6 @@ impl<S: Store> Core<S> {
     /// Configures a per-domain logistic calibration offset used by `calibrate_confidence_0_20`.
     pub fn set_domain_calibration(&mut self, domain: DomainId, offset: f64) {
         self.state.domain_calibration_offsets.insert(domain, offset);
-    }
-
-    /// Returns auto-recall state for a trigger event, if any (`7.4`).
-    #[must_use]
-    pub fn auto_recall_state(&self, trigger_id: EventId) -> Option<&AutoRecallTriggerState> {
-        self.state.auto_recall_states.get(&trigger_id)
     }
 
     /// Runs Trace-Pinned Replay verification over the underlying store from the latest snapshot.

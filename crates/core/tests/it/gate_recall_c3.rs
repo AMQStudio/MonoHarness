@@ -680,7 +680,7 @@ fn recall_activation_no_vector_long_gap_faded_links_superseded_importance_and_ca
         "no-vector text recall must return matching fact"
     );
 
-    // 6. Explicit `memory.recall` capability path through Action door.
+    // 6. Explicit `memory.recall` tool is removed; auto-recall runs on incoming percepts.
     let mut p_trigger = make_percept(
         "per_alice",
         "room:text",
@@ -696,9 +696,18 @@ fn recall_activation_no_vector_long_gap_faded_links_superseded_importance_and_ca
         )
         .unwrap();
     assert_eq!(trigger_effects.len(), 1);
+    if let Effect::Model { plan, .. } = &trigger_effects[0] {
+        assert!(
+            !plan
+                .sections
+                .static_core_caps
+                .iter()
+                .any(|c| c.id.as_str() == "memory.recall"),
+            "memory.recall must not be exposed as a model tool"
+        );
+    }
 
-    // Ensure `fact_id` is not crowded out of `n_rec_max = 4` by raising its importance via commitment
-    // or using a dedicated fresh query with `prior.n_rec_max` capacity.
+    // Attempted model-authored `memory.recall` act must be refused as unknown_capability.
     let mut core_cap = Core::open(
         core.store().clone(),
         CoreConfig {
@@ -707,7 +716,11 @@ fn recall_activation_no_vector_long_gap_faded_links_superseded_importance_and_ca
         },
     )
     .unwrap();
-    let recall_effects = core_cap
+    let mut refusing_doors = ActionPolicyDoors {
+        refuse_capability: Some("memory.recall".to_owned()),
+        ..Default::default()
+    };
+    let refused_effects = core_cap
         .step(
             Input::ModelResult {
                 request_id: query_text_id,
@@ -724,39 +737,6 @@ fn recall_activation_no_vector_long_gap_faded_links_superseded_importance_and_ca
                 }],
             },
             Time::from_millis(t_45d + 3_000),
-            &mut doors,
-        )
-        .unwrap();
-    assert!(
-        matches!(
-            recall_effects.as_slice(),
-            [Effect::Model { plan, .. }] if plan.items.contains(&fact_id)
-        ),
-        "allowed memory.recall act must wake next turn with recalled item in ContextPlan: {recall_effects:?}"
-    );
-
-    // Refused by Action door -> Receipt(Refused), nothing recalled, no Model effect.
-    let mut refusing_doors = ActionPolicyDoors {
-        refuse_capability: Some("memory.recall".to_owned()),
-        ..Default::default()
-    };
-    let refused_effects = core_cap
-        .step(
-            Input::ModelResult {
-                request_id: query_text_id,
-                acts: vec![ThoughtAct::Act {
-                    capability_id: CapabilityId::new("memory.recall"),
-                    places: vec![PlaceId::new("room:text")],
-                    people: vec![ActorId::new("per_alice")],
-                    payload: OpaquePayload::default(),
-                    motivation: 4,
-                    confidence_0_20: 14,
-                    used_ids: vec![query_text_id],
-                    expected: None,
-                    domain: None,
-                }],
-            },
-            Time::from_millis(t_45d + 4_000),
             &mut refusing_doors,
         )
         .unwrap();
@@ -1255,165 +1235,7 @@ fn short_anaphoric_trigger_blends_recent_thread_embeddings_without_audience_leak
 }
 
 #[test]
-fn explicit_memory_recall_act_honors_model_authored_json_query_within_visible_scope() {
-    let mut core = Core::open(
-        MemStore::new(),
-        CoreConfig {
-            max_recalled_memories: 8,
-            ..CoreConfig::default()
-        },
-    )
-    .unwrap();
-    let mut doors = NoopDoors;
-
-    // 1. Owner declares fact in cli:terminal (ts=1_000) and another fact in wa:dm:1 (ts=2_000).
-    let mut p_cli = make_percept("per_owner", "cli:terminal", &["per_owner", "soul"], 1_000);
-    p_cli.payload = OpaquePayload::from_bytes(b"kopi favoritku kopi tubruk".as_slice());
-    p_cli.addressees = vec![ActorId::new("soul")];
-    let _ = core
-        .step(
-            Input::Percept(Box::new(p_cli)),
-            Time::from_millis(1_000),
-            &mut doors,
-        )
-        .unwrap();
-    let cli_id = core
-        .store()
-        .read_in_order(None, 50)
-        .unwrap()
-        .into_iter()
-        .find(|r| r.kind == EventKind::Percept && r.place == PlaceId::new("cli:terminal"))
-        .unwrap()
-        .id;
-
-    let mut p_wa = make_percept("per_owner", "wa:dm:1", &["per_owner", "soul"], 2_000);
-    p_wa.payload = OpaquePayload::from_bytes(b"kopi tubruk ?".as_slice());
-    p_wa.addressees = vec![ActorId::new("soul")];
-    let _ = core
-        .step(
-            Input::Percept(Box::new(p_wa)),
-            Time::from_millis(2_000),
-            &mut doors,
-        )
-        .unwrap();
-
-    // 2. Owner triggers turn on tg:dm:42 with unrelated words.
-    let mut p_tg = make_percept("per_owner", "tg:dm:42", &["per_owner", "soul"], 5_000);
-    p_tg.payload = OpaquePayload::from_bytes(b"dimana aku ngomong itu?".as_slice());
-    p_tg.addressees = vec![ActorId::new("soul")];
-    let tg_effects = core
-        .step(
-            Input::Percept(Box::new(p_tg)),
-            Time::from_millis(5_000),
-            &mut doors,
-        )
-        .unwrap();
-    let tg_req_id = tg_effects
-        .iter()
-        .find_map(|e| match e {
-            Effect::Model { plan, .. } => plan.trigger_event_id,
-            _ => None,
-        })
-        .expect("tg turn wakes model");
-
-    // 3. Model emits explicit memory.recall with JSON payload filtering query + place="cli:terminal".
-    let recall_effects = core
-        .step(
-            Input::ModelResult {
-                request_id: tg_req_id,
-                acts: vec![ThoughtAct::Act {
-                    capability_id: CapabilityId::new("memory.recall"),
-                    places: vec![PlaceId::new("tg:dm:42")],
-                    people: vec![ActorId::new("per_owner")],
-                    payload: OpaquePayload::from_bytes(
-                        br#"{"query":"kopi tubruk","place":"cli:terminal","limit":4}"#.as_slice(),
-                    ),
-                    motivation: 4,
-                    confidence_0_20: 16,
-                    used_ids: vec![],
-                    expected: None,
-                    domain: None,
-                }],
-            },
-            Time::from_millis(5_500),
-            &mut doors,
-        )
-        .unwrap();
-    let recall_plan = recall_effects
-        .iter()
-        .find_map(|e| match e {
-            Effect::Model { plan, .. } => Some(plan),
-            _ => None,
-        })
-        .expect("explicit memory.recall emits follow-up ContextPlan");
-    assert!(
-        recall_plan
-            .sections
-            .recalled
-            .iter()
-            .any(|s| s.event_id == Some(cli_id) && s.place == Some(PlaceId::new("cli:terminal"))),
-        "model-authored memory.recall must return cli:terminal fact with origin place"
-    );
-    assert!(
-        recall_plan
-            .sections
-            .recalled
-            .iter()
-            .all(|s| s.place == Some(PlaceId::new("cli:terminal"))),
-        "place filter must exclude wa:dm:1 entries"
-    );
-
-    // 4. Guest invoking explicit memory.recall for "kopi tubruk" must see ZERO owner memories (Delta_NI = 0).
-    let mut p_guest = make_percept("guest_9", "tg:dm:9", &["guest_9", "soul"], 6_000);
-    p_guest.payload = OpaquePayload::from_bytes(b"cari kopi tubruk".as_slice());
-    p_guest.addressees = vec![ActorId::new("soul")];
-    let g_eff = core
-        .step(
-            Input::Percept(Box::new(p_guest)),
-            Time::from_millis(6_000),
-            &mut doors,
-        )
-        .unwrap();
-    let g_req_id = g_eff
-        .iter()
-        .find_map(|e| match e {
-            Effect::Model { plan, .. } => plan.trigger_event_id,
-            _ => None,
-        })
-        .expect("guest turn wakes");
-    let g_recall = core
-        .step(
-            Input::ModelResult {
-                request_id: g_req_id,
-                acts: vec![ThoughtAct::Act {
-                    capability_id: CapabilityId::new("memory.recall"),
-                    places: vec![PlaceId::new("tg:dm:9")],
-                    people: vec![ActorId::new("guest_9")],
-                    payload: OpaquePayload::from_bytes(br#"{"query":"kopi tubruk"}"#.as_slice()),
-                    motivation: 4,
-                    confidence_0_20: 14,
-                    used_ids: vec![],
-                    expected: None,
-                    domain: None,
-                }],
-            },
-            Time::from_millis(6_500),
-            &mut doors,
-        )
-        .unwrap();
-    if let Some(g_plan) = g_recall.iter().find_map(|e| match e {
-        Effect::Model { plan, .. } => Some(plan),
-        _ => None,
-    }) {
-        assert!(
-            !g_plan.items.contains(&cli_id),
-            "guest explicit memory.recall must never leak owner's memory"
-        );
-    }
-}
-
-#[test]
-fn short_trigger_does_not_blend_across_large_session_gap_and_exposes_memory_recall() {
+fn short_trigger_does_not_blend_across_large_session_gap_and_hides_memory_recall() {
     let mut core = Core::open(
         MemStore::new(),
         CoreConfig {
@@ -1484,11 +1306,12 @@ fn short_trigger_does_not_blend_across_large_session_gap_and_exposes_memory_reca
         })
         .expect("wake plan");
     assert!(
-        plan.sections
+        !plan
+            .sections
             .static_core_caps
             .iter()
             .any(|c| c.id.as_str() == "memory.recall"),
-        "memory.recall must be disclosed in static_core_caps: {:?}",
+        "memory.recall must NOT be disclosed in static_core_caps: {:?}",
         plan.sections.static_core_caps
     );
     assert_eq!(plan.sections.recalled.len(), 1);

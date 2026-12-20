@@ -230,7 +230,9 @@ run_web() {
     # Deterministic real-browser UI harness (tape-replayed backend, no LLM), run in the
     # pinned Playwright image (web/scripts/e2e.sh) so screenshots match CI. Reuses dist/.
     if command -v podman >/dev/null 2>&1 || command -v docker >/dev/null 2>&1; then
-      E2E_SKIP_BUILD=1 E2E_OUT_DIR=dist E2E_PORT=4318 TZ=UTC npm run test:e2e -- --reporter=line
+      # A free loopback port per run, so parallel worktrees never test each other's server.
+      e2e_port="${E2E_PORT:-$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')}"
+      E2E_SKIP_BUILD=1 E2E_OUT_DIR=dist E2E_PORT="$e2e_port" TZ=UTC npm run test:e2e -- --reporter=line
     else
       echo "SKIP web e2e: podman or docker not installed (the GitHub Web E2E job still runs it)"
     fi

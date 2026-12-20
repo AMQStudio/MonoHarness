@@ -1,11 +1,11 @@
 // Normalisers that turn raw gateway JSON into the typed shapes in ./types.
 import { humanizePluginName } from "../kit/PluginIcon";
-import { deriveMessageFields } from "../lib/turnParts";
+import { deriveMessageFields, foldTurn } from "../lib/turnParts";
 import { dedupeMediaItems, normalizeMediaPresentation } from "../lib/utils";
 import { arr, prefixApiUrl, rec, str, type Raw } from "./http";
 import type {
   AliasModel, Approval, Artifact, ArtifactBundleFile, AttachmentInfo, CapabilityUiMeta, MediaDeliveryItem, ParkReason,
-  PluginConfigField, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul, TurnPart, TurnQuestionItem, TurnQuestionOption,
+  PluginConfigField, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul, TurnEnvelope, TurnPart, TurnQuestionItem, TurnQuestionOption,
   TurnStatus, UiMessage,
 } from "./types";
 
@@ -90,33 +90,38 @@ export function normScheduleJob(r: Raw): ScheduleJob {
     ...(r.due_at ? { due_at: str(r.due_at) } : {}),
   };
 }
+export function parseEnvelope(r: Raw): TurnEnvelope | null {
+  if (r.v !== 2 || typeof r.seq !== "number" || !r.ev || typeof r.ev !== "object") return null;
+  const ev = r.ev as Raw;
+  if (typeof ev.type !== "string") return null;
+  if (ev.type === "part.upsert") {
+    const part = normTurnPart(rec(ev.part));
+    return part ? ({ ...(r as unknown as TurnEnvelope), ev: { type: "part.upsert", part } }) : null;
+  }
+  if (ev.type === "resync") {
+    const parts = arr<Raw>(ev.parts).map(normTurnPart).filter((p): p is TurnPart => p !== null);
+    return { ...(r as unknown as TurnEnvelope), ev: { ...(ev as unknown as Extract<TurnEnvelope["ev"], { type: "resync" }>), parts } };
+  }
+  return r as unknown as TurnEnvelope;
+}
+
 export function normMessage(r: Raw): UiMessage {
-  const parts = Array.isArray(r.parts)
-    ? arr<Raw>(r.parts).map(normTurnPart).filter((part): part is TurnPart => part !== null)
-    : undefined;
+  const events = Array.isArray(r.events) ? arr<Raw>(r.events).map(parseEnvelope).filter((e): e is TurnEnvelope => e !== null) : undefined;
+  const parts = Array.isArray(r.parts) ? arr<Raw>(r.parts).map(normTurnPart).filter((p): p is TurnPart => p !== null) : undefined;
   const meta = rec(r.meta);
   const metaError = meta.error && typeof meta.error === "object" ? (meta.error as Raw) : undefined;
   const status = TURN_STATUSES.has(str(r.status)) ? (str(r.status) as TurnStatus) : undefined;
   const tsMs = parseTimestampMs(r.timestamp_ms);
-  const createdAt = r.created_at
-    ? str(r.created_at)
-    : tsMs !== undefined
-      ? new Date(tsMs).toISOString()
-      : undefined;
+  const createdAt = r.created_at ? str(r.created_at) : tsMs !== undefined ? new Date(tsMs).toISOString() : undefined;
   const mediaItems = dedupeMediaItems(arr<Raw>(r.media).map(normMediaItem));
-  const derived = parts && status
-    ? deriveMessageFields({
-        status,
-        ...(r.park_reason ? { reason: str(r.park_reason) as ParkReason } : {}),
-        parts,
-        last_seq: parts.reduce((m, p) => Math.max(m, p.seq), 0),
-      })
-    : undefined;
+  const folded = events?.length ? foldTurn(events) : parts && status ? { status, ...(r.park_reason ? { reason: str(r.park_reason) as ParkReason } : {}), parts, last_seq: parts.reduce((m, p) => Math.max(m, p.seq), 0) } : undefined;
+  const derived = folded ? deriveMessageFields(folded) : undefined;
   return {
     id: str(r.id ?? crypto.randomUUID?.() ?? "msg"),
     role: r.role === "assistant" ? "assistant" : "user",
     text: str(r.text ?? r.content ?? r.body),
     ...(r.turn_id ? { turn_id: str(r.turn_id) } : {}),
+    ...(events?.length ? { events } : {}),
     ...derived,
     attachments: arr<Raw>(r.attachments).map((a) => normAttachment(a)),
     ...(mediaItems.length ? { media: mediaItems } : {}),

@@ -1971,7 +1971,6 @@ command = "/bin/false"
             target_place: Some(monoharness_protocol::PlaceId::new("web:soul:untitled")),
             active_declass_tokens: 0,
         },
-        auto_recall_state: monoharness_core::AutoRecallTriggerState::default(),
         recent_receipt_cues: Vec::new(),
     };
     let guide_text = monoharness_reason::render_self_guide(&self_snap, None);
@@ -2529,7 +2528,10 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
     )
     .await;
     assert_eq!(late_st, StatusCode::OK, "{late}");
-    assert!(late.contains("\"type\":\"resync\""), "{late}");
+    assert!(
+        !late.contains("\"type\":\"resync\""),
+        "client-only-turn-fold must not emit server-folded resync: {late}"
+    );
 
     let (p_st, _, p_body) = call(
         &env.app,
@@ -2858,10 +2860,12 @@ async fn turn_failure_trace_persists_across_reload_and_regenerate_recovers() {
     let mv: Value = serde_json::from_str(&msgs_body).expect("messages json");
     let msgs = mv["messages"].as_array().expect("messages array");
     assert!(
-        msgs.iter().any(|m| m["role"] == "assistant"
-            && m["status"] == "failed"
-            && m["meta"]["error"]["code"] == "provider_timeout"),
-        "reloaded messages must restore failed turn error card: {msgs_body}"
+        msgs.iter().any(|m| m["role"] == "user" && m["text"] == "build a 3d game"),
+        "reloaded messages must still contain the user message: {msgs_body}"
+    );
+    assert!(
+        !env.dir.path().join("web_turn_traces.json").exists(),
+        "folded server-side web_turn_traces.json must no longer be written"
     );
 
     // 2. Retry (regenerate) after timeout cancels any lingering turn and succeeds cleanly.

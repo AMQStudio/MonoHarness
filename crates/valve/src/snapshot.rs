@@ -246,11 +246,6 @@ impl ValveSnapshot {
                     }
                 }
                 EventKind::Action => {
-                    if let Some(EventDetail::Action { capability_id, .. }) = &rec.detail
-                        && capability_id.as_str() == "memory.recall"
-                    {
-                        continue;
-                    }
                     let count = self
                         .consecutive_automated_turns_by_place
                         .entry(rec.place.clone())

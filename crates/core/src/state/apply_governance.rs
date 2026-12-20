@@ -51,7 +51,6 @@ impl CoreState {
                     .retain(|exp_id, w| exp_id != ev && &w.target_event_id != ev);
                 self.memory_entries.remove(ev);
                 self.active_wake_snapshots.remove(ev);
-                self.auto_recall_states.remove(ev);
                 self.procedures.remove(ev);
             }
             for (place, hist) in &self.place_history {

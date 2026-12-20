@@ -26,7 +26,7 @@ use crate::consolidation::{
     RecordSimAttemptParams, SimAttemptOutcome, SimModelCondition, SkillBook, TrackedProcedure,
 };
 use crate::context::{
-    AutoRecallTriggerState, CapabilityCatalogEntry, CoreSelfCard, IdentityAnchor,
+    CapabilityCatalogEntry, CoreSelfCard, IdentityAnchor,
     PrincipleDescriptor, ProcedureEntry,
 };
 use crate::event::{
@@ -184,7 +184,6 @@ pub struct CoreState {
     pub knowledge_cutoff: Option<String>,
     pub domain_calibration_offsets: BTreeMap<DomainId, f64>,
     pub active_wake_snapshots: BTreeMap<EventId, WakeSnapshotRecord>,
-    pub auto_recall_states: BTreeMap<EventId, AutoRecallTriggerState>,
     pub recent_receipt_cues: Vec<String>,
     pub wake_count_since_anchor_check: u64,
     pub anchor_check_pending_post_sleep: bool,
@@ -287,7 +286,6 @@ impl CoreState {
             knowledge_cutoff: None,
             domain_calibration_offsets: BTreeMap::new(),
             active_wake_snapshots: BTreeMap::new(),
-            auto_recall_states: BTreeMap::new(),
             recent_receipt_cues: Vec::new(),
             wake_count_since_anchor_check: 0,
             anchor_check_pending_post_sleep: false,

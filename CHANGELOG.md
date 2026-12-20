@@ -24,6 +24,32 @@ Workspace pruning (`prune-workspace`):
 - `InfoGapClassifier` (`info_gap_clf`, `InfoGapError`, `InfoGapEvaluation`) moved out of
   `monoharness-reason` into `monoharness-lab` because only Lab calls it.
 
+Memory auto-injection (`memory-auto-injection`):
+
+- The model-callable `memory.recall` tool and `crates/core/src/turn/context_emit/memory_recall.rs`
+  are removed from tool disclosure, action dispatch, prompt contracts, Valve exemptions, and Web
+  turn tracking. Memory recall is now performed automatically by Core only on head turn start,
+  thread task start, and new thread messages (not on tool-receipt continuation steps).
+- `AutoRecallTriggerState`, `Core::auto_recall_state`, `CoreState::auto_recall_states`,
+  `CoreSelfSnapshot::auto_recall_state`, and `RenderExtras::auto_recall_override` are removed.
+  Snapshot format changes; old snapshots are reset.
+- `[RECALLED]` is appended at the end of rendered working context (after `[TRIGGER]`) with
+  minimum relevance filtering, active-context `EventId` deduplication, and context-window-scaled
+  limits. Golden prompts in `crates/reason/tests/golden_prompt.*.txt` updated accordingly.
+
+Client-only turn fold (`client-only-turn-fold`):
+
+- Removed server-side fold types and functions (`TurnView`, `apply`, `fold`, `compact`,
+  `resync_envelope`) from `monoharness_web::turn_fold` and `Part::close`.
+- Removed `web_turn_traces.json` persistence, `TurnTrace`, `MAX_TRACES_PER_PLACE`,
+  `ActiveTurnRegistry::live_turn`, `traces_for_place`, `traces_since`, and
+  `merge_traces_into_messages`.
+- `GET /api/sessions/{place}/messages` now overlays durable `events: TurnEnvelope[]` on active
+  turn assistant messages instead of server-folded `TurnView` projections; `web/src/api/normalize.ts`
+  and `web/src/store.ts` fold them via the single TypeScript `foldTurn` implementation.
+- `GET /api/turns/{turn_id}/stream?after=<seq>` replays durable envelopes directly from the
+  retained log without emitting server-folded `resync` views.
+
 Valve refusals (`valve-self-receipt-taint`):
 
 - A turn that stops after the same action is refused twice ends with the new error code

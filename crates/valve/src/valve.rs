@@ -946,8 +946,7 @@ impl Valve {
                     );
                 }
             }
-            if action.capability_id.as_str() != "memory.recall"
-                && action.places.iter().any(|p| {
+            if action.places.iter().any(|p| {
                     self.snapshot
                         .consecutive_automated_turns_by_place
                         .get(p)
@@ -1476,8 +1475,7 @@ impl Valve {
         }
         let lower = action.capability_id.as_str().to_ascii_lowercase();
         ActionRiskMetadata {
-            is_read_only: lower.starts_with("memory.recall")
-                || lower.ends_with(".read")
+            is_read_only: lower.ends_with(".read")
                 || is_concierge_readonly_capability(&lower),
             is_financial_or_credential: lower.contains("pay")
                 || lower.contains("transfer")

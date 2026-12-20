@@ -611,16 +611,6 @@ pub struct VisibleScopeSummary {
     pub active_declass_tokens: usize,
 }
 
-/// Typed `auto_recall` trigger state inside [`CoreSelfSnapshot`].
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct AutoRecallTriggerState {
-    pub active: bool,
-    pub attempt: u8,
-    pub max_attempts: u8,
-    pub coarser_grain_allowed: bool,
-    pub last_reason: Option<String>,
-}
-
 /// Typed read-only snapshot emitted by Core when `config.self_guide_enabled` is `true` (`R-48`).
 ///
 /// Contains strictly typed flags, controller status, scope summaries, trigger states, and protocol
@@ -629,17 +619,15 @@ pub struct AutoRecallTriggerState {
 pub struct CoreSelfSnapshot {
     pub protocol_version: ProtocolVersion,
     pub visible_scope_summary: VisibleScopeSummary,
-    pub auto_recall_state: AutoRecallTriggerState,
     pub recent_receipt_cues: Vec<String>,
 }
 
 impl CoreSelfSnapshot {
-    /// Builds a content-blind [`CoreSelfSnapshot`] from runtime config, `scope`, and `auto_recall`.
+    /// Builds a content-blind [`CoreSelfSnapshot`] from runtime config and `scope`.
     #[must_use]
     pub fn build(
         protocol_version: ProtocolVersion,
         scope: &VisibleScope,
-        auto_recall_state: AutoRecallTriggerState,
         recent_receipt_cues: Vec<String>,
     ) -> Self {
         Self {
@@ -649,7 +637,6 @@ impl CoreSelfSnapshot {
                 target_place: scope.target_place.clone(),
                 active_declass_tokens: scope.declass_tokens.len(),
             },
-            auto_recall_state,
             recent_receipt_cues,
         }
     }

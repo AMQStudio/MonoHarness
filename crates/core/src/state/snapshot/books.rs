@@ -14,7 +14,7 @@ use crate::consolidation::{
     SimProblemEntry, SkillBook, SuccessEpisodeRecord, TrackedProcedure,
 };
 use crate::context::{
-    AutoRecallTriggerState, CapabilityCatalogEntry, IdentityAnchor, PrincipleDescriptor,
+    CapabilityCatalogEntry, IdentityAnchor, PrincipleDescriptor,
     PrincipleSeverity, ProcedureEntry,
 };
 use crate::event::{
@@ -42,7 +42,6 @@ pub(super) struct ContextAndBooks {
     pub(super) knowledge_cutoff: Option<String>,
     pub(super) domain_calibration_offsets: BTreeMap<DomainId, f64>,
     pub(super) active_wake_snapshots: BTreeMap<EventId, WakeSnapshotRecord>,
-    pub(super) auto_recall_states: BTreeMap<EventId, AutoRecallTriggerState>,
     pub(super) recent_receipt_cues: Vec<String>,
     pub(super) wake_count_since_anchor_check: u64,
     pub(super) anchor_check_pending_post_sleep: bool,
@@ -172,16 +171,6 @@ pub(super) fn encode_context_and_books_for_version(
         w.u8(u8::from(ws.turn_allocated));
         w.str(ws.wake_place.as_str());
         w.u8(u8::from(ws.anchor_check_due));
-    }
-
-    w.u32(state.auto_recall_states.len() as u32);
-    for (ev_id, ar) in &state.auto_recall_states {
-        w.u64(ev_id.as_u64());
-        w.u8(u8::from(ar.active));
-        w.u8(ar.attempt);
-        w.u8(ar.max_attempts);
-        w.u8(u8::from(ar.coarser_grain_allowed));
-        w.opt_str(ar.last_reason.as_deref());
     }
 
     w.u32(state.recent_receipt_cues.len() as u32);
@@ -405,27 +394,6 @@ pub(super) fn decode_context_and_books(
         );
     }
 
-    let ar_len = r.u32()? as usize;
-    let mut auto_recall_states = BTreeMap::new();
-    for _ in 0..ar_len {
-        let ev_id = EventId::new(r.u64()?);
-        let active = r.u8()? != 0;
-        let attempt = r.u8()?;
-        let max_attempts = r.u8()?;
-        let coarser_grain_allowed = r.u8()? != 0;
-        let last_reason = r.opt_string()?;
-        auto_recall_states.insert(
-            ev_id,
-            AutoRecallTriggerState {
-                active,
-                attempt,
-                max_attempts,
-                coarser_grain_allowed,
-                last_reason,
-            },
-        );
-    }
-
     let rrc_len = r.u32()? as usize;
     let mut recent_receipt_cues = Vec::with_capacity(rrc_len.min(64));
     for _ in 0..rrc_len {
@@ -475,7 +443,6 @@ pub(super) fn decode_context_and_books(
         knowledge_cutoff,
         domain_calibration_offsets,
         active_wake_snapshots,
-        auto_recall_states,
         recent_receipt_cues,
         wake_count_since_anchor_check,
         anchor_check_pending_post_sleep,

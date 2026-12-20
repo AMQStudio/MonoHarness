@@ -341,7 +341,7 @@ impl TurnDriver {
         }
         self.final_spoken = false;
         // Synchronous actions can finish without a separate asynchronous receipt.
-        if !matches!(cap, "memory.recall" | "artifact.read") {
+        if cap != "artifact.read" {
             self.pending_tool_ids.insert(aid.to_owned());
         }
         let args = ev.get("payload").cloned().map(decode_payload_value);

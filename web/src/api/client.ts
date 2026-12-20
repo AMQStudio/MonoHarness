@@ -11,7 +11,7 @@ import type {
   ActiveTurn, Approval, ApprovalResolution, Artifact, ArtifactPreviewInfo, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   Delegation, GlobalEvent, LearnedSkill, MarketplaceEntry, PluginConfigField, PluginContributions, PluginInfo,
   AliasModel, CustomProviderSpec, ProviderInfo, ProviderPreset, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
-  ParkReason, Soul, StatusResponse, TurnActivity, TurnEnvelope, TurnPart, TurnStatus, TurnQuestionItem, UiMessage, WorkspaceFileEntry,
+  ParkReason, Soul, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage, WorkspaceFileEntry,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
 import {
@@ -20,9 +20,10 @@ import {
 } from "./http";
 import {
   isInternalExpectationFragment, normAliasModel, normApproval, normArtifact, normAttachment, normBundleFiles, normMessage,
-  normPlugin, normPluginConfigSchema, normProvider, normQuestionItem, normScheduleJob, normSession, normSoul, normTurnPart,
-  TURN_STATUSES,
+  normPlugin, normPluginConfigSchema, normProvider, normQuestionItem, normScheduleJob, normSession, normSoul,
+  parseEnvelope, TURN_STATUSES,
 } from "./normalize";
+export { parseEnvelope };
 
 export { expandDottedPatch, flattenContributions };
 export { ApiRequestError, buildWorkspaceFileUrl, getMonoApiBasePrefix, isMockApi, readSseStream, setCsrfToken, setMonoApiBasePrefix } from "./http";
@@ -98,22 +99,6 @@ async function request<T>(path: string, init: RequestInit = {}, _retriedCsrf = f
     throw new Error(`Unexpected non-JSON response (${res.status})`);
   }
   return parsed as T;
-}
-
-/** Accepts only v2 turn envelopes; anything else on a turn stream is ignored. */
-export function parseEnvelope(r: Raw): ChatEvent | null {
-  if (r.v !== 2 || typeof r.seq !== "number" || !r.ev || typeof r.ev !== "object") return null;
-  const ev = r.ev as Raw;
-  if (typeof ev.type !== "string") return null;
-  if (ev.type === "part.upsert") {
-    const part = normTurnPart(rec(ev.part));
-    return part ? ({ ...(r as unknown as TurnEnvelope), ev: { type: "part.upsert", part } }) : null;
-  }
-  if (ev.type === "resync") {
-    const parts = arr<Raw>(ev.parts).map(normTurnPart).filter((p): p is TurnPart => p !== null);
-    return { ...(r as unknown as TurnEnvelope), ev: { ...(ev as unknown as Extract<TurnEnvelope["ev"], { type: "resync" }>), parts } };
-  }
-  return r as unknown as TurnEnvelope;
 }
 
 async function* consumeChatSse(res: Response, signal?: AbortSignal): AsyncGenerator<ChatEvent> {
