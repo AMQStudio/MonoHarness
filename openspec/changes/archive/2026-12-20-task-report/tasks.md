@@ -13,5 +13,5 @@
 ## 3. Dokumentasi, eval gate, dan anggaran baris
 
 - [x] 3.1 Catat penggantian `result_summary` dengan `TaskReport` dan reset jurnal delegasi lama di `CHANGELOG.md` bagian `Breaking changes`. Verifikasi: tinjau entri `CHANGELOG.md` dan `openspec validate task-report --strict`.
-- [ ] 3.2 Jalankan seluruh eval gate (`eval-gates-and-line-budget`: privacy, recall, speak/silent, cost, line budget) bersama `bash scripts/ci-local.sh --full`. Verifikasi: semua gate lulus tanpa regresi.
-- [ ] 3.3 Konfirmasi anggaran baris produksi (`line budget`) tetap turun atau tidak melebihi batas tahap setelah pembersihan jalur ringkasan lama. Verifikasi: laporan gate `line budget` lulus.
+- [x] 3.2 Jalankan seluruh eval gate (`eval-gates-and-line-budget`: privacy, recall, speak/silent, cost, line budget) bersama `bash scripts/ci-local.sh --full`. Verifikasi: semua gate lulus tanpa regresi.
+- [x] 3.3 Konfirmasi anggaran baris produksi (`line budget`) tetap turun atau tidak melebihi batas tahap setelah pembersihan jalur ringkasan lama. Verifikasi: laporan gate `line budget` lulus.

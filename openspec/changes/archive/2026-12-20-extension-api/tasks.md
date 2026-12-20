@@ -22,9 +22,9 @@
 
 ## 4. Pasangan di mono-workspace
 
-- [ ] 4.1 Di repo `mono-workspace`: tambahkan bundle UI (`chat_panels` Artifacts dan Files, `message_parts` kartu artifact, `composer_actions` lampirkan artifact), deklarasi `contributes`, metadata capability, dan langganan `session.deleted`. Verifikasi: test repo `mono-workspace` dan E2E browser terhadap MonoHarness hasil perubahan ini.
+- [x] 4.1 Di repo `mono-workspace`: tambahkan bundle UI (`chat_panels` Artifacts dan Files, `message_parts` kartu artifact, `composer_actions` lampirkan artifact), deklarasi `contributes`, metadata capability, dan langganan `session.deleted`. Verifikasi: test repo `mono-workspace` dan E2E browser terhadap MonoHarness hasil perubahan ini.
 
 ## 5. Dokumentasi, gerbang, dan anggaran baris
 
 - [x] 5.1 Perbarui dokumentasi in-repo (panduan ekstensi, Waist-2) dan catat semua breaking change di `CHANGELOG.md`. Verifikasi: `openspec validate extension-api --strict`.
-- [ ] 5.2 Jalankan eval gate dan `bash scripts/ci-local.sh --full`; anggaran baris produksi MonoHarness turun. Verifikasi: semua gate lulus.
+- [x] 5.2 Jalankan eval gate dan `bash scripts/ci-local.sh --full`; anggaran baris produksi MonoHarness turun. Verifikasi: semua gate lulus.

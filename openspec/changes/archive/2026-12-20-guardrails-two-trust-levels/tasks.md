@@ -12,5 +12,5 @@
 ## 3. Dokumentasi, eval gate, dan anggaran baris
 
 - [x] 3.1 Catat penghapusan `Taint::Provisional`, penghapusan Cedar/symcc, dan reset data lama di `CHANGELOG.md` bagian `Breaking changes`. Verifikasi: tinjau entri `CHANGELOG.md` dan `openspec validate guardrails-two-trust-levels --strict`.
-- [ ] 3.2 Jalankan seluruh eval gate (`eval-gates-and-line-budget`: privacy, recall, speak/silent, cost, line budget) bersama `bash scripts/ci-local.sh --full`. Verifikasi: semua gate lulus dengan 0 kebocoran lintas audiens.
-- [ ] 3.3 Konfirmasi anggaran baris produksi (`line budget`) turun di crate `valve`, `core`, `gateway`, dan `reason`. Verifikasi: laporan gate `line budget` menunjukkan penurunan bersih baris produksi.
+- [x] 3.2 Jalankan seluruh eval gate (`eval-gates-and-line-budget`: privacy, recall, speak/silent, cost, line budget) bersama `bash scripts/ci-local.sh --full`. Verifikasi: semua gate lulus dengan 0 kebocoran lintas audiens.
+- [x] 3.3 Konfirmasi anggaran baris produksi (`line budget`) turun di crate `valve`, `core`, `gateway`, dan `reason`. Verifikasi: laporan gate `line budget` menunjukkan penurunan bersih baris produksi.
