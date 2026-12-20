@@ -41,6 +41,8 @@ pub struct AppState {
     pub plugin_roots: Arc<Mutex<Vec<PathBuf>>>,
     pub data_dir: PathBuf,
     pub dev_proxy: Option<String>,
+    /// Resolved runtime source for WebUI SPA static assets.
+    pub web_assets: assets::WebAssetSource,
     pub sessions: Arc<Mutex<artifacts::SessionsMeta>>,
     /// Hidden plugin UI contribution keys (`"<plugin>:<surface>:<id>"`)
     /// persisted to `web_plugin_ui.json`; applied at the contributions
@@ -110,6 +112,7 @@ impl AppState {
             plugin_roots: Arc::new(Mutex::new(plugin_ui::default_plugin_roots())),
             data_dir: data_dir.clone(),
             dev_proxy,
+            web_assets: assets::discover_asset_source(),
             sessions: Arc::new(Mutex::new(artifacts::SessionsMeta::open(&data_dir))),
             plugin_ui_hidden: Arc::new(Mutex::new(plugin_ui::load_hidden_keys(&data_dir))),
             attachments: store,

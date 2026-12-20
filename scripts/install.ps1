@@ -130,6 +130,22 @@ function Install-FromSource {
         Write-Info "Cloning https://github.com/$Repo.git into $SrcDir..."
         git clone --depth 1 "https://github.com/$Repo.git" $SrcDir
     }
+    if (Test-Path (Join-Path $SrcDir "web")) {
+        if ((Get-Command node -ErrorAction SilentlyContinue) -and (Get-Command npm -ErrorAction SilentlyContinue)) {
+            Write-Info "Building WebUI SPA (web/)..."
+            Push-Location (Join-Path $SrcDir "web")
+            try {
+                npm ci
+                if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
+                npm run build
+                if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE" }
+            } finally {
+                Pop-Location
+            }
+        } else {
+            Write-Warn "node/npm not found; WebUI will embed the placeholder page. Install Node.js and run: cd $(Join-Path $SrcDir 'web') && npm ci && npm run build"
+        }
+    }
     Write-Info "Building release binary (monoharness-cli)..."
     cargo build --release --manifest-path (Join-Path $SrcDir "Cargo.toml") -p monoharness-cli
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null

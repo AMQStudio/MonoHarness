@@ -214,6 +214,15 @@ install_from_source() {
     git clone --depth 1 "https://github.com/${REPO}.git" "$SRC_DIR"
   fi
 
+  if [[ -d "${SRC_DIR}/web" ]]; then
+    if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+      info "Building WebUI SPA (web/)..."
+      (cd "${SRC_DIR}/web" && npm ci && npm run build)
+    else
+      warn "node/npm not found; WebUI will embed the placeholder page. Install Node.js and run: cd ${SRC_DIR}/web && npm ci && npm run build"
+    fi
+  fi
+
   info "Building release binary (monoharness-cli)..."
   cargo build --release --manifest-path "${SRC_DIR}/Cargo.toml" -p monoharness-cli
   mkdir -p "$INSTALL_DIR"

@@ -163,6 +163,9 @@ pub async fn start(state: AppState, config: WebConfig) -> Result<WebServerHandle
         state.auth.boot_token()
     );
     let auth = Arc::clone(&state.auth);
+    if let Some(warning) = state.web_assets.placeholder_warning() {
+        eprintln!("{warning}");
+    }
     let app = build_app(state);
     let task = tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {
