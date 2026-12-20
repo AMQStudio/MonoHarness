@@ -1,34 +1,52 @@
-//! Canonical `EventRecord` types and versioned `MGEV` binary framing (`R-40`, `R-45`).
+//! Canonical `EventRecord` types and versioned `MGEV` MessagePack (`rmp-serde`) binary framing (`R-40`, `R-45`).
 
-mod codec_governance;
-mod codec_percept;
-mod codec_turn;
 mod types;
 
 pub use types::*;
 
-pub(crate) use codec_governance::{decode_core_config, encode_core_config};
-pub(crate) use codec_percept::{
-    decode_tagged_embeddings_bin, decode_taint, encode_tagged_embeddings_bin, encode_taint,
-};
-pub(crate) use codec_turn::{
-    decode_expect_kind, decode_opt_promise_meta, decode_opt_recurrence_spec,
-    decode_opt_sensed_effect, decode_term_reason, encode_expect_kind, encode_opt_promise_meta,
-    encode_opt_recurrence_spec, encode_opt_sensed_effect, encode_term_reason,
-};
-
 use monoharness_protocol::{
-    ActorId, AttachmentHandle, Audience, EmbeddingTag, EventId, OpaquePayload, OriginActor,
-    PlaceId, TaggedEmbedding, Taint, Time,
+    ActorId, AttachmentHandle, Audience, EventId, OpaquePayload, OriginActor, PlaceId,
+    TaggedEmbedding, Taint, Time,
 };
 
 use crate::gate::DecisionTrace;
-use codec_governance::{decode_detail_governance, encode_detail_governance};
-use codec_percept::{
-    decode_detail_percept, decode_modality, decode_numeric_features, encode_detail_percept,
-    encode_modality, encode_numeric_features, skip_numeric_features,
-};
-use codec_turn::{decode_detail_turn, encode_detail_turn};
+
+const MAGIC: &[u8; 4] = b"MGEV";
+const HEADER_LEN: usize = 6;
+/// Current `MGEV` wire format version (`[magic: 4][version: u16 LE][rmp_serde(EventRecord)]`).
+pub const EVENT_FORMAT_VERSION: u16 = 3;
+
+fn encode_msgpack<T: serde::Serialize>(value: &T, label: &str) -> Vec<u8> {
+    rmp_serde::to_vec_named(value).unwrap_or_else(|e| panic!("{label} msgpack serialization: {e}"))
+}
+
+fn decode_msgpack<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    label: &str,
+) -> Result<T, EventFormatError> {
+    let mut de = rmp_serde::Deserializer::new(std::io::Cursor::new(bytes));
+    let val = T::deserialize(&mut de)
+        .map_err(|e| EventFormatError::MalformedRecord(format!("{label} msgpack decode: {e}")))?;
+    let consumed = de.position() as usize;
+    if consumed != bytes.len() {
+        return Err(EventFormatError::MalformedRecord(format!(
+            "trailing bytes after {label} payload ({} bytes)",
+            bytes.len() - consumed
+        )));
+    }
+    Ok(val)
+}
+
+pub(crate) fn encode_msgpack_value<T: serde::Serialize>(value: &T, label: &str) -> Vec<u8> {
+    encode_msgpack(value, label)
+}
+
+pub(crate) fn decode_msgpack_value<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    label: &str,
+) -> Result<T, EventFormatError> {
+    decode_msgpack(bytes, label)
+}
 
 impl EventRecord {
     /// Constructs a new root event at the current format version (`seq` and `id` may be `0` until `Store::append`).
@@ -180,7 +198,6 @@ impl EventRecord {
         EventFormat::new(self.kind, self.format_version)
     }
 
-    /// Recomputes a `Decision` outcome strictly from the numbers stored inside this event record.
     /// Returns the recorded [`DecisionTrace`] attached to this `Decision` event, if any.
     #[must_use]
     pub fn decision_trace(&self) -> Option<&DecisionTrace> {
@@ -221,104 +238,23 @@ impl EventRecord {
         ids
     }
 
-    /// Extracts `(EventId, Vec<TaggedEmbedding>)` from raw encoded `EventRecord` bytes
-    /// without heap-allocating intermediate fields when no embeddings are present.
+    /// Extracts `(EventId, Vec<TaggedEmbedding>)` from raw encoded `EventRecord` bytes.
     pub fn extract_attached_embeddings_from_raw(
         bytes: &[u8],
     ) -> Result<Option<(EventId, Vec<TaggedEmbedding>)>, EventFormatError> {
-        let mut r = BinReader::new(bytes);
-        let magic = r.fixed::<4>()?;
-        if &magic != MAGIC {
-            return Err(EventFormatError::MalformedRecord(
-                "invalid event record magic header".to_owned(),
-            ));
-        }
-        let kind_code = r.u16()?;
-        let Some(kind) = EventKind::from_code(kind_code) else {
-            return Err(EventFormatError::MalformedRecord(format!(
-                "unknown event kind code {kind_code}"
-            )));
-        };
-        let version = r.u16()?;
-        let supported = kind.current_version();
-        let min_supported = kind.min_supported_version();
-        if version < min_supported {
-            return Err(EventFormatError::UnsupportedLegacyVersion {
-                format: EventFormat::new(kind, version),
-                min_supported,
-            });
-        }
-        if version > supported {
-            return Err(EventFormatError::UnsupportedFutureVersion {
-                format: EventFormat::new(kind, version),
-                supported_version: supported,
-            });
-        }
-        if version == 1 || kind != EventKind::Percept {
+        let rec = Self::decode_and_upcast(bytes)?;
+        if rec.kind != EventKind::Percept {
             return Ok(None);
         }
-
-        let id = EventId::new(r.u64()?);
-        r.skip(16)?; // seq (u64) + timestamp_ms (u64)
-        r.skip_bytes()?; // actor
-        r.skip_bytes()?; // place
-        let aud_len = r.u32()? as usize;
-        for _ in 0..aud_len {
-            r.skip_bytes()?;
+        let embeddings = rec.attached_embeddings();
+        if embeddings.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some((rec.id, embeddings.to_vec())))
         }
-        r.skip_bytes()?; // origin_actor
-        r.skip(1)?; // taint
-        let cause_len = r.u32()? as usize;
-        r.skip(cause_len.saturating_mul(8))?;
-        skip_numeric_features(&mut r)?;
-        r.skip_bytes()?; // payload
-        let att_len = r.u32()? as usize;
-        for _ in 0..att_len {
-            r.skip_bytes()?; // handle_id
-            r.skip(1 + 8 + 8)?; // modality_slot + byte_len + expires_at_ms
-            r.skip_bytes()?; // embed_model_ver
-        }
-        let detail_tag = r.u8()?;
-        if !matches!(detail_tag, 12 | 13 | 42) {
-            return Ok(None);
-        }
-        let addr_len = r.u32()? as usize;
-        for _ in 0..addr_len {
-            r.skip_bytes()?;
-        }
-        let named_len = r.u32()? as usize;
-        for _ in 0..named_len {
-            r.skip_bytes()?;
-        }
-        r.skip_opt(8)?; // reply_to
-        r.skip_opt_bytes()?; // correlation_id
-        let emb_len = r.u32()? as usize;
-        if emb_len == 0 {
-            return Ok(None);
-        }
-        let mut embeddings = Vec::with_capacity(emb_len.min(64));
-        for _ in 0..emb_len {
-            let embed_model_ver = r.string()?;
-            let dim_d = r.u32()?;
-            let prompt_regime_id = r.string()?;
-            let val_len = r.u32()? as usize;
-            let mut values = Vec::with_capacity(val_len.min(4096));
-            for _ in 0..val_len {
-                values.push(r.f32()?);
-            }
-            embeddings.push(TaggedEmbedding {
-                tag: EmbeddingTag {
-                    embed_model_ver,
-                    dim_d,
-                    prompt_regime_id,
-                },
-                values,
-            });
-        }
-        Ok(Some((id, embeddings)))
     }
 
-    /// Validates `format_version` and upcasts an older supported [`EventRecordV1`] in memory.
+    /// Converts an older [`EventRecordV1`] into the current in-memory representation.
     #[must_use]
     pub fn from_v1(v1: EventRecordV1) -> Self {
         Self {
@@ -340,7 +276,7 @@ impl EventRecord {
         }
     }
 
-    /// Validates this record's format version and upcasts it in memory if older than current.
+    /// Validates this record's format version against [`EVENT_FORMAT_VERSION`].
     pub fn upcast(mut self) -> Result<Self, EventFormatError> {
         let supported = self.kind.current_version();
         let min_supported = self.kind.min_supported_version();
@@ -360,521 +296,75 @@ impl EventRecord {
         Ok(self)
     }
 
-    /// Encodes this record in the current (`v2`) binary format.
+    /// Encodes this record as `[4-byte magic b"MGEV"][u16 LE version][rmp_serde(EventRecord)]`.
     #[must_use]
     pub fn encode_bytes(&self) -> Vec<u8> {
-        let mut w = BinWriter::new();
-        w.raw(MAGIC);
-        w.u16(self.kind.code());
-        w.u16(self.kind.current_version());
-
-        w.u64(self.id.as_u64());
-        w.u64(self.seq.as_u64());
-        w.u64(self.timestamp_ms.as_millis());
-        w.str(self.actor.as_str());
-        w.str(self.place.as_str());
-        w.u32(self.audience.members.len() as u32);
-        for member in &self.audience.members {
-            w.str(member.as_str());
-        }
-        w.str(self.origin_actor.actor_id().as_str());
-        w.u8(encode_taint(self.taint));
-        w.u32(self.caused_by.len() as u32);
-        for cause in &self.caused_by {
-            w.u64(cause.as_u64());
-        }
-        encode_numeric_features(&mut w, &self.numeric_features);
-        w.bytes(self.payload.as_bytes());
-        w.u32(self.attachments.len() as u32);
-        for att in &self.attachments {
-            w.str(&att.handle_id);
-            w.u8(encode_modality(att.modality_slot));
-            w.u64(att.byte_len);
-            w.u64(att.expires_at_ms.as_millis());
-            w.str(&att.embed_model_ver);
-        }
-        encode_opt_detail(&mut w, self.detail.as_ref());
-        w.finish()
+        let mut normalized;
+        let rec = if self.format_version == EVENT_FORMAT_VERSION {
+            self
+        } else {
+            normalized = self.clone();
+            normalized.format_version = EVENT_FORMAT_VERSION;
+            &normalized
+        };
+        let body = encode_msgpack(rec, "EventRecord");
+        let mut out = Vec::with_capacity(HEADER_LEN + body.len());
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&EVENT_FORMAT_VERSION.to_le_bytes());
+        out.extend_from_slice(&body);
+        out
     }
 
-    /// Encodes a legacy `v1` record into binary bytes (for backward-compatibility tests).
-    #[must_use]
-    pub fn encode_v1_bytes(v1: &EventRecordV1) -> Vec<u8> {
-        let mut w = BinWriter::new();
-        w.raw(MAGIC);
-        w.u16(v1.kind.code());
-        w.u16(1);
-        w.u64(v1.id.as_u64());
-        w.u64(v1.timestamp_ms.as_millis());
-        w.str(v1.actor.as_str());
-        w.str(v1.place.as_str());
-        w.u32(v1.audience.members.len() as u32);
-        for member in &v1.audience.members {
-            w.str(member.as_str());
-        }
-        w.str(v1.origin_actor.actor_id().as_str());
-        w.u8(encode_taint(v1.taint));
-        match v1.caused_by {
-            Some(c) => {
-                w.u8(1);
-                w.u64(c.as_u64());
-            }
-            None => w.u8(0),
-        }
-        w.bytes(v1.payload.as_bytes());
-        w.finish()
-    }
-
-    /// Encodes an arbitrary format header version (for future-version failure tests).
+    /// Encodes an arbitrary format header version (for version-mismatch failure tests).
     #[must_use]
     pub fn encode_with_version_for_test(kind: EventKind, version: u16, id: EventId) -> Vec<u8> {
-        let mut w = BinWriter::new();
-        w.raw(MAGIC);
-        w.u16(kind.code());
-        w.u16(version);
-        w.u64(id.as_u64());
-        w.finish()
+        let mut out = Vec::with_capacity(HEADER_LEN + 10);
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&version.to_le_bytes());
+        out.extend_from_slice(&kind.code().to_le_bytes());
+        out.extend_from_slice(&id.as_u64().to_le_bytes());
+        out
     }
 
-    /// Decodes raw stored bytes, rejecting unsupported newer versions and upcasting older ones in memory.
+    /// Decodes raw stored bytes using the `MGEV` MessagePack frame, rejecting bad magic,
+    /// unsupported format versions, and corrupt or trailing payloads fail-closed.
     pub fn decode_and_upcast(bytes: &[u8]) -> Result<Self, EventFormatError> {
-        let mut r = BinReader::new(bytes);
-        let magic = r.fixed::<4>()?;
-        if &magic != MAGIC {
+        if bytes.len() < HEADER_LEN {
+            return Err(EventFormatError::MalformedRecord(
+                "truncated event record header".to_owned(),
+            ));
+        }
+        if &bytes[..4] != MAGIC {
             return Err(EventFormatError::MalformedRecord(
                 "invalid event record magic header".to_owned(),
             ));
         }
-        let kind_code = r.u16()?;
-        let kind = EventKind::from_code(kind_code).ok_or_else(|| {
-            EventFormatError::MalformedRecord(format!("unknown event kind code {kind_code}"))
-        })?;
-        let version = r.u16()?;
-        let format = EventFormat::new(kind, version);
-        let supported = kind.current_version();
-        let min_supported = kind.min_supported_version();
-
-        if version < min_supported {
+        let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+        if version < EVENT_FORMAT_VERSION {
             return Err(EventFormatError::UnsupportedLegacyVersion {
-                format,
-                min_supported,
+                format: EventFormat::new(EventKind::Percept, version),
+                min_supported: EVENT_FORMAT_VERSION,
             });
         }
-        if version > supported {
+        if version > EVENT_FORMAT_VERSION {
             return Err(EventFormatError::UnsupportedFutureVersion {
-                format,
-                supported_version: supported,
+                format: EventFormat::new(EventKind::Percept, version),
+                supported_version: EVENT_FORMAT_VERSION,
             });
         }
-
-        if version == 1 {
-            let id = EventId::new(r.u64()?);
-            let timestamp_ms = Time::from_millis(r.u64()?);
-            let actor = ActorId::new(r.string()?);
-            let place = PlaceId::new(r.string()?);
-            let aud_len = r.u32()? as usize;
-            let mut members = Vec::with_capacity(aud_len.min(1024));
-            for _ in 0..aud_len {
-                members.push(ActorId::new(r.string()?));
-            }
-            let audience = Audience::new(members);
-            let origin_actor = OriginActor::new(ActorId::new(r.string()?));
-            let taint = decode_taint(r.u8()?)?;
-            let caused_by = match r.u8()? {
-                0 => None,
-                1 => Some(EventId::new(r.u64()?)),
-                tag => {
-                    return Err(EventFormatError::MalformedRecord(format!(
-                        "invalid v1 caused_by tag {tag}"
-                    )));
-                }
-            };
-            let payload = OpaquePayload::from_bytes(r.bytes()?);
-            return Ok(Self::from_v1(EventRecordV1 {
-                id,
-                kind,
-                format_version: 1,
-                timestamp_ms,
-                actor,
-                place,
-                audience,
-                origin_actor,
-                taint,
-                caused_by,
-                payload,
-            }));
-        }
-
-        // Version 2
-        let id = EventId::new(r.u64()?);
-        let seq = LogSeq::new(r.u64()?);
-        let timestamp_ms = Time::from_millis(r.u64()?);
-        let actor = ActorId::new(r.string()?);
-        let place = PlaceId::new(r.string()?);
-        let aud_len = r.u32()? as usize;
-        let mut members = Vec::with_capacity(aud_len.min(1024));
-        for _ in 0..aud_len {
-            members.push(ActorId::new(r.string()?));
-        }
-        let audience = Audience::new(members);
-        let origin_actor = OriginActor::new(ActorId::new(r.string()?));
-        let taint = decode_taint(r.u8()?)?;
-        let cause_len = r.u32()? as usize;
-        let mut caused_by = Vec::with_capacity(cause_len.min(1024));
-        for _ in 0..cause_len {
-            caused_by.push(EventId::new(r.u64()?));
-        }
-        let numeric_features = decode_numeric_features(&mut r)?;
-        let payload = OpaquePayload::from_bytes(r.bytes()?);
-        let att_len = r.u32()? as usize;
-        let mut attachments = Vec::with_capacity(att_len.min(256));
-        for _ in 0..att_len {
-            let handle_id = r.string()?;
-            let modality_slot = decode_modality(r.u8()?)?;
-            let byte_len = r.u64()?;
-            let expires_at_ms = Time::from_millis(r.u64()?);
-            let embed_model_ver = r.string()?;
-            attachments.push(AttachmentHandle {
-                handle_id,
-                modality_slot,
-                byte_len,
-                expires_at_ms,
-                embed_model_ver,
-                filename: None,
-            });
-        }
-        let detail = decode_opt_detail(&mut r)?;
-
-        Ok(Self {
-            id,
-            seq,
-            kind,
-            format_version: supported,
-            timestamp_ms,
-            actor,
-            place,
-            audience,
-            origin_actor,
-            taint,
-            caused_by,
-            numeric_features,
-            payload,
-            attachments,
-            detail,
-        })
-    }
-}
-
-const MAGIC: &[u8; 4] = b"MGEV";
-
-fn encode_opt_detail(w: &mut BinWriter, detail: Option<&EventDetail>) {
-    let Some(detail) = detail else {
-        w.u8(0);
-        return;
-    };
-    if encode_detail_percept(w, detail)
-        || encode_detail_turn(w, detail)
-        || encode_detail_governance(w, detail)
-    {
-        return;
-    }
-    unreachable!("all EventDetail variants are handled by domain codecs");
-}
-
-fn decode_opt_detail(r: &mut BinReader<'_>) -> Result<Option<EventDetail>, EventFormatError> {
-    let tag = r.u8()?;
-    if tag == 0 {
-        return Ok(None);
-    }
-    if let Some(d) = decode_detail_percept(tag, r)? {
-        return Ok(Some(d));
-    }
-    if let Some(d) = decode_detail_turn(tag, r)? {
-        return Ok(Some(d));
-    }
-    if let Some(d) = decode_detail_governance(tag, r)? {
-        return Ok(Some(d));
-    }
-    Err(EventFormatError::MalformedRecord(format!(
-        "unknown EventDetail tag {tag}"
-    )))
-}
-
-pub(crate) struct BinWriter {
-    buf: Vec<u8>,
-}
-
-impl BinWriter {
-    pub(crate) fn new() -> Self {
-        Self {
-            buf: Vec::with_capacity(128),
-        }
-    }
-
-    pub(crate) fn raw(&mut self, bytes: &[u8]) {
-        self.buf.extend_from_slice(bytes);
-    }
-
-    pub(crate) fn u8(&mut self, v: u8) {
-        self.buf.push(v);
-    }
-
-    pub(crate) fn u16(&mut self, v: u16) {
-        self.buf.extend_from_slice(&v.to_le_bytes());
-    }
-
-    pub(crate) fn u32(&mut self, v: u32) {
-        self.buf.extend_from_slice(&v.to_le_bytes());
-    }
-
-    pub(crate) fn u64(&mut self, v: u64) {
-        self.buf.extend_from_slice(&v.to_le_bytes());
-    }
-
-    pub(crate) fn i64(&mut self, v: i64) {
-        self.buf.extend_from_slice(&v.to_le_bytes());
-    }
-
-    pub(crate) fn f32(&mut self, v: f32) {
-        self.buf.extend_from_slice(&v.to_bits().to_le_bytes());
-    }
-
-    pub(crate) fn f64(&mut self, v: f64) {
-        self.buf.extend_from_slice(&v.to_bits().to_le_bytes());
-    }
-
-    pub(crate) fn bytes(&mut self, b: &[u8]) {
-        self.u32(u32::try_from(b.len()).unwrap_or(u32::MAX));
-        self.buf.extend_from_slice(b);
-    }
-
-    pub(crate) fn str(&mut self, s: &str) {
-        self.bytes(s.as_bytes());
-    }
-
-    pub(crate) fn opt_str(&mut self, s: Option<&str>) {
-        match s {
-            Some(val) => {
-                self.u8(1);
-                self.str(val);
-            }
-            None => self.u8(0),
-        }
-    }
-
-    pub(crate) fn opt_u64(&mut self, v: Option<u64>) {
-        match v {
-            Some(val) => {
-                self.u8(1);
-                self.u64(val);
-            }
-            None => self.u8(0),
-        }
-    }
-
-    pub(crate) fn opt_f32(&mut self, v: Option<f32>) {
-        match v {
-            Some(val) => {
-                self.u8(1);
-                self.f32(val);
-            }
-            None => self.u8(0),
-        }
-    }
-
-    pub(crate) fn opt_f64(&mut self, v: Option<f64>) {
-        match v {
-            Some(val) => {
-                self.u8(1);
-                self.f64(val);
-            }
-            None => self.u8(0),
-        }
-    }
-
-    pub(crate) fn opt_bool(&mut self, v: Option<bool>) {
-        match v {
-            Some(true) => self.u8(2),
-            Some(false) => self.u8(1),
-            None => self.u8(0),
-        }
-    }
-
-    pub(crate) fn finish(self) -> Vec<u8> {
-        self.buf
-    }
-}
-
-pub(crate) struct BinReader<'a> {
-    buf: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> BinReader<'a> {
-    pub(crate) fn new(buf: &'a [u8]) -> Self {
-        Self { buf, pos: 0 }
-    }
-
-    pub(crate) const fn remaining(&self) -> usize {
-        self.buf.len().saturating_sub(self.pos)
-    }
-
-    pub(crate) fn skip(&mut self, n: usize) -> Result<(), EventFormatError> {
-        let Some(end) = self.pos.checked_add(n) else {
-            return Err(EventFormatError::MalformedRecord(
-                "length overflow".to_owned(),
-            ));
-        };
-        if end > self.buf.len() {
-            return Err(EventFormatError::MalformedRecord(
-                "unexpected EOF".to_owned(),
-            ));
-        }
-        self.pos = end;
-        Ok(())
-    }
-
-    pub(crate) fn skip_bytes(&mut self) -> Result<(), EventFormatError> {
-        let len = self.u32()? as usize;
-        self.skip(len)
-    }
-
-    pub(crate) fn skip_opt(&mut self, n: usize) -> Result<(), EventFormatError> {
-        match self.u8()? {
-            0 => Ok(()),
-            1 => self.skip(n),
-            tag => Err(EventFormatError::MalformedRecord(format!(
-                "invalid opt tag {tag}"
-            ))),
-        }
-    }
-
-    pub(crate) fn skip_opt_bytes(&mut self) -> Result<(), EventFormatError> {
-        match self.u8()? {
-            0 => Ok(()),
-            1 => self.skip_bytes(),
-            tag => Err(EventFormatError::MalformedRecord(format!(
-                "invalid opt bytes tag {tag}"
-            ))),
-        }
-    }
-
-    pub(crate) fn fixed<const N: usize>(&mut self) -> Result<[u8; N], EventFormatError> {
-        if self.pos + N > self.buf.len() {
-            return Err(EventFormatError::MalformedRecord(
-                "unexpected EOF".to_owned(),
-            ));
-        }
-        let mut out = [0u8; N];
-        out.copy_from_slice(&self.buf[self.pos..self.pos + N]);
-        self.pos += N;
-        Ok(out)
-    }
-
-    pub(crate) fn u8(&mut self) -> Result<u8, EventFormatError> {
-        Ok(self.fixed::<1>()?[0])
-    }
-
-    pub(crate) fn u16(&mut self) -> Result<u16, EventFormatError> {
-        Ok(u16::from_le_bytes(self.fixed::<2>()?))
-    }
-
-    pub(crate) fn u32(&mut self) -> Result<u32, EventFormatError> {
-        Ok(u32::from_le_bytes(self.fixed::<4>()?))
-    }
-
-    pub(crate) fn u64(&mut self) -> Result<u64, EventFormatError> {
-        Ok(u64::from_le_bytes(self.fixed::<8>()?))
-    }
-
-    pub(crate) fn i64(&mut self) -> Result<i64, EventFormatError> {
-        Ok(i64::from_le_bytes(self.fixed::<8>()?))
-    }
-
-    pub(crate) fn f32(&mut self) -> Result<f32, EventFormatError> {
-        Ok(f32::from_bits(self.u32()?))
-    }
-
-    pub(crate) fn f64(&mut self) -> Result<f64, EventFormatError> {
-        Ok(f64::from_bits(self.u64()?))
-    }
-
-    pub(crate) fn bytes(&mut self) -> Result<Vec<u8>, EventFormatError> {
-        let len = self.u32()? as usize;
-        if self.pos + len > self.buf.len() {
-            return Err(EventFormatError::MalformedRecord(
-                "length exceeds buffer".to_owned(),
-            ));
-        }
-        let slice = self.buf[self.pos..self.pos + len].to_vec();
-        self.pos += len;
-        Ok(slice)
-    }
-
-    pub(crate) fn string(&mut self) -> Result<String, EventFormatError> {
-        let raw = self.bytes()?;
-        String::from_utf8(raw)
-            .map_err(|e| EventFormatError::MalformedRecord(format!("invalid UTF-8: {e}")))
-    }
-
-    pub(crate) fn opt_string(&mut self) -> Result<Option<String>, EventFormatError> {
-        match self.u8()? {
-            0 => Ok(None),
-            1 => Ok(Some(self.string()?)),
-            tag => Err(EventFormatError::MalformedRecord(format!(
-                "invalid opt string tag {tag}"
-            ))),
-        }
-    }
-
-    pub(crate) fn opt_u64(&mut self) -> Result<Option<u64>, EventFormatError> {
-        match self.u8()? {
-            0 => Ok(None),
-            1 => Ok(Some(self.u64()?)),
-            tag => Err(EventFormatError::MalformedRecord(format!(
-                "invalid opt u64 tag {tag}"
-            ))),
-        }
-    }
-
-    pub(crate) fn opt_f32(&mut self) -> Result<Option<f32>, EventFormatError> {
-        match self.u8()? {
-            0 => Ok(None),
-            1 => Ok(Some(self.f32()?)),
-            tag => Err(EventFormatError::MalformedRecord(format!(
-                "invalid opt f32 tag {tag}"
-            ))),
-        }
-    }
-
-    pub(crate) fn opt_f64(&mut self) -> Result<Option<f64>, EventFormatError> {
-        match self.u8()? {
-            0 => Ok(None),
-            1 => Ok(Some(self.f64()?)),
-            tag => Err(EventFormatError::MalformedRecord(format!(
-                "invalid opt f64 tag {tag}"
-            ))),
-        }
-    }
-
-    pub(crate) fn opt_bool(&mut self) -> Result<Option<bool>, EventFormatError> {
-        match self.u8()? {
-            0 => Ok(None),
-            1 => Ok(Some(false)),
-            2 => Ok(Some(true)),
-            tag => Err(EventFormatError::MalformedRecord(format!(
-                "invalid opt bool tag {tag}"
-            ))),
-        }
+        let rec: Self = decode_msgpack(&bytes[HEADER_LEN..], "event record")?;
+        rec.upcast()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        DecisionOutcome, EventDetail, EventFormatError, EventKind, EventRecord, EventRecordV1,
-        ExpectationLifecycleState, LogSeq, NumericFeatures,
+        DecisionOutcome, EVENT_FORMAT_VERSION, EventDetail, EventFormatError, EventKind,
+        EventRecord, ExpectationLifecycleState, LogSeq, NumericFeatures, decode_msgpack,
+        encode_msgpack,
     };
+    use crate::config::CoreConfig;
     use monoharness_protocol::{
         ActionId, ActorId, AttachmentHandle, Audience, CapabilityId, EmbeddingTag, EventId, FModal,
         HAct, ModalitySlot, OpaquePayload, OrientScore, OriginActor, PlaceId, TaggedEmbedding,
@@ -959,51 +449,68 @@ mod tests {
             rec.id = EventId::new(i as u64 + 1);
             rec.seq = LogSeq::new(i as u64 + 1);
             let bytes = rec.encode_bytes();
-            let decoded = EventRecord::decode_and_upcast(&bytes).expect("decode v2");
+            let decoded = EventRecord::decode_and_upcast(&bytes).expect("decode current");
             assert_eq!(decoded, rec);
         }
     }
 
     #[test]
-    fn v1_upcasts_in_memory_and_future_version_names_format_and_versions() {
-        let v1 = EventRecordV1 {
-            id: EventId::new(7),
-            kind: EventKind::Percept,
-            format_version: 1,
-            timestamp_ms: Time::from_millis(42_000),
-            actor: ActorId::new("per_bob"),
-            place: PlaceId::new("cli:0"),
-            audience: Audience::new([ActorId::new("per_bob")]),
-            origin_actor: OriginActor::new(ActorId::new("per_bob")),
-            taint: Taint::Provisional,
-            caused_by: Some(EventId::new(3)),
-            payload: OpaquePayload::from_bytes(b"legacy".as_slice()),
-        };
-        let raw_v1 = EventRecord::encode_v1_bytes(&v1);
-        let raw_v1_copy = raw_v1.clone();
-        let upcasted = EventRecord::decode_and_upcast(&raw_v1).expect("upcast v1");
-        assert_eq!(raw_v1, raw_v1_copy);
-        assert_eq!(
-            upcasted.format_version,
-            EventKind::Percept.current_version()
-        );
-        assert_eq!(upcasted.caused_by, vec![EventId::new(3)]);
-        assert_eq!(upcasted.origin_actor, v1.origin_actor);
+    fn legacy_and_future_versions_and_corrupt_frames_fail_closed() {
+        let legacy =
+            EventRecord::encode_with_version_for_test(EventKind::Percept, 2, EventId::new(7));
+        let err = EventRecord::decode_and_upcast(&legacy).expect_err("must reject legacy version");
+        assert!(matches!(
+            err,
+            EventFormatError::UnsupportedLegacyVersion {
+                min_supported,
+                ..
+            } if min_supported == EVENT_FORMAT_VERSION
+        ));
 
         let future =
             EventRecord::encode_with_version_for_test(EventKind::Receipt, 99, EventId::new(8));
         let err = EventRecord::decode_and_upcast(&future).expect_err("must reject future version");
         assert!(matches!(
             err,
-            EventFormatError::UnsupportedFutureVersion { .. }
+            EventFormatError::UnsupportedFutureVersion {
+                supported_version,
+                ..
+            } if supported_version == EVENT_FORMAT_VERSION
         ));
         let msg = err.to_string();
-        assert!(msg.contains("receipt"), "missing format name: {msg}");
         assert!(msg.contains("99"), "missing stored version: {msg}");
         assert!(
-            msg.contains(&EventKind::Receipt.current_version().to_string()),
+            msg.contains(&EVENT_FORMAT_VERSION.to_string()),
             "missing supported version: {msg}"
         );
+
+        assert!(matches!(
+            EventRecord::decode_and_upcast(b"MGE"),
+            Err(EventFormatError::MalformedRecord(_))
+        ));
+        assert!(matches!(
+            EventRecord::decode_and_upcast(b"XXXX\x03\x00"),
+            Err(EventFormatError::MalformedRecord(_))
+        ));
+        let mut valid = EventRecord::new_root(
+            EventKind::Tick,
+            Time::from_millis(1),
+            ActorId::new("core"),
+            PlaceId::new("sys"),
+            Audience::new([ActorId::new("core")]),
+            OriginActor::new(ActorId::new("core")),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::default(),
+            Vec::new(),
+            None,
+        )
+        .encode_bytes();
+        valid.push(0xFF);
+        assert!(matches!(
+            EventRecord::decode_and_upcast(&valid),
+            Err(EventFormatError::MalformedRecord(_))
+        ));
     }
 
     #[test]
@@ -1041,7 +548,6 @@ mod tests {
         assert_eq!(thought.taint, Taint::Provisional);
         assert_eq!(thought.caused_by, vec![EventId::new(1)]);
 
-        // Attempting to pass Trusted extra_taint cannot raise Provisional back to Trusted.
         let action = EventRecord::derived_from(
             &thought,
             EventKind::Action,
@@ -1064,7 +570,6 @@ mod tests {
         assert_eq!(action.taint, Taint::Provisional);
         assert_eq!(action.caused_by, vec![EventId::new(2), EventId::new(1)]);
 
-        // Check special event details round-trip cleanly.
         let details = [
             EventDetail::Decision {
                 target_event_id: EventId::new(1),
@@ -1122,10 +627,10 @@ mod tests {
                 reason: "erasure".to_owned(),
             },
             EventDetail::ConfigLoaded {
-                config: Box::new(crate::config::CoreConfig {
+                config: Box::new(CoreConfig {
                     seed: 42,
                     self_guide_enabled: true,
-                    ..crate::config::CoreConfig::default()
+                    ..CoreConfig::default()
                 }),
                 config_blake3: [0xAB; 32],
             },
@@ -1151,41 +656,12 @@ mod tests {
     }
 
     #[test]
-    fn config_loaded_v1_upcasts_and_rejects_future_version() {
-        let v1 = EventRecordV1 {
-            id: EventId::new(9),
-            kind: EventKind::ConfigLoaded,
-            format_version: 1,
-            timestamp_ms: Time::from_millis(1_000),
-            actor: ActorId::new("core"),
-            place: PlaceId::new("core:config"),
-            audience: Audience::new([ActorId::new("core")]),
-            origin_actor: OriginActor::new(ActorId::new("core")),
-            taint: Taint::Trusted,
-            caused_by: None,
-            payload: OpaquePayload::default(),
-        };
-        let raw_v1 = EventRecord::encode_v1_bytes(&v1);
-        let upcasted = EventRecord::decode_and_upcast(&raw_v1).expect("upcast config_loaded v1");
-        assert_eq!(upcasted.kind, EventKind::ConfigLoaded);
-        assert_eq!(
-            upcasted.format_version,
-            EventKind::ConfigLoaded.current_version()
-        );
-
-        let future = EventRecord::encode_with_version_for_test(
-            EventKind::ConfigLoaded,
-            99,
-            EventId::new(10),
-        );
-        let err = EventRecord::decode_and_upcast(&future)
-            .expect_err("must reject future config_loaded version");
-        assert!(matches!(
-            err,
-            EventFormatError::UnsupportedFutureVersion { .. }
-        ));
-        let msg = err.to_string();
-        assert!(msg.contains("config_loaded"), "msg={msg}");
-        assert!(msg.contains("99"), "msg={msg}");
+    fn default_core_config_roundtrip_preserves_unlimited_budget() {
+        let cfg = CoreConfig::default();
+        let bytes = encode_msgpack(&cfg, "CoreConfig");
+        let decoded: CoreConfig =
+            decode_msgpack(&bytes, "CoreConfig").expect("decode default config");
+        assert_eq!(decoded, cfg);
+        assert_eq!(decoded.max_context_bytes, usize::MAX);
     }
 }

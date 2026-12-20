@@ -53,25 +53,6 @@ pub enum SimAttemptOutcome {
     Rejected,
 }
 
-impl SimAttemptOutcome {
-    pub(crate) const fn code(self) -> u8 {
-        match self {
-            Self::Succeeded => 1,
-            Self::Failed => 2,
-            Self::Rejected => 3,
-        }
-    }
-
-    pub(crate) const fn from_code(code: u8) -> Option<Self> {
-        match code {
-            1 => Some(Self::Succeeded),
-            2 => Some(Self::Failed),
-            3 => Some(Self::Rejected),
-            _ => None,
-        }
-    }
-}
-
 /// Individual attempt (proven fix or negative carry-over warning) within a [`SimProblemEntry`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SimAttemptRecord {

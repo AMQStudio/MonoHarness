@@ -262,3 +262,135 @@ fn find_latest_config_up_to<S: Store>(store: &S, max_seq: LogSeq) -> Result<Core
     }
     Ok(found.unwrap_or_default())
 }
+
+#[cfg(test)]
+mod tests {
+    use monoharness_protocol::{
+        ActorId, Audience, EventId, OpaquePayload, OriginActor, PlaceId, Taint, Time,
+    };
+
+    use super::*;
+    use crate::event::{EventRecord, NumericFeatures};
+    use crate::mem_store::MemStore;
+
+    fn populate_store(store: &mut MemStore) -> Vec<LogSeq> {
+        let cfg = CoreConfig::default();
+        let cfg_rec = EventRecord::new_root(
+            EventKind::ConfigLoaded,
+            Time::from_millis(10),
+            ActorId::new("core"),
+            PlaceId::new("core:config"),
+            Audience::new([ActorId::new("core")]),
+            OriginActor::new(ActorId::new("core")),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::default(),
+            Vec::new(),
+            Some(EventDetail::ConfigLoaded {
+                config_blake3: [0x11; 32],
+                config: Box::new(cfg),
+            }),
+        );
+        let cfg_id = store.append(cfg_rec).expect("append config");
+        let mut seqs = vec![store.get(cfg_id).expect("get").expect("present").seq];
+
+        for i in 0..3u64 {
+            let rec = EventRecord::new_root(
+                EventKind::Percept,
+                Time::from_millis(100 + i * 10),
+                ActorId::new("owner"),
+                PlaceId::new("cli:0"),
+                Audience::new([ActorId::new("owner"), ActorId::new("soul")]),
+                OriginActor::new(ActorId::new("owner")),
+                Taint::Trusted,
+                NumericFeatures::default(),
+                OpaquePayload::from_bytes(format!("msg-{i}").into_bytes()),
+                Vec::new(),
+                None,
+            );
+            let id = store.append(rec).expect("append percept");
+            seqs.push(store.get(id).expect("get").expect("present").seq);
+        }
+        seqs
+    }
+
+    #[test]
+    fn replay_produces_byte_identical_snapshots_across_runs_and_checkpoints() {
+        let mut store_a = MemStore::new();
+        let mut store_b = MemStore::new();
+        let seqs_a = populate_store(&mut store_a);
+        let _seqs_b = populate_store(&mut store_b);
+
+        let rep_a = replay_log(&store_a, ReplayMode::Pinned).expect("replay a");
+        let rep_b = replay_log(&store_b, ReplayMode::Pinned).expect("replay b");
+        assert!(rep_a.is_exact());
+        assert!(rep_b.is_exact());
+
+        let snap_a = rep_a.state.encode_snapshot();
+        let snap_b = rep_b.state.encode_snapshot();
+        assert_eq!(snap_a, snap_b, "snapshot bytes must match across runs");
+        assert_eq!(blake3::hash(&snap_a), blake3::hash(&snap_b));
+
+        // Build checkpoint from prefix and replay tail.
+        let mut prefix_store = MemStore::new();
+        let prefix_seqs = populate_store(&mut prefix_store);
+        let mid_cursor = prefix_seqs[1];
+        let mut mid_state = CoreState::new();
+        for seq in &prefix_seqs[..=1] {
+            let rec = prefix_store
+                .read_after_seq(Some(LogSeq::new(seq.as_u64().saturating_sub(1))), 1)
+                .expect("read")
+                .into_iter()
+                .next()
+                .expect("rec");
+            mid_state.apply_event(&rec);
+        }
+        let mid_bytes = mid_state.encode_snapshot();
+        let ckpt = SnapshotCheckpoint {
+            snapshot_id: "snap-mid".to_owned(),
+            cursor: mid_cursor,
+            epoch: 0,
+            blake3: blake3::hash(&mid_bytes),
+            bytes: mid_bytes.clone(),
+        };
+        let rep_ckpt =
+            replay_from_checkpoint(&prefix_store, Some(&ckpt), ReplayMode::Pinned).expect("ckpt");
+        let snap_ckpt = rep_ckpt.state.encode_snapshot();
+        assert_eq!(snap_ckpt, snap_a);
+        assert_eq!(blake3::hash(&snap_ckpt), blake3::hash(&snap_a));
+        assert_eq!(seqs_a.len(), prefix_seqs.len());
+
+        // Corrupt checkpoint payload fails closed with SnapshotChecksumMismatch.
+        let mut bad_bytes = mid_bytes;
+        let last = bad_bytes.len() - 1;
+        bad_bytes[last] ^= 0x01;
+        let bad_ckpt = SnapshotCheckpoint {
+            snapshot_id: "snap-bad".to_owned(),
+            cursor: mid_cursor,
+            epoch: 0,
+            blake3: ckpt.blake3,
+            bytes: bad_bytes,
+        };
+        let err = replay_from_checkpoint(&prefix_store, Some(&bad_ckpt), ReplayMode::Pinned)
+            .expect_err("corrupt checkpoint must fail closed");
+        assert!(matches!(err, CoreError::SnapshotChecksumMismatch { .. }));
+    }
+
+    #[test]
+    fn replay_rejects_corrupt_snapshot_frame_even_with_matching_outer_checksum() {
+        let store = MemStore::new();
+        let mut bytes = CoreState::new().encode_snapshot();
+        bytes[0] ^= 0xFF; // break MGSN magic
+        let ckpt = SnapshotCheckpoint {
+            snapshot_id: "snap-bad-magic".to_owned(),
+            cursor: LogSeq::ZERO,
+            epoch: 0,
+            blake3: blake3::hash(&bytes),
+            bytes,
+        };
+        let err = replay_from_checkpoint(&store, Some(&ckpt), ReplayMode::Pinned)
+            .expect_err("bad magic must fail closed");
+        assert!(matches!(err, CoreError::EventFormat(_)));
+        let _ = EventId::new(0);
+    }
+}

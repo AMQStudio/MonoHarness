@@ -47,7 +47,9 @@ fn monoharness_core_depends_only_on_protocol_and_serde() {
         .as_array()
         .expect("monoharness-core.dependencies must be an array");
 
-    let allowed: BTreeSet<&str> = ["monoharness-protocol", "serde"].into_iter().collect();
+    let allowed: BTreeSet<&str> = ["monoharness-protocol", "rmp-serde", "serde"]
+        .into_iter()
+        .collect();
     let mut forbidden = Vec::new();
     let mut observed = BTreeSet::new();
 

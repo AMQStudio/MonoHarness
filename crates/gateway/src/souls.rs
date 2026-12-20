@@ -2173,7 +2173,9 @@ impl SoulRegistry {
             created_at_ms: now_ms,
             updated_at_ms: now_ms,
         };
-        let rec = JournalRecord::TaskSubmitted { task: Box::new(task.clone()) };
+        let rec = JournalRecord::TaskSubmitted {
+            task: Box::new(task.clone()),
+        };
         self.append(&rec)?;
         self.apply(rec);
         Ok((task, true))

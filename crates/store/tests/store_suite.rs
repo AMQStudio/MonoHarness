@@ -4,9 +4,9 @@ use std::fs;
 use std::io::Write;
 
 use monoharness_core::{
-    ActivationTrace, Core, CoreConfig, CoreError, EventFormatError, EventKind, EventRecord,
-    EventRecordV1, Input, LogSeq, NoopDoors, NumericFeatures, RecallQuery, ReplayMode, Store,
-    StoreError, decay_exponent, replay_from_checkpoint,
+    ActivationTrace, Core, CoreConfig, CoreError, EventFormatError, EventKind, EventRecord, Input,
+    LogSeq, NoopDoors, NumericFeatures, RecallQuery, ReplayMode, Store, StoreError, decay_exponent,
+    replay_from_checkpoint,
 };
 use monoharness_protocol::{
     ActorId, AttachmentHandle, Audience, EmbeddingTag, EventId, ModalitySlot, OpaquePayload,
@@ -171,42 +171,32 @@ fn format_version_upcast_does_not_rewrite_stored_bytes_and_rejects_future_versio
     let dir = TempDir::new().unwrap();
     let mut store = SegmentedStore::open(StoreConfig::new(dir.path())).unwrap();
 
-    let v1 = EventRecordV1 {
-        id: EventId::new(10),
-        kind: EventKind::Percept,
-        format_version: 1,
-        timestamp_ms: Time::from_millis(500),
-        actor: ActorId::new("bob"),
-        place: PlaceId::new("chat"),
-        audience: Audience::new([ActorId::new("bob"), ActorId::new("soul")]),
-        origin_actor: OriginActor::new(ActorId::new("bob")),
-        taint: Taint::Provisional,
-        caused_by: None,
-        payload: OpaquePayload::from_bytes(b"legacy v1 payload"),
-    };
-    let raw_v1 = EventRecord::encode_v1_bytes(&v1);
+    let raw_legacy =
+        EventRecord::encode_with_version_for_test(EventKind::Percept, 1, EventId::new(10));
     let seq1 = store
         .insert_raw_record_bytes(
-            v1.id,
-            v1.kind,
+            EventId::new(10),
+            EventKind::Percept,
             1,
-            v1.timestamp_ms,
-            &v1.actor,
-            &v1.place,
-            &v1.audience,
-            &v1.origin_actor,
-            v1.taint,
-            raw_v1.clone(),
+            Time::from_millis(500),
+            &ActorId::new("bob"),
+            &PlaceId::new("chat"),
+            &Audience::new([ActorId::new("bob"), ActorId::new("soul")]),
+            &OriginActor::new(ActorId::new("bob")),
+            Taint::Provisional,
+            raw_legacy.clone(),
         )
         .unwrap();
 
-    let loaded = store.get(EventId::new(10)).unwrap().unwrap();
-    assert_eq!(loaded.format_version, EventKind::Percept.current_version());
-    assert_eq!(loaded.payload.as_bytes(), b"legacy v1 payload");
+    let legacy_err = store.get(EventId::new(10)).unwrap_err();
+    assert!(matches!(
+        legacy_err,
+        StoreError::EventFormat(EventFormatError::UnsupportedLegacyVersion { .. })
+    ));
     assert_eq!(
         store.raw_bytes_at(seq1).unwrap().as_deref(),
-        Some(raw_v1.as_slice()),
-        "store must never rewrite stored bytes on upcast"
+        Some(raw_legacy.as_slice()),
+        "store must never rewrite stored bytes on rejected version"
     );
 
     // Future version must fail loudly naming format and both versions.

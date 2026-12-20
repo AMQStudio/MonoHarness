@@ -9,15 +9,15 @@
    - Pengujian terkait: pengujian unit `core::state::snapshot`, `core::event::codec_governance`, `core::tests::it::gate_recall_c3`, `store::tests::store_suite`.
 
 2. **Pilihan format biner**:
-   - Workspace `Cargo.toml` sudah menyertakan `postcard` (`1.1`, fitur `use-std`).
-   - `postcard` kompak, cepat, bebas alokasi berlebih, deterministik untuk struktur terurut, dan tidak membutuhkan skema eksternal.
+   - Awalnya direncanakan memakai `postcard`, namun tipe yang sudah ada (`EventDetail` dengan `#[serde(tag = "detail_kind")]`, `SimModelCondition` dengan `#[serde(tag = "kind", content = "model")]`, serta field `#[serde(skip_serializing_if = ...)]` pada `EventDetail`, `WorkingMemoryState`, `AttachmentHandle`, dll.) bergantung pada format *self-describing* (`deserialize_any`) dan juga diekspos sebagai JSON ke Web/API.
+   - `rmp-serde` (MessagePack, `to_vec_named` / struct-as-map) dipilih sebagai dependensi workspace khusus `core` karena bersifat *self-describing*, kompak, cepat, deterministik untuk struktur terurut (`BTreeMap`/`BTreeSet`), dan menjaga seluruh atribut `serde` serta bentuk JSON yang ada tetap utuh. `store` tetap memakai `postcard` untuk kebutuhannya sendiri.
 
 ## Desain Target
 
 ### 1. Pembingkaian biner seragam
-- **Event**: `[4-byte magic] [u16 format_version] [postcard(EventRecord)]`.
-- **Snapshot**: `[4-byte magic] [u16 format_version] [32-byte blake3 checksum] [postcard(CoreState)]`.
-- Jika magic tidak cocok, versi tidak cocok, checksum gagal, atau `postcard::from_bytes` gagal, decoder mengembalikan `EventFormatError::MalformedRecord` atau galat versi secara fail-closed.
+- **Event**: `[4-byte magic] [u16 format_version] [rmp_serde(EventRecord)]`.
+- **Snapshot**: `[4-byte magic] [u16 format_version] [32-byte blake3 checksum] [rmp_serde(CoreState)]`.
+- Jika magic tidak cocok, versi tidak cocok, checksum gagal, decode `rmp_serde` gagal, atau terdapat trailing bytes, decoder mengembalikan `EventFormatError::MalformedRecord` atau galat versi secara fail-closed.
 
 ### 2. Jaminan determinisme & stabilitas byte
 - Audit seluruh field `EventRecord`, `EventDetail`, `CoreState`, dan seluruh buku turunannya (`ExpectationBook`, `EpisodeBook`, `SkillBook`, `WorkingMemoryState`, `BeliefBook`, `PerceptionLedger`) untuk memastikan tidak ada `HashMap` atau `HashSet` yang ikut diserialisasi — hanya `BTreeMap`, `BTreeSet`, `Vec`, dan tipe skalar.

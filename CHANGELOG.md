@@ -50,6 +50,24 @@ Commitment single book (`commitment-single-book`):
 - Delegations (`gateway::owner::delegations`) and background lab jobs (`gateway::governance::jobs`)
   now open and settle `ExpectKind::Wait` / `ExpectKind::Goal` records in `ExpectationBook`.
 
+Serde state codecs (`serde-state-codecs`):
+
+- Replaced all hand-written binary codecs in `monoharness-core` (`BinWriter`, `BinReader`,
+  `event::codec_{percept,turn,governance}`, `state::snapshot::{core,books,tail}`, and manual
+  encode/decode helpers in `expectations` and `working_memory`) with `#[derive(Serialize, Deserialize)]`
+  and MessagePack (`rmp-serde::to_vec_named` / struct-as-map), preserving all existing `serde`
+  attributes (`#[serde(tag = ...)]`, `skip_serializing_if`) and the JSON wire shape used by the
+  web API.
+- Event records (`MGEV`) now use version `3` with frame layout
+  `[4-byte magic b"MGEV"][u16 LE format_version][rmp_serde(EventRecord)]`. Legacy `v1`/`v2` event
+  records are no longer upcast and fail closed with `EventFormatError::UnsupportedLegacyVersion`.
+  `EventRecord::encode_v1_bytes` is removed.
+- Snapshots (`MGSN`) now use version `18` with frame layout
+  `[4-byte magic b"MGSN"][u16 LE format_version][32-byte blake3 checksum][rmp_serde(CoreState)]`.
+  Legacy snapshot versions (`<= 17`), bad magic, checksum mismatches, corrupt bodies, and trailing
+  bytes fail closed with `EventFormatError::MalformedRecord`. Old event logs and snapshots are
+  reset on rollout.
+
 Task reports (`task-report`):
 
 - Added structured `TaskReport`, `TaskReportStatus`, `TaskArtifact`, and `TaskLesson` types in
