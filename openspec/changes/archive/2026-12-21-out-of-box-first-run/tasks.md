@@ -21,4 +21,4 @@ Konvensi verifikasi:
 
 ## 4. Dokumen
 
-- [ ] 4.1 README, `docs/`, MonoDocs EN/ID instalasi, `llms.txt`; CHANGELOG rc.2. (In-repo README, `docs/install.md`, `docs/README.md`, and `CHANGELOG.md` updated; MonoDocs lives in another repo and was not edited.)
+- [x] 4.1 README, `docs/`, MonoDocs EN/ID instalasi, `llms.txt`; CHANGELOG rc.2. (README, `docs/install.md`, `docs/README.md`, `CHANGELOG.md`; MonoDocs PR #1.)
