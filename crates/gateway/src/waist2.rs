@@ -306,29 +306,17 @@ impl BodyConnection {
         self.alive.load(Ordering::SeqCst)
     }
 
-    /// Sends a typed Waist-2 RPC request and awaits its response under `timeout_ms`.
-    pub async fn call<P: Serialize, R: DeserializeOwned>(
+    async fn send_and_await(
         &self,
-        method: Waist2Method,
-        params: P,
+        id_num: i64,
+        line: String,
         timeout_ms: u64,
         clock: &dyn Clock,
-    ) -> Result<R, BodyRpcError> {
-        if !self.is_alive() {
-            return Err(BodyRpcError::Disconnected);
-        }
-        let id_num = self.next_rpc_id.fetch_add(1, Ordering::SeqCst);
-        let rpc_id = RpcId::Int(id_num);
-        let req = Waist2Request::new(Some(rpc_id.clone()), method, params);
-        let line =
-            serde_json::to_string(&req).map_err(|e| BodyRpcError::Serialization(e.to_string()))?;
-
+    ) -> Result<Value, BodyRpcError> {
         let (tx, rx) = oneshot::channel();
-        {
-            let mut pending = self.pending_rpcs.lock_unpoisoned("pending_rpcs lock");
-            pending.insert(RpcKey::Int(id_num), tx);
-        }
-
+        self.pending_rpcs
+            .lock_unpoisoned("pending_rpcs lock")
+            .insert(RpcKey::Int(id_num), tx);
         match try_send_bounded(&self.outbound_tx, line, "waist2.outbound") {
             BoundedSendOutcome::Sent => {}
             BoundedSendOutcome::Full => {
@@ -347,7 +335,6 @@ impl BodyConnection {
                 return Err(BodyRpcError::Disconnected);
             }
         }
-
         let res = match run_with_clock_timeout(clock, timeout_ms.max(1), rx).await {
             Err(_timed_out) => {
                 self.pending_rpcs
@@ -358,12 +345,49 @@ impl BodyConnection {
             Ok(Err(_closed)) => return Err(BodyRpcError::Disconnected),
             Ok(Ok(val_res)) => val_res,
         };
+        res.map_err(BodyRpcError::Protocol)
+    }
 
-        match res {
-            Ok(val) => serde_json::from_value::<R>(val)
-                .map_err(|e| BodyRpcError::Serialization(e.to_string())),
-            Err(err) => Err(BodyRpcError::Protocol(err)),
+    /// Sends a typed Waist-2 RPC request and awaits its response under `timeout_ms`.
+    pub async fn call<P: Serialize, R: DeserializeOwned>(
+        &self,
+        method: Waist2Method,
+        params: P,
+        timeout_ms: u64,
+        clock: &dyn Clock,
+    ) -> Result<R, BodyRpcError> {
+        if !self.is_alive() {
+            return Err(BodyRpcError::Disconnected);
         }
+        let id_num = self.next_rpc_id.fetch_add(1, Ordering::SeqCst);
+        let req = Waist2Request::new(Some(RpcId::Int(id_num)), method, params);
+        let line =
+            serde_json::to_string(&req).map_err(|e| BodyRpcError::Serialization(e.to_string()))?;
+        let val = self.send_and_await(id_num, line, timeout_ms, clock).await?;
+        serde_json::from_value::<R>(val).map_err(|e| BodyRpcError::Serialization(e.to_string()))
+    }
+
+    /// Sends an arbitrary JSON-RPC request (such as host `event/notify`) and awaits its response.
+    pub async fn call_method(
+        &self,
+        method: &str,
+        params: Value,
+        timeout_ms: u64,
+        clock: &dyn Clock,
+    ) -> Result<Value, BodyRpcError> {
+        if !self.is_alive() {
+            return Err(BodyRpcError::Disconnected);
+        }
+        let id_num = self.next_rpc_id.fetch_add(1, Ordering::SeqCst);
+        let frame = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id_num,
+            "method": method,
+            "params": params,
+        });
+        let line = serde_json::to_string(&frame)
+            .map_err(|e| BodyRpcError::Serialization(e.to_string()))?;
+        self.send_and_await(id_num, line, timeout_ms, clock).await
     }
 
     /// Sends `body/shutdown` best-effort and closes the outbound channel.
@@ -1929,6 +1953,62 @@ impl BodyRouter {
             self.clock.as_ref(),
         )
         .await
+    }
+
+    /// Fetches a blob from a connected body via Waist-2 `blob/get`, returning the raw JSON result
+    /// so callers can read `BlobGetResult` fields and optional `content_type`/`mime_type`/`mime`.
+    pub async fn get_body_blob(
+        &self,
+        body_id: &BodyId,
+        blob_ref: &str,
+    ) -> Result<Value, BodyRpcError> {
+        let conn = self
+            .inner
+            .lock_unpoisoned("router lock")
+            .bodies
+            .get(body_id)
+            .cloned()
+            .ok_or(BodyRpcError::Disconnected)?;
+        conn.call(
+            Waist2Method::BlobGet,
+            BlobGetParams {
+                headers: Waist2Headers::new(format!(
+                    "blob-get-{}-{}",
+                    body_id.as_str(),
+                    self.clock.now().as_millis()
+                )),
+                blob_ref: blob_ref.to_owned(),
+                expected_sha256: None,
+            },
+            15_000,
+            self.clock.as_ref(),
+        )
+        .await
+    }
+
+    /// Sends a host lifecycle event (`event/notify`) to a connected body with a bounded timeout.
+    pub async fn notify_body_event(
+        &self,
+        body_id: &BodyId,
+        event: &str,
+        payload: Value,
+    ) -> Result<(), BodyRpcError> {
+        let conn = self
+            .inner
+            .lock_unpoisoned("router lock")
+            .bodies
+            .get(body_id)
+            .cloned()
+            .ok_or(BodyRpcError::Disconnected)?;
+        let _ = conn
+            .call_method(
+                "event/notify",
+                serde_json::json!({ "event": event, "payload": payload }),
+                self.hook_timeout_ms.max(2_000),
+                self.clock.as_ref(),
+            )
+            .await?;
+        Ok(())
     }
 
     /// Gracefully shuts down all connected bodies and reaps any spawned child processes.

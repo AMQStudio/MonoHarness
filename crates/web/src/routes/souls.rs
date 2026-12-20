@@ -192,7 +192,14 @@ pub async fn souls_delete_handler(State(s): State<AppState>, Path(id): Path<Stri
         .owner
         .souls_delete(&with_idempotency(json!({ "soul_id": id })))
     {
-        Ok(v) => ok_json(v),
+        Ok(v) => {
+            crate::routes::sessions::emit_plugin_event(
+                &s,
+                "soul.deleted",
+                json!({ "soul_id": id }),
+            );
+            ok_json(v)
+        }
         Err(e) => admin_err(&e),
     }
 }

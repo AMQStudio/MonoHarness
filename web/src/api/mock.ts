@@ -1,7 +1,7 @@
 import type {
-  Approval, Artifact, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
+  Approval, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   AliasModel, Delegation, LearnedSkill, MarketplaceEntry, PluginInfo,
-  ProviderInfo, RbacState, ScheduleJob, Session, Soul, StatusResponse, TurnPart, UiMessage, WorkspaceFileEntry,
+  ProviderInfo, RbacState, ScheduleJob, Session, Soul, StatusResponse, TurnPart, UiMessage,
 } from "./types";
 
 /* -- local owner auth (mock) -------------------------------------------
@@ -264,32 +264,6 @@ export const mockDelegations: Delegation[] = [
 export const mockCustomSkills: CustomSkill[] = [];
 export const mockPluginSkills: CustomSkill[] = [];
 export const mockLearnedSkills: LearnedSkill[] = [];
-
-export const mockArtifacts: Artifact[] = [
-  {
-    id: "art-1",
-    title: "Welcome page",
-    kind: "html",
-    content: "<!doctype html><html><body style=\"font-family:sans-serif;padding:24px\"><h1>Hello</h1><p>Artifact preview</p></body></html>",
-    current_version: 1,
-    versions: [{ version: 1, content: "<!doctype html><html><body style=\"font-family:sans-serif;padding:24px\"><h1>Hello</h1><p>Artifact preview</p></body></html>" }],
-    pinned: true,
-    origin: "manual",
-    updated_at_ms: 1700000002000,
-  },
-];
-
-export const mockWorkspaceFiles: { entry: WorkspaceFileEntry; contentBase64?: string }[] = [
-  { entry: { name: "docs", path: "docs", kind: "dir", modified_ms: 1700000000000 } },
-  {
-    entry: { name: "notes.md", path: "notes.md", kind: "file", size_bytes: 28, modified_ms: 1700000001000, mime: "text/markdown" },
-    contentBase64: typeof btoa === "function" ? btoa("# Workspace notes\n\nReady.\n") : "",
-  },
-  {
-    entry: { name: "readme.txt", path: "docs/readme.txt", kind: "file", size_bytes: 18, modified_ms: 1700000002000, mime: "text/plain" },
-    contentBase64: typeof btoa === "function" ? btoa("Docs folder file.\n") : "",
-  },
-];
 
 export const mockConfig: Record<string, unknown> = {
   theme: "system", locale: "auto", model: "muse-ember-1.1", effort: "medium",

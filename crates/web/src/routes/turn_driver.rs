@@ -442,6 +442,52 @@ impl TurnDriver {
         if cap == "chat.send_media" {
             self.media(&data);
         }
+        if let Some(ui_parts) = data["ui_parts"].as_array() {
+            let plugin_id = self
+                .cap_ui_meta
+                .get(&cap)
+                .map(|u| u.plugin_id.clone())
+                .or_else(|| {
+                    let b2p = self.owner.body_to_plugin_map();
+                    self.owner
+                        .handle()
+                        .router()
+                        .capabilities_by_body()
+                        .iter()
+                        .find_map(|(body_id, caps)| {
+                            caps.iter().any(|c| c.id.as_str() == cap).then(|| {
+                                b2p.get(body_id.as_str())
+                                    .cloned()
+                                    .unwrap_or_else(|| body_id.as_str().to_owned())
+                            })
+                        })
+                })
+                .unwrap_or_default();
+            if !plugin_id.is_empty() {
+                for (idx, entry) in ui_parts.iter().enumerate() {
+                    let Some(kind) = entry
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    let part_data = entry.get("data").cloned().unwrap_or(Value::Null);
+                    let part_type = format!("plugin:{plugin_id}/{kind}");
+                    self.part(
+                        format!("{part_type}:{aid}:{idx}"),
+                        PartStatus::Done,
+                        PartBody::PluginPart {
+                            part_type,
+                            plugin_id: plugin_id.clone(),
+                            part_kind: kind.to_owned(),
+                            data: part_data,
+                        },
+                    );
+                }
+            }
+        }
         if let Some(part_type) = data["part_type"]
             .as_str()
             .filter(|s| s.starts_with("plugin:"))
@@ -555,7 +601,18 @@ impl TurnDriver {
                 }
                 self.phase("waiting_model", None);
             }
-            "turn.completed" => self.completed = true,
+            "turn.completed" => {
+                self.completed = true;
+                crate::routes::sessions::emit_plugin_event_for_owner(
+                    &self.owner,
+                    "turn.completed",
+                    json!({
+                        "turn_id": self.turn_id,
+                        "soul_id": self.soul_id,
+                        "place": self.place,
+                    }),
+                );
+            }
             "turn.failed" | "turn.cancelled" => {
                 self.failure = Some(data["reason"].as_str().unwrap_or("turn_failed").to_owned())
             }

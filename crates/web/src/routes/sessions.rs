@@ -615,13 +615,54 @@ pub async fn session_delete_handler(
 }
 
 /// Publishes a host lifecycle event (`session.deleted`, `soul.deleted`, `turn.completed`)
-/// to any enabled plugin subscribed via `[contributes.events].observe`.
-pub(super) fn emit_plugin_event(s: &AppState, event: &str, payload: Value) {
-    let subscribers = s.owner.plugin_observers_for_event(event);
-    if !subscribers.is_empty() {
-        s.owner.runlog().info(
-            "gateway",
-            &format!("plugin event {event} -> {subscribers:?}: {payload}"),
-        );
+/// to each enabled, running plugin subscribed via `[contributes.events].observe`
+/// without blocking the caller.
+pub(crate) fn emit_plugin_event_for_owner(
+    owner: &std::sync::Arc<monoharness_gateway::GatewayOwner>,
+    event: &str,
+    payload: Value,
+) {
+    let subscribers = owner.plugin_observers_for_event(event);
+    if subscribers.is_empty() {
+        return;
     }
+    let sup = owner.supervisor();
+    for plugin_id in subscribers {
+        let Some(info) = sup.info(&plugin_id) else {
+            continue;
+        };
+        if !info.enabled || !matches!(info.state, monoharness_gateway::PluginState::Running) {
+            continue;
+        }
+        let body_id = info
+            .body_id
+            .as_deref()
+            .map(monoharness_protocol::BodyId::new)
+            .unwrap_or_else(|| monoharness_protocol::BodyId::new(&plugin_id));
+        let owner = std::sync::Arc::clone(owner);
+        let event_owned = event.to_owned();
+        let payload_clone = payload.clone();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                if let Err(err) = owner
+                    .handle()
+                    .router()
+                    .notify_body_event(&body_id, &event_owned, payload_clone)
+                    .await
+                {
+                    owner.runlog().warn(
+                        "gateway",
+                        &format!(
+                            "plugin event '{event_owned}' delivery to '{plugin_id}' failed: {err}"
+                        ),
+                    );
+                }
+            });
+        }
+    }
+}
+
+/// Convenience wrapper for HTTP handlers holding [`AppState`].
+pub(crate) fn emit_plugin_event(s: &AppState, event: &str, payload: Value) {
+    emit_plugin_event_for_owner(&s.owner, event, payload);
 }

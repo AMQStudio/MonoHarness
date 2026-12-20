@@ -611,6 +611,14 @@ async fn plugin_ui_contributions_assets_traversal_and_invoke() {
         .unwrap_or_default();
     assert!(csp.contains("default-src"), "{csp}");
 
+    // A sandboxed (opaque-origin) frame sends no cookie: static UI files stay
+    // reachable, while invoke still requires the session.
+    std::fs::write(demo_dir.join("ui").join("app.js"), "void 0;").expect("js asset");
+    let (status, _, body) = call(&env.app, req("GET", "/api/plugins/demo/ui/app.js")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, _) = call(&env.app, req("POST", "/api/plugins/demo/ui/invoke")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
     // Traversal never escapes the ui root nor leaks the manifest.
     let mut r = req("GET", "/api/plugins/demo/ui/%2e%2e/mono.plugin.toml");
     r.headers_mut()
@@ -632,8 +640,8 @@ async fn plugin_ui_contributions_assets_traversal_and_invoke() {
     let (status, _, _) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // Invoke: undeclared capability refuses, declared-but-unrouted 501s
-    // honestly instead of executing anything ungoverned.
+    // Invoke: a configured plugin that is not running fails closed with 503
+    // `plugin_unavailable` before checking capability routing (Contract 6).
     let r = json_req(
         "POST",
         "/api/plugins/demo/ui/invoke",
@@ -642,8 +650,8 @@ async fn plugin_ui_contributions_assets_traversal_and_invoke() {
         true,
     );
     let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("unknown_capability"), "{body}");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("plugin_unavailable"), "{body}");
 
     let r = json_req(
         "POST",
@@ -653,8 +661,8 @@ async fn plugin_ui_contributions_assets_traversal_and_invoke() {
         true,
     );
     let (status, _, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
-    assert!(body.contains("no_governed_route"), "{body}");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("plugin_unavailable"), "{body}");
 
     let r = json_req(
         "POST",

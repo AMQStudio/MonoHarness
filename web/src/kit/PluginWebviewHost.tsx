@@ -7,15 +7,134 @@ import { useStore } from "../store";
 import { DICTS } from "../i18n";
 import type { PluginContribution } from "../api/types";
 import { Button } from "./ui/button";
+import { useStore as getStore } from "../store";
+import { prefixApiUrl } from "../api/http";
+
+/** Saves a plugin blob through the authenticated host origin (`mono:download`). */
+export function downloadPluginBlob(pluginId: string, handle: string, name?: string): void {
+  const a = document.createElement("a");
+  a.href = prefixApiUrl(`/api/plugins/${encodeURIComponent(pluginId)}/blob/${encodeURIComponent(handle)}`);
+  if (name) a.download = name;
+  a.rel = "noopener";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+/** Resolves a panel id across declared panel surfaces and opens it. */
+export function openPluginPanelById(panelId: string): void {
+  const s = getStore.getState();
+  const c = s.contributions;
+  if (!c) return;
+  const all = [...c.chat_panels, ...c.right_panels, ...c.sidebar_views];
+  const match = all.find((p) => p.id === panelId || `${p.plugin_id}:${p.id}` === panelId);
+  if (match) s.setActivePluginPanel(match);
+}
+
+/** Shared `onOpenPanel` / `onPreview` handlers for every `PluginWebviewHost` mount. */
+export function pluginHostCallbacks(): {
+  onOpenPanel: (panelId: string) => void;
+  onPreview: (preview: PluginPreviewPayload) => void;
+} {
+  return {
+    onOpenPanel: openPluginPanelById,
+    onPreview: (preview) => getStore.getState().setPluginPreview(preview),
+  };
+}
+
+/**
+ * Renders a `plugin:<plugin_id>/<kind>` message part using the plugin's
+ * declared `message_parts` webview renderer, or a host fallback card with
+ * title/name, mime type, and an Open/Download link when `blob_handle` is set.
+ */
+export function PluginMessagePartCard({
+  partType,
+  pluginId,
+  partKind,
+  data,
+}: {
+  partType: string;
+  pluginId: string;
+  partKind: string;
+  data: unknown;
+}) {
+  const match = useStore((s) =>
+    s.contributions?.message_parts?.find((c) => c.plugin_id === pluginId && c.id === partKind && Boolean(c.entry)),
+  );
+  if (match) {
+    return (
+      <div data-testid="plugin-part-webview" data-part-type={partType}>
+        <PluginWebviewHost
+          contribution={match}
+          embedded
+          part={data}
+          {...pluginHostCallbacks()}
+        />
+      </div>
+    );
+  }
+  const obj = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
+  const label =
+    (typeof obj.title === "string" && obj.title.trim()) ||
+    (typeof obj.name === "string" && obj.name.trim()) ||
+    partType;
+  const mime = typeof obj.mime === "string" && obj.mime.trim() ? obj.mime.trim() : undefined;
+  const blobHandle =
+    typeof obj.blob_handle === "string" && obj.blob_handle.trim() ? obj.blob_handle.trim() : undefined;
+  const blobUrl = blobHandle
+    ? `/api/plugins/${encodeURIComponent(pluginId)}/blob/${encodeURIComponent(blobHandle)}`
+    : undefined;
+  return (
+    <div
+      data-testid="plugin-part-fallback"
+      data-part-type={partType}
+      className="flex max-w-md items-center justify-between gap-3 rounded-xl border border-border bg-surface2/60 px-3 py-2.5 text-sm"
+    >
+      <div className="min-w-0">
+        <p className="truncate font-medium text-fg">{label}</p>
+        {mime ? <p className="truncate text-xs text-mutedfg">{mime}</p> : null}
+      </div>
+      {blobUrl ? (
+        <a
+          href={blobUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="shrink-0 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-medium text-fg hover:bg-surface2"
+          data-testid="plugin-part-fallback-link"
+        >
+          Open
+        </a>
+      ) : null}
+    </div>
+  );
+}
+
+export interface PluginRefPayload {
+  label?: string;
+  value?: string;
+  id?: string;
+  title?: string;
+  kind?: string;
+  text?: string;
+}
+
+export interface PluginPreviewPayload {
+  name?: string;
+  mime?: string;
+  streamUrl?: string;
+  text?: string;
+}
 
 interface PluginBridgeMessage {
-  type: "mono:invoke" | "mono:open_panel" | "mono:insert_ref" | "mono:preview";
+  type: "mono:invoke" | "mono:open_panel" | "mono:insert_ref" | "mono:preview" | "mono:download";
   reqId?: string;
+  handle?: string;
+  name?: string;
   capability?: string;
   payload?: unknown;
   panelId?: string;
-  ref?: { id?: string; title?: string; kind?: string; text?: string };
-  preview?: { name?: string; mime?: string; streamUrl?: string; text?: string };
+  ref?: PluginRefPayload;
+  preview?: PluginPreviewPayload;
 }
 
 /**
@@ -47,16 +166,17 @@ function themeTokens(dark: boolean): Record<string, string> {
  * `{type:"mono:insert_ref"}`, and `{type:"mono:preview"}`.
  */
 export function PluginWebviewHost({
-  contribution, embedded = false, open, onClose, onOpenPanel, onInsertRef, onPreview, lastEvent,
+  contribution, embedded = false, open, onClose, onOpenPanel, onInsertRef, onPreview, lastEvent, part,
 }: {
   contribution: PluginContribution;
   embedded?: boolean;
   open?: boolean;
   onClose?: () => void;
   onOpenPanel?: (panelId: string) => void;
-  onInsertRef?: (ref: { id?: string; title?: string; kind?: string; text?: string }) => void;
-  onPreview?: (preview: { name?: string; mime?: string; streamUrl?: string; text?: string }) => void;
+  onInsertRef?: (ref: PluginRefPayload) => void;
+  onPreview?: (preview: PluginPreviewPayload) => void;
   lastEvent?: { event: string; payload?: unknown } | null;
+  part?: unknown;
 }) {
   const api = useMonoApi();
   const theme = useStore((s) => s.theme);
@@ -83,15 +203,16 @@ export function PluginWebviewHost({
   function postContext() {
     postToOpaqueSandbox(frameRef.current?.contentWindow, {
       type: "mono:context",
-      soulId: activeSoulId,
-      place: activePlace,
+      soul_id: activeSoulId,
+      session_place: activePlace,
       locale: resolvedLocale,
       theme: dark ? "dark" : "light",
+      ...(part !== undefined ? { part } : {}),
     });
   }
 
   useEffect(() => { postTheme(); }, [pluginId, entry, dark]);
-  useEffect(() => { postContext(); }, [pluginId, entry, activeSoulId, activePlace, resolvedLocale, dark]);
+  useEffect(() => { postContext(); }, [pluginId, entry, activeSoulId, activePlace, resolvedLocale, dark, part]);
   useEffect(() => {
     if (!lastEvent) return;
     postToOpaqueSandbox(frameRef.current?.contentWindow, {
@@ -116,6 +237,11 @@ export function PluginWebviewHost({
         if (data.ref && typeof data.ref === "object") onInsertRef?.(data.ref);
         return;
       }
+      if (data.type === "mono:download") {
+        // The opaque frame has no session; the host downloads from its own origin.
+        if (typeof data.handle === "string" && data.handle) downloadPluginBlob(pluginId, data.handle, data.name);
+        return;
+      }
       if (data.type === "mono:preview") {
         if (data.preview && typeof data.preview === "object") onPreview?.(data.preview);
         return;
@@ -123,12 +249,15 @@ export function PluginWebviewHost({
       if (data.type !== "mono:invoke") return;
       const reqId = data.reqId;
       void api.pluginUiInvoke(pluginId, data.capability ?? "", data.payload)
-        .then((result) => {
+        .then((envelope) => {
+          // The HTTP envelope is {ok, result, receipt}; the frame gets only the result.
+          const res = (envelope ?? {}) as { ok?: boolean; result?: unknown; error?: unknown; detail?: unknown };
+          const ok = res.ok !== false;
           postToOpaqueSandbox(frameRef.current?.contentWindow, {
             type: "mono:invoke_result",
             reqId,
-            ok: true,
-            result,
+            ok,
+            ...(ok ? { result: res.result ?? envelope } : { error: String(res.detail ?? res.error ?? "invoke failed") }),
           });
         })
         .catch((e: unknown) => {

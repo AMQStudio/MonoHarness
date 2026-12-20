@@ -9,9 +9,9 @@ import { getMonoApiClient, type MonoApiClient } from "./kit/client";
 const api: MonoApiClient = new Proxy({} as MonoApiClient, {
   get: (_target, prop) => Reflect.get(getMonoApiClient(), prop),
 });
-import type { ActiveTurn, Artifact, ChatEvent, Session, TurnActivity, TurnError, TurnView, UiMessage } from "./api/types";
+import type { ActiveTurn, ChatEvent, Session, TurnActivity, TurnError, TurnView, UiMessage } from "./api/types";
 import { detectLocale, DICTS } from "./i18n";
-import { MAX_ATTACHMENT_BYTES, extractUsageResetLabel, isUsageWindowExceeded, sortArtifactsPinnedFirst, sortSessionsRecentFirst } from "./lib/utils";
+import { MAX_ATTACHMENT_BYTES, extractUsageResetLabel, isUsageWindowExceeded, sortSessionsRecentFirst } from "./lib/utils";
 import { applyFrame, deriveMessageFields, emptyView, foldTurn, isTerminalStatus } from "./lib/turnParts";
 import {
   applyTheme, isSetupSkipped, persistActiveSelection, persistPinnedPlaces, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, storedActivePlace,
@@ -109,7 +109,6 @@ function usageWindowFriendlyMessage(locale: "en" | "id", parts: readonly (string
 }
 const recentlyFinishedStreamAt = new Map<string, number>();
 const notifiedEventKeys = new Set<string>();
-let artifactsMutationSeq = 0;
 
 function storedNotificationsEnabled(): boolean {
   try {
@@ -232,7 +231,6 @@ async function consumeChatStream(
   let terminal = isTerminalStatus(view.status) && view.status !== "queued";
   let madeProgress = false;
   const seenTools = new Set<string>();
-  const seenArtifacts = new Set<string>();
 
   // Token pacer: durable frames render at once; bursty deltas coalesce onto the next frame.
   let renderRaf: number | null = null;
@@ -262,11 +260,6 @@ async function consumeChatStream(
     if (env.ev.type === "part.upsert") {
       const part = env.ev.part;
       if (part.kind === "approval" && part.decision === "pending") void get().loadApprovals();
-      if (part.kind === "artifact") {
-        const artifactRevision = `${part.artifact_id}:${part.version}`;
-        if (!seenArtifacts.has(artifactRevision)) set({ artifactRevision });
-        seenArtifacts.add(artifactRevision);
-      }
       if (part.kind === "tool" && (part.state === "completed" || part.state === "error") && !seenTools.has(part.call_id)) {
         seenTools.add(part.call_id);
         if (part.name.toLowerCase().includes("soul")) sawSoulMutation = true;
@@ -619,6 +612,7 @@ export const useStore = create<State>((set, get) => ({
   allContributions: null,
   hiddenPluginUi: [],
   activePluginPanel: null,
+  pluginPreview: null,
   settingsQuery: "",
   souls: [],
   sessionsBySoul: {},
@@ -638,11 +632,6 @@ export const useStore = create<State>((set, get) => ({
   models: [],
   plugins: [],
   marketplace: [],
-  artifacts: [],
-  workspaceArtifactsEnabled: null,
-  selectedArtifact: null,
-  artifactOpen: false,
-  previewWorkspaceFile: null,
   settingsOpen: false,
   settingsScope: "global",
   settingsTab: "appearance",
@@ -654,7 +643,6 @@ export const useStore = create<State>((set, get) => ({
   quickSearchOpen: false,
   newBotOpen: false,
   pendingAttachments: [],
-  pendingArtifactRefs: [],
   composerModel: "",
   composerEffort: "medium",
   composerEffortTouched: false,
@@ -695,6 +683,7 @@ export const useStore = create<State>((set, get) => ({
   setSetupWizardOpen: (setupWizardOpen) => set({ setupWizardOpen }),
   setSettingsQuery: (settingsQuery) => set({ settingsQuery }),
   setActivePluginPanel: (activePluginPanel) => set({ activePluginPanel }),
+  setPluginPreview: (pluginPreview) => set({ pluginPreview }),
   loadContributions: async () => {
     try {
       const [raw, hidden] = await Promise.all([
@@ -799,14 +788,13 @@ export const useStore = create<State>((set, get) => ({
     set({ bootReady: true, initialLoading: true });
     await get().loadSoulsAndSessions();
     set({ initialLoading: false });
-    const [, , , , , , , , activeTurnsRes] = await Promise.allSettled([
+    const [, , , , , , , activeTurnsRes] = await Promise.allSettled([
       get().loadApprovals(),
       get().loadDelegations(),
       get().loadJobs(),
       get().loadProviders(),
       get().loadModels(),
       get().loadPlugins(),
-      get().loadArtifacts(),
       get().loadContributions(),
       typeof api.getActiveTurns === "function" ? api.getActiveTurns() : Promise.resolve([] as ActiveTurn[]),
     ]);
@@ -1388,15 +1376,6 @@ export const useStore = create<State>((set, get) => ({
       if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
       return { pendingAttachments: s.pendingAttachments.filter((_, i) => i !== index) };
     }),
-  addPendingArtifactRef: (artifact) =>
-    set((s) => {
-      if (s.pendingArtifactRefs.some((a) => a.id === artifact.id)) return s;
-      return { pendingArtifactRefs: [...s.pendingArtifactRefs, { id: artifact.id, title: artifact.title, kind: artifact.kind }] };
-    }),
-  removePendingArtifactRef: (id) =>
-    set((s) => ({
-      pendingArtifactRefs: s.pendingArtifactRefs.filter((a) => a.id !== id),
-    })),
 
   sendMessage: async (text, opts) => {
     const trimmed = text.trim();
@@ -1425,8 +1404,7 @@ export const useStore = create<State>((set, get) => ({
     const uploadedFromPending = pending.flatMap((p) => (p.attachment ? [p.attachment] : []));
     const reattached = (opts?.attachments ?? []).filter((a) => !uploadedFromPending.some((u) => u.handle === a.handle));
     const uploaded = [...reattached, ...uploadedFromPending];
-    const artifactRefs = get().pendingArtifactRefs;
-    set({ pendingAttachments: [], pendingArtifactRefs: [] });
+    set({ pendingAttachments: [] });
     const userId = nextMsgId("user");
     const assistantId = nextMsgId("assistant");
     const userMsg: UiMessage = {
@@ -1434,7 +1412,6 @@ export const useStore = create<State>((set, get) => ({
       role: "user",
       text: trimmed,
       attachments: uploaded.length ? uploaded : undefined,
-      artifact_ids: artifactRefs.length ? artifactRefs.map((r) => r.id) : undefined,
     };
     const assistantMsg: UiMessage = { id: assistantId, role: "assistant", text: "", pending: true, started_at: new Date().toISOString() };
     placeAssistantCache.set(place, assistantMsg);
@@ -1445,11 +1422,8 @@ export const useStore = create<State>((set, get) => ({
       processingPlaces: { ...s.processingPlaces, [place]: true },
     }));
 
-    const turnText = artifactRefs.length
-      ? `${trimmed}\n${artifactRefs.map((r) => `[artifact:${r.id} (${r.title})]`).join("\n")}`
-      : trimmed;
     const turnBody = {
-      text: turnText,
+      text: trimmed,
       attachments: uploaded.map((a) => a.handle),
       model: get().composerModel || undefined,
       effort: get().composerEffort || undefined,
@@ -1625,180 +1599,8 @@ export const useStore = create<State>((set, get) => ({
     try {
       const [plugins, marketplace] = await Promise.all([api.listPlugins(soulId), api.listMarketplace()]);
       set({ plugins, marketplace });
-      void get().loadArtifacts();
     } catch { /* noop */ }
   },
-  loadArtifacts: async () => {
-    const startSeq = artifactsMutationSeq;
-    const knownIdsAtStart = new Set(get().artifacts.map((a) => a.id));
-    try {
-      const { artifacts, workspacePluginEnabled } = await api.listArtifactsState();
-      set((s) => {
-        const fetchedIds = new Set(artifacts.map((a) => a.id));
-        const inFlightAdditions =
-          artifactsMutationSeq !== startSeq
-            ? s.artifacts.filter((a) => !knownIdsAtStart.has(a.id) && !fetchedIds.has(a.id))
-            : [];
-        const merged = sortArtifactsPinnedFirst([...inFlightAdditions, ...artifacts]);
-        return {
-          artifacts: merged,
-          workspaceArtifactsEnabled: workspacePluginEnabled,
-          artifactOpen: workspacePluginEnabled || Boolean(s.selectedArtifact?.id.startsWith("ephemeral-")) ? s.artifactOpen : false,
-          selectedArtifact: workspacePluginEnabled || Boolean(s.selectedArtifact?.id.startsWith("ephemeral-")) ? s.selectedArtifact : null,
-        };
-      });
-    } catch { /* noop */ }
-  },
-  openArtifact: (artifact) =>
-    set((s) => (s.workspaceArtifactsEnabled === false && !artifact.id.startsWith("ephemeral-") ? s : { selectedArtifact: artifact, artifactOpen: true, previewWorkspaceFile: null, drawer: null })),
-  openArtifactById: async (id) => {
-    try { const artifact = await api.getArtifact(id); get().openArtifact(artifact); }
-    catch (e) { get().toast("err", e instanceof Error ? e.message : "Artifact failed"); }
-  },
-  pinArtifact: async (id, pinned) => {
-    if (id.startsWith("ephemeral-")) return;
-    try {
-      const updated = await api.patchArtifact(id, { pinned });
-      artifactsMutationSeq += 1;
-      set((s) => ({
-        artifacts: sortArtifactsPinnedFirst(s.artifacts.map((a) => (a.id === id ? { ...a, ...updated, pinned } : a))),
-        selectedArtifact: s.selectedArtifact?.id === id ? { ...s.selectedArtifact, ...updated, pinned } : s.selectedArtifact,
-      }));
-    } catch (e) { get().toast("err", e instanceof Error ? e.message : "Update failed"); }
-  },
-  renameArtifact: async (id, title) => {
-    if (id.startsWith("ephemeral-")) return;
-    const trimmed = title.trim();
-    if (!trimmed) return;
-    try {
-      const updated = await api.patchArtifact(id, { title: trimmed });
-      artifactsMutationSeq += 1;
-      set((s) => ({
-        artifacts: sortArtifactsPinnedFirst(s.artifacts.map((a) => (a.id === id ? { ...a, ...updated, title: trimmed } : a))),
-        selectedArtifact: s.selectedArtifact?.id === id ? { ...s.selectedArtifact, ...updated, title: trimmed } : s.selectedArtifact,
-      }));
-      get().toast("ok", DICTS[get().resolvedLocale].saved);
-    } catch (e) { get().toast("err", e instanceof Error ? e.message : "Rename failed"); }
-  },
-  updateArtifact: async (id, patch) => {
-    if (id.startsWith("ephemeral-")) return null;
-    try {
-      const updated = await api.updateArtifact(id, patch);
-      artifactsMutationSeq += 1;
-      set((s) => ({
-        artifacts: sortArtifactsPinnedFirst(s.artifacts.map((a) => (a.id === id ? { ...a, ...updated } : a))),
-        selectedArtifact: s.selectedArtifact?.id === id ? { ...s.selectedArtifact, ...updated } : s.selectedArtifact,
-      }));
-      get().toast("ok", DICTS[get().resolvedLocale].saved);
-      return updated;
-    } catch (e) {
-      get().toast("err", e instanceof Error ? e.message : "Update failed");
-      return null;
-    }
-  },
-  promoteArtifactSaved: async (id) => {
-    if (id.startsWith("ephemeral-")) return;
-    try {
-      const updated = await api.patchArtifact(id, { origin: "saved" });
-      artifactsMutationSeq += 1;
-      set((s) => ({
-        artifacts: sortArtifactsPinnedFirst(s.artifacts.map((a) => (a.id === id ? { ...a, ...updated, origin: "saved" } : a))),
-        selectedArtifact: s.selectedArtifact?.id === id ? { ...s.selectedArtifact, ...updated, origin: "saved" } : s.selectedArtifact,
-      }));
-      get().toast("ok", DICTS[get().resolvedLocale].saved);
-    } catch (e) {
-      get().toast("err", e instanceof Error ? e.message : "Save failed");
-    }
-  },
-  deleteArtifact: async (id) => {
-    if (id.startsWith("ephemeral-")) {
-      set((s) => ({
-        selectedArtifact: s.selectedArtifact?.id === id ? null : s.selectedArtifact,
-      }));
-      return;
-    }
-    try {
-      await api.deleteArtifact(id);
-      artifactsMutationSeq += 1;
-      set((s) => ({
-        artifacts: s.artifacts.filter((a) => a.id !== id),
-        selectedArtifact: s.selectedArtifact?.id === id ? null : s.selectedArtifact,
-      }));
-    } catch (e) { get().toast("err", e instanceof Error ? e.message : "Delete failed"); }
-  },
-  createArtifactFromCode: async (content, kind, title, options) => {
-    const existing = get().artifacts.find((a) => a.kind === kind && a.content === content);
-    if (existing) {
-      if (options?.open !== false) get().openArtifact(existing);
-      return existing;
-    }
-    const openEphemeralPreview = () => {
-      const nowIso = new Date().toISOString();
-      const ephemeral: Artifact = {
-        id: `ephemeral-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        title,
-        kind,
-        content,
-        current_version: 1,
-        versions: [{ version: 1, content, created_at: nowIso }],
-        session_place: get().activePlace ?? undefined,
-        created_at: nowIso,
-        updated_at: nowIso,
-        updated_at_ms: Date.now(),
-        origin: options?.origin ?? "manual",
-      };
-      set({ selectedArtifact: ephemeral, artifactOpen: true, previewWorkspaceFile: null, drawer: null });
-      get().toast("info", DICTS[get().resolvedLocale].artifactPreviewOnly);
-      return ephemeral;
-    };
-    if (get().workspaceArtifactsEnabled === false) {
-      return options?.open !== false ? openEphemeralPreview() : null;
-    }
-    try {
-      const artifact = await api.createArtifact({
-        title,
-        kind,
-        content,
-        session_place: get().activePlace ?? undefined,
-        origin: options?.origin ?? "manual",
-      });
-      artifactsMutationSeq += 1;
-      set((s) => ({
-        artifacts: sortArtifactsPinnedFirst([artifact, ...s.artifacts.filter((a) => a.id !== artifact.id)]),
-        ...(options?.open === false ? {} : { selectedArtifact: artifact, artifactOpen: true, previewWorkspaceFile: null, drawer: null }),
-      }));
-      return artifact;
-    } catch (e) {
-      if (options?.open !== false) {
-        const status = (e as { status?: unknown } | null)?.status;
-        const code = (e as { code?: unknown } | null)?.code;
-        const msg = e instanceof Error ? e.message : "";
-        const unavailableForSave =
-          status === 403 ||
-          status === 404 ||
-          status === 503 ||
-          code === "artifact_writes_disabled" ||
-          code === "unavailable" ||
-          code === "not_found" ||
-          code === "not_routed" ||
-          /artifact_writes_disabled|unavailable|not_found|not_routed|403|404|503/i.test(msg);
-        if (unavailableForSave) {
-          return openEphemeralPreview();
-        }
-        get().toast("err", e instanceof Error ? e.message : "Artifact failed");
-      }
-      return null;
-    }
-  },
-  setArtifactOpen: (open) =>
-    set((s) => (open && s.workspaceArtifactsEnabled !== false
-      ? { artifactOpen: true, selectedArtifact: null, previewWorkspaceFile: null, drawer: null }
-      : { artifactOpen: false, previewWorkspaceFile: null })),
-  openWorkspaceFilePreview: (file) =>
-    set((s) => (s.workspaceArtifactsEnabled === false
-      ? s
-      : { artifactOpen: true, selectedArtifact: null, previewWorkspaceFile: file, drawer: null })),
-  clearWorkspaceFilePreview: () => set({ previewWorkspaceFile: null }),
   setSettings: (open, scope, tab) =>
     set((s) => ({
       settingsOpen: open,
@@ -1826,21 +1628,13 @@ export const useStore = create<State>((set, get) => ({
       persistPinnedPlaces(next);
       return { pinnedPlaces: next };
     }),
-  setDrawer: (drawer) => set((s) => ({ drawer, artifactOpen: drawer ? false : s.artifactOpen })),
+  setDrawer: (drawer) => set({ drawer }),
   setQuickSearchOpen: (quickSearchOpen) => set({ quickSearchOpen }),
   setNewBotOpen: (newBotOpen) => set({ newBotOpen }),
   setComposerModel: (composerModel) => set({ composerModel }),
   setComposerEffort: (composerEffort) => set({ composerEffort, composerEffortTouched: true }),
   syncComposerEffort: (composerEffort) => set({ composerEffort }),
 }));
-
-// Artifact invalidation also works for background turns with no mounted card.
-useStore.subscribe((state, previous) => {
-  if (state.artifactRevision !== previous.artifactRevision) {
-    artifactsMutationSeq += 1;
-    void state.loadArtifacts();
-  }
-});
 
 // Keep `messagesByPlace` synchronized whenever tests or external callers reset
 // `messages` via `useStore.setState({ messages: ... })`.

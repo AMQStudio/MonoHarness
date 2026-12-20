@@ -9,7 +9,7 @@ export {
   getMonoApiClient, setMonoApiClient, defaultApiClient,
   type MonoApiClient,
 } from "./client";
-export { buildWorkspaceFileUrl, getMonoApiBasePrefix, setMonoApiBasePrefix } from "../api/client";
+export { getMonoApiBasePrefix, setMonoApiBasePrefix } from "../api/client";
 
 export { Sidebar, NewBotModal, EditBotModal } from "./MultiBotSidebar";
 export { DeleteChatModal } from "./DeleteChatModal";
@@ -58,12 +58,11 @@ export {
 } from "../lib/greetings";
 
 export type {
-  Approval, Artifact, ArtifactBundleFile, ArtifactPreviewInfo, ArtifactPreviewSummary, ArtifactVersion,
+  Approval,
   AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, Delegation, GlobalEvent, LocaleSetting,
   AliasModel, MarketplaceEntry, PluginConfigField, PluginContribution,
   PluginContributions, PluginInfo, ProviderInfo, RbacState, ResetMode, ResolvedLocale,
   Session, SettingDescriptor, SetupStatus, Soul, StatusResponse, ThemeSetting, ToolCallInfo, UiMessage,
-  WorkspaceFileEntry,
 } from "../api/types";
 export { GLOBAL_SETTINGS_TABS, BOT_SETTINGS_TABS, type DeploymentMode } from "../store";
 

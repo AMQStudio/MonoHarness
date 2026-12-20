@@ -64,29 +64,60 @@ incoming message.
 
 Host to plugin:
 - `mono:theme`: `{ type, mode, tokens }`
-- `mono:context`: `{ type, soulId, place, locale, theme }`
+- `mono:context`: `{ type, soulId, place, locale, theme, part? }` (`part` carries `data` for `message_parts` renderers)
 - `mono:event`: `{ type, event, payload }`
 - `mono:invoke_result`: `{ type, reqId, ok, result?, error? }`
 
 Plugin to host:
 - `mono:invoke`: `{ type, reqId, capability, payload }`
 - `mono:open_panel`: `{ type, panelId }`
-- `mono:insert_ref`: `{ type, ref: { id?, title?, kind?, text? } }`
+- `mono:insert_ref`: `{ type, ref: { label?, kind?, value?, id?, title?, text? } }`
 - `mono:preview`: `{ type, preview: { name?, mime?, streamUrl?, text? } }` (rendered by host `UniversalFilePreview`)
+- `mono:download`: `{ type, handle, name? }`: the host saves `/api/plugins/{id}/blob/{handle}` from its own authenticated origin (a sandboxed frame has no session, so it must not fetch blobs itself).
+
+Because the plugin iframe is sandboxed without `allow-same-origin` and uses
+`referrerPolicy="no-referrer"`, the plugin cannot derive the host origin from `document.referrer`
+or `ancestorOrigins`. The plugin pins the origin of the first message where
+`event.source === window.parent` and `type` is `mono:theme` or `mono:context`, then enforces
+`event.source === window.parent && event.origin === pinnedOrigin` for all subsequent messages.
 
 ## Generic HTTP Routes
 
 - `GET /api/plugins/contributions`: aggregated UI contributions across all enabled plugins.
-- `GET /api/plugins/{id}/ui/{entry}`: serves static assets confined to the plugin's `ui/` root.
+- `GET /api/plugins/{id}/ui/{entry}`: serves static assets confined to the plugin's `ui/` root
+  under strict CSP (`default-src 'self'`; external `.js`/`.css` files only, no inline script/style).
 - `POST /api/plugins/{id}/ui/invoke`: invokes a declared capability through Guardrails and RBAC.
-- `GET /api/plugins/{id}/blob/{handle}`: streams a plugin-scoped blob with HTTP `Range`
-  (`206 Partial Content`, `416 Range Not Satisfiable`) and fails closed with `503`
-  (`plugin_unavailable`) when the plugin is not running.
+  Returns `503` (`plugin_unavailable`) when the plugin is installed but not running, and `404`
+  (`plugin_not_found`) only when the plugin is not installed.
+- `GET /api/plugins/{id}/blob/{handle}`: accepts a single percent-encoded path segment (may
+  contain `/` after decoding), rejects empty, `> 512` bytes, control chars/NUL, `\`, or any `..`
+  segment (`400 invalid_blob_handle`), calls the plugin's Waist-2 `blob/get` with
+  `BlobGetParams { blob_ref }`, and streams the bytes with `Content-Type`, `Accept-Ranges: bytes`,
+  and HTTP `Range` (`206 Partial Content`, `416 Range Not Satisfiable`). Returns `404`
+  (`blob_not_found`) for unknown handles, `503` (`plugin_unavailable`) when not running, and
+  `404` (`plugin_not_found`) when not installed.
+
+## Message Parts (`ui_parts`)
+
+A plugin's terminal receipt detail JSON may include:
+
+```json
+{ "ui_parts": [{ "kind": "<part id>", "data": { ... } }] }
+```
+
+MonoHarness copies each entry into the turn as a `plugin_part` with `part_type` set to
+`plugin:<plugin_id>/<kind>`. The WebUI renders it with the plugin's matching
+`[[contributes.ui.message_parts]]` entry (passing `data` as `part` in `mono:context`), or shows a
+host fallback card with `data.title`/`data.name`, `data.mime`, and an Open/Download link when
+`data.blob_handle` is present.
 
 ## Lifecycle Events & Hooks
 
 - Plugins subscribe to `session.deleted`, `soul.deleted`, and `turn.completed` via
   `[contributes.events].observe`.
+- MonoHarness delivers `event/notify` with params `{ event, payload }` asynchronously to each
+  enabled, running subscriber without blocking the HTTP response (delivery failures are logged).
+  `session.deleted` sends `{ place, soul_id, delete_files }`.
 - Time-bounded hooks (`[contributes.events].hooks`, max 5000 ms) can only narrow Guardrails
   decisions. A hook returning `allow` when Guardrails denied is ignored.
 - Internal kernel spillover reader tool is named `receipt.read`.

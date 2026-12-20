@@ -12,6 +12,11 @@ pub async fn require_api_auth(State(state): State<AppState>, req: Request, next:
     if !host_ok {
         return err_json(StatusCode::FORBIDDEN, "bad_host");
     }
+    // Static plugin UI files are public: a sandboxed (opaque-origin) plugin frame
+    // loads its own scripts and styles without cookies or bearer tokens.
+    if req.method() == Method::GET && is_plugin_ui_asset_path(req.uri().path()) {
+        return next.run(req).await;
+    }
     // Hosted mode: the Ed25519 service token is the ONLY credential.
     // Browser cookies are rejected outright (no fallback, no downgrade).
     // Validation happens here, at request start only — a token expiring
@@ -302,6 +307,17 @@ pub async fn require_loopback_host(
         return err_json(StatusCode::FORBIDDEN, "bad_origin");
     }
     next.run(req).await
+}
+
+/// `true` for `[/api]/plugins/{id}/ui/{file...}` except the `ui/invoke` endpoint.
+fn is_plugin_ui_asset_path(path: &str) -> bool {
+    let path = path.strip_prefix("/api").unwrap_or(path);
+    let mut segs = path.trim_start_matches('/').splitn(4, '/');
+    matches!(
+        (segs.next(), segs.next(), segs.next(), segs.next()),
+        (Some("plugins"), Some(id), Some("ui"), Some(rest))
+            if !id.is_empty() && !rest.is_empty() && rest != "invoke"
+    )
 }
 
 /// Builds the public `/api/auth/*` router (no session cookie required).

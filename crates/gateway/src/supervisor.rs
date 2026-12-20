@@ -595,13 +595,6 @@ impl PluginSupervisor {
                 }
                 Some(old) if *old != cfg => {
                     let id = cfg.id.clone();
-                    let was_active = self
-                        .inner
-                        .table
-                        .lock_unpoisoned("supervisor table lock")
-                        .slots
-                        .get(&id)
-                        .is_some_and(|s| s.run.as_ref().is_some_and(|r| !r.join.is_finished()));
                     let _ = self.stop(&id).await;
                     let enabled = cfg.enabled;
                     if let Some(slot) = self
@@ -614,7 +607,7 @@ impl PluginSupervisor {
                         slot.config = cfg;
                     }
                     changed.push(id.clone());
-                    if enabled || was_active {
+                    if enabled {
                         to_start.push(id);
                     }
                 }
@@ -1197,11 +1190,22 @@ async fn graceful_stop(
 pub fn plugin_contributes_for_config(
     config: &PluginConfig,
 ) -> Option<crate::plugins::PluginContributes> {
-    let BodyTransportConfig::Stdio { command, .. } = &config.transport else {
-        return None;
-    };
-    let dir = std::path::Path::new(command).parent()?;
-    crate::plugins::load_plugin_contributes(dir)
+    if let BodyTransportConfig::Stdio { command, .. } = &config.transport
+        && let Some(dir) = std::path::Path::new(command).parent()
+        && let Some(c) = crate::plugins::load_plugin_contributes(dir)
+    {
+        return Some(c);
+    }
+    for root in [
+        crate::marketplace::plugin_install_root(),
+        crate::marketplace::plugin_source_root(),
+    ] {
+        let dir = root.join(&config.id);
+        if let Some(c) = crate::plugins::load_plugin_contributes(&dir) {
+            return Some(c);
+        }
+    }
+    None
 }
 
 /// Applies a plugin hook decision strictly as a narrowing filter over Guardrails.

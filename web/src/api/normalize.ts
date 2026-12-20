@@ -4,7 +4,7 @@ import { deriveMessageFields, foldTurn } from "../lib/turnParts";
 import { dedupeMediaItems, normalizeMediaPresentation } from "../lib/utils";
 import { arr, prefixApiUrl, rec, str, type Raw } from "./http";
 import type {
-  AliasModel, Approval, Artifact, ArtifactBundleFile, AttachmentInfo, CapabilityUiMeta, MediaDeliveryItem, ParkReason,
+  AliasModel, Approval, AttachmentInfo, CapabilityUiMeta, MediaDeliveryItem, ParkReason,
   PluginConfigField, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul, TurnEnvelope, TurnPart, TurnQuestionItem, TurnQuestionOption,
   TurnStatus, UiMessage,
 } from "./types";
@@ -195,7 +195,7 @@ export function normQuestionItem(r: Raw): TurnQuestionItem | null {
 }
 
 const PART_KINDS = new Set<string>([
-  "speech", "reasoning", "summary", "tool", "tasks", "job", "question", "approval", "artifact", "media", "retry", "notice", "metrics",
+  "speech", "reasoning", "summary", "tool", "tasks", "job", "question", "approval", "artifact", "media", "retry", "notice", "metrics", "plugin_part",
 ]);
 
 /** Validates the closed wire part shape; deep content is trusted from the typed server. */
@@ -221,74 +221,7 @@ export function normAttachment(r: Raw): AttachmentInfo {
     url: r.url ? prefixApiUrl(str(r.url)) : undefined,
   };
 }
-function kindFromMime(mime: unknown): string | undefined {
-  const m = typeof mime === "string" ? mime.toLowerCase() : "";
-  if (m.includes("html")) return "html";
-  if (m.includes("svg")) return "svg";
-  if (m.includes("markdown")) return "markdown";
-  if (m.includes("json")) return "json";
-  return m ? "code" : undefined;
-}
 
-export function normBundleFiles(raw: unknown): ArtifactBundleFile[] | undefined {
-  const items = arr<Raw>(raw);
-  if (!items.length) return undefined;
-  return items.map((f) => ({
-    path: str(f.path),
-    content: str(f.content),
-    mime: f.mime ? str(f.mime) : undefined,
-    encoding: f.encoding ? str(f.encoding) : undefined,
-  }));
-}
-
-export function normArtifact(r: Raw): Artifact {
-  let nextVersion = 0;
-  const versions = arr<Raw>(r.versions).map((v) => ({
-    version: (nextVersion += 1, Number(v.version ?? nextVersion)),
-    content: str(v.content),
-    created_at: v.created_at ? str(v.created_at) : v.created_at_ms != null ? new Date(Number(v.created_at_ms)).toISOString() : undefined,
-    bundle_kind: v.bundle_kind === "project" || v.bundle_kind === "single" ? (v.bundle_kind as "project" | "single") : undefined,
-    entry_file: v.entry_file ? str(v.entry_file) : undefined,
-    files: normBundleFiles(v.files),
-    workspace_dir: v.workspace_dir ? str(v.workspace_dir) : undefined,
-  }));
-  const updatedAtMs = parseTimestampMs(r.updated_at_ms) ?? parseTimestampMs(r.updated_at) ?? parseTimestampMs(r.created_at_ms) ?? parseTimestampMs(r.created_at);
-  const files = normBundleFiles(r.files);
-  const previewRaw = r.preview && typeof r.preview === "object" ? (r.preview as Raw) : null;
-  const bundleKind =
-    r.bundle_kind === "project" || r.bundle_kind === "single"
-      ? (r.bundle_kind as "project" | "single")
-      : files?.length || r.kind === "project"
-        ? "project"
-        : undefined;
-  return {
-    id: str(r.id),
-    title: str(r.title ?? "Artifact"),
-    kind: str(r.kind ?? r.type ?? kindFromMime(r.mime_type) ?? "markdown"),
-    content: str(r.content),
-    current_version: Number(r.current_version ?? versions.length ?? 1) || 1,
-    versions: versions.length ? versions : undefined,
-    bundle_kind: bundleKind,
-    entry_file: r.entry_file ? str(r.entry_file) : undefined,
-    files,
-    workspace_dir: r.workspace_dir ? str(r.workspace_dir) : undefined,
-    preview: previewRaw
-      ? {
-          previewable: typeof previewRaw.previewable === "boolean" ? previewRaw.previewable : undefined,
-          preview_kind: previewRaw.preview_kind ? str(previewRaw.preview_kind) : undefined,
-          entry_file: previewRaw.entry_file ? str(previewRaw.entry_file) : undefined,
-          entry_mime: previewRaw.entry_mime ? str(previewRaw.entry_mime) : undefined,
-          file_count: previewRaw.file_count != null ? Number(previewRaw.file_count) : undefined,
-        }
-      : undefined,
-    session_place: (r.session_place ?? r.place) ? str(r.session_place ?? r.place) : undefined,
-    created_at: r.created_at ? str(r.created_at) : r.created_at_ms != null ? new Date(Number(r.created_at_ms)).toISOString() : undefined,
-    updated_at: r.updated_at ? str(r.updated_at) : updatedAtMs !== undefined ? new Date(updatedAtMs).toISOString() : undefined,
-    ...(updatedAtMs !== undefined ? { updated_at_ms: updatedAtMs } : {}),
-    pinned: Boolean(r.pinned),
-    origin: r.origin === "saved" || r.origin === "manual" || r.origin === "auto" ? r.origin : undefined,
-  };
-}
 export function normAliasModel(m: Raw): AliasModel {
   return {
     alias: str(m.alias),

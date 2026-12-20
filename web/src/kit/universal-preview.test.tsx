@@ -2,7 +2,7 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import JSZip from "jszip";
 import { MotionConfig } from "motion/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildWorkspaceFileUrl, setMonoApiBasePrefix } from "../api/client";
+import { setMonoApiBasePrefix } from "../api/client";
 import { useStore } from "../store";
 import { MonoClientProvider } from "./MonoClientProvider";
 import { UniversalFilePreview, classifyPreviewKind, parseDelimitedTable } from "./UniversalFilePreview";
@@ -79,13 +79,7 @@ beforeEach(() => {
     messages: [{ id: "m1", role: "user", text: "Hi" }],
     models: [{ alias: "mono-fast", display_name: "Mono Fast", floating: false, retired: false, current: true }],
     plugins: [{ id: "plugin-workspace", name: "Workspace", status: "running", enabled: true }],
-    workspaceArtifactsEnabled: true,
-    artifacts: [],
-    selectedArtifact: null,
-    artifactOpen: false,
-    previewWorkspaceFile: null,
     pendingAttachments: [],
-    pendingArtifactRefs: [],
     isStreaming: false,
     resolvedLocale: "en",
     localeSetting: "en",
@@ -134,16 +128,6 @@ describe("UniversalFilePreview & Asset Cards", () => {
       ["Ada, Lovelace", "Engineer", "Line 1\nLine 2"],
       ["Bob", "Designer", 'Reads "specs"'],
     ]);
-  });
-
-  it("builds workspaceFileUrl respecting monoApiBasePrefix", () => {
-    expect(buildWorkspaceFileUrl("videos/demo.mp4", { soulId: "soul", download: true })).toBe(
-      "/api/workspace/file?path=videos%2Fdemo.mp4&soul_id=soul&download=1",
-    );
-    setMonoApiBasePrefix("/api/harness/");
-    expect(buildWorkspaceFileUrl("videos/demo.mp4")).toBe(
-      "/api/harness/api/workspace/file?path=videos%2Fdemo.mp4",
-    );
   });
 
   it("renders video, audio, image (with zoom), SVG, PDF, HTML, Mermaid, CSV (with filter), JSON, code, and binary fallback", () => {

@@ -1,11 +1,12 @@
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowLeft, ArrowUp, Check, ChevronRight, Cpu, FileText, FolderOpen, Gauge, HelpCircle, Mic, PanelRight, Paperclip, Plus, Puzzle, RotateCcw, Settings, ShieldAlert, Square, Terminal } from "lucide-react";
+import { ArrowUp, Check, ChevronRight, Cpu, FileText, Gauge, HelpCircle, Mic, Paperclip, Plus, Puzzle, RotateCcw, Settings, ShieldAlert, Square, Terminal } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cn, modShiftHintCombo } from "../lib/utils";
 import { useStore } from "../store";
 import { BotAvatar } from "./BotAvatar";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
+import { PluginWebviewHost, pluginHostCallbacks } from "./PluginWebviewHost";
 import { useMonoApi } from "./MonoClientProvider";
 import { useConfig } from "./useConfig";
 import { useDictation } from "./useDictation";
@@ -84,17 +85,13 @@ export function ComposerInputArea({
   const activeSoulId = useStore((s) => s.activeSoulId);
   const plugins = useStore((s) => s.plugins);
   const loadPlugins = useStore((s) => s.loadPlugins);
-  const artifacts = useStore((s) => s.artifacts);
-  const loadArtifacts = useStore((s) => s.loadArtifacts);
   const contributions = useStore((s) => s.contributions);
-  const workspaceAvailable = (contributions?.chat_panels?.length ?? 0) > 0;
   const composerModel = useStore((s) => s.composerModel);
   const composerEffort = useStore((s) => s.composerEffort);
   const setComposerEffort = useStore((s) => s.setComposerEffort);
   const startDraftSession = useStore((s) => s.startDraftSession);
   const setSettings = useStore((s) => s.setSettings);
   const setDrawer = useStore((s) => s.setDrawer);
-  const setArtifactOpen = useStore((s) => s.setArtifactOpen);
   const setSetupWizardOpen = useStore((s) => s.setSetupWizardOpen);
   const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
   const toast = useStore((s) => s.toast);
@@ -103,9 +100,8 @@ export function ComposerInputArea({
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const [caret, setCaret] = useState(0);
   const [activeIdx, setActiveIdx] = useState(0);
+  const [openActionKey, setOpenActionKey] = useState<string | null>(null);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
-  const [mentionView, setMentionView] = useState<"root" | "artifacts">("root");
-  const [artifactSubQuery, setArtifactSubQuery] = useState("");
 
   const effectiveCaret = inputRef.current && document.activeElement === inputRef.current
     ? (inputRef.current.selectionStart ?? composerText.length)
@@ -113,28 +109,14 @@ export function ComposerInputArea({
   const trigger = detectComposerTrigger(composerText, effectiveCaret);
   const triggerKey = trigger ? `${trigger.kind}:${trigger.start}` : null;
   const open = trigger !== null && dismissedKey !== triggerKey;
-  const isArtifactsSubmenu = open && trigger?.kind === "mention" && mentionView === "artifacts" && workspaceAvailable;
 
   useEffect(() => {
     if (dismissedKey && dismissedKey !== triggerKey) setDismissedKey(null);
   }, [dismissedKey, triggerKey]);
 
   useEffect(() => {
-    if (!open || trigger?.kind !== "mention") {
-      setMentionView("root");
-      setArtifactSubQuery("");
-    }
-  }, [open, trigger?.kind]);
-
-  useEffect(() => {
     setActiveIdx(0);
-  }, [trigger?.kind, trigger?.query, mentionView]);
-
-  useEffect(() => {
-    if (open && trigger?.kind === "mention" && workspaceAvailable && artifacts.length === 0) {
-      void loadArtifacts();
-    }
-  }, [open, trigger?.kind, workspaceAvailable, artifacts.length, loadArtifacts]);
+  }, [trigger?.kind, trigger?.query]);
 
   const items = useMemo<AutocompleteItem[]>(() => {
     if (!open || !trigger) return [];
@@ -195,15 +177,6 @@ export function ComposerInputArea({
           icon: <ShieldAlert className="size-4" aria-hidden="true" />,
           onSelect: (replace) => { replace(""); setDrawer("approvals"); },
         },
-        ...(workspaceAvailable
-          ? [{
-              id: "cmd-artifacts",
-              label: "/artifacts",
-              description: t.artifacts,
-              icon: <FolderOpen className="size-4" aria-hidden="true" />,
-              onSelect: (replace: (replacement: string) => void) => { replace(""); setArtifactOpen(true); },
-            }]
-          : []),
         {
           id: "cmd-reset",
           label: "/reset",
@@ -270,53 +243,14 @@ export function ComposerInputArea({
     const rootItems = [uploadItem, ...botItems, ...pluginItems].filter((item) =>
       matches(item.label, item.description),
     );
-    if (workspaceAvailable) {
-      const matchingArtifacts = q
-        ? artifacts.filter((a) => matches(a.title || a.id, `${a.kind} ${t.artifacts}`))
-        : artifacts;
-      if (!q || matches(t.artifacts) || matchingArtifacts.length > 0) {
-        rootItems.push({
-          id: "mention-category-artifacts",
-          testId: "mention-category-artifacts",
-          label: t.artifacts,
-          description: matchingArtifacts.length === 0 ? t.noArtifacts : undefined,
-          badge: String(matchingArtifacts.length),
-          chevron: true,
-          icon: <FolderOpen className="size-4" aria-hidden="true" />,
-          onSelect: () => {
-            setMentionView("artifacts");
-            setArtifactSubQuery(q);
-            setActiveIdx(0);
-          },
-        });
-      }
-    }
     return rootItems;
   }, [
     open, trigger, t, isManagedMode, composerModel, composerEffort, activeSoulId, contributions,
-    souls, plugins, artifacts, workspaceAvailable, fileInputRef, setSettings, setComposerEffort, toast,
-    startDraftSession, setDrawer, setArtifactOpen, setSetupWizardOpen, setActivePluginPanel,
+    souls, plugins, fileInputRef, setSettings, setComposerEffort, toast,
+    startDraftSession, setDrawer, setSetupWizardOpen, setActivePluginPanel,
   ]);
 
-  const artifactSubItems = useMemo<AutocompleteItem[]>(() => {
-    if (!isArtifactsSubmenu) return [];
-    const subQ = artifactSubQuery.trim().toLowerCase();
-    return artifacts
-      .filter((a) => !subQ || (a.title || a.id).toLowerCase().includes(subQ) || a.kind.toLowerCase().includes(subQ))
-      .map((a) => ({
-        id: `mention-artifact-${a.id}`,
-        label: a.title || a.id,
-        description: a.kind,
-        icon: <FileText className="size-4" aria-hidden="true" />,
-        onSelect: (replace) => {
-          setMentionView("root");
-          setArtifactSubQuery("");
-          replace(`@${a.title || a.id} `);
-        },
-      }));
-  }, [isArtifactsSubmenu, artifactSubQuery, artifacts]);
-
-  const visibleItems = isArtifactsSubmenu ? artifactSubItems : items;
+  const visibleItems = items;
   const safeIdx = visibleItems.length > 0 ? Math.min(activeIdx, visibleItems.length - 1) : 0;
 
   function selectItem(item: AutocompleteItem) {
@@ -334,9 +268,7 @@ export function ComposerInputArea({
         inputRef.current?.setSelectionRange(nextPos, nextPos);
       });
     });
-    if (item.id !== "mention-category-artifacts") {
-      setDismissedKey(null);
-    }
+    setDismissedKey(null);
   }
 
   const locale = useStore((s) => s.resolvedLocale);
@@ -357,11 +289,11 @@ export function ComposerInputArea({
   return (
     <div className="relative flex flex-col">
       <AnimatePresence initial={false}>
-        {open && (isArtifactsSubmenu || visibleItems.length > 0) ? (
+        {open && visibleItems.length > 0 ? (
           <motion.div
             key={trigger?.kind}
             role="listbox"
-            aria-label={trigger?.kind === "slash" ? "Slash commands" : isArtifactsSubmenu ? t.artifacts : "Mentions"}
+            aria-label={trigger?.kind === "slash" ? "Slash commands" : "Mentions"}
             data-testid={trigger?.kind === "slash" ? "composer-slash-popover" : "composer-mention-popover"}
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
@@ -369,66 +301,6 @@ export function ComposerInputArea({
             transition={{ duration: 0.14, ease: "easeOut" }}
             className="thin-scroll absolute bottom-full left-0 right-0 z-40 mb-2 max-h-72 w-full overflow-y-auto rounded-2xl border border-border bg-surface p-1.5 shadow-xl"
           >
-            {isArtifactsSubmenu ? (
-              <div data-testid="mention-artifacts-submenu" className="space-y-1">
-                <div className="flex items-center gap-2 border-b border-border px-1.5 pb-1.5">
-                  <button
-                    type="button"
-                    data-testid="mention-artifacts-back"
-                    aria-label={t.back}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      setMentionView("root");
-                      setArtifactSubQuery("");
-                      setActiveIdx(0);
-                      inputRef.current?.focus();
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-fg2 transition-colors hover:bg-surface2 hover:text-fg"
-                  >
-                    <ArrowLeft className="size-3.5" aria-hidden="true" />
-                    <span>{t.back}</span>
-                  </button>
-                  <span className="text-xs font-semibold text-fg">{t.artifacts}</span>
-                  <input
-                    type="text"
-                    value={artifactSubQuery}
-                    onChange={(e) => {
-                      setArtifactSubQuery(e.target.value);
-                      setActiveIdx(0);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape" || (e.key === "ArrowLeft" && e.currentTarget.selectionStart === 0)) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setMentionView("root");
-                        setArtifactSubQuery("");
-                        setActiveIdx(0);
-                        inputRef.current?.focus();
-                      } else if (e.key === "ArrowDown" && visibleItems.length > 0) {
-                        e.preventDefault();
-                        setActiveIdx((i) => (i + 1) % visibleItems.length);
-                      } else if (e.key === "ArrowUp" && visibleItems.length > 0) {
-                        e.preventDefault();
-                        setActiveIdx((i) => (i - 1 + visibleItems.length) % visibleItems.length);
-                      } else if (e.key === "Enter" && visibleItems.length > 0) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        selectItem(visibleItems[safeIdx]);
-                      }
-                    }}
-                    placeholder={t.searchArtifacts}
-                    aria-label={t.searchArtifacts}
-                    data-testid="mention-artifacts-search"
-                    className="ml-auto h-7 w-44 max-w-[50%] rounded-lg border border-border bg-surface2 px-2 text-xs text-fg placeholder:text-mutedfg outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring"
-                  />
-                </div>
-                {visibleItems.length === 0 ? (
-                  <p className="px-2.5 py-2 text-xs text-mutedfg">
-                    {artifacts.length === 0 ? t.noArtifacts : t.noResults}
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
             {visibleItems.map((item, idx) => {
               const selected = idx === safeIdx;
               return (
@@ -454,10 +326,7 @@ export function ComposerInputArea({
                     <span className="flex-1" />
                   )}
                   {item.badge !== undefined ? (
-                    <span
-                      data-testid={item.id === "mention-category-artifacts" ? "mention-artifacts-count" : undefined}
-                      className="shrink-0 rounded-full border border-border bg-surface2 px-1.5 py-0.5 font-mono text-[10px] text-mutedfg"
-                    >
+                    <span className="shrink-0 rounded-full border border-border bg-surface2 px-1.5 py-0.5 font-mono text-[10px] text-mutedfg">
                       {item.badge}
                     </span>
                   ) : null}
@@ -491,26 +360,10 @@ export function ComposerInputArea({
           }
           if (e.key === "Escape") {
             setOpenPopover(null);
-            if (isArtifactsSubmenu) {
-              e.preventDefault();
-              e.stopPropagation();
-              setMentionView("root");
-              setArtifactSubQuery("");
-              setActiveIdx(0);
-              return;
-            }
             if (!open || visibleItems.length === 0) return;
             e.preventDefault();
             e.stopPropagation();
             setDismissedKey(triggerKey);
-            return;
-          }
-          if (isArtifactsSubmenu && e.key === "ArrowLeft") {
-            e.preventDefault();
-            e.stopPropagation();
-            setMentionView("root");
-            setArtifactSubQuery("");
-            setActiveIdx(0);
             return;
           }
           if (!open || visibleItems.length === 0) {
@@ -519,11 +372,7 @@ export function ComposerInputArea({
             }
             return;
           }
-          if (e.key === "ArrowRight" && !isArtifactsSubmenu && visibleItems[safeIdx]?.id === "mention-category-artifacts") {
-            e.preventDefault();
-            e.stopPropagation();
-            selectItem(visibleItems[safeIdx]);
-          } else if (e.key === "ArrowDown") {
+          if (e.key === "ArrowDown") {
             e.preventDefault();
             setActiveIdx((i) => (i + 1) % visibleItems.length);
           } else if (e.key === "ArrowUp") {
@@ -562,16 +411,6 @@ export function ComposerInputArea({
                 <FileText className="size-4" aria-hidden="true" />
                 <span className="flex-1">{t.upload}</span>
                 <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">Ctrl+U</kbd>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
-                onClick={() => { setOpenPopover(null); setArtifactOpen(true); }}
-              >
-                <PanelRight className="size-4" aria-hidden="true" />
-                <span className="flex-1">{t.yourArtifacts}</span>
-                <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">@</kbd>
               </button>
               <div className="mx-2.5 my-1.5 border-t border-border" role="separator" />
               <p className="flex items-center gap-2 px-2.5 pb-1 pt-1.5 text-xs font-semibold uppercase tracking-wide text-mutedfg">
@@ -617,6 +456,61 @@ export function ComposerInputArea({
               </button>
           </Popover>
         </div>
+        {(contributions?.composer_actions ?? []).map((action) => {
+          const actionKey = `${action.plugin_id}:${action.id}`;
+          const isOpen = openActionKey === actionKey;
+          return (
+            <Popover
+              key={actionKey}
+              open={isOpen}
+              onOpenChange={(o) => setOpenActionKey(o ? actionKey : null)}
+              side="top"
+              align="start"
+              sideOffset={8}
+              data-testid={`composer-action-popover-${action.plugin_id}-${action.id}`}
+              className="z-30 w-80 rounded-2xl border border-border bg-surface p-2 shadow-2xl"
+              trigger={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="btn-press h-8 gap-1.5 rounded-lg px-2 text-xs text-fg2 hover:text-fg"
+                  data-testid={`composer-action-${action.plugin_id}-${action.id}`}
+                  aria-label={action.title}
+                  title={action.title}
+                >
+                  <Paperclip className="size-3.5" aria-hidden="true" />
+                  <span className="max-w-32 truncate">{action.title}</span>
+                </Button>
+              }
+            >
+              {action.entry ? (
+                <PluginWebviewHost
+                  contribution={action}
+                  embedded
+                  {...pluginHostCallbacks()}
+                  onInsertRef={(ref) => {
+                    const token =
+                      ref.value?.trim() ||
+                      ref.text?.trim() ||
+                      ref.label?.trim() ||
+                      ref.title?.trim() ||
+                      ref.id?.trim() ||
+                      "";
+                    if (token) {
+                      const next = composerText ? `${composerText}${composerText.endsWith(" ") ? "" : " "}${token}` : token;
+                      aui.composer().setText(next);
+                    }
+                    setOpenActionKey(null);
+                    inputRef.current?.focus();
+                  }}
+                />
+              ) : (
+                <p className="px-2 py-1 text-xs text-mutedfg">{action.title}</p>
+              )}
+            </Popover>
+          );
+        })}
         <div className="flex-1" />
         {dictation.supported && dictationEnabled && !isStreaming ? (
           <Button

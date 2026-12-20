@@ -63,31 +63,13 @@ afterEach(() => {
 });
 
 describe("Wave 3-5 WebUI features", () => {
-  it("#1 & #5: drag-drop hint has proper padding inside rounded-[28px] and ThinkingTimeline renders waiting_model pill", () => {
-    const sampleArt = { id: "a1", title: "Spec", kind: "markdown", content: "# Spec", current_version: 1 };
-    useStore.setState({ artifacts: [sampleArt] });
+  it("#5: ThinkingTimeline renders waiting_model pill", () => {
     renderWithStore(<>
       <Chat />
       <OrderedTurnThought
         message={{ id: "a-wait", role: "assistant", text: "", pending: true, status: "running", started_at: new Date(Date.now() - 2000).toISOString(), phase: "waiting_model" }}
       />
     </>);
-
-    const dropzone = screen.getByTestId("chat-composer-dropzone");
-    const dt = {
-      types: ["application/x-mono-artifact"],
-      files: [] as unknown as FileList,
-      dropEffect: "none",
-      getData: () => JSON.stringify(sampleArt),
-    };
-    fireEvent.dragEnter(dropzone, { dataTransfer: dt });
-    fireEvent.dragEnter(dropzone, { dataTransfer: dt });
-    fireEvent.dragLeave(dropzone, { dataTransfer: dt });
-    // Still active because depth > 0
-    const hint = screen.getByTestId("artifact-drop-hint");
-    expect(hint.className).toContain("px-5");
-    expect(hint.className).toContain("pt-2.5");
-    expect(hint.className).toContain("pb-1");
 
     const pillText = screen.getByTestId("ordered-turn-status");
     expect(pillText).toHaveTextContent(/Waiting for the provider…\s*·\s*\d+s/);

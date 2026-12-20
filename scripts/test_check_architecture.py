@@ -66,6 +66,25 @@ class TestPluginNeutrality(unittest.TestCase):
             check_arch.check_plugin_neutrality(errors, root)
             self.assertEqual(errors, [])
 
+    def test_rejects_plugin_id_in_regex_literal(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._make_tree(
+                root,
+                {
+                    "web/src/match.ts": (
+                        "export const isWs = (id: string) => /^(plugin-|mono-)?workspace$/.test(id);\n"
+                        "export const isTg = (id: string) => /telegram/.test(id);\n"
+                    ),
+                },
+            )
+            errors: list[str] = []
+            check_arch.check_plugin_neutrality(errors, root)
+            self.assertEqual(len(errors), 2)
+            self.assertIn("regex literal", errors[0])
+            self.assertIn("workspace", errors[0])
+            self.assertIn("telegram", errors[1])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -587,7 +587,11 @@ pub async fn ui_invoke_handler(
     {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     }
-    if plugin_known(&state, &plugin_id).is_none() {
+    if let Some(info) = state.owner.supervisor().info(&plugin_id) {
+        if !info.enabled || !matches!(info.state, monoharness_gateway::PluginState::Running) {
+            return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
+        }
+    } else if plugin_known(&state, &plugin_id).is_none() {
         return err_json(StatusCode::NOT_FOUND, "plugin_not_found");
     }
     // The capability must be declared by the plugin's [ui] commands or
@@ -776,9 +780,20 @@ pub fn parse_byte_range(header_val: &str, total: usize) -> Option<(usize, usize)
     (start <= end).then_some((start, end))
 }
 
+/// Validates a decoded plugin blob handle per Contract 3: non-empty, <= 512
+/// bytes, no NUL/control characters, no `\`, and no `..` path segment.
+#[must_use]
+pub fn validate_blob_handle(handle: &str) -> bool {
+    !handle.is_empty()
+        && handle.len() <= 512
+        && !handle.chars().any(char::is_control)
+        && !handle.contains('\\')
+        && !handle.split('/').any(|seg| seg == "..")
+}
+
 /// `GET /api/plugins/{id}/blob/{handle}`: serves a blob belonging to plugin `id`
-/// with HTTP Range (`206 Partial Content`) support. Fails closed with `503`
-/// (`plugin_unavailable`) when the plugin is not connected.
+/// via Waist-2 `blob/get` with HTTP Range (`206 Partial Content`) support. Fails
+/// closed with `503` (`plugin_unavailable`) when the plugin is not running.
 pub async fn plugin_blob_handler(
     State(state): State<AppState>,
     AxumPath((plugin_id, handle)): AxumPath<(String, String)>,
@@ -787,33 +802,57 @@ pub async fn plugin_blob_handler(
     if !valid_plugin_id(&plugin_id) {
         return err_json(StatusCode::BAD_REQUEST, "invalid_plugin_id");
     }
-    if handle.is_empty() || handle.contains('/') || handle.contains('\\') || handle.contains("..") {
+    if !validate_blob_handle(&handle) {
         return err_json(StatusCode::BAD_REQUEST, "invalid_blob_handle");
     }
     let Some(info) = state.owner.supervisor().info(&plugin_id) else {
         return err_json(StatusCode::NOT_FOUND, "plugin_not_found");
     };
-    if !matches!(info.state, monoharness_gateway::PluginState::Running) {
+    if !info.enabled || !matches!(info.state, monoharness_gateway::PluginState::Running) {
         return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
     }
-    let now = state.owner.handle().clock().now();
-    let (bytes_res, stored_meta) = {
-        let mut store = state.attachments.lock().unwrap_or_else(|e| e.into_inner());
-        let res = store.fetch_scoped_bytes(&plugin_id, &handle, now);
-        let meta = store.get_scoped_metadata(&plugin_id, &handle);
-        (res, meta)
-    };
-    let data = match bytes_res {
-        Ok(b) => b,
-        Err(monoharness_gateway::AttachmentCustodyError::NotFound { .. }) => {
-            return err_json(StatusCode::NOT_FOUND, "blob_not_found");
+    let body_id = info
+        .body_id
+        .as_deref()
+        .map(BodyId::new)
+        .unwrap_or_else(|| BodyId::new(&plugin_id));
+    let val = match state
+        .owner
+        .handle()
+        .router()
+        .get_body_blob(&body_id, &handle)
+        .await
+    {
+        Ok(v) => v,
+        Err(monoharness_gateway::BodyRpcError::Disconnected) => {
+            return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
         }
-        Err(_) => return err_json(StatusCode::FORBIDDEN, "blob_access_denied"),
+        Err(monoharness_gateway::BodyRpcError::Protocol(err)) => {
+            let lower = err.message.to_ascii_lowercase();
+            if err.code == -32001 || lower.contains("not found") || lower.contains("blob_not_found")
+            {
+                return err_json(StatusCode::NOT_FOUND, "blob_not_found");
+            }
+            if lower.contains("invalid") && lower.contains("handle") {
+                return err_json(StatusCode::BAD_REQUEST, "invalid_blob_handle");
+            }
+            return err_json(StatusCode::BAD_GATEWAY, "blob_fetch_failed");
+        }
+        Err(_) => return err_json(StatusCode::BAD_GATEWAY, "blob_fetch_failed"),
     };
-    let mime = stored_meta
-        .as_ref()
-        .and_then(|(_, m)| m.as_deref())
-        .unwrap_or("application/octet-stream");
+    let blob_res: monoharness_protocol::BlobGetResult = match serde_json::from_value(val.clone()) {
+        Ok(r) => r,
+        Err(_) => return err_json(StatusCode::BAD_GATEWAY, "blob_fetch_failed"),
+    };
+    let data = blob_res.bytes.map(|p| p.0).unwrap_or_default();
+    let mime = val
+        .get("mime")
+        .or_else(|| val.get("content_type"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| "application/octet-stream".to_owned());
     let total = data.len();
     let range_hdr = headers
         .get(axum::http::header::RANGE)
@@ -841,7 +880,7 @@ pub async fn plugin_blob_handler(
     };
     let mut builder = Response::builder()
         .status(status)
-        .header(axum::http::header::CONTENT_TYPE, mime)
+        .header(axum::http::header::CONTENT_TYPE, &mime)
         .header(axum::http::header::ACCEPT_RANGES, "bytes")
         .header(axum::http::header::CONTENT_LENGTH, slice.len().to_string())
         .header("x-content-type-options", "nosniff");

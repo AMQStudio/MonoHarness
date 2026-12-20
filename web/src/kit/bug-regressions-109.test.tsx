@@ -69,13 +69,7 @@ beforeEach(() => {
       { alias: "muse-ember-1.1", display_name: "Muse Ember 1.1 (Free)", supports_reasoning: true, efforts: ["low", "medium", "high"], floating: false, retired: false, current: true },
     ],
     plugins: [{ id: "plugin-workspace", name: "Workspace", status: "running", enabled: true }],
-    workspaceArtifactsEnabled: true,
-    artifacts: [],
-    selectedArtifact: null,
-    artifactOpen: false,
-    previewWorkspaceFile: null,
     pendingAttachments: [],
-    pendingArtifactRefs: [],
     isStreaming: false,
     sidebarCollapsed: false,
     settingsOpen: false,
@@ -883,7 +877,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       const sendSpy = vi.fn().mockResolvedValue(undefined);
       useStore.setState({
         messages: [],
-        artifactOpen: false,
         sendMessage: sendSpy,
       });
 
@@ -906,7 +899,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     it("Sidebar sorts each bot's sessions by priority (promise alert -> schedule -> pinned -> recent), clears fired alert on open, and persists pins", async () => {
       mockApi({
         listMessages: [],
-        listArtifacts: [],
         listJobs: [],
       });
       useStore.setState({
@@ -1087,19 +1079,17 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           ev.media(1, [{ kind: "document", filename: "deck.pptx", path: "out/deck.pptx", presentation: "artifact" }]),
         ]);
       });
-      useStore.setState({ messages: [], activePlace: "web:soul", activeSoulId: "soul", previewWorkspaceFile: null, artifactOpen: false });
+      useStore.setState({ messages: [], activePlace: "web:soul", activeSoulId: "soul" });
       const before = useStore.getState().workspaceMutationSeq;
       await useStore.getState().sendMessage("Build deck");
       expect(useStore.getState().workspaceMutationSeq).toBeGreaterThan(before);
       expect(useStore.getState().messages.at(-1)?.media?.[0]?.filename).toBe("deck.pptx");
-      expect(useStore.getState().previewWorkspaceFile).toBeNull();
 
       vi.spyOn(defaultApiClient, "listMessages").mockResolvedValueOnce([
         { id: "hist-1", role: "assistant", text: "Old deck", media: [{ kind: "document", filename: "old.pptx", path: "out/old.pptx", presentation: "artifact" }] },
       ]);
-      useStore.setState({ previewWorkspaceFile: null, artifactOpen: false, activePlace: "web:other" });
+      useStore.setState({ activePlace: "web:other" });
       await useStore.getState().selectSession("web:hist", "soul");
-      expect(useStore.getState().previewWorkspaceFile).toBeNull();
     });
 
     it("BUG-01: preserves full effort ladder (off..max) and hydrates composerEffort='max' from config without being blocked by auto-clamp", async () => {
@@ -1446,7 +1436,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       }).forkSession;
       mockApi({
         listMessages: [],
-        listArtifacts: [],
         listJobs: [],
       });
       const shareHandler = vi.fn().mockResolvedValue({ url: "https://mono.example/s/1" });
@@ -1562,7 +1551,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         listProviders: [],
         listModels: [],
         listPlugins: [],
-        listArtifactsState: { artifacts: [], workspacePluginEnabled: false },
         listPluginContributions: {
           sidebar_views: [],
           right_panels: [],
@@ -1575,7 +1563,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         },
         getActiveTurns: [],
         listMessages: [],
-        listArtifacts: [],
       });
       vi.spyOn(defaultApiClient, "subscribeEvents").mockImplementation((cb) => {
         emitGlobalEvent = cb;

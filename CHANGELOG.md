@@ -4,6 +4,13 @@
 
 ### Breaking changes
 
+Extension API (`extension-api`):
+
+- Removed `presentation="artifact"` from `chat.send_media` in the kernel (`web_body` schema
+  description and receipt stamping). `chat.send_media` is for in-chat delivery only
+  (`presentation="inline"`). Durable deliverables are stored by plugin tools and rendered via
+  receipt `ui_parts` (`plugin:<plugin_id>/<kind>`).
+
 Pre-release policy: no backward compatibility, no migration or adapter code. Chat data from before this
 release is reset on rollout (delete `web_turn_traces.json`; for MonoSaaS run
 `qa/parity/run-parity.sh reset` and recreate tenant data).

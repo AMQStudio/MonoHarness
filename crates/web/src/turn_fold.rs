@@ -254,6 +254,12 @@ pub enum PartBody {
     Media {
         items: Vec<Value>,
     },
+    PluginPart {
+        part_type: String,
+        plugin_id: String,
+        part_kind: String,
+        data: Value,
+    },
     Retry {
         attempt: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]

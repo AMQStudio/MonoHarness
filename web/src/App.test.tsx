@@ -28,8 +28,6 @@ beforeEach(() => {
     providers: [],
     plugins: [],
     marketplace: [],
-    selectedArtifact: null,
-    artifactOpen: false,
     settingsOpen: false,
     drawer: null,
     quickSearchOpen: false,
@@ -240,5 +238,15 @@ describe("approvals drawer", () => {
       });
     });
     expect(await within(dialog).findByText("May Mono run workspace.write?")).toBeInTheDocument();
+  });
+});
+
+describe("plugin preview modal", () => {
+  it("closes on Escape", async () => {
+    renderApp();
+    act(() => useStore.getState().setPluginPreview({ name: "notes.txt", mime: "text/plain", text: "hello" }));
+    expect(await screen.findByRole("dialog", { name: "notes.txt" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(useStore.getState().pluginPreview).toBeNull());
   });
 });

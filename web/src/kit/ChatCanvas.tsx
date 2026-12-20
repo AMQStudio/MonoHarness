@@ -1,11 +1,11 @@
 import { AssistantRuntimeProvider, ComposerPrimitive, ThreadPrimitive, fromThreadMessageLike, useAui, useExternalStoreRuntime } from "@assistant-ui/react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowDown, Check, FolderOpen, Loader2, Menu, MoreHorizontal, PanelRight, Plus, RotateCcw, Share2, ShieldAlert, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowDown, Check, Loader2, Menu, MoreHorizontal, PanelRight, Plus, RotateCcw, Share2, ShieldAlert, Sparkles, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
-import { cn, displaySessionTitle, effortOptionsForModel, extractDiagramTitle, formatBytes, isArtifactPresentation, isKnownEffort, mediaFilePath, nearestSupportedEffort } from "../lib/utils";
+import { cn, displaySessionTitle, effortOptionsForModel, formatBytes, isArtifactPresentation, isKnownEffort, mediaFilePath, nearestSupportedEffort } from "../lib/utils";
 import { selectIsPlaceStreaming, useStore } from "../store";
-import type { Artifact, AttachmentInfo, UiMessage } from "../api/types";
+import type { AttachmentInfo, UiMessage } from "../api/types";
 import { BrandSymbol } from "./Brand";
 import { BotAvatar } from "./BotAvatar";
 import { DeleteChatModal } from "./DeleteChatModal";
@@ -29,37 +29,9 @@ import { type Actions, ActionsCtx, MessageItem } from "./MessageItem";
 export type { ShareRequest, ShareResult };
 export { friendlyManagedError, friendlyUsageWindowMessage };
 
-function parseDroppedArtifact(
-  dt: DataTransfer | null | undefined,
-  artifacts: readonly Artifact[],
-): Pick<Artifact, "id" | "title" | "kind"> | null {
-  if (!dt) return null;
-  const rawJson = dt.getData("application/x-mono-artifact");
-  if (rawJson) {
-    try {
-      const parsed = JSON.parse(rawJson) as { id?: string; title?: string; kind?: string };
-      if (parsed?.id) {
-        const match = artifacts.find((a) => a.id === parsed.id);
-        return {
-          id: parsed.id,
-          title: match?.title ?? parsed.title ?? parsed.id,
-          kind: match?.kind ?? parsed.kind ?? "markdown",
-        };
-      }
-    } catch { /* fallback to text/plain */ }
-  }
-  const plainId = dt.getData("text/plain").trim();
-  if (plainId) {
-    const match = artifacts.find((a) => a.id === plainId);
-    if (match) return { id: match.id, title: match.title, kind: match.kind };
-  }
-  return null;
-}
-
-function classifyChatDrag(dt: DataTransfer | null | undefined): "artifact" | "files" | null {
+function classifyChatDrag(dt: DataTransfer | null | undefined): "files" | null {
   if (!dt) return null;
   const types = Array.from(dt.types ?? []);
-  if (types.includes("application/x-mono-artifact")) return "artifact";
   if (types.includes("Files") || (dt.files?.length ?? 0) > 0) return "files";
   return null;
 }
@@ -133,18 +105,13 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   const sendMessage = useStore((s) => s.sendMessage);
   const cancelStream = useStore((s) => s.cancelStream);
   const regenerate = useStore((s) => s.regenerate);
-  const createArtifactFromCode = useStore((s) => s.createArtifactFromCode);
-  const artifacts = useStore((s) => s.artifacts);
   const activeSoulId = useStore((s) => s.activeSoulId);
   const souls = useStore((s) => s.souls);
   const resolvedLocale = useStore((s) => s.resolvedLocale);
   const pendingAttachments = useStore((s) => s.pendingAttachments);
-  const pendingArtifactRefs = useStore((s) => s.pendingArtifactRefs);
   const addPendingFiles = useStore((s) => s.addPendingFiles);
   const retryPending = useStore((s) => s.retryPending);
   const removePending = useStore((s) => s.removePending);
-  const addPendingArtifactRef = useStore((s) => s.addPendingArtifactRef);
-  const removePendingArtifactRef = useStore((s) => s.removePendingArtifactRef);
   const models = useStore((s) => s.models);
   const updateSoul = useStore((s) => s.updateSoul);
   const composerModel = useStore((s) => s.composerModel);
@@ -158,10 +125,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   const setMobileSidebarOpen = useStore((s) => s.setMobileSidebarOpen);
   const gatewayOnline = useStore((s) => s.status?.gateway_online);
   const plugins = useStore((s) => s.plugins);
-  const setArtifactOpen = useStore((s) => s.setArtifactOpen);
-  const artifactOpen = useStore((s) => s.artifactOpen);
   const contributions = useStore((s) => s.contributions);
-  const workspaceAvailable = (contributions?.chat_panels?.length ?? 0) > 0;
   const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
   const activePlace = useStore((s) => s.activePlace);
   const sessionsBySoul = useStore((s) => s.sessionsBySoul);
@@ -292,19 +256,6 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
         const modelBtn = composerRootRef.current?.querySelector<HTMLButtonElement>(`button[aria-haspopup="listbox"][aria-label^="${t.model}"]`);
         modelBtn?.focus();
       });
-    },
-    onOpenCodeArtifact: (code, lang) => {
-      const normalized = lang.toLowerCase();
-      const kind =
-        normalized === "mermaid"
-          ? "mermaid"
-          : normalized === "html" || normalized === "htm" || /^\s*<!doctype html|^\s*<html/i.test(code)
-            ? "html"
-            : normalized === "markdown" || normalized === "md"
-              ? "markdown"
-              : "code";
-      const fallback = activeSoul ? `${activeSoul.name} — ${lang || "code"}` : "Artifact";
-      void createArtifactFromCode(code, kind, extractDiagramTitle(code, kind, fallback), { open: true, origin: "manual" });
     },
     running: isStreaming,
   };
@@ -562,7 +513,6 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     aria-label={t.togglePanel}
                     title={t.togglePanel}
                     aria-haspopup="menu"
-                    aria-pressed={artifactOpen}
                     data-testid="panel-picker-button"
                   >
                     <PanelRight className="size-4" />
@@ -586,22 +536,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                       {panel.plugin_name ? <span className="shrink-0 text-[10px] text-mutedfg">{panel.plugin_name}</span> : null}
                     </button>
                   ))}
-                  {workspaceAvailable ? (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm text-fg hover:bg-surface2"
-                      onClick={() => {
-                        setArtifactOpen(!artifactOpen);
-                        setPanelMenuOpen(false);
-                      }}
-                    >
-                      <PanelRight className="size-4 shrink-0" aria-hidden="true" />
-                      <span className="min-w-0 flex-1 truncate">{t.workspaceArtifacts}</span>
-                      <span className="shrink-0 text-[10px] text-mutedfg">Workspace</span>
-                    </button>
-                  ) : null}
-                  {(contributions?.right_panels ?? []).length === 0 && !workspaceAvailable ? (
+                  {(contributions?.right_panels ?? []).length === 0 ? (
                     <p className="px-2 py-1.5 text-xs text-mutedfg">{t.noResults}</p>
                   ) : null}
               </Popover>
@@ -638,17 +573,9 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                   }
                 }}
                 onDrop={(e) => {
-                  const droppedArtifact = parseDroppedArtifact(e.dataTransfer, artifacts);
                   const droppedFiles = e.dataTransfer?.files;
                   viewportDragDepthRef.current = 0;
                   dragDepthRef.current = 0;
-                  if (droppedArtifact) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setDragMode(null);
-                    addPendingArtifactRef(droppedArtifact);
-                    return;
-                  }
                   if (droppedFiles && droppedFiles.length > 0) {
                     e.preventDefault();
                     e.stopPropagation();
@@ -743,11 +670,6 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     dragDepthRef.current = 0;
                     viewportDragDepthRef.current = 0;
                     setDragMode(null);
-                    const droppedArtifact = parseDroppedArtifact(e.dataTransfer, artifacts);
-                    if (droppedArtifact) {
-                      addPendingArtifactRef(droppedArtifact);
-                      return;
-                    }
                     handleFiles(e.dataTransfer.files);
                   }}
                   onPaste={(e) => {
@@ -805,31 +727,6 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                           </Button>
                         ) : null}
                       </div>
-                    </div>
-                  ) : null}
-                  {dragMode === "artifact" ? (
-                    <p className="mb-1.5 px-5 pt-2.5 pb-1 text-xs font-medium text-fg transition-opacity duration-150 ease-out" data-testid="artifact-drop-hint">{t.dropArtifactHint}</p>
-                  ) : null}
-                  {pendingArtifactRefs.length > 0 ? (
-                    <div className="mb-2 flex flex-wrap gap-1.5" data-testid="pending-artifact-refs">
-                      {pendingArtifactRefs.map((art) => (
-                        <span
-                          key={art.id}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-borderstrong bg-surface2 px-2.5 py-1 text-xs text-fg"
-                        >
-                          <FolderOpen className="size-3.5 shrink-0 text-fg2" aria-hidden="true" />
-                          <span className="max-w-48 truncate font-medium">{art.title}</span>
-                          <span className="text-mutedfg">{art.kind}</span>
-                          <button
-                            type="button"
-                            aria-label={`${t.removeArtifactRef}: ${art.title}`}
-                            onClick={() => removePendingArtifactRef(art.id)}
-                            className="text-mutedfg hover:text-fg"
-                          >
-                            <X className="size-3" />
-                          </button>
-                        </span>
-                      ))}
                     </div>
                   ) : null}
                   {pendingAttachments.length > 0 ? (

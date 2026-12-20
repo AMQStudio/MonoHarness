@@ -291,6 +291,11 @@ def check_plugin_neutrality(errors: list[str], root: Path = ROOT) -> None:
         id_alt = "|".join(re.escape(pid) for pid in sorted(plugin_ids))
         patterns.append(("official plugin id", re.compile(rf'["\'](?:{id_alt})["\']')))
 
+    # Catch plugin ids inside regex literals (e.g. `/^(plugin-|mono-)?workspace$/`).
+    regex_terms = sorted(plugin_ids | {p.rstrip(".") for p in FORBIDDEN_CAP_PREFIXES})
+    regex_literal_re = re.compile(r'(?:^|[\s(=,\[!?:;&|])/(?!/)((?:\\.|[^/\\\r\n])+)/[gimsuyd]*')
+    regex_term_re = re.compile(r'(?:^|[^A-Za-z0-9_])(?:' + "|".join(re.escape(t) for t in regex_terms) + r')(?:$|[^A-Za-z0-9_])')
+
     scan_roots = [
         *(root / "crates" / c / "src" for c in ("protocol", "core", "store", "reason", "valve", "gateway", "web", "cli")),
         root / "web" / "src",
@@ -313,6 +318,13 @@ def check_plugin_neutrality(errors: list[str], root: Path = ROOT) -> None:
                         errors.append(
                             f"[NEUTRALITY] {rel}:{lineno} mentions {label} {m.group(0)}"
                         )
+                if path.suffix in (".ts", ".tsx"):
+                    for rm in regex_literal_re.finditer(line):
+                        tm = regex_term_re.search(rm.group(1))
+                        if tm:
+                            errors.append(
+                                f"[NEUTRALITY] {rel}:{lineno} mentions plugin id in regex literal /{rm.group(1)}/"
+                            )
 
 
 def main() -> int:
