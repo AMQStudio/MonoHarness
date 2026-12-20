@@ -66,7 +66,7 @@ pub use concierge::{
     CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_SCHEDULE_MANAGE,
     CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID,
     CONCIERGE_PLACE_ID, ConciergeBody, concierge_capabilities, execute_concierge_action,
-    list_persisted_schedules,
+    list_schedules,
 };
 pub use config::{
     BodyPluginConfig, BodyTransportConfig, CONFIG_FILENAME, CURRENT_CONFIG_VERSION, ConfigError,

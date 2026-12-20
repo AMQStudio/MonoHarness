@@ -24,6 +24,32 @@ Workspace pruning (`prune-workspace`):
 - `InfoGapClassifier` (`info_gap_clf`, `InfoGapError`, `InfoGapEvaluation`) moved out of
   `monoharness-reason` into `monoharness-lab` because only Lab calls it.
 
+Commitment single book (`commitment-single-book`):
+
+- Removed unused calibrators and statistics from `monoharness-core`'s `ExpectationBook`:
+  `WakeGateCalibrator`, `ConditionVerdictRecord`, `PlaceDistanceStats`, `ContentMissReport`,
+  `ResponseLatencyTracker`, `LatencySketch` (deleted `crates/core/src/expectations/patience_sketch.rs`),
+  and `Core::try_adopt_wake_gate_upper_band`. Response/silence windows now use body-declared
+  `typical_latency_ms` or fixed `DEFAULT_PATIENCE_MS`, and free-text condition classification uses
+  fixed `DEFAULT_WAKE_GATE_LO` (`0.35`). `ExpectationBook` snapshot encoding changes accordingly;
+  old snapshots are reset.
+- Removed duplicate pending approval maps (`pending`, `pending_actions`, `pending_taints`,
+  `pending_embodied`) and methods (`pending`, `pending_action`, `pending_taint`,
+  `pending_is_embodied`, `remember_held_action`) from `monoharness-valve::ApprovalManager`.
+  `ApprovalManager` retains grant verification, single-use consumption, and anti-flood quotas;
+  `project_pending_approvals_from_events` provides the shared event-sourced projection for
+  `Valve::replay_from_events`, `gateway::governance::approvals`, and CLI.
+- Removed the separate concierge `schedules.json` file store (`load_schedules_sync`,
+  `save_schedules_sync`, `list_persisted_schedules`); concierge schedules now live as
+  `ExpectKind::Monitor` records with `RecurrenceSpec` and IANA timezone inside `ExpectationBook`
+  (exposed via `monoharness_gateway::list_schedules`). Existing `schedules.json` files are not
+  migrated.
+- Removed `promises_from_events` raw event-log rescanning from `crates/web/src/routes/promises.rs`.
+  `/api/promises`, `/api/jobs`, and session bell projections read directly from the core
+  `ExpectationBook` (`promises.list` and `list_schedules`).
+- Delegations (`gateway::owner::delegations`) and background lab jobs (`gateway::governance::jobs`)
+  now open and settle `ExpectKind::Wait` / `ExpectKind::Goal` records in `ExpectationBook`.
+
 Valve refusals (`valve-self-receipt-taint`):
 
 - A turn that stops after the same action is refused twice ends with the new error code

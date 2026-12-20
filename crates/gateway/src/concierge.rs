@@ -13,7 +13,7 @@
 //! - `system.people_manage` (`identity_changing = true`)
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use monoharness_protocol::{
     ActionCancelResult, ActionExecuteParams, ActionExecuteResult, ActionId, ActorId,
@@ -46,7 +46,7 @@ mod rbac_manage;
 mod schedule_manage;
 mod soul_manage;
 mod subscription_info;
-pub use self::schedule_manage::list_persisted_schedules;
+pub use self::schedule_manage::list_schedules;
 use self::{
     config_inspect::*, config_set::*, interaction_request::*, people_manage::*, plugin_catalog::*,
     plugin_config::*, plugin_manage::*, rbac_manage::*, schedule_manage::*, soul_manage::*,

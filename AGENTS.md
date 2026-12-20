@@ -12,12 +12,18 @@ refactors.
 - Domain index: `openspec/specs/INDEX.md` (maps all 43 active specs into 7 canonical domains; legacy archive in `openspec/legacy/`)
 - Official docs & AI knowledge portal: `https://docs.amqs.net` (`/llms.txt`, `/mcp`, `/architecture.json`, `/file-map.json`)
 
+## Lean Kernel, Everything Else Is an Extension
+
+- MonoHarness is a lean kernel that provides everything extensions need, like VS Code with its extensions. The kernel holds only the event log and replay, Runner + Commitment book, Gate, Guardrails (three-door quarantine, permissions, approvals), Audience/privacy, and the plugin host. Privacy and security stay in the kernel; plugins cannot replace them.
+- Every plugin gets the same rights through its manifest `contributes` (UI surfaces, capabilities with kind metadata, providers, channel rules, event subscriptions, time-bounded hooks that can only narrow permissions, activation events) and the same host services (storage/blobs, secrets, scheduler, notifications, logs, theme/locale, UI bridge). Plugins run out of process over Waist-2, in any language.
+- No plugin is special: kernel, gateway and web shell code never name a plugin id, a plugin's capability names or its error codes. Official plugins are entries in the data catalog only. HTTP routes for plugins are only the generic `/api/plugins/{id}/…`. `scripts/check-architecture.py` enforces this.
+
 ## Workspace Boundaries
 
 - **Runtime core crates**: `crates/{protocol,core,store,valve,reason,gateway,web,cli}`. Keep runtime changes minimal and strictly within these crates.
 - **Interactive WebUI**: `crates/web` (localhost Axum HTTP/SSE server with embedded SPA) + `web/` (Vite + React 19 + `@assistant-ui/react` + `motion/react` + reusable `web/src/kit/` boundary, following `assets/Mono_Brand_Kit/` and `web/DESIGN.md`). Legacy `crates/tui` is archived outside this repository.
 - **Evaluation & conformance**: `crates/lab` and `crates/conformance` (ablation, dataset converters, black-box TCK; excluded from runtime dependency DAG).
-- **External plugins & SDKs**: Extracted to standalone `AMQStudio/mono-*` repositories (`mono-sdk`, `mono-telegram`, `mono-whatsapp`, `mono-workspace`, `mono-web-search`, `mono-mcp-bridge`). Do not re-add in-tree `plugins/` or `sdk/` directories here.
+- **External plugins & SDKs**: Extracted to standalone `AMQStudio/mono-*` repositories (`mono-sdk`, `mono-telegram`, `mono-whatsapp`, `mono-workspace`, `mono-web-search`). Do not re-add in-tree `plugins/` or `sdk/` directories here.
 
 ## Commands
 
