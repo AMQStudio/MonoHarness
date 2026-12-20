@@ -1,0 +1,187 @@
+//! Discovery (`/models`) and per-family effort normalization tests.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use monoharness_reason::{DiscoveryCache, normalize_efforts};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::RwLock;
+
+async fn spawn_fake_models_server(
+    status: u16,
+    body: &'static str,
+) -> (String, Arc<AtomicUsize>, Arc<RwLock<Option<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let last_auth = Arc::new(RwLock::new(None));
+    let hits_bg = Arc::clone(&hits);
+    let auth_bg = Arc::clone(&last_auth);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            let auth_bg = Arc::clone(&auth_bg);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                for line in req.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("authorization")
+                    {
+                        *auth_bg.write().await = Some(v.trim().to_owned());
+                    }
+                }
+                let reason = if status == 200 { "OK" } else { "Not Found" };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{addr}/v1"), hits, last_auth)
+}
+
+#[tokio::test]
+async fn discovery_reads_efforts() {
+    const BODY: &str = r#"{
+        "object": "list",
+        "data": [
+            {
+                "id": "deepseek-reasoner",
+                "reasoning_efforts": ["none", "low", "high", "max"],
+                "capabilities": { "reasoning": true }
+            },
+            {
+                "id": "openai/o3-mini",
+                "supported_parameters": ["max_tokens", "reasoning", "tools"]
+            },
+            {
+                "id": "openai/gpt-4o",
+                "supported_parameters": ["max_tokens", "tools"]
+            },
+            {
+                "id": "plain-model"
+            }
+        ]
+    }"#;
+
+    let (base_url, hits, last_auth) = spawn_fake_models_server(200, BODY).await;
+    let cache = DiscoveryCache::new();
+
+    let first = cache
+        .get_or_fetch("demo", &base_url, Some("sk-test-token"))
+        .await;
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        last_auth.read().await.as_deref(),
+        Some("Bearer sk-test-token")
+    );
+
+    let ds = first.get("deepseek-reasoner").expect("deepseek-reasoner");
+    assert_eq!(
+        ds.efforts.as_deref(),
+        Some(&["none", "low", "high", "max"].map(str::to_owned)[..])
+    );
+    assert_eq!(ds.supports_reasoning, Some(true));
+
+    let or_reasoning = first.get("openai/o3-mini").expect("openai/o3-mini");
+    assert_eq!(
+        or_reasoning.efforts.as_deref(),
+        Some(&["off", "low", "medium", "high"].map(str::to_owned)[..])
+    );
+    assert_eq!(or_reasoning.supports_reasoning, Some(true));
+
+    let or_plain = first.get("openai/gpt-4o").expect("openai/gpt-4o");
+    assert_eq!(or_plain.efforts, None);
+    assert_eq!(or_plain.supports_reasoning, Some(false));
+
+    let plain = first.get("plain-model").expect("plain-model");
+    assert_eq!(plain.efforts, None);
+    assert_eq!(plain.supports_reasoning, None);
+
+    // Cached: second call does not hit HTTP again.
+    let second = cache
+        .get_or_fetch("demo", &base_url, Some("sk-test-token"))
+        .await;
+    assert_eq!(second, first);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // Cleared on reload: next call re-fetches.
+    cache.clear().await;
+    let third = cache
+        .get_or_fetch("demo", &base_url, Some("sk-test-token"))
+        .await;
+    assert_eq!(third, first);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn discovery_unknown_shape_falls_back_to_empty() {
+    let (base_url, hits, _) =
+        spawn_fake_models_server(200, r#"{"choices":[{"message":{"content":"hi"}}]}"#).await;
+    let cache = DiscoveryCache::new();
+    let res = cache.get_or_fetch("weird", &base_url, None).await;
+    assert!(res.is_empty());
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // Empty result is still cached until clear().
+    let res2 = cache.get_or_fetch("weird", &base_url, None).await;
+    assert!(res2.is_empty());
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn normalize_efforts_per_family_table() {
+    let s = |vals: &[&str]| vals.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+    let cases = [
+        (
+            "deepseek-reasoner",
+            None,
+            Some(s(&["off", "low", "high", "max"])),
+        ),
+        (
+            "deepseek/deepseek-r1",
+            Some(s(&[
+                "off", "minimal", "low", "medium", "high", "xhigh", "max",
+            ])),
+            Some(s(&["off", "low", "high", "max"])),
+        ),
+        (
+            "deepseek-chat",
+            Some(s(&["off", "low", "medium", "high"])),
+            Some(s(&["off", "low", "high"])),
+        ),
+        (
+            "o3-mini",
+            Some(s(&["low", "medium", "high"])),
+            Some(s(&["low", "medium", "high"])),
+        ),
+        (
+            "gpt-5",
+            Some(s(&["none", "minimal", "low", "medium", "high"])),
+            Some(s(&["off", "minimal", "low", "medium", "high"])),
+        ),
+        ("o3-mini", None, None),
+        ("acme/unknown-1", None, None),
+        (
+            "acme/unknown-1",
+            Some(s(&["none", "low", "extra high", "max"])),
+            Some(s(&["off", "low", "xhigh", "max"])),
+        ),
+    ];
+
+    for (model, raw, expected) in &cases {
+        assert_eq!(
+            normalize_efforts(model, raw.as_deref()),
+            *expected,
+            "model={model} raw={raw:?}"
+        );
+    }
+}

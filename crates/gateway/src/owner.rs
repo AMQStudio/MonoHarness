@@ -165,6 +165,8 @@ pub struct GatewayOwner {
     secrets_digest: Arc<Mutex<Option<[u8; 32]>>>,
     /// Registry as of the last successful load, so a reload can report added/retired aliases.
     registry_seen: Arc<Mutex<Option<Registry>>>,
+    /// In-memory cache of `/models` discovery results per provider; cleared on registry reload.
+    discovery_cache: Arc<monoharness_reason::DiscoveryCache>,
     jobs: Arc<crate::governance::Jobs>,
     approvals: Arc<tokio::sync::Mutex<ApprovalsCache>>,
     approvals_full_replays: Arc<std::sync::atomic::AtomicUsize>,
@@ -237,6 +239,7 @@ impl GatewayOwner {
             owner_actor: p.owner_actor,
             secrets_digest: Arc::new(Mutex::new(secrets_digest)),
             registry_seen: Arc::new(Mutex::new(registry_seen)),
+            discovery_cache: Arc::new(monoharness_reason::DiscoveryCache::new()),
             jobs: Arc::new(crate::governance::Jobs::default()),
             approvals: Arc::new(tokio::sync::Mutex::new(ApprovalsCache::default())),
             approvals_full_replays: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -273,6 +276,7 @@ impl GatewayOwner {
             owner_actor: self.owner_actor.clone(),
             secrets_digest: Arc::clone(&self.secrets_digest),
             registry_seen: Arc::clone(&self.registry_seen),
+            discovery_cache: Arc::clone(&self.discovery_cache),
             jobs: Arc::clone(&self.jobs),
             approvals: Arc::clone(&self.approvals),
             approvals_full_replays: Arc::clone(&self.approvals_full_replays),
@@ -981,11 +985,46 @@ impl GatewayOwner {
     /// (aliases whose every provider is disabled are hidden):
     /// `{models:[{alias, display_name, efforts, supports_reasoning, floating, retired,
     /// retired_message, current}]}`. Upstream model ids and routes are never exposed.
-    pub fn models_list(&self) -> Value {
+    pub async fn models_list(&self) -> Value {
         let current = self.model_settings().model;
         let Some(registry) = self.registry_view() else {
             return json!({ "models": [] });
         };
+        let secrets = self.load_secrets().ok();
+        // Providers are queried concurrently so one unreachable `/models` endpoint costs at
+        // most one discovery timeout, not one per provider.
+        let mut lookups = tokio::task::JoinSet::new();
+        for p in registry.providers() {
+            if !p.enabled || p.dialect != monoharness_reason::model::Dialect::OpenAiChat {
+                continue;
+            }
+            let api_key = secrets
+                .as_ref()
+                .and_then(|s| s.provider_keys.get(&p.id))
+                .map(|k| k.expose().to_owned())
+                .filter(|k| !k.trim().is_empty())
+                .or_else(|| {
+                    p.api_key_env
+                        .as_deref()
+                        .and_then(|n| std::env::var(n).ok())
+                        .filter(|k| !k.trim().is_empty())
+                });
+            let cache = Arc::clone(&self.discovery_cache);
+            let (id, base_url) = (p.id.clone(), p.base_url.clone());
+            lookups.spawn(async move {
+                let discovered = cache
+                    .get_or_fetch(&id, &base_url, api_key.as_deref())
+                    .await;
+                (id, discovered)
+            });
+        }
+        let mut discovered_by_provider = std::collections::BTreeMap::new();
+        while let Some(joined) = lookups.join_next().await {
+            if let Ok((id, discovered)) = joined {
+                discovered_by_provider.insert(id, discovered);
+            }
+        }
+
         let models: Vec<Value> = registry
             .aliases()
             .filter(|m| {
@@ -1000,11 +1039,30 @@ impl GatewayOwner {
                     .position(|r| registry.provider(&r.provider).is_some_and(|p| p.enabled))
                     .unwrap_or(0);
                 let first = registry.resolve_route(&m.alias, first_idx).ok();
+                let discovered = first.as_ref().and_then(|r| {
+                    discovered_by_provider
+                        .get(&r.provider)
+                        .and_then(|by_id| by_id.get(&r.upstream_model))
+                });
+                let supports_reasoning = first
+                    .as_ref()
+                    .and_then(|r| r.capabilities.reasoning)
+                    .or_else(|| discovered.and_then(|d| d.supports_reasoning));
+                let efforts = if supports_reasoning == Some(false) {
+                    None
+                } else {
+                    first.as_ref().and_then(|r| {
+                        let raw = discovered
+                            .and_then(|d| d.efforts.as_deref())
+                            .or(r.efforts.as_deref());
+                        monoharness_reason::normalize_efforts(&r.upstream_model, raw)
+                    })
+                };
                 json!({
                     "alias": m.alias,
                     "display_name": m.display_name,
-                    "efforts": first.as_ref().and_then(|r| r.efforts.clone()),
-                    "supports_reasoning": first.as_ref().and_then(|r| r.capabilities.reasoning),
+                    "efforts": efforts,
+                    "supports_reasoning": supports_reasoning,
                     "floating": m.floating,
                     "retired": m.retired(),
                     "retired_message": m.retired_message,
@@ -1051,6 +1109,7 @@ impl GatewayOwner {
         self.handle.rebuild_model(&cfg, &fresh).await.map_err(|e| {
             AdminError::server(format!("key saved but provider rebuild failed: {e}"))
         })?;
+        self.discovery_cache.clear().await;
         Ok(json!({ "ok": true, "provider_rebuilt": true }))
     }
 
@@ -1098,7 +1157,9 @@ impl GatewayOwner {
         self.handle.set_provider_secrets(&fresh);
         self.handle.rebuild_model(&cfg, &fresh).await.map_err(|e| {
             AdminError::server(format!("registry saved but provider rebuild failed: {e}"))
-        })
+        })?;
+        self.discovery_cache.clear().await;
+        Ok(())
     }
 
     /// `providers.add` `{preset_id, api_key?}`: writes `[providers.<id>]` from the
@@ -1883,6 +1944,7 @@ impl GatewayOwner {
                 "provider",
                 &format!("provider rebuilt: alias {}", new_cfg.model.model),
             );
+            self.discovery_cache.clear().await;
             if let Some(next) = crate::model_registry::read_registry(&new_cfg.registry) {
                 let previous = self
                     .registry_seen

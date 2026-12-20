@@ -1,7 +1,7 @@
 import { AnimatePresence, motion } from "motion/react";
 import { ArrowLeft, Check, CheckCircle2, ChevronDown, ChevronRight, Copy, Eye, EyeOff, Loader2, Lock, Plus, Settings as SettingsIcon, Trash2, X } from "lucide-react";
 import QRCode from "qrcode";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { DICTS } from "../i18n";
 import { BOT_SETTINGS_TABS, CONTRIBUTION_SURFACES, GLOBAL_SETTINGS_TABS, useStore, type DeploymentMode, type SettingsTab } from "../store";
@@ -23,7 +23,7 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Separator } from "./ui/separator";
 import { Textarea } from "./ui/textarea";
-import { cn, effortOptionsForModel } from "../lib/utils";
+import { cn } from "../lib/utils";
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
@@ -541,42 +541,15 @@ function ModelTab({ soulId }: { soulId?: string }) {
   const toast = useStore((s) => s.toast);
   const models = useStore((s) => s.models);
   const loadModels = useStore((s) => s.loadModels);
-  const { config, save, loaded } = useConfig(soulId);
-  const hydratedFor = useRef<string | null>(null);
-  const [reasoningEffort, setReasoningEffort] = useState("");
+  const { config, save } = useConfig(soulId);
   const cfgModel = config.model && typeof config.model === "object" ? (config.model as Record<string, unknown>) : {};
   const configuredAlias = typeof cfgModel.alias === "string" ? cfgModel.alias : "";
   // A soul without its own pin inherits the global alias (`current` in GET /api/models).
   const selectedAlias = configuredAlias || models.find((m) => m.current)?.alias || "";
-  const currentModelMeta = models.find((m) => m.alias === selectedAlias);
-  const availableEffortOptions = useMemo(
-    () => effortOptionsForModel(currentModelMeta, reasoningEffort),
-    [currentModelMeta, reasoningEffort],
-  );
 
   useEffect(() => {
     void loadModels();
   }, [loadModels]);
-  useEffect(() => {
-    const hydrateKey = soulId ?? "global";
-    if (!loaded || hydratedFor.current === hydrateKey) return;
-    const m = config.model && typeof config.model === "object" ? (config.model as Record<string, unknown>) : {};
-    setReasoningEffort(typeof m.reasoning_effort === "string" ? m.reasoning_effort.trim() : "");
-    hydratedFor.current = hydrateKey;
-  }, [config, loaded, soulId]);
-
-  async function onEffortChange(nextEffort: string) {
-    setReasoningEffort(nextEffort);
-    try {
-      await save({ model: { reasoning_effort: nextEffort || "auto" } });
-      if (nextEffort && nextEffort !== "auto") {
-        useStore.getState().setComposerEffort(nextEffort);
-      }
-      toast("ok", t.saved);
-    } catch (e) {
-      toast("err", e instanceof Error ? e.message : t.errorGeneric);
-    }
-  }
 
   async function onSelectAlias(alias: string) {
     try {
@@ -588,40 +561,11 @@ function ModelTab({ soulId }: { soulId?: string }) {
     }
   }
 
-  const effortLabels: Record<string, string> = {
-    off: t.effortOff,
-    minimal: t.effortMinimal,
-    low: t.effortLow,
-    medium: t.effortMedium,
-    high: t.effortHigh,
-    xhigh: t.effortXHigh,
-    max: t.effortMax,
-  };
   // Retired aliases are hidden unless still selected here (then shown, flagged, not selectable).
   const listed = models.filter((m) => !m.retired || m.alias === selectedAlias);
 
   return (
     <div className="space-y-4">
-      {availableEffortOptions.length > 0 ? (
-        <div className="flex flex-col gap-2 rounded-xl border border-border bg-surface p-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-sm font-medium text-fg">{t.effort}</p>
-            <p className="text-xs text-mutedfg">{t.effortHighDesc}</p>
-          </div>
-          <select
-            aria-label={t.effort}
-            data-testid="settings-reasoning-effort"
-            value={reasoningEffort}
-            onChange={(e) => void onEffortChange(e.target.value)}
-            className="h-8 rounded-lg border border-border bg-surface px-2.5 text-sm text-fg outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <option value="">{t.auto}</option>
-            {availableEffortOptions.map((opt) => (
-              <option key={opt} value={opt}>{effortLabels[opt] ?? opt}</option>
-            ))}
-          </select>
-        </div>
-      ) : null}
       <div className="space-y-2">
         <p className="text-sm font-semibold text-fg">{t.modelCatalogTitle}</p>
         {listed.length === 0 ? (
