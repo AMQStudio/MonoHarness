@@ -509,7 +509,7 @@ pub async fn cancel_handler(State(s): State<AppState>, Path(place): Path<String>
         let turn_id = s.turns.active_turn_id_for_place(&soul, &place);
         if let Some(tid) = &turn_id {
             // Pending question cards settle as `cancelled` when the turn turns terminal.
-            let _ = s.questions.cancel_for_turn(tid);
+            cancel_questions_for_turn(&s, tid).await;
         }
         let cancelled = s
             .turns
@@ -540,7 +540,7 @@ pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<Str
     let stale_turn_id = s.turns.active_turn_id_for_place(&soul, &place);
     if let Some(tid) = &stale_turn_id {
         // Pending question cards settle as `cancelled` when the turn turns terminal.
-        let _ = s.questions.cancel_for_turn(tid);
+        cancel_questions_for_turn(&s, tid).await;
     }
     let cancelled_reg = s
         .turns

@@ -49,6 +49,13 @@ Commitment single book (`commitment-single-book`):
   `ExpectationBook` (`promises.list` and `list_schedules`).
 - Delegation waits (`gateway::owner::delegations`) live only as `ExpectKind::Wait` records in
   `ExpectationBook`; timeout and cancel go through the book's due-time path.
+- User questions (`crates/web/src/working_context.rs`, `crates/web/src/routes/questions.rs`) live
+  only as `ExpectKind::Response` records (`question:` condition prefix) in `ExpectationBook`.
+  `PendingQuestionRegistry` now stores only live turn wakers (`oneshot::Sender<QuestionOutcome>`)
+  keyed by expectation id; removed `ask`, `register_card`, `reply`, `dismiss`, `cancel_for_turn`,
+  `get`, and `list` from web state. Answering or dismissing settles the book record, rejects
+  duplicates with `409 Conflict`, wakes a waiting turn if live, and starts a normal turn after a
+  restart.
 
 Memory auto-injection (`memory-auto-injection`):
 

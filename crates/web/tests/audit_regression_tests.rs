@@ -1781,3 +1781,137 @@ async fn check_plugin_install_response() {
     );
     drop(env.rt);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn question_survives_web_restart_reply_and_dismiss_via_book() {
+    use monoharness_protocol::{ExpectKind, PlaceId, Time};
+    use monoharness_web::working_context::{
+        BookQuestionRecord, QuestionOption, TurnQuestionItem, encode_question_condition,
+    };
+
+    let env = boot().await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let open_q = |id: &str, header: &str, prompt: &str| BookQuestionRecord {
+        soul_id: "soul".to_owned(),
+        place: "web:soul".to_owned(),
+        turn_id: "turn-old".to_owned(),
+        item: TurnQuestionItem {
+            id: id.to_owned(),
+            header: header.to_owned(),
+            question: prompt.to_owned(),
+            options: vec![QuestionOption {
+                label: "Yes".to_owned(),
+                description: String::new(),
+            }],
+            multiple: false,
+            custom: true,
+            answered: false,
+            dismissed: false,
+            answers: None,
+        },
+    };
+    let q1 = open_q("q-book-1", "Confirm", "Deploy now?");
+    let q2 = open_q("q-book-2", "Optional", "Send summary?");
+    env.state
+        .owner
+        .handle()
+        .open_commitment(
+            None,
+            PlaceId::new("web:soul"),
+            ExpectKind::Response,
+            Time::from_millis(now + 60_000),
+            Time::from_millis(now + 3_600_000),
+            encode_question_condition(&q1),
+            None,
+        )
+        .await
+        .expect("open q1");
+    env.state
+        .owner
+        .handle()
+        .open_commitment(
+            None,
+            PlaceId::new("web:soul"),
+            ExpectKind::Response,
+            Time::from_millis(now + 60_000),
+            Time::from_millis(now + 3_600_000),
+            encode_question_condition(&q2),
+            None,
+        )
+        .await
+        .expect("open q2");
+
+    // Simulate a web restart with a brand-new empty PendingQuestionRegistry & ActiveTurnRegistry.
+    let restarted = monoharness_web::AppState::new(
+        Arc::clone(&env.state.owner),
+        Arc::clone(&env.state.auth),
+        env.dir.path().to_path_buf(),
+        None,
+    );
+    let app = monoharness_web::build_app(restarted);
+
+    let (st, list_body) = call(
+        &app,
+        json_req("GET", "/api/questions", &json!({}), &env, false),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{list_body}");
+    let lv: Value = serde_json::from_str(&list_body).expect("json");
+    let listed = lv["questions"].as_array().expect("questions array");
+    assert!(listed.iter().any(|q| q["id"] == "q-book-1" && q["question"] == "Deploy now?"));
+    assert!(listed.iter().any(|q| q["id"] == "q-book-2" && q["question"] == "Send summary?"));
+
+    // Answer q1 after restart -> settles book record & rejects duplicate reply.
+    let (st, rbody) = call(
+        &app,
+        json_req(
+            "POST",
+            "/api/questions/q-book-1/reply",
+            &json!({ "answers": ["Yes"] }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{rbody}");
+    let rv: Value = serde_json::from_str(&rbody).expect("reply json");
+    assert_eq!(rv["answered"], true);
+    assert_eq!(rv["answers"], json!(["Yes"]));
+
+    let (st, dup) = call(
+        &app,
+        json_req(
+            "POST",
+            "/api/questions/q-book-1/reply",
+            &json!({ "answers": ["No"] }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{dup}");
+
+    // Dismiss q2 -> settles book record as cancelled/dismissed.
+    let (st, dbody) = call(
+        &app,
+        json_req("POST", "/api/questions/q-book-2/dismiss", &json!({}), &env, true),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{dbody}");
+    let dv: Value = serde_json::from_str(&dbody).expect("dismiss json");
+    assert_eq!(dv["dismissed"], true);
+
+    let (st, after) = call(
+        &app,
+        json_req("GET", "/api/questions", &json!({}), &env, false),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{after}");
+    let av: Value = serde_json::from_str(&after).expect("json");
+    assert!(av["questions"].as_array().expect("questions").is_empty());
+
+    drop(env.rt);
+}
