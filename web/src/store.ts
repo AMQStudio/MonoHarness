@@ -20,7 +20,7 @@ import {
 import type { PendingAttachment, State } from "./store-types";
 import { filterHiddenContributions } from "./store-surfaces";
 
-export { CONTRIBUTION_SURFACES, filterHiddenContributions, workspaceSurfaceAvailable } from "./store-surfaces";
+export { CONTRIBUTION_SURFACES, filterHiddenContributions } from "./store-surfaces";
 export { BOT_SETTINGS_TABS, GLOBAL_SETTINGS_TABS, type DeploymentMode, type DrawerKind, type PendingAttachment, type SettingsTab, type Toast } from "./store-types";
 export { applyTheme } from "./store-persist";
 

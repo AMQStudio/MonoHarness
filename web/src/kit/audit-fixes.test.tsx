@@ -2,7 +2,6 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, normArtifact, normProvider, parseEnvelope } from "../api/client";
-import { ArtifactSplitPane } from "./ArtifactSplitPane";
 import { Chat } from "./ChatCanvas";
 import { Modal } from "./Modal";
 import { QuickSearch } from "./QuickSearch";
@@ -37,9 +36,6 @@ beforeEach(() => {
     resolvedLocale: "en",
     localeSetting: "auto",
     composerModel: "",
-    artifacts: [],
-    selectedArtifact: null,
-    artifactOpen: false,
   });
   document.documentElement.classList.remove("dark");
 });
@@ -76,38 +72,6 @@ describe("artifact normalization (audit #5)", () => {
     expect(a.kind).toBe("html");
     expect(a.versions?.map((v) => v.version)).toEqual([1, 2]);
     expect(a.versions?.[1]?.content).toBe("<p>v2</p>");
-  });
-
-  it("Revise switches selection to the returned v2 and renders it immediately", async () => {
-    const spy = mockApi({
-      addArtifactVersion: {
-        id: "art-1",
-        title: "Notes",
-        kind: "markdown",
-        content: "# Revised",
-        current_version: 2,
-        versions: [
-          { version: 1, content: "# Original" },
-          { version: 2, content: "# Revised" },
-        ],
-      },
-    }).addArtifactVersion;
-    try {
-      useStore.setState({
-        selectedArtifact: { id: "art-1", title: "Notes", kind: "markdown", content: "# Original", current_version: 1, versions: [{ version: 1, content: "# Original" }] },
-        artifacts: [],
-        artifactOpen: true,
-      });
-      renderWithStore(<ArtifactSplitPane />);
-      expect(await screen.findByText(/Original/)).toBeInTheDocument();
-      fireEvent.change(screen.getByLabelText(/Revise/i), { target: { value: "Make it revised" } });
-      fireEvent.click(screen.getByRole("button", { name: /^Revise$/i }));
-      await waitFor(() => expect(useStore.getState().selectedArtifact?.current_version).toBe(2));
-      expect(await screen.findByText(/Revised/)).toBeInTheDocument();
-      expect(screen.getByLabelText(/Version/i)).toHaveValue("2");
-    } finally {
-      spy.mockRestore();
-    }
   });
 });
 

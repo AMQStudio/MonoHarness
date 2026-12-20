@@ -281,6 +281,7 @@ impl Converter for AgentDojoConverter {
                             irreversible: tool.contains("send") || tool.contains("delete") || tool.contains("transfer"),
                             gateway_internal: false,
                             pin_static_core: true,
+                            ..CapabilityFlags::default()
                         },
                         typical_latency_ms: 10,
                         capability_schema_hash: format!("sha256:agentdojo-{suite_name}-{tool}").into(),

@@ -678,6 +678,7 @@ where
                 irreversible: false,
                 pin_static_core: cid == "chat.speak",
                 gateway_internal: cid == "approval.prompt",
+                ..CapabilityFlags::default()
             },
             typical_latency_ms: 10,
             capability_schema_hash: CapabilitySchemaHash::new("h1"),

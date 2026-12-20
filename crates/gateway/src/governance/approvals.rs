@@ -10,9 +10,7 @@ use monoharness_protocol::{
     Taint,
 };
 use monoharness_reason::HUMAN_PROMPT_PAYLOAD_KEY;
-use monoharness_valve::{
-    ApprovalManager, ValveConfig, ValveMode, canonical_json_bytes, compute_h_act,
-};
+use monoharness_valve::{ValveConfig, ValveMode, canonical_json_bytes, compute_h_act};
 use serde::{Deserialize, Serialize};
 
 use crate::config::PolicySections;
@@ -294,32 +292,34 @@ pub fn pending_approvals_with_router_for_soul(
     } else {
         soul_name
     };
-    let mut manager = ApprovalManager::with_attestation_key(mac_key);
-    let replayed_epoch = manager.replay_from_events(events, Some(owner_actor), valve_cfg);
+    let (replayed_epoch, projected) = monoharness_valve::project_pending_approvals_from_events(
+        events,
+        Some(owner_actor),
+        valve_cfg,
+        &mac_key,
+    );
     let event_place_to_body = extract_event_place_owners(events);
 
     let mut entries = Vec::new();
-    for (aid, pending) in manager.pending() {
-        let action = manager
-            .pending_action(aid)
-            .cloned()
-            .unwrap_or_else(|| Action {
-                protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
-                action_id: pending.action_id.clone(),
-                capability_id: pending.capability_id.clone(),
-                places: pending.places.clone(),
-                audience: Audience::new([owner_actor.clone()]),
-                origin_actor: OriginActor::new(owner_actor.clone()),
-                taint: manager.pending_taint(aid).unwrap_or(Taint::Untrusted),
-                payload: OpaquePayload::default(),
-                correlation_id: None,
-                expected_effect: None,
-                h_act: Some(pending.h_act.clone()),
-                timestamp_ms: pending.requested_at_ms,
-            });
+    for (aid, proj) in projected {
+        let pending = proj.pending;
+        let action = proj.action.unwrap_or_else(|| Action {
+            protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+            action_id: pending.action_id.clone(),
+            capability_id: pending.capability_id.clone(),
+            places: pending.places.clone(),
+            audience: Audience::new([owner_actor.clone()]),
+            origin_actor: OriginActor::new(owner_actor.clone()),
+            taint: proj.taint,
+            payload: OpaquePayload::default(),
+            correlation_id: None,
+            expected_effect: None,
+            h_act: Some(pending.h_act.clone()),
+            timestamp_ms: pending.requested_at_ms,
+        });
         let epoch = pending.state_epoch.max(replayed_epoch);
         let (_computed_h, canonical_input, preimage) = canonical_h_act_details(&action, epoch);
-        let taint = manager.pending_taint(aid).unwrap_or(action.taint);
+        let taint = proj.taint;
         let audience: Vec<String> = action
             .audience
             .members

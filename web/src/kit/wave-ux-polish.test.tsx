@@ -294,46 +294,6 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     await waitFor(() => expect(actionSpy).toHaveBeenCalledWith("plugin-whatsapp", "enable"));
   });
 
-  it("Item #13: hierarchical @ composer menu shows Artifacts > category row and drills down with search and Back/ArrowLeft", async () => {
-    renderWithStore(<Chat />);
-    const input = (await screen.findByPlaceholderText(/Message Mono/i)) as HTMLTextAreaElement;
-    input.focus();
-
-    fireEvent.change(input, { target: { value: "Check @", selectionStart: 7 } });
-    const menu = await screen.findByTestId("composer-mention-popover");
-    const catRow = within(menu).getByTestId("mention-category-artifacts");
-    expect(within(catRow).getByTestId("mention-artifacts-count")).toHaveTextContent("2");
-    expect(menu).not.toHaveTextContent("SpecNotes");
-    expect(menu).not.toHaveTextContent("LaunchDeck");
-
-    // Drill down via clicking category row
-    fireEvent.click(catRow);
-    const submenu = await screen.findByTestId("mention-artifacts-submenu");
-    expect(menu).toHaveTextContent("SpecNotes");
-    expect(menu).toHaveTextContent("LaunchDeck");
-
-    // Filter inside submenu
-    const search = within(submenu).getByTestId("mention-artifacts-search");
-    fireEvent.change(search, { target: { value: "Launch" } });
-    expect(menu).toHaveTextContent("LaunchDeck");
-    expect(menu).not.toHaveTextContent("SpecNotes");
-
-    // ArrowLeft returns to root menu without closing popover
-    fireEvent.keyDown(input, { key: "ArrowLeft" });
-    await waitFor(() => expect(screen.queryByTestId("mention-artifacts-submenu")).not.toBeInTheDocument());
-    expect(screen.getByTestId("mention-category-artifacts")).toBeInTheDocument();
-
-    // ArrowRight on Artifacts category drills back in; selecting inserts @SpecNotes
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.keyDown(input, { key: "ArrowRight" });
-    await screen.findByTestId("mention-artifacts-submenu");
-    fireEvent.click(within(menu).getByText("SpecNotes"));
-    await waitFor(() => expect(input.value).toBe("Check @SpecNotes "));
-  });
 
   it("ScopedSettings hides Approval mode preset cards in per-bot Valve settings when managed and shows them in local mode", () => {
     useStore.setState({

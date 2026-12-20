@@ -1,10 +1,9 @@
 import { segments } from "../lib/turnParts";
 import { ActivityGroup } from "./TurnActivity";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthGate } from "./AuthGate";
-import { ArtifactSplitPane } from "./ArtifactSplitPane";
 import { Chat } from "./ChatCanvas";
 import { Modal } from "./Modal";
 import { NewBotModal, Sidebar } from "./MultiBotSidebar";
@@ -245,52 +244,6 @@ describe("settings parity pieces", () => {
     expect(displaySessionTitle({ place: "web:soul", title: "Project planning" }, "New chat")).toBe("Project planning");
   });
 
-  it("ArtifactSplitPane opens empty state with + New scratch artifact when selectedArtifact is null", async () => {
-    const spy = vi
-      .spyOn(defaultApiClient, "listArtifactsState")
-      .mockResolvedValueOnce({ artifacts: [], workspacePluginEnabled: true });
-    try {
-      useStore.setState({
-        selectedArtifact: null,
-        artifacts: [],
-        workspaceArtifactsEnabled: true,
-        artifactOpen: true,
-      });
-      renderWithStore(<ArtifactSplitPane />);
-      const btn = await screen.findByRole("button", { name: /New scratch artifact/i });
-      expect(btn).toBeInTheDocument();
-      fireEvent.click(btn);
-      await waitFor(() => {
-        expect(useStore.getState().selectedArtifact).not.toBeNull();
-      });
-    } finally {
-      spy.mockRestore();
-    }
-  });
-
-  it("hides ArtifactSplitPane and workspace artifact menus when workspace_plugin_enabled is false", async () => {
-    const spy = vi
-      .spyOn(defaultApiClient, "listArtifactsState")
-      .mockResolvedValueOnce({ artifacts: [], workspacePluginEnabled: false });
-    try {
-      useStore.setState({
-        plugins: [{ id: "mono-workspace", name: "Workspace", enabled: true, status: "stopped" }],
-        workspaceArtifactsEnabled: null,
-        selectedArtifact: null,
-        artifacts: [],
-        artifactOpen: true,
-      });
-      await useStore.getState().loadArtifacts();
-      expect(useStore.getState().workspaceArtifactsEnabled).toBe(false);
-      expect(useStore.getState().artifactOpen).toBe(false);
-      renderWithStore(<ArtifactSplitPane />);
-      expect(screen.queryByRole("button", { name: /New scratch artifact/i })).toBeNull();
-    } finally {
-      spy.mockRestore();
-      useStore.setState({ workspaceArtifactsEnabled: null, plugins: [] });
-    }
-  });
-
   it("ProviderBrand formats provider and model names cleanly and uses official provider SVGs", () => {
     expect(formatProviderName("openai")).toBe("OpenAI");
     expect(formatProviderName("xai")).toBe("xAI");
@@ -404,14 +357,14 @@ describe("settings parity pieces", () => {
 
   it("ChatCanvas composer supports / slash commands and @ mentions popovers with keyboard navigation", async () => {
     useStore.setState({
-      artifacts: [
-        { id: "art-1", title: "SpecNotes", kind: "markdown", content: "# Spec", current_version: 1, created_at: "2026-12-14T00:00:00Z" },
-      ],
       contributions: {
         sidebar_views: [],
         right_panels: [],
         status_bar: [],
         settings_sections: [],
+        chat_panels: [],
+        message_parts: [],
+        composer_actions: [],
         commands: [{ id: "ws-search", plugin_id: "plugin-workspace", title: "Workspace: Search files", entry: "search-files" }],
       },
     });
@@ -436,15 +389,6 @@ describe("settings parity pieces", () => {
     const mentionMenu = await screen.findByTestId("composer-mention-popover");
     expect(mentionMenu).toHaveTextContent(/@Mono/i);
     expect(mentionMenu).toHaveTextContent(/Workspace/i);
-    expect(mentionMenu).toHaveTextContent(/Artifacts/i);
-    expect(mentionMenu).not.toHaveTextContent(/SpecNotes/i);
-    // Drill into Artifacts submenu via click -> see SpecNotes -> Back to root -> select @Mono
-    fireEvent.click(within(mentionMenu).getByTestId("mention-category-artifacts"));
-    const submenu = await screen.findByTestId("mention-artifacts-submenu");
-    expect(submenu).toBeInTheDocument();
-    expect(mentionMenu).toHaveTextContent(/SpecNotes/i);
-    fireEvent.click(within(submenu).getByTestId("mention-artifacts-back"));
-    await waitFor(() => expect(screen.queryByTestId("mention-artifacts-submenu")).not.toBeInTheDocument());
     fireEvent.keyDown(input, { key: "ArrowDown" });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(input.value).toBe("Ask @Mono "));

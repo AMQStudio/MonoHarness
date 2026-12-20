@@ -11,15 +11,14 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::StatusCode;
 use monoharness_core::MemStore;
-use monoharness_gateway::{GatewayConfig, GatewayOwner, SystemClock, parse_config_str};
+use monoharness_gateway::{GatewayConfig, SystemClock, parse_config_str};
 use monoharness_protocol::ActorId;
 use monoharness_reason::{ProviderFailureClass, ScriptedModelProvider, ScriptedReply};
 use serde_json::{Value, json};
 
 use common::{
     Env, LiveSse, boot_from_toml, boot_on_dir_with, call_with_headers, json_req,
-    ollama_config as base_ollama_config, register_fake_workspace_body,
-    serve_fake as common_serve_fake, terminal_status,
+    ollama_config as base_ollama_config, serve_fake as common_serve_fake, terminal_status,
 };
 
 const CHAT_REPLY: &str = r#"{"model":"m","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
@@ -171,96 +170,6 @@ async fn models_endpoint_lists_aliases_and_never_upstream_ids() {
         .expect("row");
     assert_eq!(row["keyless"], json!(true), "{body}");
     assert_eq!(row["logged_in"], json!(true), "{body}");
-    drop(env.rt);
-}
-
-fn register_workspace_artifact_body(owner: Arc<GatewayOwner>) {
-    register_fake_workspace_body(
-        owner,
-        &[
-            "artifact.list",
-            "artifact.get",
-            "artifact.write",
-            "artifact.version",
-        ],
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn artifact_revise_increments_version_to_v2() {
-    let env = boot().await;
-    register_workspace_artifact_body(Arc::clone(&env.state.owner));
-    let r = json_req(
-        "POST",
-        "/api/artifacts",
-        &json!({ "title": "Note", "kind": "markdown", "content": "v1 body" }),
-        &env,
-        true,
-    );
-    let (status, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let created: Value = serde_json::from_str(&body).expect("json");
-    let aid = created["id"].as_str().expect("id").to_owned();
-    assert_eq!(created["current_version"], json!(1), "{body}");
-    assert_eq!(created["versions"][0]["version"], json!(1), "{body}");
-
-    let r = json_req(
-        "POST",
-        &format!("/api/artifacts/{aid}/versions"),
-        &json!({ "content": "v2 body" }),
-        &env,
-        true,
-    );
-    let (status, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let v: Value = serde_json::from_str(&body).expect("json");
-    let art = if v.get("artifact").is_some() {
-        &v["artifact"]
-    } else {
-        &v
-    };
-    assert_eq!(art["id"], json!(aid), "{body}");
-    assert_eq!(art["content"], json!("v2 body"), "{body}");
-    assert_eq!(art["current_version"], json!(2), "{body}");
-    let versions = art["versions"].as_array().expect("versions");
-    assert_eq!(versions.len(), 2, "{body}");
-    assert_eq!(versions[0]["version"], json!(1), "{body}");
-    assert_eq!(versions[1]["version"], json!(2), "{body}");
-    assert_eq!(versions[1]["content"], json!("v2 body"), "{body}");
-
-    // A second revise keeps incrementing from the max, never duplicating.
-    let r = json_req(
-        "POST",
-        &format!("/api/artifacts/{aid}/versions"),
-        &json!({ "content": "v3 body" }),
-        &env,
-        true,
-    );
-    let (status, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let v: Value = serde_json::from_str(&body).expect("json");
-    let art = if v.get("artifact").is_some() {
-        &v["artifact"]
-    } else {
-        &v
-    };
-    assert_eq!(art["current_version"], json!(3), "{body}");
-    assert_eq!(
-        art["versions"].as_array().expect("versions").len(),
-        3,
-        "{body}"
-    );
-
-    let r = json_req(
-        "GET",
-        &format!("/api/artifacts/{aid}"),
-        &json!({}),
-        &env,
-        false,
-    );
-    let (status, body) = call(&env.app, r).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains("\"current_version\":3"), "{body}");
     drop(env.rt);
 }
 

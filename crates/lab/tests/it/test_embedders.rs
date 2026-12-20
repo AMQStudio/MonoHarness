@@ -4,14 +4,8 @@ use std::collections::BTreeMap;
 
 use monoharness_protocol::{EmbeddingTag, TaggedEmbedding};
 use monoharness_reason::embed::{
-    EmbedContent, EmbedError, EmbedInput, EmbedModality, Embedder, TaskPrefix,
+    EmbedContent, EmbedError, EmbedInput, EmbedModality, Embedder, HashEmbedder, TaskPrefix,
 };
-
-const ALL_MODALITIES: [EmbedModality; 3] = [
-    EmbedModality::Text,
-    EmbedModality::Image,
-    EmbedModality::AudioVoice,
-];
 
 /// Disabled embedder returning `Ok(None)` for every input.
 #[derive(Debug, Default, Clone, Copy)]
@@ -48,10 +42,12 @@ impl Embedder for NoneEmbedder {
 }
 
 /// Deterministic lookup embedder for `monoharness-lab` fixture tests.
+///
+/// Metadata (version, dimension, tags) comes from a [`HashEmbedder`] with the same
+/// version and dimension; only the vectors are scripted.
 #[derive(Debug, Clone)]
 pub struct ScriptedEmbedder {
-    model_ver: String,
-    dim_d: u32,
+    meta: HashEmbedder,
     by_text: BTreeMap<(TaskPrefix, String), Result<Vec<f32>, EmbedError>>,
     fallback: Result<Vec<f32>, EmbedError>,
 }
@@ -62,8 +58,7 @@ impl ScriptedEmbedder {
         let mut fallback = vec![0.0_f32; dim as usize];
         fallback[0] = 1.0;
         Self {
-            model_ver: model_ver.into(),
-            dim_d: dim,
+            meta: HashEmbedder::with_model_ver(model_ver, dim),
             by_text: BTreeMap::new(),
             fallback: Ok(fallback),
         }
@@ -82,36 +77,25 @@ impl Embedder for ScriptedEmbedder {
     fn backend_name(&self) -> &str {
         "scripted"
     }
-
     fn model_ver(&self) -> Option<&str> {
-        Some(&self.model_ver)
+        self.meta.model_ver()
     }
-
     fn dim_d(&self) -> Option<u32> {
-        Some(self.dim_d)
+        self.meta.dim_d()
     }
-
     fn max_context_tokens(&self) -> Option<usize> {
-        None
+        self.meta.max_context_tokens()
     }
-
     fn supported_modalities(&self) -> &'static [EmbedModality] {
-        &ALL_MODALITIES
+        self.meta.supported_modalities()
     }
-
     fn tag_for(&self, task: TaskPrefix) -> Option<EmbeddingTag> {
-        Some(EmbeddingTag {
-            embed_model_ver: self.model_ver.clone(),
-            dim_d: self.dim_d,
-            prompt_regime_id: task.regime_id().to_owned(),
-        })
+        self.meta.tag_for(task)
     }
 
     fn embed(&self, input: &EmbedInput<'_>) -> Result<Option<TaggedEmbedding>, EmbedError> {
-        let tag = EmbeddingTag {
-            embed_model_ver: self.model_ver.clone(),
-            dim_d: self.dim_d,
-            prompt_regime_id: input.task.regime_id().to_owned(),
+        let Some(tag) = self.meta.tag_for(input.task) else {
+            return Ok(None);
         };
         let key = match input.content {
             EmbedContent::Text(t) => Some((input.task, t.to_owned())),

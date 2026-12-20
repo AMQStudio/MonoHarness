@@ -251,7 +251,10 @@ mod tests {
     fn legacy_cedar_inbound(roles: AttestedRoles, has_audience: bool) -> Decision {
         // Rule 1
         if has_audience
-            && (roles.is_owner || roles.known_actor || roles.room_present || roles.physically_present)
+            && (roles.is_owner
+                || roles.known_actor
+                || roles.room_present
+                || roles.physically_present)
         {
             Decision::Allow
         } else {
@@ -376,6 +379,7 @@ mod tests {
                     communicative: false,
                     gateway_internal: false,
                     pin_static_core: false,
+                    ..CapabilityFlags::default()
                 };
                 assert_eq!(
                     table.eval_action(&actor, roles, &cap, flags),
@@ -431,6 +435,7 @@ mod tests {
             communicative: false,
             gateway_internal: false,
             pin_static_core: false,
+            ..CapabilityFlags::default()
         };
         assert_eq!(
             table.eval_action(

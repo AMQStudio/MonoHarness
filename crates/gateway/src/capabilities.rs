@@ -273,6 +273,7 @@ mod tests {
                 irreversible: false,
                 pin_static_core: true,
                 gateway_internal: false,
+                ..CapabilityFlags::default()
             },
             typical_latency_ms: 10,
             capability_schema_hash: CapabilitySchemaHash::new("h1"),

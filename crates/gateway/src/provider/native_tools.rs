@@ -50,7 +50,7 @@ pub(super) fn native_tool_parameters_for(capability_id: &str) -> serde_json::Val
             },
             "required": ["kind"]
         }),
-        "artifact.read" => serde_json::json!({
+        "receipt.read" => serde_json::json!({
             "type": "object",
             "additionalProperties": true,
             "properties": {
@@ -85,7 +85,7 @@ pub(super) fn native_tool_description_for(capability_id: &str, fallback: &str) -
         "system.interaction_request" => format!(
             "{fallback} Ask the user a structured question and wait for their answer. Use kind='form' with a non-empty fields array for a question card with options. Example arguments: {{\"kind\":\"form\",\"title\":\"Pilih format\",\"prompt\":\"Mau dibuatkan apa?\",\"fields\":[{{\"key\":\"format\",\"label\":\"Format\",\"options\":[\"laporan\",\"ringkasan\",\"ide\"],\"required\":true}}]}}. The turn pauses until the user answers or dismisses."
         ),
-        "artifact.read" => format!(
+        "receipt.read" => format!(
             "{fallback} Read a spilled artifact like cat/grep: pass hash plus offset_bytes/limit_bytes or offset_line/limit_lines to page through a slice, query/pattern to grep matching lines, or head/tail for the first/last lines. The result includes a next cursor when more content remains."
         ),
         _ => fallback.to_owned(),

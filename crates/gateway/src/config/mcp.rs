@@ -32,8 +32,7 @@ impl McpTransport {
         let norm = raw.trim();
         if norm.eq_ignore_ascii_case("stdio") {
             Some(Self::Stdio)
-        } else if norm.eq_ignore_ascii_case("streamable_http")
-            || norm.eq_ignore_ascii_case("http")
+        } else if norm.eq_ignore_ascii_case("streamable_http") || norm.eq_ignore_ascii_case("http")
         {
             Some(Self::StreamableHttp)
         } else {

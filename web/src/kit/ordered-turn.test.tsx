@@ -478,17 +478,3 @@ describe("UI pass 1 chrome (U13/U14)", () => {
     expect(screen.getAllByText("Service offline").length).toBeGreaterThan(0);
   });
 });
-
-it("shows one inline card for a completed workspace result that was not delivered as media", async () => {
-  const message = asstMsg("a1", [
-    ev.tool("export", "workspace.run", "completed", { result: { files: [{ path: "out/report.pdf" }, { path: "copy.pdf" }] } }),
-    ev.tool("denied", "workspace.write", "denied", { args: { path: "blocked.pdf" } }),
-    ev.media(1, [{ kind: "document", filename: "copy.pdf", path: "copy.pdf" }]),
-    ev.speech("reply", "See also draft.pdf."),
-  ]);
-  useStore.setState(chatStoreState([message]));
-  renderWithStore(<Chat />);
-  const cards = await screen.findAllByTestId("inline-asset-card");
-  expect(cards).toHaveLength(1);
-  expect(cards[0]).toHaveTextContent("report.pdf");
-});

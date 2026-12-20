@@ -553,7 +553,7 @@ pub(super) fn record_step_action<S: Store>(
                         }
                     }
                     // These actions execute synchronously and supply their own evidence.
-                    "memory.recall" | "artifact.read" => {}
+                    "memory.recall" | "receipt.read" => {}
                     _ => {
                         turn.record(
                             core,

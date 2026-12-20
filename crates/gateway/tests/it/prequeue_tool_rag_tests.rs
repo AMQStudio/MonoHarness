@@ -601,8 +601,11 @@ fn tool_rag_scales_50_100_200_and_bm25_fallback_is_deterministic() {
         }
     }
     let diag_outage = DiagnosticSink::default();
-    let mut index_outage =
-        ToolRagIndex::new(Arc::new(FailingEmbedder), diag_outage.clone(), clock.clone());
+    let mut index_outage = ToolRagIndex::new(
+        Arc::new(FailingEmbedder),
+        diag_outage.clone(),
+        clock.clone(),
+    );
     let caps_200 = generate_capability_catalog(200);
     index_outage.index_capabilities(&BodyId::new("body-mcp"), &caps_200);
 
@@ -724,6 +727,7 @@ fn tool_rag_to_core_catalog_merges_multi_body_chat_speak_pins_static_core_and_ex
             irreversible: false,
             pin_static_core: id == "chat.speak",
             gateway_internal: id == "approval.prompt",
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new(format!("h:{id}")),

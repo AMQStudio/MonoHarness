@@ -1,7 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ArtifactSplitPane } from "./ArtifactSplitPane";
 import { BotAvatar } from "./BotAvatar";
 import { Chat } from "./ChatCanvas";
 import { InlineDiagram } from "./InlineDiagram";
@@ -12,7 +11,7 @@ import { OrderedTurnThought } from "./ThinkingTimeline";
 import { asstMsg, ev } from "../test-utils/turnFrames";
 import { RuntimeHub } from "./settings/RuntimeHub";
 import { defaultApiClient } from "./client";
-import { MAX_ATTACHMENT_BYTES, sortArtifactsPinnedFirst, sortSessionsRecentFirst } from "../lib/utils";
+import { MAX_ATTACHMENT_BYTES, sortSessionsRecentFirst } from "../lib/utils";
 import { useStore } from "../store";
 import { renderWithStore } from "../test-utils/render";
 import { mockApi } from "../test-utils/mockApi";
@@ -42,10 +41,6 @@ beforeEach(() => {
     promiseAlertsByPlace: {},
     models: [{ alias: "muse-ember-1.1", display_name: "Muse Ember 1.1 (Free)", supports_reasoning: true, efforts: ["low", "medium", "high"], floating: false, retired: false, current: true }],
     plugins: [{ id: "plugin-workspace", name: "Workspace", status: "running", enabled: true }],
-    workspaceArtifactsEnabled: true,
-    artifacts: [],
-    selectedArtifact: null,
-    artifactOpen: false,
     pendingAttachments: [],
     isStreaming: false,
     sidebarCollapsed: false,
@@ -153,45 +148,6 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     expect(screen.getByText(/<h1>Chart<\/h1>/)).toBeInTheDocument();
   });
 
-  it("A11 & A12: ArtifactSplitPane sorts pinned artifacts to top, supports pin/unpin, rename, and delete", async () => {
-    const initialArtifacts = [
-      { id: "a-auto", title: "Auto Notes", kind: "markdown", content: "# auto", current_version: 1, pinned: false, origin: "auto" as const, updated_at_ms: 2000 },
-      { id: "a-pin", title: "Pinned Spec", kind: "markdown", content: "# pin", current_version: 1, pinned: true, origin: "manual" as const, updated_at_ms: 1000 },
-    ];
-    mockApi({ listArtifactsState: { artifacts: initialArtifacts, workspacePluginEnabled: true } });
-    const patchSpy = vi.spyOn(defaultApiClient, "patchArtifact").mockImplementation(async (id, patch) => ({
-      id,
-      title: patch.title ?? "Auto Notes",
-      kind: "markdown",
-      content: "# hi",
-      current_version: 1,
-      pinned: patch.pinned ?? true,
-      origin: "auto",
-    }));
-    const delSpy = mockApi({ deleteArtifact: undefined }).deleteArtifact;
-    useStore.setState({
-      artifactOpen: true,
-      selectedArtifact: null,
-      artifacts: sortArtifactsPinnedFirst(initialArtifacts),
-    });
-    renderWithStore(<ArtifactSplitPane />);
-    await screen.findByText("Pinned Spec");
-    const listText = document.body.textContent ?? "";
-    expect(listText.indexOf("Pinned Spec")).toBeLessThan(listText.indexOf("Auto Notes"));
-
-    fireEvent.click(screen.getByRole("button", { name: "Pin to top" }));
-    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith("a-auto", { pinned: true }));
-
-    fireEvent.click(screen.getByRole("button", { name: /Rename artifact: Pinned Spec/i }));
-    const renameInput = screen.getByLabelText("Rename artifact");
-    fireEvent.change(renameInput, { target: { value: "Renamed Spec" } });
-    fireEvent.submit(renameInput.closest("form") as HTMLFormElement);
-    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith("a-pin", { title: "Renamed Spec" }));
-
-    fireEvent.click(screen.getByRole("button", { name: /Delete artifact: Auto Notes/i }));
-    await waitFor(() => expect(delSpy).toHaveBeenCalledWith("a-auto"));
-  });
-
   it("A14 & A15: sorts sessions most-recent-first and shows background processing + promise alert indicators", () => {
     const sorted = sortSessionsRecentFirst([
       { place: "a", last_activity_ms: 100 },
@@ -294,84 +250,6 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       expect(useStore.getState().pendingAttachments[0]?.handle).toBe("att:web:ok");
     });
     expect(screen.getByRole("button", { name: /^Send message$/i })).not.toBeDisabled();
-  });
-
-  it("Artifact drag-and-drop: attaches dragged artifact as composer pill and creates artifact from dropped markdown file", async () => {
-    const sampleArt = {
-      id: "art-drag-1",
-      title: "Architecture Spec",
-      kind: "markdown",
-      content: "# Arch",
-      current_version: 1,
-      pinned: false,
-      origin: "manual" as const,
-    };
-    mockApi({
-      listArtifactsState: {
-        artifacts: [sampleArt],
-        workspacePluginEnabled: true,
-      },
-    });
-    const createArtSpy = mockApi({
-      createArtifact: {
-        id: "art-dropped-2",
-        title: "notes.md",
-        kind: "markdown",
-        content: "# Dropped",
-        current_version: 1,
-        origin: "manual",
-      },
-    }).createArtifact;
-    useStore.setState({
-      artifactOpen: true,
-      selectedArtifact: null,
-      artifacts: [sampleArt],
-      pendingArtifactRefs: [],
-    });
-
-    renderWithStore(<>
-      <Chat />
-      <ArtifactSplitPane />
-    </>);
-
-    const row = await screen.findByTestId("artifact-row-art-drag-1");
-    const storeMap = new Map<string, string>();
-    const dt = {
-      types: ["application/x-mono-artifact", "text/plain"],
-      files: [] as unknown as FileList,
-      effectAllowed: "all",
-      dropEffect: "none",
-      setData: (k: string, v: string) => storeMap.set(k, v),
-      getData: (k: string) => storeMap.get(k) ?? "",
-    };
-    fireEvent.dragStart(row, { dataTransfer: dt });
-    expect(storeMap.get("text/plain")).toBe("art-drag-1");
-
-    const composerZone = screen.getByTestId("chat-composer-dropzone");
-    fireEvent.dragOver(composerZone, { dataTransfer: dt });
-    expect(screen.getByTestId("artifact-drop-hint")).toBeInTheDocument();
-    fireEvent.drop(composerZone, { dataTransfer: dt });
-
-    const refsContainer = await screen.findByTestId("pending-artifact-refs");
-    expect(refsContainer).toHaveTextContent("Architecture Spec");
-
-    const mdFile = new File(["# Dropped"], "notes.md", { type: "text/markdown" });
-    Object.defineProperty(mdFile, "text", { value: async () => "# Dropped" });
-    const fileDt = {
-      types: ["Files"],
-      files: [mdFile] as unknown as FileList,
-      dropEffect: "none",
-      getData: () => "",
-    };
-    const artZone = screen.getByTestId("artifact-library-dropzone");
-    fireEvent.dragOver(artZone, { dataTransfer: fileDt });
-    fireEvent.drop(artZone, { dataTransfer: fileDt });
-
-    await waitFor(() => expect(createArtSpy).toHaveBeenCalledWith(expect.objectContaining({
-      title: "notes.md",
-      kind: "markdown",
-      content: "# Dropped",
-    })));
   });
 
   it("renders MessageToolbar strictly once per completed assistant message and hides while pending", () => {

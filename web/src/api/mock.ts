@@ -90,12 +90,12 @@ export const mockConfigSchema: ConfigSchema = {
 
 export const mockRbac: RbacState = {
   roles: ["owner", "member", "guest"],
-  domains: ["chat.converse", "memory.read", "memory.write", "workspace.read", "workspace.write", "plugin-workspace", "plugin-whatsapp"],
+  domains: ["chat.converse", "memory.read", "memory.write", "files.read", "files.write", "plugin-files", "plugin-channel"],
   custom_patterns: ["notes.*"],
   matrix: {
     "chat.converse": { owner: "allow", member: "allow", guest: "fallback" },
     "memory.write": { owner: "allow", member: "deny", guest: "deny" },
-    "workspace.write": { owner: "allow", member: "fallback", guest: "deny" },
+    "files.write": { owner: "allow", member: "fallback", guest: "deny" },
   },
   actors: [
     { id: "owner", kind: "user", roles: ["owner"] },
@@ -103,7 +103,7 @@ export const mockRbac: RbacState = {
   ],
   places: [
     { id: "web:home", roles: ["owner"] },
-    { id: "telegram:family", roles: ["member"] },
+    { id: "demo:family", roles: ["member"] },
   ],
 };
 
@@ -144,8 +144,8 @@ export const mockUsage: Record<string, unknown> = {
 };
 
 export const mockPeople: Record<string, unknown>[] = [
-  { id: "person-owner", name: "Owner", places: ["web:home", "telegram:dm"], linked: true },
-  { id: "person-family", name: "Family (Telegram)", places: ["telegram:family"], linked: false },
+  { id: "person-owner", name: "Owner", places: ["web:home", "demo:dm"], linked: true },
+  { id: "person-family", name: "Family", places: ["demo:family"], linked: false },
 ];
 
 export const mockPromises: Record<string, unknown>[] = [
@@ -246,11 +246,11 @@ export const mockApprovals: Approval[] = [
     id: "ap-1",
     soul_id: "soul",
     soul_name: "Mono",
-    action: "workspace.write",
+    action: "files.write",
     summary: "Write notes.md",
     human_prompt: "May I write the project summary to notes.md?",
     risk_tier: "R2",
-    h_act: "H_act:workspace.write:notes.md",
+    h_act: "H_act:files.write:notes.md",
     payload: { path: "notes.md", content: "# Project summary\n\nMonoHarness approvals are now human-first." },
     status: "pending",
     created_at: "2026-12-14T09:00:00Z",

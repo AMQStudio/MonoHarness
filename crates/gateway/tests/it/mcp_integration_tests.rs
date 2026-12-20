@@ -182,11 +182,17 @@ async fn mcp_servers_register_capabilities_gate_through_valve_and_fail_closed() 
     // 1. Live server connected & tools registered as mcp.<server>.<tool> with schema;
     //    dead server reported disconnected with zero tools (fail closed).
     let statuses = owner.mcp_server_statuses();
-    let notes = statuses.iter().find(|s| s.id == "notes").expect("notes status");
+    let notes = statuses
+        .iter()
+        .find(|s| s.id == "notes")
+        .expect("notes status");
     assert!(notes.connected, "notes server should connect: {notes:?}");
     assert!(notes.tools.contains(&"mcp.notes.search".to_owned()));
 
-    let dead = statuses.iter().find(|s| s.id == "dead").expect("dead status");
+    let dead = statuses
+        .iter()
+        .find(|s| s.id == "dead")
+        .expect("dead status");
     assert!(!dead.connected, "dead server must fail closed");
     assert!(dead.error.is_some());
     assert!(dead.tools.is_empty());
@@ -197,15 +203,25 @@ async fn mcp_servers_register_capabilities_gate_through_valve_and_fail_closed() 
         .find(|c| c.id.as_str() == "mcp.notes.search")
         .expect("mcp.notes.search registered in BodyRouter");
     assert!(
-        search_cap.description.contains("Search notes")
-            && search_cap.description.contains("\"q\""),
+        search_cap.description.contains("Search notes") && search_cap.description.contains("\"q\""),
         "capability description must include tool description and input schema: {}",
         search_cap.description
     );
-    assert!(handle.router().registered_bodies().contains(&BodyId::new(MCP_BODY_ID)));
+    assert!(
+        handle
+            .router()
+            .registered_bodies()
+            .contains(&BodyId::new(MCP_BODY_ID))
+    );
 
     // 2. Denied call is blocked by Valve before hitting the MCP server.
-    let mut deny_action = make_action("act-mcp-deny", "mcp.notes.secret", &guest, b"{}", clock.now());
+    let mut deny_action = make_action(
+        "act-mcp-deny",
+        "mcp.notes.secret",
+        &guest,
+        b"{}",
+        clock.now(),
+    );
     assert!(
         matches!(valve.action(&mut deny_action), DoorDecision::Refuse { .. }),
         "Valve RBAC deny rule must block mcp.notes.secret before tools/call"
@@ -219,7 +235,10 @@ async fn mcp_servers_register_capabilities_gate_through_valve_and_fail_closed() 
         br#"{"q":"hello"}"#,
         clock.now(),
     );
-    assert!(matches!(valve.action(&mut allow_action), DoorDecision::Allow));
+    assert!(matches!(
+        valve.action(&mut allow_action),
+        DoorDecision::Allow
+    ));
     handle.router().dispatch_action(allow_action).await;
 
     let mut found = None;
@@ -244,7 +263,8 @@ async fn mcp_servers_register_capabilities_gate_through_valve_and_fail_closed() 
         panic!("expected receipt detail");
     };
     assert_eq!(outcome, ReceiptOutcome::Done);
-    let detail: Value = serde_json::from_slice(receipt_ev.payload.as_bytes()).unwrap_or_else(|_| json!({}));
+    let detail: Value =
+        serde_json::from_slice(receipt_ev.payload.as_bytes()).unwrap_or_else(|_| json!({}));
     assert_eq!(detail["content"][0]["text"], json!("mcp-ok"));
 
     rt.shutdown().await;

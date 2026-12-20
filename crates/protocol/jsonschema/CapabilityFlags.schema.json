@@ -1,4 +1,16 @@
 {
+  "$defs": {
+    "CapabilityKind": {
+      "description": "Capability classification metadata declared in `[contributes.capabilities.<id>]`.",
+      "enum": [
+        "read",
+        "write",
+        "exec",
+        "network"
+      ],
+      "type": "string"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Capability behavioral flags declared by a body.",
   "properties": {
@@ -16,9 +28,24 @@
     "irreversible": {
       "type": "boolean"
     },
+    "kind": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CapabilityKind"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Behavioral kind declared by the plugin (`read`/`write`/`exec`/`network`)."
+    },
     "pin_static_core": {
       "default": false,
       "description": "Pin this capability in Core's static-core tool slots so it is never crowded out by dynamic retrieval.",
+      "type": "boolean"
+    },
+    "spill": {
+      "description": "Hint that long outputs from this capability should be spilled into a readable receipt.",
       "type": "boolean"
     }
   },

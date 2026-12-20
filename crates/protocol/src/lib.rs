@@ -17,10 +17,10 @@ pub mod waist2;
 
 pub use facts::{
     ActionCanonicalInput, ActionHash, Audience, CapabilityDescriptor, CapabilityFlags,
-    CatchupPolicy, DeclassToken, DomainFactKind, HAct, OriginActor, OwnerSigned, PendingApproval,
-    PrincipalLink, PrincipalLinkStatus, PromiseMeta, ProtocolError, Receipt, ReceiptOutcome,
-    RecurrenceSchedule, RecurrenceSpec, SensedEffect, Taint, TerminationReason, VisibleScope,
-    sort_capabilities,
+    CapabilityKind, CatchupPolicy, DeclassToken, DomainFactKind, HAct, OriginActor, OwnerSigned,
+    PendingApproval, PrincipalLink, PrincipalLinkStatus, PromiseMeta, ProtocolError, Receipt,
+    ReceiptOutcome, RecurrenceSchedule, RecurrenceSpec, SensedEffect, Taint, TerminationReason,
+    VisibleScope, sort_capabilities,
 };
 pub use ids::{
     ActionId, ActorId, BodyId, CapabilityId, CapabilitySchemaHash, ChannelId, CorrelationId,

@@ -14,8 +14,8 @@ use monoharness_protocol::{
 };
 use monoharness_store::{
     BruteForceFlatIndex, DEFAULT_FADE_THRESHOLD, FadeCandidate, ForgetSelector, IdBitmap,
-    SegmentedStore, StoreConfig, SynchronousMode, VectorIndex,
-    raw_byte_scan_dir, shards, snapshots, text,
+    SegmentedStore, StoreConfig, SynchronousMode, VectorIndex, raw_byte_scan_dir, shards,
+    snapshots, text,
 };
 use proptest::prelude::*;
 use tempfile::TempDir;
@@ -776,10 +776,7 @@ fn hard_forget_never_erases_config_loaded_and_post_erasure_replay_uses_recorded_
     use monoharness_store::ForgetSelector;
 
     let dir = TempDir::new().unwrap();
-    let store = SegmentedStore::open(
-        StoreConfig::new(dir.path()),
-    )
-    .unwrap();
+    let store = SegmentedStore::open(StoreConfig::new(dir.path())).unwrap();
 
     let cfg_b = CoreConfig {
         seed: 77,
@@ -811,10 +808,7 @@ fn hard_forget_never_erases_config_loaded_and_post_erasure_replay_uses_recorded_
     drop(core);
 
     // Even if someone passes config_loaded's EventId and actor="core" to hard_forget, it survives!
-    let mut store = SegmentedStore::open(
-        StoreConfig::new(dir.path()),
-    )
-    .unwrap();
+    let mut store = SegmentedStore::open(StoreConfig::new(dir.path())).unwrap();
     store
         .seal_through_seq(LogSeq::new(1), Time::from_millis(1_500))
         .unwrap();
@@ -1168,10 +1162,7 @@ fn e2e_segmented_store_recall_respects_vector_top_k_at_1000_memories() {
     use monoharness_protocol::VisibleScope;
 
     let dir = TempDir::new().unwrap();
-    let store = SegmentedStore::open(
-        StoreConfig::new(dir.path()),
-    )
-    .unwrap();
+    let store = SegmentedStore::open(StoreConfig::new(dir.path())).unwrap();
     let cfg = CoreConfig {
         recall_vector_top_k: 40,
         ..CoreConfig::default()
@@ -1292,8 +1283,7 @@ fn e2e_working_memory_persists_across_segmented_store_snapshot_and_reopen() {
     };
 
     let dir = TempDir::new().unwrap();
-    let store_cfg =
-        StoreConfig::new(dir.path());
+    let store_cfg = StoreConfig::new(dir.path());
     let store = SegmentedStore::open(store_cfg.clone()).unwrap();
     let core_cfg = CoreConfig {
         sleep_min_episodes: 2,

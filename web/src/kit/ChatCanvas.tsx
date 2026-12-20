@@ -4,14 +4,14 @@ import { ArrowDown, Check, FolderOpen, Loader2, Menu, MoreHorizontal, PanelRight
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
 import { cn, displaySessionTitle, effortOptionsForModel, extractDiagramTitle, formatBytes, isArtifactPresentation, isKnownEffort, mediaFilePath, nearestSupportedEffort } from "../lib/utils";
-import { selectIsPlaceStreaming, useStore, workspaceSurfaceAvailable } from "../store";
+import { selectIsPlaceStreaming, useStore } from "../store";
 import type { Artifact, AttachmentInfo, UiMessage } from "../api/types";
 import { BrandSymbol } from "./Brand";
 import { BotAvatar } from "./BotAvatar";
 import { DeleteChatModal } from "./DeleteChatModal";
 import { SchedulesButton } from "./SchedulesMenu";
 import { toolStepLabel, useElapsedSeconds } from "./ThinkingTimeline";
-import { activeTurnTasks, isVisibleSpeech, runningPartOf, toolCallOf, toolCallsOf } from "../lib/turnParts";
+import { activeTurnTasks, isVisibleSpeech, runningPartOf, toolCallOf } from "../lib/turnParts";
 import { TurnTaskCard } from "./TurnActivity";
 import { ModelSelect } from "./ProviderBrand";
 import { Button } from "./ui/button";
@@ -19,7 +19,6 @@ import { Popover } from "./ui/popover";
 import { Skeleton } from "./ui/skeleton";
 import { ShareChatModal, type ShareRequest, type ShareResult } from "./ShareChatModal";
 import { useT } from "./useT";
-import { extractReferencedWorkspaceAssets } from "./workspaceAssets";
 import { AttachmentTypeBadge } from "./AttachmentTypeBadge";
 import { isHtmlMedia } from "./AssistantMedia";
 import { ApprovalModeSelect, EffortSelect } from "./ComposerSelects";
@@ -28,7 +27,7 @@ import { friendlyUsageWindowMessage, friendlyManagedError } from "./managedError
 import { type Actions, ActionsCtx, MessageItem } from "./MessageItem";
 
 export type { ShareRequest, ShareResult };
-export { extractReferencedWorkspaceAssets, friendlyManagedError, friendlyUsageWindowMessage };
+export { friendlyManagedError, friendlyUsageWindowMessage };
 
 function parseDroppedArtifact(
   dt: DataTransfer | null | undefined,
@@ -159,11 +158,10 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   const setMobileSidebarOpen = useStore((s) => s.setMobileSidebarOpen);
   const gatewayOnline = useStore((s) => s.status?.gateway_online);
   const plugins = useStore((s) => s.plugins);
-  const workspaceArtifactsEnabled = useStore((s) => s.workspaceArtifactsEnabled);
   const setArtifactOpen = useStore((s) => s.setArtifactOpen);
   const artifactOpen = useStore((s) => s.artifactOpen);
   const contributions = useStore((s) => s.contributions);
-  const workspaceAvailable = workspaceSurfaceAvailable(plugins, contributions, workspaceArtifactsEnabled);
+  const workspaceAvailable = (contributions?.chat_panels?.length ?? 0) > 0;
   const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
   const activePlace = useStore((s) => s.activePlace);
   const sessionsBySoul = useStore((s) => s.sessionsBySoul);
@@ -265,15 +263,6 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
           if (isHtmlMedia(item) && !isArtifactPresentation(item) && item.content && !mediaFilePath(item)) {
             const k = item.id || item.path || item.handle || item.id || item.blob_ref || `${j}-${item.filename || item.title || ""}`;
             keys.push(`${m.id}:media:${k}`);
-          }
-        }
-      }
-      if (keys.length < 4 && !m.pending) {
-        const refs = extractReferencedWorkspaceAssets(m.text, toolCallsOf(m.parts ?? []), m.attachments, m.media);
-        for (let j = refs.length - 1; j >= 0 && keys.length < 4; j -= 1) {
-          const a = refs[j];
-          if (a.inlineContent && (a.ext === "HTML" || a.ext === "HTM" || a.ext === "SVG")) {
-            keys.push(`${m.id}:asset:${a.path}`);
           }
         }
       }

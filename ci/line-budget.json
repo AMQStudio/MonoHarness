@@ -4,16 +4,16 @@
   "rust_crates": {
     "cli": 5641,
     "conformance": 3268,
-    "core": 30618,
-    "gateway": 42383,
-    "lab": 35310,
-    "protocol": 2388,
-    "reason": 12006,
+    "core": 29932,
+    "gateway": 42919,
+    "lab": 35314,
+    "protocol": 2402,
+    "reason": 12022,
     "store": 3159,
-    "valve": 5517,
-    "web": 14659
+    "valve": 5574,
+    "web": 13728
   },
-  "rust_total": 154949,
-  "web_src": 23370,
-  "total": 178319
+  "rust_total": 153959,
+  "web_src": 21461,
+  "total": 175420
 }

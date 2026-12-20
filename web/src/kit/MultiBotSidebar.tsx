@@ -5,7 +5,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { DICTS } from "../i18n";
-import { useStore, workspaceSurfaceAvailable } from "../store";
+import { useStore } from "../store";
 import type { Soul } from "../api/types";
 import { cn, displaySessionTitle, effortOptionsForModel, focusRing, modHintCombo, modShiftHintCombo, sortSessionsRecentFirst } from "../lib/utils";
 import { BrandLockup, BrandSymbol } from "./Brand";
@@ -347,13 +347,7 @@ export function Sidebar({
   const localeSetting = useStore((s) => s.localeSetting);
   const setLocale = useStore((s) => s.setLocale);
   const status = useStore((s) => s.status);
-  const setArtifactOpen = useStore((s) => s.setArtifactOpen);
   const contributions = useStore((s) => s.contributions);
-  const plugins = useStore((s) => s.plugins);
-  const workspaceArtifactsEnabled = useStore((s) => s.workspaceArtifactsEnabled);
-  // Artifacts are a workspace-plugin surface, not core chrome: the entry
-  // point shows only when the workspace plugin provides it.
-  const workspaceAvailable = workspaceSurfaceAvailable(plugins, contributions, workspaceArtifactsEnabled);
   const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
   const authUsername = useStore((s) => s.auth?.username);
   const logout = useStore((s) => s.logout);
@@ -522,11 +516,11 @@ export function Sidebar({
             <FooterButton label={t.searchShort} hint={modHintCombo()} onClick={() => setQuickSearchOpen(true)}>
               <Search className="size-4" />
             </FooterButton>
-            {workspaceAvailable ? (
-              <FooterButton label={t.workspaceArtifacts} onClick={() => setArtifactOpen(true)}>
+            {(contributions?.chat_panels ?? []).map((c) => (
+              <FooterButton key={`chat:${c.plugin_id}:${c.id}`} label={c.title} onClick={() => setActivePluginPanel(c)}>
                 <FolderOpen className="size-4" />
               </FooterButton>
-            ) : null}
+            ))}
             <FooterButton label={isManagedMode ? t.connectors : t.plugins} onClick={() => setPluginsDirectoryOpen(true)}>
               <Puzzle className="size-4" />
             </FooterButton>

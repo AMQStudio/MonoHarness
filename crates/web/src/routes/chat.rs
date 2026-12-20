@@ -438,13 +438,8 @@ pub async fn chat_handler(
         }
     };
 
-    // Reference attachment handles (or stage non-PDF files into workspace
-    // `.uploads/` via generic Waist-2 `workspace.stage_blob` when available).
+    // Reference attachment handles generically without calling any plugin capability.
     let mut text = raw_text;
-    let can_stage_workspace = s
-        .owner
-        .has_live_capability("workspace.stage_blob", Some(&soul_id));
-    let actor_str = s.owner.owner_actor().as_str().to_owned();
     let mut attachment_handle_ids: Vec<String> = Vec::new();
     if let Some(handles) = body.get("attachments").and_then(Value::as_array) {
         let att_meta: Vec<(String, Option<(String, String)>)> = {
@@ -475,40 +470,7 @@ pub async fn chat_handler(
         };
         attachment_handle_ids = att_meta.iter().map(|(id, _)| id.clone()).collect();
         for (id, info) in att_meta {
-            let staged_line = if let Some((ref filename, ref mime)) = info
-                && can_stage_workspace
-                && !mime.starts_with("image/")
-                && mime != "application/pdf"
-                && !filename.to_ascii_lowercase().ends_with(".pdf")
-            {
-                let res = s
-                    .owner
-                    .invoke_body_capability(
-                        "workspace.stage_blob",
-                        json!({
-                            "blob_ref": id,
-                            "filename": filename,
-                            "actor": actor_str,
-                        }),
-                        Some(&soul_id),
-                    )
-                    .await;
-                if let Ok(val) = map_workspace_artifact_receipt(res)
-                    && let Some(staged_path) = val.get("staged_path").and_then(Value::as_str)
-                {
-                    let safe_name = sanitize_attachment_filename(filename).replace('"', "");
-                    Some(format!(
-                        "\n[staged_workspace_file: path=\"{staged_path}\" filename=\"{safe_name}\" mime=\"{mime}\" handle=\"{id}\"]"
-                    ))
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            if let Some(line) = staged_line {
-                text.push_str(&line);
-            } else if let Some((ref filename, ref mime)) = info {
+            if let Some((ref filename, ref mime)) = info {
                 let safe_name = sanitize_attachment_filename(filename).replace('"', "");
                 text.push_str(&format!(
                     "\n[attachment:{id} filename=\"{safe_name}\" mime=\"{mime}\"]"

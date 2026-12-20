@@ -199,7 +199,8 @@ impl McpClient {
         if !self.config.enabled {
             return Err(McpClientError::Disabled(self.config.id.clone()));
         }
-        let req = json!({ "jsonrpc": JSONRPC_VERSION, "id": 1, "method": method, "params": params });
+        let req =
+            json!({ "jsonrpc": JSONRPC_VERSION, "id": 1, "method": method, "params": params });
         let raw = match self.config.transport {
             McpTransport::Stdio => self.rpc_stdio(&req)?,
             McpTransport::StreamableHttp => self.rpc_http(&req)?,
@@ -245,20 +246,26 @@ impl McpClient {
             server_id: self.config.id.clone(),
             detail: e.to_string(),
         })?;
-        let mut stdin = child.stdin.take().ok_or_else(|| McpClientError::Transport {
-            server_id: self.config.id.clone(),
-            detail: "missing child stdin".to_owned(),
-        })?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| McpClientError::Transport {
+                server_id: self.config.id.clone(),
+                detail: "missing child stdin".to_owned(),
+            })?;
         let write_res = writeln!(stdin, "{payload}");
         drop(stdin);
         write_res.map_err(|e| McpClientError::Transport {
             server_id: self.config.id.clone(),
             detail: format!("write failed: {e}"),
         })?;
-        let stdout = child.stdout.take().ok_or_else(|| McpClientError::Transport {
-            server_id: self.config.id.clone(),
-            detail: "missing child stdout".to_owned(),
-        })?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| McpClientError::Transport {
+                server_id: self.config.id.clone(),
+                detail: "missing child stdout".to_owned(),
+            })?;
         let mut line = String::new();
         BufReader::new(stdout)
             .read_line(&mut line)
@@ -365,6 +372,7 @@ fn to_capability_descriptor(tool: &McpToolDescriptor) -> CapabilityDescriptor {
             irreversible: false,
             pin_static_core: false,
             gateway_internal: false,
+            ..CapabilityFlags::default()
         },
         typical_latency_ms: 250,
         capability_schema_hash: CapabilitySchemaHash::new(digest.to_hex().as_str()),
@@ -428,7 +436,9 @@ pub async fn sync_mcp_servers(owner: &GatewayOwner, configs: &[McpServerConfig])
     }
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-    owner.mcp_registry().replace(statuses, tool_map, shutdown_tx);
+    owner
+        .mcp_registry()
+        .replace(statuses, tool_map, shutdown_tx);
 
     let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
     let (gw_read, gw_write) = tokio::io::split(gw_stream);
@@ -542,14 +552,18 @@ async fn exec_mcp_action(
     owner: &GatewayOwner,
     params: &ActionExecuteParams,
 ) -> (ReceiptOutcome, Option<String>, String) {
-    let Some((cfg, tool)) = owner.mcp_registry().lookup_tool(params.capability_id.as_str()) else {
+    let Some((cfg, tool)) = owner
+        .mcp_registry()
+        .lookup_tool(params.capability_id.as_str())
+    else {
         return (
             ReceiptOutcome::Failed,
             Some("mcp_unknown_tool".to_owned()),
             format!("unknown MCP capability '{}'", params.capability_id.as_str()),
         );
     };
-    let args: Value = serde_json::from_slice(params.payload.as_bytes()).unwrap_or_else(|_| json!({}));
+    let args: Value =
+        serde_json::from_slice(params.payload.as_bytes()).unwrap_or_else(|_| json!({}));
     let name = tool.name;
     let res = tokio::task::spawn_blocking(move || McpClient::new(cfg).call_tool(&name, args))
         .await

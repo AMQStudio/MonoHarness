@@ -712,7 +712,7 @@ export const api = {
         .sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "dir" ? -1 : 1));
       return { path: norm, entries };
     }
-    const r = await this.workspaceInvoke("workspace.list_dir", { path }, soulId, pluginId);
+    const r = await this.workspaceInvoke(`${pluginId}.list_dir`, { path }, soulId, pluginId);
     const entries = arr<Raw>(r.entries).map((e): WorkspaceFileEntry => ({
       name: str(e.name),
       path: str(e.path),
@@ -733,7 +733,7 @@ export const api = {
       }
       return;
     }
-    await this.workspaceInvoke("workspace.mkdir", { path }, soulId, pluginId);
+    await this.workspaceInvoke(`${pluginId}.mkdir`, { path }, soulId, pluginId);
   },
   async workspaceRename(from: string, to: string, overwrite = false, soulId?: string, pluginId = "workspace"): Promise<void> {
     if (isMockApi()) {
@@ -748,7 +748,7 @@ export const api = {
       }
       return;
     }
-    await this.workspaceInvoke("workspace.rename", { from, to, overwrite }, soulId, pluginId);
+    await this.workspaceInvoke(`${pluginId}.rename`, { from, to, overwrite }, soulId, pluginId);
   },
   async workspaceDelete(path: string, recursive = true, soulId?: string, pluginId = "workspace"): Promise<void> {
     if (isMockApi()) {
@@ -758,7 +758,7 @@ export const api = {
       }
       return;
     }
-    await this.workspaceInvoke("workspace.delete", { path, recursive }, soulId, pluginId);
+    await this.workspaceInvoke(`${pluginId}.delete`, { path, recursive }, soulId, pluginId);
   },
   async workspaceReadBinary(path: string, soulId?: string, pluginId = "workspace"): Promise<{ path: string; size_bytes: number; mime: string; content_base64: string }> {
     if (isMockApi()) {
@@ -771,7 +771,7 @@ export const api = {
         content_base64: hit.contentBase64 ?? "",
       };
     }
-    const r = await this.workspaceInvoke("workspace.read_binary", { path }, soulId, pluginId);
+    const r = await this.workspaceInvoke(`${pluginId}.read_binary`, { path }, soulId, pluginId);
     return {
       path: str(r.path ?? path),
       size_bytes: Number(r.size_bytes ?? 0),
@@ -802,7 +802,7 @@ export const api = {
       else mockWorkspaceFiles.push({ entry, contentBase64 });
       return;
     }
-    await this.workspaceInvoke("workspace.write_binary", { path, content_base64: contentBase64 }, soulId, pluginId);
+    await this.workspaceInvoke(`${pluginId}.write_binary`, { path, content_base64: contentBase64 }, soulId, pluginId);
   },
   async getArtifactPreviewInfo(id: string, version?: number, soulId?: string, pluginId = "workspace"): Promise<ArtifactPreviewInfo> {
     if (isMockApi()) {
@@ -821,7 +821,7 @@ export const api = {
       };
     }
     const r = await this.workspaceInvoke(
-      "artifact.preview_info",
+      `${pluginId}.preview_info`,
       { id, ...(version != null ? { version } : {}) },
       soulId,
       pluginId,

@@ -8,11 +8,14 @@ import { DICTS } from "../i18n";
 import type { PluginContribution } from "../api/types";
 import { Button } from "./ui/button";
 
-interface InvokeMessage {
-  type: "mono:invoke";
+interface PluginBridgeMessage {
+  type: "mono:invoke" | "mono:open_panel" | "mono:insert_ref" | "mono:preview";
   reqId?: string;
   capability?: string;
   payload?: unknown;
+  panelId?: string;
+  ref?: { id?: string; title?: string; kind?: string; text?: string };
+  preview?: { name?: string; mime?: string; streamUrl?: string; text?: string };
 }
 
 /**
@@ -37,21 +40,30 @@ function themeTokens(dark: boolean): Record<string, string> {
 /**
  * VS Code-style plugin webview host. Renders the plugin UI in an opaque
  * sandboxed iframe (`sandbox="allow-scripts"`, no `allow-same-origin`),
- * pushes `{type:"mono:theme"}` on mount and theme change, and bridges
+ * pushes `{type:"mono:theme"}` and `{type:"mono:context"}` on mount/changes,
+ * forwards `{type:"mono:event"}` notifications, and bridges
  * `{type:"mono:invoke"}` → POST /api/plugins/:id/ui/invoke →
- * `{type:"mono:invoke_result"}` replies.
+ * `{type:"mono:invoke_result"}`, plus `{type:"mono:open_panel"}`,
+ * `{type:"mono:insert_ref"}`, and `{type:"mono:preview"}`.
  */
 export function PluginWebviewHost({
-  contribution, embedded = false, open, onClose,
+  contribution, embedded = false, open, onClose, onOpenPanel, onInsertRef, onPreview, lastEvent,
 }: {
   contribution: PluginContribution;
   embedded?: boolean;
   open?: boolean;
   onClose?: () => void;
+  onOpenPanel?: (panelId: string) => void;
+  onInsertRef?: (ref: { id?: string; title?: string; kind?: string; text?: string }) => void;
+  onPreview?: (preview: { name?: string; mime?: string; streamUrl?: string; text?: string }) => void;
+  lastEvent?: { event: string; payload?: unknown } | null;
 }) {
   const api = useMonoApi();
   const theme = useStore((s) => s.theme);
-  const t = DICTS[useStore((s) => s.resolvedLocale)];
+  const resolvedLocale = useStore((s) => s.resolvedLocale);
+  const activeSoulId = useStore((s) => s.activeSoulId);
+  const activePlace = useStore((s) => s.activePlace);
+  const t = DICTS[resolvedLocale];
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const pluginId = contribution.plugin_id;
   const entry = contribution.entry ?? "";
@@ -68,15 +80,47 @@ export function PluginWebviewHost({
     });
   }
 
+  function postContext() {
+    postToOpaqueSandbox(frameRef.current?.contentWindow, {
+      type: "mono:context",
+      soulId: activeSoulId,
+      place: activePlace,
+      locale: resolvedLocale,
+      theme: dark ? "dark" : "light",
+    });
+  }
+
   useEffect(() => { postTheme(); }, [pluginId, entry, dark]);
+  useEffect(() => { postContext(); }, [pluginId, entry, activeSoulId, activePlace, resolvedLocale, dark]);
+  useEffect(() => {
+    if (!lastEvent) return;
+    postToOpaqueSandbox(frameRef.current?.contentWindow, {
+      type: "mono:event",
+      event: lastEvent.event,
+      payload: lastEvent.payload,
+    });
+  }, [lastEvent]);
 
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
       // Opaque-origin sandbox: accept only messages from our own frame,
       // verified by both source window and serialised origin ("null").
       if (ev.source !== frameRef.current?.contentWindow || ev.origin !== "null") return;
-      const data = ev.data as InvokeMessage | null;
-      if (!data || data.type !== "mono:invoke") return;
+      const data = ev.data as PluginBridgeMessage | null;
+      if (!data) return;
+      if (data.type === "mono:open_panel") {
+        if (typeof data.panelId === "string" && data.panelId) onOpenPanel?.(data.panelId);
+        return;
+      }
+      if (data.type === "mono:insert_ref") {
+        if (data.ref && typeof data.ref === "object") onInsertRef?.(data.ref);
+        return;
+      }
+      if (data.type === "mono:preview") {
+        if (data.preview && typeof data.preview === "object") onPreview?.(data.preview);
+        return;
+      }
+      if (data.type !== "mono:invoke") return;
       const reqId = data.reqId;
       void api.pluginUiInvoke(pluginId, data.capability ?? "", data.payload)
         .then((result) => {
@@ -98,7 +142,7 @@ export function PluginWebviewHost({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [api, pluginId]);
+  }, [api, pluginId, onOpenPanel, onInsertRef, onPreview]);
 
   const frame = (
     <iframe
@@ -109,7 +153,7 @@ export function PluginWebviewHost({
       referrerPolicy="no-referrer"
       src={`/api/plugins/${encodeURIComponent(pluginId)}/ui/${entry}`}
       className="h-full w-full border-0 bg-paper"
-      onLoad={postTheme}
+      onLoad={() => { postTheme(); postContext(); }}
     />
   );
 

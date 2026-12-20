@@ -384,7 +384,7 @@ pub fn truncate_with_spillover(
     data_dir: &Path,
     turn_id: &str,
     tool_id: &str,
-    cap_id: &str,
+    _cap_id: &str,
     raw_output: &str,
     max_bytes: Option<usize>,
 ) -> TruncatedSpillResult {
@@ -422,21 +422,10 @@ pub fn truncate_with_spillover(
     let total_lines = raw_output.lines().count();
     let omitted_bytes = raw_output.len().saturating_sub(cut);
     let omitted_lines = total_lines.saturating_sub(kept_lines);
-    let read_hint = if cap_id.starts_with("workspace.") || cap_id.starts_with("artifact.") {
-        format!(
-            "call workspace.read {{\"path\": \"{}\", \"offset\": {}, \"limit\": 200}} or GET /api/turns/spills/{}",
-            file_path.display(),
-            kept_lines,
-            spill_ref
-        )
-    } else {
-        format!(
-            "call workspace.read {{\"path\": \"{}\", \"offset\": {}, \"limit\": 200}} or artifact.read / GET /api/turns/spills/{}",
-            file_path.display(),
-            kept_lines,
-            spill_ref
-        )
-    };
+    let read_hint = format!(
+        "call receipt.read or GET /api/turns/spills/{spill_ref} (full output saved at {})",
+        file_path.display()
+    );
 
     let text = format!(
         "{preview}\n\n[OUTPUT TRUNCATED: omitted {omitted_bytes} bytes / {omitted_lines} lines of {} total bytes; full output preserved at spill_ref={} (path: {}). To inspect remaining lines, {read_hint}]",
@@ -528,7 +517,7 @@ mod tests {
         assert!(res.text.contains("OUTPUT TRUNCATED: omitted"));
         assert!(res.text.contains("lines of"));
         assert!(res.text.contains("spill_ref=turn-42/act-9.txt"));
-        assert!(res.text.contains("workspace.read"));
+        assert!(res.text.contains("receipt.read"));
         let spill_ref = res.spill_ref.expect("spill_ref expected");
         let (t, f) = spill_ref.split_once('/').unwrap();
         let restored = read_spill_file(dir.path(), t, f).expect("read spill file");

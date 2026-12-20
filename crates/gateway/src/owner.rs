@@ -753,6 +753,12 @@ impl GatewayOwner {
             .has_live_capability(capability_id, soul_id)
     }
 
+    /// Plugin ids subscribed to `event` via `[contributes.events].observe`.
+    #[must_use]
+    pub fn plugin_observers_for_event(&self, event: &str) -> Vec<String> {
+        self.supervisor.observers_for_event(event)
+    }
+
     /// Invokes a live Waist-2 body capability via `action/execute` with `owner_actor` in
     /// `audience`, awaiting the settled [`monoharness_protocol::Receipt`] under a bounded
     /// timeout. Fails closed with [`ERR_CAPABILITY_UNAVAILABLE`] (`-32004`) when no
@@ -1034,9 +1040,7 @@ impl GatewayOwner {
             let cache = Arc::clone(&self.discovery_cache);
             let (id, base_url) = (p.id.clone(), p.base_url.clone());
             lookups.spawn(async move {
-                let discovered = cache
-                    .get_or_fetch(&id, &base_url, api_key.as_deref())
-                    .await;
+                let discovered = cache.get_or_fetch(&id, &base_url, api_key.as_deref()).await;
                 (id, discovered)
             });
         }

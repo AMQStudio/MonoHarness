@@ -68,6 +68,7 @@ fn bench_cedar_valve_eval(c: &mut Criterion) {
         irreversible: false,
         pin_static_core: true,
         gateway_internal: false,
+        ..CapabilityFlags::default()
     };
     let bundle = valve.bundle().clone();
 

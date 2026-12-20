@@ -290,36 +290,112 @@ pub fn resolve_plugin_boot_order(
 }
 
 // ---------------------------------------------------------------------------
-// VS Code-style plugin UI contribution points (`[ui]` manifest section)
+// VS Code-style plugin contribution points (`[contributes.*]` manifest section)
 //
-// A plugin declares web UI surface in its manifest TOML, either a top-level
-// `[ui]` table or `[package.metadata.mono.ui]` in its `Cargo.toml`:
+// A plugin declares contributions in its manifest TOML under top-level
+// `[contributes]` (or `[package.metadata.mono.contributes]` in `Cargo.toml`):
 //
 // ```toml
-// [[ui.sidebar_views]]
+// activation_events = ["on_startup"]
+//
+// [[contributes.ui.sidebar_views]]
 // id = "chat"
 // title = "Chat"
 // entry = "ui/chat.html"
 //
-// [[ui.commands]]
-// id = "workspace.open"
-// title = "Open workspace"
+// [[contributes.ui.chat_panels]]
+// id = "files"
+// title = "Files"
+// entry = "ui/files.html"
+//
+// [[contributes.ui.message_parts]]
+// id = "card"
+// title = "Card"
+// entry = "ui/card.html"
+//
+// [[contributes.ui.composer_actions]]
+// id = "attach"
+// title = "Attach"
+//
+// [[contributes.ui.commands]]
+// id = "demo.open"
+// title = "Open demo"
+//
+// [contributes.capabilities."demo.read"]
+// kind = "read"
+// spill = false
+// label = "Read"
+//
+// [contributes.channel]
+// place_prefixes = ["demo:"]
+// text_path = "text"
+//
+// [contributes.events]
+// observe = ["session.deleted"]
 // ```
 //
 // `entry` paths are relative to the plugin's `ui/` asset root and are
 // validated here so the web layer can confine serving to that root.
 
-/// One declared UI contribution point (a view, panel, status item, settings
-/// section, or command) in a plugin's `[ui]` manifest section.
+/// Capability classification metadata declared in `[contributes.capabilities.<id>]`.
+pub use monoharness_protocol::CapabilityKind;
+
+/// Metadata declared for one capability under `[contributes.capabilities.<id>]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PluginCapabilityMeta {
+    #[serde(default)]
+    pub kind: CapabilityKind,
+    #[serde(default)]
+    pub spill: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// Channel adapter metadata declared under `[contributes.channel]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PluginChannelContributes {
+    #[serde(default)]
+    pub place_prefixes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_path: Option<String>,
+}
+
+/// Time-bounded hook declaration under `[contributes.events.hooks]`.
+/// Hooks can only narrow Guardrails decisions, never widen them.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PluginHookSpec {
+    pub event: String,
+    pub capability_id: String,
+    #[serde(default = "default_hook_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+const fn default_hook_timeout_ms() -> u64 {
+    250
+}
+
+/// Maximum allowed timeout for a plugin hook (`5000 ms`).
+pub const MAX_PLUGIN_HOOK_TIMEOUT_MS: u64 = 5_000;
+
+/// Event subscriptions and narrowing hooks declared under `[contributes.events]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PluginEventsContributes {
+    #[serde(default)]
+    pub observe: Vec<String>,
+    #[serde(default)]
+    pub hooks: Vec<PluginHookSpec>,
+}
+
+/// One declared UI contribution point in a plugin's `[contributes.ui]` manifest section.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PluginUiContribution {
-    /// Stable machine id (e.g. `"chat"`, `"workspace.open"`), unique within its list.
+    /// Stable machine id (e.g. `"chat"`, `"demo.open"`), unique within its list.
     pub id: String,
     /// Human-readable label; filled with `id` when the manifest omits it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
     /// Asset path relative to the plugin `ui/` root (required for views,
-    /// panels, and settings sections; optional for status items/commands).
+    /// panels, message_parts, and settings sections; optional for status items/commands/composer_actions).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
     /// Optional icon name (`[a-zA-Z0-9._-]` plus `:` for namespaced icons).
@@ -327,13 +403,19 @@ pub struct PluginUiContribution {
     pub icon: Option<String>,
 }
 
-/// All VS Code-style UI contribution points declared by one plugin.
+/// All VS Code-style UI contribution points declared by one plugin under `[contributes.ui]`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PluginUiContributions {
     #[serde(default)]
     pub sidebar_views: Vec<PluginUiContribution>,
     #[serde(default)]
     pub right_panels: Vec<PluginUiContribution>,
+    #[serde(default)]
+    pub chat_panels: Vec<PluginUiContribution>,
+    #[serde(default)]
+    pub message_parts: Vec<PluginUiContribution>,
+    #[serde(default)]
+    pub composer_actions: Vec<PluginUiContribution>,
     #[serde(default)]
     pub status_bar: Vec<PluginUiContribution>,
     #[serde(default)]
@@ -342,12 +424,88 @@ pub struct PluginUiContributions {
     pub commands: Vec<PluginUiContribution>,
 }
 
+/// Full `[contributes]` table parsed from a plugin manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PluginContributes {
+    #[serde(default)]
+    pub ui: PluginUiContributions,
+    #[serde(default)]
+    pub capabilities: BTreeMap<String, PluginCapabilityMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<PluginChannelContributes>,
+    #[serde(default)]
+    pub events: PluginEventsContributes,
+    #[serde(default)]
+    pub activation_events: Vec<String>,
+}
+
+impl PluginContributes {
+    /// True when the manifest declared no contributions and no activation events.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ui.is_empty()
+            && self.capabilities.is_empty()
+            && self.channel.is_none()
+            && self.events.observe.is_empty()
+            && self.events.hooks.is_empty()
+            && self.activation_events.is_empty()
+    }
+
+    /// Validates UI, channel, events/hooks, and activation events.
+    pub fn validate(&mut self) -> Result<(), String> {
+        self.ui.validate()?;
+        if let Some(ch) = &mut self.channel {
+            for prefix in &mut ch.place_prefixes {
+                let p = prefix.trim();
+                if p.is_empty() || !p.ends_with(':') {
+                    return Err(format!(
+                        "channel.place_prefixes entry '{p}' must end with ':'"
+                    ));
+                }
+                *prefix = p.to_owned();
+            }
+        }
+        for hook in &mut self.events.hooks {
+            if hook.event.trim().is_empty() || hook.capability_id.trim().is_empty() {
+                return Err("events.hooks requires non-empty event and capability_id".to_owned());
+            }
+            hook.timeout_ms = hook.timeout_ms.clamp(1, MAX_PLUGIN_HOOK_TIMEOUT_MS);
+        }
+        for ev in &self.activation_events {
+            let ok = ev == "on_startup"
+                || ev.starts_with("on_capability:")
+                || ev.starts_with("on_place:")
+                || ev.starts_with("on_ui:");
+            if !ok {
+                return Err(format!("unsupported activation_event '{ev}'"));
+            }
+        }
+        Ok(())
+    }
+
+    /// True if the plugin should activate for `event` (e.g. `on_startup`, `on_capability:<id>`).
+    #[must_use]
+    pub fn matches_activation(&self, event: &str) -> bool {
+        self.activation_events.is_empty()
+            || self.activation_events.iter().any(|e| {
+                e == event
+                    || (e.starts_with("on_place:")
+                        && event
+                            .strip_prefix("on_place:")
+                            .is_some_and(|p| p.starts_with(&e["on_place:".len()..])))
+            })
+    }
+}
+
 impl PluginUiContributions {
     /// True when the plugin declared no UI surface at all.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.sidebar_views.is_empty()
             && self.right_panels.is_empty()
+            && self.chat_panels.is_empty()
+            && self.message_parts.is_empty()
+            && self.composer_actions.is_empty()
             && self.status_bar.is_empty()
             && self.settings_sections.is_empty()
             && self.commands.is_empty()
@@ -411,6 +569,9 @@ impl PluginUiContributions {
         }
         check_list("sidebar_views", &mut self.sidebar_views, true)?;
         check_list("right_panels", &mut self.right_panels, true)?;
+        check_list("chat_panels", &mut self.chat_panels, true)?;
+        check_list("message_parts", &mut self.message_parts, true)?;
+        check_list("composer_actions", &mut self.composer_actions, false)?;
         check_list("status_bar", &mut self.status_bar, false)?;
         check_list("settings_sections", &mut self.settings_sections, true)?;
         check_list("commands", &mut self.commands, false)?;
@@ -478,39 +639,46 @@ fn ui_toml_value_to_json(v: &toml_edit::Value) -> serde_json::Value {
     }
 }
 
-/// Parses and validates the `[ui]` contribution section of a plugin manifest.
-///
-/// Accepts a top-level `[ui]` table or `[package.metadata.mono.ui]`. A
-/// manifest without either yields empty contributions (not an error), so
-/// plugins without UI surface stay valid.
-///
-/// # Errors
-/// Malformed TOML, a non-table `[ui]`, wrong field types, or a validation
-/// rule violation (see [`PluginUiContributions::validate`]).
-pub fn parse_plugin_ui_contributions(manifest_toml: &str) -> Result<PluginUiContributions, String> {
+/// Parses and validates `[contributes]` (and optional top-level `activation_events`)
+/// from a plugin manifest TOML (top-level or `[package.metadata.mono.contributes]`).
+pub fn parse_plugin_contributes(manifest_toml: &str) -> Result<PluginContributes, String> {
     let doc: toml_edit::DocumentMut = manifest_toml
         .parse()
         .map_err(|e| format!("invalid plugin manifest TOML: {e}"))?;
-    let ui_item = doc
-        .get("ui")
+    let item = doc
+        .get("contributes")
         .filter(|item| !matches!(item, toml_edit::Item::None))
         .or_else(|| {
             doc.get("package")
                 .and_then(|p| p.get("metadata"))
                 .and_then(|m| m.get("mono"))
-                .and_then(|m| m.get("ui"))
+                .and_then(|m| m.get("contributes"))
         });
-    let Some(item) = ui_item else {
-        return Ok(PluginUiContributions::default());
+    let mut contributes = match item {
+        Some(raw) => {
+            let value = ui_item_to_json(raw);
+            if !value.is_object() {
+                return Err("plugin manifest [contributes] must be a table".to_owned());
+            }
+            serde_json::from_value::<PluginContributes>(value)
+                .map_err(|e| format!("invalid plugin [contributes]: {e}"))?
+        }
+        None => PluginContributes::default(),
     };
-    let value = ui_item_to_json(item);
-    if !value.is_object() {
-        return Err("plugin manifest [ui] must be a table".to_owned());
+    if let Some(ev_item) = doc
+        .get("activation_events")
+        .filter(|i| !matches!(i, toml_edit::Item::None))
+        && let Ok(evs) = serde_json::from_value::<Vec<String>>(ui_item_to_json(ev_item))
+    {
+        contributes.activation_events = evs;
     }
-    let mut contributions: PluginUiContributions = serde_json::from_value(value)
-        .map_err(|e| format!("invalid plugin [ui] contributions: {e}"))?;
-    contributions.validate()?;
-    Ok(contributions)
+    contributes.validate()?;
+    Ok(contributes)
+}
+
+/// Parses and validates `[contributes.ui]` from a plugin manifest TOML.
+pub fn parse_plugin_ui_contributions(manifest_toml: &str) -> Result<PluginUiContributions, String> {
+    parse_plugin_contributes(manifest_toml).map(|c| c.ui)
 }
 
 /// Maximum allowed size (`16 KiB`) for an inline plugin `icon_svg`.
@@ -1074,24 +1242,27 @@ pub fn resolve_plugin_display_name(
     crate::capabilities::friendly_plugin_label(plugin_id, None)
 }
 
-/// Loads validated `[ui]` contributions from the first manifest file found in
-/// `plugin_dir`. Returns `None` when no manifest exists, none declares `[ui]`,
-/// or the `[ui]` section is invalid (callers surface the plugin as UI-less
-/// rather than failing the whole contributions list).
+/// Loads validated `[contributes]` from the first manifest file found in `plugin_dir`.
 #[must_use]
-pub fn load_plugin_ui_contributions(plugin_dir: &std::path::Path) -> Option<PluginUiContributions> {
+pub fn load_plugin_contributes(plugin_dir: &std::path::Path) -> Option<PluginContributes> {
     for name in PLUGIN_UI_MANIFEST_FILES {
         let path = plugin_dir.join(name);
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        match parse_plugin_ui_contributions(&text) {
+        match parse_plugin_contributes(&text) {
             Ok(c) if !c.is_empty() => return Some(c),
             Ok(_) => continue,
             Err(_) => return None,
         }
     }
     None
+}
+
+/// Loads validated `[contributes.ui]` from the first manifest file found in `plugin_dir`.
+#[must_use]
+pub fn load_plugin_ui_contributions(plugin_dir: &std::path::Path) -> Option<PluginUiContributions> {
+    load_plugin_contributes(plugin_dir).and_then(|c| (!c.ui.is_empty()).then_some(c.ui))
 }
 
 /// True when a plugin config key looks like a credential/secret that must never
@@ -1294,21 +1465,54 @@ mod ui_contribution_tests {
     use super::*;
 
     #[test]
-    fn parses_top_level_ui_table() {
+    fn parses_top_level_contributes_table() {
         let manifest = r#"
-[[ui.sidebar_views]]
+activation_events = ["on_startup", "on_place:demo:"]
+
+[[contributes.ui.sidebar_views]]
 id = "chat"
 entry = "ui/chat.html"
 
-[[ui.commands]]
-id = "workspace.open"
-title = "Open workspace"
+[[contributes.ui.chat_panels]]
+id = "files"
+entry = "ui/files.html"
+
+[[contributes.ui.message_parts]]
+id = "card"
+entry = "ui/card.html"
+
+[[contributes.ui.composer_actions]]
+id = "attach"
+
+[[contributes.ui.commands]]
+id = "demo.open"
+title = "Open demo"
+
+[contributes.capabilities."demo.read"]
+kind = "read"
+spill = true
+label = "Read"
+
+[contributes.channel]
+place_prefixes = ["demo:"]
+text_path = "message.text"
+
+[contributes.events]
+observe = ["session.deleted"]
 "#;
-        let c = parse_plugin_ui_contributions(manifest).expect("parse");
-        assert_eq!(c.sidebar_views.len(), 1);
-        assert_eq!(c.sidebar_views[0].title, "chat");
-        assert_eq!(c.sidebar_views[0].entry.as_deref(), Some("ui/chat.html"));
-        assert_eq!(c.command_ids(), ["workspace.open"]);
+        let full = parse_plugin_contributes(manifest).expect("parse contributes");
+        assert_eq!(full.ui.sidebar_views.len(), 1);
+        assert_eq!(full.ui.chat_panels.len(), 1);
+        assert_eq!(full.ui.message_parts.len(), 1);
+        assert_eq!(full.ui.composer_actions.len(), 1);
+        assert_eq!(full.ui.command_ids(), ["demo.open"]);
+        assert_eq!(full.capabilities["demo.read"].kind, CapabilityKind::Read);
+        assert!(full.capabilities["demo.read"].spill);
+        assert_eq!(full.channel.as_ref().unwrap().place_prefixes, vec!["demo:"]);
+        assert_eq!(full.events.observe, vec!["session.deleted"]);
+        assert!(full.matches_activation("on_startup"));
+        assert!(full.matches_activation("on_place:demo:123"));
+        assert!(!full.matches_activation("on_ui:other"));
     }
 
     #[test]
@@ -1316,8 +1520,8 @@ title = "Open workspace"
         let manifest = r#"
 [package]
 name = "demo"
-[package.metadata.mono.ui]
-[[package.metadata.mono.ui.right_panels]]
+[package.metadata.mono.contributes.ui]
+[[package.metadata.mono.contributes.ui.right_panels]]
 id = "inspector"
 entry = "panels/inspector.html"
 icon = "lucide:bot"
@@ -1348,20 +1552,20 @@ icon = "lucide:bot"
             );
         }
         assert!(validate_ui_entry_path("ui/chat.html").is_ok());
-        let bad = "[[ui.sidebar_views]]\nid = \"x\"\nentry = \"../x.html\"\n";
+        let bad = "[[contributes.ui.sidebar_views]]\nid = \"x\"\nentry = \"../x.html\"\n";
         assert!(parse_plugin_ui_contributions(bad).is_err());
     }
 
     #[test]
     fn rejects_bad_ids_duplicates_and_missing_required_entry() {
-        let bad_id = "[[ui.commands]]\nid = \"bad id!\"\n";
+        let bad_id = "[[contributes.ui.commands]]\nid = \"bad id!\"\n";
         assert!(parse_plugin_ui_contributions(bad_id).is_err());
-        let dup = "[[ui.commands]]\nid = \"a\"\n[[ui.commands]]\nid = \"a\"\n";
+        let dup =
+            "[[contributes.ui.commands]]\nid = \"a\"\n[[contributes.ui.commands]]\nid = \"a\"\n";
         assert!(parse_plugin_ui_contributions(dup).is_err());
-        let no_entry = "[[ui.sidebar_views]]\nid = \"v\"\n";
+        let no_entry = "[[contributes.ui.sidebar_views]]\nid = \"v\"\n";
         assert!(parse_plugin_ui_contributions(no_entry).is_err());
-        // Status-bar items and commands may omit `entry`.
-        let ok = "[[ui.status_bar]]\nid = \"s\"\n[[ui.commands]]\nid = \"c\"\n";
+        let ok = "[[contributes.ui.status_bar]]\nid = \"s\"\n[[contributes.ui.commands]]\nid = \"c\"\n[[contributes.ui.composer_actions]]\nid = \"a\"\n";
         assert!(parse_plugin_ui_contributions(ok).is_ok());
     }
 
@@ -1370,7 +1574,7 @@ icon = "lucide:bot"
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join("mono.plugin.toml"),
-            "[[ui.commands]]\nid = \"demo.ping\"\n",
+            "[[contributes.ui.commands]]\nid = \"demo.ping\"\n",
         )
         .expect("write manifest");
         let c = load_plugin_ui_contributions(dir.path()).expect("load");

@@ -428,6 +428,7 @@ async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_
                                     irreversible: false,
                                     pin_static_core: true,
                                     gateway_internal: false,
+                                    ..CapabilityFlags::default()
                                 },
                                 typical_latency_ms: 50,
                                 capability_schema_hash: CapabilitySchemaHash::new("h-ext"),
