@@ -123,7 +123,7 @@ Proof in each T-PR body, the **change-impact probe**: pick one representative ch
 
 ### Docs track (D-tasks): plain, self-contained, KISS
 
-D-PRs change only `*.md` files (allowlist `**/*.md`, except `CHANGELOG.md` history and `openspec/changes/archive/**`). They run after the code they describe has settled (after R1–R14).
+D-PRs change only `*.md` files (allowlist `**/*.md`, except `CHANGELOG.md` history and `openspec/legacy/**`). They run after the code they describe has settled (after R1–R14).
 
 | ID | Task |
 |---|---|
