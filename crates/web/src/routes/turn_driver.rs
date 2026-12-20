@@ -117,7 +117,6 @@ pub(super) struct TurnDriver {
     pending_tool_ids: std::collections::HashSet<String>,
     held_tool_ids: std::collections::HashSet<String>,
     action_caps_by_id: HashMap<String, String>,
-    questions: Arc<crate::working_context::PendingQuestionRegistry>,
     speeches: BTreeMap<String, String>,
     spoken: std::collections::HashSet<String>,
     causal_ids: std::collections::HashSet<u64>,
@@ -400,7 +399,7 @@ impl TurnDriver {
         );
     }
 
-    fn receipt(&mut self, ev: &Value, aid: &str) {
+    async fn receipt(&mut self, ev: &Value, aid: &str) {
         let outcome = detail_field(ev, "outcome")
             .and_then(Value::as_str)
             .unwrap_or("ok")
@@ -461,7 +460,8 @@ impl TurnDriver {
             }
             self.emit_bg_events_from_receipt(Some(&job));
         }
-        self.emit_interaction_events_from_receipt(&cap, Some(&data));
+        self.emit_interaction_events_from_receipt(&cap, Some(&data))
+            .await;
     }
 
     fn hold(&mut self, aid: &str) {
@@ -477,7 +477,7 @@ impl TurnDriver {
         });
     }
 
-    fn observe_marker(&mut self, label: &str, data: &Value) {
+    async fn observe_marker(&mut self, label: &str, data: &Value) {
         let aid = data["action_id"].as_str().unwrap_or_default();
         match label {
             "turn.speech" => {
@@ -500,9 +500,9 @@ impl TurnDriver {
                 if let (Some(id), Some(prompt)) =
                     (data["question_id"].as_str(), data["question"].as_str())
                 {
-                    // A receipt-driven interaction card may already be registered with
-                    // richer options; never overwrite it with the marker's summary.
-                    if self.questions.get(id).is_none() {
+                    // A receipt-driven interaction card may already be persisted in the
+                    // book with richer options; never overwrite it with the marker's summary.
+                    if find_question_in_book(&self.owner, id).await.is_none() {
                         let question = TurnQuestionItem {
                             id: id.into(),
                             header: data["header"].as_str().unwrap_or("").into(),
@@ -515,12 +515,14 @@ impl TurnDriver {
                             dismissed: false,
                             answers: None,
                         };
-                        self.questions.register_card(
+                        let _ = open_question_in_book(
+                            &self.owner,
                             &self.soul_id,
                             &self.place,
                             &self.turn_id,
-                            question.clone(),
-                        );
+                            &question,
+                        )
+                        .await;
                         self.publish_question(question);
                     }
                 }
@@ -592,7 +594,7 @@ impl TurnDriver {
                     .and_then(parse_value_json)
                     && data["turn_id"] == self.turn_id
                 {
-                    self.observe_marker(label, &data);
+                    self.observe_marker(label, &data).await;
                 }
                 continue;
             }
@@ -614,7 +616,7 @@ impl TurnDriver {
                         self.tool_action(ev, aid, cap);
                     }
                 }
-                "receipt" => self.receipt(ev, aid),
+                "receipt" => self.receipt(ev, aid).await,
                 // Only a model-call failure is terminal here. Withheld/decision
                 // records are intermediate: the logical turn recovers and its
                 // terminal state is signalled by turn.completed / turn.failed.
@@ -734,7 +736,7 @@ impl TurnDriver {
         }
     }
 
-    fn emit_interaction_events_from_receipt(&self, cap_id: &str, raw_res: Option<&Value>) {
+    async fn emit_interaction_events_from_receipt(&self, cap_id: &str, raw_res: Option<&Value>) {
         if cap_id != "system.interaction_request" {
             return;
         }
@@ -754,12 +756,14 @@ impl TurnDriver {
             "soul_id": self.soul_id,
         }));
         if let Some(question) = interaction_to_turn_question(&sess) {
-            self.questions.register_card(
+            let _ = open_question_in_book(
+                &self.owner,
                 &self.soul_id,
                 &self.place,
                 &self.turn_id,
-                question.clone(),
-            );
+                &question,
+            )
+            .await;
             self.publish_question(question);
             self.phase("waiting_for_question", None);
         }
@@ -1026,7 +1030,6 @@ pub(super) async fn spawn_queued_or_immediate_turn(
         pending_tool_ids: std::collections::HashSet::new(),
         held_tool_ids: std::collections::HashSet::new(),
         action_caps_by_id: HashMap::new(),
-        questions: Arc::clone(&state.questions),
         speeches: Default::default(),
         spoken: Default::default(),
         causal_ids: Default::default(),
