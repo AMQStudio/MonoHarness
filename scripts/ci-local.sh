@@ -108,7 +108,7 @@ run_arch() {
 }
 
 run_line_budget() {
-  step_banner "Production Line Budget (crates/*/src and web/src)"
+  step_banner "Production Line Count Report (non-blocking, crates/*/src and web/src)"
   require_cmd python3
   python3 -m unittest scripts/test_line_budget.py
   python3 scripts/check-line-budget.py
