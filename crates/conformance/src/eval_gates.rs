@@ -702,34 +702,26 @@ pub fn run_cost_gate(baseline: &CostBaseline) -> Result<CostGateResult, String> 
         );
         percept.addressees = vec![ActorId::new("soul")];
 
-        let effects = h
-            .core
-            .step(
-                Input::Percept(Box::new(percept)),
-                Time::from_millis(ts),
-                &mut h.doors,
-            )
-            .map_err(|e| format!("cost gate turn {idx} failed: {e}"))?;
-        plans.extend(effects.into_iter().filter_map(|effect| match effect {
-            Effect::Model { plan, .. } => Some(plan),
-            Effect::Dispatch(_) => None,
-        }));
-    }
-
-    let plans = &plans;
-    let model_calls = plans.len() as u64;
-    let mut plan_tokens_est = 0_u64;
-    let mut prefix_matches = 0_usize;
-
-    for (idx, plan) in plans.iter().enumerate() {
-        let encoded = serde_json::to_vec(plan)
-            .map_err(|e| format!("failed to serialize ContextPlan {idx}: {e}"))?;
-        plan_tokens_est += (encoded.len() / 4) as u64;
-        if idx > 0 && plan.static_prefix_digest == plans[idx - 1].static_prefix_digest {
-            prefix_matches += 1;
+        let input = Input::Percept(Box::new(percept));
+        let effects = h.core.step(input, Time::from_millis(ts), &mut h.doors);
+        for effect in effects.map_err(|e| format!("cost gate turn {idx} failed: {e}"))? {
+            if let Effect::Model { plan, .. } = effect {
+                plans.push(plan);
+            }
         }
     }
 
+    let model_calls = plans.len() as u64;
+    let plan_tokens_est = plans
+        .iter()
+        .map(|plan| serde_json::to_vec(plan).map(|bytes| (bytes.len() / 4) as u64))
+        .sum::<Result<u64, _>>()
+        .map_err(|e| format!("failed to serialize ContextPlan: {e}"))?;
+
+    let prefix_matches = plans
+        .windows(2)
+        .filter(|w| w[0].static_prefix_digest == w[1].static_prefix_digest)
+        .count();
     let stable_prefix_ratio = if plans.len() <= 1 {
         1.0
     } else {
