@@ -106,7 +106,7 @@ fn sim_skillbook_merges_root_cause_preserves_negative_carryover_and_scrubs_on_ha
             domain: None,
             capability_id: None,
             audience: owner_aud.clone(),
-            taint: Taint::Provisional,
+            taint: Taint::Untrusted,
             what: "Tried suppressive allow attribute".to_owned(),
             predicted: None,
             outcome: SimAttemptOutcome::Rejected,
@@ -140,7 +140,7 @@ fn sim_skillbook_merges_root_cause_preserves_negative_carryover_and_scrubs_on_ha
     assert_eq!(p1.problem_id, p3.problem_id);
     assert_eq!(book.sim_problems.len(), 1);
     assert_eq!(p3.attempts.len(), 3);
-    assert_eq!(p3.taint, Taint::Provisional);
+    assert_eq!(p3.taint, Taint::Untrusted);
     assert!(p3.attempts.iter().any(|a| !a.accepted));
     assert!(p3.attempts.iter().any(|a| a.accepted));
 

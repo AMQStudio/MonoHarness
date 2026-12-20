@@ -745,16 +745,14 @@ pub(super) fn decode_detail_percept(
 pub(crate) fn encode_taint(t: Taint) -> u8 {
     match t {
         Taint::Untrusted => 0,
-        Taint::Provisional => 1,
-        Taint::Trusted => 2,
+        Taint::Trusted => 1,
     }
 }
 
 pub(crate) fn decode_taint(code: u8) -> Result<Taint, EventFormatError> {
     match code {
         0 => Ok(Taint::Untrusted),
-        1 => Ok(Taint::Provisional),
-        2 => Ok(Taint::Trusted),
+        1 => Ok(Taint::Trusted),
         other => Err(EventFormatError::MalformedRecord(format!(
             "invalid taint tag {other}"
         ))),

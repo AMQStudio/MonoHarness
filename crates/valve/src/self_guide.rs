@@ -16,7 +16,6 @@ pub const VERIFY_BEFORE_ABSTAIN_RULE: &str =
 pub enum ProvenanceFrame {
     TrustedValveSnapshot,
     OwnerMemory,
-    Provisional,
     UntrustedPercept,
 }
 
@@ -27,7 +26,6 @@ impl ProvenanceFrame {
         match self {
             Self::TrustedValveSnapshot => "[TRUSTED_VALVE_SNAPSHOT]",
             Self::OwnerMemory => "[OWNER_MEMORY]",
-            Self::Provisional => "[PROVISIONAL]",
             Self::UntrustedPercept => "[UNTRUSTED_PERCEPT]",
         }
     }
@@ -57,10 +55,9 @@ pub fn classify_segment_provenance(
             if is_owner_or_system {
                 ProvenanceFrame::OwnerMemory
             } else {
-                ProvenanceFrame::Provisional
+                ProvenanceFrame::UntrustedPercept
             }
         }
-        Taint::Provisional => ProvenanceFrame::Provisional,
         Taint::Untrusted => ProvenanceFrame::UntrustedPercept,
     }
 }
@@ -124,13 +121,12 @@ pub fn render_valve_self_guide_framing(
     format!(
         "[TRUSTED_VALVE_SNAPSHOT]\n\
          valve: mode={}\n\
-         provenance: {} {} authoritative ({trusted_items}); {} {} data ({untrusted_items})\n\
+         provenance: {} {} authoritative ({trusted_items}); {} data ({untrusted_items})\n\
          {VERIFY_BEFORE_ABSTAIN_TAG}: {VERIFY_BEFORE_ABSTAIN_RULE}\n\
          [/TRUSTED_VALVE_SNAPSHOT]",
         valve.valve_mode,
         ProvenanceFrame::TrustedValveSnapshot.as_tag(),
         ProvenanceFrame::OwnerMemory.as_tag(),
         ProvenanceFrame::UntrustedPercept.as_tag(),
-        ProvenanceFrame::Provisional.as_tag(),
     )
 }

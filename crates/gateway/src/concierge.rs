@@ -163,7 +163,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_PLUGIN_CATALOG,
-            "Browse available/installable plugins in the official Mono catalog (WhatsApp, Telegram, Workspace, Web Search, MCP Bridge, etc.) with installed/configured/scope status. JSON payload: {\"plugin_id\"?: \"<id>\", \"locale\"?: \"en|id\"}.",
+            "Browse available/installable plugins in the official Mono catalog (WhatsApp, Telegram, Workspace, Web Search, etc.) with installed/configured/scope status. JSON payload: {\"plugin_id\"?: \"<id>\", \"locale\"?: \"en|id\"}.",
             false,
             50,
         ),

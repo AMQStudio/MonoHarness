@@ -292,6 +292,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             get(config_get_handler).patch(config_patch_handler),
         )
         .route("/providers/presets", get(providers_presets_handler))
+        .route("/mcp-servers", get(mcp_servers_list_handler))
         .route(
             "/providers",
             get(providers_list_handler).post(providers_add_handler),

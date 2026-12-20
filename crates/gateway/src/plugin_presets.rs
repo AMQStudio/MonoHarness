@@ -119,20 +119,6 @@ const BUILTIN_PLUGIN_SPECS: &[BuiltinPluginSpec] = &[
         build_hint: "cargo build --release in sibling mono-workspace repo",
     },
     BuiltinPluginSpec {
-        id: "mcp-bridge",
-        display_name: "MCP Bridge",
-        description: "Bridges external Model Context Protocol (MCP) tool servers as capabilities.",
-        kind: PluginKind::Capability,
-        tier: PluginTier::Production,
-        binary: "body-mcp-bridge",
-        default_args: &[],
-        dependencies: &[],
-        optional_dependencies: &[],
-        secret_hints: &[],
-        needs_pairing: false,
-        build_hint: "cargo build --release in sibling mono-mcp-bridge repo",
-    },
-    BuiltinPluginSpec {
         id: "a2a-bridge",
         display_name: "A2A Bridge",
         description: "Experimental Agent-to-Agent (A2A) federation capability bridge.",
@@ -386,10 +372,14 @@ mod tests {
     #[test]
     fn registry_contains_all_expected_production_and_experimental_presets() {
         let presets = all_plugin_presets();
-        assert_eq!(presets.len(), 9);
+        assert_eq!(presets.len(), 8);
 
         let ids: BTreeSet<&str> = presets.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids.len(), presets.len(), "preset IDs must be unique");
+        assert!(
+            !ids.contains("mcp-bridge"),
+            "removed mcp-bridge plugin preset must not appear (MCP servers use [mcp_servers.*])"
+        );
         assert!(
             !ids.contains("soul-tuning"),
             "removed soul-tuning plugin must not appear in presets"
@@ -403,13 +393,7 @@ mod tests {
             "merged pdf-reader capability must not appear as its own preset (workspace serves it)"
         );
 
-        let expected_production = [
-            "telegram",
-            "whatsapp",
-            "web-search",
-            "workspace",
-            "mcp-bridge",
-        ];
+        let expected_production = ["telegram", "whatsapp", "web-search", "workspace"];
         for id in expected_production {
             let p = find_plugin_preset(id).unwrap_or_else(|| panic!("missing preset '{id}'"));
             assert_eq!(p.tier, PluginTier::Production, "'{id}' must be Production");

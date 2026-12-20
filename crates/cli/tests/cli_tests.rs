@@ -827,8 +827,7 @@ fn cli_conformance_inspector_and_link_work_end_to_end() {
         String::from_utf8_lossy(&insp_out.stderr)
     );
     let insp: Value = serde_json::from_slice(&insp_out.stdout).expect("JSON");
-    assert_eq!(insp["symcc_proof"]["status"], "unsat");
-    assert!(!insp["active_rule_names"].as_array().unwrap().is_empty());
+    assert_eq!(insp["active_rule_names"].as_array().unwrap().len(), 9);
 
     // 3. link resolve -> initiate -> verify -> list
     let init_out = Command::new(monoharness_bin())

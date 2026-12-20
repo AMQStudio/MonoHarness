@@ -103,15 +103,13 @@ impl From<ActorId> for OriginActor {
     }
 }
 
-/// Monotonic minimum-trust provenance taint label (`Untrusted < Provisional < Trusted`).
+/// Monotonic minimum-trust provenance taint label (`Untrusted < Trusted`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Taint {
     /// Lowest trust: external/unverified source or derived from one.
     Untrusted,
-    /// Intermediate trust: corroborated or provisional.
-    Provisional,
     /// Highest trust: verified trusted origin.
     Trusted,
 }

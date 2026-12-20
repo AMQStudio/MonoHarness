@@ -357,12 +357,12 @@ fn tainted_owner_turn_is_quarantined_on_identity_changing_even_under_rbac_allow(
     assert!(safe_pref.h_act.is_some());
 
     // Regression: non-identity-changing RBAC-allowed tool still avoids spurious taint holds.
-    let mut valve_ws = make_valve(true, Taint::Provisional);
+    let mut valve_ws = make_valve(true, Taint::Untrusted);
     let mut ws_action = make_action(
         "act_ws_provisional",
         "workspace.write",
         owner_actor(),
-        Taint::Provisional,
+        Taint::Untrusted,
         json!({"path": "notes.txt", "content": "ok"}),
     );
     assert_eq!(valve_ws.action(&mut ws_action), DoorDecision::Allow);

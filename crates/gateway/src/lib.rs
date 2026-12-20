@@ -24,6 +24,7 @@ pub mod interactions;
 pub mod lock;
 pub mod logging;
 pub mod marketplace;
+pub mod mcp_client;
 pub mod model_registry;
 pub mod notices;
 pub mod owner;
@@ -70,7 +71,8 @@ pub use concierge::{
 };
 pub use config::{
     BodyPluginConfig, BodyTransportConfig, CONFIG_FILENAME, CURRENT_CONFIG_VERSION, ConfigError,
-    EmbedBackendKind, EmbedConfig, GatewayConfig, IdentityConfig, LoadedGatewayEnv, ModelConfig,
+    EmbedBackendKind, EmbedConfig, GatewayConfig, IdentityConfig, LoadedGatewayEnv, McpServerConfig,
+    McpTransport, ModelConfig,
     ModelFallbackConfig, ModelPrice, PersonAccountConfig, PersonMappingConfig, PluginConfig,
     PluginKind, PolicySections, PurposeModelConfig, RegistryConfig, ResolvedPaths, RuntimeConfig,
     SECRETS_FILENAME, SoulConfig, ValveRuleToggles, ValveSectionConfig, default_config_document,

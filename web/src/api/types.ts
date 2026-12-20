@@ -603,6 +603,21 @@ export interface PluginConfigField {
   options?: string[];
 }
 
+export interface McpServerInfo {
+  id: string;
+  enabled: boolean;
+  connected?: boolean;
+  error?: string | null;
+  tools?: string[];
+  transport: "stdio" | "streamable_http";
+  command?: string | null;
+  args: string[];
+  url?: string | null;
+  env_keys: string[];
+  header_keys: string[];
+  assistant_scope?: string | null;
+}
+
 export interface PluginInfo {
   id: string;
   name: string;

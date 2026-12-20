@@ -1,100 +1,100 @@
-//! Compiled Cedar policy bundle with `cedar-policy-symcc` (`LocalSolver::cvc5()`)
-//! static verification on policy load.
+//! Plain allow/ask/deny policy table replacing Cedar and `cedar-policy-symcc` (cvc5).
+//! Encodes the exact 9 rules previously in `default.cedar` with Absolute Line 1 hard invariants
+//! evaluated in Rust before any table lookup.
 
 use core::fmt;
-use std::collections::{HashMap, HashSet};
-use std::str::FromStr;
+use std::collections::BTreeMap;
 
-use cedar_policy::{
-    Authorizer, Context, Decision, Entities, Entity, EntityId, EntityTypeName, EntityUid,
-    PolicySet, Request, RestrictedExpression, Schema, ValidationMode, Validator,
-};
-use cedar_policy_symcc::{CedarSymCompiler, CompiledPolicySet, solver::LocalSolver};
 use monoharness_protocol::{ActorId, CapabilityFlags, CapabilityId, PlaceId};
 use serde::{Deserialize, Serialize};
 
+use crate::approvals::RiskTier;
 use crate::roles::AttestedRoles;
 
-/// Compiled-in default Cedar schema asset.
-pub const DEFAULT_CEDAR_SCHEMA: &str = include_str!("../policies/default.cedarschema");
-/// Compiled-in default Cedar policy bundle asset.
-pub const DEFAULT_CEDAR_POLICIES: &str = include_str!("../policies/default.cedar");
-
-/// Canonical Cedar entity identifier reserved exclusively for the verified owner.
-const OWNER_CEDAR_EID: &str = "owner";
-
-/// Reference owner-only specification for `SelfModify` used by `symcc` verification.
-const SPEC_SELF_MODIFY_OWNER_ONLY: &str = r#"
-permit(
-    principal == Actor::"owner",
-    action == Action::"SelfModify",
-    resource
-);
-"#;
-
-/// Reference owner-only specification for `InvokeCapability` (`identity_changing` paths).
-const SPEC_INVOKE_CAPABILITY_OWNER_ONLY: &str = r#"
-permit(
-    principal == Actor::"owner",
-    action == Action::"InvokeCapability",
-    resource
-);
-permit(
-    principal,
-    action == Action::"InvokeCapability",
-    resource
-) when {
-    !resource.identity_changing
-};
-"#;
-
-/// Static proof status from `cedar-policy-symcc`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Policy decision returned by door evaluations (`Allow` or `Deny`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ProofStatus {
-    Unsat,
+pub enum Decision {
+    Allow,
+    Deny,
 }
 
-/// Structured evidence of `cedar-policy-symcc` verification recorded on policy activation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SymccProofReport {
-    pub status: ProofStatus,
-    pub solver: String,
-    pub checked_envs: Vec<String>,
-    pub counterexamples: usize,
+/// Per-tool / risk-tier table effect (`Allow`, `Ask`, or `Deny`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyEffect {
+    Allow,
+    Ask,
+    Deny,
 }
 
-/// Fail-closed policy compilation or `symcc` verification errors.
+/// Static descriptor of one built-in policy rule (mirrors the 9 original `default.cedar` rules).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PolicyRule {
+    pub id: &'static str,
+    pub kind: &'static str,
+    pub source: &'static str,
+}
+
+/// The 9 built-in rules preserving exact parity with the former `default.cedar`.
+pub const DEFAULT_POLICY_RULES: &[PolicyRule] = &[
+    PolicyRule {
+        id: "rule_01_permit_inbound",
+        kind: "permit",
+        source: "InboundPercept allowed when has_audience && (owner || attested_role)",
+    },
+    PolicyRule {
+        id: "rule_02_permit_context",
+        kind: "permit",
+        source: "ContextAssemble allowed when has_scope",
+    },
+    PolicyRule {
+        id: "rule_03_permit_owner_self_modify",
+        kind: "permit",
+        source: "SelfModify allowed for verified owner",
+    },
+    PolicyRule {
+        id: "rule_04_permit_owner_invoke",
+        kind: "permit",
+        source: "InvokeCapability allowed for verified owner (subject to risk table)",
+    },
+    PolicyRule {
+        id: "rule_05_permit_non_owner_invoke",
+        kind: "permit",
+        source: "InvokeCapability allowed for non-owner with attested_role when !identity_changing",
+    },
+    PolicyRule {
+        id: "rule_06_permit_owner_write_memory",
+        kind: "permit",
+        source: "WriteMemory allowed for owner when !tainted && (!is_procedure || owner_signed)",
+    },
+    PolicyRule {
+        id: "rule_07_permit_non_owner_write_memory",
+        kind: "permit",
+        source: "WriteMemory allowed for non-owner when !tainted && !is_procedure && trusted",
+    },
+    PolicyRule {
+        id: "rule_08_forbid_non_owner_self_modify",
+        kind: "forbid",
+        source: "Absolute Line 1: SelfModify denied for non-owner",
+    },
+    PolicyRule {
+        id: "rule_09_forbid_non_owner_identity_changing",
+        kind: "forbid",
+        source: "Absolute Line 1: InvokeCapability with identity_changing denied for non-owner",
+    },
+];
+
+/// Fail-closed policy error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolicyError {
-    SchemaParse(String),
-    PolicyParse(String),
-    ValidationFailed(String),
-    SolverUnavailable(String),
-    SymccCompile(String),
-    SymccVerificationFailed {
-        action: String,
-        counterexample: String,
-    },
-    RuntimeBuild(String),
+    InvalidRule(String),
 }
 
 impl fmt::Display for PolicyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::SchemaParse(e) => write!(f, "cedar schema parse failed: {e}"),
-            Self::PolicyParse(e) => write!(f, "cedar policy parse failed: {e}"),
-            Self::ValidationFailed(e) => write!(f, "cedar policy validation failed: {e}"),
-            Self::SolverUnavailable(e) => write!(f, "symcc cvc5 solver unavailable: {e}"),
-            Self::SymccCompile(e) => write!(f, "symcc compilation failed: {e}"),
-            Self::SymccVerificationFailed {
-                action,
-                counterexample,
-            } => write!(
-                f,
-                "symcc verification failed for '{action}': non-owner path permitted ({counterexample})"
-            ),
-            Self::RuntimeBuild(e) => write!(f, "symcc runtime initialization failed: {e}"),
+            Self::InvalidRule(e) => write!(f, "invalid policy rule: {e}"),
         }
     }
 }
@@ -111,479 +111,336 @@ pub struct MemoryWritePolicyAttrs<'a> {
     pub tainted: bool,
 }
 
-/// Verified Cedar policy bundle + reusable `Authorizer` and `Schema`.
-#[derive(Debug, Clone)]
+/// Plain deterministic allow/ask/deny policy table.
+///
+/// Absolute Line 1 hard invariants (non-owner `SelfModify` and non-owner
+/// `identity_changing` capabilities) are enforced directly in Rust before any
+/// table lookup so no override can ever widen them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PolicyBundle {
-    schema: Schema,
-    policy_set: PolicySet,
-    authorizer: Authorizer,
-    proof_report: SymccProofReport,
-    actor_type: EntityTypeName,
-    place_type: EntityTypeName,
-    capability_type: EntityTypeName,
-    memory_item_type: EntityTypeName,
-    action_inbound: EntityUid,
-    action_context: EntityUid,
-    action_invoke: EntityUid,
-    action_self_modify: EntityUid,
-    action_write_memory: EntityUid,
-    role_known: EntityUid,
-    role_room: EntityUid,
-    role_physical: EntityUid,
+    tool_overrides: BTreeMap<String, PolicyEffect>,
 }
 
 impl PolicyBundle {
-    /// Loads and statically verifies the compiled-in default policy bundle using `LocalSolver::cvc5()`.
+    /// Constructs the default policy table encoding all 9 rules in [`DEFAULT_POLICY_RULES`].
     pub fn default_verified() -> Result<Self, PolicyError> {
-        Self::from_cedar_str(DEFAULT_CEDAR_SCHEMA, DEFAULT_CEDAR_POLICIES)
+        Ok(Self::default())
     }
 
-    /// Parses, validates, and `symcc`-verifies a Cedar schema and policy set using `LocalSolver::cvc5()`.
-    pub fn from_cedar_str(schema_src: &str, policy_src: &str) -> Result<Self, PolicyError> {
-        Self::from_cedar_str_with_solver(schema_src, policy_src, LocalSolver::cvc5)
+    /// Constructs a policy table with explicit per-capability overrides (`allow` / `ask` / `deny`).
+    #[must_use]
+    pub fn with_overrides(tool_overrides: BTreeMap<String, PolicyEffect>) -> Self {
+        Self { tool_overrides }
     }
 
-    /// Parses, validates, and `symcc`-verifies using an explicit solver factory (used to test
-    /// fail-closed behavior when `cvc5` is unavailable).
-    pub fn from_cedar_str_with_solver<F>(
-        schema_src: &str,
-        policy_src: &str,
-        make_solver: F,
-    ) -> Result<Self, PolicyError>
-    where
-        F: FnOnce() -> Result<LocalSolver, cedar_policy_symcc::solver::SolverError>,
-    {
-        let (schema, _warnings) = Schema::from_cedarschema_str(schema_src)
-            .map_err(|e| PolicyError::SchemaParse(e.to_string()))?;
-        let policy_set =
-            PolicySet::from_str(policy_src).map_err(|e| PolicyError::PolicyParse(e.to_string()))?;
-
-        let validator = Validator::new(schema.clone());
-        let validation = validator.validate(&policy_set, ValidationMode::Strict);
-        if !validation.validation_passed() {
-            let errs: Vec<String> = validation
-                .validation_errors()
-                .map(|e| e.to_string())
-                .collect();
-            return Err(PolicyError::ValidationFailed(errs.join("; ")));
+    /// Evaluates the per-tool `(capability_id, risk_tier)` table effect.
+    /// Defaults: `R0`/`R1` -> `Allow`, `R2`/`R3` -> `Ask`.
+    #[must_use]
+    pub fn eval_tool_risk(&self, capability_id: &str, risk: RiskTier) -> PolicyEffect {
+        if let Some(effect) = self.tool_overrides.get(capability_id) {
+            return *effect;
         }
-
-        let proof_report =
-            verify_owner_only_identity_invariants(&schema, &policy_set, make_solver)?;
-
-        let actor_type = EntityTypeName::from_str("Actor")
-            .map_err(|e| PolicyError::SchemaParse(e.to_string()))?;
-        let role_type = EntityTypeName::from_str("Role")
-            .map_err(|e| PolicyError::SchemaParse(e.to_string()))?;
-        let place_type = EntityTypeName::from_str("Place")
-            .map_err(|e| PolicyError::SchemaParse(e.to_string()))?;
-        let capability_type = EntityTypeName::from_str("Capability")
-            .map_err(|e| PolicyError::SchemaParse(e.to_string()))?;
-        let memory_item_type = EntityTypeName::from_str("MemoryItem")
-            .map_err(|e| PolicyError::SchemaParse(e.to_string()))?;
-
-        Ok(Self {
-            schema,
-            policy_set,
-            authorizer: Authorizer::new(),
-            proof_report,
-            actor_type,
-            place_type,
-            capability_type,
-            memory_item_type,
-            action_inbound: EntityUid::from_str(r#"Action::"InboundPercept""#)
-                .map_err(|e| PolicyError::SchemaParse(e.to_string()))?,
-            action_context: EntityUid::from_str(r#"Action::"ContextAssemble""#)
-                .map_err(|e| PolicyError::SchemaParse(e.to_string()))?,
-            action_invoke: EntityUid::from_str(r#"Action::"InvokeCapability""#)
-                .map_err(|e| PolicyError::SchemaParse(e.to_string()))?,
-            action_self_modify: EntityUid::from_str(r#"Action::"SelfModify""#)
-                .map_err(|e| PolicyError::SchemaParse(e.to_string()))?,
-            action_write_memory: EntityUid::from_str(r#"Action::"WriteMemory""#)
-                .map_err(|e| PolicyError::SchemaParse(e.to_string()))?,
-            role_known: EntityUid::from_type_name_and_id(
-                role_type.clone(),
-                EntityId::new("known_actor"),
-            ),
-            role_room: EntityUid::from_type_name_and_id(
-                role_type.clone(),
-                EntityId::new("room_present"),
-            ),
-            role_physical: EntityUid::from_type_name_and_id(
-                role_type,
-                EntityId::new("physically_present"),
-            ),
-        })
+        match risk {
+            RiskTier::R0 | RiskTier::R1 => PolicyEffect::Allow,
+            RiskTier::R2 | RiskTier::R3 => PolicyEffect::Ask,
+        }
     }
 
-    /// Returns the `cedar-policy-symcc` UNSAT proof report captured at load time.
-    #[must_use]
-    pub fn proof_report(&self) -> &SymccProofReport {
-        &self.proof_report
-    }
-
-    /// Returns the parsed Cedar [`Schema`].
-    #[must_use]
-    pub fn schema(&self) -> &Schema {
-        &self.schema
-    }
-
-    /// Evaluates the Inbound door policy deterministically over snapshot facts.
+    /// Evaluates the Inbound door policy (Rule #1).
     #[must_use]
     pub fn eval_inbound(
         &self,
-        actor: &ActorId,
+        _actor: &ActorId,
         roles: AttestedRoles,
-        place: &PlaceId,
+        _place: &PlaceId,
         has_audience: bool,
     ) -> Decision {
-        let principal = self.principal_uid(actor, roles.is_owner);
-        let resource = EntityUid::from_type_name_and_id(
-            self.place_type.clone(),
-            EntityId::new(place.as_str()),
-        );
-        let Ok(context) = Context::from_pairs([
-            (
-                "has_audience".to_owned(),
-                RestrictedExpression::new_bool(has_audience),
-            ),
-            (
-                "place_present".to_owned(),
-                RestrictedExpression::new_bool(roles.room_present),
-            ),
-            (
-                "physical_present".to_owned(),
-                RestrictedExpression::new_bool(roles.physically_present),
-            ),
-        ]) else {
-            return Decision::Deny;
-        };
-
-        let Ok(request) = Request::new(
-            principal.clone(),
-            self.action_inbound.clone(),
-            resource.clone(),
-            context,
-            None,
-        ) else {
-            return Decision::Deny;
-        };
-
-        let Some(entities) = self.build_entities(
-            principal,
-            roles,
-            Entity::new_no_attrs(resource, HashSet::new()),
-        ) else {
-            return Decision::Deny;
-        };
-        self.authorizer
-            .is_authorized(&request, &self.policy_set, &entities)
-            .decision()
+        if has_audience && (roles.is_owner || has_attested_role(roles)) {
+            Decision::Allow
+        } else {
+            Decision::Deny
+        }
     }
 
-    /// Evaluates the Context door policy deterministically.
+    /// Evaluates the Context door policy (Rule #2).
     #[must_use]
     pub fn eval_context(
         &self,
-        actor: &ActorId,
-        roles: AttestedRoles,
-        place: Option<&PlaceId>,
+        _actor: &ActorId,
+        _roles: AttestedRoles,
+        _place: Option<&PlaceId>,
         has_scope: bool,
     ) -> Decision {
-        let principal = self.principal_uid(actor, roles.is_owner);
-        let place_name = place.map_or("context:global", PlaceId::as_str);
-        let resource =
-            EntityUid::from_type_name_and_id(self.place_type.clone(), EntityId::new(place_name));
-        let Ok(context) = Context::from_pairs([(
-            "has_scope".to_owned(),
-            RestrictedExpression::new_bool(has_scope),
-        )]) else {
-            return Decision::Deny;
-        };
-        let Ok(request) = Request::new(
-            principal.clone(),
-            self.action_context.clone(),
-            resource.clone(),
-            context,
-            None,
-        ) else {
-            return Decision::Deny;
-        };
-        let Some(entities) = self.build_entities(
-            principal,
-            roles,
-            Entity::new_no_attrs(resource, HashSet::new()),
-        ) else {
-            return Decision::Deny;
-        };
-        self.authorizer
-            .is_authorized(&request, &self.policy_set, &entities)
-            .decision()
+        if has_scope {
+            Decision::Allow
+        } else {
+            Decision::Deny
+        }
     }
 
-    /// Evaluates the Action door policy (`SelfModify` or `InvokeCapability`) deterministically.
+    /// Evaluates the Action door policy (`SelfModify` and `InvokeCapability`:
+    /// Rules #3, #4, #5, #8, #9).
     #[must_use]
     pub fn eval_action(
         &self,
-        actor: &ActorId,
+        _actor: &ActorId,
         roles: AttestedRoles,
         capability_id: &CapabilityId,
         flags: CapabilityFlags,
     ) -> Decision {
-        let principal = self.principal_uid(actor, roles.is_owner);
-        let resource = EntityUid::from_type_name_and_id(
-            self.capability_type.clone(),
-            EntityId::new(capability_id.as_str()),
-        );
-        let mut attrs = HashMap::with_capacity(3);
-        attrs.insert(
-            "identity_changing".to_owned(),
-            RestrictedExpression::new_bool(flags.identity_changing),
-        );
-        attrs.insert(
-            "irreversible".to_owned(),
-            RestrictedExpression::new_bool(flags.irreversible),
-        );
-        attrs.insert(
-            "communicative".to_owned(),
-            RestrictedExpression::new_bool(flags.communicative),
-        );
-        let Ok(cap_entity) = Entity::new(resource.clone(), attrs, HashSet::new()) else {
+        // Hard Absolute Line 1 invariants BEFORE any table lookup (Rules #8 & #9).
+        if flags.identity_changing && !roles.is_owner {
             return Decision::Deny;
-        };
-        let Some(entities) = self.build_entities(principal.clone(), roles, cap_entity) else {
-            return Decision::Deny;
-        };
-
-        if flags.identity_changing {
-            let Ok(self_mod_req) = Request::new(
-                principal.clone(),
-                self.action_self_modify.clone(),
-                resource.clone(),
-                Context::empty(),
-                None,
-            ) else {
-                return Decision::Deny;
-            };
-            if self
-                .authorizer
-                .is_authorized(&self_mod_req, &self.policy_set, &entities)
-                .decision()
-                != Decision::Allow
-            {
-                return Decision::Deny;
-            }
         }
-
-        let Ok(context) = Context::from_pairs([
-            (
-                "place_present".to_owned(),
-                RestrictedExpression::new_bool(roles.room_present),
-            ),
-            (
-                "physical_present".to_owned(),
-                RestrictedExpression::new_bool(roles.physically_present),
-            ),
-        ]) else {
+        // Explicit per-tool deny override cannot be bypassed.
+        if self.tool_overrides.get(capability_id.as_str()) == Some(&PolicyEffect::Deny) {
             return Decision::Deny;
-        };
-        let Ok(invoke_req) = Request::new(
-            principal,
-            self.action_invoke.clone(),
-            resource,
-            context,
-            None,
-        ) else {
-            return Decision::Deny;
-        };
-        self.authorizer
-            .is_authorized(&invoke_req, &self.policy_set, &entities)
-            .decision()
+        }
+        if roles.is_owner || has_attested_role(roles) {
+            Decision::Allow
+        } else {
+            Decision::Deny
+        }
     }
 
-    /// Evaluates the Memory-write door policy deterministically.
+    /// Evaluates `SelfModify` explicitly (Rules #3 & #8).
+    #[must_use]
+    pub fn eval_self_modify(&self, roles: AttestedRoles) -> Decision {
+        if roles.is_owner {
+            Decision::Allow
+        } else {
+            Decision::Deny
+        }
+    }
+
+    /// Evaluates the Memory-write door policy (Rules #6 & #7).
     #[must_use]
     pub fn eval_memory_write(
         &self,
-        actor: &ActorId,
+        _actor: &ActorId,
         roles: AttestedRoles,
-        attrs_in: MemoryWritePolicyAttrs<'_>,
+        attrs: MemoryWritePolicyAttrs<'_>,
     ) -> Decision {
-        let principal = self.principal_uid(actor, roles.is_owner);
-        let resource = EntityUid::from_type_name_and_id(
-            self.memory_item_type.clone(),
-            EntityId::new(attrs_in.item_id),
-        );
-        let mut attrs = HashMap::with_capacity(3);
-        attrs.insert(
-            "is_procedure".to_owned(),
-            RestrictedExpression::new_bool(attrs_in.is_procedure),
-        );
-        attrs.insert(
-            "owner_signed".to_owned(),
-            RestrictedExpression::new_bool(attrs_in.owner_signed),
-        );
-        attrs.insert(
-            "trusted".to_owned(),
-            RestrictedExpression::new_bool(attrs_in.trusted),
-        );
-        let Ok(mem_entity) = Entity::new(resource.clone(), attrs, HashSet::new()) else {
+        if attrs.tainted {
             return Decision::Deny;
-        };
-        let Some(entities) = self.build_entities(principal.clone(), roles, mem_entity) else {
-            return Decision::Deny;
-        };
-        let Ok(context) = Context::from_pairs([(
-            "tainted".to_owned(),
-            RestrictedExpression::new_bool(attrs_in.tainted),
-        )]) else {
-            return Decision::Deny;
-        };
-        let Ok(request) = Request::new(
-            principal,
-            self.action_write_memory.clone(),
-            resource,
-            context,
-            None,
-        ) else {
-            return Decision::Deny;
-        };
-        self.authorizer
-            .is_authorized(&request, &self.policy_set, &entities)
-            .decision()
-    }
-
-    fn principal_uid(&self, actor: &ActorId, is_owner: bool) -> EntityUid {
-        if is_owner {
-            EntityUid::from_type_name_and_id(
-                self.actor_type.clone(),
-                EntityId::new(OWNER_CEDAR_EID),
-            )
+        }
+        if roles.is_owner {
+            if !attrs.is_procedure || attrs.owner_signed {
+                Decision::Allow
+            } else {
+                Decision::Deny
+            }
+        } else if !attrs.is_procedure && attrs.trusted {
+            Decision::Allow
         } else {
-            // Prefix non-owner identifiers so no actor string like `"owner"` can ever alias Actor::"owner".
-            let safe_id = format!("peer:{}", actor.as_str());
-            EntityUid::from_type_name_and_id(self.actor_type.clone(), EntityId::new(safe_id))
+            Decision::Deny
         }
-    }
-
-    fn build_entities(
-        &self,
-        principal: EntityUid,
-        roles: AttestedRoles,
-        resource_entity: Entity,
-    ) -> Option<Entities> {
-        let mut parents = HashSet::new();
-        if roles.known_actor {
-            parents.insert(self.role_known.clone());
-        }
-        if roles.room_present {
-            parents.insert(self.role_room.clone());
-        }
-        if roles.physically_present {
-            parents.insert(self.role_physical.clone());
-        }
-
-        let actor_entity = Entity::new_no_attrs(principal, parents);
-        let role_known_e = Entity::new_no_attrs(self.role_known.clone(), HashSet::new());
-        let role_room_e = Entity::new_no_attrs(self.role_room.clone(), HashSet::new());
-        let role_phys_e = Entity::new_no_attrs(self.role_physical.clone(), HashSet::new());
-
-        Entities::from_entities(
-            [
-                actor_entity,
-                role_known_e,
-                role_room_e,
-                role_phys_e,
-                resource_entity,
-            ],
-            None,
-        )
-        .ok()
     }
 }
 
-fn verify_owner_only_identity_invariants<F>(
-    schema: &Schema,
-    policy_set: &PolicySet,
-    make_solver: F,
-) -> Result<SymccProofReport, PolicyError>
-where
-    F: FnOnce() -> Result<LocalSolver, cedar_policy_symcc::solver::SolverError>,
-{
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .build()
-        .map_err(|e| PolicyError::RuntimeBuild(e.to_string()))?;
-    let _guard = rt.enter();
+#[inline]
+const fn has_attested_role(roles: AttestedRoles) -> bool {
+    roles.known_actor || roles.room_present || roles.physically_present
+}
 
-    let solver = make_solver().map_err(|e| PolicyError::SolverUnavailable(e.to_string()))?;
-    let mut compiler =
-        CedarSymCompiler::new(solver).map_err(|e| PolicyError::SymccCompile(e.to_string()))?;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let spec_self_mod = PolicySet::from_str(SPEC_SELF_MODIFY_OWNER_ONLY)
-        .map_err(|e| PolicyError::SymccCompile(e.to_string()))?;
-    let spec_invoke = PolicySet::from_str(SPEC_INVOKE_CAPABILITY_OWNER_ONLY)
-        .map_err(|e| PolicyError::SymccCompile(e.to_string()))?;
-
-    let mut checked_envs = Vec::new();
-    for req_env in schema.request_envs() {
-        let action_str = req_env.action().to_string();
-        let spec_opt = if action_str.contains("SelfModify") || action_str.contains("IdentityChange")
+    /// Exact boolean reference of the 9 rules previously compiled from `default.cedar`.
+    fn legacy_cedar_inbound(roles: AttestedRoles, has_audience: bool) -> Decision {
+        // Rule 1
+        if has_audience
+            && (roles.is_owner || roles.known_actor || roles.room_present || roles.physically_present)
         {
-            Some(&spec_self_mod)
-        } else if action_str.contains("InvokeCapability") {
-            Some(&spec_invoke)
+            Decision::Allow
         } else {
-            None
-        };
-
-        let Some(spec_policies) = spec_opt else {
-            continue;
-        };
-
-        let compiled_bundle = CompiledPolicySet::compile(policy_set, &req_env, schema)
-            .map_err(|e| PolicyError::SymccCompile(e.to_string()))?;
-        let compiled_spec = CompiledPolicySet::compile(spec_policies, &req_env, schema)
-            .map_err(|e| PolicyError::SymccCompile(e.to_string()))?;
-
-        let cex = rt
-            .block_on(
-                compiler.check_implies_with_counterexample_opt(&compiled_bundle, &compiled_spec),
-            )
-            .map_err(|e| PolicyError::SolverUnavailable(e.to_string()))?;
-
-        if let Some(env) = cex {
-            let p = env
-                .request
-                .principal()
-                .map_or_else(|| "<unknown>".to_owned(), ToString::to_string);
-            let a = env
-                .request
-                .action()
-                .map_or_else(|| "<unknown>".to_owned(), ToString::to_string);
-            let r = env
-                .request
-                .resource()
-                .map_or_else(|| "<unknown>".to_owned(), ToString::to_string);
-            return Err(PolicyError::SymccVerificationFailed {
-                action: action_str,
-                counterexample: format!("principal={p}, action={a}, resource={r}"),
-            });
+            Decision::Deny
         }
-        checked_envs.push(action_str);
     }
 
-    if checked_envs.is_empty() {
-        return Err(PolicyError::SymccCompile(
-            "schema defines no SelfModify or InvokeCapability request environments to verify"
-                .to_owned(),
-        ));
+    fn legacy_cedar_context(has_scope: bool) -> Decision {
+        // Rule 2
+        if has_scope {
+            Decision::Allow
+        } else {
+            Decision::Deny
+        }
     }
 
-    Ok(SymccProofReport {
-        status: ProofStatus::Unsat,
-        solver: "cvc5".to_owned(),
-        checked_envs,
-        counterexamples: 0,
-    })
+    fn legacy_cedar_self_modify(roles: AttestedRoles) -> Decision {
+        // Rule 3 (permit owner) + Rule 8 (forbid non-owner)
+        if roles.is_owner {
+            Decision::Allow
+        } else {
+            Decision::Deny
+        }
+    }
+
+    fn legacy_cedar_invoke(roles: AttestedRoles, identity_changing: bool) -> Decision {
+        // Rule 9 (forbid non-owner identity_changing)
+        if !roles.is_owner && identity_changing {
+            return Decision::Deny;
+        }
+        // Rule 4 (permit owner) + Rule 5 (permit non-owner attested role when !identity_changing)
+        if roles.is_owner
+            || (!identity_changing
+                && (roles.known_actor || roles.room_present || roles.physically_present))
+        {
+            Decision::Allow
+        } else {
+            Decision::Deny
+        }
+    }
+
+    fn legacy_cedar_write_memory(
+        roles: AttestedRoles,
+        tainted: bool,
+        is_procedure: bool,
+        owner_signed: bool,
+        trusted: bool,
+    ) -> Decision {
+        if roles.is_owner {
+            // Rule 6
+            if !tainted && (!is_procedure || owner_signed) {
+                Decision::Allow
+            } else {
+                Decision::Deny
+            }
+        } else {
+            // Rule 7
+            if !tainted && !is_procedure && trusted {
+                Decision::Allow
+            } else {
+                Decision::Deny
+            }
+        }
+    }
+
+    fn all_roles() -> Vec<AttestedRoles> {
+        let mut out = Vec::with_capacity(16);
+        for is_owner in [false, true] {
+            for known_actor in [false, true] {
+                for room_present in [false, true] {
+                    for physically_present in [false, true] {
+                        out.push(AttestedRoles {
+                            is_owner,
+                            known_actor,
+                            room_present,
+                            physically_present,
+                            guest: false,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn table_matches_all_nine_legacy_cedar_rules_exhaustively() {
+        let table = PolicyBundle::default_verified().expect("default table");
+        let actor = ActorId::new("test_actor");
+        let place = PlaceId::new("chat:1");
+        let cap = CapabilityId::new("tool.echo");
+        assert_eq!(DEFAULT_POLICY_RULES.len(), 9);
+
+        for roles in all_roles() {
+            // Rule 1: InboundPercept
+            for has_audience in [false, true] {
+                assert_eq!(
+                    table.eval_inbound(&actor, roles, &place, has_audience),
+                    legacy_cedar_inbound(roles, has_audience),
+                    "Inbound mismatch for {roles:?}, has_audience={has_audience}"
+                );
+            }
+            // Rule 2: ContextAssemble
+            for has_scope in [false, true] {
+                assert_eq!(
+                    table.eval_context(&actor, roles, Some(&place), has_scope),
+                    legacy_cedar_context(has_scope),
+                    "Context mismatch for {roles:?}, has_scope={has_scope}"
+                );
+            }
+            // Rules 3 & 8: SelfModify
+            assert_eq!(
+                table.eval_self_modify(roles),
+                legacy_cedar_self_modify(roles),
+                "SelfModify mismatch for {roles:?}"
+            );
+            // Rules 4, 5 & 9: InvokeCapability
+            for identity_changing in [false, true] {
+                let flags = CapabilityFlags {
+                    identity_changing,
+                    irreversible: false,
+                    communicative: false,
+                    gateway_internal: false,
+                    pin_static_core: false,
+                };
+                assert_eq!(
+                    table.eval_action(&actor, roles, &cap, flags),
+                    legacy_cedar_invoke(roles, identity_changing),
+                    "InvokeCapability mismatch for {roles:?}, identity_changing={identity_changing}"
+                );
+            }
+            // Rules 6 & 7: WriteMemory
+            for tainted in [false, true] {
+                for is_procedure in [false, true] {
+                    for owner_signed in [false, true] {
+                        for trusted in [false, true] {
+                            let attrs = MemoryWritePolicyAttrs {
+                                item_id: "mem-1",
+                                is_procedure,
+                                owner_signed,
+                                trusted,
+                                tainted,
+                            };
+                            assert_eq!(
+                                table.eval_memory_write(&actor, roles, attrs),
+                                legacy_cedar_write_memory(
+                                    roles,
+                                    tainted,
+                                    is_procedure,
+                                    owner_signed,
+                                    trusted
+                                ),
+                                "WriteMemory mismatch for {roles:?}, {attrs:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn absolute_line_1_cannot_be_widened_by_table_override() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("soul.edit".to_owned(), PolicyEffect::Allow);
+        let table = PolicyBundle::with_overrides(overrides);
+        let non_owner = AttestedRoles {
+            is_owner: false,
+            known_actor: true,
+            room_present: true,
+            physically_present: true,
+            guest: false,
+        };
+        let flags = CapabilityFlags {
+            identity_changing: true,
+            irreversible: false,
+            communicative: false,
+            gateway_internal: false,
+            pin_static_core: false,
+        };
+        assert_eq!(
+            table.eval_action(
+                &ActorId::new("bob"),
+                non_owner,
+                &CapabilityId::new("soul.edit"),
+                flags,
+            ),
+            Decision::Deny
+        );
+        assert_eq!(table.eval_self_modify(non_owner), Decision::Deny);
+    }
 }

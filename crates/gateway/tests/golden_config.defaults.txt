@@ -89,6 +89,7 @@ GatewayConfig {
     persons: [],
     bodies: [],
     plugins: [],
+    mcp_servers: [],
     rbac: None,
     registry: RegistryConfig {
         path: None,

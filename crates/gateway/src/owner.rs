@@ -171,6 +171,7 @@ pub struct GatewayOwner {
     approvals: Arc<tokio::sync::Mutex<ApprovalsCache>>,
     approvals_full_replays: Arc<std::sync::atomic::AtomicUsize>,
     interactions: crate::interactions::InteractionManager,
+    mcp: crate::mcp_client::McpRegistry,
     souls: Arc<Mutex<crate::souls::SoulRegistry>>,
     /// Optional live-notification hooks wired by the web layer (SSE): soul creation
     /// and schedule firings, so sidebars/bells update without reload.
@@ -244,6 +245,7 @@ impl GatewayOwner {
             approvals: Arc::new(tokio::sync::Mutex::new(ApprovalsCache::default())),
             approvals_full_replays: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             interactions: crate::interactions::InteractionManager::new(),
+            mcp: crate::mcp_client::McpRegistry::default(),
             souls: Arc::new(Mutex::new(souls_registry)),
             soul_created_hook: Arc::new(Mutex::new(None)),
             schedule_fired_hook: Arc::new(Mutex::new(None)),
@@ -253,6 +255,13 @@ impl GatewayOwner {
         if tokio::runtime::Handle::try_current().is_ok() {
             let concierge_handle = owner.clone_without_guard();
             crate::concierge::spawn_concierge_body(concierge_handle, shutdown_rx, ready_tx);
+            let mcp_cfgs = owner.config_snapshot().mcp_servers;
+            if !mcp_cfgs.is_empty() {
+                let mcp_owner = owner.clone_without_guard();
+                tokio::spawn(async move {
+                    crate::mcp_client::sync_mcp_servers(&mcp_owner, &mcp_cfgs).await;
+                });
+            }
             // Drain delegations queued offline (submitted while no gateway was
             // running) so they execute instead of stranding in `queued` forever.
             let drain_owner = owner.clone_without_guard();
@@ -281,12 +290,25 @@ impl GatewayOwner {
             approvals: Arc::clone(&self.approvals),
             approvals_full_replays: Arc::clone(&self.approvals_full_replays),
             interactions: self.interactions.clone(),
+            mcp: self.mcp.clone(),
             souls: Arc::clone(&self.souls),
             soul_created_hook: Arc::clone(&self.soul_created_hook),
             schedule_fired_hook: Arc::clone(&self.schedule_fired_hook),
             concierge_ready: self.concierge_ready.clone(),
             concierge_guard: None,
         }
+    }
+
+    /// Returns the shared direct MCP server registry.
+    #[must_use]
+    pub fn mcp_registry(&self) -> &crate::mcp_client::McpRegistry {
+        &self.mcp
+    }
+
+    /// Returns live connection statuses for configured `[mcp_servers.*]` entries.
+    #[must_use]
+    pub fn mcp_server_statuses(&self) -> Vec<crate::mcp_client::McpServerStatus> {
+        self.mcp.statuses()
     }
 
     /// Returns a [`PluginEnvContext`] for running plugin status/setup subprocesses.
@@ -1976,6 +1998,10 @@ impl GatewayOwner {
 
         if old.effective_plugins() != new_cfg.effective_plugins() {
             report.plugins = self.supervisor.reload(new_cfg.effective_plugins()).await;
+        }
+        if old.mcp_servers != new_cfg.mcp_servers {
+            crate::mcp_client::sync_mcp_servers(&self.clone_without_guard(), &new_cfg.mcp_servers)
+                .await;
         }
 
         *self.config.lock_unpoisoned("owner config lock") = new_cfg.clone();

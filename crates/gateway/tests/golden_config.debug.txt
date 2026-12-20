@@ -221,6 +221,7 @@ GatewayConfig {
             runtime_managed_lifecycle: false,
         },
     ],
+    mcp_servers: [],
     rbac: Some(
         RbacConfig {
             fallback_role: Some(

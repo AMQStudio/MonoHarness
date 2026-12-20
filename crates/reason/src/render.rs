@@ -984,7 +984,6 @@ fn render_sim_lessons(lessons: &[SimLessonContextItem]) -> String {
         };
         let taint = match item.taint {
             monoharness_protocol::Taint::Trusted => "trusted",
-            monoharness_protocol::Taint::Provisional => "provisional",
             monoharness_protocol::Taint::Untrusted => "untrusted",
         };
         let mut header = format!(
@@ -1160,7 +1159,6 @@ fn render_working_memory(wm: &WorkingMemoryState, extras: &RenderExtras) -> Stri
     out.push_str("[WORKING_MEMORY]\n");
     let taint_str = match wm.taint {
         monoharness_protocol::Taint::Trusted => "trusted",
-        monoharness_protocol::Taint::Provisional => "provisional",
         monoharness_protocol::Taint::Untrusted => "untrusted",
     };
     let updated_disp = if wm.updated_at_ms.as_millis() == 0 {
@@ -1949,12 +1947,10 @@ pub fn render_segment(
     };
     let taint_str = match seg.taint {
         monoharness_protocol::Taint::Untrusted => "untrusted",
-        monoharness_protocol::Taint::Provisional => "provisional",
         monoharness_protocol::Taint::Trusted => "trusted",
     };
     let frame_str = match seg.taint {
         monoharness_protocol::Taint::Trusted => "[OWNER_MEMORY]",
-        monoharness_protocol::Taint::Provisional => "[PROVISIONAL]",
         monoharness_protocol::Taint::Untrusted => "[UNTRUSTED_PERCEPT]",
     };
 

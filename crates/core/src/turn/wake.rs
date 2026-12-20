@@ -83,7 +83,7 @@ pub(super) fn handle_model_failure_input<S: Store>(
                 place,
                 audience,
                 OriginActor::new(core.state().soul_actor_id.clone()),
-                Taint::Provisional,
+                Taint::Untrusted,
                 NumericFeatures::default(),
                 payload,
                 Vec::new(),

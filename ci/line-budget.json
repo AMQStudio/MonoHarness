@@ -2,18 +2,18 @@
   "schema_version": "1",
   "counting_rule": "non-empty non-comment production lines; Rust excludes src/**/tests/ and #[cfg(test)] items/blocks; web/src excludes *.test.ts(x), *.spec.ts(x), __tests__/, and test-utils/",
   "rust_crates": {
-    "cli": 5642,
+    "cli": 5641,
     "conformance": 3268,
-    "core": 30621,
-    "gateway": 41738,
+    "core": 30618,
+    "gateway": 42383,
     "lab": 35310,
-    "protocol": 2389,
-    "reason": 12010,
-    "store": 3160,
-    "valve": 5846,
-    "web": 14629
+    "protocol": 2388,
+    "reason": 12006,
+    "store": 3159,
+    "valve": 5517,
+    "web": 14659
   },
-  "rust_total": 154613,
-  "web_src": 23274,
-  "total": 177887
+  "rust_total": 154949,
+  "web_src": 23370,
+  "total": 178319
 }
