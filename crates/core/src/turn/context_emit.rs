@@ -1487,50 +1487,17 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
             }
         }
         DoorDecision::Refuse { rule, reason } => {
-            let dv = EventRecord::derived_from(
+            let detail = door_refusal_detail(&rule, &reason);
+            record_act_refused_with_reason(
+                core,
                 causing_thought,
-                EventKind::DoorVerdict,
+                &action,
+                &rule,
+                format!("refuse: {reason}"),
+                Some(rule.clone()),
+                Some(detail),
                 now,
-                ActorId::new("core"),
-                causing_thought.place.clone(),
-                causing_thought.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::default(),
-                Vec::new(),
-                Some(EventDetail::DoorVerdict {
-                    door: DoorKind::Action,
-                    target_event_id: Some(causing_thought.id),
-                    rule,
-                    verdict: format!("refuse: {reason}"),
-                    removed_ids: Vec::new(),
-                }),
-            );
-            append_and_apply(core, dv)?;
-            let refused_receipt = EventRecord::derived_from(
-                causing_thought,
-                EventKind::Receipt,
-                now,
-                ActorId::new("core"),
-                causing_thought.place.clone(),
-                causing_thought.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::default(),
-                Vec::new(),
-                Some(EventDetail::Receipt {
-                    action_id,
-                    capability_id,
-                    outcome: ReceiptOutcome::Refused,
-                    reason_code: None,
-                    detail: None,
-                    termination_reason: Some(TerminationReason::Normal),
-                    progress: None,
-                    delivered_units: None,
-                    h_act: action.h_act,
-                }),
-            );
-            append_and_apply(core, refused_receipt)?;
+            )?;
         }
     }
     Ok(effects)
@@ -1760,6 +1727,22 @@ pub(super) fn record_act_refused<S: Store>(
     now: Time,
 ) -> Result<(), CoreError> {
     record_act_refused_with_reason(core, stored_thought, action, rule, verdict, None, None, now)
+}
+
+/// Explanation fed back to the model when a door refuses an action: the rule, a
+/// plain-language reason, and what to do instead of retrying.
+#[must_use]
+pub fn door_refusal_detail(rule: &str, reason: &str) -> String {
+    let why = match reason {
+        "taint_blocked" => {
+            "this turn contains content from outside the owner (other people, web, files or plugin output), so privileged actions are restricted"
+                .to_owned()
+        }
+        other => other.replace('_', " "),
+    };
+    format!(
+        "Refused by rule {rule}: {why}. Do not retry the same action. Explain this to the user, or ask them for approval."
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

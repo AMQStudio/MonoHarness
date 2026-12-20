@@ -57,6 +57,8 @@ Defined in `approvals` in `monoharness-valve` (`R-42`):
 - **3-Door Taint Quarantine (`taint` in `monoharness-valve`)**:
   - Turn taint `tau_turn = min(snapshot_taint, Segments in ContextPlan)` via `Taint::join_min`.
   - Under `tau_turn < Trusted`: `R0` replies remain allowed; `>= R2`, `procedure` writes, or owner `identity_changing` require explicit `ApprovalGrant(H_act)`; cross-audience acts without `DeclassToken` are refused (`valve_v2::three_door_taint_quarantine_prompt_injection_torture_suite`).
+  - Receipts of the gateway's own `system.*` state tools (config inspect, status, subscription, soul management) do not lower turn taint; the plugin catalog and schedules still do, because they can carry outside text; receipts of other tools carrying output (web, files, plugins) still do.
+  - A refused action returns a receipt with the rule, a plain-language reason and an instruction not to retry; a second identical refusal in one turn ends the turn with that explanation.
 - **Token Budget & Chain Brake**:
   - Enforces `daily_token_budget` (`100_000` default) and `max_chain_wakes` (`8` default), blocking excess monitors/wakes (`BudgetExhausted`, `ChainBrake`) while exempting single-shot promises (`valve_v1::budget_exhaustion_blocks_monitors_exempts_single_shot_promises_and_chain_brake_fires`).
 - **DST-Safe Quiet Hours & Proactive Digests (`quiet_hours` in `monoharness-valve`)**:

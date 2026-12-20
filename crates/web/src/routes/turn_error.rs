@@ -196,6 +196,13 @@ pub(super) fn classify_turn_error(detail: &str) -> TurnError {
             detail,
             status,
         )
+    } else if has("repeated_refusal") {
+        TurnError::new(
+            "action_refused",
+            "A safety rule blocked this action twice, so the assistant stopped instead of retrying. Approve it or rephrase the request.",
+            detail,
+            status,
+        )
     } else if has("no_progress") {
         TurnError::new(
             "turn_failed",

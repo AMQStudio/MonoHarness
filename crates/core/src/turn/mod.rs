@@ -10,6 +10,7 @@ pub(crate) mod sleep_and_beliefs;
 pub(crate) mod step;
 pub(crate) mod wake;
 
+pub use context_emit::door_refusal_detail;
 pub(crate) use open::{open_core, run_startup_recovery, take_snapshot};
 pub(crate) use sleep_and_beliefs::{
     apply_gist_verification_verdict, execute_hard_forget_in_core, record_belief_event,

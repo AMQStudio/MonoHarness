@@ -218,6 +218,19 @@ impl LogicalTurn {
         if progress.pending() || progress.terminal {
             return Ok(Vec::new());
         }
+        if let Some(why) = progress.repeated_refusal() {
+            self.record(
+                core,
+                cause,
+                FAILED,
+                obj(vec![(
+                    "reason".into(),
+                    s(&format!("repeated_refusal: {why}")),
+                )]),
+                now,
+            )?;
+            return Ok(Vec::new());
+        }
         if progress.stalled >= 2 && progress.recoveries >= 2 {
             self.record(
                 core,
@@ -259,6 +272,8 @@ pub(super) struct Progress {
     pub evidence: Vec<EventId>,
     pub stalled: usize,
     pub recoveries: usize,
+    /// Door refusals in this turn as `(capability|rule, explanation)`.
+    pub refusals: Vec<(String, String)>,
 }
 
 impl Progress {
@@ -312,6 +327,12 @@ impl Progress {
                         self.evidence.remove(0);
                     }
                 }
+                if let (Some(key), Some(why)) = (
+                    data.get("refusal").and_then(Value::as_str),
+                    data.get("explanation").and_then(Value::as_str),
+                ) {
+                    self.refusals.push((key.to_owned(), why.to_owned()));
+                }
                 if data.get("outcome").and_then(Value::as_str) == Some("done") {
                     self.stalled = 0;
                 } else {
@@ -338,6 +359,12 @@ impl Progress {
             }
             _ => {}
         }
+    }
+
+    /// Explanation of the refusal that happened a second time in this turn, if any.
+    fn repeated_refusal(&self) -> Option<&str> {
+        let (key, why) = self.refusals.last()?;
+        (self.refusals.iter().filter(|(k, _)| k == key).count() >= 2).then_some(why.as_str())
     }
 
     pub(super) fn pending(&self) -> bool {
@@ -553,20 +580,25 @@ pub(super) fn record_step_action<S: Store>(
             }
             Some(EventDetail::Receipt {
                 action_id: id,
+                capability_id,
                 outcome: ReceiptOutcome::Refused,
+                reason_code,
+                detail,
                 ..
             }) if id == action_id => {
-                turn.record(
-                    core,
-                    thought,
-                    SETTLED,
-                    obj(vec![
-                        ("action_id".into(), s(action_id.as_str())),
-                        ("receipt_event_id".into(), u(event.id.as_u64())),
-                        ("outcome".into(), s("refused")),
-                    ]),
-                    now,
-                )?;
+                let mut marker = vec![
+                    ("action_id".into(), s(action_id.as_str())),
+                    ("receipt_event_id".into(), u(event.id.as_u64())),
+                    ("outcome".into(), s("refused")),
+                ];
+                if let (Some(code), Some(why)) = (reason_code, detail) {
+                    marker.push((
+                        "refusal".into(),
+                        s(&format!("{}|{code}", capability_id.as_str())),
+                    ));
+                    marker.push(("explanation".into(), s(why)));
+                }
+                turn.record(core, thought, SETTLED, obj(marker), now)?;
             }
             _ => {}
         }

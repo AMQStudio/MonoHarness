@@ -2524,3 +2524,29 @@ fn surface_style_adapts_by_channel_without_changing_static_prefix() {
             .contains("surface_style: channel=messaging depth=concise")
     );
 }
+
+#[test]
+fn refusal_receipt_is_explained() {
+    let mut plan = sample_plan(true, None);
+    let scope = VisibleScope::new(
+        Audience::new([ActorId::new("soul"), ActorId::new("alice")]),
+        Some(PlaceId::new("room:main")),
+    );
+    plan.sections.self_guide_snapshot = Some(CoreSelfSnapshot::build(
+        CURRENT_PROTOCOL_VERSION,
+        &scope,
+        AutoRecallTriggerState::default(),
+        vec![monoharness_core::door_refusal_detail(
+            "valve.taint.quarantine",
+            "taint_blocked",
+        )],
+    ));
+    let rendered = render_context_plan(&plan).dynamic_context;
+    assert!(rendered.contains("valve.taint.quarantine"), "{rendered}");
+    assert!(rendered.contains("outside the owner"), "{rendered}");
+    assert!(
+        rendered.contains("Do not retry the same action"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("ask them for approval"), "{rendered}");
+}
