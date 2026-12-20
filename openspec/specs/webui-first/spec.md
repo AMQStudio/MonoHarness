@@ -361,3 +361,10 @@ WebUI SHALL menampilkan reasoning sebagai satu blok collapse per putaran model, 
 #### Scenario: Reasoning setelah tool call
 - **WHEN** model berpikir, memanggil tool, lalu berpikir lagi
 - **THEN** chat menampilkan dua blok reasoning terpisah di sekitar blok tool, masing-masing dengan durasinya sendiri
+
+### Requirement: WebUI dan registry tersedia sejak instalasi pertama
+MonoHarness SHALL menyajikan WebUI asli dari aset tertanam atau dari lokasi yang terdeteksi otomatis, dan SHALL menulis registry awal pada first run hanya bila belum ada.
+
+#### Scenario: Build dari source tanpa build web
+- **WHEN** pengguna menjalankan binary hasil `cargo build` dari checkout yang sudah punya `web/dist`
+- **THEN** WebUI asli disajikan tanpa rebuild, bukan halaman placeholder
