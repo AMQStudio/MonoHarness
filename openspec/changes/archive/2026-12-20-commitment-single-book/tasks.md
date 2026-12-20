@@ -17,5 +17,5 @@
 ## 4. Dokumentasi, eval gate, dan anggaran baris
 
 - [x] 4.1 Catat perubahan breaking (reset snapshot `ExpectationBook`, penghapusan berkas cron concierge, penyelarasan proyeksi rute web) di `CHANGELOG.md` bagian `Breaking changes`. Verifikasi: tinjau entri `CHANGELOG.md` dan `openspec validate commitment-single-book --strict`.
-- [ ] 4.2 Jalankan seluruh eval gate (`eval-gates-and-line-budget`: privacy, recall, speak/silent, cost, line budget) bersama `bash scripts/ci-local.sh --full`. Verifikasi: semua gate lulus tanpa regresi.
-- [ ] 4.3 Konfirmasi anggaran baris produksi (`line budget`) turun dibanding baseline sebelum perubahan. Verifikasi: laporan gate `line budget` menunjukkan penurunan bersih baris produksi pada `core`, `valve`, `gateway`, dan `web`.
+- [x] 4.2 Jalankan seluruh eval gate (`eval-gates-and-line-budget`: privacy, recall, speak/silent, cost, line budget) bersama `bash scripts/ci-local.sh --full`. Verifikasi: semua gate lulus tanpa regresi.
+- [x] 4.3 Konfirmasi anggaran baris produksi (`line budget`) turun dibanding baseline sebelum perubahan. Verifikasi: laporan gate `line budget` menunjukkan penurunan bersih baris produksi pada `core`, `valve`, `gateway`, dan `web`.

@@ -166,3 +166,50 @@ The Core harness SHALL support `RecallTimeMode { CurrentOnly, IncludeSuperseded 
 #### Scenario: Modularized `apply_event` and event codecs preserve golden replay equivalence
 - **WHEN** `Core::open` replays an existing `hot.db` and snapshot produced before modularization
 - **THEN** all decoded `EventRecord`s, replayed `CoreState` projections, and decision traces match bit-for-bit with zero divergence
+
+### Requirement: Satu buku komitmen deterministik di core
+`ExpectationBook` di `core` SHALL menjadi satu-satunya buku yang melacak semua item tunggu (jadwal berulang, pemicu event beserta kondisi, janji, persetujuan tertunda, pertanyaan ke pengguna, delegasi tunggu, pekerjaan latar, dan jadwal konsolidasi) dengan mempertahankan semantik `ExpectKind` (`Effect`, `Response`, `Wait`, `Promise`, `Goal`, `Monitor`, `PendingApproval`). Sistem SHALL NOT memelihara penyimpanan cron, daftar janji, atau peta tunggu paralel di `gateway` maupun `web`.
+
+#### Scenario: Jadwal concierge disimpan dan dipicu dari ExpectationBook
+- **WHEN** pengguna membuat jadwal berulang melalui concierge dengan zona waktu IANA
+- **THEN** jadwal dicatat sebagai komitmen berulang di `ExpectationBook`, muncul pada daftar jadwal/pekerjaan, dan waktu bangun berikutnya dihitung oleh `ExpectationBook::next_due` tanpa berkas cron terpisah
+
+#### Scenario: Pertanyaan dan janji dibaca langsung dari ExpectationBook
+- **WHEN** klien WebUI memanggil daftar pertanyaan aktif atau janji terbuka
+- **THEN** `web` mengembalikan proyeksi langsung dari `ExpectationBook` tanpa memindai ulang log event mentah dan tanpa peta pertanyaan terpisah
+
+### Requirement: Buku komitmen bebas dari kalibrator statistik yang tidak dibaca keputusan
+`ExpectationBook` SHALL NOT menyimpan struktur kalibrator atau statistik yang tidak digunakan oleh keputusan runtime (`WakeGateCalibrator`, `PlaceDistanceStats`, `ResponseLatencyTracker`). Jendela tunggu respons MUST menggunakan nilai latensi deklarasi body atau nilai default tetap.
+
+#### Scenario: Jendela respons memakai deklarasi body secara deterministik
+- **WHEN** `core` membuka ekspektasi `Response` untuk aksi komunikatif pada sebuah place
+- **THEN** batas waktu respons ditentukan langsung dari `typical_latency_ms` deskriptor body atau default tetap tanpa memperbarui sketsa latensi maupun statistik jarak balasan
+
+### Requirement: Pemicu konsolidasi tidur idle dan fallback malam 03:00 lokal
+Konsolidasi tidur SHALL mempertahankan pemicu idle utama (diam minimal 5 menit dengan minimal 4 episode baru) serta kemampuan berhenti di batas episode saat pengguna tiba dan melanjutkan tanpa duplikasi. Jika soul tidak sempat tidur selama 24 jam dan masih terdapat episode yang belum dikonsolidasi, sistem MUST memicu fallback tidur pada pukul 03:00 waktu lokal soul. Bila tidak ada episode baru, konsolidasi SHALL NOT berjalan.
+
+#### Scenario: Soul sibuk memicu fallback tidur pukul 03:00 waktu lokal
+- **WHEN** sebuah soul terus aktif sehingga pemicu idle tidak terpenuhi selama 24 jam, terdapat episode yang belum dikonsolidasi, dan jam lokal soul mencapai 03:00
+- **THEN** sistem memicu sesi konsolidasi tidur secara otomatis dan dapat berhenti di batas episode bila pengguna mengirim pesan
+
+### Requirement: Konsolidasi tidur hemat biaya, transparan, satu sakelar, dan terisolasi per audiens
+Konsolidasi tidur MUST memilih model aktif termurah, menegakkan batas biaya harian otomatis dengan menunda episode tersisa ke sesi berikutnya, mencatat satu entri log aktivitas per sesi (jumlah episode, token, biaya), dan hanya mengekspos satu sakelar hidup/mati tanpa setelan konfigurasi tambahan lainnya. Konsolidasi SHALL NOT menggabungkan episode atau gist lintas audiens.
+
+#### Scenario: Batas biaya harian tercapai menunda sisa episode dan mencatat log aktivitas
+- **WHEN** sesi konsolidasi tidur mencapai batas biaya harian setelah memproses sebagian episode
+- **THEN** sesi berhenti di batas episode, episode tersisa ditunda ke sesi berikutnya tanpa duplikasi, dan satu entri log aktivitas tercatat dengan jumlah episode, token, dan biaya sesi tersebut
+
+#### Scenario: Episode lintas audiens tidak pernah digabungkan saat tidur
+- **WHEN** konsolidasi tidur memproses episode dari DM privat dan episode dari grup pada sesi yang sama
+- **THEN** setiap episode dan gist hanya dikonsolidasikan di dalam audiens asalnya dan tidak pernah digabung lintas audiens
+
+### Requirement: Codec biner event dan snapshot berbasis serde yang deterministik
+Persistensi `EventRecord` dan snapshot `CoreState` di `core` MUST menggunakan serialisasi biner berbasis `serde` (`postcard`) dengan pembingkaian header magic, versi format, dan pemeriksaan integritas, tanpa codec biner manual bidang-demi-bidang. Serialisasi state yang sama MUST menghasilkan deretan byte yang identik lintas eksekusi dan replay deterministik MUST tetap stabil byte-per-byte.
+
+#### Scenario: Roundtrip dan stabilitas byte lintas replay
+- **WHEN** `core` menserialisasi urutan `EventRecord` dan snapshot `CoreState` menggunakan codec `postcard`, lalu melakukan replay deterministik dari log tersebut
+- **THEN** hasil decode identik dengan state asal dan serialisasi ulang state hasil replay menghasilkan deretan byte dan hash BLAKE3 yang persis sama
+
+#### Scenario: Format lama atau korup ditolak secara fail-closed
+- **WHEN** decoder menerima payload dengan magic, versi format, atau checksum yang tidak cocok
+- **THEN** decoder mengembalikan galat format secara eksplisit tanpa panik dan tanpa mencoba membaca parsial

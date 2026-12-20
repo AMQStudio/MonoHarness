@@ -15,5 +15,5 @@
 
 ## 4. Eval gate dan anggaran baris
 
-- [ ] 4.1 Jalankan seluruh eval gate (`eval-gates-and-line-budget`: privacy, recall, speak/silent, cost, line budget) bersama `bash scripts/ci-local.sh --full`. Verifikasi: semua gate lulus tanpa regresi.
-- [ ] 4.2 Konfirmasi anggaran baris produksi (`line budget`) sesuai target tahap setelah pemangkasan jalur jembatan MCP lama. Verifikasi: laporan gate `line budget` lulus.
+- [x] 4.1 Jalankan seluruh eval gate (`eval-gates-and-line-budget`: privacy, recall, speak/silent, cost, line budget) bersama `bash scripts/ci-local.sh --full`. Verifikasi: semua gate lulus tanpa regresi.
+- [x] 4.2 Konfirmasi anggaran baris produksi (`line budget`) sesuai target tahap setelah pemangkasan jalur jembatan MCP lama. Verifikasi: laporan gate `line budget` lulus.
