@@ -33,10 +33,11 @@ pub use model::{
     GenAiModelProvider, GenAiTelemetrySnapshot, GenerateContentModelConfig,
     GenerateContentModelProvider, KeyLookup, MessagePart, MessageRole, MessagesModelConfig,
     MessagesModelProvider, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelMessage,
-    ModelOutput, ModelProvider, ModelRequest, NativeToolDef, OutputFormatFailureRecord,
-    OutputLimitProfile, PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS, ProviderFailureClass, ReasoningEffort,
-    ResponseSchemaMode, ScriptedModelProvider, ScriptedReply, TokenUsage, UsageFieldPaths,
-    native_tool_name, native_tool_parameters, validate_extra_header_name,
+    ModelOutput, ModelProvider, ModelRequest, NO_TIME_LIMIT_MS, NativeToolDef,
+    OutputFormatFailureRecord, OutputLimitProfile, PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS,
+    ProviderFailureClass, ReasoningEffort, ResponseSchemaMode, ScriptedModelProvider,
+    ScriptedReply, ShapedReasoning, TokenUsage, UsageFieldPaths, native_tool_name,
+    native_tool_parameters, shape_reasoning, validate_extra_header_name,
 };
 pub use parse::{
     DecodedRubric, FailedWake, HUMAN_PROMPT_PAYLOAD_KEY, MotivationLevel, ParseOptions,

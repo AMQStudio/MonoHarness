@@ -102,7 +102,7 @@ describe("OrderedTurnThought", () => {
     });
     renderWithStore(<OrderedTurnThought message={msg} />);
     expect(screen.getByTestId("continuum-loader")).toBeInTheDocument();
-    expect(screen.getByText(/Thinking/)).toBeInTheDocument();
+    expect(screen.getByText(/Waiting for the provider/)).toBeInTheDocument();
     expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/1\ds/);
   });
 

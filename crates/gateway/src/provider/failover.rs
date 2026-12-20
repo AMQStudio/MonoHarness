@@ -107,7 +107,7 @@ fn meter_failed_repair_attempt(
         attempt1_now,
         meter.purpose,
         used,
-        first_err.record.usage,
+        &CallSummary::from_record(&first_err.record),
     );
     let mut record = *first_err.record.clone();
     record.model = meter.diagnostics.redact(&record.model);
@@ -138,7 +138,11 @@ fn invoke_once_with_preview(
             let call = Arc::clone(call_for_worker);
             let activity_text = stream_activity.cloned();
             let mut sink = |delta: &str| {
-                if !stream_draft || call.is_claimed() {
+                if call.is_claimed() {
+                    return;
+                }
+                call.note_token();
+                if !stream_draft {
                     return;
                 }
                 if let Some(n) = &activity_text {
@@ -158,6 +162,7 @@ fn invoke_once_with_preview(
                 if reasoning_call.is_claimed() {
                     return;
                 }
+                reasoning_call.note_reasoning(chunk.len());
                 if let Some(n) = &activity_reasoning {
                     n.notify_one();
                 }

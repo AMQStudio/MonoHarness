@@ -1272,9 +1272,10 @@ fn task_10_2_and_10_3_and_10_5_live_options_embedder_and_report_parity() {
             if let Ok(mut g) = cap_srv.lock() {
                 g.push((hdr_part.to_owned(), body_part.to_owned()));
             }
-            // Soul effort is `medium`, judge effort `high` in this test; word-based detection
-            // would misfire on rendered Core prompts.
-            let is_judge = body_part.contains(r#""reasoning_effort":"high""#);
+            // The judge uses its own API key. Effort strings cannot tell the callers apart
+            // because DeepSeek maps both `medium` and `high` to `high`, and word-based
+            // detection would misfire on rendered Core prompts.
+            let is_judge = hdr_part.contains("k-judge");
             let content = if is_judge {
                 r#"{"label":"no","score":0.0,"rationale":"mismatch in mock test"}"#.to_owned()
             } else {
@@ -1426,7 +1427,7 @@ fn task_10_2_and_10_3_and_10_5_live_options_embedder_and_report_parity() {
     // still applies to judge calls built outside the Core loop.
     let soul_sessions: Vec<&str> = reqs
         .iter()
-        .filter(|(_, b)| b.contains(r#""reasoning_effort":"medium""#))
+        .filter(|(h, _)| h.contains("k-soul"))
         .filter_map(|(h, _)| {
             h.lines().find_map(|line| {
                 line.strip_prefix("x-session-id: ")
@@ -1450,15 +1451,12 @@ fn task_10_2_and_10_3_and_10_5_live_options_embedder_and_report_parity() {
             .contains(&format!("x-session-id: {secret_session}"))),
         "judge calls keep the configured extra header"
     );
+    // DeepSeek has no `medium` level: the effort table maps both `medium` and `high` to `high`.
     assert!(
         reqs.iter()
-            .any(|(_, b)| b.contains(r#""reasoning_effort":"medium""#)),
-        "soul call must carry reasoning_effort medium"
-    );
-    assert!(
-        reqs.iter()
-            .any(|(_, b)| b.contains(r#""reasoning_effort":"high""#)),
-        "judge call must carry reasoning_effort high"
+            .filter(|(h, _)| h.contains("k-soul") || h.contains("k-judge"))
+            .all(|(_, b)| b.contains(r#""reasoning_effort":"high""#)),
+        "soul and judge calls must carry the DeepSeek-shaped reasoning_effort"
     );
 
     let rr_json = fs::read_to_string(out_dir.join("capa__seed-1.json")).unwrap();

@@ -1,0 +1,7 @@
+[
+  {
+    "model_contains": "deepseek",
+    "levels": ["none", "low", "low", "high", "high", "high", "max"],
+    "thinking_toggle": true
+  }
+]

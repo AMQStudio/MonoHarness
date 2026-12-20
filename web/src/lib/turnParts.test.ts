@@ -79,11 +79,23 @@ describe("status line and segments are pure functions of the view", () => {
   });
 
   it("flags a stall after 45s without events and hides the line once terminal", () => {
-    const view = { ...emptyView(), status: "running" as const };
+    const reasoning = { id: "r:1", seq: 1, step: 1, status: "streaming", t0: 0, kind: "reasoning", text: "plan" } as never;
+    const view = { ...emptyView(), status: "running" as const, parts: [reasoning] };
     const act = { kind: "model" as const, label_key: "activity.thinking", since_ms: 0, last_event_ms: 0 };
     expect(statusLine(view, act, 44_000)?.stalled).toBe(false);
     expect(statusLine(view, act, 46_000)?.stalled).toBe(true);
     expect(statusLine({ ...view, status: "completed" }, act, 1)).toBeNull();
+  });
+
+  it("says waiting for the provider, with elapsed time, until the first token and never cancels", () => {
+    const view = { ...emptyView(), status: "running" as const };
+    const act = { kind: "model" as const, label_key: "activity.thinking", since_ms: 1_000, last_event_ms: 1_000 };
+    // Far past the stall window the line still reports the provider wait, not a stall or a stop.
+    expect(statusLine(view, act, 301_000)).toMatchObject({
+      icon: "logo", label_key: "status.waiting_provider", elapsed_ms: 300_000, stalled: false,
+    });
+    const token = { id: "r:1", seq: 1, step: 1, status: "streaming", t0: 2_000, kind: "reasoning", text: "plan" } as never;
+    expect(statusLine({ ...view, parts: [token] }, act, 5_000)).toMatchObject({ label_key: "status.thinking" });
   });
 
   it("counts tools per state (5 ok, 1 failed) and chooses header mode", () => {

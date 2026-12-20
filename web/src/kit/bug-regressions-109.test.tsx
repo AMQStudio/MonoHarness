@@ -9,7 +9,7 @@ import {
   sortSessionsRecentFirst,
 } from "../lib/utils";
 import { useStore } from "../store";
-import { asstMsg, completedTurn, ev, frames } from "../test-utils/turnFrames";
+import { asstMsg, completedTurn, ev, frames, part } from "../test-utils/turnFrames";
 import { ArtifactSplitPane } from "./ArtifactSplitPane";
 import { Chat, extractReferencedWorkspaceAssets } from "./ChatCanvas";
 import { Sidebar } from "./MultiBotSidebar";
@@ -126,8 +126,8 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       expect(screen.queryByTestId("chat-loading-skeleton")).toBeNull();
       expect(screen.getByText("Build a clean summary report")).toBeInTheDocument();
-      // One status line from real activity: Thinking · <elapsed>s (no parts needed yet).
-      expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/Thinking\s*·\s*5s/);
+      // One status line from real activity: before any token it says the provider is awaited, with the elapsed time.
+      expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/Waiting for the provider…\s*·\s*5s/);
     });
 
     it("never shows chat-loading-skeleton when streaming or messages exist even if loadingSessionPlace matches activePlace, and selectSession clears loadingSessionPlace on error", async () => {
@@ -153,7 +153,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         isStreaming: true,
         messages: [
           { id: "u1", role: "user", text: "Slow one" },
-          asstMsg("a1", [], {
+          asstMsg("a1", [part("reasoning:1", "running", { kind: "reasoning", text: "plan", t0: now - 70_000 })], {
             status: "running",
             activity: { kind: "model", label_key: "activity.thinking", since_ms: now - 80_000, last_event_ms: now - 60_000 },
             extra: { started_at: new Date(now - 80_000).toISOString() },

@@ -1494,3 +1494,104 @@ fn resolver_maps_alias_to_target() {
     assert_eq!(err.class, ProviderFailureClass::InvalidRequest);
     assert!(err.detail.contains("unknown_alias"), "{}", err.detail);
 }
+
+fn effort_request(model: &str, effort: ReasoningEffort) -> ModelRequest {
+    let mut req = ModelRequest::text(EventId::new(80), ModelPurpose::Reason, model, "sys", "hi");
+    req.reasoning_effort = Some(effort);
+    req
+}
+
+/// Request body the fake server saw for one non-streaming call.
+fn body_for_effort(model: &str, effort: ReasoningEffort) -> Value {
+    let (url, seen) = spawn_mock_server(vec![ok_reply()]);
+    let provider = GenAiModelProvider::new(GenAiModelConfig::new(
+        GenAiDialect::OpenAiChat,
+        format!("{url}/v1"),
+        Some(SecretString::new("k")),
+    ))
+    .expect("provider");
+    let _ = provider.invoke(&effort_request(model, effort));
+    let captured = seen.lock().expect("seen");
+    serde_json::from_str(&captured[0].body).expect("json body")
+}
+
+#[test]
+fn reasoning_params_match_provider() {
+    let model = "deepseek-v4.1-flash-1214";
+    for (effort, wire) in [
+        (ReasoningEffort::Minimal, "low"),
+        (ReasoningEffort::Low, "low"),
+        (ReasoningEffort::Medium, "high"),
+        (ReasoningEffort::High, "high"),
+        (ReasoningEffort::XHigh, "high"),
+        (ReasoningEffort::Max, "max"),
+    ] {
+        let body = body_for_effort(model, effort);
+        assert_eq!(body["reasoning_effort"], json!(wire), "{effort}: {body}");
+        assert_eq!(body["thinking"], json!({"type": "enabled"}), "{body}");
+    }
+    // Off must really disable thinking, not just send a low effort.
+    let off = body_for_effort(model, ReasoningEffort::Off);
+    assert_eq!(off["reasoning_effort"], json!("none"), "{off}");
+    assert_eq!(off["thinking"], json!({"type": "disabled"}), "{off}");
+
+    // Other families keep the generic wire value and get no `thinking` field.
+    let other = body_for_effort("gpt-4o", ReasoningEffort::Medium);
+    assert_eq!(other["reasoning_effort"], json!("medium"), "{other}");
+    assert!(other.get("thinking").is_none(), "{other}");
+}
+
+#[test]
+fn long_reasoning_not_cancelled() {
+    // The provider stays quiet far longer than the configured idle window; with no time
+    // limit the call must wait and finish instead of being cut.
+    let mut slow = MockReply::sse(&[
+        format!(
+            "data: {}",
+            json!({"model":"m","choices":[{"delta":{"content":"{\"acts\":[]}"},"finish_reason":"stop"}]})
+        ),
+        "data: [DONE]".to_owned(),
+    ]);
+    slow.split_at = Some(30);
+    slow.chunk_delay_ms = 1_200;
+    let (url, _) = spawn_mock_server(vec![slow]);
+    let mut cfg = GenAiModelConfig::new(GenAiDialect::OpenAiChat, format!("{url}/v1"), None);
+    cfg.default_timeout_ms = monoharness_reason::NO_TIME_LIMIT_MS;
+    cfg.stream_idle_timeout_ms = 150;
+    let provider = GenAiModelProvider::new(cfg).expect("provider");
+    let mut req = effort_request("m", ReasoningEffort::Off);
+    req.timeout_ms = monoharness_reason::NO_TIME_LIMIT_MS;
+    let ok = provider
+        .invoke_streaming(&req, &mut |_| {})
+        .expect("a quiet stream is not cancelled");
+    assert_eq!(ok.raw_text, r#"{"acts":[]}"#);
+}
+
+#[test]
+fn transport_drop_retried() {
+    // First connection is dropped before any event; the retry flag drives a second try.
+    let dropped = MockReply {
+        status: "200 OK",
+        headers: vec![("Content-Type".to_owned(), "text/event-stream".to_owned())],
+        body: Vec::new(),
+        chunk_delay_ms: 0,
+        split_at: None,
+        drop_mid_stream: true,
+    };
+    let recovered = MockReply::sse(&[
+        format!(
+            "data: {}",
+            json!({"model":"m","choices":[{"delta":{"content":"{\"acts\":[]}"},"finish_reason":"stop"}]})
+        ),
+        "data: [DONE]".to_owned(),
+    ]);
+    let (url, seen) = spawn_mock_server(vec![dropped, recovered]);
+    let mut cfg = GenAiModelConfig::new(GenAiDialect::OpenAiChat, format!("{url}/v1"), None);
+    cfg.max_retries = 1;
+    let provider = GenAiModelProvider::new(cfg).expect("provider");
+    let ok = provider
+        .invoke_streaming(&effort_request("m", ReasoningEffort::Off), &mut |_| {})
+        .expect("transport drop is retried");
+    assert_eq!(ok.raw_text, r#"{"acts":[]}"#);
+    assert_eq!(seen.lock().expect("seen").len(), 2);
+}

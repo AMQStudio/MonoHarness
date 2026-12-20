@@ -119,7 +119,7 @@ impl GatewayOwner {
         let timeout_ms = self
             .runtime_settings()
             .model_timeout_ms
-            .max(15_000)
+            .max(120_000)
             .saturating_mul(2);
         let task_id = task_id.to_owned();
         let receiver = receiver.to_owned();

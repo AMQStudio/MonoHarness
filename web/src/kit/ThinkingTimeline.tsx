@@ -202,6 +202,7 @@ function statusLabel(line: StatusLine, t: Dictionary, toolLabel: string | undefi
     case "status.waiting_approval": return t.awaitingApprovalTrace;
     case "status.retrying":
       return (line.args.max ? t.phaseRetryOf.replace("{max}", String(line.args.max)) : t.phaseRetry).replace("{n}", String(line.args.attempt ?? 1));
+    case "status.waiting_provider": return t.statusWaitingProvider;
     case "status.stalled": return t.statusStalled;
     case "status.tool": return toolLabel ?? t.thinkingLabel;
     default: return t.thinkingLabel;

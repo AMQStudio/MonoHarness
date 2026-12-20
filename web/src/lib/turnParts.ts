@@ -274,6 +274,11 @@ export interface StatusLine {
   stalled: boolean;
 }
 
+/** Whether any reasoning or reply text has streamed since `sinceMs`. */
+function hasStreamedToken(parts: readonly TurnPart[], sinceMs: number): boolean {
+  return parts.some((p) => (p.kind === "reasoning" || p.kind === "speech") && p.t0 >= sinceMs && p.text.length > 0);
+}
+
 /** One line of real activity for an active turn; `null` when the turn is over. Pure. */
 export function statusLine(view: TurnView, activity: TurnActivity | undefined, now: number): StatusLine | null {
   if (isTerminalStatus(view.status)) return null;
@@ -287,6 +292,11 @@ export function statusLine(view: TurnView, activity: TurnActivity | undefined, n
   const retry = view.parts.findLast((p) => p.kind === "retry" && p.state === "waiting");
   if (retry?.kind === "retry") {
     return { icon: "retry", label_key: "status.retrying", args: { attempt: retry.attempt, max: retry.max }, elapsed_ms, stalled: false };
+  }
+  // Before the first reasoning or reply token of this model call the provider has not answered
+  // yet: say so, with the running time. The turn is never cut off; only the user's Stop ends it.
+  if (activity?.kind === "model" && !hasStreamedToken(view.parts, since)) {
+    return { icon: "logo", label_key: "status.waiting_provider", args: {}, elapsed_ms, stalled: false };
   }
   const stalled = activity ? now - activity.last_event_ms > STALL_AFTER_MS : false;
   if (stalled) return { icon: "logo", label_key: "status.stalled", args: {}, elapsed_ms, stalled: true };

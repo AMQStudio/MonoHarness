@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::Path;
 
 use monoharness_conformance::{run_body_conformance, run_core_conformance};
-use monoharness_core::{EventRecord, ReplayMode, Store};
+use monoharness_core::{EventKind, EventRecord, ReplayMode, Store};
 use monoharness_gateway::governance::{
     EventFilter, JobCtl, explain_decision, filter_events, inspector_trace_events, parse_event_kind,
     policy_report, replay_events_with_seed,
@@ -51,7 +51,7 @@ pub(crate) fn cmd_log(
         let rows: Vec<serde_json::Value> = filtered
             .iter()
             .map(|ev| {
-                json!({
+                let mut row = json!({
                     "id": ev.id.as_u64(),
                     "seq": ev.seq.as_u64(),
                     "kind": ev.kind.as_str(),
@@ -59,7 +59,15 @@ pub(crate) fn cmd_log(
                     "place": ev.place.as_str(),
                     "actor": ev.actor.as_str(),
                     "detail": ev.detail,
-                })
+                });
+                // `model_call` events carry their usage as a JSON payload, not a typed detail.
+                if ev.kind == EventKind::ModelCall
+                    && let Ok(call) =
+                        serde_json::from_slice::<serde_json::Value>(ev.payload.as_bytes())
+                {
+                    row["detail"] = call;
+                }
+                row
             })
             .collect();
         write_json_pretty(out, &rows)?;

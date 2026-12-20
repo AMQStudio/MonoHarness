@@ -1,20 +1,37 @@
 //! Token usage records and the daily budget tracker.
 use super::*;
 
-/// Persisted token usage payload stored on [`monoharness_core::EventKind::ModelCall`] events.
+/// Persisted record of one model call, stored as JSON on [`monoharness_core::EventKind::ModelCall`]
+/// events for every call: finished, failed, or cancelled by the user.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PersistedModelUsage {
     pub timestamp_ms: u64,
+    pub request_id: u64,
     pub purpose: String,
     pub provider: String,
     /// Model alias the call was made for.
     pub model: String,
     /// Upstream model id of the route that served the call.
     pub upstream_model: String,
+    /// `done`, `failed` or `cancelled`.
+    pub outcome: String,
+    pub latency_ms: u64,
+    /// Milliseconds until the first streamed token; absent when no token arrived or the call
+    /// was not streamed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_token_ms: Option<u64>,
+    /// Reasoning effort value sent on the wire for this call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub input_tokens: u64,
     pub output_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+    /// True when `reasoning_tokens` is an estimate from streamed text (cancelled calls).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tokens_estimated: bool,
     pub total_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soul_id: Option<String>,
@@ -22,29 +39,94 @@ pub(crate) struct PersistedModelUsage {
 
 pub(crate) type UsageSink = mpsc::Sender<PersistedModelUsage>;
 
+/// How one model call ended, as persisted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallEnd {
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl CallEnd {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// What the persisted record says about one call, besides the route and time.
+#[derive(Debug, Clone)]
+pub(crate) struct CallSummary {
+    pub request_id: u64,
+    pub end: CallEnd,
+    pub latency_ms: u64,
+    pub usage: Option<monoharness_reason::TokenUsage>,
+    pub first_token_ms: Option<u64>,
+    pub effort: Option<String>,
+    /// Reasoning tokens estimated from streamed text when the provider reported none.
+    pub reasoning_estimate: Option<u64>,
+}
+
+impl CallSummary {
+    /// Summary of a finished provider call from its audit record.
+    pub(crate) fn from_record(record: &ModelCallRecord) -> Self {
+        Self {
+            request_id: record.request_id.as_u64(),
+            end: match record.outcome {
+                monoharness_reason::CallOutcome::Success => CallEnd::Done,
+                monoharness_reason::CallOutcome::Failed(_) => CallEnd::Failed,
+            },
+            latency_ms: record.latency_ms,
+            usage: record.usage,
+            first_token_ms: None,
+            effort: None,
+            reasoning_estimate: None,
+        }
+    }
+
+    /// Adds the streaming progress and wire effort known to the executor.
+    pub(super) fn with_progress(mut self, call: &InFlightCall, effort: Option<String>) -> Self {
+        self.first_token_ms = call.first_token_ms();
+        self.reasoning_estimate = call.reasoning_tokens_estimate();
+        self.effort = effort;
+        self
+    }
+}
+
 pub(crate) fn emit_persisted_usage(
     sink: Option<&UsageSink>,
     soul_id: Option<&str>,
     now: Time,
     purpose: ModelPurpose,
     used: &UsedRoute,
-    usage: Option<monoharness_reason::TokenUsage>,
+    call: &CallSummary,
 ) {
     let Some(tx) = sink else {
         return;
     };
-    let u = usage.unwrap_or_default();
+    let u = call.usage.unwrap_or_default();
+    let estimated = u.reasoning_tokens.is_none() && call.reasoning_estimate.is_some();
     let _ = try_send_bounded(
         tx,
         PersistedModelUsage {
             timestamp_ms: now.as_millis(),
+            request_id: call.request_id,
             purpose: purpose_name(purpose).to_owned(),
             provider: used.provider.clone(),
             model: used.alias.clone(),
             upstream_model: used.upstream_model.clone(),
+            outcome: call.end.as_str().to_owned(),
+            latency_ms: call.latency_ms,
+            first_token_ms: call.first_token_ms,
+            effort: call.effort.clone(),
             input_tokens: u.input_tokens,
             output_tokens: u.output_tokens,
             cached_tokens: u.cached_tokens,
+            reasoning_tokens: u.reasoning_tokens.or(call.reasoning_estimate),
+            tokens_estimated: estimated,
             total_tokens: u.total_tokens,
             soul_id: soul_id.map(ToOwned::to_owned),
         },

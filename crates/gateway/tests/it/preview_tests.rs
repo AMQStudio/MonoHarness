@@ -156,8 +156,10 @@ async fn run_turn(subscribe: bool, trigger_place: &str) -> Run {
     let replay_exact = monoharness_core::replay_log(&mem, ReplayMode::Unpinned)
         .expect("replay")
         .is_exact();
+    // `model_call` events carry timings (latency, time to first token), which differ per run.
     let log = events
         .iter()
+        .filter(|e| e.kind != EventKind::ModelCall)
         .map(|e| {
             (
                 e.kind,
