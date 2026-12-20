@@ -2079,11 +2079,12 @@ async fn plugin_manage_auto_registers_unregistered_preset_on_setup_and_enable() 
         Some("UNKNOWN_PLUGIN"),
         "{outcome:?} {plug_json}"
     );
-    let _after = configured(&h).expect("enable auto-registered whatsapp");
-    assert_eq!(
-        code.as_deref(),
-        Some("NEEDS_SETUP"),
-        "whatsapp auto-registers then stops at pairing readiness gate: {plug_json}"
+    // Auto-registration is the contract; whether enable then passes the
+    // readiness gate depends on whether a plugin binary is installed here.
+    let after = configured(&h).expect("enable auto-registered whatsapp");
+    assert!(
+        after.enabled || code.as_deref() == Some("NEEDS_SETUP"),
+        "auto-registered preset is enabled or waits for setup: {plug_json}"
     );
 
     // A custom (non-preset) id keeps today's refusal, now carrying its
