@@ -207,6 +207,118 @@ pub fn set_provider_enabled_in_document(
     Ok(())
 }
 
+/// Derives a valid, deterministic alias for `(provider_id, model_id)`.
+#[must_use]
+pub fn derive_model_alias(provider_id: &str, model_id: &str) -> String {
+    let slug = |raw: &str| {
+        let mut out = String::with_capacity(raw.len());
+        let mut last_dash = false;
+        for ch in raw.chars() {
+            let low = ch.to_ascii_lowercase();
+            if low.is_ascii_lowercase() || low.is_ascii_digit() || matches!(low, '.' | '_') {
+                out.push(low);
+                last_dash = false;
+            } else if !last_dash && !out.is_empty() {
+                out.push('-');
+                last_dash = true;
+            }
+        }
+        out.trim_matches(['-', '.', '_']).to_owned()
+    };
+    let p = slug(provider_id);
+    let m = slug(model_id);
+    let p = if p.is_empty() { "provider" } else { p.as_str() };
+    let m = if m.is_empty() { "model" } else { m.as_str() };
+    format!("{p}.{m}")
+}
+
+/// Inserts a new immutable `[models."<alias>"]` entry into `doc`, keeping everything else.
+/// Errs when the provider is missing or the alias already exists.
+#[allow(clippy::too_many_arguments)]
+pub fn add_model_alias_to_document(
+    doc: &mut DocumentMut,
+    alias: &str,
+    display_name: &str,
+    provider_id: &str,
+    upstream_model: &str,
+    efforts: Option<&[String]>,
+    supports_reasoning: Option<bool>,
+    max_output: Option<u32>,
+) -> Result<(), String> {
+    let provider_exists = doc
+        .get("providers")
+        .and_then(Item::as_table_like)
+        .and_then(|providers| providers.get(provider_id))
+        .is_some();
+    if !provider_exists {
+        return Err(format!("unknown provider '{provider_id}'"));
+    }
+    if !doc.get("models").is_some_and(Item::is_table_like) {
+        let mut models = Table::new();
+        models.set_implicit(true);
+        doc.insert("models", Item::Table(models));
+    }
+    let models = doc
+        .get_mut("models")
+        .and_then(Item::as_table_like_mut)
+        .ok_or("registry models is not a table")?;
+    if models.get(alias).is_some() {
+        return Err(format!("model alias '{alias}' already exists"));
+    }
+    let mut table = Table::new();
+    table.insert("display_name", value(display_name));
+    let mut route = toml_edit::InlineTable::new();
+    route.insert("provider", provider_id.into());
+    route.insert("model", upstream_model.into());
+    let mut routes = toml_edit::Array::new();
+    routes.push(route);
+    table.insert("routes", value(routes));
+    if let Some(levels) = efforts.filter(|e| !e.is_empty()) {
+        let mut arr = toml_edit::Array::new();
+        for level in levels {
+            arr.push(level.as_str());
+        }
+        table.insert("efforts", value(arr));
+    }
+    if let Some(max_out) = max_output {
+        table.insert("max_output", value(i64::from(max_out)));
+    }
+    if let Some(reasoning) = supports_reasoning {
+        let mut caps = toml_edit::InlineTable::new();
+        caps.insert("reasoning", reasoning.into());
+        table.insert("capabilities", value(caps));
+    }
+    models.insert(alias, Item::Table(table));
+    Ok(())
+}
+
+/// Retires or re-activates `[models."<alias>"]` in `doc` without deleting it
+/// (preserving alias immutability with `models.lock`).
+pub fn set_model_retired_in_document(
+    doc: &mut DocumentMut,
+    alias: &str,
+    retired: bool,
+    message: Option<&str>,
+) -> Result<(), String> {
+    let table = doc
+        .get_mut("models")
+        .and_then(Item::as_table_like_mut)
+        .and_then(|models| models.get_mut(alias))
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| format!("unknown model alias '{alias}'"))?;
+    if retired {
+        table.insert("retired", value(true));
+        table.insert(
+            "retired_message",
+            value(message.unwrap_or("Disabled in settings")),
+        );
+    } else {
+        table.remove("retired");
+        table.remove("retired_message");
+    }
+    Ok(())
+}
+
 /// A user-supplied custom provider (`POST /api/providers` `{custom}`).
 /// Behaviour flags default to `false`; the retry policy is the preset default.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

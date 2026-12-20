@@ -137,6 +137,58 @@ async fn discovery_unknown_shape_falls_back_to_empty() {
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
+#[tokio::test]
+async fn discovery_reads_output_limits_and_caches_sync_lookup() {
+    const BODY: &str = r#"{
+        "object": "list",
+        "data": [
+            {
+                "id": "model-default-and-max",
+                "default_max_output_tokens": 12000,
+                "max_output_tokens": 32768
+            },
+            {
+                "id": "model-clamped",
+                "default_max_output_tokens": 99999,
+                "max_output_tokens": 16384
+            },
+            {
+                "id": "model-openrouter",
+                "top_provider": { "max_completion_tokens": 8192 }
+            },
+            {
+                "id": "model-invalid-zero",
+                "default_max_output_tokens": 0,
+                "max_output_tokens": -5
+            }
+        ]
+    }"#;
+
+    let (base_url, _, _) = spawn_fake_models_server(200, BODY).await;
+    let cache = DiscoveryCache::new();
+    assert!(cache.get_cached("p", "model-default-and-max").is_none());
+
+    let _ = cache.get_or_fetch("p", &base_url, None).await;
+
+    let both = cache
+        .get_cached("p", "model-default-and-max")
+        .expect("cached");
+    assert_eq!(both.default_max_output_tokens, Some(12_000));
+    assert_eq!(both.max_output_tokens, Some(32_768));
+    assert_eq!(both.effective_max_output_tokens(), Some(12_000));
+
+    let clamped = cache.get_cached("p", "model-clamped").expect("cached");
+    assert_eq!(clamped.effective_max_output_tokens(), Some(16_384));
+
+    let or_model = cache.get_cached("p", "model-openrouter").expect("cached");
+    assert_eq!(or_model.default_max_output_tokens, None);
+    assert_eq!(or_model.max_output_tokens, Some(8_192));
+    assert_eq!(or_model.effective_max_output_tokens(), Some(8_192));
+
+    let invalid = cache.get_cached("p", "model-invalid-zero").expect("cached");
+    assert_eq!(invalid.effective_max_output_tokens(), None);
+}
+
 #[test]
 fn normalize_efforts_per_family_table() {
     let s = |vals: &[&str]| vals.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();

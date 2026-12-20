@@ -22,6 +22,26 @@ pub struct DiscoveredModel {
     pub efforts: Option<Vec<String>>,
     /// Whether the provider advertised reasoning support, when present.
     pub supports_reasoning: Option<bool>,
+    /// Provider-reported default max output tokens, when present.
+    pub default_max_output_tokens: Option<u32>,
+    /// Provider-reported maximum output tokens, when present.
+    pub max_output_tokens: Option<u32>,
+}
+
+impl DiscoveredModel {
+    /// Returns the preferred output-token limit advertised by the provider.
+    ///
+    /// Uses `default_max_output_tokens` when present (clamped to `max_output_tokens`
+    /// if both are advertised), otherwise falls back to `max_output_tokens`.
+    #[must_use]
+    pub const fn effective_max_output_tokens(&self) -> Option<u32> {
+        match (self.default_max_output_tokens, self.max_output_tokens) {
+            (Some(d), Some(m)) => Some(if d <= m { d } else { m }),
+            (Some(d), None) => Some(d),
+            (None, Some(m)) => Some(m),
+            (None, None) => None,
+        }
+    }
 }
 
 /// In-memory cache of provider `/models` discovery results, keyed by provider id.
@@ -78,6 +98,13 @@ impl DiscoveryCache {
         let mut guard = self.entries.write().await;
         guard.insert(provider_id.to_owned(), fetched.clone());
         fetched
+    }
+
+    /// Synchronously returns a previously cached model entry without blocking.
+    #[must_use]
+    pub fn get_cached(&self, provider_id: &str, model_id: &str) -> Option<DiscoveredModel> {
+        let guard = self.entries.try_read().ok()?;
+        guard.get(provider_id)?.get(model_id).cloned()
     }
 
     /// Clears all cached provider discovery entries (called on registry reload).
@@ -168,16 +195,46 @@ pub fn parse_models_response(body: &str) -> BTreeMap<String, DiscoveredModel> {
             cap_reasoning.or_else(|| efforts.as_ref().map(|e| !e.is_empty()))
         };
 
+        let default_max_output_tokens = extract_positive_u32(item.get("default_max_output_tokens"))
+            .or_else(|| {
+                extract_positive_u32(
+                    item.get("capabilities")
+                        .and_then(|c| c.get("default_max_output_tokens")),
+                )
+            });
+        let max_output_tokens = extract_positive_u32(item.get("max_output_tokens"))
+            .or_else(|| {
+                extract_positive_u32(
+                    item.get("top_provider")
+                        .and_then(|tp| tp.get("max_completion_tokens")),
+                )
+            })
+            .or_else(|| {
+                extract_positive_u32(
+                    item.get("capabilities")
+                        .and_then(|c| c.get("max_output_tokens")),
+                )
+            });
+
         out.insert(
             id.to_owned(),
             DiscoveredModel {
                 id: id.to_owned(),
                 efforts,
                 supports_reasoning,
+                default_max_output_tokens,
+                max_output_tokens,
             },
         );
     }
     out
+}
+
+fn extract_positive_u32(value: Option<&Value>) -> Option<u32> {
+    value?
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| v > 0)
 }
 
 fn extract_string_list(value: Option<&Value>) -> Option<Vec<String>> {

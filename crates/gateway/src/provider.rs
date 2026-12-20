@@ -543,6 +543,15 @@ impl LiveModel {
         self.snapshot().route(purpose).label.clone()
     }
 
+    /// `(provider_id, upstream_model)` of the route currently used for `soul_id` and `purpose`.
+    #[must_use]
+    pub fn route_identity_for(&self, soul_id: &str, purpose: ModelPurpose) -> (String, String) {
+        let snap = self.snapshot();
+        let routes = snap.soul_routes.get(soul_id).unwrap_or(&snap);
+        let spec = routes.route(purpose);
+        (spec.label.clone(), spec.upstream_model.clone())
+    }
+
     /// Clones the current default routes as `soul_id`'s own routes when `soul_id` inherits
     /// the gateway default model/provider.
     pub fn register_soul_from_default(&self, soul_id: &str) {
@@ -1165,6 +1174,7 @@ pub struct GatewayModelExecutor {
     user_memory: Option<Arc<crate::user_memory::UserMemoryStore>>,
     user_memory_root: Option<std::path::PathBuf>,
     plugin_supervisor: Arc<RwLock<Option<crate::supervisor::PluginSupervisor>>>,
+    discovery_cache: Arc<RwLock<Option<Arc<monoharness_reason::DiscoveryCache>>>>,
     last_wake_stats: Arc<Mutex<Option<LastWakeContextStats>>>,
     circuit_breakers: CircuitBreakerRegistry,
     attachment_store: Arc<RwLock<Option<Arc<Mutex<crate::attachments::AttachmentStore>>>>>,
@@ -1223,6 +1233,7 @@ impl GatewayModelExecutor {
             user_memory: None,
             user_memory_root: None,
             plugin_supervisor: Arc::new(RwLock::new(None)),
+            discovery_cache: Arc::new(RwLock::new(None)),
             last_wake_stats: Arc::new(Mutex::new(None)),
             circuit_breakers: CircuitBreakerRegistry::new(),
             attachment_store: Arc::new(RwLock::new(None)),
@@ -1251,6 +1262,14 @@ impl GatewayModelExecutor {
         &self,
     ) -> Arc<RwLock<Option<crate::supervisor::PluginSupervisor>>> {
         Arc::clone(&self.plugin_supervisor)
+    }
+
+    /// Shared handle to the optional live [`monoharness_reason::DiscoveryCache`] so
+    /// outgoing requests use provider-reported output limits when cached.
+    pub(crate) fn discovery_cache_handle(
+        &self,
+    ) -> Arc<RwLock<Option<Arc<monoharness_reason::DiscoveryCache>>>> {
+        Arc::clone(&self.discovery_cache)
     }
 
     /// Hot-reloads non-secret prompt-rendering metadata (timezone, person names, roles, plugin labels).
@@ -2025,11 +2044,20 @@ impl GatewayModelExecutor {
         // Cap messaging replies to 4k tokens only when reasoning is explicitly off;
         // with reasoning active that cap would be consumed entirely by reasoning.
         let reasoning_off = rcfg.reasoning_effort == Some(monoharness_reason::ReasoningEffort::Off);
+        let (route_provider, route_model) = self.live.route_identity_for(soul_id, purpose);
+        let discovered_limit = self
+            .discovery_cache
+            .read_unpoisoned("discovery cache lock")
+            .as_ref()
+            .and_then(|cache| cache.get_cached(&route_provider, &route_model))
+            .and_then(|m| m.effective_max_output_tokens());
+        let base_limit =
+            discovered_limit.unwrap_or_else(|| rcfg.output_limits.for_purpose(purpose));
         let default_limit =
             if purpose == ModelPurpose::Reason && is_messaging_channel && reasoning_off {
-                rcfg.output_limits.for_purpose(purpose).min(4_096)
+                base_limit.min(4_096)
             } else {
-                rcfg.output_limits.for_purpose(purpose)
+                base_limit
             };
         req.max_output_tokens = Some(
             rcfg.max_output_tokens

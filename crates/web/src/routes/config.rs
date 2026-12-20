@@ -151,6 +151,40 @@ pub async fn provider_enabled_handler(
     }
 }
 
+/// `GET /api/providers/{id}/models`: discovered models and existing aliases for one provider.
+pub async fn provider_models_list_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    match s.owner.provider_models_list(&id).await {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+/// `PATCH /api/providers/{id}/models` `{model_id, enabled}`: enable (creating an immutable alias
+/// and updating `models.lock`) or disable (retiring) a model for one provider.
+pub async fn provider_model_enabled_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(model_id) = body.get("model_id").and_then(Value::as_str) else {
+        return err_json(StatusCode::BAD_REQUEST, "missing_model_id");
+    };
+    let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
+        return err_json(StatusCode::BAD_REQUEST, "missing_enabled");
+    };
+    match s
+        .owner
+        .provider_set_model_enabled(&id, model_id, enabled)
+        .await
+    {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
 /// `GET /api/providers`: the registry's providers with key state (never key material).
 pub async fn providers_list_handler(State(s): State<AppState>) -> Response {
     match s.owner.providers_list() {
