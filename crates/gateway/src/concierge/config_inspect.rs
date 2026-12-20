@@ -356,6 +356,8 @@ pub(super) async fn handle_status_diagnose(
         false,
         cfg.valve.guest_access,
     );
+    let registry_loaded = owner.registry_view().is_some();
+    let model_configured = registry_loaded && !cfg.model.model.trim().is_empty();
     let role_names: Vec<String> = cfg
         .rbac
         .as_ref()
@@ -402,6 +404,13 @@ pub(super) async fn handle_status_diagnose(
         },
         "model": {
             "alias": cfg.model.model,
+            "registry_loaded": registry_loaded,
+            "configured": model_configured,
+            "message": if model_configured {
+                Value::Null
+            } else {
+                json!("No model configured yet. Add a provider and model in Settings -> AI Providers or models.toml.")
+            },
         },
     }))
 }

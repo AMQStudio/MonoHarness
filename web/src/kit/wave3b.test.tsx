@@ -90,6 +90,44 @@ describe("AuthGate register → login flow", () => {
     fireEvent.click(screen.getByTestId("auth-submit"));
     await waitFor(() => expect(useStore.getState().auth?.authenticated).toBe(true));
   });
+
+  it("maps server error codes to distinct localized messages (en + id)", async () => {
+    const prevRegister = useStore.getState().register;
+    const prevLogin = useStore.getState().login;
+    const prevLocale = useStore.getState().resolvedLocale;
+    try {
+      useStore.setState({
+        auth: { registered: false, authenticated: false },
+        resolvedLocale: "en",
+        register: async () => {
+          useStore.setState({ authError: "boot_link_required" });
+          return false;
+        },
+      });
+      renderWithStore(<AuthGate />);
+      fireEvent.change(screen.getByTestId("auth-username"), { target: { value: "owner" } });
+      fireEvent.change(screen.getByTestId("auth-password"), { target: { value: "password123" } });
+      fireEvent.change(screen.getByTestId("auth-confirm"), { target: { value: "password123" } });
+      fireEvent.click(screen.getByTestId("auth-submit"));
+      const enAlert = await screen.findByRole("alert");
+      expect(enAlert).toHaveTextContent(/link printed in the terminal/i);
+      expect(enAlert).not.toHaveTextContent(/Invalid username or password/i);
+
+      useStore.setState({
+        resolvedLocale: "id",
+        auth: { registered: true, authenticated: false },
+        login: async () => {
+          useStore.setState({ authError: "rate_limited" });
+          return false;
+        },
+      });
+      await waitFor(() => expect(screen.getByRole("heading", { name: /^Masuk$/i })).toBeInTheDocument());
+      fireEvent.click(screen.getByTestId("auth-submit"));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/Terlalu banyak percobaan/i);
+    } finally {
+      useStore.setState({ register: prevRegister, login: prevLogin, resolvedLocale: prevLocale, authError: null });
+    }
+  });
 });
 
 describe("OrderedTurnThought", () => {

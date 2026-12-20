@@ -968,7 +968,7 @@ impl GatewayOwner {
             .map_err(|e| AdminError::server(format!("failed to load secrets: {e}")))
     }
 
-    fn registry_view(&self) -> Option<Registry> {
+    pub fn registry_view(&self) -> Option<Registry> {
         crate::model_registry::read_registry(
             &self.config.lock_unpoisoned("owner config lock").registry,
         )

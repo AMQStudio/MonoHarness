@@ -149,12 +149,12 @@ export const api = {
   async register(username: string, password: string): Promise<AuthResult> {
     if (isMockApi()) return mockRegisterAuth(username, password);
     const r = rec(await request<Raw>("/api/auth/register", post({ username, password })));
-    return { ok: Boolean(r.ok ?? true), username: r.username ? str(r.username) : username, needs_setup: r.needs_setup == null ? undefined : Boolean(r.needs_setup), message: r.message ? str(r.message) : undefined };
+    return { ok: Boolean(r.ok ?? true), username: r.username ? str(r.username) : username, needs_setup: r.needs_setup == null ? undefined : Boolean(r.needs_setup), message: r.message ? str(r.message) : undefined, code: typeof r.code === "string" && r.code ? r.code : undefined };
   },
   async login(username: string, password: string): Promise<AuthResult> {
     if (isMockApi()) return mockLogin(username, password);
     const r = rec(await request<Raw>("/api/auth/login", post({ username, password })));
-    return { ok: Boolean(r.ok ?? true), username: r.username ? str(r.username) : username, needs_setup: r.needs_setup == null ? undefined : Boolean(r.needs_setup), message: r.message ? str(r.message) : undefined };
+    return { ok: Boolean(r.ok ?? true), username: r.username ? str(r.username) : username, needs_setup: r.needs_setup == null ? undefined : Boolean(r.needs_setup), message: r.message ? str(r.message) : undefined, code: typeof r.code === "string" && r.code ? r.code : undefined };
   },
   async logout(): Promise<void> {
     if (isMockApi()) { mockLogout(); return; }

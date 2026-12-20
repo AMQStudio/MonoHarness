@@ -7,18 +7,18 @@ Konvensi verifikasi:
 
 ## 1. WebUI
 
-- [ ] 1.1 Deteksi WebUI saat runtime + halaman perbaikan. Verifikasi: `cargo test -p monoharness-web webui_dir_detection`.
-- [ ] 1.2 Peringatan build release + `install.sh`/`install.ps1` membangun web + cek CI rilis tanpa placeholder. Verifikasi: job Install & CLI E2E.
+- [x] 1.1 Deteksi WebUI saat runtime + halaman perbaikan. Verifikasi: `cargo test -p monoharness-web webui_dir_detection`.
+- [x] 1.2 Peringatan build release + `install.sh`/`install.ps1` membangun web + cek CI rilis tanpa placeholder. Verifikasi: job Install & CLI E2E.
 
 ## 2. First run
 
-- [ ] 2.1 Tulis `models.toml` awal + `[registry] path` bila belum ada; tidak menimpa. Verifikasi: `cargo test -p monoharness-cli first_run_writes_registry_once`.
-- [ ] 2.2 Body bawaan tanpa registry tidak crash. Verifikasi: `cargo test -p monoharness-gateway builtin_bodies_without_registry`.
+- [x] 2.1 Tulis `models.toml` awal + `[registry] path` bila belum ada; tidak menimpa. Verifikasi: `cargo test -p monoharness-cli first_run_writes_registry_once`.
+- [x] 2.2 Body bawaan tanpa registry tidak crash. Verifikasi: `cargo test -p monoharness-gateway builtin_bodies_without_registry`.
 
 ## 3. Auth
 
-- [ ] 3.1 AuthGate memetakan kode error (`boot_link_required`, kredensial salah) ke pesan berbeda. Verifikasi: vitest + E2E.
+- [x] 3.1 AuthGate memetakan kode error (`boot_link_required`, kredensial salah) ke pesan berbeda. Verifikasi: vitest + E2E.
 
 ## 4. Dokumen
 
-- [ ] 4.1 README, `docs/`, MonoDocs EN/ID instalasi, `llms.txt`; CHANGELOG rc.2.
+- [ ] 4.1 README, `docs/`, MonoDocs EN/ID instalasi, `llms.txt`; CHANGELOG rc.2. (In-repo README, `docs/install.md`, `docs/README.md`, and `CHANGELOG.md` updated; MonoDocs lives in another repo and was not edited.)

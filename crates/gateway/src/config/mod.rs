@@ -1119,6 +1119,18 @@ pub fn extract_cli_config_arg<'a>(
     Ok(None)
 }
 
+/// Initial empty `models.toml` written on first run when no registry file exists yet.
+pub const DEFAULT_MODELS_TOML: &str = "\
+# MonoHarness model registry (models.toml)
+# Add providers and model aliases here or from Settings -> AI Providers in the WebUI.
+# API keys belong in secrets.toml ([providers.<id>] api_key) or environment variables.
+schema = 1
+
+[providers]
+
+[models]
+";
+
 /// Renders a clean default `monoharness.toml` (`version = 1`) using `toml_edit` with zero secrets.
 #[must_use]
 pub fn default_config_document(cfg: &GatewayConfig) -> DocumentMut {
@@ -1145,6 +1157,12 @@ pub fn default_config_document(cfg: &GatewayConfig) -> DocumentMut {
     runtime["burst_debounce_ms"] = value(cfg.runtime.burst_debounce_ms as i64);
     runtime["burst_max_wait_ms"] = value(cfg.runtime.burst_max_wait_ms as i64);
     doc["runtime"] = Item::Table(runtime);
+
+    if let Some(reg_path) = &cfg.registry.path {
+        let mut registry = Table::new();
+        registry["path"] = value(reg_path.display().to_string());
+        doc["registry"] = Item::Table(registry);
+    }
 
     let mut model = Table::new();
     if !cfg.model.model.is_empty() {
@@ -1222,8 +1240,28 @@ where
     let config = if paths.config_path.exists() {
         load_config_file(&paths.config_path, &paths.secrets_path)?
     } else {
-        let default_cfg = GatewayConfig::default();
+        let mut default_cfg = GatewayConfig::default();
+        let config_dir = paths
+            .config_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let models_path = config_dir.join("models.toml");
+        if !models_path.exists() {
+            if let Some(parent) = models_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent).map_err(|e| ConfigError::Io {
+                    path: parent.display().to_string(),
+                    detail: e.to_string(),
+                })?;
+            }
+            std::fs::write(&models_path, DEFAULT_MODELS_TOML).map_err(|e| ConfigError::Io {
+                path: models_path.display().to_string(),
+                detail: e.to_string(),
+            })?;
+        }
+        default_cfg.registry.path = Some(PathBuf::from("models.toml"));
         write_default_config(&paths.config_path, &default_cfg)?;
+        default_cfg.registry.path = Some(models_path);
         created_default = true;
         default_cfg
     };

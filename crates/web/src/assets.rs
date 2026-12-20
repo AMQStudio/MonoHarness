@@ -1,7 +1,9 @@
 //! WebUI SPA asset discovery and serving: checks `MONOHARNESS_WEB_DIR`, then
-//! `<exe_dir>/web`, then embedded assets from `../../web/dist` (seeded by
+//! the build checkout's `web/dist` (when the embedded bundle is a placeholder),
+//! then `<exe_dir>/web`, then embedded assets from `../../web/dist` (seeded by
 //! `build.rs` when the frontend has not been built). Includes CSRF meta
-//! injection, SPA fallback, and an optional Vite dev proxy.
+//! injection, SPA fallback, a fix-it page when only the placeholder exists, and
+//! an optional Vite dev proxy.
 
 use std::path::{Path, PathBuf};
 
@@ -57,33 +59,61 @@ impl WebAssetSource {
     }
 }
 
+fn is_real_spa_dir(dir: &Path) -> bool {
+    let index = dir.join("index.html");
+    index.is_file() && std::fs::read(&index).is_ok_and(|bytes| !is_placeholder_html(&bytes))
+}
+
 /// Resolves WebUI assets in priority order:
 /// 1. `MONOHARNESS_WEB_DIR` (when set and containing `index.html`),
-/// 2. `<exe_dir>/web` next to the binary (when containing `index.html`),
-/// 3. the embedded `rust-embed` bundle.
+/// 2. `checkout_dist` (when provided and containing a non-placeholder `index.html`),
+/// 3. `<exe_dir>/web` next to the binary (when containing a non-placeholder `index.html`),
+/// 4. the embedded `rust-embed` bundle.
 #[must_use]
-pub fn resolve_asset_source(env_dir: Option<&Path>, exe_dir: Option<&Path>) -> WebAssetSource {
+pub fn resolve_asset_source_with_checkout(
+    env_dir: Option<&Path>,
+    checkout_dist: Option<&Path>,
+    exe_dir: Option<&Path>,
+) -> WebAssetSource {
     if let Some(dir) =
         env_dir.filter(|d| !d.as_os_str().is_empty() && d.join("index.html").is_file())
     {
         return WebAssetSource::Dir(dir.to_path_buf());
     }
+    if let Some(dist) = checkout_dist.filter(|d| is_real_spa_dir(d)) {
+        return WebAssetSource::Dir(dist.to_path_buf());
+    }
     if let Some(exe_web) = exe_dir.map(|d| d.join("web"))
-        && exe_web.join("index.html").is_file()
+        && is_real_spa_dir(&exe_web)
     {
         return WebAssetSource::Dir(exe_web);
     }
     WebAssetSource::Embedded
 }
 
+/// Resolves WebUI assets in priority order:
+/// 1. `MONOHARNESS_WEB_DIR` (when set and containing `index.html`),
+/// 2. `<exe_dir>/web` next to the binary (when containing a non-placeholder `index.html`),
+/// 3. the embedded `rust-embed` bundle.
+#[must_use]
+pub fn resolve_asset_source(env_dir: Option<&Path>, exe_dir: Option<&Path>) -> WebAssetSource {
+    resolve_asset_source_with_checkout(env_dir, None, exe_dir)
+}
+
 /// Discovers WebUI assets from the current process environment and executable location.
 #[must_use]
 pub fn discover_asset_source() -> WebAssetSource {
     let env_dir = std::env::var_os(WEB_DIR_ENV).map(PathBuf::from);
+    let checkout_dist = embedded_is_placeholder()
+        .then(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../web/dist"));
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf));
-    resolve_asset_source(env_dir.as_deref(), exe_dir.as_deref())
+    resolve_asset_source_with_checkout(
+        env_dir.as_deref(),
+        checkout_dist.as_deref(),
+        exe_dir.as_deref(),
+    )
 }
 
 /// Returns `true` when `html` is the `build.rs` placeholder page rather than a built SPA.
@@ -111,9 +141,34 @@ fn read_dir_asset(root: &Path, rel_path: &str) -> Option<Bytes> {
     std::fs::read(canonical).ok().map(Bytes::from)
 }
 
-/// Clean fallback served when `web/dist` held no usable `index.html`.
-pub const FALLBACK_HTML: &str = "<!doctype html><html><head><title>MonoHarness</title></head>\
-<body id=\"root\">MonoHarness WebUI needs a frontend build (cd web && npm run build).</body></html>";
+/// Actionable fallback page served when no built WebUI SPA is found on disk or
+/// embedded in the binary.
+pub const FALLBACK_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MonoHarness — WebUI not built</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 640px; margin: 4rem auto; padding: 0 1.25rem; line-height: 1.55; color: #1f2328; background: #fff; }
+    code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
+    pre { background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; padding: 0.75rem 1rem; overflow-x: auto; }
+    @media (prefers-color-scheme: dark) {
+      body { color: #e6edf3; background: #0d1117; }
+      pre { background: #161b22; border-color: #30363d; }
+    }
+  </style>
+</head>
+<body id="root">
+  <h1>MonoHarness WebUI is not built</h1>
+  <p>This binary does not contain a built WebUI bundle, and no SPA was found in <code>MONOHARNESS_WEB_DIR</code>, the checkout's <code>web/dist</code>, or a <code>web</code> folder next to the binary.</p>
+  <p>To fix this, build the frontend and restart MonoHarness:</p>
+  <pre>cd web &amp;&amp; npm ci &amp;&amp; npm run build</pre>
+  <p>Or point MonoHarness to an existing built bundle:</p>
+  <pre>MONOHARNESS_WEB_DIR=/path/to/web/dist monoharness web</pre>
+</body>
+</html>
+"#;
 
 /// Injects `<meta name="mono-csrf" ...>` before `</head>` (first occurrence).
 #[must_use]
@@ -129,6 +184,7 @@ fn index_bytes(state: &AppState, headers: &HeaderMap) -> (Bytes, String) {
     let raw = state
         .web_assets
         .get("index.html")
+        .filter(|b| !is_placeholder_html(b))
         .unwrap_or_else(|| Bytes::from_static(FALLBACK_HTML.as_bytes()));
     let authenticated = session_cookie(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()))
         .is_some_and(|v| ct_eq(v, state.auth.session_id()));
@@ -295,6 +351,53 @@ mod tests {
             WebAssetSource::Embedded
         );
         assert_eq!(resolve_asset_source(None, None), WebAssetSource::Embedded);
+    }
+
+    #[test]
+    fn webui_dir_detection() {
+        let root = tempfile::tempdir().unwrap();
+        let env_dir = root.path().join("env_web");
+        let checkout_dist = root.path().join("checkout_dist");
+        let exe_dir = root.path().join("bin");
+        let exe_web = exe_dir.join("web");
+        std::fs::create_dir_all(&env_dir).unwrap();
+        std::fs::create_dir_all(&checkout_dist).unwrap();
+        std::fs::create_dir_all(&exe_web).unwrap();
+
+        let placeholder = b"<!doctype html><html><body id=\"root\">MonoHarness WebUI (placeholder: run npm run build in web/)</body></html>";
+        std::fs::write(env_dir.join("index.html"), "<html>env</html>").unwrap();
+        std::fs::write(checkout_dist.join("index.html"), "<html>checkout</html>").unwrap();
+        std::fs::write(exe_web.join("index.html"), "<html>exe</html>").unwrap();
+
+        // 1. MONOHARNESS_WEB_DIR wins over checkout_dist and <exe_dir>/web.
+        let src = resolve_asset_source_with_checkout(
+            Some(&env_dir),
+            Some(&checkout_dist),
+            Some(&exe_dir),
+        );
+        assert_eq!(src, WebAssetSource::Dir(env_dir));
+
+        // 2. checkout web/dist wins over <exe_dir>/web when env is absent.
+        let src = resolve_asset_source_with_checkout(None, Some(&checkout_dist), Some(&exe_dir));
+        assert_eq!(src, WebAssetSource::Dir(checkout_dist.clone()));
+        assert_eq!(
+            src.get("index.html").unwrap().as_ref(),
+            b"<html>checkout</html>"
+        );
+
+        // 3. A placeholder checkout_dist is skipped in favor of a real <exe_dir>/web.
+        std::fs::write(checkout_dist.join("index.html"), placeholder).unwrap();
+        let src = resolve_asset_source_with_checkout(None, Some(&checkout_dist), Some(&exe_dir));
+        assert_eq!(src, WebAssetSource::Dir(exe_web.clone()));
+
+        // 4. A placeholder <exe_dir>/web falls back to Embedded.
+        std::fs::write(exe_web.join("index.html"), placeholder).unwrap();
+        let src = resolve_asset_source_with_checkout(None, Some(&checkout_dist), Some(&exe_dir));
+        assert_eq!(src, WebAssetSource::Embedded);
+
+        // 5. Fallback fix-it page explains how to build or override WebUI.
+        assert!(FALLBACK_HTML.contains("cd web &amp;&amp; npm ci &amp;&amp; npm run build"));
+        assert!(FALLBACK_HTML.contains(WEB_DIR_ENV));
     }
 
     #[test]
