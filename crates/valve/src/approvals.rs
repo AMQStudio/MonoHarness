@@ -869,10 +869,6 @@ pub struct HoldRequestContext {
 /// Stateful, deterministic `PendingApproval` + partitioned sliding-cap manager (`max_retry_on_held = 0`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ApprovalManager {
-    pending: BTreeMap<ActionId, PendingApproval>,
-    pending_actions: BTreeMap<ActionId, Action>,
-    pending_taints: BTreeMap<ActionId, Taint>,
-    pending_embodied: BTreeMap<ActionId, bool>,
     grants: BTreeMap<HAct, ApprovalGrant>,
     consumed_grants: BTreeSet<HAct>,
     denied_actions: BTreeSet<ActionId>,
@@ -899,6 +895,11 @@ impl Default for ApprovalManager {
     }
 }
 
+fn is_embodied_cap(cap: &str) -> bool {
+    let lower = cap.to_ascii_lowercase();
+    lower.contains("actuator") || lower.contains("ros2")
+}
+
 impl ApprovalManager {
     /// Creates an empty [`ApprovalManager`] using the deterministic test attestation key.
     #[must_use]
@@ -910,10 +911,6 @@ impl ApprovalManager {
     #[must_use]
     pub fn with_attestation_key(attestation_key: [u8; 32]) -> Self {
         Self {
-            pending: BTreeMap::new(),
-            pending_actions: BTreeMap::new(),
-            pending_taints: BTreeMap::new(),
-            pending_embodied: BTreeMap::new(),
             grants: BTreeMap::new(),
             consumed_grants: BTreeSet::new(),
             denied_actions: BTreeSet::new(),
@@ -957,44 +954,7 @@ impl ApprovalManager {
 
     /// Registers an owner [`ApprovalGrant`] bound to `action_id`, `H_act`, and `state_epoch`.
     pub fn register_grant(&mut self, grant: ApprovalGrant) {
-        self.pending.retain(|_, p| p.h_act != grant.h_act);
         self.grants.insert(grant.h_act.clone(), grant);
-    }
-
-    /// Records the full [`Action`] associated with a currently held `PendingApproval`.
-    pub fn remember_held_action(&mut self, action: Action, taint: Taint, is_embodied: bool) {
-        self.pending_taints.insert(action.action_id.clone(), taint);
-        self.pending_embodied
-            .insert(action.action_id.clone(), is_embodied);
-        self.pending_actions
-            .insert(action.action_id.clone(), action);
-    }
-
-    /// Returns currently active `PendingApproval` items.
-    #[must_use]
-    pub fn pending(&self) -> &BTreeMap<ActionId, PendingApproval> {
-        &self.pending
-    }
-
-    /// Returns the reconstructed [`Action`] for a held `action_id`, if recorded.
-    #[must_use]
-    pub fn pending_action(&self, action_id: &ActionId) -> Option<&Action> {
-        self.pending_actions.get(action_id)
-    }
-
-    /// Returns the recorded [`Taint`] for a held `action_id`.
-    #[must_use]
-    pub fn pending_taint(&self, action_id: &ActionId) -> Option<Taint> {
-        self.pending_taints.get(action_id).copied()
-    }
-
-    /// Returns whether a held `action_id` was marked embodied (`30 s` TTL vs `900 s` chat TTL).
-    #[must_use]
-    pub fn pending_is_embodied(&self, action_id: &ActionId) -> bool {
-        self.pending_embodied
-            .get(action_id)
-            .copied()
-            .unwrap_or(false)
     }
 
     /// Returns all currently active unconsumed [`ApprovalGrant`]s.
@@ -1080,9 +1040,8 @@ impl ApprovalManager {
         self.spoof_rejections_total = self.spoof_rejections_total.saturating_add(1);
     }
 
-    /// Prunes expired pending entries and old hourly prompt timestamps at `t_now`.
+    /// Prunes expired hourly prompt timestamps at `t_now`.
     pub fn prune_at(&mut self, t_now: Time) {
-        self.pending.retain(|_, p| t_now <= p.expires_at_ms);
         let one_hour_ago = Time::from_millis(t_now.as_millis().saturating_sub(3_600_000));
         self.prompt_timestamps_ms.retain(|&ts| ts >= one_hour_ago);
         self.trusted_prompt_timestamps_ms
@@ -1091,13 +1050,23 @@ impl ApprovalManager {
             .retain(|&ts| ts >= one_hour_ago);
     }
 
-    /// Reconstructs `ApprovalManager` state deterministically from append-only [`EventRecord`]s,
-    /// returning the projected `state_epoch` (`0` before any `HardForget`).
+    /// Reconstructs `ApprovalManager` grant and anti-flood state deterministically from append-only
+    /// [`EventRecord`]s, returning the projected `state_epoch` (`0` before any `HardForget`).
     pub fn replay_from_events(
         &mut self,
         events: &[EventRecord],
         owner_actor_id: Option<&ActorId>,
         config: &ValveConfig,
+    ) -> u64 {
+        self.replay_with_projection(events, owner_actor_id, config, None)
+    }
+
+    pub(crate) fn replay_with_projection(
+        &mut self,
+        events: &[EventRecord],
+        owner_actor_id: Option<&ActorId>,
+        config: &ValveConfig,
+        mut open_out: Option<&mut BTreeMap<ActionId, ProjectedPendingApproval>>,
     ) -> u64 {
         let key = self.attestation_key;
         let min_trusted = self.min_trusted_slots_per_hour;
@@ -1107,6 +1076,7 @@ impl ApprovalManager {
 
         let mut recorded_actions: BTreeMap<ActionId, (Action, Taint)> = BTreeMap::new();
         let mut seen_hold_prompts: BTreeSet<ActionId> = BTreeSet::new();
+        let mut hold_requested_at: BTreeMap<ActionId, Time> = BTreeMap::new();
 
         for ev in events {
             match ev.kind {
@@ -1116,210 +1086,109 @@ impl ApprovalManager {
                     }
                 }
                 EventKind::Action => {
-                    if let Some(EventDetail::Action {
-                        action_id,
-                        capability_id,
-                        h_act,
-                        correlation_id,
-                    }) = &ev.detail
-                    {
-                        let act = Action {
-                            protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
-                            action_id: action_id.clone(),
-                            capability_id: capability_id.clone(),
-                            places: vec![ev.place.clone()],
-                            audience: ev.audience.clone(),
-                            origin_actor: ev.origin_actor.clone(),
-                            taint: ev.taint,
-                            payload: ev.payload.clone(),
-                            correlation_id: correlation_id.clone(),
-                            expected_effect: None,
-                            h_act: h_act.clone(),
-                            timestamp_ms: ev.timestamp_ms,
-                        };
-                        recorded_actions.insert(action_id.clone(), (act, ev.taint));
-                        if let Some(h) = h_act
-                            && self.grants.contains_key(h)
-                        {
-                            self.consume_grant(h);
+                    if let Some(EventDetail::Action { action_id, capability_id, h_act, correlation_id }) = &ev.detail {
+                        if open_out.is_some() {
+                            let act = Action {
+                                protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+                                action_id: action_id.clone(), capability_id: capability_id.clone(),
+                                places: vec![ev.place.clone()], audience: ev.audience.clone(),
+                                origin_actor: ev.origin_actor.clone(), taint: ev.taint,
+                                payload: ev.payload.clone(), correlation_id: correlation_id.clone(),
+                                expected_effect: None, h_act: h_act.clone(), timestamp_ms: ev.timestamp_ms,
+                            };
+                            recorded_actions.insert(action_id.clone(), (act, ev.taint));
                         }
+                        if let Some(h) = h_act && self.grants.contains_key(h) { self.consume_grant(h); }
                     }
                 }
                 EventKind::DoorVerdict => {
-                    if let Ok(log_rec) =
-                        serde_json::from_slice::<ApprovalLogRecord>(ev.payload.as_bytes())
-                    {
+                    if let Ok(log_rec) = serde_json::from_slice::<ApprovalLogRecord>(ev.payload.as_bytes()) {
                         match log_rec {
-                            ApprovalLogRecord::Held {
-                                pending,
-                                taint,
-                                is_embodied,
-                                action,
-                            } => {
+                            ApprovalLogRecord::Held { pending, taint, is_embodied, action } => {
                                 let aid = pending.action_id.clone();
-                                if let Some(act) = action {
-                                    self.pending_actions.insert(aid.clone(), act);
-                                }
-                                self.pending_taints.insert(aid.clone(), taint);
-                                self.pending_embodied.insert(aid.clone(), is_embodied);
-                                self.dedup_last_prompt_ms
-                                    .insert(pending.h_act.clone(), pending.requested_at_ms);
+                                hold_requested_at.insert(aid.clone(), pending.requested_at_ms);
+                                self.dedup_last_prompt_ms.insert(pending.h_act.clone(), pending.requested_at_ms);
                                 if seen_hold_prompts.insert(aid.clone()) {
-                                    self.record_prompt_timestamp(
-                                        pending.requested_at_ms,
-                                        taint == Taint::Trusted
-                                            && owner_actor_id
-                                                .is_some_and(|o| &ev.origin_actor.0 == o),
-                                    );
+                                    let trusted = taint == Taint::Trusted && owner_actor_id.is_some_and(|o| &ev.origin_actor.0 == o);
+                                    self.record_prompt_timestamp(pending.requested_at_ms, trusted);
                                 }
-                                self.pending.insert(aid, pending);
+                                if let Some(open) = open_out.as_deref_mut() {
+                                    open.insert(aid, ProjectedPendingApproval { pending, action, taint, is_embodied });
+                                }
                             }
                             ApprovalLogRecord::Resolved {
-                                action_id,
-                                h_act,
-                                state_epoch,
-                                approved,
-                                resolver,
-                                resolved_at_ms,
-                                expires_at_ms,
-                                is_embodied,
-                                out_of_band_channel,
-                                signature,
+                                action_id, h_act, state_epoch, approved, resolver, resolved_at_ms,
+                                expires_at_ms, is_embodied, out_of_band_channel, signature,
                             } => {
-                                if let Some(pending) = self.pending.get(&action_id) {
-                                    let latency =
-                                        resolved_at_ms.saturating_sub_ms(pending.requested_at_ms);
-                                    self.record_resolution_latency(latency);
+                                if let Some(req_at) = hold_requested_at.remove(&action_id) {
+                                    self.record_resolution_latency(resolved_at_ms.saturating_sub_ms(req_at));
                                 }
-                                self.pending.remove(&action_id);
+                                if let Some(open) = open_out.as_deref_mut() { open.remove(&action_id); }
                                 if approved
                                     && out_of_band_channel
                                     && owner_actor_id.is_some_and(|o| &resolver == o)
-                                    && verify_approval_signature(
-                                        &self.attestation_key,
-                                        &action_id,
-                                        &h_act,
-                                        state_epoch,
-                                        true,
-                                        resolved_at_ms,
-                                        &signature,
-                                    )
+                                    && verify_approval_signature(&self.attestation_key, &action_id, &h_act, state_epoch, true, resolved_at_ms, &signature)
                                     && !self.consumed_grants.contains(&h_act)
                                 {
-                                    self.grants.insert(
-                                        h_act.clone(),
-                                        ApprovalGrant {
-                                            action_id,
-                                            h_act,
-                                            state_epoch,
-                                            granted_at_ms: resolved_at_ms,
-                                            expires_at_ms,
-                                            signer: resolver,
-                                            signature,
-                                            is_embodied,
-                                            out_of_band_channel: true,
-                                        },
-                                    );
+                                    self.grants.insert(h_act.clone(), ApprovalGrant {
+                                        action_id, h_act, state_epoch, granted_at_ms: resolved_at_ms,
+                                        expires_at_ms, signer: resolver, signature, is_embodied, out_of_band_channel: true,
+                                    });
                                 } else if !approved {
                                     self.denied_actions.insert(action_id);
                                 }
                             }
-                            ApprovalLogRecord::GrantConsumed { h_act } => {
-                                self.consume_grant(&h_act);
-                            }
+                            ApprovalLogRecord::GrantConsumed { h_act } => self.consume_grant(&h_act),
                         }
                     }
                 }
                 EventKind::Receipt => {
-                    if let Some(EventDetail::Receipt {
-                        action_id,
-                        capability_id,
-                        outcome,
-                        h_act,
-                        ..
-                    }) = &ev.detail
-                    {
+                    if let Some(EventDetail::Receipt { action_id, capability_id, outcome, h_act, .. }) = &ev.detail {
                         if *outcome == ReceiptOutcome::Held {
-                            let (act_opt, taint) = recorded_actions
-                                .get(action_id)
-                                .map(|(a, t)| (Some(a.clone()), *t))
-                                .unwrap_or((None, ev.taint));
-                            let is_embodied = {
-                                let lower = capability_id.as_str().to_ascii_lowercase();
-                                lower.contains("actuator") || lower.contains("ros2")
-                            };
-                            let ttl_s = if is_embodied {
-                                config.approval_ttl_embodied_s
-                            } else {
-                                config.approval_ttl_chat_s
-                            };
+                            let (act_opt, taint) = recorded_actions.get(action_id).map(|(a, t)| (Some(a.clone()), *t)).unwrap_or((None, ev.taint));
                             let computed_h = h_act.clone().unwrap_or_else(|| match &act_opt {
                                 Some(act) => compute_h_act(act, self.state_epoch),
                                 None => HAct::new(format!("blake3:held-{}", action_id.as_str())),
                             });
-                            if !self.pending.contains_key(action_id)
+                            if let Some(open) = open_out.as_deref_mut()
+                                && !open.contains_key(action_id)
                                 && !self.denied_actions.contains(action_id)
                                 && !self.grants.contains_key(&computed_h)
                                 && !self.consumed_grants.contains(&computed_h)
                             {
-                                let places = act_opt
-                                    .as_ref()
-                                    .map(|a| a.places.clone())
-                                    .unwrap_or_else(|| vec![ev.place.clone()]);
+                                let is_embodied = is_embodied_cap(capability_id.as_str());
+                                let ttl_s = if is_embodied { config.approval_ttl_embodied_s } else { config.approval_ttl_chat_s };
+                                let places = act_opt.as_ref().map(|a| a.places.clone()).unwrap_or_else(|| vec![ev.place.clone()]);
                                 let pending = PendingApproval {
-                                    action_id: action_id.clone(),
-                                    capability_id: capability_id.clone(),
-                                    h_act: computed_h.clone(),
-                                    state_epoch: self.state_epoch,
-                                    requested_at_ms: ev.timestamp_ms,
-                                    expires_at_ms: ev
-                                        .timestamp_ms
-                                        .saturating_add_ms(ttl_s.saturating_mul(1000)),
-                                    places,
-                                    reason: Some(
-                                        ValveReasonTag::PendingApproval.as_str().to_owned(),
-                                    ),
+                                    action_id: action_id.clone(), capability_id: capability_id.clone(), h_act: computed_h.clone(),
+                                    state_epoch: self.state_epoch, requested_at_ms: ev.timestamp_ms,
+                                    expires_at_ms: ev.timestamp_ms.saturating_add_ms(ttl_s.saturating_mul(1000)),
+                                    places, reason: Some(ValveReasonTag::PendingApproval.as_str().to_owned()),
                                 };
-                                self.pending.insert(action_id.clone(), pending);
-                                self.pending_taints.insert(action_id.clone(), taint);
-                                self.pending_embodied.insert(action_id.clone(), is_embodied);
-                                if let Some(act) = act_opt {
-                                    self.pending_actions.insert(action_id.clone(), act);
-                                }
+                                open.insert(action_id.clone(), ProjectedPendingApproval { pending, action: act_opt, taint, is_embodied });
                             }
-                            self.dedup_last_prompt_ms
-                                .insert(computed_h, ev.timestamp_ms);
+                            hold_requested_at.entry(action_id.clone()).or_insert(ev.timestamp_ms);
+                            self.dedup_last_prompt_ms.insert(computed_h, ev.timestamp_ms);
                             if seen_hold_prompts.insert(action_id.clone()) {
-                                let is_trusted_owner = taint == Taint::Trusted
-                                    && owner_actor_id.is_some_and(|o| &ev.origin_actor.0 == o);
-                                self.record_prompt_timestamp(ev.timestamp_ms, is_trusted_owner);
+                                let trusted = taint == Taint::Trusted && owner_actor_id.is_some_and(|o| &ev.origin_actor.0 == o);
+                                self.record_prompt_timestamp(ev.timestamp_ms, trusted);
                             }
                         } else {
-                            self.pending.remove(action_id);
-                            self.pending_actions.remove(action_id);
-                            if let Some(h) = h_act
-                                && self.grants.contains_key(h)
-                            {
-                                self.consume_grant(h);
-                            }
+                            hold_requested_at.remove(action_id);
+                            if let Some(open) = open_out.as_deref_mut() { open.remove(action_id); }
+                            if let Some(h) = h_act && self.grants.contains_key(h) { self.consume_grant(h); }
                         }
                     }
                 }
                 EventKind::ExpectationChanged => {
-                    if let Some(EventDetail::ExpectationTransition {
-                        action_id: Some(aid),
-                        to_state,
-                        ..
-                    }) = &ev.detail
-                        && matches!(
-                            to_state,
-                            monoharness_core::ExpectationLifecycleState::Approved
-                                | monoharness_core::ExpectationLifecycleState::Rejected
-                                | monoharness_core::ExpectationLifecycleState::Cancelled
-                                | monoharness_core::ExpectationLifecycleState::Expired
-                        )
+                    if let Some(EventDetail::ExpectationTransition { action_id: Some(aid), to_state, .. }) = &ev.detail
+                        && matches!(to_state, monoharness_core::ExpectationLifecycleState::Approved
+                            | monoharness_core::ExpectationLifecycleState::Rejected
+                            | monoharness_core::ExpectationLifecycleState::Cancelled
+                            | monoharness_core::ExpectationLifecycleState::Expired)
                     {
-                        self.pending.remove(aid);
+                        hold_requested_at.remove(aid);
+                        if let Some(open) = open_out.as_deref_mut() { open.remove(aid); }
                     }
                 }
                 _ => {}
@@ -1349,9 +1218,13 @@ impl ApprovalManager {
 
     /// Validates and resolves a held `PendingApproval` via an attested out-of-band owner channel
     /// (`I-HITL`), failing closed on any in-band, unsigned, forged, mismatched, or expired request.
+    ///
+    /// The caller supplies the single authoritative `pending` record (from `ExpectationBook` or
+    /// event replay); `ApprovalManager` does not maintain a duplicate pending map.
     #[allow(clippy::too_many_arguments)]
     pub fn resolve_out_of_band(
         &mut self,
+        pending: Option<&PendingApproval>,
         action_id: &ActionId,
         h_act: &HAct,
         state_epoch: u64,
@@ -1392,7 +1265,7 @@ impl ApprovalManager {
             return Err(ApprovalResolveError::MissingOrInvalidSignature);
         }
 
-        let Some(pending) = self.pending.get(action_id).cloned() else {
+        let Some(pending) = pending.cloned() else {
             return Err(ApprovalResolveError::NoPendingApproval);
         };
         if &pending.h_act != h_act {
@@ -1402,7 +1275,6 @@ impl ApprovalManager {
             return Err(ApprovalResolveError::EpochMismatch);
         }
         if resolved_at_ms > pending.expires_at_ms {
-            self.pending.remove(action_id);
             return Err(ApprovalResolveError::Expired);
         }
 
@@ -1410,16 +1282,10 @@ impl ApprovalManager {
         let rubber_stamped = latency_ms < RUBBER_STAMP_LATENCY_MS;
         self.record_resolution_latency(latency_ms);
 
-        self.pending.remove(action_id);
-        let is_embodied = self
-            .pending_embodied
-            .get(action_id)
-            .copied()
-            .unwrap_or_else(|| {
-                let lower = pending.capability_id.as_str().to_ascii_lowercase();
-                lower.contains("actuator") || lower.contains("ros2")
-            });
-        let action = self.pending_actions.get(action_id).cloned();
+        let is_embodied = {
+            let lower = pending.capability_id.as_str().to_ascii_lowercase();
+            lower.contains("actuator") || lower.contains("ros2")
+        };
 
         let ttl_s = if is_embodied {
             config.approval_ttl_embodied_s
@@ -1444,7 +1310,6 @@ impl ApprovalManager {
             Some(g)
         } else {
             self.denied_actions.insert(action_id.clone());
-            self.pending_actions.remove(action_id);
             None
         };
 
@@ -1465,7 +1330,7 @@ impl ApprovalManager {
             pending,
             grant,
             log_record,
-            action,
+            action: None,
             latency_ms,
             rubber_stamped,
         })
@@ -1483,6 +1348,7 @@ impl ApprovalManager {
         &mut self,
         action: &Action,
         computed_h_act: &HAct,
+        pending_for_action: Option<&PendingApproval>,
         owner_actor_id: Option<&ActorId>,
         state_epoch: u64,
         t_now: Time,
@@ -1507,7 +1373,7 @@ impl ApprovalManager {
             }
             // If this exact action is currently held in PendingApproval at the same epoch/TTL
             // without a grant yet, treat as a duplicate retry of a held item (`max_retry_on_held = 0`).
-            if let Some(pending) = self.pending.get(&action.action_id)
+            if let Some(pending) = pending_for_action
                 && &pending.h_act == computed_h_act
                 && pending.state_epoch == state_epoch
                 && t_now <= pending.expires_at_ms
@@ -1537,33 +1403,37 @@ impl ApprovalManager {
 
     /// Consumes a verified grant upon dispatch so it cannot be replayed across turns.
     pub fn consume_grant(&mut self, h_act: &HAct) {
-        if let Some(grant) = self.grants.remove(h_act) {
-            self.pending_actions.remove(&grant.action_id);
-        }
+        self.grants.remove(h_act);
         self.consumed_grants.insert(h_act.clone());
     }
 
     /// Attempts to hold an unapproved action in `PendingApproval` subject to partitioned sliding caps
     /// (`max_pending_queue`, `max_prompts_per_hour`, `min_trusted_slots_per_hour`,
     /// `max_untrusted_prompts_per_hour`, `dedup_cooldown_s`, `max_retry_on_held = 0`).
+    ///
+    /// Returns the created [`PendingApproval`] when held so the caller records it in the single
+    /// authoritative book (`ExpectationBook` / `ValveSnapshot`) and event log.
     pub fn try_hold(
         &mut self,
         action: &mut Action,
         computed_h_act: HAct,
         ctx: HoldRequestContext,
+        already_held: bool,
+        pending_queue_len: usize,
         config: &ValveConfig,
-    ) -> (DoorDecision, ValveReasonTag) {
+    ) -> (DoorDecision, ValveReasonTag, Option<PendingApproval>) {
         self.prune_at(ctx.t_now);
         self.state_epoch = ctx.state_epoch;
 
         // Zero retry on held items: if already held or within dedup cooldown, settle as refused.
-        if self.pending.contains_key(&action.action_id) {
+        if already_held {
             return (
                 DoorDecision::Refuse {
                     rule: "valve.approval.no_retry_on_held".to_owned(),
                     reason: ValveReasonTag::OversightBudgetExhausted.as_str().to_owned(),
                 },
                 ValveReasonTag::OversightBudgetExhausted,
+                None,
             );
         }
 
@@ -1576,17 +1446,19 @@ impl ApprovalManager {
                         reason: ValveReasonTag::OversightBudgetExhausted.as_str().to_owned(),
                     },
                     ValveReasonTag::OversightBudgetExhausted,
+                    None,
                 );
             }
         }
 
-        if self.pending.len() >= config.max_pending_queue {
+        if pending_queue_len >= config.max_pending_queue {
             return (
                 DoorDecision::Refuse {
                     rule: "valve.approval.max_pending_queue".to_owned(),
                     reason: ValveReasonTag::OversightBudgetExhausted.as_str().to_owned(),
                 },
                 ValveReasonTag::OversightBudgetExhausted,
+                None,
             );
         }
 
@@ -1598,6 +1470,7 @@ impl ApprovalManager {
                     reason: ValveReasonTag::OversightBudgetExhausted.as_str().to_owned(),
                 },
                 ValveReasonTag::OversightBudgetExhausted,
+                None,
             );
         }
 
@@ -1619,6 +1492,7 @@ impl ApprovalManager {
                         reason: ValveReasonTag::OversightBudgetExhausted.as_str().to_owned(),
                     },
                     ValveReasonTag::OversightBudgetExhausted,
+                    None,
                 );
             }
         }
@@ -1651,13 +1525,6 @@ impl ApprovalManager {
         };
 
         action.h_act = Some(computed_h_act.clone());
-        self.pending.insert(action.action_id.clone(), pending);
-        self.pending_actions
-            .insert(action.action_id.clone(), action.clone());
-        self.pending_taints
-            .insert(action.action_id.clone(), action.taint);
-        self.pending_embodied
-            .insert(action.action_id.clone(), ctx.is_embodied);
         self.record_prompt_timestamp(ctx.t_now, ctx.is_trusted_owner_chain);
         self.dedup_last_prompt_ms.insert(computed_h_act, ctx.t_now);
 
@@ -1667,8 +1534,36 @@ impl ApprovalManager {
                 reason: ctx.reason_tag.as_str().to_owned(),
             },
             ctx.reason_tag,
+            Some(pending),
         )
     }
+}
+
+/// Authoritative held approval metadata projected deterministically from append-only events.
+#[derive(Debug, Clone)]
+pub struct ProjectedPendingApproval {
+    pub pending: PendingApproval,
+    pub action: Option<Action>,
+    pub taint: Taint,
+    pub is_embodied: bool,
+}
+
+/// Projects currently open pending approvals directly from append-only [`EventRecord`]s.
+///
+/// Returns `(state_epoch, open_pending_approvals)`. `ApprovalManager` does not maintain a
+/// second pending map; callers (such as `Valve::replay_from_events`, `gateway::governance::approvals`,
+/// and CLI) use this single projection helper.
+#[must_use]
+pub fn project_pending_approvals_from_events(
+    events: &[EventRecord],
+    owner_actor_id: Option<&ActorId>,
+    config: &ValveConfig,
+    mac_key: &[u8; 32],
+) -> (u64, BTreeMap<ActionId, ProjectedPendingApproval>) {
+    let mut manager = ApprovalManager::with_attestation_key(*mac_key);
+    let mut open = BTreeMap::new();
+    let epoch = manager.replay_with_projection(events, owner_actor_id, config, Some(&mut open));
+    (epoch, open)
 }
 
 fn is_grant_valid(

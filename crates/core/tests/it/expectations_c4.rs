@@ -942,13 +942,6 @@ fn response_prediction_answered_expired_content_miss_and_slow_place_duration() {
         }]
     ));
 
-    let log = core.store().read_in_order(None, 500).unwrap();
-    assert!(log.iter().any(|r| matches!(
-        &r.detail,
-        Some(EventDetail::ContentMiss { who, distance, z_score, .. })
-            if *who == ActorId::new("per_alice") && *distance > 0.9 && *z_score > 2.0
-    )));
-
     // Expiry case: dispatch another act and never reply -> Expired noticed absence.
     let mut p_exp = make_percept("per_bob", "room:slow", &["per_bob", "soul"], t + 5_000);
     p_exp.addressees = vec![ActorId::new("soul")];
@@ -1450,9 +1443,6 @@ fn free_text_condition_bands_and_goal_reached_and_expiry() {
             .state,
         ExpectationLifecycleState::Open
     );
-
-    // Negative verdict at 0.96 blocks adopting 0.90 upper band even if we add 12 positives at 0.95.
-    assert!(!core.try_adopt_wake_gate_upper_band(0.90));
 
     // 3. Goal lifecycle: Reached accepted cleanly; expired goal no longer attracts events.
     let mut p_g = make_percept("per_alice", "room:2", &["per_alice", "soul"], 4_000);

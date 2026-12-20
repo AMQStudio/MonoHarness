@@ -106,6 +106,7 @@ pub async fn sessions_list_handler(
     let events = all_events_for_soul(&s.owner, &soul_id)
         .await
         .unwrap_or_default();
+    let schedules = monoharness_gateway::list_schedules(&s.owner, Some(&soul_id)).await;
     let meta = session_meta(&s);
     let mut places: Vec<String> = Vec::new();
     let mut latest_by_place: BTreeMap<String, u64> = BTreeMap::new();
@@ -146,7 +147,6 @@ pub async fn sessions_list_handler(
         push(&mut places, place);
     }
     push(&mut places, &default_place);
-    let schedules = monoharness_gateway::list_persisted_schedules(&s.data_dir, Some(&soul_id));
     let mut sessions: Vec<Value> = places
         .iter()
         .map(|p| {
@@ -210,6 +210,7 @@ pub async fn all_sessions_list_handler(
         let events = all_events_for_soul(&s.owner, &sid)
             .await
             .unwrap_or_default();
+        let schedules = monoharness_gateway::list_schedules(&s.owner, Some(&sid)).await;
         let meta = session_meta(&s);
         let mut latest_by_place: BTreeMap<String, u64> = BTreeMap::new();
         let mut event_places: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -242,7 +243,6 @@ pub async fn all_sessions_list_handler(
             }
             latest_by_place.entry(place.clone()).or_insert(0);
         }
-        let schedules = monoharness_gateway::list_persisted_schedules(&s.data_dir, Some(&sid));
         for (place, ts) in latest_by_place {
             if !meta.is_hidden(&place) && seen_places.insert(place.clone()) {
                 let read_eid = meta.read_event_id(&place);
@@ -281,7 +281,7 @@ pub async fn session_get_handler(State(s): State<AppState>, Path(place): Path<St
         .map(event_timestamp_ms)
         .max()
         .unwrap_or(0);
-    let schedules = monoharness_gateway::list_persisted_schedules(&s.data_dir, Some(&soul_id));
+    let schedules = monoharness_gateway::list_schedules(&s.owner, Some(&soul_id)).await;
     let meta = session_meta(&s);
     if meta.is_hidden(&place) {
         return err_json(StatusCode::NOT_FOUND, "session_not_found");

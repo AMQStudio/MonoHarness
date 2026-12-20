@@ -150,6 +150,7 @@ pub struct ValveDoorController {
     valve: Valve,
     pending_events: Vec<EventRecord>,
     approved_actions: BTreeMap<ActionId, Action>,
+    held_actions: BTreeMap<ActionId, Action>,
     denial_receipts: BTreeMap<ActionId, Receipt>,
     /// `[[person]]` actors last applied to the snapshot, so a removed person stops being known.
     config_persons: std::collections::BTreeSet<ActorId>,
@@ -160,7 +161,7 @@ impl fmt::Debug for ValveDoorController {
         f.debug_struct("ValveDoorController")
             .field(
                 "pending_approvals",
-                &self.valve.approval_manager().pending().len(),
+                &self.valve.snapshot().pending_approvals.len(),
             )
             .field("state_epoch", &self.valve.snapshot().state_epoch)
             .finish()
@@ -182,6 +183,7 @@ impl ValveDoorController {
             valve,
             pending_events: Vec::new(),
             approved_actions: BTreeMap::new(),
+            held_actions: BTreeMap::new(),
             denial_receipts: BTreeMap::new(),
             config_persons,
         }
@@ -190,8 +192,8 @@ impl ValveDoorController {
     /// Currently held approvals as `(action_id, h_act)` pairs (index seeding).
     pub fn pending_approval_pairs(&self) -> Vec<(ActionId, String)> {
         self.valve
-            .approval_manager()
-            .pending()
+            .snapshot()
+            .pending_approvals
             .iter()
             .map(|(action_id, p)| (action_id.clone(), p.h_act.as_str().to_owned()))
             .collect()
@@ -273,15 +275,17 @@ impl Doors for ValveDoorController {
             {
                 if let Some(pending) = self
                     .valve
-                    .approval_manager()
-                    .pending()
+                    .snapshot()
+                    .pending_approvals
                     .get(&action.action_id)
                     .cloned()
                 {
-                    let is_embodied = self
-                        .valve
-                        .approval_manager()
-                        .pending_is_embodied(&action.action_id);
+                    let is_embodied = {
+                        let lower = pending.capability_id.as_str().to_ascii_lowercase();
+                        lower.contains("actuator") || lower.contains("ros2")
+                    };
+                    self.held_actions
+                        .insert(action.action_id.clone(), action.clone());
                     let log_rec = ApprovalLogRecord::Held {
                         pending,
                         taint: action.taint,
@@ -419,9 +423,21 @@ impl DoorController for ValveDoorController {
     fn replay_from_store_events(&mut self, events: &[EventRecord]) {
         // Soul switch isolation: transient per-soul door state must not carry over.
         self.approved_actions.clear();
+        self.held_actions.clear();
         self.denial_receipts.clear();
         self.pending_events.clear();
         self.valve.replay_from_events(events);
+        let (_, projected) = monoharness_valve::project_pending_approvals_from_events(
+            events,
+            self.valve.snapshot().owner_actor_id.as_ref(),
+            self.valve.config(),
+            self.valve.approval_manager().attestation_key(),
+        );
+        for (aid, proj) in projected {
+            if let Some(act) = proj.action {
+                self.held_actions.insert(aid, act);
+            }
+        }
     }
 
     fn sync_item_audiences(&mut self, events: &[EventRecord]) {
@@ -469,10 +485,14 @@ impl DoorController for ValveDoorController {
                 self.pending_events.push(ev);
 
                 if params.approved {
-                    if let Some(act) = outcome.action {
+                    if let Some(act) = outcome
+                        .action
+                        .or_else(|| self.held_actions.remove(&params.action_id))
+                    {
                         self.approved_actions.insert(params.action_id.clone(), act);
                     }
                 } else {
+                    self.held_actions.remove(&params.action_id);
                     self.denial_receipts.insert(
                         params.action_id.clone(),
                         Receipt {
