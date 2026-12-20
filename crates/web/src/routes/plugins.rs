@@ -120,11 +120,7 @@ fn enrich_web_marketplace_entry(s: &AppState, obj: &mut serde_json::Map<String, 
 
     let existing_icon_svg = trimmed_str(obj, "icon_svg");
     let visual = crate::plugin_ui::resolve_plugin_visual_in_state(s, &id);
-    let resolved_icon_svg = visual
-        .icon_svg
-        .clone()
-        .or(existing_icon_svg)
-        .or_else(|| monoharness_gateway::official_plugin_icon_svg(&id).map(ToOwned::to_owned));
+    let resolved_icon_svg = visual.icon_svg.clone().or(existing_icon_svg);
     let has_file_icon = matches!(
         crate::plugin_ui::resolve_plugin_icon_in_state(s, &id),
         monoharness_gateway::PluginIconResolution::Valid(_)
@@ -181,12 +177,10 @@ pub async fn plugins_list_handler(State(s): State<AppState>, Query(q): Query<Val
 pub async fn marketplace_handler(State(s): State<AppState>) -> Response {
     match s.owner.marketplace_catalog() {
         Ok(mut v) => {
-            for key in ["entries", "online_plugins"] {
-                if let Some(arr) = v.get_mut(key).and_then(Value::as_array_mut) {
-                    for item in arr {
-                        if let Some(obj) = item.as_object_mut() {
-                            enrich_web_marketplace_entry(&s, obj);
-                        }
+            if let Some(arr) = v.get_mut("entries").and_then(Value::as_array_mut) {
+                for item in arr {
+                    if let Some(obj) = item.as_object_mut() {
+                        enrich_web_marketplace_entry(&s, obj);
                     }
                 }
             }
@@ -209,31 +203,8 @@ pub async fn plugins_install_handler(
         return err_json(StatusCode::BAD_REQUEST, "missing_plugin_id");
     };
     let version = body.get("version").and_then(Value::as_str);
-    let explicit_from_source = body.get("from_source").and_then(Value::as_bool);
-    let from_source = explicit_from_source.unwrap_or(false);
-    if version.is_none()
-        && explicit_from_source != Some(true)
-        && !monoharness_gateway::looks_like_github_target(target)
-        && let Some((bin_path, _, _)) = monoharness_gateway::discover_plugin_command_on_disk(target)
-    {
-        let enable_override = body.get("enabled").and_then(Value::as_bool);
-        match s
-            .owner
-            .register_local_plugin_install(target, &bin_path, enable_override)
-            .await
-        {
-            Ok(v) => return ok_json(v),
-            Err(e) => return admin_err(&e),
-        }
-    }
-    match s
-        .owner
-        .marketplace_install(target, version, from_source, false)
-        .await
-    {
+    match s.owner.marketplace_install(target, version, false).await {
         Ok(v) => ok_json(v),
-        // No silent build from source: that clones the repo and runs its build scripts, so it
-        // needs the owner's explicit `from_source: true` (the 404 hint says so).
         Err(e) => plugin_install_err(&e),
     }
 }
@@ -267,7 +238,7 @@ pub(super) fn plugin_install_err(e: &AdminError) -> Response {
         return admin_err(e);
     };
     let hint = if status == StatusCode::NOT_FOUND {
-        "No matching prebuilt GitHub release asset was found; try installing with from_source: true or verify the plugin repository/version."
+        "No matching prebuilt GitHub release asset was found; verify the plugin repository/version or install a local binary path."
     } else {
         "Check network connectivity and GitHub/source accessibility, then retry plugin installation."
     };

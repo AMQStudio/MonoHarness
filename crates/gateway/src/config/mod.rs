@@ -695,6 +695,7 @@ pub struct GatewayConfig {
     pub version: u32,
     pub protocol_version: ProtocolVersion,
     pub data_dir: Option<PathBuf>,
+    pub plugin_catalog_url: String,
     pub soul: SoulConfig,
     pub runtime: RuntimeConfig,
     pub model: ModelConfig,
@@ -727,6 +728,7 @@ impl Default for GatewayConfig {
             version: CURRENT_CONFIG_VERSION,
             protocol_version: CURRENT_PROTOCOL_VERSION,
             data_dir: None,
+            plugin_catalog_url: String::new(),
             soul: SoulConfig::default(),
             runtime: RuntimeConfig::default(),
             model: ModelConfig::default(),
@@ -795,6 +797,7 @@ impl GatewayConfig {
         serde_json::json!({
             "version": self.version,
             "data_dir": self.data_dir.as_ref().map(|p| p.display().to_string()),
+            "plugin_catalog_url": self.plugin_catalog_url,
             "soul": self.soul,
             "runtime": self.runtime,
             "valve": self.valve,
@@ -1322,6 +1325,7 @@ pub fn parse_config_str(
 struct RawConfig {
     version: Option<i64>,
     data_dir: Option<String>,
+    plugin_catalog_url: Option<String>,
     soul: Option<RawSoul>,
     runtime: Option<RawRuntime>,
     models: Removed,
@@ -1400,6 +1404,24 @@ fn validate_config(raw: RawConfig, root: &Table) -> Result<GatewayConfig, Config
             });
         }
         cfg.data_dir = Some(PathBuf::from(data_dir));
+    }
+    if let Some(url) = raw.plugin_catalog_url {
+        let trimmed = url.trim();
+        if !trimmed.is_empty()
+            && let Err(err) = crate::marketplace::validate_catalog_url(trimmed)
+        {
+            return Err(ConfigError::InvalidValue {
+                key: "plugin_catalog_url".to_owned(),
+                value: url,
+                expected: match err {
+                    crate::marketplace::MarketplaceError::InvalidUrl(_) => {
+                        "https:// URL (or http:// loopback URL)"
+                    }
+                    _ => "valid catalog URL",
+                },
+            });
+        }
+        cfg.plugin_catalog_url = trimmed.to_owned();
     }
     if let Some(soul) = raw.soul {
         validate_soul(soul, &mut cfg.soul)?;

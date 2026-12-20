@@ -1,170 +1,75 @@
-//! Versioned official plugin catalog: the in-repository marketplace data plus the
-//! shared query/verification logic consumed by Gateway admin, CLI, and future TUI/Web.
+//! External plugin catalog reader (`schema_version: 2`) and generic plugin installer.
 //!
-//! The catalog ships embedded (`official-catalog.json`, `schema_version: 1`) and lists
-//! only plugins that also exist as built-in presets. This first slice is local-only:
-//! entries describe source-built binaries, every shipped entry is `unverified`, and no
-//! download URL or signature exists. Online installation stays disabled until signed
-//! catalog metadata, artifact authenticity, and per-plugin credential confinement land
-//! (see `openspec/changes/official-marketplace-local-catalog/design.md`).
+//! No plugin list is embedded in the binary. Operators optionally configure
+//! `plugin_catalog_url` to browse a hosted JSON catalog; installation works
+//! explicitly from `owner/repo` (GitHub Release verified via `SHA256SUMS.txt`)
+//! or from a local binary path.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use monoharness_protocol::ProtocolVersion;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::attachments::sha256_hex;
 use crate::config::PluginKind;
-use crate::plugin_presets::{PluginTier, find_plugin_preset};
 
 /// Catalog schema version supported by this build.
-pub const OFFICIAL_CATALOG_SCHEMA_VERSION: u32 = 1;
+pub const PLUGIN_CATALOG_SCHEMA_VERSION: u32 = 2;
 
-/// Embedded official catalog JSON (reviewed together with this module).
-pub const OFFICIAL_CATALOG_JSON: &str = include_str!("official-catalog.json");
+/// Maximum accepted response body size when fetching a remote catalog (1 MiB).
+pub const MAX_CATALOG_BYTES: usize = 1024 * 1024;
 
-/// Versioned official catalog document.
+/// HTTP timeout for fetching a remote catalog.
+pub const CATALOG_FETCH_TIMEOUT_SECS: u64 = 10;
+
+/// Cache filename stored under the gateway `data_dir`.
+pub const CATALOG_CACHE_FILENAME: &str = "plugin-catalog-cache.json";
+
+/// External plugin catalog document (`schema_version: 2`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OfficialCatalog {
+pub struct PluginCatalog {
     pub schema_version: u32,
-    pub catalog_version: String,
-    pub default_locale: String,
-    pub publisher: String,
-    pub entries: Vec<OfficialCatalogEntry>,
+    #[serde(default)]
+    pub entries: Vec<PluginCatalogEntry>,
 }
 
-/// One official catalog entry. IDs match built-in preset IDs unchanged.
+/// One entry in an external plugin catalog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OfficialCatalogEntry {
+pub struct PluginCatalogEntry {
     pub id: String,
-    pub display_name: String,
-    pub description: String,
-    pub publisher: String,
-    pub version: String,
-    pub platform: String,
-    pub kind: PluginKind,
-    pub tier: PluginTier,
-    pub binary: String,
-    /// Optional relative icon path (`.svg`/`.png`/`.webp`) inside the plugin directory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub icon: Option<String>,
-    /// Optional self-contained inline `<svg>` synced from `plugin-metadata.json`.
+    pub repo: String,
+    pub display_name: BTreeMap<String, String>,
+    pub summary: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_svg: Option<String>,
-    /// Canonical public GitHub repository (`owner/repo`) for published releases.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub release_repo: Option<String>,
-    /// Capability ids from the source manifest technical metadata.
-    #[serde(default)]
-    pub capabilities: Vec<String>,
-    pub waist2_compatibility: Waist2Compatibility,
-    pub requested_access: RequestedAccess,
-    pub localized_copy: BTreeMap<String, LocalizedCopy>,
-    pub artifact: ArtifactMetadata,
+    pub kind: PluginKind,
 }
 
-/// Inclusive Waist-2 protocol range an entry supports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Waist2Compatibility {
-    pub min_major: u16,
-    pub min_minor: u16,
-    pub max_major: u16,
-    pub max_minor: u16,
+/// Outcome of loading the catalog from `plugin_catalog_url` (with cache fallback).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogLoadResult {
+    pub catalog: PluginCatalog,
+    pub url: String,
+    /// One of `"remote"`, `"cache"`, or `"empty"`.
+    pub source: &'static str,
+    pub stale: bool,
+    pub message: Option<String>,
+    pub error: Option<String>,
 }
 
-impl Waist2Compatibility {
-    /// True when `supported` lies inside this inclusive range. Ranges are
-    /// single-major by validation, matching the protocol compatibility rule.
-    #[must_use]
-    pub fn is_compatible_with(&self, supported: ProtocolVersion) -> bool {
-        self.is_well_formed()
-            && (self.min_major, self.min_minor) <= (supported.major, supported.minor)
-            && (supported.major, supported.minor) <= (self.max_major, self.max_minor)
-    }
-
-    fn is_well_formed(&self) -> bool {
-        (self.min_major, self.min_minor) <= (self.max_major, self.max_minor)
-            && self.min_major == self.max_major
-    }
-}
-
-/// Access an entry asks the operator/Gateway for. Secret *names* only, never values.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RequestedAccess {
-    pub secrets: Vec<String>,
-    pub pairing_required: bool,
-    pub network_access: bool,
-}
-
-/// Beginner-friendly public copy for one locale, ingested from the extraction
-/// manifests by `scripts/generate-official-catalog.py`: the catalog embeds the
-/// generated snapshot, so runtime needs no sibling repositories. Titles are
-/// brand names only (for example `Telegram`, `WhatsApp`), never repository
-/// names such as `Mono-Telegram`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LocalizedCopy {
-    pub display_name: String,
-    pub summary: String,
-    pub description: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub setup_guidance: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permissions: Option<String>,
-    /// Capability id to beginner-friendly label for this locale.
-    #[serde(default)]
-    pub labels: BTreeMap<String, String>,
-}
-
-fn normalize_locale(tag: &str) -> String {
-    let lowered = tag.trim().to_ascii_lowercase().replace('_', "-");
-    lowered.split('-').next().unwrap_or_default().to_owned()
-}
-
-fn has_forbidden_title_prefix(name: &str) -> bool {
-    name.starts_with("Mono-") || name.starts_with("Mono ")
-}
-
-/// Artifact availability for an entry. This slice ships `local_build` only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ArtifactKind {
-    LocalBuild,
-    Downloadable,
-}
-
-/// Verification state of an entry artifact. `Unverified` is the shipped state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VerificationStatus {
-    Unverified,
-    Sha256Verified,
-}
-
-/// Artifact verification metadata. Nulls mean "no such artifact claim exists".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ArtifactMetadata {
-    pub kind: ArtifactKind,
-    pub download_url: Option<String>,
-    pub sha256: Option<String>,
-    pub signature: Option<String>,
-    pub verification_status: VerificationStatus,
-}
-
-/// Errors from catalog parsing, validation, and lookup.
+/// Errors from catalog URL validation, fetching, parsing, and lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarketplaceError {
+    InvalidUrl(String),
+    Fetch(String),
     Parse(String),
     UnsupportedSchemaVersion(u32),
     Validation(String),
@@ -174,44 +79,349 @@ pub enum MarketplaceError {
 impl fmt::Display for MarketplaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Parse(detail) => write!(f, "invalid official catalog JSON: {detail}"),
+            Self::InvalidUrl(detail) => write!(f, "invalid plugin_catalog_url: {detail}"),
+            Self::Fetch(detail) => write!(f, "failed to fetch plugin catalog: {detail}"),
+            Self::Parse(detail) => write!(f, "invalid plugin catalog JSON: {detail}"),
             Self::UnsupportedSchemaVersion(v) => {
-                write!(f, "unsupported official catalog schema_version {v}")
+                write!(
+                    f,
+                    "unsupported plugin catalog schema_version {v} (expected {PLUGIN_CATALOG_SCHEMA_VERSION})"
+                )
             }
-            Self::Validation(detail) => write!(f, "invalid official catalog: {detail}"),
-            Self::UnknownPlugin(id) => write!(f, "unknown official catalog entry '{id}'"),
+            Self::Validation(detail) => write!(f, "invalid plugin catalog: {detail}"),
+            Self::UnknownPlugin(id) => write!(f, "unknown plugin catalog entry '{id}'"),
         }
     }
 }
 
 impl std::error::Error for MarketplaceError {}
 
-/// Returns the canonical GitHub `owner/repo` for a published official plugin `id`,
-/// read directly from the embedded data catalog.
+fn normalize_locale(tag: &str) -> String {
+    let lowered = tag.trim().to_ascii_lowercase().replace('_', "-");
+    lowered.split('-').next().unwrap_or_default().to_owned()
+}
+
+fn is_valid_catalog_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn is_strict_owner_repo(raw: &str) -> bool {
+    if raw != raw.trim() || raw.contains("://") || raw.starts_with("github:") {
+        return false;
+    }
+    let mut parts = raw.split('/');
+    let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !repo.ends_with(".git") && is_valid_github_segment(owner) && is_valid_github_segment(repo)
+}
+
+fn validate_localized_map(
+    entry_id: &str,
+    field: &str,
+    map: &BTreeMap<String, String>,
+) -> Result<(), MarketplaceError> {
+    if map.is_empty() {
+        return Err(MarketplaceError::Validation(format!(
+            "entry '{entry_id}' must provide at least one locale in '{field}'"
+        )));
+    }
+    for (locale, text) in map {
+        if locale.trim().is_empty() || text.trim().is_empty() {
+            return Err(MarketplaceError::Validation(format!(
+                "entry '{entry_id}' has empty locale key or text in '{field}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Resolves localized text trying `locale` (primary subtag), then `"en"`, then first entry.
 #[must_use]
-pub fn official_release_repo(id: &str) -> Option<&'static str> {
-    static REPOS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
-    let repos = REPOS.get_or_init(|| {
-        serde_json::from_str::<serde_json::Value>(OFFICIAL_CATALOG_JSON)
-            .ok()
-            .and_then(|d| {
-                d.get("entries")
-                    .and_then(serde_json::Value::as_array)
-                    .cloned()
+pub fn resolve_localized_text(map: &BTreeMap<String, String>, locale: Option<&str>) -> String {
+    if let Some(tag) = locale {
+        let primary = normalize_locale(tag);
+        if let Some(val) = map.get(&primary) {
+            return val.clone();
+        }
+    }
+    if let Some(en) = map.get("en") {
+        return en.clone();
+    }
+    map.values().next().cloned().unwrap_or_default()
+}
+
+impl PluginCatalogEntry {
+    /// Serializes this entry for query surfaces with resolved localized fields.
+    #[must_use]
+    pub fn to_query_value(&self, locale: Option<&str>) -> Value {
+        let resolved_name = resolve_localized_text(&self.display_name, locale);
+        let resolved_summary = resolve_localized_text(&self.summary, locale);
+        json!({
+            "id": self.id,
+            "repo": self.repo,
+            "display_name": self.display_name,
+            "summary": self.summary,
+            "resolved_display_name": resolved_name,
+            "resolved_summary": resolved_summary,
+            "icon_svg": self.icon_svg,
+            "kind": self.kind.as_str(),
+        })
+    }
+}
+
+impl PluginCatalog {
+    /// Parses catalog JSON strictly (`deny_unknown_fields`) and validates it.
+    pub fn parse_and_validate(json_text: &str) -> Result<Self, MarketplaceError> {
+        let catalog: Self =
+            serde_json::from_str(json_text).map_err(|e| MarketplaceError::Parse(e.to_string()))?;
+        catalog.validate()?;
+        Ok(catalog)
+    }
+
+    /// Strict structural validation for `schema_version: 2`.
+    pub fn validate(&self) -> Result<(), MarketplaceError> {
+        if self.schema_version != PLUGIN_CATALOG_SCHEMA_VERSION {
+            return Err(MarketplaceError::UnsupportedSchemaVersion(
+                self.schema_version,
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for entry in &self.entries {
+            if !is_valid_catalog_id(&entry.id) {
+                return Err(MarketplaceError::Validation(format!(
+                    "entry '{}' has invalid plugin id",
+                    entry.id
+                )));
+            }
+            if !seen.insert(entry.id.clone()) {
+                return Err(MarketplaceError::Validation(format!(
+                    "duplicate catalog entry id '{}'",
+                    entry.id
+                )));
+            }
+            if !is_strict_owner_repo(&entry.repo) {
+                return Err(MarketplaceError::Validation(format!(
+                    "entry '{}' has invalid repo '{}': expected 'owner/repo'",
+                    entry.id, entry.repo
+                )));
+            }
+            validate_localized_map(&entry.id, "display_name", &entry.display_name)?;
+            validate_localized_map(&entry.id, "summary", &entry.summary)?;
+            if let Some(svg) = entry.icon_svg.as_deref()
+                && let Err(reason) = crate::plugins::validate_icon_svg(svg)
+            {
+                return Err(MarketplaceError::Validation(format!(
+                    "entry '{}' has invalid icon_svg: {reason}",
+                    entry.id
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Looks up one entry by id.
+    #[must_use]
+    pub fn find_entry(&self, id: &str) -> Option<&PluginCatalogEntry> {
+        self.entries.iter().find(|e| e.id == id)
+    }
+
+    /// Serializes the catalog for query surfaces.
+    #[must_use]
+    pub fn to_query_value(&self, locale: Option<&str>) -> Value {
+        json!({
+            "schema_version": self.schema_version,
+            "entries": self.entries.iter().map(|e| e.to_query_value(locale)).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// Validates that `raw_url` uses `https://`, or `http://` only for loopback hosts.
+pub fn validate_catalog_url(raw_url: &str) -> Result<String, MarketplaceError> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err(MarketplaceError::InvalidUrl("URL is empty".to_owned()));
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(MarketplaceError::InvalidUrl(
+            "URL must not contain whitespace".to_owned(),
+        ));
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| MarketplaceError::InvalidUrl(format!("'{trimmed}': {e}")))?;
+    match parsed.scheme() {
+        "https" => Ok(parsed.to_string()),
+        "http" => {
+            let host = parsed.host_str().unwrap_or_default();
+            if is_loopback_host(host) {
+                Ok(parsed.to_string())
+            } else {
+                Err(MarketplaceError::InvalidUrl(format!(
+                    "only https:// is allowed for non-loopback host '{host}'"
+                )))
+            }
+        }
+        other => Err(MarketplaceError::InvalidUrl(format!(
+            "unsupported scheme '{other}': expected https://"
+        ))),
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let clean = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if clean == "localhost" {
+        return true;
+    }
+    clean.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Returns `<data_dir>/plugin-catalog-cache.json`.
+#[must_use]
+pub fn catalog_cache_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(CATALOG_CACHE_FILENAME)
+}
+
+fn read_cached_catalog(cache_path: &Path) -> Option<PluginCatalog> {
+    let text = std::fs::read_to_string(cache_path).ok()?;
+    PluginCatalog::parse_and_validate(&text).ok()
+}
+
+fn write_cached_catalog(cache_path: &Path, json_text: &str) {
+    if let Some(parent) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let seq = MARKETPLACE_STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = cache_path.with_extension(format!("tmp-{}-{seq}", std::process::id()));
+    if std::fs::write(&tmp, json_text).is_ok() {
+        let _ = std::fs::rename(&tmp, cache_path);
+    }
+}
+
+fn fetch_catalog_text(
+    url: &str,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Result<String, MarketplaceError> {
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(timeout_secs.clamp(1, 5)))
+        .timeout(std::time::Duration::from_secs(timeout_secs.max(1)))
+        .build()
+        .map_err(|e| MarketplaceError::Fetch(format!("failed to build HTTP client: {e}")))?;
+    let resp = client
+        .get(url)
+        .header("User-Agent", "MonoHarness")
+        .header("Accept", "application/json")
+        .send()
+        .map_err(|e| MarketplaceError::Fetch(format!("request to '{url}' failed: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(MarketplaceError::Fetch(format!(
+            "'{url}' returned HTTP {}",
+            resp.status()
+        )));
+    }
+    if let Some(len) = resp.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(MarketplaceError::Fetch(format!(
+            "catalog response exceeds maximum size of {max_bytes} bytes"
+        )));
+    }
+    let mut buf = Vec::new();
+    resp.take((max_bytes + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| MarketplaceError::Fetch(format!("failed reading body from '{url}': {e}")))?;
+    if buf.len() > max_bytes {
+        return Err(MarketplaceError::Fetch(format!(
+            "catalog response exceeds maximum size of {max_bytes} bytes"
+        )));
+    }
+    String::from_utf8(buf)
+        .map_err(|_| MarketplaceError::Parse("response body is not valid UTF-8".to_owned()))
+}
+
+/// Loads the plugin catalog from `catalog_url` with validation and disk cache fallback.
+///
+/// Empty URLs return an empty catalog without hitting the network. Non-HTTPS URLs
+/// (outside loopback) are rejected immediately without making a network request.
+pub fn load_catalog_from_url(
+    catalog_url: &str,
+    data_dir: &Path,
+) -> Result<CatalogLoadResult, MarketplaceError> {
+    load_catalog_with_limits(
+        catalog_url,
+        data_dir,
+        CATALOG_FETCH_TIMEOUT_SECS,
+        MAX_CATALOG_BYTES,
+    )
+}
+
+/// Same as [`load_catalog_from_url`] with configurable timeout and byte limit (used in tests).
+pub fn load_catalog_with_limits(
+    catalog_url: &str,
+    data_dir: &Path,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Result<CatalogLoadResult, MarketplaceError> {
+    let trimmed = catalog_url.trim();
+    if trimmed.is_empty() {
+        return Ok(CatalogLoadResult {
+            catalog: PluginCatalog {
+                schema_version: PLUGIN_CATALOG_SCHEMA_VERSION,
+                entries: Vec::new(),
+            },
+            url: String::new(),
+            source: "empty",
+            stale: false,
+            message: Some(
+                "No plugin catalog URL configured. Set `plugin_catalog_url` in monoharness.toml to browse a catalog, or install directly from `owner/repo` or a local binary path."
+                    .to_owned(),
+            ),
+            error: None,
+        });
+    }
+
+    let validated_url = validate_catalog_url(trimmed)?;
+    let cache_path = catalog_cache_path(data_dir);
+
+    let fetch_result = fetch_catalog_text(&validated_url, timeout_secs, max_bytes)
+        .and_then(|text| PluginCatalog::parse_and_validate(&text).map(|cat| (text, cat)));
+
+    match fetch_result {
+        Ok((text, catalog)) => {
+            write_cached_catalog(&cache_path, &text);
+            Ok(CatalogLoadResult {
+                catalog,
+                url: validated_url,
+                source: "remote",
+                stale: false,
+                message: None,
+                error: None,
             })
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|e| {
-                let pid = e.get("id")?.as_str()?.to_owned();
-                let repo = e.get("release_repo")?.as_str()?.to_owned();
-                Some((pid, repo))
-            })
-            .collect()
-    });
-    repos
-        .iter()
-        .find(|(plugin_id, _)| plugin_id == id)
-        .map(|(_, repo)| repo.as_str())
+        }
+        Err(err) => {
+            if let Some(cached) = read_cached_catalog(&cache_path) {
+                Ok(CatalogLoadResult {
+                    catalog: cached,
+                    url: validated_url,
+                    source: "cache",
+                    stale: true,
+                    message: Some(format!(
+                        "Showing cached catalog because refreshing failed (data may be stale): {err}"
+                    )),
+                    error: Some(err.to_string()),
+                })
+            } else {
+                Err(err)
+            }
+        }
+    }
 }
 
 /// Supported Rust release target triples for prebuilt plugin archives.
@@ -296,7 +506,6 @@ fn is_valid_github_segment(segment: &str) -> bool {
 }
 
 /// Parses `owner/repo`, `github:owner/repo`, or `https://github.com/owner/repo[.git]`.
-/// Rejects insecure `http://`, non-GitHub hosts, whitespace, extra segments, and path traversal.
 pub fn parse_github_repo_spec(raw: &str) -> Result<GitHubRepoSpec, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -341,6 +550,10 @@ pub fn parse_github_repo_spec(raw: &str) -> Result<GitHubRepoSpec, String> {
     })
 }
 
+fn is_valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Parses `SHA256SUMS.txt` and returns the validated 64-hex SHA-256 digest for `asset_name`.
 pub fn parse_sha256sums_entry(sums_text: &str, asset_name: &str) -> Result<String, String> {
     if sums_text.trim().is_empty() {
@@ -360,11 +573,8 @@ pub fn parse_sha256sums_entry(sums_text: &str, asset_name: &str) -> Result<Strin
             continue;
         };
         let file_raw = rest_raw.trim_start();
-        let file_name = file_raw
-            .strip_prefix('*')
-            .unwrap_or(file_raw)
-            .strip_prefix("./")
-            .unwrap_or(file_raw.strip_prefix('*').unwrap_or(file_raw));
+        let stripped = file_raw.strip_prefix('*').unwrap_or(file_raw);
+        let file_name = stripped.strip_prefix("./").unwrap_or(stripped);
         if file_name == expected_name {
             if !is_valid_sha256_hex(digest_raw) {
                 return Err(format!(
@@ -400,8 +610,7 @@ pub fn verify_bytes_with_sha256sums(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum InstallProvenance {
-    Official,
-    GithubThirdParty,
+    Github,
     Local,
 }
 
@@ -410,8 +619,7 @@ impl InstallProvenance {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Official => "official",
-            Self::GithubThirdParty => "github-third-party",
+            Self::Github => "github",
             Self::Local => "local",
         }
     }
@@ -442,7 +650,7 @@ impl Drop for StagingDir {
     }
 }
 
-/// Root directory where downloaded/built plugin binaries are installed.
+/// Root directory where downloaded plugin binaries are installed.
 #[must_use]
 pub fn plugin_install_root() -> PathBuf {
     if let Some(override_dir) = std::env::var_os("MONO_PLUGIN_BIN_DIR")
@@ -465,31 +673,6 @@ pub fn plugin_install_root() -> PathBuf {
             .join("plugins");
     }
     PathBuf::from(".monoharness").join("plugins")
-}
-
-/// Root directory where source checkouts for `--from-source` plugin builds live.
-#[must_use]
-pub fn plugin_source_root() -> PathBuf {
-    if let Some(override_dir) = std::env::var_os("MONO_PLUGIN_SRC_DIR")
-        && !override_dir.is_empty()
-    {
-        return PathBuf::from(override_dir);
-    }
-    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
-        && !xdg.is_empty()
-    {
-        return PathBuf::from(xdg).join("monoharness").join("plugin-src");
-    }
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
-        && !home.is_empty()
-    {
-        return PathBuf::from(home)
-            .join(".local")
-            .join("share")
-            .join("monoharness")
-            .join("plugin-src");
-    }
-    PathBuf::from(".monoharness").join("plugin-src")
 }
 
 /// Appends the host executable suffix when absent.
@@ -776,7 +959,7 @@ fn extract_archive(archive_path: &Path, extract_dir: &Path) -> Result<(), String
     Ok(())
 }
 
-/// Outcome returned by [`install_via_github`].
+/// Outcome returned by [`install_from_github_release`].
 #[derive(Debug, Clone)]
 pub struct OnlineInstallOutcome {
     pub installed_path: PathBuf,
@@ -786,15 +969,13 @@ pub struct OnlineInstallOutcome {
     pub resolved_version: String,
 }
 
-/// Parameters for online GitHub release or source installation.
+/// Parameters for online GitHub release installation.
 pub struct GithubInstallRequest<'a> {
     pub plugin_id: &'a str,
     pub repo: &'a GitHubRepoSpec,
     pub version: Option<&'a str>,
     pub explicit_bin: Option<&'a str>,
-    pub preset_bin: Option<&'a str>,
     pub allow_unverified: bool,
-    pub is_official: bool,
     pub json_mode: bool,
 }
 
@@ -861,23 +1042,9 @@ pub fn install_from_github_release(
 ) -> Result<OnlineInstallOutcome, String> {
     let mut sink = std::io::sink();
     let err: &mut dyn Write = err.unwrap_or(&mut sink);
-    let plugin_id = req.plugin_id;
-    let repo = req.repo;
-    let version = req.version;
-    let explicit_bin = req.explicit_bin;
-    let preset_bin = req.preset_bin;
-    let allow_unverified = req.allow_unverified;
-    let is_official = req.is_official;
-    let json_mode = req.json_mode;
-    if is_official && allow_unverified {
-        return Err(
-            "--allow-unverified is only permitted for third-party --repo installs, never official plugins"
-                .to_owned(),
-        );
-    }
     let target = current_release_target().ok_or_else(|| {
         format!(
-            "unsupported platform {}-{} for prebuilt plugin releases; pass --from-source",
+            "unsupported platform {}-{} for prebuilt plugin releases",
             std::env::consts::OS,
             std::env::consts::ARCH
         )
@@ -890,23 +1057,22 @@ pub fn install_from_github_release(
         .unwrap_or_else(|_| "https://github.com".to_owned());
     let download_base = download_base.trim_end_matches('/');
 
-    if !json_mode {
+    if !req.json_mode {
         let _ = writeln!(
             err,
             "Fetching release metadata for '{}' ({})...",
-            plugin_id,
-            repo.slug()
+            req.plugin_id,
+            req.repo.slug()
         );
     }
-    let release = fetch_github_release_metadata(api_base, &repo.slug(), version)?;
+    let release = fetch_github_release_metadata(api_base, &req.repo.slug(), req.version)?;
     let resolved_version = release
         .tag_name
         .clone()
-        .or_else(|| version.map(ToOwned::to_owned))
+        .or_else(|| req.version.map(ToOwned::to_owned))
         .unwrap_or_else(|| "latest".to_owned());
 
-    let binary_hint = explicit_bin.or(preset_bin);
-    let asset = select_release_asset(&release.assets, target, binary_hint)?;
+    let asset = select_release_asset(&release.assets, target, req.explicit_bin)?;
 
     let staging = StagingDir::create()?;
     let archive_path = staging.path.join(&asset.name);
@@ -922,7 +1088,7 @@ pub fn install_from_github_release(
         .unwrap_or_else(|| {
             format!(
                 "{download_base}/{}/releases/download/{resolved_version}/SHA256SUMS.txt",
-                repo.slug()
+                req.repo.slug()
             )
         });
 
@@ -933,14 +1099,14 @@ pub fn install_from_github_release(
             })?;
             match verify_bytes_with_sha256sums(&archive_bytes, &sums_text, &asset.name) {
                 Ok(_digest) => {
-                    if !json_mode {
+                    if !req.json_mode {
                         let _ = writeln!(err, "SHA-256 checksum verified ({}).", asset.name);
                     }
                     "sha256-verified"
                 }
                 Err(msg) => {
-                    if !is_official && allow_unverified && msg.contains("no checksum entry") {
-                        if !json_mode {
+                    if req.allow_unverified && msg.contains("no checksum entry") {
+                        if !req.json_mode {
                             let _ = writeln!(
                                 err,
                                 "[warn] {msg}; proceeding only because --allow-unverified was explicitly passed."
@@ -954,12 +1120,12 @@ pub fn install_from_github_release(
             }
         }
         Err(_) => {
-            if !is_official && allow_unverified {
-                if !json_mode {
+            if req.allow_unverified {
+                if !req.json_mode {
                     let _ = writeln!(
                         err,
                         "[warn] SHA256SUMS.txt unavailable for {} {}; proceeding only because --allow-unverified was explicitly passed.",
-                        repo.slug(),
+                        req.repo.slug(),
                         resolved_version
                     );
                 }
@@ -967,7 +1133,7 @@ pub fn install_from_github_release(
             } else {
                 return Err(format!(
                     "integrity check failed: could not download SHA256SUMS.txt for {} {}; refusing to install an unverified artifact",
-                    repo.slug(),
+                    req.repo.slug(),
                     resolved_version
                 ));
             }
@@ -978,905 +1144,177 @@ pub fn install_from_github_release(
     extract_archive(&archive_path, &extract_dir)?;
 
     let mut preferred_names = Vec::new();
-    if let Some(b) = explicit_bin {
+    if let Some(b) = req.explicit_bin {
         preferred_names.push(b.to_owned());
     } else {
-        if let Some(p) = preset_bin {
-            preferred_names.push(p.to_owned());
-        }
-        preferred_names.push(plugin_id.to_owned());
-        preferred_names.push(repo.default_plugin_id());
-        preferred_names.push(repo.repo.clone());
+        preferred_names.push(req.plugin_id.to_owned());
+        preferred_names.push(req.repo.default_plugin_id());
+        preferred_names.push(req.repo.repo.clone());
     }
     let (extracted_bin, resolved_bin_name) =
-        select_extracted_binary(&extract_dir, &preferred_names, explicit_bin.is_some())?;
+        select_extracted_binary(&extract_dir, &preferred_names, req.explicit_bin.is_some())?;
 
-    let install_root = plugin_install_root();
-    let final_bin_name = explicit_bin
-        .or(preset_bin)
+    let final_bin_name = req
+        .explicit_bin
         .unwrap_or_else(|| resolved_bin_name.trim_end_matches(std::env::consts::EXE_SUFFIX));
-    let installed_path =
-        install_binary_atomically(&extracted_bin, &install_root, plugin_id, final_bin_name)?;
+    let installed_path = install_binary_atomically(
+        &extracted_bin,
+        &plugin_install_root(),
+        req.plugin_id,
+        final_bin_name,
+    )?;
 
     Ok(OnlineInstallOutcome {
         installed_path,
-        provenance: if is_official {
-            InstallProvenance::Official
-        } else {
-            InstallProvenance::GithubThirdParty
-        },
+        provenance: InstallProvenance::Github,
         integrity,
-        repo_slug: repo.slug(),
+        repo_slug: req.repo.slug(),
         resolved_version,
     })
-}
-
-/// Clones and compiles a GitHub Rust plugin repository from source.
-pub fn install_from_github_source(
-    req: &GithubInstallRequest<'_>,
-    err: Option<&mut dyn Write>,
-) -> Result<OnlineInstallOutcome, String> {
-    let mut sink = std::io::sink();
-    let err: &mut dyn Write = err.unwrap_or(&mut sink);
-    let plugin_id = req.plugin_id;
-    let repo = req.repo;
-    let version = req.version;
-    let explicit_bin = req.explicit_bin;
-    let preset_bin = req.preset_bin;
-    let is_official = req.is_official;
-    let json_mode = req.json_mode;
-    let git_base = std::env::var("MONO_PLUGIN_GIT_BASE_URL")
-        .unwrap_or_else(|_| "https://github.com".to_owned());
-    let git_base = git_base.trim_end_matches('/');
-    let clone_url = format!("{git_base}/{}.git", repo.slug());
-
-    let src_dir = plugin_source_root().join(format!("{}__{}", repo.owner, repo.repo));
-    if let Some(parent) = src_dir.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-
-    if !json_mode {
-        let _ = writeln!(
-            err,
-            "Building plugin '{}' from source ({})...",
-            plugin_id,
-            repo.slug()
-        );
-    }
-
-    if src_dir.join(".git").exists() {
-        let fetch = Command::new("git")
-            .args([
-                "-C",
-                &src_dir.display().to_string(),
-                "fetch",
-                "--depth",
-                "1",
-                "origin",
-            ])
-            .status()
-            .map_err(|e| format!("failed to run git fetch: {e}"))?;
-        if !fetch.success() {
-            return Err(format!("git fetch failed for {}", repo.slug()));
-        }
-        let target_ref = version.unwrap_or("FETCH_HEAD");
-        let checkout = Command::new("git")
-            .args([
-                "-C",
-                &src_dir.display().to_string(),
-                "checkout",
-                "-q",
-                target_ref,
-            ])
-            .status()
-            .map_err(|e| format!("failed to run git checkout: {e}"))?;
-        if !checkout.success() {
-            return Err(format!(
-                "git checkout '{target_ref}' failed for {}",
-                repo.slug()
-            ));
-        }
-    } else {
-        let mut cmd = Command::new("git");
-        cmd.args(["clone", "--depth", "1"]);
-        if let Some(tag) = version {
-            cmd.args(["--branch", tag]);
-        }
-        cmd.arg(&clone_url).arg(&src_dir);
-        let status = cmd
-            .status()
-            .map_err(|e| format!("failed to run git clone: {e}"))?;
-        if !status.success() {
-            return Err(format!("git clone failed for '{clone_url}'"));
-        }
-    }
-
-    let manifest_path = src_dir.join("Cargo.toml");
-    let mut build_cmd = Command::new("cargo");
-    build_cmd
-        .arg("build")
-        .arg("--release")
-        .arg("--manifest-path")
-        .arg(&manifest_path);
-    if let Some(bin) = explicit_bin.or(preset_bin) {
-        build_cmd.arg("--bin").arg(bin);
-    }
-    let build_status = build_cmd
-        .status()
-        .map_err(|e| format!("failed to run cargo build: {e}"))?;
-    if !build_status.success() {
-        return Err(format!(
-            "cargo build --release failed for '{}'",
-            repo.slug()
-        ));
-    }
-
-    let release_dir = src_dir.join("target/release");
-    let mut preferred = Vec::new();
-    if let Some(b) = explicit_bin {
-        preferred.push(b.to_owned());
-    } else {
-        if let Some(p) = preset_bin {
-            preferred.push(p.to_owned());
-        }
-        preferred.push(plugin_id.to_owned());
-        preferred.push(repo.default_plugin_id());
-        preferred.push(repo.repo.clone());
-    }
-    let built_path = preferred
-        .iter()
-        .map(|name| release_dir.join(exe_filename(name)))
-        .find(|p| p.is_file())
-        .ok_or_else(|| {
-            format!(
-                "cargo build succeeded for '{}' but expected binary was not found in '{}'; pass --bin <name>",
-                repo.slug(),
-                release_dir.display()
-            )
-        })?;
-    let bin_name = explicit_bin.or(preset_bin).unwrap_or_else(|| {
-        built_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(plugin_id)
-            .trim_end_matches(std::env::consts::EXE_SUFFIX)
-    });
-    let installed_path =
-        install_binary_atomically(&built_path, &plugin_install_root(), plugin_id, bin_name)?;
-
-    Ok(OnlineInstallOutcome {
-        installed_path,
-        provenance: if is_official {
-            InstallProvenance::Official
-        } else {
-            InstallProvenance::GithubThirdParty
-        },
-        integrity: "source-built",
-        repo_slug: repo.slug(),
-        resolved_version: version.unwrap_or("main").to_owned(),
-    })
-}
-
-/// Dispatches a release or source GitHub install.
-pub fn install_via_github(
-    from_source: bool,
-    req: &GithubInstallRequest<'_>,
-    err: Option<&mut dyn Write>,
-) -> Result<OnlineInstallOutcome, String> {
-    if from_source {
-        install_from_github_source(req, err)
-    } else {
-        install_from_github_release(req, err)
-    }
-}
-
-fn is_valid_sha256_hex(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || (b'A'..=b'F').contains(&b))
-}
-
-impl OfficialCatalogEntry {
-    /// Computed, fail-closed online-install approval. Never trusts a serialized
-    /// flag: requires verified status and a well-formed SHA-256 digest.
-    #[must_use]
-    pub fn is_approved_for_online_install(&self) -> bool {
-        self.artifact.verification_status == VerificationStatus::Sha256Verified
-            && self
-                .artifact
-                .sha256
-                .as_deref()
-                .is_some_and(is_valid_sha256_hex)
-    }
-
-    /// Verifies fixture/artifact bytes against this entry digest. Unverified
-    /// entries and malformed digests always fail; no signature check is claimed.
-    #[must_use]
-    pub fn verify_artifact_sha256(&self, bytes: &[u8]) -> bool {
-        if !self.is_approved_for_online_install() {
-            return false;
-        }
-        let expected = self.artifact.sha256.as_deref().unwrap_or_default();
-        sha256_hex(bytes).eq_ignore_ascii_case(expected)
-    }
-
-    /// Resolves beginner-friendly copy. Absent preference uses the catalog
-    /// default locale. An explicit locale tries its primary subtag, then `en`,
-    /// then canonical preset copy. Technical metadata stays separate.
-    #[must_use]
-    pub fn copy_for_locale(&self, locale: Option<&str>, default_locale: &str) -> LocalizedCopy {
-        let mut candidates: Vec<String> = Vec::new();
-        match locale {
-            Some(tag) => candidates.push(normalize_locale(tag)),
-            None => candidates.push(normalize_locale(default_locale)),
-        }
-        candidates.push("en".to_owned());
-        for candidate in &candidates {
-            if let Some(copy) = self.localized_copy.get(candidate) {
-                return copy.clone();
-            }
-        }
-        LocalizedCopy {
-            display_name: self.display_name.clone(),
-            summary: self.description.clone(),
-            description: self.description.clone(),
-            setup_guidance: None,
-            permissions: None,
-            labels: BTreeMap::new(),
-        }
-    }
-
-    /// Serializes the entry enriched with the computed approval flag for query
-    /// surfaces (Gateway admin JSON, CLI `--json`).
-    #[must_use]
-    pub fn to_query_value(&self) -> Value {
-        let mut value = serde_json::to_value(self).unwrap_or(Value::Null);
-        if let Value::Object(map) = &mut value {
-            map.insert(
-                "approved_for_online_install".to_owned(),
-                Value::Bool(self.is_approved_for_online_install()),
-            );
-        }
-        value
-    }
-}
-
-impl OfficialCatalog {
-    /// Parses catalog JSON with strict (deny-unknown-fields) typing.
-    pub fn parse(json_text: &str) -> Result<Self, MarketplaceError> {
-        serde_json::from_str(json_text).map_err(|e| MarketplaceError::Parse(e.to_string()))
-    }
-
-    /// Structural validation: supported schema, unique non-empty ids, required
-    /// metadata present, well-formed Waist-2 ranges, and no verified claim
-    /// without a well-formed digest.
-    pub fn validate(&self) -> Result<(), MarketplaceError> {
-        if self.schema_version != OFFICIAL_CATALOG_SCHEMA_VERSION {
-            return Err(MarketplaceError::UnsupportedSchemaVersion(
-                self.schema_version,
-            ));
-        }
-        if self.catalog_version.trim().is_empty()
-            || self.default_locale.trim().is_empty()
-            || self.publisher.trim().is_empty()
-        {
-            return Err(MarketplaceError::Validation(
-                "catalog_version and publisher must not be empty".to_owned(),
-            ));
-        }
-        if self.entries.is_empty() {
-            return Err(MarketplaceError::Validation(
-                "catalog must contain at least one entry".to_owned(),
-            ));
-        }
-        let mut seen = BTreeSet::new();
-        for entry in &self.entries {
-            if entry.id.trim().is_empty()
-                || entry.publisher.trim().is_empty()
-                || entry.version.trim().is_empty()
-                || entry.platform.trim().is_empty()
-                || entry.binary.trim().is_empty()
-            {
-                return Err(MarketplaceError::Validation(format!(
-                    "entry '{}' has empty required metadata",
-                    entry.id
-                )));
-            }
-            if has_forbidden_title_prefix(&entry.display_name) {
-                return Err(MarketplaceError::Validation(format!(
-                    "entry '{}' title must be a brand name without the Mono prefix",
-                    entry.id
-                )));
-            }
-            let mut seen_capabilities = BTreeSet::new();
-            for capability in &entry.capabilities {
-                if capability.trim().is_empty() || !seen_capabilities.insert(capability.clone()) {
-                    return Err(MarketplaceError::Validation(format!(
-                        "entry '{}' has an empty or duplicate capability id",
-                        entry.id
-                    )));
-                }
-            }
-            for (locale, copy) in &entry.localized_copy {
-                if locale.trim().is_empty()
-                    || copy.display_name.trim().is_empty()
-                    || copy.summary.trim().is_empty()
-                    || copy.description.trim().is_empty()
-                    || has_forbidden_title_prefix(&copy.display_name)
-                {
-                    return Err(MarketplaceError::Validation(format!(
-                        "entry '{}' locale '{}' has invalid public copy",
-                        entry.id, locale
-                    )));
-                }
-            }
-            if !seen.insert(entry.id.clone()) {
-                return Err(MarketplaceError::Validation(format!(
-                    "duplicate catalog entry id '{}'",
-                    entry.id
-                )));
-            }
-            if let Some(svg) = entry.icon_svg.as_deref()
-                && let Err(reason) = crate::plugins::validate_icon_svg(svg)
-            {
-                return Err(MarketplaceError::Validation(format!(
-                    "entry '{}' has invalid icon_svg: {reason}",
-                    entry.id
-                )));
-            }
-            if !entry.waist2_compatibility.is_well_formed() {
-                return Err(MarketplaceError::Validation(format!(
-                    "entry '{}' has an invalid waist2_compatibility range",
-                    entry.id
-                )));
-            }
-            if entry.artifact.verification_status == VerificationStatus::Sha256Verified
-                && !entry
-                    .artifact
-                    .sha256
-                    .as_deref()
-                    .is_some_and(is_valid_sha256_hex)
-            {
-                return Err(MarketplaceError::Validation(format!(
-                    "entry '{}' claims sha256 verification without a valid sha256 digest",
-                    entry.id
-                )));
-            }
-            if entry
-                .artifact
-                .sha256
-                .as_deref()
-                .is_some_and(|digest| !digest.is_empty() && !is_valid_sha256_hex(digest))
-            {
-                return Err(MarketplaceError::Validation(format!(
-                    "entry '{}' carries a malformed sha256 digest",
-                    entry.id
-                )));
-            }
-            if let Some(icon) = &entry.icon {
-                crate::plugins::validate_plugin_icon_path(icon).map_err(|detail| {
-                    MarketplaceError::Validation(format!(
-                        "entry '{}' has invalid icon path: {detail}",
-                        entry.id
-                    ))
-                })?;
-            }
-            if let Some(repo) = &entry.release_repo {
-                if entry.tier == PluginTier::Experimental {
-                    return Err(MarketplaceError::Validation(format!(
-                        "experimental entry '{}' must not declare a public release_repo",
-                        entry.id
-                    )));
-                }
-                parse_github_repo_spec(repo).map_err(|detail| {
-                    MarketplaceError::Validation(format!(
-                        "entry '{}' has invalid release_repo: {detail}",
-                        entry.id
-                    ))
-                })?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Cross-validation against the built-in preset registry: ids must exist
-    /// and descriptive/access fields must match the preset exactly.
-    pub fn validate_against_presets(&self) -> Result<(), MarketplaceError> {
-        for entry in &self.entries {
-            let preset = find_plugin_preset(&entry.id).ok_or_else(|| {
-                MarketplaceError::Validation(format!(
-                    "catalog entry '{}' has no matching built-in plugin preset",
-                    entry.id
-                ))
-            })?;
-            let expected_repo = official_release_repo(&entry.id);
-            let mismatch = entry.display_name != preset.display_name
-                || entry.description != preset.description
-                || entry.kind != preset.kind
-                || entry.tier != preset.tier
-                || entry.binary != preset.binary
-                || entry.requested_access.secrets != preset.secret_hints
-                || entry.requested_access.pairing_required != preset.needs_pairing
-                || (expected_repo.is_some() && entry.release_repo.as_deref() != expected_repo);
-            if mismatch {
-                return Err(MarketplaceError::Validation(format!(
-                    "catalog entry '{}' metadata does not match plugin preset '{}'",
-                    entry.id, preset.id
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// Full validation applied to the shipped catalog.
-    pub fn validate_shipped(&self) -> Result<(), MarketplaceError> {
-        self.validate()?;
-        self.validate_against_presets()
-    }
-
-    /// Looks up one entry by canonical id.
-    #[must_use]
-    pub fn find_entry(&self, id: &str) -> Option<&OfficialCatalogEntry> {
-        self.entries.iter().find(|entry| entry.id == id)
-    }
-
-    /// Query JSON for `marketplace.catalog`: catalog fields plus enriched entries.
-    #[must_use]
-    pub fn to_query_value(&self) -> Value {
-        json!({
-            "schema_version": self.schema_version,
-            "catalog_version": self.catalog_version,
-            "publisher": self.publisher,
-            "entries": self.entries.iter().map(OfficialCatalogEntry::to_query_value).collect::<Vec<_>>(),
-        })
-    }
-
-    /// Query JSON for `marketplace.info`.
-    pub fn info_query_value(&self, id: &str) -> Result<Value, MarketplaceError> {
-        let entry = self
-            .find_entry(id)
-            .ok_or_else(|| MarketplaceError::UnknownPlugin(id.to_owned()))?;
-        Ok(json!({
-            "schema_version": self.schema_version,
-            "catalog_version": self.catalog_version,
-            "publisher": self.publisher,
-            "entry": entry.to_query_value(),
-        }))
-    }
-}
-
-impl OfficialCatalog {
-    /// `marketplace.info` with an optional locale: always adds `resolved_copy`.
-    /// Absent locale uses the catalog default; an explicit locale tries its
-    /// primary subtag, then `en`, then canonical preset copy.
-    pub fn info_query_value_for_locale(
-        &self,
-        id: &str,
-        locale: Option<&str>,
-    ) -> Result<Value, MarketplaceError> {
-        let mut value = self.info_query_value(id)?;
-        let entry = self
-            .find_entry(id)
-            .ok_or_else(|| MarketplaceError::UnknownPlugin(id.to_owned()))?;
-        let copy = entry.copy_for_locale(locale, &self.default_locale);
-        if let Value::Object(map) = &mut value {
-            map.insert(
-                "resolved_copy".to_owned(),
-                serde_json::to_value(copy).unwrap_or(Value::Null),
-            );
-        }
-        Ok(value)
-    }
-}
-
-/// Parses and fully validates the embedded shipped catalog.
-pub fn official_catalog() -> Result<OfficialCatalog, MarketplaceError> {
-    let catalog = OfficialCatalog::parse(OFFICIAL_CATALOG_JSON)?;
-    catalog.validate_shipped()?;
-    Ok(catalog)
-}
-
-/// Returns the shipped inline `icon_svg` read directly from the embedded data catalog
-/// so uninstalled marketplace entries still render icons cleanly.
-#[must_use]
-pub fn official_plugin_icon_svg(id: &str) -> Option<&'static str> {
-    static ICONS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
-    let icons = ICONS.get_or_init(|| {
-        serde_json::from_str::<serde_json::Value>(OFFICIAL_CATALOG_JSON)
-            .ok()
-            .and_then(|d| {
-                d.get("entries")
-                    .and_then(serde_json::Value::as_array)
-                    .cloned()
-            })
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|e| {
-                let pid = e.get("id")?.as_str()?.to_owned();
-                let svg = e.get("icon_svg")?.as_str()?.to_owned();
-                Some((pid, svg))
-            })
-            .collect()
-    });
-    icons
-        .iter()
-        .find(|(plugin_id, _)| plugin_id == id)
-        .map(|(_, svg)| svg.as_str())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use monoharness_protocol::CURRENT_PROTOCOL_VERSION;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
 
-    fn shipped() -> OfficialCatalog {
-        official_catalog().expect("shipped catalog parses and validates")
+    fn sample_catalog_json() -> String {
+        json!({
+            "schema_version": 2,
+            "entries": [
+                {
+                    "id": "alpha",
+                    "repo": "acme/plugin-alpha",
+                    "display_name": { "en": "Alpha", "id": "Alfa" },
+                    "summary": { "en": "Example alpha plugin.", "id": "Contoh plugin alfa." },
+                    "icon_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"8\"/></svg>",
+                    "kind": "capability"
+                }
+            ]
+        })
+        .to_string()
+    }
+
+    fn spawn_one_shot_server(status: &str, body: String) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let status = status.to_owned();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}/catalog.json")
     }
 
     #[test]
-    fn shipped_catalog_lists_telegram_and_whatsapp_with_unchanged_ids() {
-        let catalog = shipped();
-        assert_eq!(catalog.schema_version, OFFICIAL_CATALOG_SCHEMA_VERSION);
-        assert!(!catalog.catalog_version.is_empty());
-        assert_eq!(catalog.publisher, "MonoHarness");
-        let ids: Vec<&str> = catalog.entries.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, vec!["telegram", "whatsapp"]);
-
-        let telegram = catalog.find_entry("telegram").expect("telegram entry");
-        assert_eq!(telegram.publisher, "MonoHarness");
+    fn catalog_load_empty_url_returns_empty_with_guidance() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let res = load_catalog_from_url("  ", dir.path()).expect("empty ok");
+        assert_eq!(res.source, "empty");
+        assert!(!res.stale);
+        assert!(res.catalog.entries.is_empty());
         assert!(
-            telegram
-                .icon_svg
+            res.message
                 .as_deref()
-                .is_some_and(|s| s.contains("<svg"))
-        );
-        let whatsapp = catalog.find_entry("whatsapp").expect("whatsapp entry");
-        assert!(
-            whatsapp
-                .icon_svg
-                .as_deref()
-                .is_some_and(|s| s.contains("<svg"))
-        );
-        for id in ["telegram", "whatsapp"] {
-            let svg = official_plugin_icon_svg(id).expect("synced official icon_svg");
-            assert!(crate::plugins::validate_icon_svg(svg).is_ok());
-        }
-        assert_eq!(telegram.version, "0.1.0");
-        assert_eq!(telegram.binary, "body-telegram");
-        assert_eq!(telegram.kind, PluginKind::Adapter);
-        assert_eq!(telegram.tier, PluginTier::Production);
-        assert_eq!(
-            telegram.requested_access.secrets,
-            vec!["TELEGRAM_BOT_TOKEN".to_owned()]
-        );
-        assert!(!telegram.requested_access.pairing_required);
-        assert!(telegram.requested_access.network_access);
-
-        let whatsapp = catalog.find_entry("whatsapp").expect("whatsapp entry");
-        assert_eq!(whatsapp.binary, "body-whatsapp");
-        assert!(whatsapp.requested_access.secrets.is_empty());
-        assert!(whatsapp.requested_access.pairing_required);
-        assert!(whatsapp.requested_access.network_access);
-    }
-
-    #[test]
-    fn shipped_entries_are_unverified_and_never_approved_online() {
-        let catalog = shipped();
-        for entry in &catalog.entries {
-            assert_eq!(entry.artifact.kind, ArtifactKind::LocalBuild);
-            assert_eq!(entry.artifact.download_url, None);
-            assert_eq!(entry.artifact.sha256, None);
-            assert_eq!(entry.artifact.signature, None);
-            assert_eq!(
-                entry.artifact.verification_status,
-                VerificationStatus::Unverified
-            );
-            assert!(!entry.is_approved_for_online_install());
-            assert!(!entry.verify_artifact_sha256(b"fixture-bytes"));
-            assert_eq!(entry.to_query_value()["approved_for_online_install"], false);
-        }
-    }
-
-    #[test]
-    fn shipped_ranges_cover_current_protocol_version() {
-        let catalog = shipped();
-        for entry in &catalog.entries {
-            assert!(
-                entry
-                    .waist2_compatibility
-                    .is_compatible_with(CURRENT_PROTOCOL_VERSION),
-                "'{}' must declare compatibility with current protocol {}",
-                entry.id,
-                CURRENT_PROTOCOL_VERSION
-            );
-        }
-        let range = Waist2Compatibility {
-            min_major: 1,
-            min_minor: 0,
-            max_major: 1,
-            max_minor: 0,
-        };
-        assert!(range.is_compatible_with(ProtocolVersion::new(1, 0)));
-        assert!(!range.is_compatible_with(ProtocolVersion::new(2, 0)));
-        assert!(!range.is_compatible_with(ProtocolVersion::new(1, 1)));
-    }
-
-    #[test]
-    fn fixture_entry_verifies_only_matching_bytes() {
-        let bytes = b"offline-fixture-package-bytes";
-        let digest = sha256_hex(bytes);
-        let mut entry = shipped().find_entry("telegram").unwrap().clone();
-        entry.artifact.kind = ArtifactKind::Downloadable;
-        entry.artifact.verification_status = VerificationStatus::Sha256Verified;
-        entry.artifact.sha256 = Some(digest);
-        assert!(entry.is_approved_for_online_install());
-        assert!(entry.verify_artifact_sha256(bytes));
-        assert!(!entry.verify_artifact_sha256(b"tampered-bytes"));
-    }
-
-    #[test]
-    fn validation_rejects_unsupported_schema_duplicates_and_bad_ranges() {
-        let mut catalog = shipped();
-        catalog.schema_version = 99;
-        assert_eq!(
-            catalog.validate(),
-            Err(MarketplaceError::UnsupportedSchemaVersion(99))
-        );
-
-        let mut catalog = shipped();
-        let duplicate = catalog.entries[0].clone();
-        catalog.entries.push(duplicate);
-        assert!(matches!(
-            catalog.validate(),
-            Err(MarketplaceError::Validation(_))
-        ));
-
-        let mut catalog = shipped();
-        catalog.entries[0].waist2_compatibility.min_minor = 7;
-        assert!(matches!(
-            catalog.validate(),
-            Err(MarketplaceError::Validation(_))
-        ));
-    }
-
-    #[test]
-    fn validation_rejects_verified_claims_without_valid_digest() {
-        let mut catalog = shipped();
-        catalog.entries[0].artifact.verification_status = VerificationStatus::Sha256Verified;
-        assert!(matches!(
-            catalog.validate(),
-            Err(MarketplaceError::Validation(_))
-        ));
-        assert!(!catalog.entries[0].is_approved_for_online_install());
-
-        let mut catalog = shipped();
-        catalog.entries[0].artifact.sha256 = Some("not-hex".to_owned());
-        assert!(matches!(
-            catalog.validate(),
-            Err(MarketplaceError::Validation(_))
-        ));
-        assert!(!catalog.entries[0].is_approved_for_online_install());
-    }
-
-    #[test]
-    fn preset_cross_validation_rejects_drift_and_unknown_ids() {
-        let mut catalog = shipped();
-        catalog.entries[0].binary = "body-other".to_owned();
-        assert!(matches!(
-            catalog.validate_against_presets(),
-            Err(MarketplaceError::Validation(_))
-        ));
-
-        let mut catalog = shipped();
-        catalog.entries[0].id = "does-not-exist".to_owned();
-        assert!(matches!(
-            catalog.validate_against_presets(),
-            Err(MarketplaceError::Validation(_))
-        ));
-    }
-
-    #[test]
-    fn query_values_enrich_entries_and_reject_unknown_info() {
-        let catalog = shipped();
-        let value = catalog.to_query_value();
-        assert_eq!(value["schema_version"], OFFICIAL_CATALOG_SCHEMA_VERSION);
-        assert_eq!(value["entries"][0]["id"], "telegram");
-        assert_eq!(value["entries"][0]["approved_for_online_install"], false);
-
-        let info = catalog.info_query_value("whatsapp").expect("whatsapp info");
-        assert_eq!(info["entry"]["id"], "whatsapp");
-        assert_eq!(info["entry"]["requested_access"]["pairing_required"], true);
-        assert_eq!(
-            catalog.info_query_value("does-not-exist"),
-            Err(MarketplaceError::UnknownPlugin("does-not-exist".to_owned()))
+                .is_some_and(|m| m.contains("plugin_catalog_url"))
         );
     }
 
     #[test]
-    fn shipped_localized_copy_matches_extraction_manifests() {
-        let catalog = shipped();
-        assert_eq!(catalog.default_locale, "id");
-        assert_eq!(catalog.catalog_version, "1.1.0");
-
-        let telegram = catalog.find_entry("telegram").expect("telegram entry");
-        let id_copy = &telegram.localized_copy["id"];
-        assert_eq!(id_copy.display_name, "Telegram");
-        assert_eq!(
-            id_copy.summary,
-            "Ngobrol dengan agen Anda di chat pribadi dan grup Telegram."
-        );
-        assert_eq!(id_copy.labels["chat.speak"], "Kirim Pesan");
-        let en_copy = &telegram.localized_copy["en"];
-        assert_eq!(en_copy.display_name, "Telegram");
-        assert_eq!(
-            en_copy.summary,
-            "Talk with your agent in Telegram private chats and groups."
-        );
-        assert_eq!(en_copy.labels["chat.speak"], "Send Messages");
-        assert!(
-            telegram
-                .capabilities
-                .iter()
-                .any(|capability| capability == "chat.send_buttons"),
-            "telegram capabilities must come from its manifest technical metadata"
-        );
-
-        let whatsapp = catalog.find_entry("whatsapp").expect("whatsapp entry");
-        assert_eq!(whatsapp.localized_copy["id"].display_name, "WhatsApp");
-        assert_eq!(
-            whatsapp.localized_copy["id"].summary,
-            "Ngobrol dengan agen Anda dari WhatsApp di ponsel yang sudah Anda bawa."
-        );
-        assert_eq!(
-            whatsapp.localized_copy["en"].summary,
-            "Talk with your agent from WhatsApp on the phone you already carry."
-        );
+    fn catalog_load_rejects_non_https_non_loopback_without_network() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let err = load_catalog_from_url("http://example.com/catalog.json", dir.path())
+            .expect_err("must reject http non-loopback");
+        assert!(matches!(err, MarketplaceError::InvalidUrl(_)), "{err}");
     }
 
     #[test]
-    fn copy_resolution_absent_uses_default_explicit_unsupported_uses_en() {
-        let catalog = shipped();
-        let whatsapp = catalog.find_entry("whatsapp").expect("whatsapp entry");
-        let id_summary = "Ngobrol dengan agen Anda dari WhatsApp di ponsel yang sudah Anda bawa.";
-        let en_summary = "Talk with your agent from WhatsApp on the phone you already carry.";
-
-        assert_eq!(whatsapp.copy_for_locale(None, "id").summary, id_summary);
+    fn catalog_load_success_then_failure_uses_cache_and_invalid_rejected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let url = spawn_one_shot_server("200 OK", sample_catalog_json());
+        let ok = load_catalog_from_url(&url, dir.path()).expect("fetch succeeds");
+        assert_eq!(ok.source, "remote");
+        assert!(!ok.stale);
+        assert_eq!(ok.catalog.entries.len(), 1);
         assert_eq!(
-            whatsapp.copy_for_locale(Some("id"), "id").summary,
-            id_summary
+            resolve_localized_text(&ok.catalog.entries[0].display_name, Some("id")),
+            "Alfa"
+        );
+        assert_eq!(
+            resolve_localized_text(&ok.catalog.entries[0].display_name, Some("fr")),
+            "Alpha"
         );
 
-        let en = whatsapp.copy_for_locale(Some("en-US"), "id");
-        assert_eq!(en.display_name, "WhatsApp");
-        assert_eq!(en.summary, en_summary);
+        // Server is now closed -> falls back to cache marked stale.
+        let cached = load_catalog_from_url(&url, dir.path()).expect("cache fallback");
+        assert_eq!(cached.source, "cache");
+        assert!(cached.stale);
+        assert_eq!(cached.catalog.entries.len(), 1);
 
-        // Explicit but unsupported locale falls back to en, not the default.
-        assert_eq!(
-            whatsapp.copy_for_locale(Some("fr"), "id").summary,
-            en_summary
-        );
+        // Invalid document (duplicate id) is rejected; cache stays intact.
+        let bad_json = json!({
+            "schema_version": 2,
+            "entries": [
+                {
+                    "id": "dup",
+                    "repo": "acme/one",
+                    "display_name": { "en": "One" },
+                    "summary": { "en": "First" },
+                    "kind": "capability"
+                },
+                {
+                    "id": "dup",
+                    "repo": "acme/two",
+                    "display_name": { "en": "Two" },
+                    "summary": { "en": "Second" },
+                    "kind": "capability"
+                }
+            ]
+        })
+        .to_string();
+        let bad_url = spawn_one_shot_server("200 OK", bad_json);
+        let fallback = load_catalog_from_url(&bad_url, dir.path()).expect("falls back to cache");
+        assert_eq!(fallback.source, "cache");
+        assert!(fallback.stale);
+        assert!(fallback.error.as_deref().is_some_and(|e| e.contains("dup")));
+        assert_eq!(fallback.catalog.entries[0].id, "alpha");
 
-        let mut bare = whatsapp.clone();
-        bare.localized_copy.clear();
-        let preset = bare.copy_for_locale(Some("de"), "id");
-        assert_eq!(preset.display_name, bare.display_name);
-        assert_eq!(preset.summary, bare.description);
+        // Fresh dir with no cache returns error on invalid document.
+        let fresh = tempfile::tempdir().expect("tempdir");
+        let bad_url2 = spawn_one_shot_server("200 OK", r#"{"schema_version":2,"entries":[{"id":"x","repo":"not-a-repo","display_name":{"en":"X"},"summary":{"en":"S"},"kind":"capability"}]}"#.to_owned());
+        let err =
+            load_catalog_from_url(&bad_url2, fresh.path()).expect_err("must fail without cache");
+        assert!(err.to_string().contains("not-a-repo"), "{err}");
     }
 
     #[test]
-    fn validation_rejects_mono_prefixed_titles_and_empty_public_copy() {
-        let mut catalog = shipped();
-        catalog.entries[0]
-            .localized_copy
-            .get_mut("id")
-            .expect("id copy")
-            .display_name = "Mono-Telegram".to_owned();
-        assert!(matches!(
-            catalog.validate(),
-            Err(MarketplaceError::Validation(_))
-        ));
-
-        let mut catalog = shipped();
-        catalog.entries[1]
-            .localized_copy
-            .get_mut("en")
-            .expect("en copy")
-            .summary = String::new();
-        assert!(matches!(
-            catalog.validate(),
-            Err(MarketplaceError::Validation(_))
-        ));
-
-        let mut catalog = shipped();
-        let duplicate = catalog.entries[0].capabilities[0].clone();
-        catalog.entries[0].capabilities.push(duplicate);
-        assert!(matches!(
-            catalog.validate(),
-            Err(MarketplaceError::Validation(_))
-        ));
+    fn catalog_load_enforces_max_size() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let url = spawn_one_shot_server("200 OK", sample_catalog_json());
+        let err = load_catalog_with_limits(&url, dir.path(), 5, 16)
+            .expect_err("oversized catalog must fail");
+        assert!(matches!(err, MarketplaceError::Fetch(_)), "{err}");
     }
 
     #[test]
-    fn info_query_with_locale_adds_resolved_copy() {
-        let catalog = shipped();
-        let info = catalog
-            .info_query_value_for_locale("whatsapp", Some("en"))
-            .expect("whatsapp en info");
-        assert_eq!(info["resolved_copy"]["display_name"], "WhatsApp");
-        assert_eq!(
-            info["resolved_copy"]["summary"],
-            "Talk with your agent from WhatsApp on the phone you already carry."
-        );
-        assert_eq!(
-            info["resolved_copy"]["labels"]["chat.speak"],
-            "Send Messages"
-        );
+    fn catalog_validation_rejects_wrong_schema_and_unknown_fields() {
+        let err = PluginCatalog::parse_and_validate(r#"{"schema_version":1,"entries":[]}"#)
+            .expect_err("schema 1 rejected");
+        assert_eq!(err, MarketplaceError::UnsupportedSchemaVersion(1));
 
-        // Absent locale resolves through the catalog default (id).
-        let without = catalog
-            .info_query_value_for_locale("whatsapp", None)
-            .expect("whatsapp info");
-        assert_eq!(
-            without["resolved_copy"]["summary"],
-            "Ngobrol dengan agen Anda dari WhatsApp di ponsel yang sudah Anda bawa."
-        );
-    }
-
-    #[test]
-    fn parse_rejects_unknown_fields() {
-        let mut value: Value = serde_json::from_str(OFFICIAL_CATALOG_JSON).unwrap();
-        value["entries"][0]["invented_field"] = json!(true);
-        let text = value.to_string();
-        assert!(matches!(
-            OfficialCatalog::parse(&text),
-            Err(MarketplaceError::Parse(_))
-        ));
-    }
-
-    #[test]
-    fn official_release_repos_cover_only_public_production_plugins() {
-        assert_eq!(
-            official_release_repo("telegram"),
-            Some("AMQStudio/mono-telegram")
-        );
-        assert_eq!(
-            official_release_repo("whatsapp"),
-            Some("AMQStudio/mono-whatsapp")
-        );
-        assert_eq!(official_release_repo("mcp-bridge"), None);
-        for private_or_experimental in ["a2a-bridge", "ros2-bridge", "voice", "sim-actuator"] {
-            assert_eq!(
-                official_release_repo(private_or_experimental),
-                None,
-                "experimental body '{private_or_experimental}' must never map to a public release repo"
-            );
-        }
-
-        let catalog = shipped();
-        assert_eq!(
-            catalog
-                .find_entry("telegram")
-                .unwrap()
-                .release_repo
-                .as_deref(),
-            Some("AMQStudio/mono-telegram")
-        );
-        assert_eq!(
-            catalog
-                .find_entry("whatsapp")
-                .unwrap()
-                .release_repo
-                .as_deref(),
-            Some("AMQStudio/mono-whatsapp")
-        );
-
-        let mut bad = catalog.clone();
-        bad.entries[0].tier = PluginTier::Experimental;
-        assert!(matches!(
-            bad.validate(),
-            Err(MarketplaceError::Validation(_))
-        ));
+        let err =
+            PluginCatalog::parse_and_validate(r#"{"schema_version":2,"entries":[],"extra":true}"#)
+                .expect_err("unknown field rejected");
+        assert!(matches!(err, MarketplaceError::Parse(_)), "{err}");
     }
 
     #[test]
@@ -1941,7 +1379,7 @@ mod tests {
     fn sha256sums_verification_fails_closed_on_missing_malformed_or_tampered() {
         let bytes = b"binary-payload-v1";
         let digest = sha256_hex(bytes);
-        let asset = "body-telegram-v0.1.0-x86_64-unknown-linux-gnu.tar.gz";
+        let asset = "plugin-alpha-v0.1.0-x86_64-unknown-linux-gnu.tar.gz";
         let sums = format!("{digest}  {asset}\n");
 
         assert_eq!(
@@ -1949,11 +1387,9 @@ mod tests {
             digest
         );
 
-        // Starred / ./ prefix format also works.
         let starred = format!("{digest} *./{asset}\n");
         assert!(verify_bytes_with_sha256sums(bytes, &starred, asset).is_ok());
 
-        // Missing manifest, missing asset entry, malformed hex, and tampered bytes all fail closed.
         assert!(verify_bytes_with_sha256sums(bytes, "", asset).is_err());
         assert!(verify_bytes_with_sha256sums(bytes, "deadbeef  other.tar.gz\n", asset).is_err());
         assert!(
@@ -1963,29 +1399,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_validates_optional_entry_icon_paths() {
-        let mut catalog = shipped();
-        catalog.entries[0].icon = Some("assets/telegram.svg".to_owned());
-        assert!(catalog.validate().is_ok());
-
-        catalog.entries[0].icon = Some("../escape.svg".to_owned());
-        assert!(matches!(
-            catalog.validate(),
-            Err(MarketplaceError::Validation(_))
-        ));
-
-        catalog.entries[0].icon = Some("/abs/logo.png".to_owned());
-        assert!(matches!(
-            catalog.validate(),
-            Err(MarketplaceError::Validation(_))
-        ));
-    }
-
-    #[test]
     fn http_download_bytes_works_without_curl_binary() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
         let srv = std::thread::spawn(move || {
@@ -2024,9 +1438,6 @@ mod tests {
 
     #[test]
     fn release_latest_404_falls_back_to_prerelease_or_friendly_error() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
         let srv = std::thread::spawn(move || {
@@ -2035,13 +1446,12 @@ mod tests {
                     let mut buf = [0u8; 2048];
                     let _ = stream.read(&mut buf);
                     match idx {
-                        // Call 1: latest -> 404, releases?per_page=5 -> prerelease with asset
                         0 | 2 => {
                             let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                             let _ = stream.write_all(resp.as_bytes());
                         }
                         1 => {
-                            let body = br#"[{"tag_name":"v0.1.0-rc.1","prerelease":true,"draft":false,"assets":[{"name":"mono-whatsapp-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://example.com/a.tar.gz"}]}]"#;
+                            let body = br#"[{"tag_name":"v0.1.0-rc.1","prerelease":true,"draft":false,"assets":[{"name":"plugin-alpha-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://example.com/a.tar.gz"}]}]"#;
                             let resp = format!(
                                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                                 body.len()
@@ -2049,7 +1459,6 @@ mod tests {
                             let _ = stream.write_all(resp.as_bytes());
                             let _ = stream.write_all(body);
                         }
-                        // Call 2: latest -> 404, releases?per_page=5 -> empty array []
                         _ => {
                             let body = b"[]";
                             let resp = format!(
@@ -2066,14 +1475,14 @@ mod tests {
         });
 
         let api_base = format!("http://{addr}");
-        let rel = fetch_github_release_metadata(&api_base, "AMQStudio/mono-whatsapp", None)
+        let rel = fetch_github_release_metadata(&api_base, "acme/plugin-alpha", None)
             .expect("prerelease fallback succeeds");
         assert_eq!(rel.tag_name.as_deref(), Some("v0.1.0-rc.1"));
 
-        let empty_err = fetch_github_release_metadata(&api_base, "AMQStudio/mono-whatsapp", None)
+        let empty_err = fetch_github_release_metadata(&api_base, "acme/plugin-alpha", None)
             .expect_err("empty releases must report friendly message");
         assert!(
-            empty_err.contains("No prebuilt release published yet for AMQStudio/mono-whatsapp"),
+            empty_err.contains("No prebuilt release published yet for acme/plugin-alpha"),
             "{empty_err}"
         );
 

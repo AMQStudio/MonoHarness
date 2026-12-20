@@ -13,7 +13,6 @@ use crate::config::{
     EmbedConfig, GatewayConfig, IdentityConfig, RuntimeConfig, SoulConfig, ValveSectionConfig,
     WebConfig,
 };
-use crate::plugin_presets::{PluginPreset, all_plugin_presets};
 
 /// Wire schema version returned by `config.schema`.
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
@@ -25,7 +24,6 @@ pub struct ConfigSchema {
     pub sections: Vec<SectionDescriptor>,
     pub settings: Vec<SettingDescriptor>,
     pub exclusions: Vec<ExcludedSetting>,
-    pub plugin_presets: Vec<PluginPreset>,
 }
 
 /// Top-level logical section metadata and canonical ordering.
@@ -925,6 +923,10 @@ mod projection {
         /// Directory storing the event log, logs, and sockets (empty uses the XDG/default path).
         #[schemars(extend("x-section" = "runtime", "x-subsection" = "Storage", "x-path" = "any"))]
         data_dir: Option<PathBuf>,
+        /// # Plugin Catalog URL
+        /// Optional HTTPS URL to an external plugin catalog JSON (`schema_version: 2`). Empty disables the catalog; installing from `owner/repo` or a local binary path remains available.
+        #[schemars(extend("x-section" = "plugins", "x-subsection" = "Catalog"))]
+        plugin_catalog_url: String,
         runtime: RuntimeConfig,
         embed: EmbedConfig,
         identity: IdentityConfig,
@@ -1153,7 +1155,6 @@ pub fn config_schema() -> ConfigSchema {
         sections,
         settings,
         exclusions,
-        plugin_presets: all_plugin_presets(),
     }
 }
 
@@ -1229,7 +1230,12 @@ mod tests {
         assert!(!schema.sections.is_empty());
         assert!(!schema.settings.is_empty());
         assert!(!schema.exclusions.is_empty());
-        assert_eq!(schema.plugin_presets, all_plugin_presets());
+        assert!(
+            schema
+                .settings
+                .iter()
+                .any(|s| s.key == "plugin_catalog_url")
+        );
 
         let encoded = serde_json::to_string(&schema).expect("serialize schema");
         let decoded: ConfigSchema = serde_json::from_str(&encoded).expect("deserialize schema");

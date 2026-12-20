@@ -5,6 +5,7 @@ GatewayConfig {
         minor: 0,
     },
     data_dir: None,
+    plugin_catalog_url: "",
     soul: SoulConfig {
         name: "MonoHarness",
         language: "en",
@@ -104,6 +105,7 @@ GatewayConfig {
 {
   "version": 1,
   "data_dir": null,
+  "plugin_catalog_url": "",
   "soul": {
     "name": "MonoHarness",
     "language": "en",

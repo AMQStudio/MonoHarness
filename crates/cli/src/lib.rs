@@ -388,13 +388,10 @@ pub struct PluginInstallArgs {
     /// Unix domain socket path for `unix_socket` transport.
     #[arg(long)]
     pub socket: Option<PathBuf>,
-    /// Release tag to download or build from source (e.g. `v0.1.0`; defaults to latest).
+    /// Release tag to download (e.g. `v0.1.0`; defaults to latest).
     #[arg(long)]
     pub version: Option<String>,
-    /// Build the plugin from its GitHub source repository using Cargo.
-    #[arg(long)]
-    pub from_source: bool,
-    /// Configure the preset in `monoharness.toml` without downloading from GitHub Releases.
+    /// Configure a local plugin in `monoharness.toml` without downloading from GitHub Releases.
     #[arg(long)]
     pub no_download: bool,
     /// GitHub repository for third-party or explicit release installs (`owner/repo`, `github:owner/repo`, `https://github.com/owner/repo`).

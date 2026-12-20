@@ -29,7 +29,6 @@ pub mod model_registry;
 pub mod notices;
 pub mod owner;
 pub mod percept_commands;
-pub mod plugin_presets;
 pub mod plugins;
 pub mod prequeue;
 pub mod preview;
@@ -107,12 +106,12 @@ pub use lock::{
 };
 pub use logging::{DiagnosticRecord, DiagnosticSink, LogLevel};
 pub use marketplace::{
-    ArtifactKind, ArtifactMetadata, GitHubRepoSpec, InstallProvenance, LocalizedCopy,
-    MarketplaceError, OFFICIAL_CATALOG_JSON, OFFICIAL_CATALOG_SCHEMA_VERSION, OfficialCatalog,
-    OfficialCatalogEntry, RequestedAccess, SUPPORTED_RELEASE_TARGETS, VerificationStatus,
-    Waist2Compatibility, current_release_target, looks_like_github_target, official_catalog,
-    official_plugin_icon_svg, official_release_repo, parse_github_repo_spec,
-    parse_sha256sums_entry, release_target_for_platform, verify_bytes_with_sha256sums,
+    CATALOG_CACHE_FILENAME, CATALOG_FETCH_TIMEOUT_SECS, CatalogLoadResult, GitHubRepoSpec,
+    InstallProvenance, MAX_CATALOG_BYTES, MarketplaceError, PLUGIN_CATALOG_SCHEMA_VERSION,
+    PluginCatalog, PluginCatalogEntry, SUPPORTED_RELEASE_TARGETS, catalog_cache_path,
+    current_release_target, load_catalog_from_url, looks_like_github_target,
+    parse_github_repo_spec, parse_sha256sums_entry, release_target_for_platform,
+    resolve_localized_text, validate_catalog_url, verify_bytes_with_sha256sums,
 };
 pub use notices::{
     DEFAULT_SOUL_LANGUAGE, GatewayNoticeKind, SUPPORTED_SOUL_LANGUAGES, normalize_soul_language,
@@ -121,11 +120,6 @@ pub use notices::{
 pub use owner::{
     AdminError, ERR_CAPABILITY_UNAVAILABLE, GatewayOwner, OwnerMode, OwnerParams, ReloadReport,
     apply_config_patch_to_file, write_provider_key,
-};
-pub use plugin_presets::{
-    PluginPreset, PluginTier, all_plugin_presets, discover_builtin_binary,
-    discover_builtin_binary_by_id, discover_plugin_command_on_disk, find_plugin_preset,
-    known_plugin_preset_ids, resolve_builtin_command,
 };
 pub use plugins::{
     AssistantScope, CapabilityKind, CapabilityUiMeta, ENV_BODY_STATE_DIR, ENV_PLUGIN_CONFIG,

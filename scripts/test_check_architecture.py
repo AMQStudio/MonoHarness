@@ -1,7 +1,6 @@
 """Unit tests for the plugin neutrality guard in scripts/check-architecture.py."""
 
 import importlib.util
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,11 +13,7 @@ SPEC.loader.exec_module(check_arch)
 
 
 class TestPluginNeutrality(unittest.TestCase):
-    def _make_tree(self, tmp: Path, rel_files: dict[str, str], plugin_ids: list[str] | None = None) -> None:
-        catalog = tmp / "crates/gateway/src/official-catalog.json"
-        catalog.parent.mkdir(parents=True, exist_ok=True)
-        entries = [{"id": pid} for pid in (plugin_ids or ["telegram", "whatsapp"])]
-        catalog.write_text(json.dumps({"entries": entries}), encoding="utf-8")
+    def _make_tree(self, tmp: Path, rel_files: dict[str, str]) -> None:
         for rel, content in rel_files.items():
             path = tmp / rel
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -51,7 +46,25 @@ class TestPluginNeutrality(unittest.TestCase):
             check_arch.check_plugin_neutrality(errors, root)
             self.assertEqual(len(errors), 2)
 
-    def test_allows_catalog_share_modal_and_tests(self) -> None:
+    def test_rejects_all_forbidden_plugin_ids_in_production(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._make_tree(
+                root,
+                {
+                    "crates/core/src/a.rs": 'const A: &str = "telegram";\n',
+                    "crates/gateway/src/b.rs": 'const B: &str = "whatsapp";\n',
+                    "crates/web/src/c.rs": 'const C: &str = "web-search";\n',
+                    "web/src/d.ts": 'export const D = "mono-workspace";\n',
+                },
+            )
+            errors: list[str] = []
+            check_arch.check_plugin_neutrality(errors, root)
+            self.assertEqual(len(errors), 4)
+            for pid in ("telegram", "whatsapp", "web-search", "mono-workspace"):
+                self.assertTrue(any(pid in err for err in errors), f"missing {pid} in {errors}")
+
+    def test_allows_share_modal_and_tests(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             self._make_tree(

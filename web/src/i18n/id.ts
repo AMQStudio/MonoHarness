@@ -132,7 +132,7 @@ export const id: Dictionary = {
   enterApiKey: "Masukkan kunci API",
   updateKey: "Perbarui kunci",
   installedPlugins: "Plugin terpasang",
-  officialCatalog: "Katalog resmi",
+  officialCatalog: "Katalog plugin",
   customRepo: "Pasang dari repositori Git",
   install: "Pasang",
   installed: "Terpasang",

@@ -1510,15 +1510,10 @@ async fn config_schema_rpc_roundtrips_and_matches_reload_restart_required_parity
     );
     assert!(
         over_socket
-            .plugin_presets
+            .settings
             .iter()
-            .any(|p| p.id == "telegram")
-    );
-    assert!(
-        !over_socket
-            .plugin_presets
-            .iter()
-            .any(|p| p.id == "soul-tuning")
+            .any(|s| s.key == "plugin_catalog_url"),
+        "config.schema must expose plugin_catalog_url"
     );
 
     // 3. Exact parity between `ApplyMode` in `config.schema` and `ReloadReport::restart_required`.

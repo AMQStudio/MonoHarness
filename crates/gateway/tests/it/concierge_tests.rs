@@ -1788,8 +1788,8 @@ exit 0
         .await;
     assert_eq!(outcome, ReceiptOutcome::Done, "{disc}");
     assert!(
-        disc["plugins"].as_array().is_some_and(|a| !a.is_empty()),
-        "expected non-empty plugins list: {disc}"
+        disc["plugins"].as_array().is_some_and(Vec::is_empty),
+        "expected empty plugins list when no plugin_catalog_url or plugin is configured: {disc}"
     );
 
     // 2. Register arbitrary custom non-chat plugin (`demo-robot`) -> Holds for Owner Approval.
@@ -2048,20 +2048,20 @@ exit 0
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn plugin_manage_auto_registers_unregistered_preset_on_setup_and_enable() {
+async fn plugin_manage_not_installed_points_to_install() {
     let cfg = GatewayConfig {
         rbac: Some(build_rbac_with_guest_and_admin(&[])),
         ..Default::default()
     };
     let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
-    let configured = |h: &ConciergeHarness| {
+    let configured = |h: &ConciergeHarness, id: &str| {
         h.owner
             .config_snapshot()
             .effective_plugins()
             .into_iter()
-            .find(|p| p.id == "whatsapp")
+            .find(|p| p.id == id)
     };
-    assert!(configured(&h).is_none(), "whatsapp starts unregistered");
+    assert!(configured(&h, "sample-plugin").is_none());
 
     async fn run_approved_turn(
         h: &ConciergeHarness,
@@ -2127,55 +2127,39 @@ async fn plugin_manage_auto_registers_unregistered_preset_on_setup_and_enable() 
         }
     }
 
-    // setup on an unregistered built-in preset auto-registers, then proceeds.
+    // setup on an uninstalled plugin refuses with NOT_INSTALLED and never creates [plugins.<id>].
     let (outcome, code, plug_json) = run_approved_turn(
         &h,
-        "setup whatsapp plugin",
-        json!({ "action": "setup", "plugin_id": "whatsapp" }),
-    )
-    .await;
-    assert_eq!(outcome, ReceiptOutcome::Done, "{code:?} {plug_json}");
-    assert!(configured(&h).is_some(), "setup auto-registered whatsapp");
-
-    // Unregister again, then enable must also auto-sequence.
-    let (outcome, code, plug_json) = run_approved_turn(
-        &h,
-        "unregister whatsapp plugin",
-        json!({ "action": "unregister", "plugin_id": "whatsapp" }),
-    )
-    .await;
-    assert_eq!(outcome, ReceiptOutcome::Done, "{code:?} {plug_json}");
-    assert!(configured(&h).is_none(), "whatsapp unregistered again");
-
-    let (outcome, code, plug_json) = run_approved_turn(
-        &h,
-        "enable whatsapp plugin",
-        json!({ "action": "enable", "plugin_id": "whatsapp" }),
-    )
-    .await;
-    assert_ne!(
-        code.as_deref(),
-        Some("UNKNOWN_PLUGIN"),
-        "{outcome:?} {plug_json}"
-    );
-    // Auto-registration is the contract; whether enable then passes the
-    // readiness gate depends on whether a plugin binary is installed here.
-    let after = configured(&h).expect("enable auto-registered whatsapp");
-    assert!(
-        after.enabled || code.as_deref() == Some("NEEDS_SETUP"),
-        "auto-registered preset is enabled or waits for setup: {plug_json}"
-    );
-
-    // A custom (non-preset) id keeps today's refusal, now carrying its
-    // reason code on the receipt event for card surfacing.
-    let (outcome, code, plug_json) = run_approved_turn(
-        &h,
-        "enable nope custom plugin",
-        json!({ "action": "enable", "plugin_id": "nope-custom" }),
+        "setup sample plugin",
+        json!({ "action": "setup", "plugin_id": "sample-plugin" }),
     )
     .await;
     assert_eq!(outcome, ReceiptOutcome::Refused, "{code:?} {plug_json}");
-    assert_eq!(code.as_deref(), Some("UNKNOWN_PLUGIN"));
+    assert_eq!(code.as_deref(), Some("NOT_INSTALLED"));
+    assert!(
+        plug_json
+            .get("install_hint")
+            .and_then(Value::as_str)
+            .is_some()
+    );
+    assert!(configured(&h, "sample-plugin").is_none());
+
+    // enable on an uninstalled plugin refuses with NOT_INSTALLED and carries its reason code.
+    let (outcome, code, plug_json) = run_approved_turn(
+        &h,
+        "enable sample plugin",
+        json!({ "action": "enable", "plugin_id": "sample-plugin" }),
+    )
+    .await;
+    assert_eq!(outcome, ReceiptOutcome::Refused, "{code:?} {plug_json}");
+    assert_eq!(code.as_deref(), Some("NOT_INSTALLED"));
+    assert!(
+        plug_json
+            .get("install_hint")
+            .and_then(Value::as_str)
+            .is_some()
+    );
+    assert!(configured(&h, "sample-plugin").is_none());
     let events = h.owner.handle().read_events().await.expect("events");
     let ev = events
         .iter()
@@ -2184,7 +2168,7 @@ async fn plugin_manage_auto_registers_unregistered_preset_on_setup_and_enable() 
     let Some(EventDetail::Receipt { reason_code, .. }) = &ev.detail else {
         panic!("expected receipt detail");
     };
-    assert_eq!(reason_code.as_deref(), Some("UNKNOWN_PLUGIN"));
+    assert_eq!(reason_code.as_deref(), Some("NOT_INSTALLED"));
 
     h.shutdown().await;
 }

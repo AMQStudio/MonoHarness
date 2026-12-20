@@ -656,10 +656,11 @@ export const api = {
     const r = await request<Raw | Raw[]>("/api/marketplace");
     return arr<Raw>(Array.isArray(r) ? r : r.entries ?? r.marketplace).map((e) => {
       const id = str(e.id);
-      const rawDisplay = e.display_name ? str(e.display_name).trim() : "";
-      const rawName = e.name ? str(e.name).trim() : "";
+      const rawDisplay = (typeof e.resolved_display_name === "string" && e.resolved_display_name.trim()) || (typeof e.display_name === "string" && e.display_name.trim()) || "";
+      const rawName = typeof e.name === "string" && e.name.trim() ? e.name.trim() : "";
       const displayName = humanizePluginName(rawDisplay || rawName || id) || id;
       const scopeRaw = e.assistant_scope ? str(e.assistant_scope) : undefined;
+      const description = (typeof e.resolved_summary === "string" && e.resolved_summary.trim()) || (typeof e.description === "string" && e.description.trim()) || undefined;
       return {
         id,
         name: displayName,
@@ -667,21 +668,18 @@ export const api = {
         icon_url: e.icon_url ? prefixApiUrl(str(e.icon_url)) : undefined,
         icon_svg: typeof e.icon_svg === "string" && e.icon_svg.trim() ? e.icon_svg : undefined,
         assistant_scope: scopeRaw === "per_assistant" || scopeRaw === "all_assistants" ? scopeRaw : undefined,
-        description: e.description ? str(e.description) : undefined,
+        description,
         repo: e.repo ? str(e.repo) : e.release_repo ? str(e.release_repo) : undefined,
-        from_source: e.from_source === true ? true : undefined,
         installed: Boolean(e.installed),
         version: e.version ? str(e.version) : undefined,
       };
     });
   },
-  async installPlugin(body: { id?: string; repo?: string; from_source?: boolean }): Promise<void> {
+  async installPlugin(body: { id?: string; repo?: string }): Promise<void> {
     if (isMockApi()) {
       mockPlugins.push({ id: body.id ?? body.repo ?? "plugin-custom", name: body.id ?? body.repo ?? "Custom plugin", status: "stopped", enabled: true });
       return;
     }
-    // Building from source runs the plugin's own build scripts, so it is never a silent retry:
-    // a missing prebuilt release surfaces as an error and the owner opts in with from_source.
     await request("/api/plugins/install", post(body));
   },
   async pluginAction(id: string, action: "start" | "stop" | "restart" | "enable" | "disable", soulId?: string): Promise<void> {

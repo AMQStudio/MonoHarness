@@ -1,105 +1,82 @@
-//! The plugin marketplace: catalog, plugin info and installs.
+//! External plugin catalog and generic GitHub release/local plugin installs.
 use super::*;
 
 impl GatewayOwner {
-    /// `marketplace.catalog`: versioned official catalog (`entries` preserved) plus
-    /// `online_plugins` covering all release-backed built-in presets (`telegram`, `whatsapp`,
-    /// `workspace`, `web-search`) with local install/config status.
+    /// Configured `plugin_catalog_url` (empty by default).
+    #[must_use]
+    pub fn plugin_catalog_url(&self) -> String {
+        self.config_snapshot().plugin_catalog_url.clone()
+    }
+
+    /// Loads the configured external plugin catalog (`schema_version: 2`).
+    pub fn load_plugin_catalog(&self) -> Result<crate::marketplace::CatalogLoadResult, AdminError> {
+        let url = self.plugin_catalog_url();
+        crate::marketplace::load_catalog_from_url(&url, &self.data_dir)
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
+    /// `marketplace.catalog`: entries from the configured `plugin_catalog_url`
+    /// (with cache fallback and local configured/enabled status).
     pub fn marketplace_catalog(&self) -> Result<Value, AdminError> {
-        let catalog = crate::marketplace::official_catalog()
-            .map_err(|e| AdminError::server(e.to_string()))?;
-        let mut out = catalog.to_query_value();
-        let install_root = crate::marketplace::plugin_install_root();
+        let loaded = self.load_plugin_catalog()?;
         let declared = self.declared_plugins();
-        let online_plugins: Vec<Value> = crate::plugin_presets::all_plugin_presets()
-            .into_iter()
-            .filter_map(|p| {
-                let repo = crate::marketplace::official_release_repo(&p.id)?;
-                let discovered = installed_or_builtin_binary(&install_root, &p);
-                let configured = declared.iter().any(|cp| cp.id == p.id);
-                let enabled = declared.iter().any(|cp| cp.id == p.id && cp.enabled);
-                let icon_svg = self
-                    .plugin_visual_metadata(&p.id, &[])
-                    .icon_svg
-                    .or_else(|| {
-                        crate::marketplace::official_plugin_icon_svg(&p.id).map(ToOwned::to_owned)
-                    });
-                Some(json!({
-                    "id": p.id,
-                    "display_name": p.display_name,
-                    "description": p.description,
-                    "kind": p.kind.as_str(),
-                    "tier": p.tier.as_str(),
-                    "binary": p.binary,
-                    "icon_svg": icon_svg,
-                    "release_repo": repo,
-                    "secrets": p.secret_hints,
-                    "pairing_required": p.needs_pairing,
-                    "installed": discovered.is_some(),
-                    "installed_path": discovered.map(|d| d.display().to_string()),
-                    "configured": configured,
-                    "enabled": enabled,
-                }))
+        let locale = self.config_snapshot().soul.language.clone();
+        let locale_opt = (!locale.trim().is_empty()).then_some(locale.as_str());
+
+        let entries: Vec<Value> = loaded
+            .catalog
+            .entries
+            .iter()
+            .map(|entry| {
+                let mut val = entry.to_query_value(locale_opt);
+                let configured = declared.iter().any(|cp| cp.id == entry.id);
+                let enabled = declared.iter().any(|cp| cp.id == entry.id && cp.enabled);
+                if let Value::Object(ref mut map) = val {
+                    map.insert("configured".to_owned(), Value::Bool(configured));
+                    map.insert("installed".to_owned(), Value::Bool(configured));
+                    map.insert("enabled".to_owned(), Value::Bool(enabled));
+                }
+                val
             })
             .collect();
-        if let Value::Object(ref mut map) = out {
-            map.insert("online_plugins".to_owned(), Value::Array(online_plugins));
-        }
-        Ok(out)
+
+        Ok(json!({
+            "schema_version": loaded.catalog.schema_version,
+            "catalog_url": loaded.url,
+            "source": loaded.source,
+            "stale": loaded.stale,
+            "message": loaded.message,
+            "error": loaded.error,
+            "entries": entries,
+        }))
     }
 
-    /// `marketplace.info`: one official catalog entry (or release-backed official preset)
-    /// by canonical id, with optional `locale` resolving beginner-friendly public copy.
+    /// `marketplace.info`: one entry from the configured `plugin_catalog_url`.
     pub fn marketplace_info(&self, id: &str, locale: Option<&str>) -> Result<Value, AdminError> {
-        let catalog = crate::marketplace::official_catalog()
-            .map_err(|e| AdminError::server(e.to_string()))?;
-        match catalog.info_query_value_for_locale(id, locale) {
-            Ok(v) => Ok(v),
-            Err(crate::marketplace::MarketplaceError::UnknownPlugin(_)) => {
-                let (Some(preset), Some(repo)) = (
-                    crate::plugin_presets::find_plugin_preset(id),
-                    crate::marketplace::official_release_repo(id),
-                ) else {
-                    return Err(AdminError::invalid_params(format!(
-                        "unknown marketplace plugin '{id}'"
-                    )));
-                };
-                let install_root = crate::marketplace::plugin_install_root();
-                let discovered = installed_or_builtin_binary(&install_root, &preset);
-                let configured = self.declared_plugins().iter().any(|cp| cp.id == preset.id);
-                Ok(json!({
-                    "schema_version": catalog.schema_version,
-                    "catalog_version": catalog.catalog_version,
-                    "publisher": catalog.publisher,
-                    "entry": {
-                        "id": preset.id,
-                        "display_name": preset.display_name,
-                        "description": preset.description,
-                        "kind": preset.kind.as_str(),
-                        "tier": preset.tier.as_str(),
-                        "binary": preset.binary,
-                        "release_repo": repo,
-                        "requested_access": {
-                            "secrets": preset.secret_hints,
-                            "pairing_required": preset.needs_pairing,
-                        },
-                        "installed": discovered.is_some(),
-                        "installed_path": discovered.map(|d| d.display().to_string()),
-                        "configured": configured,
-                    },
-                    "resolved_copy": {
-                        "display_name": preset.display_name,
-                        "summary": preset.description,
-                        "description": preset.description,
-                    }
-                }))
-            }
-            Err(e) => Err(AdminError::server(e.to_string())),
+        let loaded = self.load_plugin_catalog()?;
+        let entry = loaded
+            .catalog
+            .find_entry(id)
+            .ok_or_else(|| AdminError::invalid_params(format!("unknown catalog plugin '{id}'")))?;
+        let declared = self.declared_plugins();
+        let configured = declared.iter().any(|cp| cp.id == entry.id);
+        let enabled = declared.iter().any(|cp| cp.id == entry.id && cp.enabled);
+        let mut entry_val = entry.to_query_value(locale);
+        if let Value::Object(ref mut map) = entry_val {
+            map.insert("configured".to_owned(), Value::Bool(configured));
+            map.insert("installed".to_owned(), Value::Bool(configured));
+            map.insert("enabled".to_owned(), Value::Bool(enabled));
         }
+        Ok(json!({
+            "schema_version": loaded.catalog.schema_version,
+            "catalog_url": loaded.url,
+            "source": loaded.source,
+            "stale": loaded.stale,
+            "entry": entry_val,
+        }))
     }
 
-    /// Registers a pre-installed/on-disk plugin binary into `[plugins.<id>]`
-    /// without overwriting or evicting any existing configured plugins.
+    /// Registers an on-disk plugin binary into `[plugins.<id>]` without overwriting other plugins.
     pub async fn register_local_plugin_install(
         &self,
         target: &str,
@@ -110,12 +87,11 @@ impl GatewayOwner {
         if trimmed.is_empty() {
             return Err(AdminError::invalid_params("missing string param 'id'"));
         }
-        let preset_opt = crate::plugin_presets::find_plugin_preset(trimmed);
         let (enabled, report) = self
             .apply_installed_plugin_registration(
                 trimmed,
                 command_path,
-                preset_opt.as_ref(),
+                "capability",
                 explicit_enabled,
             )
             .await?;
@@ -135,42 +111,23 @@ impl GatewayOwner {
         &self,
         plugin_id: &str,
         command_path: &std::path::Path,
-        preset_opt: Option<&crate::plugin_presets::PluginPreset>,
+        kind: &str,
         explicit_enabled: Option<bool>,
     ) -> Result<(bool, ReloadReport), AdminError> {
-        let kind = preset_opt.map(|p| p.kind.as_str()).unwrap_or("capability");
-        let args = preset_opt
-            .map(|p| p.default_args.clone())
-            .unwrap_or_default();
-        let deps = preset_opt
-            .map(|p| p.dependencies.clone())
-            .unwrap_or_default();
-        let opt_deps = preset_opt
-            .map(|p| p.optional_dependencies.clone())
-            .unwrap_or_default();
-        let needs_setup = preset_opt.is_some_and(|p| p.needs_pairing || !p.secret_hints.is_empty());
         let existing_enabled = self
             .declared_plugins()
             .into_iter()
             .find(|p| p.id == plugin_id)
             .map(|p| p.enabled);
-        let enabled = explicit_enabled
-            .or(existing_enabled)
-            .unwrap_or(!needs_setup);
+        let enabled = explicit_enabled.or(existing_enabled).unwrap_or(true);
 
-        let mut plugin_entry = json!({
+        let plugin_entry = json!({
             "kind": kind,
             "transport": "stdio",
             "command": command_path.display().to_string(),
-            "args": args,
+            "args": [],
             "enabled": enabled,
         });
-        if !deps.is_empty() {
-            plugin_entry["dependencies"] = json!(deps);
-        }
-        if !opt_deps.is_empty() {
-            plugin_entry["optional_dependencies"] = json!(opt_deps);
-        }
         let mut plugins_patch = serde_json::Map::new();
         plugins_patch.insert(plugin_id.to_owned(), plugin_entry);
         let patch = json!({ "plugins": plugins_patch });
@@ -178,13 +135,12 @@ impl GatewayOwner {
         Ok((enabled, report))
     }
 
-    /// `marketplace.install`: downloads/verifies (via `SHA256SUMS.txt` or `--from-source`) an
-    /// official preset or explicit GitHub repo plugin and registers it in `monoharness.toml`.
+    /// `marketplace.install`: installs from `owner/repo` (or a catalog id when `plugin_catalog_url`
+    /// resolves it) via GitHub Release (`SHA256SUMS.txt`).
     pub async fn marketplace_install(
         &self,
         target: &str,
         version: Option<&str>,
-        from_source: bool,
         allow_unverified: bool,
     ) -> Result<Value, AdminError> {
         let trimmed = target.trim();
@@ -193,61 +149,47 @@ impl GatewayOwner {
                 "missing string param 'id' or 'repo'",
             ));
         }
-        let (plugin_id, repo_spec, is_official, preset_opt) =
-            if crate::marketplace::looks_like_github_target(trimmed) {
-                let spec = crate::marketplace::parse_github_repo_spec(trimmed)
-                    .map_err(AdminError::invalid_params)?;
-                let id = spec.default_plugin_id();
-                let preset = crate::plugin_presets::find_plugin_preset(&id);
-                let official = crate::marketplace::official_release_repo(&id)
-                    .is_some_and(|r| r == spec.slug());
-                (id, spec, official, preset)
-            } else {
-                let preset =
-                    crate::plugin_presets::find_plugin_preset(trimmed).ok_or_else(|| {
-                        AdminError::invalid_params(format!(
-                            "unknown marketplace plugin '{trimmed}'"
-                        ))
-                    })?;
-                let repo_slug =
-                    crate::marketplace::official_release_repo(trimmed).ok_or_else(|| {
-                        AdminError::invalid_params(format!(
-                            "plugin '{trimmed}' has no public online release"
-                        ))
-                    })?;
-                let spec = crate::marketplace::parse_github_repo_spec(repo_slug)
-                    .map_err(AdminError::server)?;
-                (trimmed.to_owned(), spec, true, Some(preset))
-            };
+        let (plugin_id, repo_spec, kind_str) = if crate::marketplace::looks_like_github_target(
+            trimmed,
+        ) {
+            let spec = crate::marketplace::parse_github_repo_spec(trimmed)
+                .map_err(AdminError::invalid_params)?;
+            let id = spec.default_plugin_id();
+            (id, spec, "capability".to_owned())
+        } else {
+            let loaded = self.load_plugin_catalog()?;
+            let entry = loaded.catalog.find_entry(trimmed).ok_or_else(|| {
+                    AdminError::invalid_params(format!(
+                        "plugin '{trimmed}' was not found in the configured catalog; pass 'owner/repo' or a local binary path"
+                    ))
+                })?;
+            let spec = crate::marketplace::parse_github_repo_spec(&entry.repo)
+                .map_err(AdminError::server)?;
+            (entry.id.clone(), spec, entry.kind.as_str().to_owned())
+        };
 
         let ver_owned = version.map(ToOwned::to_owned);
         let pid_clone = plugin_id.clone();
-        let preset_bin = preset_opt.as_ref().map(|p| p.binary.to_owned());
         let outcome = tokio::task::spawn_blocking(move || {
             let req = crate::marketplace::GithubInstallRequest {
                 plugin_id: &pid_clone,
                 repo: &repo_spec,
                 version: ver_owned.as_deref(),
                 explicit_bin: None,
-                preset_bin: preset_bin.as_deref(),
                 allow_unverified,
-                is_official,
                 json_mode: true,
             };
-            crate::marketplace::install_via_github(from_source, &req, None)
+            crate::marketplace::install_from_github_release(&req, None)
         })
         .await
         .map_err(|e| AdminError::server(format!("install task failed: {e}")))?
         .map_err(AdminError::server)?;
 
-        let needs_setup = preset_opt
-            .as_ref()
-            .is_some_and(|p| p.needs_pairing || !p.secret_hints.is_empty());
         let (enabled, report) = self
             .apply_installed_plugin_registration(
                 &plugin_id,
                 &outcome.installed_path,
-                preset_opt.as_ref(),
+                &kind_str,
                 None,
             )
             .await?;
@@ -261,22 +203,7 @@ impl GatewayOwner {
             "repo": outcome.repo_slug,
             "version": outcome.resolved_version,
             "enabled": enabled,
-            "needs_setup": needs_setup,
             "reloaded": report,
         }))
-    }
-}
-
-/// The preset's installed release binary if present, else its discovered local build.
-fn installed_or_builtin_binary(
-    install_root: &std::path::Path,
-    preset: &crate::plugin_presets::PluginPreset,
-) -> Option<PathBuf> {
-    let installed =
-        crate::marketplace::installed_plugin_binary_path(install_root, &preset.id, &preset.binary);
-    if installed.is_file() {
-        Some(installed)
-    } else {
-        crate::plugin_presets::discover_builtin_binary(preset)
     }
 }

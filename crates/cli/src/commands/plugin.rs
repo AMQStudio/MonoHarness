@@ -3,14 +3,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use monoharness_gateway::marketplace::{
-    GithubInstallRequest, install_via_github, installed_plugin_binary_path, plugin_install_root,
+    GithubInstallRequest, install_from_github_release, load_catalog_from_url,
+    resolve_localized_text,
 };
 use monoharness_gateway::{
-    BodyTransportConfig, ConfigError, GitHubRepoSpec, InstallProvenance, LocalizedCopy,
-    OfficialCatalogEntry, PluginConfig, PluginKind, all_plugin_presets, discover_builtin_binary,
-    find_plugin_preset, known_plugin_preset_ids, load_plugin_env_secrets, looks_like_github_target,
-    official_catalog, official_release_repo, parse_github_repo_spec, resolve_builtin_command,
-    update_config_with_backup, write_default_config,
+    BodyTransportConfig, ConfigError, GitHubRepoSpec, InstallProvenance, PluginCatalogEntry,
+    PluginConfig, PluginKind, load_plugin_env_secrets, looks_like_github_target,
+    parse_github_repo_spec, update_config_with_backup, write_default_config,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -50,11 +49,8 @@ struct InstalledPluginSummary {
 struct CatalogPluginSummary {
     id: String,
     display_name: String,
+    repo: String,
     kind: &'static str,
-    tier: &'static str,
-    binary: String,
-    default_args: Vec<String>,
-    discovered_path: Option<String>,
     installed: bool,
 }
 
@@ -214,30 +210,30 @@ fn cmd_plugin_list(
         .map(plugin_config_to_summary)
         .collect();
 
-    let install_root = plugin_install_root();
-    let catalog: Vec<CatalogPluginSummary> = all_plugin_presets()
-        .into_iter()
-        .map(|preset| {
-            let local_installed =
-                installed_plugin_binary_path(&install_root, &preset.id, &preset.binary);
-            let discovered_path = if local_installed.is_file() {
-                Some(local_installed.display().to_string())
-            } else {
-                discover_builtin_binary(&preset).map(|p| p.display().to_string())
-            };
-            let installed = configured.iter().any(|c| c.id == preset.id);
-            CatalogPluginSummary {
-                id: preset.id,
-                display_name: preset.display_name,
-                kind: preset.kind.as_str(),
-                tier: preset.tier.as_str(),
-                binary: preset.binary,
-                default_args: preset.default_args,
-                discovered_path,
-                installed,
-            }
+    let catalog_url = cfg_opt
+        .as_ref()
+        .map(|cfg| cfg.plugin_catalog_url.clone())
+        .unwrap_or_default();
+    let catalog: Vec<CatalogPluginSummary> = load_catalog_from_url(&catalog_url, &paths.data_dir)
+        .map(|loaded| {
+            let locale = cfg_opt.as_ref().map(|c| c.soul.language.as_str());
+            loaded
+                .catalog
+                .entries
+                .into_iter()
+                .map(|entry| {
+                    let installed = configured.iter().any(|c| c.id == entry.id);
+                    CatalogPluginSummary {
+                        display_name: resolve_localized_text(&entry.display_name, locale),
+                        id: entry.id,
+                        repo: entry.repo,
+                        kind: entry.kind.as_str(),
+                        installed,
+                    }
+                })
+                .collect()
         })
-        .collect();
+        .unwrap_or_default();
 
     if json_mode {
         write_json_pretty(
@@ -281,18 +277,17 @@ fn cmd_plugin_list(
         }
     }
 
-    writeln!(out, "built-in catalog ({}):", catalog.len()).map_err(|e| e.to_string())?;
+    writeln!(out, "catalog ({}):", catalog.len()).map_err(|e| e.to_string())?;
     for item in &catalog {
         let status = if item.installed {
             "installed"
         } else {
             "available"
         };
-        let path_note = item.discovered_path.as_deref().unwrap_or("not built");
         writeln!(
             out,
-            "  - {} kind={} tier={} bin={} status={} path={}",
-            item.id, item.kind, item.tier, item.binary, status, path_note
+            "  - {} ({}) kind={} repo={} status={}",
+            item.id, item.display_name, item.kind, item.repo, status
         )
         .map_err(|e| e.to_string())?;
     }
@@ -307,31 +302,16 @@ struct ResolvedPluginDefaults {
 }
 
 fn resolve_plugin_defaults(
-    preset: Option<&monoharness_gateway::PluginPreset>,
     parsed_kind: Option<PluginKind>,
     args: &[String],
     deps: &[String],
     opt_deps: &[String],
 ) -> ResolvedPluginDefaults {
     ResolvedPluginDefaults {
-        kind: parsed_kind
-            .or_else(|| preset.map(|p| p.kind))
-            .unwrap_or(PluginKind::Adapter),
-        args: if !args.is_empty() {
-            args.to_vec()
-        } else {
-            preset.map_or_else(Vec::new, |p| p.default_args.clone())
-        },
-        deps: if !deps.is_empty() {
-            deps.to_vec()
-        } else {
-            preset.map_or_else(Vec::new, |p| p.dependencies.clone())
-        },
-        opt_deps: if !opt_deps.is_empty() {
-            opt_deps.to_vec()
-        } else {
-            preset.map_or_else(Vec::new, |p| p.optional_dependencies.clone())
-        },
+        kind: parsed_kind.unwrap_or(PluginKind::Capability),
+        args: args.to_vec(),
+        deps: deps.to_vec(),
+        opt_deps: opt_deps.to_vec(),
     }
 }
 
@@ -351,7 +331,6 @@ fn cmd_plugin_install(
         opt_deps,
         socket,
         version,
-        from_source,
         no_download,
         repo,
         id: id_override,
@@ -361,17 +340,11 @@ fn cmd_plugin_install(
     if command.is_some() && socket.is_some() {
         return Err("cannot specify both --command and --socket".to_owned());
     }
-    if no_download && from_source {
-        return Err("cannot combine --no-download and --from-source".to_owned());
-    }
     if no_download && repo.is_some() {
         return Err("cannot combine --no-download and --repo".to_owned());
     }
     if allow_unverified && no_download {
         return Err("cannot combine --allow-unverified and --no-download".to_owned());
-    }
-    if allow_unverified && from_source {
-        return Err("cannot combine --allow-unverified and --from-source".to_owned());
     }
     if repo.is_some() && !names.is_empty() {
         return Err("pass either positional plugin target(s) or --repo, not both".to_owned());
@@ -383,13 +356,12 @@ fn cmd_plugin_install(
         && (command.is_some()
             || socket.is_some()
             || version.is_some()
-            || from_source
             || id_override.is_some()
             || bin_override.is_some()
             || allow_unverified)
     {
         return Err(
-            "--command, --socket, --version, --from-source, --id, --bin, and --allow-unverified can only be used with a single plugin"
+            "--command, --socket, --version, --id, --bin, and --allow-unverified can only be used with a single plugin"
                 .to_owned(),
         );
     }
@@ -408,8 +380,7 @@ fn cmd_plugin_install(
         None => None,
     };
 
-    let (_, paths) = load_paths(config_path)?;
-    let install_root = plugin_install_root();
+    let (cfg_opt, paths) = load_paths(config_path)?;
 
     // Normalize either `--repo <spec>` or single positional GitHub target vs positional IDs.
     let explicit_github_target: Option<GitHubRepoSpec> = if let Some(ref repo_raw) = repo {
@@ -443,21 +414,15 @@ fn cmd_plugin_install(
             .clone()
             .unwrap_or_else(|| repo_spec.default_plugin_id());
         let id = validate_plugin_id(&derived_id)?;
-        let preset = find_plugin_preset(&id);
-        let is_official = official_release_repo(&id).is_some_and(|r| r == repo_spec.slug());
-        let resolved =
-            resolve_plugin_defaults(preset.as_ref(), parsed_kind, &args, &deps, &opt_deps);
+        let resolved = resolve_plugin_defaults(parsed_kind, &args, &deps, &opt_deps);
 
-        let outcome = install_via_github(
-            from_source,
+        let outcome = install_from_github_release(
             &GithubInstallRequest {
                 plugin_id: &id,
                 repo: &repo_spec,
                 version: validated_version.as_deref(),
                 explicit_bin: validated_bin.as_deref(),
-                preset_bin: preset.as_ref().map(|p| p.binary.as_str()),
                 allow_unverified,
-                is_official,
                 json_mode,
             },
             Some(err),
@@ -466,7 +431,7 @@ fn cmd_plugin_install(
         installs.push(PendingInstall {
             spec: PluginConfig {
                 id,
-                display_name: preset.map(|p| p.display_name),
+                display_name: None,
                 enabled: true,
                 kind: resolved.kind,
                 transport: BodyTransportConfig::Stdio {
@@ -485,117 +450,63 @@ fn cmd_plugin_install(
             version: Some(outcome.resolved_version),
         });
     } else {
+        let catalog_url = cfg_opt
+            .as_ref()
+            .map(|c| c.plugin_catalog_url.clone())
+            .unwrap_or_default();
         for raw_name in names {
             let id = match validated_id_override {
                 Some(ref ov) => ov.clone(),
                 None => validate_plugin_id(&raw_name)?,
             };
-            let preset = find_plugin_preset(&id);
-
-            if preset.is_none() && command.is_none() && socket.is_none() {
-                let known = known_plugin_preset_ids();
-                return Err(format!(
-                    "unknown built-in plugin '{id}' (known presets: {}); pass --repo <owner/repo>, --command <path>, or --socket <path>",
-                    known.join(", ")
-                ));
-            }
-
-            let resolved =
-                resolve_plugin_defaults(preset.as_ref(), parsed_kind, &args, &deps, &opt_deps);
-            let resolved_kind = resolved.kind;
-            let resolved_args = resolved.args;
-            let resolved_deps = resolved.deps;
-            let resolved_opt_deps = resolved.opt_deps;
-
-            let (transport, provenance, integrity, repo_used, version_used) = if let Some(sock) =
-                &socket
-            {
-                (
-                    BodyTransportConfig::UnixSocket { path: sock.clone() },
-                    InstallProvenance::Local,
-                    "local",
-                    None,
-                    None,
-                )
-            } else if let Some(cmd) = &command {
-                let trimmed = cmd.trim();
-                if trimmed.is_empty() {
-                    return Err("--command must not be empty".to_owned());
-                }
-                (
-                    BodyTransportConfig::Stdio {
-                        command: trimmed.to_owned(),
-                        args: resolved_args,
-                    },
-                    InstallProvenance::Local,
-                    "local",
-                    None,
-                    None,
-                )
-            } else {
-                let p = preset
-                    .as_ref()
-                    .expect("checked preset is Some when command and socket are None");
-                let local_installed = installed_plugin_binary_path(&install_root, &id, &p.binary);
-                let existing_local = if local_installed.is_file() {
-                    Some(local_installed)
-                } else {
-                    discover_builtin_binary(p)
-                };
-
-                if no_download {
-                    let (cmd, found) = match existing_local {
-                        Some(path) => (path.display().to_string(), true),
-                        None => resolve_builtin_command(p),
-                    };
-                    if !found && !json_mode {
-                        let _ = writeln!(
-                            err,
-                            "[warn] built-in binary '{}' not found near current_exe or target/; recording command = '{}'",
-                            p.binary, p.binary
-                        );
+            let resolved = resolve_plugin_defaults(parsed_kind, &args, &deps, &opt_deps);
+            let (transport, provenance, integrity, repo_used, version_used, entry_kind) =
+                if let Some(sock) = &socket {
+                    (
+                        BodyTransportConfig::UnixSocket { path: sock.clone() },
+                        InstallProvenance::Local,
+                        "local",
+                        None,
+                        None,
+                        resolved.kind,
+                    )
+                } else if let Some(cmd) = &command {
+                    let trimmed = cmd.trim();
+                    if trimmed.is_empty() {
+                        return Err("--command must not be empty".to_owned());
                     }
                     (
                         BodyTransportConfig::Stdio {
-                            command: cmd,
-                            args: resolved_args,
+                            command: trimmed.to_owned(),
+                            args: resolved.args,
                         },
                         InstallProvenance::Local,
                         "local",
                         None,
                         None,
-                    )
-                } else if validated_version.is_none()
-                    && !from_source
-                    && let Some(local_path) = existing_local
-                {
-                    (
-                        BodyTransportConfig::Stdio {
-                            command: local_path.display().to_string(),
-                            args: resolved_args,
-                        },
-                        InstallProvenance::Local,
-                        "local",
-                        None,
-                        None,
+                        resolved.kind,
                     )
                 } else {
-                    let Some(repo_slug) = official_release_repo(&id) else {
+                    if no_download {
                         return Err(format!(
-                            "plugin '{id}' has no public online release; build locally or pass --no-download / --command <path>"
+                            "--no-download requires --command <path> or --socket <path> for plugin '{id}'"
                         ));
-                    };
-                    let repo_spec = parse_github_repo_spec(repo_slug)?;
-                    let outcome = install_via_github(
-                        from_source,
+                    }
+                    let loaded = load_catalog_from_url(&catalog_url, &paths.data_dir)
+                        .map_err(|e| e.to_string())?;
+                    let entry = loaded.catalog.find_entry(&id).ok_or_else(|| {
+                        format!(
+                            "plugin '{id}' is not in the configured catalog; pass --repo <owner/repo>, --command <path>, or --socket <path>"
+                        )
+                    })?;
+                    let repo_spec = parse_github_repo_spec(&entry.repo)?;
+                    let outcome = install_from_github_release(
                         &GithubInstallRequest {
                             plugin_id: &id,
                             repo: &repo_spec,
                             version: validated_version.as_deref(),
                             explicit_bin: validated_bin.as_deref(),
-                            preset_bin: Some(p.binary.as_str()),
                             allow_unverified,
-                            is_official: true,
                             json_mode,
                         },
                         Some(err),
@@ -603,25 +514,25 @@ fn cmd_plugin_install(
                     (
                         BodyTransportConfig::Stdio {
                             command: outcome.installed_path.display().to_string(),
-                            args: resolved_args,
+                            args: resolved.args,
                         },
                         outcome.provenance,
                         outcome.integrity,
                         Some(outcome.repo_slug),
                         Some(outcome.resolved_version),
+                        parsed_kind.unwrap_or(entry.kind),
                     )
-                }
-            };
+                };
 
             installs.push(PendingInstall {
                 spec: PluginConfig {
                     id,
-                    display_name: preset.map(|p| p.display_name),
+                    display_name: None,
                     enabled: true,
-                    kind: resolved_kind,
+                    kind: entry_kind,
                     transport,
-                    dependencies: resolved_deps,
-                    optional_dependencies: resolved_opt_deps,
+                    dependencies: resolved.deps,
+                    optional_dependencies: resolved.opt_deps,
                     sandbox: false,
                     managed: false,
                     runtime_managed_lifecycle: false,
@@ -801,99 +712,93 @@ fn cmd_plugin_remove(
     Ok(0)
 }
 
-fn format_catalog_entry(entry: &OfficialCatalogEntry, copy: &LocalizedCopy) -> String {
-    let range = entry.waist2_compatibility;
+fn format_catalog_entry(entry: &PluginCatalogEntry, locale: Option<&str>) -> String {
+    let name = resolve_localized_text(&entry.display_name, locale);
+    let summary = resolve_localized_text(&entry.summary, locale);
     format!(
-        "{}\n    {}\n    Detail teknis: id={} publisher={} version={} platform={} kind={} tier={} bin={} waist2={}.{}.{}-{} secrets=[{}] pairing={} network={} artifact_kind={:?} verification={:?} approved_for_online_install={}",
-        copy.display_name,
-        copy.summary,
-        entry.id,
-        entry.publisher,
-        entry.version,
-        entry.platform,
-        entry.kind.as_str(),
-        entry.tier.as_str(),
-        entry.binary,
-        range.min_major,
-        range.min_minor,
-        range.max_major,
-        range.max_minor,
-        entry.requested_access.secrets.join(","),
-        entry.requested_access.pairing_required,
-        entry.requested_access.network_access,
-        entry.artifact.kind,
-        entry.artifact.verification_status,
-        entry.is_approved_for_online_install(),
+        "{name} ({id})\n    {summary}\n    repo={repo} kind={kind}",
+        id = entry.id,
+        repo = entry.repo,
+        kind = entry.kind.as_str(),
     )
 }
 
 fn cmd_plugin_catalog(
+    config_path: Option<&Path>,
     json_mode: bool,
     locale: Option<String>,
     id: Option<String>,
     out: &mut dyn Write,
 ) -> Result<u8, String> {
-    let catalog = official_catalog().map_err(|e| e.to_string())?;
-    let requested_locale = locale.as_deref();
+    let (cfg_opt, paths) = load_paths(config_path)?;
+    let catalog_url = cfg_opt
+        .as_ref()
+        .map(|c| c.plugin_catalog_url.clone())
+        .unwrap_or_default();
+    let loaded = load_catalog_from_url(&catalog_url, &paths.data_dir).map_err(|e| e.to_string())?;
+    let default_locale = cfg_opt.as_ref().map(|c| c.soul.language.as_str());
+    let requested_locale = locale.as_deref().or(default_locale);
 
     if let Some(raw_id) = id {
         let entry_id = validate_plugin_id(&raw_id)?;
-        let entry = catalog.find_entry(&entry_id).ok_or_else(|| {
-            let known: Vec<String> = catalog
-                .entries
-                .iter()
-                .map(|entry| entry.id.clone())
-                .collect();
-            format!(
-                "unknown official catalog entry '{}' (known entries: {})",
-                entry_id,
-                known.join(", ")
-            )
-        })?;
+        let entry = loaded
+            .catalog
+            .find_entry(&entry_id)
+            .ok_or_else(|| format!("unknown catalog entry '{entry_id}'"))?;
         if json_mode {
-            let value = catalog
-                .info_query_value_for_locale(&entry_id, requested_locale)
-                .map_err(|e| e.to_string())?;
-            write_json_pretty(out, &value)?;
+            write_json_pretty(
+                out,
+                &json!({
+                    "schema_version": loaded.catalog.schema_version,
+                    "catalog_url": loaded.url,
+                    "source": loaded.source,
+                    "stale": loaded.stale,
+                    "entry": entry.to_query_value(requested_locale),
+                }),
+            )?;
             return Ok(0);
         }
-        writeln!(out, "official catalog entry:").map_err(|e| e.to_string())?;
-        writeln!(
-            out,
-            "  - {}",
-            format_catalog_entry(
-                entry,
-                &entry.copy_for_locale(requested_locale, &catalog.default_locale)
-            )
-        )
-        .map_err(|e| e.to_string())?;
+        writeln!(out, "  - {}", format_catalog_entry(entry, requested_locale))
+            .map_err(|e| e.to_string())?;
         return Ok(0);
     }
 
     if json_mode {
-        write_json_pretty(out, &catalog.to_query_value())?;
+        write_json_pretty(
+            out,
+            &json!({
+                "schema_version": loaded.catalog.schema_version,
+                "catalog_url": loaded.url,
+                "source": loaded.source,
+                "stale": loaded.stale,
+                "message": loaded.message,
+                "error": loaded.error,
+                "entries": loaded
+                    .catalog
+                    .entries
+                    .iter()
+                    .map(|e| e.to_query_value(requested_locale))
+                    .collect::<Vec<_>>(),
+            }),
+        )?;
         return Ok(0);
     }
 
+    if let Some(msg) = &loaded.message {
+        writeln!(out, "{msg}").map_err(|e| e.to_string())?;
+    }
     writeln!(
         out,
-        "official catalog schema_version={} catalog_version={} publisher={} entries={}",
-        catalog.schema_version,
-        catalog.catalog_version,
-        catalog.publisher,
-        catalog.entries.len()
+        "plugin catalog schema_version={} source={} stale={} entries={}",
+        loaded.catalog.schema_version,
+        loaded.source,
+        loaded.stale,
+        loaded.catalog.entries.len()
     )
     .map_err(|e| e.to_string())?;
-    for entry in &catalog.entries {
-        writeln!(
-            out,
-            "  - {}",
-            format_catalog_entry(
-                entry,
-                &entry.copy_for_locale(requested_locale, &catalog.default_locale)
-            )
-        )
-        .map_err(|e| e.to_string())?;
+    for entry in &loaded.catalog.entries {
+        writeln!(out, "  - {}", format_catalog_entry(entry, requested_locale))
+            .map_err(|e| e.to_string())?;
     }
     Ok(0)
 }
@@ -907,7 +812,9 @@ pub(crate) fn cmd_plugin(
 ) -> Result<u8, String> {
     match args.action {
         PluginSubcommand::List => cmd_plugin_list(config_path, json_mode, out),
-        PluginSubcommand::Catalog { id, locale } => cmd_plugin_catalog(json_mode, locale, id, out),
+        PluginSubcommand::Catalog { id, locale } => {
+            cmd_plugin_catalog(config_path, json_mode, locale, id, out)
+        }
         PluginSubcommand::Install(opts) => {
             cmd_plugin_install(config_path, json_mode, *opts, out, err)
         }
@@ -941,19 +848,9 @@ pub(crate) fn cmd_pair(config_path: Option<&Path>, args: PairArgs) -> Result<u8,
                 ));
             }
         }
-    } else if let Some(preset) = find_plugin_preset(&plugin_id) {
-        discover_builtin_binary(&preset)
-            .ok_or_else(|| {
-                format!(
-                    "built-in binary '{}' for plugin '{plugin_id}' was not found; build it or install with `monoharness plugin install {plugin_id} --command <path>`",
-                    preset.binary
-                )
-            })?
-            .display()
-            .to_string()
     } else {
         return Err(format!(
-            "plugin '{plugin_id}' is not configured in monoharness.toml and is not a built-in preset"
+            "plugin '{plugin_id}' is not configured in monoharness.toml (install it first)"
         ));
     };
 

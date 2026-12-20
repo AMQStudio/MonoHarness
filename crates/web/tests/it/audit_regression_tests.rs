@@ -1622,9 +1622,8 @@ async fn turn_metrics_export_ndjson_since() {
     drop(env.rt);
 }
 
-/// Audit G12: when no prebuilt release exists, install must not silently fall back to cloning
-/// the repository and building it (which runs its build scripts). The owner opts in with
-/// `from_source: true`; without it the 404 comes back with that hint.
+/// Audit G12: when no prebuilt release exists, install fails clearly with 404 and never
+/// clones or builds from source.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn plugin_install_without_a_release_never_builds_from_source() {
     use std::io::{Read, Write};
@@ -1663,8 +1662,6 @@ async fn plugin_install_without_a_release_never_builds_from_source() {
         .env(CHILD, "1")
         .env("MONO_PLUGIN_GITHUB_API_BASE", &base)
         .env("MONO_PLUGIN_GITHUB_DOWNLOAD_BASE", &base)
-        .env("MONO_PLUGIN_GIT_BASE_URL", &base)
-        .env("MONO_PLUGIN_SRC_DIR", src_dir.path())
         .status()
         .await
         .expect("run isolated plugin install test");
@@ -1673,8 +1670,9 @@ async fn plugin_install_without_a_release_never_builds_from_source() {
     assert!(!requests.is_empty(), "expected a release lookup");
     assert!(
         requests.iter().all(|line| !line.contains(".git")),
-        "no clone may be attempted without from_source: {requests:?}"
+        "no clone may be attempted: {requests:?}"
     );
+    let _ = src_dir;
 }
 
 async fn check_plugin_install_response() {
@@ -1689,8 +1687,8 @@ async fn check_plugin_install_response() {
     let (status, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert!(
-        body.contains("from_source"),
-        "the 404 names the opt-in: {body}"
+        body.contains("No matching prebuilt GitHub release asset was found"),
+        "the 404 explains that no matching release asset was found: {body}"
     );
     drop(env.rt);
 }
