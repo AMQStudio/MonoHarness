@@ -121,4 +121,49 @@ describe("AI Providers: presets and toggle", () => {
     fireEvent.click(on);
     await waitFor(() => expect(toggleSpy).toHaveBeenCalledWith("openrouter", false));
   });
+
+  it("expands a provider folder, lists discovered models, and toggles a model on", async () => {
+    mockApi({ listProviders: providersFixture });
+    const listModelsSpy = vi.spyOn(defaultApiClient, "listProviderModels").mockResolvedValue([
+      {
+        id: "deepseek-reasoner",
+        display_name: "DeepSeek Reasoner",
+        alias: null,
+        enabled: false,
+        efforts: ["off", "low", "high", "max"],
+        supports_reasoning: true,
+        default_max_output_tokens: 12000,
+      },
+      {
+        id: "deepseek-chat",
+        display_name: "DeepSeek Chat",
+        alias: "deepseek.deepseek-chat",
+        enabled: true,
+      },
+    ]);
+    const setModelSpy = vi
+      .spyOn(defaultApiClient, "setProviderModelEnabled")
+      .mockResolvedValue({ alias: "deepseek.deepseek-reasoner", enabled: true, created: true });
+    useStore.setState({ providers: providersFixture });
+
+    renderWithStore(<ScopedSettings />);
+    const folderBtn = await screen.findByTestId("provider-folder-deepseek");
+    expect(folderBtn).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(folderBtn);
+    await waitFor(() => expect(folderBtn).toHaveAttribute("aria-expanded", "true"));
+    await waitFor(() => expect(listModelsSpy).toHaveBeenCalledWith("deepseek"));
+
+    const row = await screen.findByTestId("provider-model-row-deepseek-deepseek-reasoner");
+    expect(row).toHaveTextContent("DeepSeek Reasoner");
+    expect(row).toHaveTextContent("off · low · high · max");
+    expect(row).toHaveTextContent("12,000");
+
+    const toggle = screen.getByTestId("provider-model-toggle-deepseek-deepseek-reasoner");
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(setModelSpy).toHaveBeenCalledWith("deepseek", "deepseek-reasoner", true),
+    );
+  });
 });

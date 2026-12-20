@@ -14,7 +14,7 @@ import { PluginWebviewHost } from "./PluginWebviewHost";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { ProviderLogo, formatProviderName } from "./ProviderBrand";
 import { TimezonePicker } from "./TimezonePicker";
-import type { LocaleSetting, MarketplaceEntry, PluginConfigField, PluginInfo, ProviderPreset, SettingDescriptor, ThemeSetting } from "../api/types";
+import type { LocaleSetting, MarketplaceEntry, PluginConfigField, PluginInfo, ProviderModelInfo, ProviderPreset, SettingDescriptor, ThemeSetting } from "../api/types";
 import { contributionVisibilityKey } from "../api/types";
 import { APPROVAL_PRESETS, detectPreset, valveValue, type ApprovalPreset } from "./approvalMode";
 import { useConfig } from "./useConfig";
@@ -808,7 +808,12 @@ function ProvidersTab() {
   const toast = useStore((s) => s.toast);
   const providers = useStore((s) => s.providers);
   const loadProviders = useStore((s) => s.loadProviders);
+  const loadModels = useStore((s) => s.loadModels);
   const [keys, setKeys] = useState<Record<string, string>>({});
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  const [folderModels, setFolderModels] = useState<Record<string, ProviderModelInfo[]>>({});
+  const [folderLoading, setFolderLoading] = useState<Record<string, boolean>>({});
+  const [modelBusy, setModelBusy] = useState<Record<string, boolean>>({});
   const [showPresets, setShowPresets] = useState(false);
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
   const [presetKeys, setPresetKeys] = useState<Record<string, string>>({});
@@ -860,6 +865,40 @@ function ProvidersTab() {
       await loadProviders();
     } catch (e) {
       toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    }
+  }
+
+  async function loadFolderModels(id: string) {
+    setFolderLoading((prev) => ({ ...prev, [id]: true }));
+    try {
+      const list = await api.listProviderModels(id);
+      setFolderModels((prev) => ({ ...prev, [id]: list }));
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    } finally {
+      setFolderLoading((prev) => ({ ...prev, [id]: false }));
+    }
+  }
+
+  function toggleFolder(id: string) {
+    const next = !expandedFolders[id];
+    setExpandedFolders((prev) => ({ ...prev, [id]: next }));
+    if (next && folderModels[id] === undefined && !folderLoading[id]) {
+      void loadFolderModels(id);
+    }
+  }
+
+  async function toggleProviderModel(providerId: string, model: ProviderModelInfo) {
+    const busyKey = `${providerId}:${model.id}`;
+    setModelBusy((prev) => ({ ...prev, [busyKey]: true }));
+    try {
+      await api.setProviderModelEnabled(providerId, model.id, !model.enabled);
+      toast("ok", t.saved);
+      await Promise.all([loadFolderModels(providerId), loadModels()]);
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    } finally {
+      setModelBusy((prev) => ({ ...prev, [busyKey]: false }));
     }
   }
 
@@ -1057,17 +1096,33 @@ function ProvidersTab() {
         const displayName = formatProviderName(p.id, p.name);
         const ready = p.keyless || p.configured;
         const enabled = p.enabled !== false;
+        const expanded = Boolean(expandedFolders[p.id]);
+        const models = folderModels[p.id] ?? [];
+        const loadingModels = Boolean(folderLoading[p.id]);
         return (
           <div key={p.id} className="rounded-xl border border-border p-3" data-testid={`provider-card-${p.id}`}>
             <div className="flex flex-wrap items-center gap-2">
-              <ProviderLogo id={p.id} name={displayName} size={18} />
-              <span className="text-sm font-semibold text-fg">{displayName}</span>
-              {p.dialect ? <span className="font-mono text-[11px] text-mutedfg">{p.dialect}</span> : null}
-              <AliasBadge tone={ready ? "ok" : undefined}>
-                {p.keyless ? t.providerKeyless : p.configured ? t.configured : t.notConfigured}
-              </AliasBadge>
-              {p.key_source === "env" ? <span className="text-[11px] text-mutedfg">{t.providerKeyFromEnv}</span> : null}
-              {p.current ? <AliasBadge tone="accent">{t.currentBadge}</AliasBadge> : null}
+              <button
+                type="button"
+                aria-expanded={expanded}
+                data-testid={`provider-folder-${p.id}`}
+                onClick={() => toggleFolder(p.id)}
+                className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-left"
+              >
+                {expanded ? (
+                  <ChevronDown className="size-4 shrink-0 text-mutedfg" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="size-4 shrink-0 text-mutedfg" aria-hidden="true" />
+                )}
+                <ProviderLogo id={p.id} name={displayName} size={18} />
+                <span className="text-sm font-semibold text-fg">{displayName}</span>
+                {p.dialect ? <span className="font-mono text-[11px] text-mutedfg">{p.dialect}</span> : null}
+                <AliasBadge tone={ready ? "ok" : undefined}>
+                  {p.keyless ? t.providerKeyless : p.configured ? t.configured : t.notConfigured}
+                </AliasBadge>
+                {p.key_source === "env" ? <span className="text-[11px] text-mutedfg">{t.providerKeyFromEnv}</span> : null}
+                {p.current ? <AliasBadge tone="accent">{t.currentBadge}</AliasBadge> : null}
+              </button>
               <ToggleSwitch
                 checked={enabled}
                 label={`${t.providerEnabled} — ${displayName}`}
@@ -1092,6 +1147,59 @@ function ProvidersTab() {
                 </Button>
               </div>
             )}
+            {expanded ? (
+              <div className="mt-3 space-y-2 border-t border-border pt-2.5" data-testid={`provider-models-${p.id}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-mutedfg">{t.providerModels}</span>
+                  <span className="text-[11px] text-mutedfg">{t.providerModelsHint}</span>
+                </div>
+                {loadingModels ? (
+                  <div className="flex items-center gap-1.5 text-xs text-mutedfg">
+                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                    <span>{t.providerModelsLoading}</span>
+                  </div>
+                ) : models.length === 0 ? (
+                  <p className="text-xs text-mutedfg">{t.providerModelsEmpty}</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {models.map((m) => {
+                      const busyKey = `${p.id}:${m.id}`;
+                      const maxOut = m.default_max_output_tokens ?? m.max_output_tokens;
+                      return (
+                        <div
+                          key={m.id}
+                          className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-surface2/30 px-2.5 py-1.5"
+                          data-testid={`provider-model-row-${p.id}-${m.id}`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-xs font-medium text-fg">{m.display_name}</span>
+                              {m.alias ? <span className="font-mono text-[11px] text-mutedfg">{m.alias}</span> : null}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-mutedfg">
+                              {m.efforts && m.efforts.length > 0 ? (
+                                <span>{m.efforts.join(" · ")}</span>
+                              ) : null}
+                              {maxOut ? (
+                                <span>{`${t.providerModelMaxOutput}: ${maxOut.toLocaleString()}`}</span>
+                              ) : null}
+                            </div>
+                          </div>
+                          <ToggleSwitch
+                            checked={m.enabled}
+                            label={`${t.providerModelEnabled} — ${m.display_name}`}
+                            testId={`provider-model-toggle-${p.id}-${m.id}`}
+                            onToggle={() => {
+                              if (!modelBusy[busyKey]) void toggleProviderModel(p.id, m);
+                            }}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : null}
           </div>
         );
       })}

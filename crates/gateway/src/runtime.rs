@@ -616,6 +616,7 @@ pub struct GatewayHandle {
     preview: crate::preview::PreviewHub,
     last_wake_stats: Arc<Mutex<Option<LastWakeContextStats>>>,
     plugin_supervisor: Arc<std::sync::RwLock<Option<crate::supervisor::PluginSupervisor>>>,
+    discovery_cache: Arc<std::sync::RwLock<Option<Arc<monoharness_reason::DiscoveryCache>>>>,
     user_memory: Option<Arc<crate::user_memory::UserMemoryStore>>,
     data_root: std::path::PathBuf,
     provider_secrets: Arc<std::sync::RwLock<monoharness_reason::ProviderSecrets>>,
@@ -640,6 +641,15 @@ impl GatewayHandle {
         *self
             .plugin_supervisor
             .write_unpoisoned("plugin supervisor lock") = Some(supervisor);
+    }
+
+    /// Attaches the shared [`monoharness_reason::DiscoveryCache`] so model requests use
+    /// discovered provider output limits when available.
+    pub fn attach_discovery_cache(&self, cache: Arc<monoharness_reason::DiscoveryCache>) {
+        use crate::sync_util::UnpoisonedRwLockExt;
+        *self
+            .discovery_cache
+            .write_unpoisoned("discovery cache lock") = Some(cache);
     }
     /// Submits an [`Input`] into the single bounded ingress queue (non-blocking).
     pub fn try_submit(&self, input: Input) -> Result<QueueClass, GatewayError> {
@@ -1534,6 +1544,7 @@ impl GatewayRuntime {
         let preview = model_exec.preview().clone();
         let last_wake_stats = model_exec.last_wake_stats_handle();
         let plugin_supervisor = model_exec.plugin_supervisor_handle();
+        let discovery_cache = model_exec.discovery_cache_handle();
         let seams_for_handle = options.seams.clone();
         let pre_queue_for_owner = options.seams.pre_queue_service.clone();
         let ingress = IngressQueue::new();
@@ -1671,6 +1682,7 @@ impl GatewayRuntime {
             preview,
             last_wake_stats,
             plugin_supervisor,
+            discovery_cache,
             user_memory,
             data_root,
             provider_secrets,

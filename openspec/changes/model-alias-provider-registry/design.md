@@ -32,8 +32,9 @@ provider+model; perilaku provider deklaratif; ganti provider tanpa migrasi;
 resolusi sekali per deployment; tidak ada pembuangan diam-diam
 `tools`/`effort`.
 
-**Non-Goals:** kompatibilitas mundur/migrasi id lama; auto-discovery ke
-registry; harga/billing; editor registry di UI; plugin-spesifik di core.
+**Non-Goals:** kompatibilitas mundur/migrasi id lama; harga/billing; plugin-spesifik di core.
+(Catatan: auto-discovery ke registry dan editor registry di UI sebelumnya berada di Non-Goals,
+dan dibuka kembali di change `provider-presets-and-discovery`.)
 
 ## Decisions
 

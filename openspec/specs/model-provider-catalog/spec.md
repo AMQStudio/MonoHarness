@@ -94,3 +94,10 @@ Providers SHALL expose `enabled`, `managed`, and `display_name` plus `POST /api/
 #### Scenario: Model preferences persist and effort dropdown exposes full reasoning depths
 - **WHEN** a client updates `PUT /api/models/preferences` for `"ollama/alpha"` (`enabled_in_selector: false`, `default_effort: "xhigh"`) or queries a reasoning model whose upstream catalog omitted explicit effort levels
 - **THEN** `GET /api/models/preferences` and `GET /api/models` return the persisted visibility/effort fields and expose full `off`..`max` reasoning options without clamping `xhigh`/`max`
+
+### Requirement: Provider dapat ditambah dari preset dan model ditemukan otomatis
+Gateway SHALL menyediakan preset provider sebagai data, SHALL dapat menemukan model provider lewat endpoint daftar model, dan SHALL menulis provider dan alias yang dipilih ke `models.toml` tanpa mengubah alias yang sudah ada.
+
+#### Scenario: Owner menambah OpenRouter dari preset
+- **WHEN** owner memilih preset OpenRouter, memasukkan key, lalu menyalakan satu model hasil discovery
+- **THEN** `models.toml` memuat `[providers.openrouter]` dan alias baru, `models.lock` diperbarui, dan picker menampilkan model itu dengan level effort hasil discovery

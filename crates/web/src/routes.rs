@@ -273,6 +273,10 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             get(providers_list_handler).post(providers_add_handler),
         )
         .route("/providers/{id}", patch(provider_enabled_handler))
+        .route(
+            "/providers/{id}/models",
+            get(provider_models_list_handler).patch(provider_model_enabled_handler),
+        )
         .route("/providers/{id}/secret", post(provider_secret_handler))
         .route("/models", get(models_list_handler))
         .route("/plugins", get(plugins_list_handler))

@@ -1261,3 +1261,119 @@ model = "openai/o3-mini"
 
     env.rt.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn provider_folder_toggle_creates_alias_and_updates_lock() {
+    const MODELS_BODY: &str = r#"{
+        "object": "list",
+        "data": [
+            {
+                "id": "deepseek-reasoner",
+                "reasoning_efforts": ["none", "low", "high", "max"],
+                "default_max_output_tokens": 12000,
+                "max_output_tokens": 65536,
+                "capabilities": { "reasoning": true }
+            },
+            {
+                "id": "plain/chat-model",
+                "max_output_tokens": 4096
+            }
+        ]
+    }"#;
+    let (base, _) = serve((200, MODELS_BODY));
+    let reg = format!(
+        r#"schema = 1
+
+[defaults.provider]
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+
+[defaults.provider.retry]
+max_retries = 0
+backoff_base_ms = 1
+honor_x_should_retry = false
+honor_retry_after = false
+
+[providers.one]
+dialect = "openai_chat"
+base_url = "{base}"
+keyless = true
+
+[models.ds]
+display_name = "DeepSeek Reasoner"
+[[models.ds.routes]]
+provider = "one"
+model = "deepseek-reasoner"
+"#
+    );
+    let env = boot_registry(&reg, &config_text("ds", "")).await;
+
+    let listed = env.owner.provider_models_list("one").await.expect("list");
+    let rows = listed["models"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let ds = rows
+        .iter()
+        .find(|m| m["id"] == "deepseek-reasoner")
+        .expect("ds");
+    assert_eq!(ds["enabled"], json!(true));
+    assert_eq!(ds["alias"], json!("ds"));
+    assert_eq!(ds["default_max_output_tokens"], json!(12_000));
+
+    let chat = rows
+        .iter()
+        .find(|m| m["id"] == "plain/chat-model")
+        .expect("chat");
+    assert_eq!(chat["enabled"], json!(false));
+    assert!(chat["alias"].is_null());
+
+    // Enable discovered model: writes immutable alias to models.toml + updates models.lock.
+    let enabled = env
+        .owner
+        .provider_set_model_enabled("one", "plain/chat-model", true)
+        .await
+        .expect("enable");
+    let new_alias = enabled["alias"].as_str().expect("alias").to_owned();
+    assert_eq!(enabled["created"], json!(true));
+    assert_eq!(enabled["enabled"], json!(true));
+
+    let reg_path = env.dir.path().join("models.toml");
+    let lock_path = env.dir.path().join("models.lock");
+    let lock_text = std::fs::read_to_string(&lock_path).expect("models.lock written");
+    let lock =
+        monoharness_reason::model::registry::RegistryLock::parse(&lock_text).expect("valid lock");
+    assert!(lock.aliases.contains_key("ds"));
+    assert!(lock.aliases.contains_key(&new_alias));
+
+    let reg_text = std::fs::read_to_string(&reg_path).expect("models.toml");
+    let parsed = monoharness_reason::model::registry::Registry::parse(&reg_text).expect("parse");
+    parsed.check_lock(&lock).expect("lock matches");
+    let added = parsed.model(&new_alias).expect("alias present");
+    assert!(!added.retired());
+
+    // Disable retires the alias instead of deleting it so models.lock stays valid.
+    let disabled = env
+        .owner
+        .provider_set_model_enabled("one", "plain/chat-model", false)
+        .await
+        .expect("disable");
+    assert_eq!(disabled["enabled"], json!(false));
+    assert_eq!(disabled["alias"], json!(new_alias));
+
+    let reg_text = std::fs::read_to_string(&reg_path).expect("models.toml");
+    let parsed = monoharness_reason::model::registry::Registry::parse(&reg_text).expect("parse");
+    parsed.check_lock(&lock).expect("lock still matches");
+    assert!(parsed.model(&new_alias).expect("alias kept").retired());
+
+    // Re-enable clears retired flag.
+    let re_enabled = env
+        .owner
+        .provider_set_model_enabled("one", "plain/chat-model", true)
+        .await
+        .expect("re-enable");
+    assert_eq!(re_enabled["enabled"], json!(true));
+    assert_eq!(re_enabled["created"], json!(false));
+
+    env.rt.shutdown().await;
+}
