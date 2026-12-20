@@ -208,8 +208,8 @@ describe("Wave 3-5 WebUI features", () => {
     const ollama = screen.getByTestId("provider-card-ollama");
     expect(ollama).toHaveTextContent("No key needed");
     expect(within(ollama).queryByLabelText(/Enter API key/i)).not.toBeInTheDocument();
-    // No custom providers, toggles, connection tests or model discovery.
-    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    // No custom providers, connection tests or model discovery; each provider has an on/off switch.
+    expect(screen.getAllByRole("switch")).toHaveLength(3);
     expect(screen.queryByRole("button", { name: /custom provider|Test connection|Refresh models|Delete/i })).not.toBeInTheDocument();
     const deepseek = screen.getByTestId("provider-card-deepseek");
     fireEvent.change(within(deepseek).getByLabelText(/Enter API key/i), { target: { value: "sk-x" } });

@@ -749,3 +749,424 @@ async fn rate_limited_turn_records_failure_with_message_and_a_provider_log_entry
     );
     env.rt.shutdown().await;
 }
+
+#[test]
+fn provider_presets_valid() {
+    let presets = monoharness_gateway::provider_presets::provider_presets();
+    let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(
+        presets.len(),
+        27,
+        "all catalog presets plus palepale: {ids:?}"
+    );
+    for required in [
+        "openai",
+        "anthropic",
+        "gemini",
+        "openrouter",
+        "groq",
+        "mistral",
+        "xai",
+        "deepseek",
+        "together",
+        "fireworks",
+        "cerebras",
+        "deepinfra",
+        "nvidia",
+        "moonshot",
+        "zai",
+        "minimax",
+        "dashscope",
+        "huggingface",
+        "sambanova",
+        "novita",
+        "opencode-go",
+        "opencode-zen",
+        "ollama",
+        "lm-studio",
+        "llama-cpp",
+        "vllm",
+        "palepale",
+    ] {
+        assert!(ids.contains(&required), "missing preset {required}");
+    }
+    for preset in &presets {
+        let doc = monoharness_gateway::provider_presets::preset_registry_document(preset);
+        let registry = monoharness_reason::model::registry::Registry::parse(&doc)
+            .unwrap_or_else(|e| panic!("preset {} must parse: {e}", preset.id));
+        let def = registry.provider(&preset.id).expect("preset provider");
+        assert_eq!(def.base_url, preset.base_url, "preset {}", preset.id);
+        assert_eq!(
+            def.api_key_env.as_deref(),
+            preset.api_key_env.as_deref(),
+            "preset {}",
+            preset.id
+        );
+        if preset.keyless() {
+            assert!(
+                doc.contains("keyless = true"),
+                "preset {}: {doc}",
+                preset.id
+            );
+        }
+        assert_eq!(def.retry.max_retries, preset.retry.max_retries);
+        assert!(def.enabled, "preset {} starts enabled", preset.id);
+        if preset.id == "openai" {
+            assert_eq!(
+                def.output_limit_param.as_deref(),
+                Some("max_completion_tokens"),
+                "openai preset uses the non-deprecated output limit parameter"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn add_provider_from_preset() {
+    let (base, _seen) = serve((200, CHAT_REPLY));
+    let env = boot(&base, &config_text("alpha", "")).await;
+    let registry_path = env.dir.path().join("models.toml");
+    let raw = std::fs::read_to_string(&registry_path).unwrap();
+    std::fs::write(&registry_path, format!("# my registry\n{raw}")).unwrap();
+
+    let presets = env.owner.providers_presets();
+    let openrouter = presets["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "openrouter")
+        .expect("openrouter preset");
+    assert_eq!(openrouter["added"], json!(false));
+    assert_eq!(openrouter["display_name"], json!("OpenRouter"));
+
+    let added = env
+        .owner
+        .provider_add_from_preset("openrouter", Some("sk-preset-test"))
+        .await
+        .expect("add provider from preset");
+    assert_eq!(added["provider"], json!("openrouter"));
+    assert!(
+        !added.to_string().contains("sk-preset-test"),
+        "key never echoed: {added}"
+    );
+
+    let after = std::fs::read_to_string(&registry_path).unwrap();
+    assert!(
+        after.contains("# my registry"),
+        "user comment survives:\n{after}"
+    );
+    assert!(
+        after.contains("api_key_env = \"OPENROUTER_API_KEY\""),
+        "preset written:\n{after}"
+    );
+    let secrets = std::fs::read_to_string(env.dir.path().join("secrets.toml")).unwrap();
+    assert!(
+        secrets.contains("sk-preset-test"),
+        "key stored in secrets.toml"
+    );
+
+    let providers = env.owner.providers_list().expect("providers");
+    let row = providers["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "openrouter")
+        .expect("openrouter in providers list");
+    assert_eq!(row["key_set"], json!(true), "{row}");
+    assert_eq!(row["enabled"], json!(true), "{row}");
+
+    // A second add fails cleanly and writes nothing.
+    let err = env
+        .owner
+        .provider_add_from_preset("openrouter", Some("sk-other"))
+        .await
+        .expect_err("already exists");
+    assert!(err.message.contains("openrouter"), "{}", err.message);
+    assert_eq!(std::fs::read_to_string(&registry_path).unwrap(), after);
+
+    let err = env
+        .owner
+        .provider_add_from_preset("no-such-preset", None)
+        .await
+        .expect_err("unknown preset");
+    assert!(err.message.contains("no-such-preset"), "{}", err.message);
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn disabled_provider_not_routed() {
+    let (base_a, seen_a) = serve((200, CHAT_REPLY));
+    let (base_b, seen_b) = serve((200, CHAT_REPLY));
+    let env = boot_with(&base_a, Some(&base_b), &config_text("twin", "")).await;
+
+    let toggled = env
+        .owner
+        .provider_set_enabled("one", false)
+        .await
+        .expect("disable provider one");
+    assert_eq!(toggled["enabled"], json!(false));
+    assert_eq!(
+        toggled["current_model_unroutable"],
+        json!(false),
+        "twin still has the enabled provider two: {toggled}"
+    );
+
+    let providers = env.owner.providers_list().expect("providers");
+    let rows = providers["providers"].as_array().unwrap();
+    let one = rows.iter().find(|p| p["id"] == "one").expect("one");
+    let two = rows.iter().find(|p| p["id"] == "two").expect("two");
+    assert_eq!(one["enabled"], json!(false), "{one}");
+    assert_eq!(two["enabled"], json!(true), "{two}");
+
+    // Aliases served only by the disabled provider leave the picker list;
+    // the twin alias keeps its enabled route.
+    let listed = env.owner.models_list();
+    let aliases: Vec<&str> = listed["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["alias"].as_str())
+        .collect();
+    assert!(aliases.contains(&"twin"), "{aliases:?}");
+    assert!(
+        !aliases.contains(&"beta"),
+        "only-on-one alias hidden: {aliases:?}"
+    );
+    assert!(
+        !aliases.contains(&"alpha"),
+        "only-on-one alias hidden: {aliases:?}"
+    );
+
+    assert_eq!(
+        env.owner
+            .handle()
+            .live_model()
+            .label_for(ModelPurpose::Reason),
+        "two",
+        "primary route is the enabled provider"
+    );
+    run_turn(&env, "hello").await;
+    wait_until("enabled route served", || !models_seen(&seen_b).is_empty()).await;
+    assert!(
+        models_seen(&seen_a).is_empty(),
+        "disabled provider never contacted: {:?}",
+        models_seen(&seen_a)
+    );
+    assert_eq!(models_seen(&seen_b), vec!["up-twin-b".to_owned()]);
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn registry_write_is_atomic() {
+    let (base, _seen) = serve((200, CHAT_REPLY));
+    let env = boot(&base, &config_text("alpha", "")).await;
+    let registry_path = env.dir.path().join("models.toml");
+
+    env.owner
+        .provider_add_from_preset("anthropic", None)
+        .await
+        .expect("add provider");
+    env.owner
+        .provider_set_enabled("anthropic", false)
+        .await
+        .expect("toggle provider");
+
+    let names: Vec<String> = std::fs::read_dir(env.dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .collect();
+    assert!(
+        names.iter().all(|n| !n.ends_with(".tmp")),
+        "no temp file left behind: {names:?}"
+    );
+    let content = std::fs::read_to_string(&registry_path).unwrap();
+    assert!(
+        content.contains("api_key_env = \"ANTHROPIC_API_KEY\""),
+        "complete content:\n{content}"
+    );
+    let registry = monoharness_reason::model::registry::Registry::parse(&content)
+        .expect("registry content is complete and valid");
+    assert!(registry.provider("anthropic").is_some());
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn add_provider_with_bad_key_writes_nothing() {
+    let (base, _seen) = serve((200, CHAT_REPLY));
+    let env = boot(&base, &config_text("alpha", "")).await;
+    let registry_path = env.dir.path().join("models.toml");
+    let before = std::fs::read_to_string(&registry_path).unwrap();
+
+    // A key with control characters is rejected before anything is written.
+    let err = env
+        .owner
+        .provider_add_from_preset("openai", Some("sk-bad\nkey"))
+        .await
+        .expect_err("control-character key");
+    assert!(err.message.contains("api_key"), "{}", err.message);
+    assert_eq!(std::fs::read_to_string(&registry_path).unwrap(), before);
+
+    // When storing the key fails, the previous registry content is restored.
+    let secrets_path = env.dir.path().join("secrets.toml");
+    if secrets_path.exists() {
+        std::fs::remove_file(&secrets_path).unwrap();
+    }
+    std::fs::create_dir(&secrets_path).unwrap();
+    let err = env
+        .owner
+        .provider_add_from_preset("openrouter", Some("sk-good"))
+        .await
+        .expect_err("secrets storage fails");
+    assert!(
+        !err.message.contains("sk-good"),
+        "key never echoed: {}",
+        err.message
+    );
+    let after = std::fs::read_to_string(&registry_path).unwrap();
+    assert_eq!(after, before, "registry restored after secrets failure");
+    assert!(!after.contains("openrouter"));
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn disabling_current_provider_succeeds_and_reports_unroutable() {
+    let (base, _seen) = serve((200, CHAT_REPLY));
+    let env = boot(&base, &config_text("alpha", "")).await;
+
+    // The current alias (alpha) is served only by provider one.
+    let result = env
+        .owner
+        .provider_set_enabled("one", false)
+        .await
+        .expect("disabling the current provider still succeeds");
+    assert_eq!(result["enabled"], json!(false), "{result}");
+    assert_eq!(result["current_model_unroutable"], json!(true), "{result}");
+
+    let providers = env.owner.providers_list().expect("providers");
+    let row = providers["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "one")
+        .expect("provider one");
+    assert_eq!(row["enabled"], json!(false), "{row}");
+    let listed = env.owner.models_list();
+    let aliases: Vec<&str> = listed["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["alias"].as_str())
+        .collect();
+    assert!(
+        !aliases.contains(&"alpha"),
+        "current alias hidden with no enabled provider: {aliases:?}"
+    );
+    env.rt.shutdown().await;
+}
+
+fn custom_spec(id: &str) -> monoharness_gateway::provider_presets::CustomProvider {
+    use monoharness_gateway::provider_presets::CustomProvider;
+    CustomProvider {
+        id: id.to_owned(),
+        display_name: Some("Custom".to_owned()),
+        dialect: "openai_chat".to_owned(),
+        base_url: "https://my.example/v1".to_owned(),
+        api_key_env: Some("CUSTOM_API_KEY".to_owned()),
+        api_key: Some("sk-custom".to_owned()),
+        nested_reasoning: true,
+        response_format: false,
+        named_tool_choice: false,
+        parallel_tool_calls: false,
+        output_limit_param: Some("max_tokens".to_owned()),
+        omit_output_limit_for_reasoning: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn add_custom_provider() {
+    let (base, _seen) = serve((200, CHAT_REPLY));
+    let env = boot(&base, &config_text("alpha", "")).await;
+    let registry_path = env.dir.path().join("models.toml");
+
+    let added = env
+        .owner
+        .provider_add_custom(&custom_spec("my-cloud"))
+        .await
+        .expect("add custom provider");
+    assert_eq!(added["provider"], json!("my-cloud"), "{added}");
+    assert!(!added.to_string().contains("sk-custom"), "{added}");
+    let content = std::fs::read_to_string(&registry_path).unwrap();
+    assert!(
+        content.contains("api_key_env = \"CUSTOM_API_KEY\""),
+        "{content}"
+    );
+    assert!(content.contains("nested_reasoning = true"), "{content}");
+    let secrets = std::fs::read_to_string(env.dir.path().join("secrets.toml")).unwrap();
+    assert!(secrets.contains("sk-custom"), "key stored in secrets.toml");
+    let providers = env.owner.providers_list().expect("providers");
+    let row = providers["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "my-cloud")
+        .expect("custom provider listed");
+    assert_eq!(row["key_set"], json!(true), "{row}");
+    assert_eq!(row["enabled"], json!(true), "{row}");
+
+    // A keyless loopback provider over plain http is accepted.
+    let mut local = custom_spec("local-box");
+    local.base_url = "http://127.0.0.1:9999/v1".to_owned();
+    local.api_key_env = None;
+    local.api_key = None;
+    env.owner
+        .provider_add_custom(&local)
+        .await
+        .expect("loopback keyless custom provider");
+    let content = std::fs::read_to_string(&registry_path).unwrap();
+    assert!(content.contains("keyless = true"), "{content}");
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn custom_provider_rejects_bad_input() {
+    let (base, _seen) = serve((200, CHAT_REPLY));
+    let env = boot(&base, &config_text("alpha", "")).await;
+    let registry_path = env.dir.path().join("models.toml");
+    let before = std::fs::read_to_string(&registry_path).unwrap();
+
+    let bad_id = custom_spec("Bad_Id!");
+    let duplicate = custom_spec("one");
+    let mut plain_http = custom_spec("plain-http");
+    plain_http.base_url = "http://example.com/v1".to_owned();
+    let mut userinfo_http = custom_spec("userinfo-http");
+    userinfo_http.base_url = "http://127.0.0.1:80@example.com/v1".to_owned();
+    let mut bad_dialect = custom_spec("bad-dialect");
+    bad_dialect.dialect = "bogus".to_owned();
+    let mut key_without_env = custom_spec("key-no-env");
+    key_without_env.api_key_env = None;
+    let empty_id = custom_spec("");
+
+    let cases: Vec<(monoharness_gateway::provider_presets::CustomProvider, &str)> = vec![
+        (bad_id.clone(), "invalid provider id"),
+        (empty_id.clone(), "invalid provider id"),
+        (duplicate.clone(), "already exists"),
+        (plain_http.clone(), "base_url"),
+        (userinfo_http.clone(), "base_url"),
+        (bad_dialect.clone(), "dialect"),
+        (key_without_env.clone(), "api_key_env"),
+    ];
+    for (spec, needle) in cases {
+        let err = env
+            .owner
+            .provider_add_custom(&spec)
+            .await
+            .expect_err("invalid custom provider");
+        assert!(err.message.contains(needle), "{needle} in: {}", err.message);
+        assert_eq!(
+            std::fs::read_to_string(&registry_path).unwrap(),
+            before,
+            "nothing written for {needle}"
+        );
+    }
+    env.rt.shutdown().await;
+}
