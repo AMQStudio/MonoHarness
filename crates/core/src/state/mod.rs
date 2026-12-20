@@ -34,7 +34,7 @@ use crate::event::{
 };
 use crate::expectations::{
     EffectPredictionSpec, ExpectationBook, ExpectationRecord, MonitorState, ResponsePredictionSpec,
-    is_terminal_state, max_matching_cosine,
+    is_terminal_state,
 };
 use crate::gate::{
     CandidateMemory, CommitmentInputs, DecisionReason, DecisionTrace, ExpectationCue,
@@ -48,7 +48,6 @@ use crate::working_memory::WorkingMemoryState;
 const MAX_PLACE_HISTORY_ENTRIES: usize = 64;
 const MAX_TALK_TURNS_PER_PLACE: usize = 512;
 pub(crate) const DEFAULT_DEG_ALLOC_THRESHOLD: f64 = 0.50;
-const DEFAULT_LATENCY_DECAY_RHO: f64 = 0.995;
 /// Maximum number of content-addressed receipt artifacts kept in [`CoreState`].
 pub const MAX_RECEIPT_ARTIFACTS: usize = 64;
 /// Maximum stored bytes per [`ReceiptArtifact`] (256 KiB).

@@ -53,18 +53,8 @@ impl CoreState {
     pub(super) fn apply_verdict_event(&mut self, record: &EventRecord) {
         match &record.detail {
             Some(EventDetail::ConditionVerdict {
-                expectation_id,
-                target_event_id,
-                similarity,
-                met,
-                ..
+                target_event_id, ..
             }) => {
-                self.expectation_book.wake_gate.record_verdict(
-                    *target_event_id,
-                    *expectation_id,
-                    *similarity,
-                    *met,
-                );
                 self.expectation_book
                     .pending_classify
                     .remove(target_event_id);

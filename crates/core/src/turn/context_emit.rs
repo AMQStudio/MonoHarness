@@ -44,7 +44,6 @@ const AUTO_RECALL_MAX_ATTEMPTS: u8 = 2;
 const WORKING_SET_FULL_OBS_LIMIT: usize = 12;
 const PLACE_TAIL_LIMIT: usize = 16;
 const DEFAULT_PATIENCE_MS: u64 = 2_000;
-const DEFAULT_RESPONSE_EXPIRY_QUANTILE: f64 = 0.90;
 
 pub(super) fn wake_reasoning_for_event<S: Store>(
     core: &mut Core<S>,
@@ -1342,16 +1341,7 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                 // Open Response prediction.
                 {
                     let medium = ChannelId::new(action.capability_id.as_str());
-                    let resp_window_ms = core
-                        .state()
-                        .expectation_book
-                        .response_latency
-                        .estimate_window_ms(
-                            &primary_place,
-                            &medium,
-                            body_declared_ms,
-                            DEFAULT_RESPONSE_EXPIRY_QUANTILE,
-                        );
+                    let resp_window_ms = body_declared_ms.max(1);
                     let accept_done_receipt = cap_desc
                         .as_ref()
                         .map_or_else(|| people.is_empty(), |d| !d.flags.communicative);
