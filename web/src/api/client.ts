@@ -10,7 +10,7 @@ import {
 import type {
   ActiveTurn, Approval, ApprovalResolution, Artifact, ArtifactPreviewInfo, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   Delegation, GlobalEvent, LearnedSkill, MarketplaceEntry, PluginConfigField, PluginContributions, PluginInfo,
-  AliasModel, ProviderInfo, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
+  AliasModel, CustomProviderSpec, ProviderInfo, ProviderPreset, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
   ParkReason, Soul, StatusResponse, TurnActivity, TurnEnvelope, TurnPart, TurnStatus, TurnQuestionItem, UiMessage, WorkspaceFileEntry,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
@@ -866,11 +866,55 @@ export const api = {
   async listProviders(): Promise<ProviderInfo[]> {
     if (isMockApi()) return [...mockProviders];
     const r = rec(await request<Raw>("/api/providers"));
-    return arr<Raw>(r.providers).map(normProvider);
+    return arr<Raw>(r.providers).map((p) => ({ ...normProvider(p), enabled: p.enabled !== false }));
   },
   async setProviderSecret(id: string, apiKey: string): Promise<void> {
     if (isMockApi()) { const p = mockProviders.find((x) => x.id === id); if (p) p.configured = true; return; }
     await request(`/api/providers/${encodeURIComponent(id)}/secret`, post({ api_key: apiKey }));
+  },
+  async listProviderPresets(): Promise<ProviderPreset[]> {
+    if (isMockApi()) {
+      const added = new Set(mockProviders.map((p) => p.id));
+      return [
+        { id: "openai", display_name: "OpenAI", dialect: "openai_chat", keyless: false, added: added.has("openai") },
+        { id: "anthropic", display_name: "Anthropic", dialect: "messages_api", keyless: false, added: added.has("anthropic") },
+        { id: "gemini", display_name: "Google Gemini", dialect: "generate_content_api", keyless: false, added: added.has("gemini") },
+        { id: "palepale", display_name: "Palepale", dialect: "openai_chat", keyless: false, added: added.has("palepale") },
+        { id: "ollama", display_name: "Ollama", dialect: "openai_chat", keyless: true, added: added.has("ollama") },
+      ];
+    }
+    const r = rec(await request<Raw>("/api/providers/presets"));
+    return arr<Raw>(r.presets).map((p) => ({
+      id: str(p.id),
+      display_name: str(p.display_name || p.id),
+      dialect: p.dialect ? str(p.dialect) : undefined,
+      keyless: Boolean(p.keyless),
+      added: Boolean(p.added),
+    }));
+  },
+  async addProviderFromPreset(presetId: string, apiKey?: string): Promise<void> {
+    if (isMockApi()) {
+      if (!mockProviders.some((p) => p.id === presetId)) {
+        mockProviders.push({ id: presetId, name: presetId, dialect: "openai_chat", keyless: false, configured: Boolean(apiKey), current: false, enabled: true });
+      }
+      return;
+    }
+    await request("/api/providers", post(apiKey ? { preset_id: presetId, api_key: apiKey } : { preset_id: presetId }));
+  },
+  async addProviderCustom(spec: CustomProviderSpec): Promise<void> {
+    if (isMockApi()) {
+      if (!mockProviders.some((p) => p.id === spec.id)) {
+        mockProviders.push({ id: spec.id, name: spec.display_name || spec.id, dialect: spec.dialect, keyless: !spec.api_key_env, configured: Boolean(spec.api_key), current: false, enabled: true });
+      }
+      return;
+    }
+    await request("/api/providers", post({ custom: spec }));
+  },
+  /** Resolves `true` when the current model has no enabled provider left. */
+  async setProviderEnabled(id: string, enabled: boolean): Promise<boolean> {
+    if (isMockApi()) { const p = mockProviders.find((x) => x.id === id); if (p) p.enabled = enabled; return false; }
+    const r = rec(await request<Raw>(`/api/providers/${encodeURIComponent(id)}`, { method: "PATCH", ...json({ enabled }) }));
+    return r.current_model_unroutable === true;
   },
   async listModels(): Promise<AliasModel[]> {
     if (isMockApi()) return [...mockModels];

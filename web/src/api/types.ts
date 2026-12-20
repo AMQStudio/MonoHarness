@@ -547,6 +547,36 @@ export interface ProviderInfo {
   key_source?: "secrets" | "env";
   /** First route of the current alias goes to this provider. */
   current: boolean;
+  /** `false` when the provider is switched off (`enabled = false` in the registry). */
+  enabled?: boolean;
+}
+
+/** A provider preset (`GET /api/providers/presets`): data offered by "Add provider". */
+export interface ProviderPreset {
+  id: string;
+  display_name: string;
+  dialect?: string;
+  /** Local providers that need no API key. */
+  keyless: boolean;
+  /** The preset's provider is already in the registry. */
+  added: boolean;
+}
+
+/** A user-supplied custom provider (`POST /api/providers` `{custom}`). */
+export interface CustomProviderSpec {
+  id: string;
+  display_name?: string;
+  dialect: string;
+  base_url: string;
+  /** Env var name holding the key; omit for a keyless provider. */
+  api_key_env?: string;
+  api_key?: string;
+  nested_reasoning?: boolean;
+  response_format?: boolean;
+  named_tool_choice?: boolean;
+  parallel_tool_calls?: boolean;
+  output_limit_param?: string;
+  omit_output_limit_for_reasoning?: boolean;
 }
 
 /** A model alias of the registry (`GET /api/models`); upstream ids are never exposed. */

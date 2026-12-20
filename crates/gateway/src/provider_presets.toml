@@ -1,0 +1,386 @@
+# Provider presets as data (embedded with include_str!). Each preset becomes a
+# `[providers.<id>]` table in the user's models.toml; preset-only fields
+# (display_name, discovery, key_header, extra_headers, discovery_url,
+# model_id_prefix, default_model) are never written to the registry. Keys are
+# env var NAMES, never values. Converted from the pre-registry catalog; base
+# URLs kept as probed there except DeepSeek, which now documents
+# https://api.deepseek.com (endpoint https://api.deepseek.com/chat/completions).
+
+[[preset]]
+id = "openai"
+display_name = "OpenAI"
+dialect = "openai_chat"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_completion_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "anthropic"
+display_name = "Anthropic"
+dialect = "messages_api"
+base_url = "https://api.anthropic.com/v1"
+api_key_env = "ANTHROPIC_API_KEY"
+nested_reasoning = true
+response_format = false
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list_header_key"
+key_header = "x-api-key"
+extra_headers = { "anthropic-version" = "2023-06-01" }
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "gemini"
+display_name = "Google Gemini"
+dialect = "generate_content_api"
+base_url = "https://generativelanguage.googleapis.com/v1beta"
+api_key_env = "GEMINI_API_KEY"
+nested_reasoning = false
+response_format = false
+named_tool_choice = false
+parallel_tool_calls = false
+discovery = "native_models_list_query_key"
+discovery_url = "https://generativelanguage.googleapis.com/v1beta"
+model_id_prefix = "models/"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "openrouter"
+display_name = "OpenRouter"
+dialect = "openai_chat"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+nested_reasoning = true
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+omit_output_limit_for_reasoning = true
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "palepale"
+display_name = "Palepale"
+dialect = "openai_chat"
+base_url = "https://api.palepale.tech/v1"
+api_key_env = "PALEPALE_API_KEY"
+nested_reasoning = false
+response_format = false
+named_tool_choice = false
+parallel_tool_calls = false
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "groq"
+display_name = "Groq"
+dialect = "openai_chat"
+base_url = "https://api.groq.com/openai/v1"
+api_key_env = "GROQ_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "mistral"
+display_name = "Mistral"
+dialect = "openai_chat"
+base_url = "https://api.mistral.ai/v1"
+api_key_env = "MISTRAL_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "xai"
+display_name = "xAI"
+dialect = "openai_chat"
+base_url = "https://api.x.ai/v1"
+api_key_env = "XAI_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "deepseek"
+display_name = "DeepSeek"
+dialect = "openai_chat"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "together"
+display_name = "Together AI"
+dialect = "openai_chat"
+base_url = "https://api.together.xyz/v1"
+api_key_env = "TOGETHER_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "fireworks"
+display_name = "Fireworks AI"
+dialect = "openai_chat"
+base_url = "https://api.fireworks.ai/inference/v1"
+api_key_env = "FIREWORKS_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "cerebras"
+display_name = "Cerebras"
+dialect = "openai_chat"
+base_url = "https://api.cerebras.ai/v1"
+api_key_env = "CEREBRAS_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "deepinfra"
+display_name = "DeepInfra"
+dialect = "openai_chat"
+base_url = "https://api.deepinfra.com/v1/openai"
+api_key_env = "DEEPINFRA_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "nvidia"
+display_name = "NVIDIA NIM"
+dialect = "openai_chat"
+base_url = "https://integrate.api.nvidia.com/v1"
+api_key_env = "NVIDIA_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "moonshot"
+display_name = "Moonshot AI"
+dialect = "openai_chat"
+base_url = "https://api.moonshot.ai/v1"
+api_key_env = "MOONSHOT_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "zai"
+display_name = "Z.AI"
+dialect = "openai_chat"
+base_url = "https://api.z.ai/api/paas/v4"
+api_key_env = "ZAI_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "minimax"
+display_name = "MiniMax"
+dialect = "openai_chat"
+base_url = "https://api.minimax.io/v1"
+api_key_env = "MINIMAX_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "dashscope"
+display_name = "Alibaba DashScope"
+dialect = "openai_chat"
+base_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+api_key_env = "DASHSCOPE_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "huggingface"
+display_name = "Hugging Face"
+dialect = "openai_chat"
+base_url = "https://router.huggingface.co/v1"
+api_key_env = "HF_TOKEN"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "sambanova"
+display_name = "SambaNova"
+dialect = "openai_chat"
+base_url = "https://api.sambanova.ai/v1"
+api_key_env = "SAMBANOVA_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "novita"
+display_name = "Novita AI"
+dialect = "openai_chat"
+base_url = "https://api.novita.ai/v3/openai"
+api_key_env = "NOVITA_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "opencode-go"
+display_name = "OpenCode Go"
+dialect = "openai_chat"
+base_url = "https://opencode.ai/inference/go/openai/v1"
+api_key_env = "OPENCODE_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+default_model = "deepseek-v4.1-flash"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "opencode-zen"
+display_name = "OpenCode Zen"
+dialect = "openai_chat"
+base_url = "https://opencode.ai/inference/openai/v1"
+api_key_env = "OPENCODE_API_KEY"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "ollama"
+display_name = "Ollama"
+dialect = "openai_chat"
+base_url = "http://127.0.0.1:11434/v1"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "lm-studio"
+display_name = "LM Studio"
+dialect = "openai_chat"
+base_url = "http://127.0.0.1:1234/v1"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "llama-cpp"
+display_name = "llama.cpp"
+dialect = "openai_chat"
+base_url = "http://127.0.0.1:8080/v1"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }
+
+[[preset]]
+id = "vllm"
+display_name = "vLLM"
+dialect = "openai_chat"
+base_url = "http://127.0.0.1:8000/v1"
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+output_limit_param = "max_tokens"
+discovery = "models_list"
+retry = { max_retries = 2, backoff_base_ms = 500, honor_x_should_retry = true, honor_retry_after = true }

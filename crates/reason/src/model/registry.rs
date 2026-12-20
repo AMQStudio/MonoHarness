@@ -70,6 +70,9 @@ pub enum RegistryError {
         alias: String,
         message: String,
     },
+    ProviderDisabled {
+        provider: String,
+    },
 }
 
 impl RegistryError {
@@ -92,6 +95,7 @@ impl RegistryError {
             Self::MissingRequiredProviderField { .. } => "missing_required_provider_field",
             Self::UnknownAlias { .. } => "unknown_alias",
             Self::RetiredAlias { .. } => "retired_alias",
+            Self::ProviderDisabled { .. } => "provider_disabled",
         }
     }
 }
@@ -160,6 +164,9 @@ impl fmt::Display for RegistryError {
             Self::UnknownAlias { alias } => write!(f, "unknown model alias '{alias}'"),
             Self::RetiredAlias { alias, message } => {
                 write!(f, "alias '{alias}' is retired: {message}")
+            }
+            Self::ProviderDisabled { provider } => {
+                write!(f, "provider '{provider}' is disabled (enabled = false)")
             }
         }
     }
@@ -231,6 +238,8 @@ pub struct ProviderDef {
     pub retry: RetryPolicy,
     pub output_limit_param: Option<String>,
     pub omit_output_limit_for_reasoning: bool,
+    /// A disabled provider is never routed and requires no key.
+    pub enabled: bool,
 }
 
 /// Overrides allowed on a model or a route.
@@ -329,6 +338,7 @@ struct RawProvider {
     parallel_tool_calls: Option<bool>,
     output_limit_param: Option<String>,
     omit_output_limit_for_reasoning: Option<bool>,
+    enabled: Option<bool>,
     retry: Option<RawRetry>,
 }
 
@@ -542,6 +552,7 @@ fn build_provider(
             .omit_output_limit_for_reasoning
             .or(defaults.omit_output_limit_for_reasoning)
             .unwrap_or(false),
+        enabled: raw.enabled.unwrap_or(true),
     })
 }
 
@@ -658,6 +669,9 @@ impl Registry {
             .collect();
         for id in used {
             let p = &self.providers[id];
+            if !p.enabled {
+                continue;
+            }
             if let Some(env) = &p.api_key_env
                 && !has_key(id, env)
             {
@@ -757,7 +771,8 @@ impl Registry {
     /// Pure resolution of route `route_idx` of `alias` (route > model > provider).
     ///
     /// # Errors
-    /// `unknown_alias` for a missing alias or route index, `retired_alias` with the message.
+    /// `unknown_alias` for a missing alias or route index, `retired_alias` with the message,
+    /// `provider_disabled` when the route's provider has `enabled = false`.
     pub fn resolve_route(
         &self,
         alias: &str,
@@ -775,6 +790,11 @@ impl Registry {
         }
         let route = model.routes.get(route_idx).ok_or_else(unknown)?;
         let p = &self.providers[&route.provider];
+        if !p.enabled {
+            return Err(RegistryError::ProviderDisabled {
+                provider: p.id.clone(),
+            });
+        }
         let (r, m) = (&route.overrides, &model.overrides);
         Ok(ResolvedRoute {
             alias: alias.to_owned(),

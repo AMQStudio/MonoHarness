@@ -14,7 +14,7 @@ import { PluginWebviewHost } from "./PluginWebviewHost";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { ProviderLogo, formatProviderName } from "./ProviderBrand";
 import { TimezonePicker } from "./TimezonePicker";
-import type { LocaleSetting, MarketplaceEntry, PluginConfigField, PluginInfo, SettingDescriptor, ThemeSetting } from "../api/types";
+import type { LocaleSetting, MarketplaceEntry, PluginConfigField, PluginInfo, ProviderPreset, SettingDescriptor, ThemeSetting } from "../api/types";
 import { contributionVisibilityKey } from "../api/types";
 import { APPROVAL_PRESETS, detectPreset, valveValue, type ApprovalPreset } from "./approvalMode";
 import { useConfig } from "./useConfig";
@@ -826,6 +826,38 @@ function ValveTab({ soulId, isManagedMode }: { soulId?: string; isManagedMode: b
   );
 }
 
+/** On/off switch used by the providers and plugin-menu settings rows. */
+function ToggleSwitch({ checked, label, testId, onToggle, className }: {
+  checked: boolean;
+  label: string;
+  testId: string;
+  onToggle: () => void;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      data-testid={testId}
+      onClick={() => void onToggle()}
+      className={cn(
+        "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200",
+        checked ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
+        className,
+      )}
+    >
+      <span
+        className={cn(
+          "block size-3.5 rounded-full shadow-xs transition-transform duration-200 ease-out",
+          checked ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
+        )}
+      />
+    </button>
+  );
+}
+
 function ProvidersTab() {
   const t = useT();
   const api = useMonoApi();
@@ -833,8 +865,34 @@ function ProvidersTab() {
   const providers = useStore((s) => s.providers);
   const loadProviders = useStore((s) => s.loadProviders);
   const [keys, setKeys] = useState<Record<string, string>>({});
+  const [showPresets, setShowPresets] = useState(false);
+  const [presets, setPresets] = useState<ProviderPreset[]>([]);
+  const [presetKeys, setPresetKeys] = useState<Record<string, string>>({});
+  const [presetQuery, setPresetQuery] = useState("");
+  const [showCustom, setShowCustom] = useState(false);
+  const [custom, setCustom] = useState({
+    id: "",
+    display_name: "",
+    dialect: "openai_chat",
+    base_url: "",
+    api_key_env: "",
+    api_key: "",
+    nested_reasoning: false,
+    response_format: false,
+    named_tool_choice: false,
+    parallel_tool_calls: false,
+  });
 
   useEffect(() => { void loadProviders(); }, [loadProviders]);
+
+  useEffect(() => {
+    if (!showPresets) return;
+    let alive = true;
+    void api.listProviderPresets()
+      .then((list) => { if (alive) setPresets(list); })
+      .catch((e: unknown) => { if (alive) toast("err", e instanceof Error ? e.message : t.errorGeneric); });
+    return () => { alive = false; };
+  }, [api, showPresets, toast, t]);
 
   async function saveKey(id: string) {
     try {
@@ -847,14 +905,214 @@ function ProvidersTab() {
     }
   }
 
+  async function toggleProvider(id: string, enabled: boolean) {
+    try {
+      const unroutable = await api.setProviderEnabled(id, enabled);
+      if (unroutable) {
+        toast("info", t.currentModelUnroutable);
+      } else {
+        toast("ok", t.saved);
+      }
+      await loadProviders();
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    }
+  }
+
+  async function savePreset(preset: ProviderPreset) {
+    try {
+      const key = (presetKeys[preset.id] ?? "").trim();
+      await api.addProviderFromPreset(preset.id, key || undefined);
+      setPresetKeys((prev) => ({ ...prev, [preset.id]: "" }));
+      toast("ok", t.saved);
+      await loadProviders();
+      setPresets(await api.listProviderPresets());
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    }
+  }
+
+  async function saveCustom() {
+    try {
+      await api.addProviderCustom({
+        id: custom.id.trim(),
+        display_name: custom.display_name.trim() || undefined,
+        dialect: custom.dialect,
+        base_url: custom.base_url.trim(),
+        api_key_env: custom.api_key_env.trim() || undefined,
+        api_key: custom.api_key.trim() || undefined,
+        nested_reasoning: custom.nested_reasoning,
+        response_format: custom.response_format,
+        named_tool_choice: custom.named_tool_choice,
+        parallel_tool_calls: custom.parallel_tool_calls,
+      });
+      toast("ok", t.saved);
+      setShowCustom(false);
+      await loadProviders();
+      setPresets(await api.listProviderPresets());
+    } catch (e) {
+      toast("err", e instanceof Error ? e.message : t.errorGeneric);
+    }
+  }
+
   const sorted = [...providers].sort((a, b) => Number(b.current) - Number(a.current) || a.name.localeCompare(b.name));
+  const availablePresets = presets.filter((p) => !p.added);
+  const presetSearch = presetQuery.trim().toLowerCase();
+  const presetMatches = (p: ProviderPreset) =>
+    !presetSearch ||
+    p.display_name.toLowerCase().includes(presetSearch) ||
+    p.id.toLowerCase().includes(presetSearch);
+  const cloudPresets = availablePresets.filter((p) => !p.keyless && presetMatches(p));
+  const localPresets = availablePresets.filter((p) => p.keyless && presetMatches(p));
+
+  const presetRow = (preset: ProviderPreset) => (
+    <div key={preset.id} className="flex flex-wrap items-center gap-2" data-testid={`preset-row-${preset.id}`}>
+      <ProviderLogo id={preset.id} name={preset.display_name} size={18} />
+      <span className="text-sm font-medium text-fg">{preset.display_name}</span>
+      {preset.dialect ? <span className="font-mono text-[11px] text-mutedfg">{preset.dialect}</span> : null}
+      {preset.keyless ? null : (
+        <Input
+          type="password"
+          autoComplete="off"
+          value={presetKeys[preset.id] ?? ""}
+          onChange={(e) => setPresetKeys((prev) => ({ ...prev, [preset.id]: e.target.value }))}
+          placeholder={t.enterApiKey}
+          aria-label={`${t.enterApiKey} — ${preset.display_name}`}
+          className="min-w-40 flex-1"
+        />
+      )}
+      <Button size="sm" variant="outline" onClick={() => void savePreset(preset)}>
+        {t.addProvider}
+      </Button>
+    </div>
+  );
 
   return (
     <div className="space-y-3">
       <p className="text-xs text-mutedfg">{t.providersRegistryHint}</p>
+      <Button
+        size="sm"
+        variant="outline"
+        aria-expanded={showPresets}
+        onClick={() => setShowPresets((v) => !v)}
+      >
+        {t.addProvider}
+      </Button>
+      {showPresets ? (
+        <div className="space-y-3 rounded-xl border border-border p-3" data-testid="provider-presets">
+          <Input
+            type="search"
+            value={presetQuery}
+            onChange={(e) => setPresetQuery(e.target.value)}
+            placeholder={t.searchProviders}
+            aria-label={t.searchProviders}
+            data-testid="preset-search"
+          />
+          {availablePresets.length === 0 ? (
+            <p className="text-xs text-mutedfg">{t.noProviderPresets}</p>
+          ) : (
+            <>
+              {cloudPresets.length > 0 ? (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold text-mutedfg">{t.presetGroupCloud}</p>
+                  {cloudPresets.map(presetRow)}
+                </div>
+              ) : null}
+              {localPresets.length > 0 ? (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold text-mutedfg">{t.presetGroupLocal}</p>
+                  {localPresets.map(presetRow)}
+                </div>
+              ) : null}
+            </>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-expanded={showCustom}
+            onClick={() => setShowCustom((v) => !v)}
+          >
+            {t.customProvider}
+          </Button>
+          {showCustom ? (
+            <div className="space-y-3 rounded-lg border border-border bg-surface2/40 p-3" data-testid="custom-provider-form">
+              <Field label={t.customProviderId}>
+                <Input
+                  value={custom.id}
+                  onChange={(e) => setCustom((prev) => ({ ...prev, id: e.target.value }))}
+                  placeholder="my-provider"
+                  autoComplete="off"
+                />
+              </Field>
+              <Field label={t.displayName}>
+                <Input
+                  value={custom.display_name}
+                  onChange={(e) => setCustom((prev) => ({ ...prev, display_name: e.target.value }))}
+                  autoComplete="off"
+                />
+              </Field>
+              <Field label={t.dialect}>
+                <select
+                  value={custom.dialect}
+                  onChange={(e) => setCustom((prev) => ({ ...prev, dialect: e.target.value }))}
+                  className="h-9 w-full rounded-md border border-border bg-surface px-2 text-sm text-fg"
+                >
+                  <option value="openai_chat">openai_chat</option>
+                  <option value="messages_api">messages_api</option>
+                  <option value="generate_content_api">generate_content_api</option>
+                </select>
+              </Field>
+              <Field label={t.baseUrl}>
+                <Input
+                  value={custom.base_url}
+                  onChange={(e) => setCustom((prev) => ({ ...prev, base_url: e.target.value }))}
+                  placeholder="https://my.example/v1"
+                  autoComplete="off"
+                />
+              </Field>
+              <Field label={t.apiKeyEnv}>
+                <Input
+                  value={custom.api_key_env}
+                  onChange={(e) => setCustom((prev) => ({ ...prev, api_key_env: e.target.value }))}
+                  placeholder="MY_PROVIDER_API_KEY"
+                  autoComplete="off"
+                />
+              </Field>
+              <Field label={t.enterApiKey}>
+                <Input
+                  type="password"
+                  autoComplete="off"
+                  value={custom.api_key}
+                  onChange={(e) => setCustom((prev) => ({ ...prev, api_key: e.target.value }))}
+                />
+              </Field>
+              {(
+                [
+                  ["nested_reasoning", "nested_reasoning"],
+                  ["response_format", "response_format"],
+                  ["named_tool_choice", "named_tool_choice"],
+                  ["parallel_tool_calls", "parallel_tool_calls"],
+                ] as const
+              ).map(([field, label]) => (
+                <label key={field} className="flex items-center gap-2 text-sm text-fg">
+                  <input
+                    type="checkbox"
+                    checked={custom[field]}
+                    onChange={(e) => setCustom((prev) => ({ ...prev, [field]: e.target.checked }))}
+                    aria-label={label}
+                  />
+                  <span className="font-mono text-xs">{label}</span>
+                </label>
+              ))}
+              <Button size="sm" onClick={() => void saveCustom()}>{t.save}</Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       {sorted.map((p) => {
         const displayName = formatProviderName(p.id, p.name);
         const ready = p.keyless || p.configured;
+        const enabled = p.enabled !== false;
         return (
           <div key={p.id} className="rounded-xl border border-border p-3" data-testid={`provider-card-${p.id}`}>
             <div className="flex flex-wrap items-center gap-2">
@@ -866,6 +1124,13 @@ function ProvidersTab() {
               </AliasBadge>
               {p.key_source === "env" ? <span className="text-[11px] text-mutedfg">{t.providerKeyFromEnv}</span> : null}
               {p.current ? <AliasBadge tone="accent">{t.currentBadge}</AliasBadge> : null}
+              <ToggleSwitch
+                checked={enabled}
+                label={`${t.providerEnabled} — ${displayName}`}
+                testId={`provider-toggle-${p.id}`}
+                onToggle={() => void toggleProvider(p.id, !enabled)}
+                className="ml-auto"
+              />
             </div>
             {p.keyless ? null : (
               <div className="mt-2 flex gap-2">
@@ -1006,25 +1271,12 @@ function PluginMenusSection({ pluginId }: { pluginId: string }) {
           const visible = !hiddenPluginUi.includes(key);
           return (
             <div key={key} className="flex items-center gap-2">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={visible}
-                aria-label={`${surfaceLabels[surface]}: ${c.title}`}
-                data-testid={`menu-toggle-${key}`}
-                onClick={() => void togglePluginUiVisibility(key)}
-                className={cn(
-                  "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200",
-                  visible ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
-                )}
-              >
-                <span
-                  className={cn(
-                    "block size-3.5 rounded-full shadow-xs transition-transform duration-200 ease-out",
-                    visible ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
-                  )}
-                />
-              </button>
+              <ToggleSwitch
+                checked={visible}
+                label={`${surfaceLabels[surface]}: ${c.title}`}
+                testId={`menu-toggle-${key}`}
+                onToggle={() => void togglePluginUiVisibility(key)}
+              />
               <span className="min-w-0 flex-1 truncate text-xs text-fg">{c.title}</span>
               <span className="shrink-0 text-[10px] text-mutedfg">{surfaceLabels[surface]}</span>
               <span className="shrink-0 text-[10px] text-mutedfg">{visible ? t.menuShown : t.menuHidden}</span>
