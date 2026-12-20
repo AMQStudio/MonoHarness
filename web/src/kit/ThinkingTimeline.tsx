@@ -7,7 +7,7 @@ import { api } from "../api/client";
 import type { PluginInfo, ToolCallInfo, TurnView, UiMessage } from "../api/types";
 import { useStore } from "../store";
 import { cn, formatElapsedShort } from "../lib/utils";
-import { isTurnActive, statusLine, toolCallOf, toolCallsOf, type StatusLine } from "../lib/turnParts";
+import { isTurnActive, runningPartOf, statusLine, toolCallOf, toolCallsOf, type StatusLine } from "../lib/turnParts";
 import { Button } from "./ui/button";
 import { Popover } from "./ui/popover";
 
@@ -235,9 +235,14 @@ export function OrderedTurnThought({ message }: { message: UiMessage }) {
   };
   // Before the first `turn.activity` frame the line counts from the message start.
   const startedMs = message.started_at ? Date.parse(message.started_at) : Number.NaN;
-  const activity = message.activity ?? (Number.isFinite(startedMs)
+  const baseActivity = message.activity ?? (Number.isFinite(startedMs)
     ? { kind: "model" as const, label_key: "activity.thinking", since_ms: startedMs, last_event_ms: now }
     : undefined);
+  // A round that began after the activity frame counts from its own start.
+  const runningPart = runningPartOf(message.parts);
+  const activity = baseActivity && runningPart && runningPart.t0 > baseActivity.since_ms
+    ? { ...baseActivity, since_ms: runningPart.t0 }
+    : baseActivity;
   const line = active ? statusLine(view, activity, now) : null;
   if (line) {
     const tool = message.parts?.findLast((p) => p.kind === "tool" && p.name === line.args.tool);
