@@ -550,6 +550,18 @@ export interface AliasModel {
   current: boolean;
 }
 
+/** A discovered or registered model inside a provider folder (`GET /api/providers/{id}/models`). */
+export interface ProviderModelInfo {
+  id: string;
+  display_name: string;
+  alias: string | null;
+  enabled: boolean;
+  efforts?: string[];
+  supports_reasoning?: boolean;
+  default_max_output_tokens?: number;
+  max_output_tokens?: number;
+}
+
 export interface PluginConfigField {
   key: string;
   type: "string" | "boolean" | "number" | "select" | "secret" | "string_list" | string;

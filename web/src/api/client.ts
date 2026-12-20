@@ -9,7 +9,7 @@ import {
 import type {
   ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   Delegation, GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContributions, PluginInfo,
-  AliasModel, CustomProviderSpec, ProviderInfo, ProviderPreset, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
+  AliasModel, CustomProviderSpec, ProviderInfo, ProviderModelInfo, ProviderPreset, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
   ParkReason, Soul, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
@@ -638,6 +638,47 @@ export const api = {
     if (isMockApi()) { const p = mockProviders.find((x) => x.id === id); if (p) p.enabled = enabled; return false; }
     const r = rec(await request<Raw>(`/api/providers/${encodeURIComponent(id)}`, { method: "PATCH", ...json({ enabled }) }));
     return r.current_model_unroutable === true;
+  },
+  async listProviderModels(id: string): Promise<ProviderModelInfo[]> {
+    if (isMockApi()) {
+      return mockModels.map((m) => ({
+        id: m.alias,
+        display_name: m.display_name,
+        alias: m.alias,
+        enabled: !m.retired,
+        efforts: m.efforts,
+        supports_reasoning: m.supports_reasoning,
+      }));
+    }
+    const r = rec(await request<Raw>(`/api/providers/${encodeURIComponent(id)}/models`));
+    return arr<Raw>(r.models).map((m) => ({
+      id: str(m.id),
+      display_name: str(m.display_name || m.id),
+      alias: typeof m.alias === "string" ? m.alias : null,
+      enabled: Boolean(m.enabled),
+      efforts: Array.isArray(m.efforts) ? m.efforts.map((v) => str(v)) : undefined,
+      supports_reasoning: typeof m.supports_reasoning === "boolean" ? m.supports_reasoning : undefined,
+      default_max_output_tokens: typeof m.default_max_output_tokens === "number" ? m.default_max_output_tokens : undefined,
+      max_output_tokens: typeof m.max_output_tokens === "number" ? m.max_output_tokens : undefined,
+    }));
+  },
+  async setProviderModelEnabled(
+    id: string,
+    modelId: string,
+    enabled: boolean,
+  ): Promise<{ alias: string | null; enabled: boolean; created: boolean }> {
+    if (isMockApi()) {
+      return { alias: `${id}.${modelId}`, enabled, created: enabled };
+    }
+    const r = rec(await request<Raw>(`/api/providers/${encodeURIComponent(id)}/models`, {
+      method: "PATCH",
+      ...json({ model_id: modelId, enabled }),
+    }));
+    return {
+      alias: typeof r.alias === "string" ? r.alias : null,
+      enabled: Boolean(r.enabled),
+      created: Boolean(r.created),
+    };
   },
   async listModels(): Promise<AliasModel[]> {
     if (isMockApi()) return [...mockModels];

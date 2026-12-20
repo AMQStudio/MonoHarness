@@ -218,6 +218,9 @@ impl GatewayOwner {
     #[must_use]
     pub fn new(p: OwnerParams) -> Self {
         p.handle.attach_plugin_supervisor(p.supervisor.clone());
+        let discovery_cache = Arc::new(monoharness_reason::DiscoveryCache::new());
+        p.handle
+            .attach_discovery_cache(Arc::clone(&discovery_cache));
         let secrets_digest = secrets_toml_digest(&p.secrets_path);
         let registry_seen = crate::model_registry::read_registry(&p.config.registry);
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -240,7 +243,7 @@ impl GatewayOwner {
             owner_actor: p.owner_actor,
             secrets_digest: Arc::new(Mutex::new(secrets_digest)),
             registry_seen: Arc::new(Mutex::new(registry_seen)),
-            discovery_cache: Arc::new(monoharness_reason::DiscoveryCache::new()),
+            discovery_cache,
             jobs: Arc::new(crate::governance::Jobs::default()),
             approvals: Arc::new(tokio::sync::Mutex::new(ApprovalsCache::default())),
             approvals_full_replays: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -1336,6 +1339,292 @@ impl GatewayOwner {
             "provider": provider_id,
             "enabled": enabled,
             "current_model_unroutable": current_model_unroutable,
+        }))
+    }
+
+    async fn discovered_for_provider(
+        &self,
+        provider: &monoharness_reason::model::registry::ProviderDef,
+    ) -> std::collections::BTreeMap<String, monoharness_reason::DiscoveredModel> {
+        if provider.dialect != monoharness_reason::model::Dialect::OpenAiChat {
+            return std::collections::BTreeMap::new();
+        }
+        let secrets = self.load_secrets().ok();
+        let api_key = secrets
+            .as_ref()
+            .and_then(|s| s.provider_keys.get(&provider.id))
+            .map(|k| k.expose().to_owned())
+            .filter(|k| !k.trim().is_empty())
+            .or_else(|| {
+                provider
+                    .api_key_env
+                    .as_deref()
+                    .and_then(|n| std::env::var(n).ok())
+                    .filter(|k| !k.trim().is_empty())
+            });
+        self.discovery_cache
+            .get_or_fetch(&provider.id, &provider.base_url, api_key.as_deref())
+            .await
+    }
+
+    /// `providers.models` `{id}`: discovered models plus existing registry aliases
+    /// routed through `provider_id`, for the owner's provider-folder settings UI.
+    pub async fn provider_models_list(&self, provider_id: &str) -> Result<Value, AdminError> {
+        let Some(registry) = self.registry_view() else {
+            return Err(AdminError::invalid_params("no model registry configured"));
+        };
+        let Some(provider) = registry.provider(provider_id) else {
+            return Err(AdminError::invalid_params(format!(
+                "unknown provider '{provider_id}' (not in the registry)"
+            )));
+        };
+        let discovered = self.discovered_for_provider(provider).await;
+        let mut by_id: std::collections::BTreeMap<String, Value> =
+            std::collections::BTreeMap::new();
+        for (model_id, meta) in &discovered {
+            let efforts = if meta.supports_reasoning == Some(false) {
+                None
+            } else {
+                monoharness_reason::normalize_efforts(model_id, meta.efforts.as_deref())
+            };
+            by_id.insert(
+                model_id.clone(),
+                json!({
+                    "id": model_id,
+                    "display_name": model_id,
+                    "alias": Value::Null,
+                    "enabled": false,
+                    "efforts": efforts,
+                    "supports_reasoning": meta.supports_reasoning,
+                    "default_max_output_tokens": meta.default_max_output_tokens,
+                    "max_output_tokens": meta.max_output_tokens,
+                }),
+            );
+        }
+        for model in registry.aliases() {
+            let Some(route) = model.routes.iter().find(|r| r.provider == provider_id) else {
+                continue;
+            };
+            let resolved = registry
+                .resolve_route(
+                    &model.alias,
+                    model
+                        .routes
+                        .iter()
+                        .position(|r| r.provider == provider_id)
+                        .unwrap_or(0),
+                )
+                .ok();
+            let disc = discovered.get(&route.model);
+            let supports_reasoning = resolved
+                .as_ref()
+                .and_then(|r| r.capabilities.reasoning)
+                .or_else(|| disc.and_then(|d| d.supports_reasoning));
+            let efforts = if supports_reasoning == Some(false) {
+                None
+            } else {
+                let raw = disc
+                    .and_then(|d| d.efforts.as_deref())
+                    .or_else(|| resolved.as_ref().and_then(|r| r.efforts.as_deref()));
+                monoharness_reason::normalize_efforts(&route.model, raw)
+            };
+            by_id.insert(
+                route.model.clone(),
+                json!({
+                    "id": route.model,
+                    "display_name": model.display_name,
+                    "alias": model.alias,
+                    "enabled": !model.retired(),
+                    "efforts": efforts,
+                    "supports_reasoning": supports_reasoning,
+                    "default_max_output_tokens": disc.and_then(|d| d.default_max_output_tokens),
+                    "max_output_tokens": disc
+                        .and_then(|d| d.max_output_tokens)
+                        .or_else(|| resolved.as_ref().and_then(|r| r.max_output)),
+                }),
+            );
+        }
+        let mut models: Vec<Value> = by_id.into_values().collect();
+        models.sort_by(|a, b| {
+            let ae = a.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+            let be = b.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+            let ai = a.get("id").and_then(Value::as_str).unwrap_or("");
+            let bi = b.get("id").and_then(Value::as_str).unwrap_or("");
+            be.cmp(&ae).then_with(|| ai.cmp(bi))
+        });
+        Ok(json!({
+            "provider": provider_id,
+            "enabled": provider.enabled,
+            "models": models,
+        }))
+    }
+
+    /// `providers.set_model_enabled` `{provider_id, model_id, enabled}`:
+    /// enabling a model writes a new immutable alias to `models.toml` and updates
+    /// sibling `models.lock` (never mutating existing locked fingerprints), or
+    /// un-retires an existing alias. Disabling retires the alias so `models.lock`
+    /// remains valid.
+    pub async fn provider_set_model_enabled(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        enabled: bool,
+    ) -> Result<Value, AdminError> {
+        let model_id = model_id.trim();
+        if model_id.is_empty() || model_id.chars().any(char::is_control) {
+            return Err(AdminError::invalid_params(
+                "model_id must be a non-empty single line",
+            ));
+        }
+        let Some(current_reg) = self.registry_view() else {
+            return Err(AdminError::invalid_params("no model registry configured"));
+        };
+        let Some(provider) = current_reg.provider(provider_id) else {
+            return Err(AdminError::invalid_params(format!(
+                "unknown provider '{provider_id}' (not in the registry)"
+            )));
+        };
+        let existing_alias = current_reg
+            .aliases()
+            .find(|m| {
+                m.routes
+                    .iter()
+                    .any(|r| r.provider == provider_id && r.model == model_id)
+            })
+            .map(|m| (m.alias.clone(), m.retired()));
+
+        let path = self.registry_path()?;
+        let raw = tokio::fs::read_to_string(&path).await.map_err(|e| {
+            AdminError::server(format!("failed to read registry {}: {e}", path.display()))
+        })?;
+        let mut doc: toml_edit::DocumentMut = raw.parse().map_err(|e| {
+            AdminError::server(format!(
+                "registry {} is not valid TOML: {e}",
+                path.display()
+            ))
+        })?;
+        let lock_path = path.with_file_name("models.lock");
+        let existing_lock = match tokio::fs::read_to_string(&lock_path).await {
+            Ok(content) => Some(
+                monoharness_reason::model::registry::RegistryLock::parse(&content)
+                    .map_err(|e| AdminError::server(format!("invalid models.lock: {e}")))?,
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(AdminError::server(format!(
+                    "failed to read {}: {e}",
+                    lock_path.display()
+                )));
+            }
+        };
+
+        let (alias, created) = match (existing_alias, enabled) {
+            (Some((alias, false)), true) => {
+                return Ok(json!({
+                    "ok": true,
+                    "provider": provider_id,
+                    "model_id": model_id,
+                    "alias": alias,
+                    "enabled": true,
+                    "created": false,
+                }));
+            }
+            (Some((alias, true)), true) => {
+                crate::provider_presets::set_model_retired_in_document(
+                    &mut doc, &alias, false, None,
+                )
+                .map_err(AdminError::invalid_params)?;
+                (alias, false)
+            }
+            (Some((alias, _)), false) => {
+                crate::provider_presets::set_model_retired_in_document(
+                    &mut doc,
+                    &alias,
+                    true,
+                    Some("Disabled in settings"),
+                )
+                .map_err(AdminError::invalid_params)?;
+                (alias, false)
+            }
+            (None, false) => {
+                return Ok(json!({
+                    "ok": true,
+                    "provider": provider_id,
+                    "model_id": model_id,
+                    "alias": Value::Null,
+                    "enabled": false,
+                    "created": false,
+                }));
+            }
+            (None, true) => {
+                let alias = crate::provider_presets::derive_model_alias(provider_id, model_id);
+                let disc = self.discovery_cache.get_cached(provider_id, model_id);
+                let meta = match disc {
+                    Some(m) => Some(m),
+                    None => self
+                        .discovered_for_provider(provider)
+                        .await
+                        .remove(model_id),
+                };
+                let supports_reasoning = meta.as_ref().and_then(|d| d.supports_reasoning);
+                let efforts = if supports_reasoning == Some(false) {
+                    None
+                } else {
+                    monoharness_reason::normalize_efforts(
+                        model_id,
+                        meta.as_ref().and_then(|d| d.efforts.as_deref()),
+                    )
+                };
+                let max_output = meta
+                    .as_ref()
+                    .and_then(monoharness_reason::DiscoveredModel::effective_max_output_tokens);
+                crate::provider_presets::add_model_alias_to_document(
+                    &mut doc,
+                    &alias,
+                    model_id,
+                    provider_id,
+                    model_id,
+                    efforts.as_deref(),
+                    supports_reasoning,
+                    max_output,
+                )
+                .map_err(AdminError::invalid_params)?;
+                (alias, true)
+            }
+        };
+
+        let candidate = doc.to_string();
+        let new_registry = Registry::parse(&candidate).map_err(|e| {
+            AdminError::invalid_params(format!("resulting registry is invalid: {e}"))
+        })?;
+        if let Some(lock) = &existing_lock {
+            new_registry
+                .check_lock(lock)
+                .map_err(|e| AdminError::invalid_params(format!("lock check failed: {e}")))?;
+        }
+        crate::provider_presets::write_file_atomic(&path, &candidate).map_err(|e| {
+            AdminError::server(format!("failed to write registry {}: {e}", path.display()))
+        })?;
+        if created || existing_lock.is_some() {
+            let mut next_lock = existing_lock.unwrap_or_default();
+            for (k, v) in
+                monoharness_reason::model::registry::RegistryLock::from_registry(&new_registry)
+                    .aliases
+            {
+                next_lock.aliases.entry(k).or_insert(v);
+            }
+            crate::provider_presets::write_file_atomic(&lock_path, &next_lock.to_toml()).map_err(
+                |e| AdminError::server(format!("failed to write {}: {e}", lock_path.display())),
+            )?;
+        }
+        self.rebuild_routes().await?;
+        Ok(json!({
+            "ok": true,
+            "provider": provider_id,
+            "model_id": model_id,
+            "alias": alias,
+            "enabled": enabled,
+            "created": created,
         }))
     }
 

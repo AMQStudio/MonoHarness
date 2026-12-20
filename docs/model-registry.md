@@ -57,6 +57,26 @@ the registry.
   `false`; without `api_key_env` the provider is written keyless.
 - `PATCH /api/providers/<id>` with `{enabled}` writes the flag the same way and rebuilds the
   routes. `GET /api/providers` reports `enabled` per provider.
+- `GET /api/providers/<id>/models` lists discovered models (OpenAI-compatible `/models`, cached
+  until registry reload) together with existing registry aliases routed through that provider.
+  Discovery reads `reasoning_efforts`, `capabilities`, `supported_parameters`,
+  `default_max_output_tokens`, and `max_output_tokens` (including `top_provider.max_completion_tokens`).
+- `PATCH /api/providers/<id>/models` with `{model_id, enabled}` enables a model by writing a new
+  immutable alias to `models.toml` and updating sibling `models.lock` (preserving existing locked
+  fingerprints), or un-retires an existing alias. Disabling retires the alias (`retired = true`)
+  so `models.lock` stays valid.
+
+In **Settings → AI Providers**, each provider renders as a collapsible folder with a provider
+on/off toggle and per-model toggles showing normalized effort levels and advertised output limits.
+
+## Discovery and output limits
+
+For OpenAI-compatible providers, `/models` discovery results are cached in memory per provider
+and cleared on registry reload. When a route has no explicit `[model] max_output_tokens`
+configured, outgoing requests use the discovered `default_max_output_tokens` (clamped to
+`max_output_tokens` when both are reported) or `max_output_tokens` before falling back to
+`model.output_limits`. Effort lists are normalized per model family (for example DeepSeek
+collapses to `off`/`low`/`high`/`max`).
 
 ## Models (settings are optional)
 

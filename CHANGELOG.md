@@ -9,6 +9,18 @@
   no delta). Removed `ci/line-budget.json` and `--update-baseline`; offline eval gates (privacy,
   recall, speak/silent, cost) remain blocking.
 
+### Provider presets, discovery & output limits (`provider-presets-and-discovery`, `model-call-guardrails`)
+
+- **Settings → AI Providers** now renders each provider as a collapsible folder with a provider
+  on/off toggle and per-model toggles backed by `GET /api/providers/{id}/models` and
+  `PATCH /api/providers/{id}/models`.
+- Enabling a discovered model writes a new immutable alias to `models.toml` and updates sibling
+  `models.lock` without mutating existing locked fingerprints; disabling retires the alias so the
+  lock remains valid.
+- OpenAI-compatible `/models` discovery now extracts `default_max_output_tokens` and
+  `max_output_tokens` (including `top_provider.max_completion_tokens`). Outgoing requests use the
+  cached provider output limit when no explicit `model.max_output_tokens` is configured.
+
 ### First-run & WebUI (`out-of-box-first-run`)
 
 - Runtime WebUI discovery now checks `MONOHARNESS_WEB_DIR`, the build checkout's `web/dist`
