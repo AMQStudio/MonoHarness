@@ -135,7 +135,7 @@ function Install-FromSource {
             Write-Info "Building WebUI SPA (web/)..."
             Push-Location (Join-Path $SrcDir "web")
             try {
-                npm ci
+                npm ci --ignore-scripts
                 if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
                 npm run build
                 if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE" }
@@ -143,7 +143,7 @@ function Install-FromSource {
                 Pop-Location
             }
         } else {
-            Write-Warn "node/npm not found; WebUI will embed the placeholder page. Install Node.js and run: cd $(Join-Path $SrcDir 'web') && npm ci && npm run build"
+            Write-Warn "node/npm not found; WebUI will embed the placeholder page. Install Node.js and run: cd $(Join-Path $SrcDir 'web') && npm ci --ignore-scripts && npm run build"
         }
     }
     Write-Info "Building release binary (monoharness-cli)..."
