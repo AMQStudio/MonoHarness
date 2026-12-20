@@ -390,6 +390,7 @@ export const en = {
   loadingChats: "Loading chats…",
   phaseReasoning: "Reasoning…",
   phaseToolCall: "Running {tool}…",
+  statusWaitingProvider: "Waiting for the provider…",
   statusStalled: "Still working, waiting for the model…",
   phaseRetryOf: "Retrying ({n}/{max})…",
   phaseRetry: "Retrying (#{n})…",

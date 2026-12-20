@@ -135,6 +135,12 @@ Config parser (`monoharness.toml`):
   before a bad value or an unsupported `version`. Valid configs, defaults and every other error
   are unchanged.
 
+Model calls (`model-call-guardrails`):
+
+- **No automatic time limit on model calls.** `runtime.model_timeout_ms` now defaults to `0` (no limit) and accepts `0..=600000`; before, it defaulted to 120000 and cut off long reasoning or quiet streams. A value above `0` is still honoured as an explicit limit. Only the user's Stop ends a call otherwise.
+- **`model_call` events change shape.** Every call is recorded (done, failed, or cancelled by the user) with `request_id`, `outcome`, `latency_ms`, `first_token_ms`, `effort`, `reasoning_tokens` and `tokens_estimated`; failed calls without usage used to leave no record. `monoharness log --json` prints this record as `detail`. Old `model_call` events without these fields are ignored when the daily budget is rebuilt.
+- **DeepSeek reasoning parameters.** DeepSeek models now receive `reasoning_effort` as `none|low|high|max` plus `thinking: {type: enabled|disabled}` instead of the generic value; `medium` and `xhigh` send `high`, `minimal` sends `low`.
+
 Web sign-in:
 
 - **Registering from the boot link's browser spends the boot link.** When the owner account is created through the setup cookie, that browser is already signed in, so a later visit to the same boot URL no longer issues another owner session. A script that registers with `boot_token` in the body still leaves the link's one sign-in for the browser it opens.
@@ -150,4 +156,6 @@ Web sign-in:
   the turn with that explanation.
 
 - Reasoning now renders as one collapsible block per model round, each timed from its own start.
+- **Waiting-for-provider status.** Before the first reasoning or reply token of a model call, the chat status line says "Waiting for the provider…" with the running time instead of "Thinking".
+- **Reasoning discipline in the system prompt.** Models are told to keep reasoning to a brief plan and to write code and artifacts directly through tools.
 - **`[web] dictation`** (default `true`): admins can hide the composer microphone (browser speech recognition, no server cost). Exposed to the web as `web.dictation` in `GET /api/config`; the mic stays visible while loading or when unknown.
