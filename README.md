@@ -212,6 +212,8 @@ cargo test -p monoharness-valve -p monoharness-gateway -p monoharness-tui -p mon
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+**WebUI assets:** Run `cd web && npm ci && npm run build` before `cargo build --release` to embed the real WebUI SPA (otherwise the binary embeds a placeholder and logs a warning at build and startup). At runtime, `monoharness web` looks for built assets in order: `MONOHARNESS_WEB_DIR`, a `web` directory next to the executable, and finally the embedded build.
+
 | Directory | Role |
 |---|---|
 | `crates/{protocol,core,store,reason,valve,gateway}` | Core runtime, SQLite/FTS5/HNSW store, model providers & `EmbeddingGemma 2`, Cedar Valve, Gateway |
