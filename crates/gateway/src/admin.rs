@@ -756,10 +756,6 @@ async fn dispatch(owner: &GatewayOwner, method: &str, params: &Value) -> Result<
                     target,
                     params.get("version").and_then(Value::as_str),
                     params
-                        .get("from_source")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    params
                         .get("allow_unverified")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),

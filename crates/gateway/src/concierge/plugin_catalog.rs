@@ -33,25 +33,20 @@ pub(super) fn handle_plugin_catalog(
     }
     match owner.marketplace_catalog() {
         Ok(mut v) => {
-            for key in ["entries", "online_plugins"] {
-                if let Some(arr) = v.get_mut(key).and_then(Value::as_array_mut) {
-                    for row in arr {
-                        if let Some(obj) = row.as_object_mut()
-                            && let Some(id) =
-                                obj.get("id").and_then(Value::as_str).map(ToOwned::to_owned)
-                        {
-                            // Keep catalog list inline under receipt size limit; full details via `plugin_id` / REST icon endpoints.
-                            obj.remove("localized_copy");
-                            obj.remove("icon_svg");
-                            obj.remove("artifact");
-                            obj.remove("waist2_compatibility");
-                            let visual = owner.plugin_visual_metadata(&id, &[]);
-                            obj.insert(
-                                "assistant_scope".to_owned(),
-                                json!(visual.assistant_scope.as_str()),
-                            );
-                            obj.insert("managed".to_owned(), json!(owner.is_plugin_managed(&id)));
-                        }
+            if let Some(arr) = v.get_mut("entries").and_then(Value::as_array_mut) {
+                for row in arr {
+                    if let Some(obj) = row.as_object_mut()
+                        && let Some(id) =
+                            obj.get("id").and_then(Value::as_str).map(ToOwned::to_owned)
+                    {
+                        // Keep catalog list inline under receipt size limit.
+                        obj.remove("icon_svg");
+                        let visual = owner.plugin_visual_metadata(&id, &[]);
+                        obj.insert(
+                            "assistant_scope".to_owned(),
+                            json!(visual.assistant_scope.as_str()),
+                        );
+                        obj.insert("managed".to_owned(), json!(owner.is_plugin_managed(&id)));
                     }
                 }
             }

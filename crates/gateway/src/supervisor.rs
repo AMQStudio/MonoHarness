@@ -1196,14 +1196,9 @@ pub fn plugin_contributes_for_config(
     {
         return Some(c);
     }
-    for root in [
-        crate::marketplace::plugin_install_root(),
-        crate::marketplace::plugin_source_root(),
-    ] {
-        let dir = root.join(&config.id);
-        if let Some(c) = crate::plugins::load_plugin_contributes(&dir) {
-            return Some(c);
-        }
+    let dir = crate::marketplace::plugin_install_root().join(&config.id);
+    if let Some(c) = crate::plugins::load_plugin_contributes(&dir) {
+        return Some(c);
     }
     None
 }

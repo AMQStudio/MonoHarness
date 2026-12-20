@@ -20,6 +20,24 @@
 
 ### Breaking changes
 
+Plugin catalog from URL (`plugin-catalog-url`):
+
+- Removed the embedded `official-catalog.json`, `gateway::plugin_presets`, built-in binary
+  discovery (near executable / workspace `target/`), `official_release_repo`,
+  `official_plugin_icon_svg`, `auto_register_preset`, and `ConfigSchema::plugin_presets`.
+  The kernel no longer knows any plugin IDs or embeds any default catalog URL.
+- Added optional `plugin_catalog_url` config key (empty by default). When configured,
+  `marketplace.catalog`, `marketplace.info`, `monoharness plugin catalog`, and the WebUI Plugins
+  tab fetch and validate a `schema_version: 2` JSON catalog (`https://` only except loopback,
+  timeout, 1 MiB cap, disk cache fallback).
+- Concierge `system.plugin_manage` no longer auto-registers uninstalled plugins; `enable`,
+  `start`, and `setup` return `NOT_INSTALLED` with an install hint instead.
+- `InstallProvenance` now uses `github` and `local` (removed `official`).
+- Removed building plugins from source: `install_from_github_source`, `install_via_github`,
+  `plugin_source_root`, CLI `plugin install --from-source`, and the `from_source` option in
+  `marketplace.install`, `/api/plugins/install`, and the WebUI Plugins tab. Plugins are
+  installed only from prebuilt GitHub releases (`SHA256SUMS.txt`-verified) or local binary paths.
+
 Extension API (`extension-api`):
 
 - Removed `presentation="artifact"` from `chat.send_media` in the kernel (`web_body` schema

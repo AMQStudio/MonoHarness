@@ -608,7 +608,6 @@ export interface MarketplaceEntry {
   assistant_scope?: "all_assistants" | "per_assistant";
   description?: string;
   repo?: string;
-  from_source?: boolean;
   installed?: boolean;
   version?: string;
 }

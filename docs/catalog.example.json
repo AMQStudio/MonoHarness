@@ -1,0 +1,31 @@
+{
+  "schema_version": 2,
+  "entries": [
+    {
+      "id": "telegram",
+      "repo": "AMQStudio/mono-telegram",
+      "display_name": {
+        "en": "Telegram",
+        "id": "Telegram"
+      },
+      "summary": {
+        "en": "Talk with your agent in Telegram private chats and groups.",
+        "id": "Ngobrol dengan agen Anda di chat pribadi dan grup Telegram."
+      },
+      "kind": "adapter"
+    },
+    {
+      "id": "whatsapp",
+      "repo": "AMQStudio/mono-whatsapp",
+      "display_name": {
+        "en": "WhatsApp",
+        "id": "WhatsApp"
+      },
+      "summary": {
+        "en": "Talk with your agent from WhatsApp on the phone you already carry.",
+        "id": "Ngobrol dengan agen Anda dari WhatsApp di ponsel yang sudah Anda bawa."
+      },
+      "kind": "adapter"
+    }
+  ]
+}

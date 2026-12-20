@@ -1543,7 +1543,7 @@ function PluginsTab({
     catch (e) { onError(e instanceof Error ? e.message : t.errorGeneric); }
   }
 
-  async function install(body: { id?: string; repo?: string; from_source?: boolean }) {
+  async function install(body: { id?: string; repo?: string }) {
     try { await api.installPlugin(body); await loadPlugins(soulId); onSaved(); }
     catch (e) { onError(e instanceof Error ? e.message : t.errorGeneric); }
   }
@@ -2061,7 +2061,7 @@ function PluginsTab({
                 ) : (
                   <Button
                     size="xs"
-                    onClick={() => void install({ id: m.id, repo: m.repo, ...(m.from_source ? { from_source: true } : {}) })}
+                    onClick={() => void install({ id: m.id, repo: m.repo })}
                   >
                     {t.install}
                   </Button>

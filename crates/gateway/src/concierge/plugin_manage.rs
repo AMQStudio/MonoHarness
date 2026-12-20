@@ -1,54 +1,34 @@
 //! `system.plugin_manage`: owner-approved plugin install, enable, start/stop and removal.
 use super::*;
 
-/// Auto-registers a built-in preset through the exact register path
-/// (preset entry shape, `config_apply`, snapshot re-read) and returns
-/// its effective config. `None` for non-presets or apply failures, so
-/// callers keep today's UNKNOWN_PLUGIN refusal for custom plugins.
-async fn auto_register_preset(
+fn not_installed_refusal(
     owner: &GatewayOwner,
-    args: &serde_json::Map<String, Value>,
     pid: &str,
-) -> Option<crate::config::PluginConfig> {
-    let custom_args: Option<Vec<String>> = args.get("args").and_then(Value::as_array).map(|arr| {
-        arr.iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect()
-    });
-    let (kind_str, cmd, final_args, ready_by_default) =
-        if let Some(preset) = crate::plugin_presets::find_plugin_preset(pid) {
-            let cmd = crate::plugin_presets::resolve_builtin_command(&preset).0;
-            let final_args = custom_args.unwrap_or(preset.default_args);
-            let ready = !preset.needs_pairing && preset.secret_hints.is_empty();
-            (preset.kind.as_str().to_owned(), cmd, final_args, ready)
-        } else if let Some((path, kind, default_args)) =
-            crate::plugin_presets::discover_plugin_command_on_disk(pid)
-        {
-            let final_args = custom_args.unwrap_or(default_args);
-            (
-                kind.as_str().to_owned(),
-                path.display().to_string(),
-                final_args,
-                true,
-            )
-        } else {
-            return None;
-        };
-    let enabled = args
-        .get("enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(ready_by_default);
-    let entry = json!({
-        "kind": kind_str,
-        "enabled": enabled,
-        "transport": "stdio",
-        "command": cmd,
-        "args": final_args,
-    });
-    let patch = json!({ "plugins": { pid: entry } });
-    owner.config_apply(&patch).await.ok()?;
-    owner.effective_plugins().into_iter().find(|p| p.id == pid)
+    action: &str,
+) -> (ReceiptOutcome, Option<String>, Value) {
+    let catalog_repo = owner
+        .load_plugin_catalog()
+        .ok()
+        .and_then(|loaded| loaded.catalog.find_entry(pid).map(|e| e.repo.clone()));
+    let install_hint = match &catalog_repo {
+        Some(repo) => format!(
+            "Install '{pid}' first with `monoharness plugin install {repo}` or `marketplace.install`."
+        ),
+        None => format!(
+            "Install '{pid}' first with `monoharness plugin install <owner/repo>` or register a local binary path."
+        ),
+    };
+    refuse(
+        "NOT_INSTALLED",
+        json!({
+            "code": "NOT_INSTALLED",
+            "plugin_id": pid,
+            "action": action,
+            "catalog_repo": catalog_repo,
+            "install_hint": install_hint,
+            "message": format!("plugin '{pid}' is not installed. {install_hint}"),
+        }),
+    )
 }
 
 pub(super) async fn handle_plugin_manage(
@@ -85,24 +65,23 @@ pub(super) async fn handle_plugin_manage(
                 }
                 rows.push(status_row);
             }
-            for preset in crate::plugin_presets::all_plugin_presets() {
-                if seen.contains(&preset.id) {
-                    continue;
+            if let Ok(loaded) = owner.load_plugin_catalog() {
+                let locale = owner.config_snapshot().soul.language.clone();
+                let locale_opt = (!locale.trim().is_empty()).then_some(locale.as_str());
+                for entry in &loaded.catalog.entries {
+                    if seen.contains(&entry.id) {
+                        continue;
+                    }
+                    rows.push(json!({
+                        "id": entry.id,
+                        "display_name": crate::marketplace::resolve_localized_text(&entry.display_name, locale_opt),
+                        "description": crate::marketplace::resolve_localized_text(&entry.summary, locale_opt),
+                        "kind": entry.kind.as_str(),
+                        "repo": entry.repo,
+                        "installed": false,
+                        "enabled": false,
+                    }));
                 }
-                let binary_found = crate::plugin_presets::discover_builtin_binary(&preset)
-                    .map(|p| p.display().to_string());
-                rows.push(json!({
-                    "id": preset.id,
-                    "display_name": preset.display_name,
-                    "description": preset.description,
-                    "kind": preset.kind.as_str(),
-                    "tier": preset.tier,
-                    "installed": false,
-                    "enabled": false,
-                    "binary_found": binary_found,
-                    "secret_hints": preset.secret_hints,
-                    "needs_pairing": preset.needs_pairing,
-                }));
             }
             done(json!({ "ok": true, "action": "discover", "plugins": rows }))
         }
@@ -127,94 +106,51 @@ pub(super) async fn handle_plugin_manage(
                     }),
                 );
             }
-            let plugin_entry = if let Some(preset) = crate::plugin_presets::find_plugin_preset(pid)
+            let kind_str = args
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("capability")
+                .to_owned();
+            let enabled = args
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let plugin_entry = if let Some(socket_path) =
+                args.get("socket_path").and_then(Value::as_str)
             {
-                let cmd = crate::plugin_presets::resolve_builtin_command(&preset).0;
-                let custom_args: Option<Vec<String>> =
-                    args.get("args").and_then(Value::as_array).map(|arr| {
+                json!({
+                    "kind": kind_str,
+                    "enabled": enabled,
+                    "transport": "unix_socket",
+                    "socket_path": socket_path,
+                })
+            } else if let Some(command) = args.get("command").and_then(Value::as_str) {
+                let cmd_args: Vec<String> = args
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
                         arr.iter()
                             .filter_map(Value::as_str)
                             .map(str::to_owned)
                             .collect()
-                    });
-                let final_args = custom_args.unwrap_or(preset.default_args);
-                let ready_by_default = !preset.needs_pairing && preset.secret_hints.is_empty();
-                let enabled = args
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(ready_by_default);
+                    })
+                    .unwrap_or_default();
                 json!({
-                    "kind": preset.kind.as_str(),
+                    "kind": kind_str,
                     "enabled": enabled,
                     "transport": "stdio",
-                    "command": cmd,
-                    "args": final_args,
+                    "command": command,
+                    "args": cmd_args,
                 })
             } else {
-                let kind_str = args
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or("capability")
-                    .to_owned();
-                let enabled = args
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                if let Some(socket_path) = args.get("socket_path").and_then(Value::as_str) {
+                return refuse(
+                    "MISSING_TRANSPORT",
                     json!({
-                        "kind": kind_str,
-                        "enabled": enabled,
-                        "transport": "unix_socket",
-                        "socket_path": socket_path,
-                    })
-                } else if let Some(command) = args.get("command").and_then(Value::as_str) {
-                    let cmd_args: Vec<String> = args
-                        .get("args")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_owned)
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    json!({
-                        "kind": kind_str,
-                        "enabled": enabled,
-                        "transport": "stdio",
-                        "command": command,
-                        "args": cmd_args,
-                    })
-                } else if let Some((path, kind, default_args)) =
-                    crate::plugin_presets::discover_plugin_command_on_disk(pid)
-                {
-                    let cmd_args: Vec<String> = args
-                        .get("args")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_owned)
-                                .collect()
-                        })
-                        .unwrap_or(default_args);
-                    json!({
-                        "kind": args.get("kind").and_then(Value::as_str).unwrap_or(kind.as_str()),
-                        "enabled": args.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-                        "transport": "stdio",
-                        "command": path.display().to_string(),
-                        "args": cmd_args,
-                    })
-                } else {
-                    return refuse(
-                        "MISSING_TRANSPORT",
-                        json!({
-                            "code": "MISSING_TRANSPORT",
-                            "plugin_id": pid,
-                            "message": format!("plugin '{pid}' is not a built-in preset; provide 'command' (and optional 'args') or 'socket_path'"),
-                        }),
-                    );
-                }
+                        "code": "MISSING_TRANSPORT",
+                        "plugin_id": pid,
+                        "message": format!("provide 'command' (and optional 'args') or 'socket_path' to register plugin '{pid}', or install from owner/repo"),
+                    }),
+                );
             };
             let patch = json!({
                 "plugins": {
@@ -303,25 +239,9 @@ pub(super) async fn handle_plugin_manage(
                     }),
                 );
             };
-            let mut owned_registered: Option<crate::config::PluginConfig> = None;
-            if !configured.iter().any(|p| p.id == pid) {
-                owned_registered = auto_register_preset(owner, &args, pid).await;
-                if owned_registered.is_none() {
-                    return refuse(
-                        "UNKNOWN_PLUGIN",
-                        json!({
-                            "code": "UNKNOWN_PLUGIN",
-                            "plugin_id": pid,
-                            "message": format!("plugin '{pid}' is not registered yet; call system.plugin_manage action='register' first"),
-                        }),
-                    );
-                }
-            }
-            let p = configured
-                .iter()
-                .find(|p| p.id == pid)
-                .or(owned_registered.as_ref())
-                .expect("registered or refused above");
+            let Some(p) = configured.iter().find(|p| p.id == pid) else {
+                return not_installed_refusal(owner, pid, action);
+            };
             let env_ctx = owner.plugin_env_context();
             let readiness = crate::readiness::probe_plugin_setup(p, &env_ctx).await;
             let steps = readiness.effective_setup_steps(pid);
@@ -521,15 +441,10 @@ pub(super) async fn handle_plugin_manage(
                     }),
                 );
             };
-            let mut owned_registered: Option<crate::config::PluginConfig> = None;
-            if !configured.iter().any(|p| p.id == pid) && matches!(action, "enable" | "start") {
-                owned_registered = auto_register_preset(owner, &args, pid).await;
-            }
-            let Some(p) = configured
-                .iter()
-                .find(|p| p.id == pid)
-                .or(owned_registered.as_ref())
-            else {
+            let Some(p) = configured.iter().find(|p| p.id == pid) else {
+                if matches!(action, "enable" | "start") {
+                    return not_installed_refusal(owner, pid, action);
+                }
                 return refuse(
                     "UNKNOWN_PLUGIN",
                     json!({

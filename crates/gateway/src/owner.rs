@@ -2466,13 +2466,13 @@ mod tests {
         std::fs::write(&wa_bin, "#!/bin/sh\n").expect("wa bin");
 
         let r1 = owner
-            .register_local_plugin_install("telegram", &tg_bin, None)
+            .register_local_plugin_install("telegram", &tg_bin, Some(false))
             .await
             .expect("install telegram");
         assert_eq!(r1["enabled"], json!(false));
 
         let r2 = owner
-            .register_local_plugin_install("whatsapp", &wa_bin, None)
+            .register_local_plugin_install("whatsapp", &wa_bin, Some(false))
             .await
             .expect("install whatsapp");
         assert_eq!(r2["enabled"], json!(false));

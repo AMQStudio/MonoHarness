@@ -1179,14 +1179,7 @@ pub fn default_plugin_candidate_dirs(plugin_id: &str) -> Vec<PathBuf> {
         return Vec::new();
     }
     let install_root = crate::marketplace::plugin_install_root();
-    let source_root = crate::marketplace::plugin_source_root();
-    let mut dirs = vec![install_root.join(plugin_id), source_root.join(plugin_id)];
-    if let Some(repo_slug) = crate::marketplace::official_release_repo(plugin_id)
-        && let Ok(spec) = crate::marketplace::parse_github_repo_spec(repo_slug)
-    {
-        dirs.push(source_root.join(format!("{}__{}", spec.owner, spec.repo)));
-    }
-    dirs
+    vec![install_root.join(plugin_id)]
 }
 
 /// Resolves the first manifest found across `candidate_dirs`.
@@ -1215,9 +1208,7 @@ pub fn resolve_plugin_icon_from_dirs(candidate_dirs: &[PathBuf]) -> PluginIconRe
 
 /// Resolves a plugin's human-friendly `display_name` with precedence:
 /// live body `_meta.display_name` -> `[plugins.<id>].display_name` ->
-/// manifest `display_name` -> built-in preset `display_name` ->
-/// Title-Case humanized `plugin_id` (e.g. `home-guard-prototype` ->
-/// `Home Guard Prototype`).
+/// manifest `display_name` -> Title-Case humanized `plugin_id`.
 #[must_use]
 pub fn resolve_plugin_display_name(
     plugin_id: &str,
@@ -1235,9 +1226,6 @@ pub fn resolve_plugin_display_name(
         && let Some(name) = manifest.display_name
     {
         return name;
-    }
-    if let Some(preset) = crate::plugin_presets::find_plugin_preset(plugin_id) {
-        return preset.display_name;
     }
     crate::capabilities::friendly_plugin_label(plugin_id, None)
 }

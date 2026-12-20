@@ -1,6 +1,7 @@
 {
   "version": 1,
   "data_dir": "/var/lib/monoharness",
+  "plugin_catalog_url": "",
   "soul": {
     "name": "Mono",
     "language": "id",

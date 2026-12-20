@@ -53,10 +53,8 @@ impl GatewayOwner {
                 merged.capability_meta = live.capability_meta.clone();
             }
         }
-        if merged.icon_svg.is_none()
-            && let Some(shipped) = crate::marketplace::official_plugin_icon_svg(plugin_id)
-        {
-            merged.icon_svg = Some(shipped.to_owned());
+        if merged.icon_svg.is_none() {
+            // Uninstalled or icon-less plugins use their own manifest or catalog icon_svg.
         }
         merged
     }
@@ -312,27 +310,12 @@ impl GatewayOwner {
                 )
             });
             let patch = if enabled && missing_command {
-                if let Some((path, kind, default_args)) =
-                    crate::plugin_presets::discover_plugin_command_on_disk(id)
-                {
-                    let mut obj = serde_json::Map::new();
-                    obj.insert("enabled".to_owned(), json!(true));
-                    obj.insert("transport".to_owned(), json!("stdio"));
-                    obj.insert("command".to_owned(), json!(path.display().to_string()));
-                    if existing.is_none() {
-                        obj.insert("kind".to_owned(), json!(kind.as_str()));
-                        if !default_args.is_empty() {
-                            obj.insert("args".to_owned(), json!(default_args));
-                        }
-                    }
-                    json!({ "plugins": { id: Value::Object(obj) } })
-                } else if existing.is_none() {
+                if existing.is_none() {
                     return Err(AdminError::invalid_params(format!(
-                        "plugin '{id}' is not configured and no binary was found on disk (install it first)"
+                        "plugin '{id}' is not configured (install it first from owner/repo or a local binary path)"
                     )));
-                } else {
-                    json!({ "plugins": { id: { "enabled": true } } })
                 }
+                json!({ "plugins": { id: { "enabled": true } } })
             } else if !enabled && existing.is_none() {
                 return Ok(());
             } else {

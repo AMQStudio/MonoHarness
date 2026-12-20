@@ -71,23 +71,25 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
     assert!(after_custom.contains("# Soul configuration"));
     assert!(after_custom.contains("[plugins.custom-tool]"));
 
-    // 2. Install multiple built-in presets in a single command (offline `--no-download`).
-    let install_builtins = Command::new(monoharness_bin())
+    // 2. Install an additional plugin with explicit local command (no built-in presets exist).
+    let install_adapter = Command::new(monoharness_bin())
         .args([
             "--config",
             cfg_path.to_str().unwrap(),
             "plugin",
             "install",
-            "telegram",
-            "whatsapp",
-            "--no-download",
+            "sample-adapter",
+            "--command",
+            "/usr/bin/true",
+            "--kind",
+            "adapter",
         ])
         .output()
-        .expect("run plugin install telegram whatsapp");
+        .expect("run plugin install sample-adapter");
     assert!(
-        install_builtins.status.success(),
+        install_adapter.status.success(),
         "stderr={}",
-        String::from_utf8_lossy(&install_builtins.stderr)
+        String::from_utf8_lossy(&install_adapter.stderr)
     );
 
     // 3. List plugins in JSON mode and inspect configured + catalog entries.
@@ -111,7 +113,7 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
     let configured = list_json["configured"]
         .as_array()
         .expect("configured array");
-    assert_eq!(configured.len(), 3);
+    assert_eq!(configured.len(), 2);
 
     let find_cfg = |id: &str| -> &Value {
         configured
@@ -130,40 +132,16 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
         serde_json::json!(["workspace"])
     );
 
-    let tg = find_cfg("telegram");
-    assert_eq!(tg["kind"], "adapter");
-    assert_eq!(tg["enabled"], true);
-    assert!(
-        tg["command"]
-            .as_str()
-            .is_some_and(|c| c.contains("body-telegram")),
-        "expected body-telegram command, got {:?}",
-        tg["command"]
-    );
-
-    let wa = find_cfg("whatsapp");
-    assert_eq!(wa["kind"], "adapter");
-    assert_eq!(wa["enabled"], true);
-    assert!(
-        wa["command"]
-            .as_str()
-            .is_some_and(|c| c.contains("body-whatsapp")),
-        "expected body-whatsapp command, got {:?}",
-        wa["command"]
-    );
+    let adapter = find_cfg("sample-adapter");
+    assert_eq!(adapter["kind"], "adapter");
+    assert_eq!(adapter["enabled"], true);
+    assert_eq!(adapter["command"], "/usr/bin/true");
 
     let catalog = list_json["catalog"].as_array().expect("catalog array");
-    let catalog_ids: std::collections::BTreeSet<&str> =
-        catalog.iter().filter_map(|c| c["id"].as_str()).collect();
-    let expected_catalog_ids: std::collections::BTreeSet<&str> =
-        ["telegram", "whatsapp"].into_iter().collect();
-    assert_eq!(
-        catalog_ids, expected_catalog_ids,
-        "catalog must list the official data catalog preset ids"
+    assert!(
+        catalog.is_empty(),
+        "catalog must be empty when plugin_catalog_url is unset: {catalog:?}"
     );
-    assert!(!catalog.iter().any(|c| c["id"] == "soul-tuning"));
-    let tg_cat = catalog.iter().find(|c| c["id"] == "telegram").unwrap();
-    assert_eq!(tg_cat["installed"], true);
 
     // 4. Disable, then re-enable `custom-tool`.
     let disable_out = Command::new(monoharness_bin())
@@ -231,8 +209,7 @@ fn cli_plugin_install_list_disable_enable_remove_preserves_comments_and_creates_
     assert!(final_raw.contains("# Top-level operator comment"));
     assert!(final_raw.contains("# Soul configuration"));
     assert!(!final_raw.contains("[plugins.custom-tool]"));
-    assert!(final_raw.contains("[plugins.telegram]"));
-    assert!(final_raw.contains("[plugins.whatsapp]"));
+    assert!(final_raw.contains("[plugins.sample-adapter]"));
 
     // 6. Verify missing plugin errors cleanly on enable/disable/remove and unknown install.
     for args in [
@@ -262,11 +239,14 @@ fn cli_plugin_install_bootstraps_default_config_when_missing() {
             cfg_path.to_str().unwrap(),
             "plugin",
             "install",
-            "telegram",
-            "--no-download",
+            "sample-adapter",
+            "--command",
+            "/usr/bin/true",
+            "--kind",
+            "adapter",
         ])
         .output()
-        .expect("install telegram into missing config");
+        .expect("install sample-adapter into missing config");
 
     assert!(
         out.status.success(),
@@ -276,7 +256,7 @@ fn cli_plugin_install_bootstraps_default_config_when_missing() {
     assert!(cfg_path.is_file());
     let raw = fs::read_to_string(&cfg_path).expect("read bootstrapped config");
     assert!(raw.contains("version = 1"));
-    assert!(raw.contains("[plugins.telegram]"));
+    assert!(raw.contains("[plugins.sample-adapter]"));
     assert!(raw.contains("kind = \"adapter\""));
 }
 

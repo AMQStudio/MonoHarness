@@ -68,7 +68,6 @@ export function PluginsDirectoryPage({
   const [query, setQuery] = useState("");
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [customRepo, setCustomRepo] = useState("");
-  const [fromSource, setFromSource] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [customSkills, setCustomSkills] = useState<CustomSkill[]>([]);
@@ -316,7 +315,7 @@ export function PluginsDirectoryPage({
     setSkillModalOpen(true);
   }
 
-  async function handleInstall(body: { id?: string; repo?: string; from_source?: boolean }) {
+  async function handleInstall(body: { id?: string; repo?: string }) {
     setBusyId(body.id ?? body.repo ?? "custom");
     try {
       await api.installPlugin(body);
@@ -463,7 +462,6 @@ export function PluginsDirectoryPage({
                           onClick={() => void handleInstall({
                             id: m.id,
                             repo: m.catalog?.repo,
-                            ...(m.catalog?.from_source ? { from_source: true } : {}),
                           })}
                           className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-fg2 hover:bg-surface2 hover:text-fg"
                         >
@@ -480,7 +478,7 @@ export function PluginsDirectoryPage({
                       onSubmit={(e) => {
                         e.preventDefault();
                         if (!customRepo.trim()) return;
-                        void handleInstall({ repo: customRepo.trim(), ...(fromSource ? { from_source: true } : {}) });
+                        void handleInstall({ repo: customRepo.trim() });
                         setCustomRepo("");
                       }}
                     >
@@ -491,10 +489,6 @@ export function PluginsDirectoryPage({
                         aria-label={t.customRepo}
                         className="h-8 font-mono text-xs"
                       />
-                      <label className="flex items-center gap-2 px-0.5 text-xs text-fg2">
-                        <input type="checkbox" checked={fromSource} onChange={(e) => setFromSource(e.target.checked)} />
-                        <span>from_source</span>
-                      </label>
                       <Button type="submit" size="xs" disabled={!customRepo.trim()} className="w-full">
                         {t.install}
                       </Button>
@@ -602,7 +596,6 @@ export function PluginsDirectoryPage({
                           onClick={() => void handleInstall({
                             id: item.catalog!.id,
                             repo: item.catalog!.repo,
-                            ...(item.catalog!.from_source ? { from_source: true } : {}),
                           })}
                         >
                           <Plus className="size-4" />

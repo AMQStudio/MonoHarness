@@ -225,18 +225,9 @@ def check_docs_and_hygiene(errors: list[str]) -> None:
             errors.append(f"[HYGIENE] Forbidden tracked file in git: {tracked}")
 
 
-def load_official_plugin_ids(root: Path = ROOT) -> set[str]:
-    import json
-
-    catalog = root / "crates/gateway/src/official-catalog.json"
-    if not catalog.exists():
-        return set()
-    data = json.loads(catalog.read_text(encoding="utf-8"))
-    return {entry["id"] for entry in data.get("entries", []) if isinstance(entry.get("id"), str)}
-
+FORBIDDEN_PLUGIN_IDS = frozenset({"telegram", "whatsapp", "web-search", "mono-workspace"})
 
 PLUGIN_NEUTRALITY_ALLOWLIST = {
-    "crates/gateway/src/official-catalog.json",
     "web/src/kit/ShareChatModal.tsx",
 }
 
@@ -275,7 +266,7 @@ def _strip_rust_cfg_test(text: str) -> list[tuple[int, str]]:
 
 
 def check_plugin_neutrality(errors: list[str], root: Path = ROOT) -> None:
-    plugin_ids = load_official_plugin_ids(root)
+    plugin_ids = set(FORBIDDEN_PLUGIN_IDS)
     patterns: list[tuple[str, re.Pattern[str]]] = [
         ("plugin capability", re.compile(r'["\'](?:workspace|web_search)\.[a-z0-9_]+["\']')),
         (

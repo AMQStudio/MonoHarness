@@ -1939,23 +1939,7 @@ impl GatewayModelExecutor {
                 false,
                 rcfg.valve_guest_access,
             ));
-            let installed_ids: BTreeSet<String> =
-                rt_snap.plugins.iter().map(|p| p.id.clone()).collect();
-            let mut catalog_summaries: Vec<String> = Vec::new();
-            for preset in crate::plugin_presets::all_plugin_presets() {
-                let status = if installed_ids.contains(&preset.id) {
-                    "installed"
-                } else {
-                    "available"
-                };
-                let dirs = crate::plugins::default_plugin_candidate_dirs(&preset.id);
-                let scope = crate::plugins::load_plugin_manifest_from_dirs(&dirs)
-                    .map_or(crate::plugins::AssistantScope::AllAssistants, |m| {
-                        m.assistant_scope
-                    });
-                catalog_summaries.push(format!("{}({},{})", preset.id, status, scope.as_str()));
-            }
-            rt_snap.available_catalog_plugins = catalog_summaries;
+            rt_snap.available_catalog_plugins = Vec::new();
         }
         extras.runtime = Some(rt_snap);
 

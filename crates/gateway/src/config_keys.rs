@@ -11,6 +11,7 @@
 pub const CONFIG_KEYS: &[&str] = &[
     "version",
     "data_dir",
+    "plugin_catalog_url",
     "soul.name",
     "soul.language",
     "soul.timezone",
