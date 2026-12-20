@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change prune-workspace. Update Purpose after archive.
+Batas isi workspace Cargo MonoHarness: Lab sebagai workspace terpisah, jumlah embedder dan indeks vektor minimal, dan tanpa kode yang tidak dipanggil.
 
 ## Requirements
 

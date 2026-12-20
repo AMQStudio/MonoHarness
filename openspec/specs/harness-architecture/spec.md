@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change harness-architecture. Update Purpose after archive.
+Arsitektur MonoHarness sebagai kernel ramping: event log, Runner dan buku Commitment, Gate, Guardrails, Audience/privasi, dan plugin host; semua fitur lain adalah ekstensi.
 
 ## Requirements
 

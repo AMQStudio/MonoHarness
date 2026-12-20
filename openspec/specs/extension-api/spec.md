@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change extension-api. Update Purpose after archive.
+Kontrak yang sama untuk semua plugin: manifest `contributes` (UI, capability, kanal, event), route generik `/api/plugins/{id}/…`, bridge UI `mono:*`, event host lewat Waist-2, dan layanan host. Kernel, gateway, dan web shell tidak menyebut plugin tertentu.
 
 ## Requirements
 

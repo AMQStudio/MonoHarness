@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change eval-gates-and-line-budget. Update Purpose after archive.
+Gerbang evaluasi yang wajib lulus di CI sebelum merge: kebocoran privasi, recall memori, keputusan bicara/diam, biaya dan rasio prefiks stabil panggilan model, serta anggaran baris kode produksi per crate.
 
 ## Requirements
 
