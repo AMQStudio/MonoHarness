@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_VERSION = "1"
 BASE_REFS = ("origin/main", "main")
+COMMIT_SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 TS_EXCLUDED_SUFFIXES = (".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")
@@ -318,14 +319,15 @@ def resolve_base_commit(root: Path) -> tuple[str, str] | None:
     """Return `(ref_name, merge_base_sha)` for `origin/main` or `main`, or `None`."""
     for ref in BASE_REFS:
         proc = subprocess.run(
-            ["git", "-C", str(root), "merge-base", "HEAD", ref],
+            ["git", "merge-base", "HEAD", ref],
+            cwd=root,
             capture_output=True,
             text=True,
             check=False,
         )
         if proc.returncode == 0:
             sha = proc.stdout.strip()
-            if sha:
+            if COMMIT_SHA_RE.fullmatch(sha):
                 return ref, sha
     return None
 
@@ -350,7 +352,8 @@ def _read_git_blobs(root: Path, commit: str, paths: list[str]) -> dict[str, str]
         return {}
     specs = "".join(f"{commit}:{p}\n" for p in paths).encode("utf-8")
     proc = subprocess.run(
-        ["git", "-C", str(root), "cat-file", "--batch"],
+        ["git", "cat-file", "--batch"],
+        cwd=root,
         input=specs,
         capture_output=True,
         check=True,
@@ -372,8 +375,11 @@ def _read_git_blobs(root: Path, commit: str, paths: list[str]) -> dict[str, str]
 
 
 def measure_line_counts_at_commit(root: Path, commit: str) -> dict[str, object]:
+    if not COMMIT_SHA_RE.fullmatch(commit):
+        raise ValueError(f"not a commit sha: {commit!r}")
     proc = subprocess.run(
-        ["git", "-C", str(root), "ls-tree", "-r", "--name-only", commit, "--", "crates", "web/src"],
+        ["git", "ls-tree", "-r", "--name-only", commit, "--", "crates", "web/src"],
+        cwd=root,
         capture_output=True,
         text=True,
         check=True,
