@@ -582,10 +582,6 @@ impl Default for WebConfig {
 /// Selected pre-queue embedder backend kind in `[embed]` (`4.5`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 pub enum EmbedBackendKind {
-    /// # None
-    /// No pre-queue embedding
-    #[serde(rename = "none")]
-    None,
     /// # Hash
     /// Deterministic hash embedder (no model needed)
     #[serde(rename = "hash")]
@@ -613,7 +609,6 @@ impl EmbedBackendKind {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::None => "none",
             Self::Hash => "hash",
             Self::EmbeddingGemma2Http => "embeddinggemma2_http",
             Self::EmbeddingGemma2Stdio => "embeddinggemma2_stdio",
@@ -624,7 +619,6 @@ impl EmbedBackendKind {
 
     fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
-            "none" => Some(Self::None),
             "hash" => Some(Self::Hash),
             "embeddinggemma2_http" | "sidecar_http" => Some(Self::EmbeddingGemma2Http),
             "embeddinggemma2_stdio" | "sidecar_stdio" => Some(Self::EmbeddingGemma2Stdio),

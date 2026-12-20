@@ -244,12 +244,11 @@ run_clippy() {
 }
 
 run_rust_tests() {
-  step_banner "Rust Tests (cargo-nextest workspace + monoharness-lab --lib)"
+  step_banner "Rust Tests (cargo-nextest workspace)"
   require_cmd cargo-nextest
   require_cmd cvc5
 
-  cargo nextest run --workspace --exclude monoharness-lab
-  cargo nextest run -p monoharness-lab --lib
+  cargo nextest run --workspace
 }
 
 run_conformance() {

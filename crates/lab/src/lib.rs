@@ -20,6 +20,7 @@ pub mod driver;
 pub mod engineering_bench;
 pub mod guard;
 pub mod indonesian_smoke;
+pub mod info_gap_clf;
 pub mod memory;
 pub mod metrics;
 pub mod pareto;

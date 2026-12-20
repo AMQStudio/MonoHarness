@@ -504,7 +504,7 @@ async fn guest_dm_with_28_capabilities_and_no_embed_model_wakes_and_delivers_rep
     let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "chat.speak"]);
     let mut cfg = mock_config("mock");
 
-    cfg.embed.backend = EmbedBackendKind::None;
+    cfg.embed.backend = EmbedBackendKind::Hash;
     cfg.runtime.action_timeout_ms = 2_000;
     cfg.runtime.burst_debounce_ms = 0;
     cfg.rbac = Some(rbac.clone());
@@ -512,7 +512,7 @@ async fn guest_dm_with_28_capabilities_and_no_embed_model_wakes_and_delivers_rep
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let secrets = ProviderSecrets::default();
     let diagnostics = DiagnosticSink::new(&secrets);
-    let embedder = build_embedder_from_config(&cfg.embed, &secrets).expect("none embedder");
+    let embedder = build_embedder_from_config(&cfg.embed, &secrets).expect("hash embedder");
     let pre_queue = Arc::new(PreQueueService::new(
         embedder,
         None,

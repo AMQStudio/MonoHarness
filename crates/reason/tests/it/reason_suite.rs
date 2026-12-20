@@ -14,17 +14,15 @@ use monoharness_protocol::{
 };
 use monoharness_reason::{
     AttachmentAccessContext, AttachmentError, CallOutcome, CapabilityCatalogItem, ConfigSourceKind,
-    EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER,
-    EMBEDDING_GEMMA_300M_VER, EmbedError, EmbedInput, Embedder, EmbeddingGemma2Config,
-    EmbeddingGemma2Embedder, EmbeddingGemma300mConfig, EmbeddingGemma300mEmbedder, GenAiDialect,
+    EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER, EmbedError,
+    EmbedInput, Embedder, EmbeddingGemma2Config, EmbeddingGemma2Embedder, GenAiDialect,
     GenAiModelConfig, GenAiModelProvider, GenerateContentModelConfig, GenerateContentModelProvider,
-    HUMAN_PROMPT_PAYLOAD_KEY, HashEmbedder, InMemoryAttachmentStore, InfoGapClassifier,
-    MessagesModelConfig, MessagesModelProvider, ModelOutput, ModelProvider, ModelRequest,
-    MotivationLevel, NoneEmbedder, ParseOptions, ProcedureCatalogItem, ProviderFailureClass,
-    ProviderSecrets, ScriptedEmbedder, ScriptedModelProvider, ScriptedReply, SecretError,
-    SecretString, TaskPrefix, ToolSelectionBudget, decode_rubric, is_l2_normalized,
-    parse_thought_output, parse_thought_output_with_options, partitioned_cosine,
-    resolve_authorized_attachment, search_asymmetric_q_to_d, search_partitioned, select_tools,
+    HUMAN_PROMPT_PAYLOAD_KEY, HashEmbedder, InMemoryAttachmentStore, MessagesModelConfig, MessagesModelProvider, ModelOutput, ModelProvider, ModelRequest,
+    MotivationLevel, ParseOptions, ProcedureCatalogItem, ProviderFailureClass, ProviderSecrets,
+    ScriptedModelProvider, ScriptedReply, SecretError, SecretString, TaskPrefix,
+    ToolSelectionBudget, decode_rubric, is_l2_normalized, parse_thought_output,
+    parse_thought_output_with_options, partitioned_cosine, resolve_authorized_attachment,
+    search_asymmetric_q_to_d, search_partitioned, select_tools,
     strict_classification_verdict_schema, strict_thought_batch_schema, validate_no_secrets_in_json,
     validate_no_secrets_in_str,
 };
@@ -844,26 +842,7 @@ fn embedder_backends_partition_non_mixing_and_startup_embed_model_checks() {
         EmbedError::ModelPathNotFound { .. }
     ));
 
-    let err_300m = EmbeddingGemma300mEmbedder::new(EmbeddingGemma300mConfig::local_stdio(
-        "python3",
-        vec![],
-        None,
-        768,
-        1000,
-    ))
-    .expect_err("300M local stdio without embed model file must fail at startup");
-    assert!(matches!(err_300m, EmbedError::MissingModelPath { .. }));
-
-    // 2. NoneEmbedder keeps loop alive with no vector.
-    let none_emb = NoneEmbedder;
-    assert!(
-        none_emb
-            .embed(&EmbedInput::query("hello"))
-            .expect("none ok")
-            .is_none()
-    );
-    assert!(none_emb.tag_for(TaskPrefix::Query).is_none());
-
+    // 2. Core loop runs cleanly without an embedder.
     let mut core = Core::open(
         MemStore::new(),
         CoreConfig {
@@ -885,7 +864,7 @@ fn embedder_backends_partition_non_mixing_and_startup_embed_model_checks() {
         Time::from_millis(1000),
         &mut doors,
     )
-    .expect("loop runs cleanly with NoneEmbedder");
+    .expect("loop runs cleanly without an embedder");
 
     // 3. Mock HTTP sidecar + stdio sidecar for EmbeddingGemma 2 (256d, 8K ctx, normalized).
     let model_file = tempfile::NamedTempFile::new().expect("create dummy weight path marker");
@@ -995,7 +974,7 @@ fn embedder_backends_partition_non_mixing_and_startup_embed_model_checks() {
 
     let v1_300m_vec = TaggedEmbedding {
         tag: EmbeddingTag {
-            embed_model_ver: EMBEDDING_GEMMA_300M_VER.to_owned(),
+            embed_model_ver: "egemma-300m".to_owned(),
             dim_d: 256,
             prompt_regime_id: "t_d".to_owned(),
         },
@@ -1029,48 +1008,11 @@ fn embedder_backends_partition_non_mixing_and_startup_embed_model_checks() {
     assert!(strict_search.has_partition_mismatch());
     assert_eq!(strict_search.matches.len(), 1);
     assert_eq!(strict_search.matches[0].0, EventId::new(10));
-
-    // Single-event scripted failure is recoverable without crashing.
-    let mut scripted_emb = ScriptedEmbedder::new("scripted-v1", 4);
-    scripted_emb.insert_error(
-        TaskPrefix::Document,
-        "broken",
-        EmbedError::ScriptedFailure {
-            detail: "injected".to_owned(),
-        },
-    );
-    assert!(scripted_emb.embed(&EmbedInput::document("broken")).is_err());
 }
 
 #[test]
-fn dialogue_act_gap_bounded_with_none_embeddings_and_attachments_fail_closed() {
-    let tag = EmbeddingTag {
-        embed_model_ver: "hash-blake3-v1".to_owned(),
-        dim_d: 8,
-        prompt_regime_id: "t_clf".to_owned(),
-    };
-    let clf = InfoGapClassifier::from_weights(
-        vec![1.5, -0.5, 0.25, 0.0, 0.5, -1.0, 0.75, 0.25],
-        -0.4,
-        Some(tag),
-    )
-    .expect("valid frozen head");
-
-    // 1. With NoneEmbedder: still produces bounded [0, 1] score and never blocks.
-    let none_eval = clf.score_with_embedder("can you help?", &NoneEmbedder);
-    assert!(!none_eval.used_vector);
-    assert!((0.0..=1.0).contains(&none_eval.score));
-    assert!(none_eval.score.is_finite());
-
-    // 2. With HashEmbedder (8d): evaluates O(d) from numbers only.
-    let hash8 = HashEmbedder::new(8);
-    let vec_eval = clf.score_with_embedder("can you help?", &hash8);
-    assert!(vec_eval.used_vector);
-    assert!((0.0..=1.0).contains(&vec_eval.score));
-    assert!(vec_eval.score.is_finite());
-    assert_eq!(clf.to_core_head().w_gap.len(), 8);
-
-    // 3. Blind AttachmentHandle resolution strictly after VisibleScope + Door check.
+fn attachments_fail_closed() {
+    // Blind AttachmentHandle resolution strictly after VisibleScope + Door check.
     let alice = ActorId::new("per_alice");
     let bob = ActorId::new("per_bob");
     let soul = ActorId::new("soul");

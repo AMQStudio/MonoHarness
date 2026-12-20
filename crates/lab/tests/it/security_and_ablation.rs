@@ -19,8 +19,8 @@ use monoharness_protocol::{
 };
 use monoharness_reason::{RenderExtras, render_context_plan, render_context_plan_with};
 use monoharness_store::{
-    BruteForceFlatIndex, ForgetSelector, HnswRsVectorIndex, IdBitmap, SegmentedStore, StoreConfig,
-    UsearchQuantization, UsearchVectorIndex, VectorBackendConfig, VectorIndex, raw_byte_scan_dir,
+    BruteForceFlatIndex, ForgetSelector, IdBitmap, SegmentedStore, StoreConfig, VectorIndex,
+    raw_byte_scan_dir,
 };
 use tempfile::TempDir;
 
@@ -474,9 +474,7 @@ fn visiblescope_pre_step5_zero_private_title_count_or_use_leakage() {
 #[test]
 fn hard_forget_zero_reconstruction_and_two_epoch_replay_bit_identical() {
     let dir = TempDir::new().unwrap();
-    let cfg = StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::Usearch {
-        quantization: UsearchQuantization::Bf16,
-    });
+    let cfg = StoreConfig::new(dir.path());
     let mut store = SegmentedStore::open(cfg).unwrap();
     let tag = EmbeddingTag {
         embed_model_ver: "egemma2-256".to_owned(),
@@ -1291,22 +1289,14 @@ fn r40_core_open_and_filtered_vector_index_scale_slos() {
     };
 
     let mut flat = BruteForceFlatIndex::new();
-    let mut usearch_i8 = UsearchVectorIndex::new(UsearchQuantization::I8);
-    let mut usearch_bf16 = UsearchVectorIndex::new(UsearchQuantization::Bf16);
-    let mut hnsw_rs = HnswRsVectorIndex::new();
 
     for i in 1..=total_vecs {
         let eid = EventId::new(i as u64);
         let vec = make_vec(i);
         flat.insert(&tag, eid, &vec).unwrap();
-        usearch_i8.insert(&tag, eid, &vec).unwrap();
-        usearch_bf16.insert(&tag, eid, &vec).unwrap();
-        if i <= 500 {
-            hnsw_rs.insert(&tag, eid, &vec).unwrap();
-        }
     }
 
-    // 1% selectivity = every 100th ID (50 visible out of 5_000; 5 visible out of 500 for debug hnsw_rs).
+    // 1% selectivity = every 100th ID (50 visible out of 5_000).
     let visible_ids: Vec<EventId> = (1..=total_vecs)
         .step_by(100)
         .map(|i| EventId::new(i as u64))
@@ -1325,11 +1315,7 @@ fn r40_core_open_and_filtered_vector_index_scale_slos() {
         })
         .collect();
 
-    let backends: [(&str, &dyn VectorIndex); 3] = [
-        ("BruteForceFlat", &flat),
-        ("Usearch(I8)", &usearch_i8),
-        ("Usearch(Bf16)", &usearch_bf16),
-    ];
+    let backends: [(&str, &dyn VectorIndex); 1] = [("BruteForceFlat", &flat)];
 
     #[cfg(not(debug_assertions))]
     let max_p99_ms = 5.0_f64;
@@ -1365,44 +1351,5 @@ fn r40_core_open_and_filtered_vector_index_scale_slos() {
         }
     }
 
-    // Pure-Rust HnswRs debug smoke at 500 vectors (full 5_000 vector release benchmark lives in benches/r40_scale.rs).
-    let vis_500: Vec<EventId> = (1..=500)
-        .step_by(100)
-        .map(|i| EventId::new(i as u64))
-        .collect();
-    let bm_500 = IdBitmap::from_ids(vis_500);
-    let mut flat_500 = BruteForceFlatIndex::new();
-    for i in 1..=500 {
-        flat_500
-            .insert(&tag, EventId::new(i as u64), &make_vec(i))
-            .unwrap();
-    }
-    let mut hnsw_lat = Vec::with_capacity(5);
-    let mut hnsw_rec = 0.0;
-    for q_idx in 0..5 {
-        let q = make_vec(q_idx * 100 + 1);
-        let gt: BTreeSet<EventId> = flat_500
-            .search(&tag, &q, 5, &bm_500)
-            .unwrap()
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
-        let t0 = Instant::now();
-        let got: BTreeSet<EventId> = hnsw_rs
-            .search(&tag, &q, 5, &bm_500)
-            .unwrap()
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
-        hnsw_lat.push(t0.elapsed().as_secs_f64() * 1_000.0);
-        hnsw_rec += got.intersection(&gt).count() as f64 / gt.len().max(1) as f64;
-    }
-    hnsw_lat.sort_by(f64::total_cmp);
-    let hnsw_p99 = *hnsw_lat.last().unwrap();
-    let hnsw_r = hnsw_rec / 5.0;
-    println!("[R40_VECTOR_1PCT_DEBUG_500] backend=HnswRs p99_ms={hnsw_p99:.3} recall={hnsw_r:.4}");
-    if hnsw_r < 0.93 {
-        misses.push(format!("HnswRs Recall {hnsw_r:.4} < 0.93"));
-    }
     assert!(misses.is_empty(), "R-40 vector SLO misses: {misses:?}");
 }

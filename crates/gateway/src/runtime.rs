@@ -24,7 +24,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use crate::clock::Clock;
 use crate::commands::CommandRegistry;
 use crate::config::{
-    BodyPluginConfig, BodyTransportConfig, EmbedBackendKind, GatewayConfig, PluginConfig,
+    BodyPluginConfig, BodyTransportConfig, GatewayConfig, PluginConfig,
 };
 use crate::cues::CueRecorder;
 use crate::identity::IdentityResolver;
@@ -1243,9 +1243,7 @@ impl GatewayRuntime {
             options.seams.identity = Some(Arc::new(resolver));
         }
 
-        if options.seams.pre_queue_service.is_none()
-            && config.embed.backend != EmbedBackendKind::None
-        {
+        if options.seams.pre_queue_service.is_none() {
             let embedder = build_embedder_from_config_async(&config.embed, secrets)
                 .await
                 .map_err(|e| GatewayError::ProviderInit(e.to_string()))?;

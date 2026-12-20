@@ -54,8 +54,7 @@ jobs:
 
       - name: Test workspace
         run: |
-          cargo nextest run --workspace --exclude monoharness-lab
-          cargo nextest run -p monoharness-lab --lib
+          cargo nextest run --workspace
 
       - name: Phase-3 Waist-2 Conformance Matrix
         run: |

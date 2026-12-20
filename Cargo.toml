@@ -7,12 +7,11 @@ members = [
     "crates/reason",
     "crates/valve",
     "crates/gateway",
-    "crates/lab",
     "crates/conformance",
     "crates/cli",
     "crates/web",
 ]
-exclude = ["fuzz", "examples/cleanroom-body"]
+exclude = ["crates/lab", "fuzz", "examples/cleanroom-body"]
 
 [workspace.package]
 edition = "2024"
@@ -31,8 +30,6 @@ unimplemented = "warn"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
-usearch = "2.26"
-hnsw_rs = "0.3"
 blake3 = "1.8"
 postcard = { version = "1.1", features = ["use-std"] }
 tempfile = "3.27"

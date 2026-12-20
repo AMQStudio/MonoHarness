@@ -8,6 +8,22 @@ Pre-release policy: no backward compatibility, no migration or adapter code. Cha
 release is reset on rollout (delete `web_turn_traces.json`; for MonoSaaS run
 `qa/parity/run-parity.sh reset` and recreate tenant data).
 
+Workspace pruning (`prune-workspace`):
+
+- `crates/lab` (`monoharness-lab`) is now a standalone Cargo workspace excluded from the root
+  workspace members and standard CI builds.
+- Embedder config value `embed.backend = "none"` (`EmbedBackendKind::None`) and the
+  `NoneEmbedder`, `ScriptedEmbedder`, and `EmbeddingGemma300mEmbedder` (plus
+  `EmbeddingGemma300mConfig`) types are removed. Use `hash`, `embeddinggemma2_http`,
+  `embeddinggemma2_stdio`, `embeddinggemma2_remote`, or `openai_compatible`.
+- Vector index backends `HnswRsVectorIndex`, `UsearchVectorIndex`, `UsearchQuantization`, the
+  `monoharness-store/usearch` Cargo feature, the `usearch` / `hnsw_rs` workspace dependencies,
+  `VectorBackendKind`, `VectorBackendConfig`, `StoreConfig::vector_backend`,
+  `StoreConfig::with_vector_backend`, `SegmentedStore::vector_backend_kind`, and
+  `build_vector_index` are removed. `BruteForceFlatIndex` is the sole `VectorIndex` backend.
+- `InfoGapClassifier` (`info_gap_clf`, `InfoGapError`, `InfoGapEvaluation`) moved out of
+  `monoharness-reason` into `monoharness-lab` because only Lab calls it.
+
 Valve refusals (`valve-self-receipt-taint`):
 
 - A turn that stops after the same action is refused twice ends with the new error code

@@ -22,7 +22,7 @@ pub(super) fn validate_embed(raw: RawEmbed, embed: &mut EmbedConfig) -> Result<(
             EmbedBackendKind::parse(&backend).ok_or_else(|| ConfigError::InvalidValue {
                 key: "embed.backend".to_owned(),
                 value: backend,
-                expected: "'none', 'hash', 'embeddinggemma2_http', 'embeddinggemma2_stdio', 'embeddinggemma2_remote', or 'openai_compatible'",
+                expected: "'hash', 'embeddinggemma2_http', 'embeddinggemma2_stdio', 'embeddinggemma2_remote', or 'openai_compatible'",
             })?;
     }
     if let Some(mv) = raw.model_ver {

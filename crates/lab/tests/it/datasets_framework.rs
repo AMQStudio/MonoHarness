@@ -18,9 +18,9 @@ use monoharness_lab::{
     ensure_calibration_set_allowed, run_scenario,
 };
 use monoharness_protocol::{ActorId, Audience, PlaceId, VisibleScope};
+use crate::test_embedders::{NoneEmbedder, ScriptedEmbedder};
 use monoharness_reason::embed::{
-    Embedder, EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, NoneEmbedder,
-    ScriptedEmbedder,
+    Embedder, EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder,
 };
 use monoharness_reason::model::{ScriptedModelProvider, ScriptedReply};
 use serde::Deserialize;
