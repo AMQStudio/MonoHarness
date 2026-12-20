@@ -2,6 +2,7 @@ mod attachment_tests;
 mod concierge_tests;
 mod fixtures;
 mod gateway_tests;
+mod golden_config;
 mod governance_tests;
 mod guest_tests;
 mod identity_tests;
