@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   appendReasoningChunk, effortOptionsForModel, modHintCombo, modShiftHintCombo,
-  normalizeReasoningSpacing,
+  nearestSupportedEffort, normalizeReasoningSpacing,
 } from "./utils";
 
 describe("platform shortcut hints", () => {
@@ -51,13 +51,34 @@ describe("effortOptionsForModel", () => {
     expect(effortOptionsForModel(undefined, "off")).toContain("xhigh");
   });
 
-  it("preserves a stored current value missing from a reasoning-capable model list", () => {
+  it("preserves a stored current value missing from a reasoning-capable model list without explicit efforts", () => {
     expect(effortOptionsForModel({ supports_reasoning: true }, "xhigh")).toEqual([
       "xhigh",
       "low",
       "medium",
       "high",
     ]);
+  });
+
+  it("never prepends an unsupported current value when explicit efforts are advertised", () => {
+    expect(
+      effortOptionsForModel(
+        { supports_reasoning: true, efforts: ["off", "low", "high", "max"] },
+        "medium",
+      ),
+    ).toEqual(["off", "low", "high", "max"]);
+  });
+});
+
+describe("nearestSupportedEffort", () => {
+  it("returns the configured target when present and otherwise picks the nearest supported level", () => {
+    const deepseek = ["off", "low", "high", "max"];
+    expect(nearestSupportedEffort("high", deepseek)).toBe("high");
+    expect(nearestSupportedEffort("off", deepseek)).toBe("off");
+    expect(nearestSupportedEffort("medium", deepseek)).toBe("high");
+    expect(nearestSupportedEffort("minimal", deepseek)).toBe("low");
+    expect(nearestSupportedEffort("max", ["low", "medium", "high"])).toBe("high");
+    expect(nearestSupportedEffort("off", ["low", "medium", "high"])).toBe("low");
   });
 });
 

@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { ArrowDown, Check, FolderOpen, Loader2, Menu, MoreHorizontal, PanelRight, Plus, RotateCcw, Share2, ShieldAlert, Sparkles, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
-import { cn, displaySessionTitle, effortOptionsForModel, extractDiagramTitle, formatBytes, isArtifactPresentation, isKnownEffort, mediaFilePath } from "../lib/utils";
+import { cn, displaySessionTitle, effortOptionsForModel, extractDiagramTitle, formatBytes, isArtifactPresentation, isKnownEffort, mediaFilePath, nearestSupportedEffort } from "../lib/utils";
 import { selectIsPlaceStreaming, useStore, workspaceSurfaceAvailable } from "../store";
 import type { Artifact, AttachmentInfo, UiMessage } from "../api/types";
 import { BrandSymbol } from "./Brand";
@@ -431,14 +431,20 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   );
   useEffect(() => {
     if (!selectedModelEntry || selectedModelEntry.supports_reasoning === false) return;
-    if (selectedModelEntry.supports_reasoning !== true && !selectedModelEntry.efforts?.length) return;
     const supported = effortOptionsForModel(selectedModelEntry, "");
-    // Preserve a hydrated ladder value (e.g. Max) even when this model's
-    // advertised list omits it — never silently downgrade to Medium (#7).
+    if (supported.length === 0) return;
+    if (selectedModelEntry.efforts && selectedModelEntry.efforts.length > 0) {
+      const nearest = nearestSupportedEffort(composerEffort, supported);
+      if (nearest && nearest !== composerEffort) {
+        syncComposerEffort(nearest);
+      }
+      return;
+    }
+    if (selectedModelEntry.supports_reasoning !== true) return;
+    // Preserve a hydrated ladder value (e.g. Max) when the model has no explicit effort list.
     if (composerEffort && isKnownEffort(composerEffort)) return;
-    if (composerEffort && supported.length > 0 && !supported.includes(composerEffort)) {
-      const firstReal = supported.find((v) => v !== "off") ?? supported[0];
-      syncComposerEffort(supported.includes("medium") ? "medium" : (firstReal ?? "medium"));
+    if (composerEffort && !supported.includes(composerEffort)) {
+      syncComposerEffort(nearestSupportedEffort(composerEffort, supported));
     }
   }, [selectedModelEntry, composerEffort, syncComposerEffort]);
 

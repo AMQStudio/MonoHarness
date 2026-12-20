@@ -181,7 +181,7 @@ pub async fn provider_secret_handler(
 /// `supports_reasoning`, `floating`, `retired`, `current`). Upstream model ids and routes are
 /// never exposed; in hosted mode only entitled aliases are listed.
 pub async fn models_list_handler(State(s): State<AppState>) -> Response {
-    let mut listed = s.owner.models_list();
+    let mut listed = s.owner.models_list().await;
     if s.hosted.is_some() {
         let snapshot = s.tenant_policy.snapshot();
         if let Some(rows) = listed.get_mut("models").and_then(Value::as_array_mut) {

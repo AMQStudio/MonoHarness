@@ -177,6 +177,7 @@ Web sign-in:
   groups, custom-provider form) and a per-provider on/off switch backed by the registry
   `enabled` key (see Breaking changes).
 - **`[web] dictation`** (default `true`): admins can hide the composer microphone (browser speech recognition, no server cost). Exposed to the web as `web.dictation` in `GET /api/config`; the mic stays visible while loading or when unknown.
+- **Provider effort discovery and composer effort menu (`provider-presets-and-discovery`):** `GET /api/models` reads `GET {base_url}/models` from enabled OpenAI-compatible providers once (cached in memory until registry reload), normalizes per-model effort lists through `reasoning_families.json` (for example DeepSeek exposes only `off`, `low`, `high`, `max`), and the composer effort menu lists only those levels (clamping the default effort to the nearest supported level when unlisted). The "Thinking depth" control was removed from Settings -> AI Model.
 
 ### Fixed
 
