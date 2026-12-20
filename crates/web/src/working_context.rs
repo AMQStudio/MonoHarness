@@ -12,7 +12,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -90,16 +89,33 @@ pub enum QuestionOutcome {
     Dismissed,
 }
 
-struct PendingQuestionEntry {
-    soul_id: String,
-    place: String,
-    turn_id: String,
-    item: TurnQuestionItem,
-    waiter: Option<oneshot::Sender<QuestionOutcome>>,
+pub const QUESTION_CONDITION_PREFIX: &str = "question:";
+
+/// Question record persisted in a core `ExpectationBook` `ExpectKind::Response` condition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookQuestionRecord {
+    pub soul_id: String,
+    pub place: String,
+    pub turn_id: String,
+    pub item: TurnQuestionItem,
+}
+
+#[must_use]
+pub fn encode_question_condition(rec: &BookQuestionRecord) -> String {
+    format!(
+        "{QUESTION_CONDITION_PREFIX}{}",
+        serde_json::to_string(rec).unwrap_or_else(|_| "{}".to_owned())
+    )
+}
+
+#[must_use]
+pub fn decode_question_condition(condition: &str) -> Option<BookQuestionRecord> {
+    serde_json::from_str(condition.strip_prefix(QUESTION_CONDITION_PREFIX)?).ok()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedQuestionRecord {
+    pub expectation_id: u64,
     pub soul_id: String,
     pub place: String,
     pub turn_id: String,
@@ -108,10 +124,10 @@ pub struct ResolvedQuestionRecord {
     pub had_waiter: bool,
 }
 
-/// Registry of open and recently settled structured user questions across active web turns.
+/// Live turn wakers keyed by the core `ExpectationBook` expectation id.
+/// Question content, options, and answer state live exclusively in the book.
 pub struct PendingQuestionRegistry {
-    next_id: AtomicU64,
-    entries: Mutex<HashMap<String, PendingQuestionEntry>>,
+    waiters: Mutex<HashMap<u64, oneshot::Sender<QuestionOutcome>>>,
 }
 
 impl Default for PendingQuestionRegistry {
@@ -124,150 +140,24 @@ impl PendingQuestionRegistry {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            next_id: AtomicU64::new(1),
-            entries: Mutex::new(HashMap::new()),
+            waiters: Mutex::new(HashMap::new()),
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn ask(
-        &self,
-        soul_id: String,
-        place: String,
-        turn_id: String,
-        header: String,
-        question: String,
-        options: Vec<QuestionOption>,
-        multiple: bool,
-        custom: bool,
-    ) -> (TurnQuestionItem, oneshot::Receiver<QuestionOutcome>) {
-        let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let id = format!("q-{seq}");
-        let item = TurnQuestionItem {
-            id: id.clone(),
-            header,
-            question,
-            options,
-            multiple,
-            custom,
-            answered: false,
-            dismissed: false,
-            answers: None,
-        };
+    pub fn register_waiter(&self, expectation_id: u64) -> oneshot::Receiver<QuestionOutcome> {
         let (tx, rx) = oneshot::channel();
-        let entry = PendingQuestionEntry {
-            soul_id,
-            place,
-            turn_id,
-            item: item.clone(),
-            waiter: Some(tx),
-        };
-        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        guard.insert(id, entry);
-        (item, rx)
+        let mut guard = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(expectation_id, tx);
+        rx
     }
 
-    pub fn register_card(&self, soul: &str, place: &str, turn_id: &str, item: TurnQuestionItem) {
-        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        entries.retain(|_, entry| !entry.item.answered && !entry.item.dismissed);
-        entries
-            .entry(item.id.clone())
-            .or_insert_with(|| PendingQuestionEntry {
-                soul_id: soul.to_owned(),
-                place: place.to_owned(),
-                turn_id: turn_id.to_owned(),
-                item,
-                waiter: None,
-            });
-    }
-
-    pub fn reply(&self, id: &str, answers: Vec<String>) -> Option<ResolvedQuestionRecord> {
-        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = guard.get_mut(id)?;
-        if entry.item.answered || entry.item.dismissed {
-            return None;
-        }
-        entry.item.answered = true;
-        entry.item.answers = Some(answers.clone());
-        let had_waiter = entry
-            .waiter
-            .take()
-            .and_then(|tx| tx.send(QuestionOutcome::Answered(answers.clone())).ok())
-            .is_some();
-        let joined = if answers.is_empty() {
-            "Unanswered".to_owned()
-        } else {
-            answers.join(", ")
-        };
-        let continuation_text = format!(
-            "User has answered your question \"{}\": \"{}\". You can now continue with the user's answer in mind.",
-            entry.item.question, joined
-        );
-        Some(ResolvedQuestionRecord {
-            soul_id: entry.soul_id.clone(),
-            place: entry.place.clone(),
-            turn_id: entry.turn_id.clone(),
-            item: entry.item.clone(),
-            continuation_text,
-            had_waiter,
-        })
-    }
-
-    pub fn dismiss(&self, id: &str) -> Option<ResolvedQuestionRecord> {
-        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = guard.get_mut(id)?;
-        if entry.item.answered || entry.item.dismissed {
-            return None;
-        }
-        entry.item.dismissed = true;
-        entry.item.answers = Some(Vec::new());
-        let had_waiter = entry
-            .waiter
-            .take()
-            .and_then(|tx| tx.send(QuestionOutcome::Dismissed).ok())
-            .is_some();
-        let continuation_text = format!(
-            "User dismissed your question \"{}\". Proceed carefully or ask differently if needed.",
-            entry.item.question
-        );
-        Some(ResolvedQuestionRecord {
-            soul_id: entry.soul_id.clone(),
-            place: entry.place.clone(),
-            turn_id: entry.turn_id.clone(),
-            item: entry.item.clone(),
-            continuation_text,
-            had_waiter,
-        })
-    }
-
-    /// Marks every open question belonging to `turn_id` dismissed (user Stop).
-    /// Returns the affected items so the caller can publish their resolved parts.
-    pub fn cancel_for_turn(&self, turn_id: &str) -> Vec<TurnQuestionItem> {
-        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out = Vec::new();
-        for entry in guard.values_mut() {
-            if entry.turn_id == turn_id && !entry.item.answered && !entry.item.dismissed {
-                entry.item.dismissed = true;
-                entry.item.answers = Some(Vec::new());
-                if let Some(tx) = entry.waiter.take() {
-                    let _ = tx.send(QuestionOutcome::Dismissed);
-                }
-                out.push(entry.item.clone());
-            }
-        }
-        out
-    }
-
-    #[must_use]
-    pub fn get(&self, id: &str) -> Option<TurnQuestionItem> {
-        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        guard.get(id).map(|e| e.item.clone())
-    }
-
-    #[must_use]
-    pub fn list(&self) -> Vec<TurnQuestionItem> {
-        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        guard.values().map(|e| e.item.clone()).collect()
+    /// Fires the live waker for `expectation_id`, returning `true` if a turn was waiting.
+    pub fn wake(&self, expectation_id: u64, outcome: QuestionOutcome) -> bool {
+        let mut guard = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .remove(&expectation_id)
+            .and_then(|tx| tx.send(outcome).ok())
+            .is_some()
     }
 }
 
@@ -540,45 +430,42 @@ mod tests {
     }
 
     #[test]
-    fn pending_question_registry_supports_reply_and_dismiss_and_rejects_replay() {
+    fn question_book_codec_and_single_shot_waker() {
+        let rec = BookQuestionRecord {
+            soul_id: "soul".to_owned(),
+            place: "web:soul".to_owned(),
+            turn_id: "turn-1".to_owned(),
+            item: TurnQuestionItem {
+                id: "q-1".to_owned(),
+                header: "Runtime".to_owned(),
+                question: "Which mode?".to_owned(),
+                options: vec![QuestionOption {
+                    label: "Sandbox (Recommended)".to_owned(),
+                    description: "Isolated".to_owned(),
+                }],
+                multiple: false,
+                custom: true,
+                answered: false,
+                dismissed: false,
+                answers: None,
+            },
+        };
+        let encoded = encode_question_condition(&rec);
+        assert!(encoded.starts_with(QUESTION_CONDITION_PREFIX));
+        assert_eq!(decode_question_condition(&encoded), Some(rec));
+        assert_eq!(decode_question_condition("plain condition"), None);
+
         let reg = PendingQuestionRegistry::new();
-        let (q1, mut rx1) = reg.ask(
-            "soul".to_owned(),
-            "web:soul".to_owned(),
-            "turn-1".to_owned(),
-            "Runtime".to_owned(),
-            "Which mode?".to_owned(),
-            vec![QuestionOption {
-                label: "Sandbox (Recommended)".to_owned(),
-                description: "Isolated".to_owned(),
-            }],
-            false,
-            true,
-        );
-        let settled = reg
-            .reply(&q1.id, vec!["Sandbox (Recommended)".to_owned()])
-            .expect("reply succeeds");
-        assert!(settled.item.answered);
-        assert!(settled.continuation_text.contains("Sandbox (Recommended)"));
+        let mut rx = reg.register_waiter(42);
+        assert!(reg.wake(
+            42,
+            QuestionOutcome::Answered(vec!["Sandbox (Recommended)".to_owned()])
+        ));
         assert_eq!(
-            rx1.try_recv().unwrap(),
+            rx.try_recv().unwrap(),
             QuestionOutcome::Answered(vec!["Sandbox (Recommended)".to_owned()])
         );
-        assert!(reg.reply(&q1.id, vec!["Other".to_owned()]).is_none());
-
-        let (q2, mut rx2) = reg.ask(
-            "soul".to_owned(),
-            "web:soul".to_owned(),
-            "turn-2".to_owned(),
-            "Skip".to_owned(),
-            "Proceed?".to_owned(),
-            vec![],
-            false,
-            true,
-        );
-        let dismissed = reg.dismiss(&q2.id).expect("dismiss succeeds");
-        assert!(dismissed.item.dismissed);
-        assert_eq!(rx2.try_recv().unwrap(), QuestionOutcome::Dismissed);
+        assert!(!reg.wake(42, QuestionOutcome::Dismissed));
     }
 
     #[test]

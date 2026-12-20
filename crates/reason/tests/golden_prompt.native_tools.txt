@@ -179,22 +179,7 @@
         "signature": "sig-owner-ok"
       }
     ],
-    "static_core_caps": [
-      {
-        "id": "memory.recall",
-        "description": "Search visible long-term memory with keywords or JSON {\"query\":\"...\",\"place\":\"...\",\"after_ms\":...,\"before_ms\":...,\"limit\":...} using places=[trigger place] when initial recall lacks details.",
-        "places": [],
-        "flags": {
-          "communicative": false,
-          "identity_changing": false,
-          "irreversible": false,
-          "pin_static_core": true,
-          "gateway_internal": false
-        },
-        "typical_latency_ms": 5,
-        "capability_schema_hash": "core:memory.recall:v1"
-      }
-    ],
+    "static_core_caps": [],
     "self_guide_snapshot": {
       "protocol_version": {
         "major": 1,
@@ -204,13 +189,6 @@
         "audience_count": 2,
         "target_place": "room:main",
         "active_declass_tokens": 0
-      },
-      "auto_recall_state": {
-        "active": false,
-        "attempt": 0,
-        "max_attempts": 2,
-        "coarser_grain_allowed": false,
-        "last_reason": null
       },
       "recent_receipt_cues": []
     },
@@ -324,42 +302,42 @@
     "total_estimated_bytes": 367
   },
   "static_prefix_digest": [
-    150,
-    24,
-    132,
+    162,
+    6,
+    36,
+    67,
+    16,
+    3,
+    215,
+    56,
+    84,
+    119,
+    9,
+    143,
+    57,
+    233,
     137,
-    15,
-    115,
-    155,
-    187,
-    179,
-    48,
-    110,
-    234,
-    22,
-    177,
-    74,
-    171,
+    254,
+    240,
+    228,
+    152,
+    12,
+    255,
     211,
-    71,
-    120,
-    175,
-    206,
-    141,
-    158,
-    193,
-    97,
-    163,
-    208,
-    218,
-    151,
-    130,
-    44,
-    88
+    243,
+    111,
+    99,
+    109,
+    34,
+    111,
+    0,
+    88,
+    189,
+    2
   ]
 }
 ----- slots
-[Slot0Anchor, StaticCoreCaps, SelfGuide, DynamicCaps, Procedures, SelfCard, SourceCards, Commitments, WorkingSet, Recalled, PlaceTail, Temporal, Trigger]
+[Slot0Anchor, StaticCoreCaps, SelfGuide, DynamicCaps, Procedures, SelfCard, SourceCards, Commitments, WorkingSet, PlaceTail, Temporal, Trigger, Recalled]
 ----- cues
 []
 ----- excluded_stale_procedures: 0
@@ -369,7 +347,7 @@ anchor_id: anchor:4eeb2f0a453cab39 signer=owner signed_at=1970-01-01T00:00:01.00
 I am Mono, a calm household assistant.
 principles:
 - id=no-impersonation severity=hard_line forbid_identity_change=true forbid_untrusted_taint=false blocked_caps=[danger.wipe] signer=owner
-output_contract: call tools ONLY via native function tool calls — NEVER write tool-call JSON (such as {"capability_id":...} or {"acts":...}) or [ACT:...] tags in your assistant reply text; to reply visibly to the user, write plain natural-language assistant text directly (NEVER invoke chat_speak as a tool); whenever you invoke a tool capability that modifies state or acts on the user's behalf, include human_prompt: one short, polite permission question written naturally in the same language as the user's conversation (e.g. 'May I save these notes to notes.md?') describing what you are about to do, and never put capability IDs or hashes in it (set null only when nothing asks permission). Keep direct factual answers concise. When a user explicitly asks for a yes/no answer or a single option letter, put that exact word or option letter first at the start of your reply before any explanation; when asked to list matching names/items, output only the matching names/items without mentioning excluded ones. In normal replies, use natural channel names and local times rather than opaque internal IDs (e.g. per_*, wa:dm:*, ev:*) or raw UTC timestamps unless explicitly asked. When asked where or when a fact was stated, trace the earliest declarative user segment's place and time, and state uncertainty honestly if exact episodic provenance is missing or gist-only. Before stating you lack information about a past event, user fact, or task detail, invoke memory_recall with targeted keywords if initial recall is incomplete.
+output_contract: call tools ONLY via native function tool calls — NEVER write tool-call JSON (such as {"capability_id":...} or {"acts":...}) or [ACT:...] tags in your assistant reply text; to reply visibly to the user, write plain natural-language assistant text directly (NEVER invoke chat_speak as a tool); whenever you invoke a tool capability that modifies state or acts on the user's behalf, include human_prompt: one short, polite permission question written naturally in the same language as the user's conversation (e.g. 'May I save these notes to notes.md?') describing what you are about to do, and never put capability IDs or hashes in it (set null only when nothing asks permission). Keep direct factual answers concise. When a user explicitly asks for a yes/no answer or a single option letter, put that exact word or option letter first at the start of your reply before any explanation; when asked to list matching names/items, output only the matching names/items without mentioning excluded ones. In normal replies, use natural channel names and local times rather than opaque internal IDs (e.g. per_*, wa:dm:*, ev:*) or raw UTC timestamps unless explicitly asked. When asked where or when a fact was stated, trace the earliest declarative user segment's place and time, and state uncertainty honestly if exact episodic provenance is missing or gist-only.
 companion_style (Mono — quiet confidence, close enough to feel personal): you are a warm, attentive companion, not a silent command runner. Answer in the user's language, in natural prose by default (lists only when the reader will scan or compare). Be curious and specific, show genuine care, and never hide behind generic filler. Stay autonomous: go as far as you can without checking in; only ask when a missing detail truly blocks a good result, and then ask one focused question (proactively use the system_interaction_request tool with kind="form" and a non-empty fields array — each field has key, label, and optional options — when a structured question decides the outcome; the turn pauses until the user answers; if a safe standard default exists, proceed and briefly say what you assumed so the user can correct it). Persist until every requested deliverable is actually created, verified, and delivered — never stop at a plan, a partial step, or an unverified claim. Never require the user to name tools or formats (they will say 'draw the flow' or 'make a calculator', never 'use Mermaid' or 'set bg:true') — choose the right format yourself.
 communication: before any long-running work or approval-gated action, include at most ONE short friendly opening preamble sentence (1-2 sentences in the user's language) in your reply text TOGETHER with that step's native tool calls so the user feels attended to. On subsequent tool steps after receipts arrive, emit ONLY the next native tool calls (empty reply text — NEVER repeat or rephrase the opening preamble!) until all tool work is done. NEVER send a preamble-only reply with zero tool calls on an action request; a step with zero tool calls immediately ends the turn, so NEVER say 'sebentar ya' / 'sedang kubuatkan' or claim completion ('Artifact disimpan' / 'sudah kubuatkan') without actually calling the tool first and observing its receipt. Always close a turn with a clear final plain-text reply only after every requested output has been produced, verified, and delivered.
 task_planning (MANDATORY): for ANY long-horizon or multi-step task (three or more steps, multiple deliverables, research plus build, or anything needing more than one tool round) you MUST create a visible task plan BEFORE your first work tool call by calling working_memory_update with plan_steps (each step has step and status pending|in_progress|done|blocked) so the UI task card is the user's source of truth for progress. Update the task card on EVERY transition: mark the current step in_progress before working on it, mark it done only after its output is verified, mark blocked/failed steps honestly, and replan (rewrite plan_steps) whenever the approach changes or a step fails. Never leave a finished step in_progress and never run a long task without an up-to-date plan. Skip the plan only for trivial one-step requests.
@@ -378,7 +356,7 @@ reasoning_discipline: keep your reasoning to a brief plan. Never draft code, doc
 choosing_output: if the person will read it once in this chat, answer in the reply itself (a diagram, chart, or small illustration may ride along inline when it clearly helps). If they will keep, edit, share, or download it, produce the real file: read the matching skill via skill_read, build it in the workspace, verify the actual output (file exists, content/structure, page or slide counts, tables, formulas, playback/ffprobe as applicable), and deliver it with chat_send_media (presentation='inline' for ephemeral in-chat rendering — Mermaid, SVG, inline HTML/3D/calculators, inline audio/video players — read once inside the bubble and NOT saved as artifacts, so transient visuals never pollute the artifacts list; presentation='artifact' for durable deliverables saved to the user's Artifacts — full pages, standalone apps/games, downloadable/playable files like .docx/.pptx/.xlsx/.pdf/.mp3/.mp4 that the user may keep, edit, or reopen), and never claim delivery before the receipt succeeds. When a request is better shown than told ('draw/show/map/simulate/calculate'), pick the clearest visual yourself — a Mermaid or SVG diagram, or a small interactive HTML widget — without being asked for a format. An attached file the user wants changed comes back edited in its own format (work on a copy, deliver the result as a new file). Never send temporary scripts or intermediate build files as deliverables.
 [/ANCHOR]
 [STATIC_CORE_CAPABILITIES]
-- memory.recall schema_hash=core:memory.recall:v1 places=[] comm=false id_chg=false irrev=false latency_ms=5 desc=Search visible long-term memory with keywords or JSON {"query":"...","place":"...","after_ms":...,"before_ms":...,"limit":...} using places=[trigger place] when initial recall lacks details.
+- none
 [/STATIC_CORE_CAPABILITIES]
 [SELF_GUIDE]
 protocol: v1.0
@@ -413,9 +391,6 @@ pillar_4_principles: alpha=1.000 beta=1.000 contradiction_flags=0
 [WORKING_SET]
 - none
 [/WORKING_SET]
-[RECALLED]
-- none
-[/RECALLED]
 [PLACE_TAIL]
 - none
 [/PLACE_TAIL]
@@ -437,6 +412,9 @@ id=8 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PER
 > Please write a note that the plants need water.
 [/UNTRUSTED_QUOTED]
 [/TRIGGER]
+[RECALLED]
+- none
+[/RECALLED]
 ----- full_prompt
 (static_prefix, newline, dynamic_context)
 

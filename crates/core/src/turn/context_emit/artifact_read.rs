@@ -294,7 +294,6 @@ pub(super) fn execute_artifact_read_act<S: Store>(
     };
     let stored_receipt = append_and_apply(core, receipt_rec)?;
     let extra_ids = [stored_receipt.id, action_rec.id];
-    let mut effects =
-        wake_reasoning_for_event_with_extra(core, &stored_receipt, &extra_ids, now, doors)?;
+    let mut effects = wake_reasoning_without_recall(core, &stored_receipt, &extra_ids, now, doors)?;
     Ok(effects.pop())
 }

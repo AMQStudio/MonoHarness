@@ -21,8 +21,7 @@ impl CoreState {
                 },
             );
             self.next_action_seq = self.next_action_seq.saturating_add(1).max(1);
-            if capability_id.as_str() != "memory.recall"
-                && capability_id.as_str() != "working_memory.update"
+            if capability_id.as_str() != "working_memory.update"
                 && capability_id.as_str() != "artifact.read"
             {
                 let count = self

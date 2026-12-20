@@ -11,7 +11,9 @@ use crate::event::{EventDetail, EventKind, EventRecord, NumericFeatures};
 use crate::ports::{Doors, Store};
 use crate::{Core, CoreError, Effect};
 
-use super::context_emit::{append_and_apply, wake_reasoning_for_event_with_extra};
+use super::context_emit::{
+    append_and_apply, wake_reasoning_for_event_with_extra, wake_reasoning_without_recall,
+};
 
 pub(super) const STARTED: &str = "turn.started";
 pub(super) const SPEECH: &str = "turn.speech";
@@ -553,7 +555,7 @@ pub(super) fn record_step_action<S: Store>(
                         }
                     }
                     // These actions execute synchronously and supply their own evidence.
-                    "memory.recall" | "artifact.read" => {}
+                    "artifact.read" => {}
                     _ => {
                         turn.record(
                             core,
@@ -1076,7 +1078,7 @@ fn background_without_logical_turn<S: Store>(
     if let Some(thought) = thought {
         extra.push(thought.id);
     }
-    wake_reasoning_for_event_with_extra(core, &evidence, &extra, now, doors)
+    wake_reasoning_without_recall(core, &evidence, &extra, now, doors)
 }
 
 /// Cancels the logical turn identified by `correlation_id` (user Stop / regenerate).

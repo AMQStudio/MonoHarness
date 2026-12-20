@@ -47,8 +47,41 @@ Commitment single book (`commitment-single-book`):
 - Removed `promises_from_events` raw event-log rescanning from `crates/web/src/routes/promises.rs`.
   `/api/promises`, `/api/jobs`, and session bell projections read directly from the core
   `ExpectationBook` (`promises.list` and `list_schedules`).
-- Delegations (`gateway::owner::delegations`) and background lab jobs (`gateway::governance::jobs`)
-  now open and settle `ExpectKind::Wait` / `ExpectKind::Goal` records in `ExpectationBook`.
+- Delegation waits (`gateway::owner::delegations`) live only as `ExpectKind::Wait` records in
+  `ExpectationBook`; timeout and cancel go through the book's due-time path.
+- User questions (`crates/web/src/working_context.rs`, `crates/web/src/routes/questions.rs`) live
+  only as `ExpectKind::Response` records (`question:` condition prefix) in `ExpectationBook`.
+  `PendingQuestionRegistry` now stores only live turn wakers (`oneshot::Sender<QuestionOutcome>`)
+  keyed by expectation id; removed `ask`, `register_card`, `reply`, `dismiss`, `cancel_for_turn`,
+  `get`, and `list` from web state. Answering or dismissing settles the book record, rejects
+  duplicates with `409 Conflict`, wakes a waiting turn if live, and starts a normal turn after a
+  restart.
+
+Memory auto-injection (`memory-auto-injection`):
+
+- The model-callable `memory.recall` tool and `crates/core/src/turn/context_emit/memory_recall.rs`
+  are removed from tool disclosure, action dispatch, prompt contracts, Valve exemptions, and Web
+  turn tracking. Memory recall is now performed automatically by Core only on head turn start,
+  thread task start, and new thread messages (not on tool-receipt continuation steps).
+- `AutoRecallTriggerState`, `Core::auto_recall_state`, `CoreState::auto_recall_states`,
+  `CoreSelfSnapshot::auto_recall_state`, and `RenderExtras::auto_recall_override` are removed.
+  Snapshot format changes; old snapshots are reset.
+- `[RECALLED]` is appended at the end of rendered working context (after `[TRIGGER]`) with
+  minimum relevance filtering, active-context `EventId` deduplication, and context-window-scaled
+  limits. Golden prompts in `crates/reason/tests/golden_prompt.*.txt` updated accordingly.
+
+Client-only turn fold (`client-only-turn-fold`):
+
+- Removed server-side fold types and functions (`TurnView`, `apply`, `fold`, `compact`,
+  `resync_envelope`) from `monoharness_web::turn_fold` and `Part::close`.
+- Removed `web_turn_traces.json` persistence, `TurnTrace`, `MAX_TRACES_PER_PLACE`,
+  `ActiveTurnRegistry::live_turn`, `traces_for_place`, `traces_since`, and
+  `merge_traces_into_messages`.
+- `GET /api/sessions/{place}/messages` now overlays durable `events: TurnEnvelope[]` on active
+  turn assistant messages instead of server-folded `TurnView` projections; `web/src/api/normalize.ts`
+  and `web/src/store.ts` fold them via the single TypeScript `foldTurn` implementation.
+- `GET /api/turns/{turn_id}/stream?after=<seq>` replays durable envelopes directly from the
+  retained log without emitting server-folded `resync` views.
 
 Serde state codecs (`serde-state-codecs`):
 

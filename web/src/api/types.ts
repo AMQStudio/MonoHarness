@@ -299,6 +299,8 @@ export interface UiMessage {
   status?: TurnStatus;
   park_reason?: ParkReason;
   parts?: TurnPart[];
+  /** Durable turn event envelopes returned by the server for client-side folding. */
+  events?: TurnEnvelope[];
   /** In-flight (uncommitted) speech draft of the running turn; never persisted. */
   preview_text?: string;
   /** Latest `turn.activity` (live only; never persisted). */

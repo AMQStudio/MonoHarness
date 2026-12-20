@@ -967,16 +967,14 @@ impl Valve {
                     );
                 }
             }
-            if action.capability_id.as_str() != "memory.recall"
-                && action.places.iter().any(|p| {
-                    self.snapshot
-                        .consecutive_automated_turns_by_place
-                        .get(p)
-                        .copied()
-                        .unwrap_or(0)
-                        >= self.config.max_consecutive_automated_turns
-                })
-            {
+            if action.places.iter().any(|p| {
+                self.snapshot
+                    .consecutive_automated_turns_by_place
+                    .get(p)
+                    .copied()
+                    .unwrap_or(0)
+                    >= self.config.max_consecutive_automated_turns
+            }) {
                 return (
                     DoorDecision::Refuse {
                         rule: "valve.action.peer_loop_brake".to_owned(),
@@ -1528,9 +1526,7 @@ impl Valve {
         }
         let lower = action.capability_id.as_str().to_ascii_lowercase();
         ActionRiskMetadata {
-            is_read_only: lower.starts_with("memory.recall")
-                || lower.ends_with(".read")
-                || is_concierge_readonly_capability(&lower),
+            is_read_only: lower.ends_with(".read") || is_concierge_readonly_capability(&lower),
             is_financial_or_credential: lower.contains("pay")
                 || lower.contains("transfer")
                 || lower.contains("secret")

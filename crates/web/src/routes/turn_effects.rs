@@ -28,9 +28,8 @@ pub(super) fn spawn_background_session_titler(
         };
         // A slow title from an earlier turn must not overwrite a newer topic.
         if turns
-            .traces_for_place(&place)
-            .last()
-            .is_some_and(|t| t.turn_id != turn_id)
+            .last_turn_id_for_place(&place)
+            .is_some_and(|tid| tid != turn_id)
         {
             return;
         }
