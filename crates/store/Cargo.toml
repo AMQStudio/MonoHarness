@@ -4,20 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[features]
-default = ["usearch"]
-usearch = ["dep:usearch"]
-
 [dependencies]
 blake3 = { workspace = true }
-hnsw_rs = { workspace = true }
 monoharness-core = { workspace = true }
 monoharness-protocol = { workspace = true }
 postcard = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-usearch = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

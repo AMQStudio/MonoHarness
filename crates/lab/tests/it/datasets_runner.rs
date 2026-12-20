@@ -19,7 +19,8 @@ use monoharness_lab::{
     run_benchmark_suite_with_options, sha256_hex, standard_benchmark_registry,
 };
 use monoharness_protocol::{ActorId, Audience, PlaceId, VisibleScope};
-use monoharness_reason::embed::{Embedder, ScriptedEmbedder};
+use crate::test_embedders::ScriptedEmbedder;
+use monoharness_reason::embed::Embedder;
 use monoharness_reason::model::{
     GenAiDialect, GenAiModelConfig, GenAiModelProvider, ModelOutput, ModelProvider, ModelRequest,
     ScriptedModelProvider, ScriptedReply,

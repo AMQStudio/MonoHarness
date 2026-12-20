@@ -13,12 +13,10 @@ use monoharness_protocol::{
     OriginActor, Percept, PlaceId, TaggedEmbedding, Taint, Time,
 };
 use monoharness_store::{
-    BruteForceFlatIndex, DEFAULT_FADE_THRESHOLD, FadeCandidate, ForgetSelector, HnswRsVectorIndex,
-    IdBitmap, SegmentedStore, StoreConfig, SynchronousMode, VectorBackendConfig, VectorIndex,
+    BruteForceFlatIndex, DEFAULT_FADE_THRESHOLD, FadeCandidate, ForgetSelector, IdBitmap,
+    SegmentedStore, StoreConfig, SynchronousMode, VectorIndex,
     raw_byte_scan_dir, shards, snapshots, text,
 };
-#[cfg(feature = "usearch")]
-use monoharness_store::{UsearchQuantization, UsearchVectorIndex};
 use proptest::prelude::*;
 use tempfile::TempDir;
 
@@ -323,17 +321,6 @@ fn default_backend_selection_and_reopen_vector_reload() {
     let cfg = StoreConfig::new(dir.path());
     let mut store = SegmentedStore::open(cfg.clone()).unwrap();
 
-    #[cfg(feature = "usearch")]
-    assert!(matches!(
-        store.vector_backend_kind(),
-        monoharness_store::VectorBackendKind::Usearch(_)
-    ));
-    #[cfg(not(feature = "usearch"))]
-    assert_eq!(
-        store.vector_backend_kind(),
-        monoharness_store::VectorBackendKind::HnswRs
-    );
-
     let id = store
         .append(make_percept_record(
             "alice",
@@ -365,24 +352,12 @@ fn default_backend_selection_and_reopen_vector_reload() {
 fn vector_backends_all_pass_trait_conformance_suite() {
     let mut flat = BruteForceFlatIndex::new();
     run_vector_backend_conformance(&mut flat);
-
-    let mut hnsw = HnswRsVectorIndex::new();
-    run_vector_backend_conformance(&mut hnsw);
-
-    #[cfg(feature = "usearch")]
-    {
-        let mut us_bf16 = UsearchVectorIndex::new(UsearchQuantization::Bf16);
-        run_vector_backend_conformance(&mut us_bf16);
-
-        let mut us_i8 = UsearchVectorIndex::new(UsearchQuantization::I8);
-        run_vector_backend_conformance(&mut us_i8);
-    }
 }
 
 #[test]
 fn snapshot_round_trip_and_corruption_detection_with_core_open() {
     let dir = TempDir::new().unwrap();
-    let cfg = StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::HnswRs);
+    let cfg = StoreConfig::new(dir.path());
 
     {
         let store = SegmentedStore::open(cfg.clone()).unwrap();
@@ -702,7 +677,7 @@ proptest! {
     fn prop_logseq_strictly_monotonic_across_appends_and_sealing(seal_at in 1usize..=8, total in 8usize..=16) {
         let dir = TempDir::new().unwrap();
         let mut store = SegmentedStore::open(
-            StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::BruteForceFlat)
+            StoreConfig::new(dir.path())
         ).unwrap();
 
         let mut ids = Vec::with_capacity(total);
@@ -802,7 +777,7 @@ fn hard_forget_never_erases_config_loaded_and_post_erasure_replay_uses_recorded_
 
     let dir = TempDir::new().unwrap();
     let store = SegmentedStore::open(
-        StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::BruteForceFlat),
+        StoreConfig::new(dir.path()),
     )
     .unwrap();
 
@@ -837,7 +812,7 @@ fn hard_forget_never_erases_config_loaded_and_post_erasure_replay_uses_recorded_
 
     // Even if someone passes config_loaded's EventId and actor="core" to hard_forget, it survives!
     let mut store = SegmentedStore::open(
-        StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::BruteForceFlat),
+        StoreConfig::new(dir.path()),
     )
     .unwrap();
     store
@@ -1194,7 +1169,7 @@ fn e2e_segmented_store_recall_respects_vector_top_k_at_1000_memories() {
 
     let dir = TempDir::new().unwrap();
     let store = SegmentedStore::open(
-        StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::BruteForceFlat),
+        StoreConfig::new(dir.path()),
     )
     .unwrap();
     let cfg = CoreConfig {
@@ -1318,7 +1293,7 @@ fn e2e_working_memory_persists_across_segmented_store_snapshot_and_reopen() {
 
     let dir = TempDir::new().unwrap();
     let store_cfg =
-        StoreConfig::new(dir.path()).with_vector_backend(VectorBackendConfig::BruteForceFlat);
+        StoreConfig::new(dir.path());
     let store = SegmentedStore::open(store_cfg.clone()).unwrap();
     let core_cfg = CoreConfig {
         sleep_min_episodes: 2,

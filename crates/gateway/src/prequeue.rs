@@ -15,8 +15,7 @@ use monoharness_protocol::{
 use monoharness_reason::{
     EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_VER, EmbedError, EmbedInput, Embedder,
     EmbeddingGemma2Backend, EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder,
-    NoneEmbedder, OpenAiEmbedConfig, OpenAiEmbedder, ProviderSecrets, TaskPrefix,
-    default_mime_for_modality,
+    OpenAiEmbedConfig, OpenAiEmbedder, ProviderSecrets, TaskPrefix, default_mime_for_modality,
 };
 
 use crate::attachments::AttachmentStore;
@@ -75,7 +74,6 @@ pub fn build_embedder_from_config(
     secrets: &ProviderSecrets,
 ) -> Result<Arc<dyn Embedder>, EmbedInitError> {
     match e.backend {
-        EmbedBackendKind::None => Ok(Arc::new(NoneEmbedder)),
         EmbedBackendKind::Hash => Ok(Arc::new(HashEmbedder::with_model_ver(
             &e.model_ver,
             e.dim_d,
@@ -174,10 +172,7 @@ pub async fn build_embedder_from_config_async(
     embed: &EmbedConfig,
     secrets: &ProviderSecrets,
 ) -> Result<Arc<dyn Embedder>, EmbedInitError> {
-    if matches!(
-        embed.backend,
-        EmbedBackendKind::None | EmbedBackendKind::Hash
-    ) {
+    if matches!(embed.backend, EmbedBackendKind::Hash) {
         return build_embedder_from_config(embed, secrets);
     }
     let cfg = embed.clone();

@@ -9,3 +9,4 @@ mod memory_comparison;
 mod prior_cli;
 mod property_suites;
 mod security_and_ablation;
+mod test_embedders;

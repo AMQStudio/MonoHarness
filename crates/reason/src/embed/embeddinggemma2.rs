@@ -1,4 +1,4 @@
-//! Unified `EmbeddingGemma 2` (`256d` MRL, `8K` ctx) and `EmbeddingGemma-300M` ablation embedders.
+//! Unified `EmbeddingGemma 2` (`256d` MRL, `8K` ctx) embedder.
 //!
 //! Supported execution paths in this build:
 //! - Local or external HTTP sidecar (`SidecarHttp`, validates `model_path` when provided)
@@ -33,21 +33,13 @@ pub const EMBEDDING_GEMMA_2_DIM: u32 = 256;
 /// Maximum context window in tokens for `EmbeddingGemma 2` (`8K`).
 pub const EMBEDDING_GEMMA_2_CTX_TOKENS: usize = 8192;
 
-/// Canonical model version tag for `EmbeddingGemma-300M` ablation baseline.
-pub const EMBEDDING_GEMMA_300M_VER: &str = "egemma-300m";
-/// Default output dimensionality for `EmbeddingGemma-300M`.
-pub const EMBEDDING_GEMMA_300M_DEFAULT_DIM: u32 = 768;
-/// Maximum context window in tokens for `EmbeddingGemma-300M`.
-pub const EMBEDDING_GEMMA_300M_CTX_TOKENS: usize = 2048;
-
 const GEMMA2_MODALITIES: [EmbedModality; 3] = [
     EmbedModality::Text,
     EmbedModality::Image,
     EmbedModality::AudioVoice,
 ];
-const GEMMA300M_MODALITIES: [EmbedModality; 1] = [EmbedModality::Text];
 
-/// Backend transport for `EmbeddingGemma 2` and `EmbeddingGemma-300M`.
+/// Backend transport for `EmbeddingGemma 2`.
 #[derive(Clone)]
 pub enum EmbeddingGemma2Backend {
     /// Local or external HTTP sidecar (e.g. local Python/LiteRT/ONNX server); validates
@@ -176,81 +168,6 @@ impl EmbeddingGemma2Config {
             embed_model_ver: EMBEDDING_GEMMA_2_VER.to_owned(),
             dim_d: EMBEDDING_GEMMA_2_DIM,
             max_context_tokens: EMBEDDING_GEMMA_2_CTX_TOKENS,
-            backend: EmbeddingGemma2Backend::RemoteOpenAi {
-                endpoint_url: endpoint_url.into(),
-                model: model.into(),
-                api_key,
-                timeout_ms,
-            },
-        }
-    }
-}
-
-/// Configuration for the `EmbeddingGemma-300M` Lab ablation embedder.
-#[derive(Debug, Clone)]
-pub struct EmbeddingGemma300mConfig {
-    pub embed_model_ver: String,
-    pub dim_d: u32,
-    pub max_context_tokens: usize,
-    pub backend: EmbeddingGemma2Backend,
-}
-
-impl EmbeddingGemma300mConfig {
-    /// Builds a local HTTP sidecar config for `EmbeddingGemma-300M`.
-    #[must_use]
-    pub fn local_http(
-        endpoint_url: impl Into<String>,
-        model_path: Option<PathBuf>,
-        dim_d: u32,
-        timeout_ms: u64,
-    ) -> Self {
-        Self {
-            embed_model_ver: EMBEDDING_GEMMA_300M_VER.to_owned(),
-            dim_d: dim_d.max(1),
-            max_context_tokens: EMBEDDING_GEMMA_300M_CTX_TOKENS,
-            backend: EmbeddingGemma2Backend::SidecarHttp {
-                endpoint_url: endpoint_url.into(),
-                model_path,
-                timeout_ms,
-            },
-        }
-    }
-
-    /// Builds a local stdio sidecar config for `EmbeddingGemma-300M`.
-    #[must_use]
-    pub fn local_stdio(
-        program: impl Into<String>,
-        args: Vec<String>,
-        model_path: Option<PathBuf>,
-        dim_d: u32,
-        timeout_ms: u64,
-    ) -> Self {
-        Self {
-            embed_model_ver: EMBEDDING_GEMMA_300M_VER.to_owned(),
-            dim_d: dim_d.max(1),
-            max_context_tokens: EMBEDDING_GEMMA_300M_CTX_TOKENS,
-            backend: EmbeddingGemma2Backend::SidecarStdio {
-                program: program.into(),
-                args,
-                model_path,
-                timeout_ms,
-            },
-        }
-    }
-
-    /// Builds a remote OpenAI-compatible config for `EmbeddingGemma-300M`.
-    #[must_use]
-    pub fn remote_openai(
-        endpoint_url: impl Into<String>,
-        model: impl Into<String>,
-        api_key: Option<SecretString>,
-        dim_d: u32,
-        timeout_ms: u64,
-    ) -> Self {
-        Self {
-            embed_model_ver: EMBEDDING_GEMMA_300M_VER.to_owned(),
-            dim_d: dim_d.max(1),
-            max_context_tokens: EMBEDDING_GEMMA_300M_CTX_TOKENS,
             backend: EmbeddingGemma2Backend::RemoteOpenAi {
                 endpoint_url: endpoint_url.into(),
                 model: model.into(),
@@ -404,77 +321,6 @@ impl Embedder for EmbeddingGemma2Embedder {
             &self.runtime,
             input,
             true,
-        )
-        .map(Some)
-    }
-}
-
-/// `EmbeddingGemma-300M` ablation baseline embedder (text-only v1 space).
-#[derive(Debug)]
-pub struct EmbeddingGemma300mEmbedder {
-    embed_model_ver: String,
-    dim_d: u32,
-    max_context_tokens: usize,
-    runtime: RuntimeHandle,
-}
-
-impl EmbeddingGemma300mEmbedder {
-    /// Initializes an `EmbeddingGemma-300M` embedder, validating `model_path` at startup for local backends.
-    pub fn new(config: EmbeddingGemma300mConfig) -> Result<Self, EmbedError> {
-        let runtime = build_runtime(
-            "embeddinggemma-300m",
-            &config.embed_model_ver,
-            config.dim_d,
-            config.max_context_tokens,
-            config.backend,
-        )?;
-        Ok(Self {
-            embed_model_ver: config.embed_model_ver,
-            dim_d: config.dim_d,
-            max_context_tokens: config.max_context_tokens,
-            runtime,
-        })
-    }
-}
-
-impl Embedder for EmbeddingGemma300mEmbedder {
-    fn backend_name(&self) -> &str {
-        "embeddinggemma-300m"
-    }
-
-    fn model_ver(&self) -> Option<&str> {
-        Some(&self.embed_model_ver)
-    }
-
-    fn dim_d(&self) -> Option<u32> {
-        Some(self.dim_d)
-    }
-
-    fn max_context_tokens(&self) -> Option<usize> {
-        Some(self.max_context_tokens)
-    }
-
-    fn supported_modalities(&self) -> &'static [EmbedModality] {
-        &GEMMA300M_MODALITIES
-    }
-
-    fn tag_for(&self, task: TaskPrefix) -> Option<EmbeddingTag> {
-        Some(EmbeddingTag {
-            embed_model_ver: self.embed_model_ver.clone(),
-            dim_d: self.dim_d,
-            prompt_regime_id: task.regime_id().to_owned(),
-        })
-    }
-
-    fn embed(&self, input: &EmbedInput<'_>) -> Result<Option<TaggedEmbedding>, EmbedError> {
-        execute_gemma_embed(
-            self.backend_name(),
-            &self.embed_model_ver,
-            self.dim_d,
-            self.max_context_tokens,
-            &self.runtime,
-            input,
-            false,
         )
         .map(Some)
     }

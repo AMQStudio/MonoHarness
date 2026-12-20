@@ -1314,7 +1314,7 @@ mod tests {
             "version = 1\n",
             "[soul]\nseed = 42\n",
             "[runtime]\naction_timeout_ms = 45000\n",
-            "[embed]\nbackend = \"none\"\n",
+            "[embed]\nbackend = \"openai_compatible\"\n",
             "[identity]\nlink_challenge_ttl_s = 300\n",
         ));
         assert_eq!(

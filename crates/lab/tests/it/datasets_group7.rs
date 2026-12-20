@@ -25,9 +25,9 @@ use monoharness_lab::datasets::{
     save_manifest_to_path,
 };
 use monoharness_lab::pareto::ScorecardStatus;
+use crate::test_embedders::{NoneEmbedder, ScriptedEmbedder};
 use monoharness_lab::reason_seam::embed::{
-    EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, NoneEmbedder, ScriptedEmbedder,
-    TaskPrefix,
+    EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder, TaskPrefix,
 };
 use monoharness_lab::reason_seam::model::{ModelProvider, ScriptedModelProvider, ScriptedReply};
 use monoharness_lab::{run_benchmark_suite_with_options, sha256_hex};

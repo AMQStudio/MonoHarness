@@ -1,8 +1,11 @@
+[workspace]
+resolver = "3"
+
 [package]
 name = "monoharness-lab"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
 
 [[bin]]
 name = "monoharness-lab"
@@ -11,19 +14,19 @@ path = "src/main.rs"
 [dependencies]
 csv = "1.4.0"
 flate2 = "1.1.11"
-monoharness-core = { workspace = true }
-monoharness-protocol = { workspace = true }
-monoharness-reason = { workspace = true }
-monoharness-store = { workspace = true }
+monoharness-core = { path = "../core" }
+monoharness-protocol = { path = "../protocol" }
+monoharness-reason = { path = "../reason" }
+monoharness-store = { path = "../store" }
 monoharness-valve = { path = "../valve" }
 parquet = "60.1.0"
-postcard = { workspace = true }
+postcard = { version = "1.1", features = ["use-std"] }
 reqwest = { version = "0.13", features = ["blocking", "json"] }
-serde = { workspace = true }
-serde_json = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha2 = "0.11"
 tar = "0.4.46"
-tempfile = { workspace = true }
+tempfile = "3.27"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros"] }
 toml = "0.9"
 zip = "9.6.1"
@@ -31,8 +34,8 @@ zip = "9.6.1"
 [dev-dependencies]
 criterion = "0.8.2"
 jsonschema = "0.61"
-proptest = { workspace = true }
-rusqlite = { workspace = true }
+proptest = "1.12"
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 [[bench]]
 name = "r40_scale"
@@ -42,5 +45,10 @@ harness = false
 name = "runtime_microbench"
 harness = false
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"

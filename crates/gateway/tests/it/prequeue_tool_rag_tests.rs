@@ -19,9 +19,9 @@ use monoharness_protocol::{
     Waist2Response,
 };
 use monoharness_reason::{
-    EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER, EmbedError, EmbedInput, Embedder,
+    EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER, EmbedError, EmbedInput, EmbedModality, Embedder,
     EmbeddingGemma2Backend, EmbeddingGemma2Config, EmbeddingGemma2Embedder, HashEmbedder,
-    NoneEmbedder, ProviderSecrets, ScriptedEmbedder, ScriptedModelProvider,
+    ProviderSecrets, ScriptedModelProvider, TaskPrefix,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -566,13 +566,43 @@ fn tool_rag_scales_50_100_200_and_bm25_fallback_is_deterministic() {
     );
 
     // 2. Embedder outage -> deterministic lexical BM25 fallback with diagnostic recorded.
-    let mut failing = ScriptedEmbedder::new(EMBEDDING_GEMMA_2_VER, EMBEDDING_GEMMA_2_DIM);
-    failing.set_fallback(Err(EmbedError::Timeout {
-        timeout_ms: 100,
-        detail: "sidecar unreachable".to_owned(),
-    }));
+    struct FailingEmbedder;
+    impl Embedder for FailingEmbedder {
+        fn backend_name(&self) -> &str {
+            "failing-test"
+        }
+        fn model_ver(&self) -> Option<&str> {
+            Some(EMBEDDING_GEMMA_2_VER)
+        }
+        fn dim_d(&self) -> Option<u32> {
+            Some(EMBEDDING_GEMMA_2_DIM)
+        }
+        fn max_context_tokens(&self) -> Option<usize> {
+            None
+        }
+        fn supported_modalities(&self) -> &'static [EmbedModality] {
+            &[EmbedModality::Text]
+        }
+        fn tag_for(&self, task: TaskPrefix) -> Option<monoharness_protocol::EmbeddingTag> {
+            Some(monoharness_protocol::EmbeddingTag {
+                embed_model_ver: EMBEDDING_GEMMA_2_VER.to_owned(),
+                dim_d: EMBEDDING_GEMMA_2_DIM,
+                prompt_regime_id: task.regime_id().to_owned(),
+            })
+        }
+        fn embed(
+            &self,
+            _input: &EmbedInput<'_>,
+        ) -> Result<Option<monoharness_protocol::TaggedEmbedding>, EmbedError> {
+            Err(EmbedError::Timeout {
+                timeout_ms: 100,
+                detail: "sidecar unreachable".to_owned(),
+            })
+        }
+    }
     let diag_outage = DiagnosticSink::default();
-    let mut index_outage = ToolRagIndex::new(Arc::new(failing), diag_outage.clone(), clock.clone());
+    let mut index_outage =
+        ToolRagIndex::new(Arc::new(FailingEmbedder), diag_outage.clone(), clock.clone());
     let caps_200 = generate_capability_catalog(200);
     index_outage.index_capabilities(&BodyId::new("body-mcp"), &caps_200);
 
@@ -605,8 +635,35 @@ fn tool_rag_scales_50_100_200_and_bm25_fallback_is_deterministic() {
         "outage diagnostic must be recorded"
     );
 
-    // 3. NoneEmbedder also produces identical deterministic BM25 selection.
-    let mut index_none = ToolRagIndex::new(Arc::new(NoneEmbedder), diag, clock);
+    // 3. Disabled embedder also produces identical deterministic BM25 selection.
+    struct DisabledEmbedder;
+    impl Embedder for DisabledEmbedder {
+        fn backend_name(&self) -> &str {
+            "disabled-test"
+        }
+        fn model_ver(&self) -> Option<&str> {
+            None
+        }
+        fn dim_d(&self) -> Option<u32> {
+            None
+        }
+        fn max_context_tokens(&self) -> Option<usize> {
+            None
+        }
+        fn supported_modalities(&self) -> &'static [EmbedModality] {
+            &[]
+        }
+        fn tag_for(&self, _task: TaskPrefix) -> Option<monoharness_protocol::EmbeddingTag> {
+            None
+        }
+        fn embed(
+            &self,
+            _input: &EmbedInput<'_>,
+        ) -> Result<Option<monoharness_protocol::TaggedEmbedding>, EmbedError> {
+            Ok(None)
+        }
+    }
+    let mut index_none = ToolRagIndex::new(Arc::new(DisabledEmbedder), diag, clock);
     index_none.index_capabilities(&BodyId::new("body-mcp"), &caps_200);
     let r_none = index_none.query("pull requests github diffs", 8);
     assert!(!r_none.used_vectors);
@@ -626,9 +683,36 @@ fn tool_rag_scales_50_100_200_and_bm25_fallback_is_deterministic() {
 #[test]
 fn tool_rag_to_core_catalog_merges_multi_body_chat_speak_pins_static_core_and_excludes_approval_prompt()
  {
+    struct DisabledEmbedder;
+    impl Embedder for DisabledEmbedder {
+        fn backend_name(&self) -> &str {
+            "disabled-test"
+        }
+        fn model_ver(&self) -> Option<&str> {
+            None
+        }
+        fn dim_d(&self) -> Option<u32> {
+            None
+        }
+        fn max_context_tokens(&self) -> Option<usize> {
+            None
+        }
+        fn supported_modalities(&self) -> &'static [EmbedModality] {
+            &[]
+        }
+        fn tag_for(&self, _task: TaskPrefix) -> Option<monoharness_protocol::EmbeddingTag> {
+            None
+        }
+        fn embed(
+            &self,
+            _input: &EmbedInput<'_>,
+        ) -> Result<Option<monoharness_protocol::TaggedEmbedding>, EmbedError> {
+            Ok(None)
+        }
+    }
     let diag = DiagnosticSink::new(&ProviderSecrets::default());
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000)));
-    let mut index = ToolRagIndex::new(Arc::new(NoneEmbedder), diag, clock);
+    let mut index = ToolRagIndex::new(Arc::new(DisabledEmbedder), diag, clock);
 
     let mk = |id: &str, place: &str, comm: bool| CapabilityDescriptor {
         id: CapabilityId::new(id),

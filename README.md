@@ -216,7 +216,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 | Directory | Role |
 |---|---|
-| `crates/{protocol,core,store,reason,valve,gateway}` | Core runtime, SQLite/FTS5/HNSW store, model providers & `EmbeddingGemma 2`, Cedar Valve, Gateway |
+| `crates/{protocol,core,store,reason,valve,gateway}` | Core runtime, SQLite/FTS5/vector store, model providers & `EmbeddingGemma 2`, Cedar Valve, Gateway |
 | `crates/{tui,cli}` | Interactive Ratatui TUI and `mono` / `monoharness` CLI |
 | `crates/{conformance,lab}` | Black-box conformance test suite and offline/live evaluation harness |
 | `examples/cleanroom-body` | Minimal standalone Waist-2 external adapter proof |
