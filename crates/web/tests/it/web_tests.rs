@@ -3,7 +3,7 @@
 //! approvals/delegations/config, and the embedded SPA shell. Runs fully
 //! offline against a fake local provider (no paid model calls).
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::Arc;

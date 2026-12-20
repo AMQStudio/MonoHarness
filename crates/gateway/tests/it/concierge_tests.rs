@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use monoharness_core::{EventDetail, EventKind, EventRecord, Input, LogSeq};
+use monoharness_core::{EventDetail, EventKind, EventRecord, Input, LogSeq, ModelPurpose};
 use monoharness_gateway::{
     BodyTransportConfig, CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_INTERACTION_REQUEST,
     CAP_PEOPLE_MANAGE, CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE,
@@ -49,8 +49,19 @@ fn test_dir(prefix: &str) -> TempDir {
 /// Trigger-matched scripted model provider that fires each programmed action ONCE for its
 /// matching user percept (ignoring follow-up Receipt wakes) and captures every `ModelRequest`.
 struct QueueScriptedProvider {
-    rules: StdMutex<Vec<(String, String, bool)>>,
+    rules: StdMutex<Vec<ScriptedRule>>,
     captured: Arc<StdMutex<Vec<ModelRequest>>>,
+}
+
+struct ScriptedRule {
+    marker: String,
+    reply: String,
+    fired: bool,
+    /// When false, match only the `[TRIGGER]` block (ignores recalled memories in
+    /// follow-up Receipt and Monitor wakes). When true, match the full Reason prompt
+    /// (excluding background `system:night_sleep_fallback` wakes) so multi-step tests
+    /// can chain acts across follow-up Receipt wakes.
+    match_full_prompt: bool,
 }
 
 impl QueueScriptedProvider {
@@ -68,6 +79,43 @@ impl QueueScriptedProvider {
         place: &str,
         people: &[&str],
         payload_json: &Value,
+    ) {
+        self.push_rule(
+            prompt_marker,
+            capability_id,
+            place,
+            people,
+            payload_json,
+            false,
+        );
+    }
+
+    fn when_turn_emit_act(
+        &self,
+        prompt_marker: &str,
+        capability_id: &str,
+        place: &str,
+        people: &[&str],
+        payload_json: &Value,
+    ) {
+        self.push_rule(
+            prompt_marker,
+            capability_id,
+            place,
+            people,
+            payload_json,
+            true,
+        );
+    }
+
+    fn push_rule(
+        &self,
+        prompt_marker: &str,
+        capability_id: &str,
+        place: &str,
+        people: &[&str],
+        payload_json: &Value,
+        match_full_prompt: bool,
     ) {
         let payload_bytes: Vec<u8> = payload_json.to_string().into_bytes();
         let reply = json!({
@@ -88,10 +136,12 @@ impl QueueScriptedProvider {
             ]
         })
         .to_string();
-        self.rules
-            .lock()
-            .expect("rules")
-            .push((prompt_marker.to_owned(), reply, false));
+        self.rules.lock().expect("rules").push(ScriptedRule {
+            marker: prompt_marker.to_owned(),
+            reply,
+            fired: false,
+            match_full_prompt,
+        });
     }
 }
 
@@ -106,16 +156,29 @@ impl ModelProvider for QueueScriptedProvider {
             .expect("captured")
             .push(request.clone());
         let prompt = flatten_prompt(request);
-        let mut rules = self.rules.lock().expect("rules");
-        let matched = rules.iter_mut().find_map(|(marker, reply, fired)| {
-            if !*fired && prompt.contains(marker.as_str()) {
-                *fired = true;
-                Some(reply.clone())
-            } else {
-                None
-            }
-        });
-        drop(rules);
+        let matched = if request.purpose == ModelPurpose::Reason {
+            let trigger = trigger_section(&prompt);
+            let is_monitor_wake = trigger.contains("system:night_sleep_fallback");
+            let mut rules = self.rules.lock().expect("rules");
+            rules.iter_mut().find_map(|rule| {
+                if rule.fired {
+                    return None;
+                }
+                let hit = if rule.match_full_prompt {
+                    !is_monitor_wake && prompt.contains(rule.marker.as_str())
+                } else {
+                    trigger.contains(rule.marker.as_str())
+                };
+                if hit {
+                    rule.fired = true;
+                    Some(rule.reply.clone())
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
         let text = matched.unwrap_or_else(|| {
             r#"{"protocol_version":{"major":1,"minor":0},"acts":[]}"#.to_owned()
         });
@@ -154,6 +217,19 @@ fn flatten_prompt(req: &ModelRequest) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Returns only the `[TRIGGER]...[/TRIGGER]` block so scripted rules fire solely for
+/// the wake's own trigger event and never match recalled memories in background/monitor wakes.
+fn trigger_section(prompt: &str) -> &str {
+    let Some(start) = prompt.rfind("[TRIGGER]\n") else {
+        return "";
+    };
+    let rest = &prompt[start + "[TRIGGER]\n".len()..];
+    match rest.find("[/TRIGGER]") {
+        Some(end) => &rest[..end],
+        None => rest,
+    }
 }
 
 fn build_rbac_with_guest_and_admin(
@@ -1340,6 +1416,9 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
             .await
             .expect("deny tainted approval");
     }
+    // The denial settles with its own receipt; wait for it so step 4 counts
+    // only its own receipts.
+    let _ = h.wait_for_receipt_count(before_receipts + 2).await;
 
     // 4. Security-sensitive `system.config_set` (`valve.taint_blocking = false` + `valve.guest_access`) ->
     //    Held as PendingApproval -> attested `approvals_resolve` -> executes & reloads live!
@@ -2610,7 +2689,7 @@ async fn owner_creates_soul_after_inspect() {
     let h = ConciergeHarness::boot(enforcing_config(), None, Vec::new()).await;
     let marker = "Bisa buatkan bot baru ?";
     let place = CONCIERGE_PLACE_ID;
-    h.provider.when_prompt_emit_act(
+    h.provider.when_turn_emit_act(
         marker,
         CAP_SOUL_MANAGE,
         place,
@@ -2618,8 +2697,8 @@ async fn owner_creates_soul_after_inspect() {
         &json!({ "action": "list" }),
     );
     h.provider
-        .when_prompt_emit_act(marker, CAP_CONFIG_INSPECT, place, &[OWNER_ID], &json!({}));
-    h.provider.when_prompt_emit_act(
+        .when_turn_emit_act(marker, CAP_CONFIG_INSPECT, place, &[OWNER_ID], &json!({}));
+    h.provider.when_turn_emit_act(
         marker,
         CAP_SOUL_MANAGE,
         place,
@@ -2656,7 +2735,7 @@ async fn repeated_refusal_stops_turn() {
     let h = ConciergeHarness::boot(cfg, None, Vec::new()).await;
     let marker = "change soul language again and again";
     for _ in 0..3 {
-        h.provider.when_prompt_emit_act(
+        h.provider.when_turn_emit_act(
             marker,
             CAP_CONFIG_SET,
             CONCIERGE_PLACE_ID,

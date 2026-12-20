@@ -10,7 +10,7 @@
 //! Regenerate only when a behaviour change is intended: `MONO_GOLDEN_UPDATE=1 cargo test -p
 //! monoharness-web --test golden_api`.
 
-mod common;
+use crate::common;
 
 use std::fmt::Write as _;
 use std::path::Path;

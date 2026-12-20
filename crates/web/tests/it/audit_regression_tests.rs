@@ -3,7 +3,7 @@
 //! and artifact revision numbering. Offline: fake HTTP provider + scripted
 //! model provider, no paid calls.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 
@@ -1658,7 +1658,7 @@ async fn plugin_install_without_a_release_never_builds_from_source() {
     let status = tokio::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "--exact",
-            "plugin_install_without_a_release_never_builds_from_source",
+            "audit_regression_tests::plugin_install_without_a_release_never_builds_from_source",
         ])
         .env(CHILD, "1")
         .env("MONO_PLUGIN_GITHUB_API_BASE", &base)

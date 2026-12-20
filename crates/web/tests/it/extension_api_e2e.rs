@@ -4,7 +4,7 @@
 //! - Contract 5: `PartBody::PluginPart` serialization for plugin receipt `ui_parts`
 //! - Contract 6: disabling a plugin stops it, never restarts it, and returns `503 plugin_unavailable`
 
-mod common;
+use crate::common;
 
 use std::os::unix::fs::PermissionsExt;
 

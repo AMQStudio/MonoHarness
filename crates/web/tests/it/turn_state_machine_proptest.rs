@@ -1,7 +1,7 @@
 //! Integration tests for `monoharness-web` turn streaming, no-duplicate replies,
 //! and cross-soul isolation (server streams durable events; client folds them).
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

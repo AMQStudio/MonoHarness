@@ -18,7 +18,7 @@ use monoharness_valve::{canonical_json_bytes, compute_h_act};
 use serde_json::Value;
 use tempfile::TempDir;
 
-mod common;
+use crate::common;
 use common::MODEL_SECTIONS;
 fn monoharness_bin() -> &'static str {
     env!("CARGO_BIN_EXE_monoharness")

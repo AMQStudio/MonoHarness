@@ -3,7 +3,7 @@
 //! mark, auth-state native response, standalone non-regression.
 //! TEST-ONLY keys below are throwaway fixtures, never production material.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
