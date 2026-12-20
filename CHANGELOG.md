@@ -177,3 +177,7 @@ Web sign-in:
   groups, custom-provider form) and a per-provider on/off switch backed by the registry
   `enabled` key (see Breaking changes).
 - **`[web] dictation`** (default `true`): admins can hide the composer microphone (browser speech recognition, no server cost). Exposed to the web as `web.dictation` in `GET /api/config`; the mic stays visible while loading or when unknown.
+
+### Fixed
+
+- WebUI no longer silently serves the placeholder page. At runtime `monoharness web` serves built assets from `MONOHARNESS_WEB_DIR`, then a `web` directory next to the executable, then the embedded build; the build and startup print a warning when only the placeholder is embedded, and the source installers (`install.sh`, `install.ps1`) build `web/` first when Node.js is available.
