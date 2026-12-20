@@ -16,12 +16,12 @@ Konvensi verifikasi:
 
 ## 3. Discovery
 
-- [ ] 3.1 Discovery `/models` (OpenAI-compatible + `reasoning_efforts`/`capabilities` bila ada, `supported_parameters` OpenRouter) dengan cache. Verifikasi: `cargo test -p monoharness-reason discovery_reads_efforts` (fake HTTP).
-- [ ] 3.2 Normalisasi effort per keluarga (DeepSeek: none/low/high/max). Verifikasi: tes tabel.
+- [x] 3.1 Discovery `/models` (OpenAI-compatible + `reasoning_efforts`/`capabilities` bila ada, `supported_parameters` OpenRouter) dengan cache. Verifikasi: `cargo test -p monoharness-reason discovery_reads_efforts` (fake HTTP).
+- [x] 3.2 Normalisasi effort per keluarga (DeepSeek: none/low/high/max). Verifikasi: tes tabel.
 - [ ] 3.3 UI folder per provider + toggle model → alias baru + lock. Verifikasi: vitest + E2E.
-- [ ] 3.4 Composer memakai default effort config dan efforts alias. Verifikasi: vitest.
+- [x] 3.4 Composer memakai default effort config dan efforts alias. Verifikasi: vitest.
 
 ## 4. Bersih-bersih
 
-- [ ] 4.1 Hapus "Thinking depth" dari Settings → AI Model. Verifikasi: vitest + E2E.
+- [x] 4.1 Hapus "Thinking depth" dari Settings → AI Model. Verifikasi: vitest + E2E.
 - [ ] 4.2 Perbarui `openspec/changes/model-alias-provider-registry` Non-Goals, CHANGELOG rc.2, `docs/model-registry.md`, MonoDocs EN/ID.

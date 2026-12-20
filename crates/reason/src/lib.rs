@@ -29,15 +29,16 @@ pub use embed::{
 };
 pub use info_gap_clf::{InfoGapClassifier, InfoGapError, InfoGapEvaluation};
 pub use model::{
-    CallOutcome, DEFAULT_OUTPUT_LIMIT_PARAM, ExtraHeaderValue, GenAiDialect, GenAiModelConfig,
-    GenAiModelProvider, GenAiTelemetrySnapshot, GenerateContentModelConfig,
-    GenerateContentModelProvider, KeyLookup, MessagePart, MessageRole, MessagesModelConfig,
-    MessagesModelProvider, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelMessage,
-    ModelOutput, ModelProvider, ModelRequest, NO_TIME_LIMIT_MS, NativeToolDef,
-    OutputFormatFailureRecord, OutputLimitProfile, PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS,
-    ProviderFailureClass, ReasoningEffort, ResponseSchemaMode, ScriptedModelProvider,
-    ScriptedReply, ShapedReasoning, TokenUsage, UsageFieldPaths, native_tool_name,
-    native_tool_parameters, shape_reasoning, validate_extra_header_name,
+    CallOutcome, DEFAULT_DISCOVERY_TIMEOUT, DEFAULT_OUTPUT_LIMIT_PARAM, DiscoveredModel,
+    DiscoveryCache, ExtraHeaderValue, GenAiDialect, GenAiModelConfig, GenAiModelProvider,
+    GenAiTelemetrySnapshot, GenerateContentModelConfig, GenerateContentModelProvider, KeyLookup,
+    MessagePart, MessageRole, MessagesModelConfig, MessagesModelProvider, ModelCallFailure,
+    ModelCallRecord, ModelCallSuccess, ModelMessage, ModelOutput, ModelProvider, ModelRequest,
+    NO_TIME_LIMIT_MS, NativeToolDef, OutputFormatFailureRecord, OutputLimitProfile,
+    PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS, ProviderFailureClass, ReasoningEffort, ResponseSchemaMode,
+    ScriptedModelProvider, ScriptedReply, ShapedReasoning, TokenUsage, UsageFieldPaths,
+    native_tool_name, native_tool_parameters, normalize_efforts, parse_models_response,
+    shape_reasoning, validate_extra_header_name,
 };
 pub use parse::{
     DecodedRubric, FailedWake, HUMAN_PROMPT_PAYLOAD_KEY, MotivationLevel, ParseOptions,

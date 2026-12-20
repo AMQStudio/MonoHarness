@@ -827,7 +827,7 @@ async fn dispatch(owner: &GatewayOwner, method: &str, params: &Value) -> Result<
         }
         "turn.cancel" => owner.turn_cancel_soul(soul_id),
         "providers.list" => owner.providers_list(),
-        "models.list" => Ok(owner.models_list()),
+        "models.list" => Ok(owner.models_list().await),
         "secrets.set" if params.get("env").is_some() || params.get("key").is_some() => {
             let (section, name) = match params.get("env") {
                 Some(_) => ("env", param_str(params, "env")?),

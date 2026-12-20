@@ -181,8 +181,12 @@ async fn boot(base: &str, text: &str) -> Env {
 }
 
 async fn boot_with(base: &str, second: Option<&str>, text: &str) -> Env {
+    boot_registry(&registry_text(base, second), text).await
+}
+
+async fn boot_registry(registry: &str, text: &str) -> Env {
     let dir = test_dir();
-    std::fs::write(dir.path().join("models.toml"), registry_text(base, second)).unwrap();
+    std::fs::write(dir.path().join("models.toml"), registry).unwrap();
     let config_path = dir.path().join("monoharness.toml");
     std::fs::write(&config_path, text).unwrap();
     let cfg = parse_in(dir.path(), text);
@@ -440,7 +444,7 @@ async fn route_context_window_comes_from_the_registry() {
 async fn models_list_returns_aliases_and_never_upstream_ids() {
     let (base, _seen) = serve((200, CHAT_REPLY));
     let env = boot(&base, &config_text("alpha", "")).await;
-    let listed = env.owner.models_list();
+    let listed = env.owner.models_list().await;
     let rows = listed["models"].as_array().unwrap();
     let alpha = rows.iter().find(|m| m["alias"] == "alpha").expect("alpha");
     assert_eq!(alpha["display_name"], json!("Name alpha"));
@@ -920,7 +924,7 @@ async fn disabled_provider_not_routed() {
 
     // Aliases served only by the disabled provider leave the picker list;
     // the twin alias keeps its enabled route.
-    let listed = env.owner.models_list();
+    let listed = env.owner.models_list().await;
     let aliases: Vec<&str> = listed["models"]
         .as_array()
         .unwrap()
@@ -1050,7 +1054,7 @@ async fn disabling_current_provider_succeeds_and_reports_unroutable() {
         .find(|p| p["id"] == "one")
         .expect("provider one");
     assert_eq!(row["enabled"], json!(false), "{row}");
-    let listed = env.owner.models_list();
+    let listed = env.owner.models_list().await;
     let aliases: Vec<&str> = listed["models"]
         .as_array()
         .unwrap()
@@ -1168,5 +1172,92 @@ async fn custom_provider_rejects_bad_input() {
             "nothing written for {needle}"
         );
     }
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn models_list_uses_discovery_and_normalizes_efforts_per_family() {
+    const MODELS_BODY: &str = r#"{
+        "object": "list",
+        "data": [
+            {
+                "id": "deepseek-reasoner",
+                "reasoning_efforts": ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+                "capabilities": { "reasoning": true }
+            },
+            {
+                "id": "openai/o3-mini",
+                "supported_parameters": ["max_tokens", "reasoning", "tools"]
+            }
+        ]
+    }"#;
+    let (base, seen) = serve((200, MODELS_BODY));
+    let reg = format!(
+        r#"schema = 1
+
+[defaults.provider]
+nested_reasoning = false
+response_format = true
+named_tool_choice = true
+parallel_tool_calls = true
+
+[defaults.provider.retry]
+max_retries = 0
+backoff_base_ms = 1
+honor_x_should_retry = false
+honor_retry_after = false
+
+[providers.one]
+dialect = "openai_chat"
+base_url = "{base}"
+keyless = true
+
+[models.ds]
+display_name = "DeepSeek Reasoner"
+[[models.ds.routes]]
+provider = "one"
+model = "deepseek-reasoner"
+
+[models.o3]
+display_name = "OpenAI o3-mini"
+[[models.o3.routes]]
+provider = "one"
+model = "openai/o3-mini"
+"#
+    );
+    let env = boot_registry(&reg, &config_text("ds", "")).await;
+
+    let listed = env.owner.models_list().await;
+    let rows = listed["models"].as_array().unwrap();
+    let ds = rows.iter().find(|m| m["alias"] == "ds").expect("ds");
+    assert_eq!(ds["efforts"], json!(["off", "low", "high", "max"]));
+    assert_eq!(ds["supports_reasoning"], json!(true));
+
+    let o3 = rows.iter().find(|m| m["alias"] == "o3").expect("o3");
+    assert_eq!(o3["efforts"], json!(["off", "low", "medium", "high"]));
+    assert_eq!(o3["supports_reasoning"], json!(true));
+
+    let models_hits = |seen: &Seen| {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|(line, _, _)| line.starts_with("GET ") && line.contains("/models"))
+            .count()
+    };
+    assert_eq!(
+        models_hits(&seen),
+        1,
+        "discovery is cached after first call"
+    );
+
+    // Second call uses cache.
+    let _ = env.owner.models_list().await;
+    assert_eq!(models_hits(&seen), 1);
+
+    // Reload clears discovery cache; next models_list re-fetches.
+    env.owner.config_reload().await.expect("reload");
+    let _ = env.owner.models_list().await;
+    assert_eq!(models_hits(&seen), 2);
+
     env.rt.shutdown().await;
 }

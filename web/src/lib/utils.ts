@@ -48,12 +48,47 @@ function canonicalEffort(raw: string): string {
 }
 
 /**
+ * Picks `target` (canonicalized) when present in `supported`, otherwise the nearest
+ * supported level on `FULL_EFFORT_SCALE` (breaking equal-distance ties upward so e.g.
+ * `medium` maps to `high` on an `off/low/high/max` ladder).
+ */
+export function nearestSupportedEffort(
+  target: string | undefined | null,
+  supported: readonly string[],
+): string {
+  if (supported.length === 0) return target?.trim() ?? "";
+  const normalizedSupported = supported.map(canonicalEffort).filter((v) => v.length > 0);
+  if (normalizedSupported.length === 0) return target?.trim() ?? "";
+  const want = target ? canonicalEffort(target) : "";
+  if (want && normalizedSupported.includes(want)) return want;
+  const wantIdx = FULL_EFFORT_SCALE.indexOf(want);
+  if (wantIdx >= 0) {
+    let best: string | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+    let bestIdx = -1;
+    for (const s of normalizedSupported) {
+      const idx = FULL_EFFORT_SCALE.indexOf(s);
+      if (idx < 0) continue;
+      const dist = Math.abs(idx - wantIdx);
+      if (dist < bestDist || (dist === bestDist && idx > bestIdx)) {
+        best = s;
+        bestDist = dist;
+        bestIdx = idx;
+      }
+    }
+    if (best) return best;
+  }
+  return normalizedSupported.find((v) => v !== "off") ?? normalizedSupported[0];
+}
+
+/**
  * Reasoning-effort options for the selected model:
  * - `[]` when the model reports `supports_reasoning === false`
- * - ONLY the model's canonicalized `efforts` when provided
+ * - ONLY the model's canonicalized `efforts` when provided (never adding unsupported levels)
  * - `["low", "medium", "high"]` when `supports_reasoning === true` without `efforts`
  * - full scale otherwise when model metadata is unknown.
- * For reasoning-capable/unknown models, an unlisted stored `current` value is preserved first.
+ * When `efforts` is absent on a reasoning-capable/unknown model, an unlisted stored `current`
+ * value is preserved first.
  */
 export function effortOptionsForModel(
   model: { supports_reasoning?: boolean; efforts?: string[] } | null | undefined,
@@ -62,13 +97,14 @@ export function effortOptionsForModel(
   if (model?.supports_reasoning === false) {
     return [];
   }
-  let options: string[];
   const advertised = (model?.efforts ?? [])
     .map(canonicalEffort)
     .filter((v) => v.length > 0);
   if (advertised.length > 0) {
-    options = [...new Set(advertised)];
-  } else if (model?.supports_reasoning === true) {
+    return [...new Set(advertised)];
+  }
+  let options: string[];
+  if (model?.supports_reasoning === true) {
     options = [...LEGACY_EFFORT_SCALE];
   } else {
     options = [...FULL_EFFORT_SCALE];

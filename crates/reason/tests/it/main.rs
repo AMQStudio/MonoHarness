@@ -1,3 +1,4 @@
+mod discovery_tests;
 mod fake_http;
 mod genai_provider_tests;
 mod provider_catalog_tests;

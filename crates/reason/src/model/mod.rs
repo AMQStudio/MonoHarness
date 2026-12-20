@@ -15,6 +15,7 @@ use crate::parse::{
 };
 
 pub mod common;
+pub mod discovery;
 pub mod genai_adapter;
 pub mod generate_content;
 pub mod messages;
@@ -29,12 +30,15 @@ pub use common::{
     PRODUCT_DEFAULT_MAX_OUTPUT_TOKENS, ReasoningEffort, UsageFieldPaths,
     validate_extra_header_name,
 };
+pub use discovery::{
+    DEFAULT_DISCOVERY_TIMEOUT, DiscoveredModel, DiscoveryCache, parse_models_response,
+};
 pub use genai_adapter::{
     GenAiDialect, GenAiModelConfig, GenAiModelProvider, GenAiTelemetrySnapshot, KeyLookup,
 };
 pub use generate_content::{GenerateContentModelConfig, GenerateContentModelProvider};
 pub use messages::{MessagesModelConfig, MessagesModelProvider};
-pub use reasoning_params::{ShapedReasoning, shape_reasoning};
+pub use reasoning_params::{ShapedReasoning, normalize_efforts, shape_reasoning};
 pub use registry::Dialect;
 pub use scripted::{ScriptedModelProvider, ScriptedReply};
 
