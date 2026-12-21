@@ -82,7 +82,7 @@ export function PluginMessagePartCard({
   const blobHandle =
     typeof obj.blob_handle === "string" && obj.blob_handle.trim() ? obj.blob_handle.trim() : undefined;
   const blobUrl = blobHandle
-    ? `/api/plugins/${encodeURIComponent(pluginId)}/blob/${encodeURIComponent(blobHandle)}`
+    ? prefixApiUrl(`/api/plugins/${encodeURIComponent(pluginId)}/blob/${encodeURIComponent(blobHandle)}`)
     : undefined;
   return (
     <div
@@ -280,7 +280,7 @@ export function PluginWebviewHost({
       title={contribution.title}
       sandbox="allow-scripts"
       referrerPolicy="no-referrer"
-      src={`/api/plugins/${encodeURIComponent(pluginId)}/ui/${entry}`}
+      src={prefixApiUrl(`/api/plugins/${encodeURIComponent(pluginId)}/ui/${entry}`)}
       className="h-full w-full border-0 bg-paper"
       onLoad={() => { postTheme(); postContext(); }}
     />

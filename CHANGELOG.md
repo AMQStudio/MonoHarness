@@ -11,6 +11,11 @@
 - **Breaking:** `@monoharness/kit` no longer exports `./kit/ArtifactSplitPane` (the component moved
   to the workspace plugin). `scripts/check-architecture.py` now fails when a `kit/` shim import or
   package export points to a missing file.
+- `@monoharness/kit` exports `./kit/PluginSurfaces`: the plugin chat panel host and the `mono:preview`
+  file preview in one component, so every app shell (local WebUI, MonoSaaS) renders the same
+  plugin UI surfaces.
+- Plugin iframe and blob URLs go through `prefixApiUrl`, so plugin panels, message parts and
+  downloads work behind a hosted API base path (MonoSaaS `/api/harness`).
 
 ### Provider presets, discovery & output limits (`provider-presets-and-discovery`, `model-call-guardrails`)
 
