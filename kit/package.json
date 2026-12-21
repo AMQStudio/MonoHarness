@@ -30,10 +30,6 @@
       "types": "./kit/PluginsDirectoryPage.tsx",
       "default": "./kit/PluginsDirectoryPage.tsx"
     },
-    "./kit/ArtifactSplitPane": {
-      "types": "./kit/ArtifactSplitPane.tsx",
-      "default": "./kit/ArtifactSplitPane.tsx"
-    },
     "./kit/Drawers": {
       "types": "./kit/Drawers.tsx",
       "default": "./kit/Drawers.tsx"
