@@ -99,5 +99,31 @@ class TestPluginNeutrality(unittest.TestCase):
             self.assertIn("telegram", errors[1])
 
 
+class TestKitShims(unittest.TestCase):
+    def _make_tree(self, tmp: Path, rel_files: dict[str, str]) -> None:
+        for rel, content in rel_files.items():
+            path = tmp / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+
+    def test_rejects_shim_and_export_whose_source_is_gone(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._make_tree(
+                root,
+                {
+                    "web/src/kit/Brand.tsx": "export const Brand = 1;\n",
+                    "kit/kit/Brand.tsx": 'export * from "../../web/src/kit/Brand";\n',
+                    "kit/kit/Gone.tsx": 'export * from "../../web/src/kit/Gone";\n',
+                    "kit/package.json": '{"exports": {"./kit/Brand": {"default": "./kit/Brand.tsx"}, "./kit/Old": "./kit/Old.tsx"}}\n',
+                },
+            )
+            errors: list[str] = []
+            check_arch.check_kit_shims(errors, root)
+            self.assertEqual(len(errors), 2)
+            self.assertIn("kit/kit/Gone.tsx", errors[0])
+            self.assertIn("./kit/Old", errors[1])
+
+
 if __name__ == "__main__":
     unittest.main()

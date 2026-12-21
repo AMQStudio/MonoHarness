@@ -8,6 +8,9 @@
   each crate and `web/src` against `git merge-base HEAD origin/main` (falling back to `main`, then
   no delta). Removed `ci/line-budget.json` and `--update-baseline`; offline eval gates (privacy,
   recall, speak/silent, cost) remain blocking.
+- **Breaking:** `@monoharness/kit` no longer exports `./kit/ArtifactSplitPane` (the component moved
+  to the workspace plugin). `scripts/check-architecture.py` now fails when a `kit/` shim import or
+  package export points to a missing file.
 
 ### Provider presets, discovery & output limits (`provider-presets-and-discovery`, `model-call-guardrails`)
 

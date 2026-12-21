@@ -318,6 +318,32 @@ def check_plugin_neutrality(errors: list[str], root: Path = ROOT) -> None:
                             )
 
 
+KIT_RELATIVE_IMPORT_RE = re.compile(r'from "(\.[^"]*)"')
+KIT_SOURCE_SUFFIXES = (".ts", ".tsx", "/index.ts", "/index.tsx")
+
+
+def check_kit_shims(errors: list[str], root: Path = ROOT) -> None:
+    """Every `kit/` shim import and `kit/package.json` export must resolve to a file."""
+    kit = root / "kit"
+    if not kit.is_dir():
+        return
+    for path in sorted(kit.rglob("*.ts*")):
+        if "node_modules" in path.parts:
+            continue
+        for spec in KIT_RELATIVE_IMPORT_RE.findall(path.read_text(encoding="utf-8")):
+            target = (path.parent / spec).resolve()
+            if not any(Path(f"{target}{suffix}").is_file() for suffix in KIT_SOURCE_SUFFIXES):
+                errors.append(f"{path.relative_to(root)}: import '{spec}' does not resolve")
+    package = kit / "package.json"
+    if package.is_file():
+        exports = json.loads(package.read_text(encoding="utf-8")).get("exports", {})
+        for name, entry in exports.items():
+            targets = entry.values() if isinstance(entry, dict) else [entry]
+            for target in targets:
+                if isinstance(target, str) and not (kit / target).is_file():
+                    errors.append(f"kit/package.json: export '{name}' points to missing {target}")
+
+
 def main() -> int:
     errors: list[str] = []
     check_dependency_dag(errors)
@@ -326,6 +352,7 @@ def main() -> int:
     check_orphan_modules(errors)
     check_docs_and_hygiene(errors)
     check_plugin_neutrality(errors)
+    check_kit_shims(errors)
 
     if errors:
         print("Architecture & Hygiene Guard FAILED:", file=sys.stderr)
@@ -340,6 +367,7 @@ def main() -> int:
     print("  - Orphan Rust module check verified across all 10 crates")
     print(f"  - Docs relative links & git hygiene verified across {len(DOC_FILES_TO_CHECK)} docs")
     print("  - Plugin neutrality verified across runtime crates and web/src")
+    print("  - kit shims and package exports resolve")
     return 0
 
 
