@@ -46,6 +46,10 @@
       "types": "./kit/PluginWebviewHost.tsx",
       "default": "./kit/PluginWebviewHost.tsx"
     },
+    "./kit/PluginSurfaces": {
+      "types": "./kit/PluginSurfaces.tsx",
+      "default": "./kit/PluginSurfaces.tsx"
+    },
     "./store": {
       "types": "./store.ts",
       "default": "./store.ts"
