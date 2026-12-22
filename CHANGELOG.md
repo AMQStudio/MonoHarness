@@ -16,6 +16,9 @@
   plugin UI surfaces.
 - Plugin iframe and blob URLs go through `prefixApiUrl`, so plugin panels, message parts and
   downloads work behind a hosted API base path (MonoSaaS `/api/harness`).
+- **Breaking:** `mono:preview` takes a blob `handle` instead of a `streamUrl`. The host builds
+  `/api/plugins/{id}/blob/{handle}` itself, so a plugin can only preview its own blobs and previews
+  work behind a hosted base path.
 
 ### Provider presets, discovery & output limits (`provider-presets-and-discovery`, `model-call-guardrails`)
 
