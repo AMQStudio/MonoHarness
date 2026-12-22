@@ -44,6 +44,8 @@ use crate::privacy::build_visible_scope;
 use crate::recall::{ImportanceInputs, MemoryBasis, MemoryEntry};
 use crate::working_memory::WorkingMemoryState;
 
+/// Actor id of the soul when the host names none.
+const DEFAULT_SOUL_ACTOR_ID: &str = "soul";
 const MAX_PLACE_HISTORY_ENTRIES: usize = 64;
 const MAX_TALK_TURNS_PER_PLACE: usize = 512;
 pub(crate) const DEFAULT_DEG_ALLOC_THRESHOLD: f64 = 0.50;
@@ -253,7 +255,7 @@ impl CoreState {
             pending_approvals: BTreeMap::new(),
             terminal_receipts: BTreeMap::new(),
             unconsumed_inputs: BTreeMap::new(),
-            soul_actor_id: ActorId::new("soul"),
+            soul_actor_id: ActorId::new(DEFAULT_SOUL_ACTOR_ID),
             soul_timezone: "UTC".to_owned(),
             local_cron_mapper: None,
             place_presence: BTreeMap::new(),
@@ -578,6 +580,17 @@ impl CoreState {
                 .actor_facts
                 .get(actor)
                 .is_some_and(|entry| entry.automated_peer)
+    }
+
+    /// Id for the next action. Every soul numbers its own actions, while bodies, plugins and
+    /// the gateway see the actions of all souls, so the id names the soul: `act-7` for the
+    /// default soul, `act-{soul}-7` for any other.
+    pub(crate) fn next_action_id(&self) -> ActionId {
+        let seq = self.next_action_seq.max(1);
+        match self.soul_actor_id.as_str() {
+            DEFAULT_SOUL_ACTOR_ID => ActionId::new(format!("act-{seq}")),
+            soul => ActionId::new(format!("act-{soul}-{seq}")),
+        }
     }
 
     /// Returns `true` when `actor` is an `automated_peer` and the place has already seen
@@ -1083,8 +1096,23 @@ mod wave_c_track1_tests {
 
     #[test]
     fn a_core_refusal_without_an_action_event_consumes_its_action_id() {
-        let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("open");
-        let refused = EventRecord::new_root(
+        for (soul, first, second) in [
+            ("soul", "act-1", "act-2"),
+            ("bot-2", "act-bot-2-1", "act-bot-2-2"),
+        ] {
+            let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("open");
+            core.set_soul_actor_id(ActorId::new(soul));
+            let action_id = core.state().next_action_id();
+            assert_eq!(action_id.as_str(), first);
+            core.state_mut().apply_event(&refused_receipt(action_id));
+            // The next action must not be allocated the same id again: its receipt would be
+            // a duplicate of the refusal above.
+            assert_eq!(core.state().next_action_id().as_str(), second);
+        }
+    }
+
+    fn refused_receipt(action_id: ActionId) -> EventRecord {
+        EventRecord::new_root(
             EventKind::Receipt,
             Time::from_millis(1_000),
             ActorId::new("core"),
@@ -1096,7 +1124,7 @@ mod wave_c_track1_tests {
             OpaquePayload::default(),
             Vec::new(),
             Some(EventDetail::Receipt {
-                action_id: ActionId::new("act-1"),
+                action_id,
                 capability_id: CapabilityId::new("chat.speak"),
                 outcome: ReceiptOutcome::Refused,
                 reason_code: None,
@@ -1106,10 +1134,6 @@ mod wave_c_track1_tests {
                 delivered_units: None,
                 h_act: None,
             }),
-        );
-        core.state_mut().apply_event(&refused);
-        // The next action must not be allocated `act-1` again: its receipt would be a
-        // duplicate of the refusal above.
-        assert_eq!(core.state().next_action_seq, 2);
+        )
     }
 }

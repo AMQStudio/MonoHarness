@@ -16,8 +16,9 @@ use monoharness_web::AppState;
 use serde_json::{Value, json};
 
 use common::{
-    Env, boot_from_toml, boot_on_dir, call_with_headers as call, json_req, keyed_config,
-    ollama_config, register_fake_workspace_body as common_register_fake_workspace_body,
+    Env, boot_from_toml, boot_on_dir, call_with_headers as call, finish_boot, json_req,
+    keyed_config, ollama_config,
+    register_fake_workspace_body as common_register_fake_workspace_body,
     serve_fake as common_serve_fake, terminal_status,
 };
 
@@ -269,6 +270,66 @@ async fn souls_sessions_chat_and_messages_roundtrip() {
     let (status, _, body) = call(&env.app, r).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     drop(env.rt);
+}
+
+/// Boots with the runtime's data directory set, so created souls get their own store.
+async fn boot_with_soul_stores() -> Env {
+    let dir = tempfile::Builder::new()
+        .prefix("web-test-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir under target");
+    let text = ollama_config(&serve_fake(), "");
+    let mut cfg: GatewayConfig =
+        parse_config_str(&text, Path::new("monoharness.toml"), Path::new(".")).expect("config");
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    finish_boot(cfg, dir, None).await
+}
+
+/// Runs one chat turn at `place` to `completed`. The bound is far below the 120 s reply timeout,
+/// so a turn whose delivery receipt got lost fails here.
+async fn complete_chat_turn(env: &Env, place: &str) {
+    let r = json_req(
+        "POST",
+        &format!("/api/sessions/{place}/chat"),
+        &json!({ "text": "say hello" }),
+        env,
+        true,
+    );
+    let (status, _, body) =
+        tokio::time::timeout(std::time::Duration::from_secs(20), call(&env.app, r))
+            .await
+            .unwrap_or_else(|_| panic!("chat turn at {place} never ended"));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        terminal_status(&body).as_deref(),
+        Some("completed"),
+        "{place}: {body}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn chat_turns_of_two_souls_complete_in_either_order_and_concurrently() {
+    for order in [["web:soul", "web:bot-2"], ["web:bot-2", "web:soul"]] {
+        let env = boot_with_soul_stores().await;
+        let r = json_req(
+            "POST",
+            "/api/souls",
+            &json!({ "soul_id": "bot-2", "display_name": "Second" }),
+            &env,
+            true,
+        );
+        let (status, _, body) = call(&env.app, r).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+
+        for place in order {
+            complete_chat_turn(&env, place).await;
+        }
+        tokio::join!(
+            complete_chat_turn(&env, order[0]),
+            complete_chat_turn(&env, order[1])
+        );
+        drop(env.rt);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
