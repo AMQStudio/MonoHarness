@@ -77,6 +77,7 @@ impl CoreState {
                 && let Some(n) = action_id
                     .as_str()
                     .strip_prefix("act-")
+                    .and_then(|rest| rest.rsplit('-').next())
                     .and_then(|n| n.parse::<u64>().ok())
             {
                 self.next_action_seq = self.next_action_seq.max(n.saturating_add(1));

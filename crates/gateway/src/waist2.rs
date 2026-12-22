@@ -125,16 +125,11 @@ pub enum SettlementOutcome {
     AlreadySettledOrUnknown,
 }
 
-/// Guarantees that every dispatched `ActionId` settles in Core AT MOST ONCE (`receipt_cardinality == 1`).
+/// Guarantees that every dispatched `ActionId` settles in Core AT MOST ONCE (`receipt_cardinality == 1`):
+/// settling removes the in-flight entry, so a later receipt finds nothing to settle.
 #[derive(Debug, Clone, Default)]
 pub struct ActionSettlementTracker {
-    state: Arc<Mutex<SettlementState>>,
-}
-
-#[derive(Debug, Default)]
-struct SettlementState {
-    pending: BTreeMap<ActionId, PendingActionEntry>,
-    settled: BTreeMap<ActionId, Receipt>,
+    pending: Arc<Mutex<BTreeMap<ActionId, PendingActionEntry>>>,
 }
 
 impl ActionSettlementTracker {
@@ -153,8 +148,7 @@ impl ActionSettlementTracker {
         cue_guard: Option<WaitCueGuard>,
     ) -> Arc<Notify> {
         let notify = Arc::new(Notify::new());
-        let mut st = self.state.lock_unpoisoned("settlement lock");
-        st.pending.insert(
+        self.pending.lock_unpoisoned("settlement lock").insert(
             action.action_id.clone(),
             PendingActionEntry {
                 body_id,
@@ -171,35 +165,32 @@ impl ActionSettlementTracker {
     /// Attempts to settle `action_id` with `receipt`. Only the first settlement succeeds;
     /// duplicate or post-timeout receipts return [`SettlementOutcome::AlreadySettledOrUnknown`].
     pub fn try_settle(&self, action_id: &ActionId, receipt: Receipt) -> SettlementOutcome {
-        let mut st = self.state.lock_unpoisoned("settlement lock");
-        if st.settled.contains_key(action_id) {
-            return SettlementOutcome::AlreadySettledOrUnknown;
-        }
-        let Some(mut entry) = st.pending.remove(action_id) else {
+        let Some(mut entry) = self
+            .pending
+            .lock_unpoisoned("settlement lock")
+            .remove(action_id)
+        else {
             return SettlementOutcome::AlreadySettledOrUnknown;
         };
         if let Some(guard) = entry.cue_guard.take() {
             guard.finish();
         }
-        st.settled.insert(action_id.clone(), receipt.clone());
         entry.settled_notify.notify_waiters();
         SettlementOutcome::SettledFirst(receipt)
     }
 
-    /// Returns `true` if `action_id` has already settled.
+    /// Returns `true` while `action_id` is dispatched and not settled.
     #[must_use]
-    pub fn is_settled(&self, action_id: &ActionId) -> bool {
-        self.state
+    pub fn is_pending(&self, action_id: &ActionId) -> bool {
+        self.pending
             .lock_unpoisoned("settlement lock")
-            .settled
             .contains_key(action_id)
     }
 
     /// Origin soul recorded for an in-flight action, if dispatch carried one.
     pub fn pending_soul(&self, action_id: &ActionId) -> Option<String> {
-        self.state
+        self.pending
             .lock_unpoisoned("settlement lock")
-            .pending
             .get(action_id)
             .and_then(|e| e.soul_id.clone())
     }
@@ -212,9 +203,8 @@ impl ActionSettlementTracker {
         now: Time,
         reason: &str,
     ) -> CrashedSettlements {
-        let mut st = self.state.lock_unpoisoned("settlement lock");
-        let target_ids: Vec<ActionId> = st
-            .pending
+        let mut pending = self.pending.lock_unpoisoned("settlement lock");
+        let target_ids: Vec<ActionId> = pending
             .iter()
             .filter(|(_, entry)| &entry.body_id == body_id)
             .map(|(id, _)| id.clone())
@@ -222,12 +212,12 @@ impl ActionSettlementTracker {
 
         let mut receipts = Vec::with_capacity(target_ids.len());
         for action_id in target_ids {
-            if let Some(mut entry) = st.pending.remove(&action_id) {
+            if let Some(mut entry) = pending.remove(&action_id) {
                 if let Some(guard) = entry.cue_guard.take() {
                     guard.finish();
                 }
                 let receipt = make_terminal_receipt(
-                    action_id.clone(),
+                    action_id,
                     entry.capability_id,
                     entry.h_act,
                     ReceiptOutcome::Unknown,
@@ -236,7 +226,6 @@ impl ActionSettlementTracker {
                     TerminationReason::Normal,
                     now,
                 );
-                st.settled.insert(action_id, receipt.clone());
                 entry.settled_notify.notify_waiters();
                 receipts.push((receipt, entry.soul_id.clone()));
             }
@@ -1674,13 +1663,13 @@ impl BodyRouter {
                     let notified = settled_notify.notified();
                     tokio::pin!(notified);
                     let _ = notified.as_mut().enable();
-                    if self.settlement.is_settled(&action.action_id) {
+                    if !self.settlement.is_pending(&action.action_id) {
                         return;
                     }
                     tokio::select! {
                         biased;
                         _ = notified => {
-                            if self.settlement.is_settled(&action.action_id) {
+                            if !self.settlement.is_pending(&action.action_id) {
                                 return;
                             }
                         }

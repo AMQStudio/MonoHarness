@@ -155,39 +155,59 @@ export function formatModelName(id: string, fallbackName?: string): string {
   return formatted || raw;
 }
 
+/**
+ * Brand key, then the token sequences that name it (`z-ai` also covers `z.ai` and `z_ai`).
+ * The first match wins, so a host such as `azure` or `groq` comes before the models it serves.
+ */
+const BRAND_NAMES: readonly (readonly [brand: string, ...names: string[]])[] = [
+  ["mono", "monosaas"],
+  ["azure", "azure"],
+  ["bedrock", "bedrock"],
+  ["openai", "openai", "gpt", "chatgpt", "o1", "o3", "o4"],
+  ["anthropic", "anthropic", "claude"],
+  ["gemini", "google", "gemini", "gemma", "codegemma"],
+  ["openrouter", "openrouter"],
+  ["groq", "groq"],
+  ["mistral", "mistral", "mistralai", "mixtral"],
+  ["xai", "xai", "x-ai", "grok"],
+  ["deepseek", "deepseek"],
+  ["together", "together", "togetherai"],
+  ["fireworks", "fireworks"],
+  ["cerebras", "cerebras"],
+  ["deepinfra", "deepinfra"],
+  ["nvidia", "nvidia"],
+  ["moonshot", "moonshot", "moonshotai", "kimi"],
+  ["zai", "zai", "z-ai", "zhipu", "zhipuai", "glm"],
+  ["minimax", "minimax", "minimaxai"],
+  ["dashscope", "dashscope", "qwen", "codeqwen", "alibaba"],
+  ["huggingface", "huggingface", "hugging-face", "hf"],
+  ["sambanova", "sambanova"],
+  ["novita", "novita"],
+  ["ollama", "ollama"],
+  ["vllm", "vllm"],
+  ["cohere", "cohere", "command"],
+  ["perplexity", "perplexity", "sonar"],
+  ["lmstudio", "lmstudio", "lm-studio"],
+  ["llamacpp", "llamacpp", "llama-cpp"],
+  ["meta", "meta", "llama"],
+];
+
+/** `llama3` -> `llama`: the part of a token before its version digits. */
+function withoutVersion(token: string): string {
+  const digit = token.search(/\d/);
+  return digit < 0 ? token : token.slice(0, digit);
+}
+
+/** Brand of a provider id, upstream model id or model alias, matched on whole tokens. */
 export function inferBrandKey(id: string): string {
-  const s = id.trim().toLowerCase();
-  if (s === "mono" || s.includes("monosaas") || s === "mono-relay") return "mono";
-  if (s.includes("azure")) return "azure";
-  if (s.includes("bedrock")) return "bedrock";
-  if (s.includes("openai") || /(^|\/)(gpt|o1|o3|o4|chatgpt)/.test(s)) return "openai";
-  if (s.includes("anthropic") || /(^|\/)claude/.test(s)) return "anthropic";
-  if (s.includes("google") || s.includes("gemini") || s.includes("gemma")) return "gemini";
-  if (s.includes("openrouter")) return "openrouter";
-  if (s.includes("groq")) return "groq";
-  if (s.includes("mistral") || s.includes("mixtral")) return "mistral";
-  if (s.includes("xai") || s.includes("x-ai") || s.includes("grok")) return "xai";
-  if (s.includes("deepseek")) return "deepseek";
-  if (s.includes("together")) return "together";
-  if (s.includes("fireworks")) return "fireworks";
-  if (s.includes("cerebras")) return "cerebras";
-  if (s.includes("deepinfra")) return "deepinfra";
-  if (s.includes("nvidia")) return "nvidia";
-  if (s.includes("moonshot") || s.includes("kimi")) return "moonshot";
-  if (s === "zai" || s === "z.ai" || s.includes("zhipu") || /(^|\/)glm/.test(s)) return "zai";
-  if (s.includes("minimax")) return "minimax";
-  if (s.includes("dashscope") || s.includes("qwen") || s.includes("alibaba")) return "dashscope";
-  if (s.includes("huggingface") || s.includes("hugging-face") || s === "hf") return "huggingface";
-  if (s.includes("sambanova")) return "sambanova";
-  if (s.includes("novita")) return "novita";
-  if (s.includes("ollama")) return "ollama";
-  if (s.includes("vllm")) return "vllm";
-  if (s.includes("cohere") || /(^|\/)command/.test(s)) return "cohere";
-  if (s.includes("perplexity") || /(^|\/)sonar/.test(s)) return "perplexity";
-  if (s.includes("lmstudio") || s.includes("lm-studio")) return "lmstudio";
-  if (s.includes("llamacpp") || s.includes("llama-cpp")) return "llamacpp";
-  if (s.includes("meta") || /(^|\/)llama/.test(s)) return "meta";
-  return s;
+  const key = id.trim().toLowerCase();
+  if (key === "mono" || key === "mono-relay") return "mono";
+  const tokens = key.split(/[-_/.:\s]/);
+  const exact = `-${tokens.join("-")}-`;
+  const unversioned = `-${tokens.map(withoutVersion).join("-")}-`;
+  const match = BRAND_NAMES.find(([, ...names]) =>
+    names.some((name) => exact.includes(`-${name}-`) || unversioned.includes(`-${name}-`)));
+  return match ? match[0] : key;
 }
 
 const MONOCHROME_SVG_IDS = new Set([

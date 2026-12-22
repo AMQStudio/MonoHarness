@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use monoharness_protocol::{
-    Action, ActionId, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityId, ConsolidateOutput,
-    DomainId, EventId, ExpectKind, OpaquePayload, OriginActor, PlaceId, Taint, ThoughtAct, Time,
+    Action, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityId, ConsolidateOutput, DomainId,
+    EventId, ExpectKind, OpaquePayload, OriginActor, PlaceId, Taint, ThoughtAct, Time,
 };
 
 use crate::beliefs::{DEFAULT_DOMAIN_ID, parse_basis_str, verify_claimed_basis};
@@ -1030,8 +1030,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                     );
                 }
                 people.retain(|person| !places.iter().any(|pl| pl.as_str() == person.as_str()));
-                let action_seq = core.state().next_action_seq.max(1);
-                let action_id = ActionId::new(format!("act-{action_seq}"));
+                let action_id = core.state().next_action_id();
                 let mut act_taint = stored_thought.taint;
                 for &uid in &used_ids {
                     if let Some(m) = core.state().memory_entries.get(&uid) {

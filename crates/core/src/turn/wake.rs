@@ -1,8 +1,8 @@
 //! ModelFailure, Tick, deferred-act flushing, and due-expectation wake scheduling.
 
 use monoharness_protocol::{
-    ActionId, ActorId, Audience, CatchupPolicy, EventId, ExpectKind, OpaquePayload, OriginActor,
-    PlaceId, Taint, Time,
+    ActorId, Audience, CatchupPolicy, EventId, ExpectKind, OpaquePayload, OriginActor, PlaceId,
+    Taint, Time,
 };
 
 use crate::event::{
@@ -244,8 +244,7 @@ pub(super) fn flush_deferred_dependents<S: Store>(
     let mut effects = Vec::new();
     for mut def in ready {
         if let Some(thought) = core.store().get(def.thought_event_id)? {
-            let action_seq = core.state().next_action_seq.max(1);
-            def.action.action_id = ActionId::new(format!("act-{action_seq}"));
+            def.action.action_id = core.state().next_action_id();
             def.action.timestamp_ms = now;
             let mut dispatched = dispatch_action_and_open_predictions(
                 core,
@@ -306,8 +305,7 @@ fn handle_due_expectations<S: Store>(
                         mut_exp.next_retry_at_ms = None;
                     }
                     if let Some(mut retry_act) = exp.retry_action.clone() {
-                        let action_seq = core.state().next_action_seq.max(1);
-                        retry_act.action_id = ActionId::new(format!("act-{action_seq}"));
+                        retry_act.action_id = core.state().next_action_id();
                         retry_act.timestamp_ms = now;
                         let mut dispatched = dispatch_action_and_open_predictions(
                             core,
