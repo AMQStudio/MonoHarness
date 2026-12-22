@@ -10,10 +10,15 @@ import { Button } from "./ui/button";
 import { useStore as getStore } from "../store";
 import { prefixApiUrl } from "../api/http";
 
+/** Host URL of one plugin blob; a plugin can only address its own blobs. */
+export function pluginBlobUrl(pluginId: string, handle: string): string {
+  return prefixApiUrl(`/api/plugins/${encodeURIComponent(pluginId)}/blob/${encodeURIComponent(handle)}`);
+}
+
 /** Saves a plugin blob through the authenticated host origin (`mono:download`). */
 export function downloadPluginBlob(pluginId: string, handle: string, name?: string): void {
   const a = document.createElement("a");
-  a.href = prefixApiUrl(`/api/plugins/${encodeURIComponent(pluginId)}/blob/${encodeURIComponent(handle)}`);
+  a.href = pluginBlobUrl(pluginId, handle);
   if (name) a.download = name;
   a.rel = "noopener";
   document.body.appendChild(a);
@@ -81,9 +86,7 @@ export function PluginMessagePartCard({
   const mime = typeof obj.mime === "string" && obj.mime.trim() ? obj.mime.trim() : undefined;
   const blobHandle =
     typeof obj.blob_handle === "string" && obj.blob_handle.trim() ? obj.blob_handle.trim() : undefined;
-  const blobUrl = blobHandle
-    ? prefixApiUrl(`/api/plugins/${encodeURIComponent(pluginId)}/blob/${encodeURIComponent(blobHandle)}`)
-    : undefined;
+  const blobUrl = blobHandle ? pluginBlobUrl(pluginId, blobHandle) : undefined;
   return (
     <div
       data-testid="plugin-part-fallback"
@@ -118,10 +121,19 @@ export interface PluginRefPayload {
   text?: string;
 }
 
+/** What the host preview renders; `streamUrl` is always built by the host. */
 export interface PluginPreviewPayload {
   name?: string;
   mime?: string;
   streamUrl?: string;
+  text?: string;
+}
+
+/** `mono:preview` from a plugin: a blob `handle` of that plugin, or inline `text`. */
+export interface PluginPreviewRequest {
+  name?: string;
+  mime?: string;
+  handle?: string;
   text?: string;
 }
 
@@ -134,7 +146,7 @@ interface PluginBridgeMessage {
   payload?: unknown;
   panelId?: string;
   ref?: PluginRefPayload;
-  preview?: PluginPreviewPayload;
+  preview?: PluginPreviewRequest;
 }
 
 /**
@@ -243,7 +255,16 @@ export function PluginWebviewHost({
         return;
       }
       if (data.type === "mono:preview") {
-        if (data.preview && typeof data.preview === "object") onPreview?.(data.preview);
+        const req = data.preview;
+        if (!req || typeof req !== "object") return;
+        const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+        const handle = str(req.handle);
+        onPreview?.({
+          name: str(req.name),
+          mime: str(req.mime),
+          text: str(req.text),
+          streamUrl: handle ? pluginBlobUrl(pluginId, handle) : undefined,
+        });
         return;
       }
       if (data.type !== "mono:invoke") return;

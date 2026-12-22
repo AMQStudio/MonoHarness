@@ -72,7 +72,7 @@ Plugin to host:
 - `mono:invoke`: `{ type, reqId, capability, payload }`
 - `mono:open_panel`: `{ type, panelId }`
 - `mono:insert_ref`: `{ type, ref: { label?, kind?, value?, id?, title?, text? } }`
-- `mono:preview`: `{ type, preview: { name?, mime?, streamUrl?, text? } }` (rendered by host `UniversalFilePreview`)
+- `mono:preview`: `{ type, preview: { name?, mime?, handle?, text? } }`: the host renders the plugin's own blob `/api/plugins/{id}/blob/{handle}` (or the inline `text`) in `UniversalFilePreview`. A plugin cannot pass a URL.
 - `mono:download`: `{ type, handle, name? }`: the host saves `/api/plugins/{id}/blob/{handle}` from its own authenticated origin (a sandboxed frame has no session, so it must not fetch blobs itself).
 
 Because the plugin iframe is sandboxed without `allow-same-origin` and uses

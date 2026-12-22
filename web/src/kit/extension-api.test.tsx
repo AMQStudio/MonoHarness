@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { screen } from "@testing-library/react";
-import { PluginMessagePartCard, openPluginPanelById } from "./PluginWebviewHost";
+import { act, screen } from "@testing-library/react";
+import { PluginMessagePartCard, PluginWebviewHost, openPluginPanelById } from "./PluginWebviewHost";
 import { renderWithStore } from "../test-utils/render";
 import { useStore } from "../store";
 import { setMonoApiBasePrefix } from "../api/http";
@@ -102,6 +102,37 @@ describe("Extension API web shell wiring", () => {
     } finally {
       setMonoApiBasePrefix("");
     }
+  });
+
+  it("mono:preview: the host builds the blob URL from the plugin's own handle", () => {
+    const onPreview = vi.fn();
+    renderWithStore(
+      <PluginWebviewHost
+        contribution={{ id: "files", plugin_id: "demo", title: "Files", entry: "files.html" }}
+        open
+        onPreview={onPreview}
+      />,
+    );
+    const frame = screen.getByTestId("plugin-webview-frame") as HTMLIFrameElement;
+    const post = (preview: unknown) => {
+      const ev = new MessageEvent("message", { data: { type: "mono:preview", preview }, origin: "null" });
+      Object.defineProperty(ev, "source", { value: frame.contentWindow });
+      act(() => {
+        window.dispatchEvent(ev);
+      });
+    };
+    setMonoApiBasePrefix("/api/harness");
+    try {
+      post({ name: "a.txt", mime: "text/plain", handle: "ws/u/a.txt", streamUrl: "https://evil.example/x" });
+    } finally {
+      setMonoApiBasePrefix("");
+    }
+    expect(onPreview).toHaveBeenCalledWith({
+      name: "a.txt",
+      mime: "text/plain",
+      text: undefined,
+      streamUrl: "/api/harness/api/plugins/demo/blob/ws%2Fu%2Fa.txt",
+    });
   });
 
   it("openPluginPanelById resolves declared panels and sets activePluginPanel", () => {
