@@ -20,6 +20,20 @@
   `/api/plugins/{id}/blob/{handle}` itself, so a plugin can only preview its own blobs and previews
   work behind a hosted base path.
 
+### Several souls in one process
+
+- Fixed: with two souls, the chat of the soul that spoke second hung for 120 s and ended with
+  `provider_timeout`. Each soul numbered its actions `act-1`, `act-2`, … and the gateway took the
+  second soul's receipt for a duplicate. Body crashes, background-job completions, approvals marked
+  as expired in the WebUI, and plugins that deduplicate by `action_id` mixed souls up the same way.
+- **Breaking:** action ids are unique across souls. A created soul's actions are `act-{soul}-{n}`;
+  the default soul keeps `act-{n}`.
+- **Breaking:** `ActionSettlementTracker::is_settled` is replaced by `is_pending`. The gateway no
+  longer keeps the receipt of every settled action in memory.
+- Fixed: the model menu shows the provider logo for aliases that start with the vendor, such as
+  `z-ai-glm-5.3-free`. Brands are matched on whole tokens, so a name that only contains a brand
+  name no longer gets its logo.
+
 ### Provider presets, discovery & output limits (`provider-presets-and-discovery`, `model-call-guardrails`)
 
 - **Settings → AI Providers** now renders each provider as a collapsible folder with a provider

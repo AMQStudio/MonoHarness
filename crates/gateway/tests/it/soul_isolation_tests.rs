@@ -4,20 +4,22 @@
 //! unregistered-soul turns refuse before enqueue, registry survives restart.
 
 use crate::fixtures::{mock_config, runtime_options};
+use crate::gateway_tests::{MockBodyBehavior, mpsc_tx_handle::BodyControl, spawn_ndjson_mock_body};
 use std::sync::Arc;
 
-use monoharness_core::{CoreConfig, EventRecord, Input, MemStore, NoopDoors, Store};
+use monoharness_core::{CoreConfig, EventDetail, EventRecord, Input, MemStore, NoopDoors, Store};
 use monoharness_gateway::governance::{
     build_valve_config, build_valve_snapshot, pending_approvals_with_router,
 };
 use monoharness_gateway::{
-    BodyTransportConfig, Clock, GatewayConfig, GatewayOptions, GatewayOwner, GatewayRuntime,
-    OwnerMode, OwnerParams, PersonMappingConfig, PluginConfig, PluginEnvContext, PluginKind,
-    PluginSupervisor, RestartPolicy, RunLog, SystemClock,
+    BodyTransportConfig, Clock, GatewayConfig, GatewayHandle, GatewayOptions, GatewayOwner,
+    GatewayRuntime, OwnerMode, OwnerParams, PersonMappingConfig, PluginConfig, PluginEnvContext,
+    PluginKind, PluginSupervisor, RestartPolicy, RunLog, SystemClock,
 };
 use monoharness_protocol::{
     Action, ActionId, ActorId, ApprovalResolveParams, Audience, BodyId, CURRENT_PROTOCOL_VERSION,
-    CapabilityId, HAct, OpaquePayload, OriginActor, Percept, PlaceId, Taint, Time, Waist2Headers,
+    CapabilityId, HAct, OpaquePayload, OriginActor, Percept, PlaceId, Receipt, ReceiptOutcome,
+    Taint, TerminationReason, Time, Waist2Headers,
 };
 use monoharness_reason::{
     MessagePart, ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ProviderSecrets,
@@ -1252,8 +1254,8 @@ async fn approval_resolve_routes_to_origin_soul_and_collision_refused() {
         .into_iter()
         .next()
         .expect("bot-b pending");
-    // Per-core counters collide on action_id; h_act (payload-bound) differs.
-    assert_eq!(entry_a.action_id, entry_b.action_id);
+    // Ids are unique across souls although every soul numbers its own actions.
+    assert_ne!(entry_a.action_id, entry_b.action_id);
     assert_ne!(entry_a.h_act, entry_b.h_act);
 
     let resolve = |action_id: &str, h_act: &str, epoch: u64| {
@@ -1305,8 +1307,25 @@ async fn approval_resolve_routes_to_origin_soul_and_collision_refused() {
     assert_eq!(pendings_for("bot-a").len(), 1, "bot-a pending untouched");
     assert_eq!(pendings_for("bot-b").len(), 1, "bot-b pending untouched");
 
-    // Same action_id in both souls: (act-1, h_b) is bot-b's pending identity
-    // and applies only there — bot-a's pending must stay untouched.
+    // One soul's action id with the other soul's h_act names no pending approval.
+    let crossed = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        owner.approvals_resolve(resolve(
+            &entry_a.action_id,
+            &entry_b.h_act,
+            entry_b.state_epoch,
+        )),
+    )
+    .await
+    .expect("diagnostic timeout: crossed resolve");
+    assert!(
+        crossed.is_err(),
+        "crossed identity must refuse: {crossed:?}"
+    );
+    assert_eq!(pendings_for("bot-a").len(), 1, "bot-a pending untouched");
+    assert_eq!(pendings_for("bot-b").len(), 1, "bot-b pending untouched");
+
+    // bot-b's identity applies only there: bot-a's pending must stay untouched.
     let resolved_b = tokio::time::timeout(
         std::time::Duration::from_secs(15),
         owner.approvals_resolve(resolve(
@@ -1371,6 +1390,196 @@ async fn approval_resolve_routes_to_origin_soul_and_collision_refused() {
         pendings_for("bot-a").is_empty(),
         "bot-a pending must clear after origin resolution"
     );
+    rt.shutdown().await;
+}
+
+/// Ids of `sid`'s actions dispatched at `place`, and the outcomes recorded for each.
+async fn actions_at(
+    dir: &std::path::Path,
+    handle: &GatewayHandle,
+    sid: &str,
+    place: &str,
+) -> Vec<(ActionId, Vec<ReceiptOutcome>)> {
+    let events = if sid == "soul" {
+        handle.read_events().await.expect("default events")
+    } else {
+        soul_store_events(dir, sid)
+    };
+    let mut actions: Vec<(ActionId, Vec<ReceiptOutcome>)> = events
+        .iter()
+        .filter(|e| e.place.as_str() == place)
+        .filter_map(|e| match &e.detail {
+            Some(EventDetail::Action { action_id, .. }) => Some((action_id.clone(), Vec::new())),
+            _ => None,
+        })
+        .collect();
+    for event in &events {
+        if let Some(EventDetail::Receipt {
+            action_id, outcome, ..
+        }) = &event.detail
+            && let Some((_, outcomes)) = actions.iter_mut().find(|(id, _)| id == action_id)
+        {
+            outcomes.push(*outcome);
+        }
+    }
+    actions
+}
+
+/// Polls until `sid` has one action at `place` with exactly `outcomes`, and returns its id.
+async fn wait_for_outcomes(
+    dir: &std::path::Path,
+    handle: &GatewayHandle,
+    sid: &str,
+    place: &str,
+    outcomes: &[ReceiptOutcome],
+) -> ActionId {
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        seen = actions_at(dir, handle, sid, place).await;
+        if let [(id, got)] = seen.as_slice()
+            && got == outcomes
+        {
+            return id.clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("{sid} at {place}: expected one action with {outcomes:?}, got {seen:?}");
+}
+
+fn speak_reply_json(place: &str) -> String {
+    json!({
+        "acts": [{
+            "act": "act",
+            "capability_id": "chat.speak",
+            "places": [place],
+            "people": ["per_owner"],
+            "payload": "hello",
+            "motivation": 4,
+            "confidence_0_20": 16,
+            "used_ids": [],
+            "expected": null,
+            "domain": null
+        }]
+    })
+    .to_string()
+}
+
+/// Two souls act through shared bodies: a crash settles exactly the actions in flight on the
+/// crashed body, and duplicate or late receipts never settle an action twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_body_receipts_settle_each_souls_own_action_once() {
+    let dir = test_dir();
+    let souls = ["soul", "bot-a"];
+    let replies = ["room:crash", "room:crash", "room:live", "room:live"];
+    let provider = ScriptedModelProvider::from_replies(
+        replies.map(|place| ScriptedReply::text(speak_reply_json(place))),
+    );
+    let (rt, owner) = boot_inner(dir.path(), Arc::new(provider)).await;
+    let handle = rt.handle();
+    owner
+        .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "settle-1"}))
+        .expect("create bot-a");
+
+    let (crash_body, crash_ctrl) = spawn_ndjson_mock_body(
+        &handle,
+        "body-crash",
+        "room:crash",
+        "chat.speak",
+        MockBodyBehavior::HangPastTimeout,
+    );
+    let _crash_tx = crash_ctrl.wait_connected().await;
+    let (_live_body, live_ctrl) = spawn_ndjson_mock_body(
+        &handle,
+        "body-live",
+        "room:live",
+        "chat.speak",
+        MockBodyBehavior::HangPastTimeout,
+    );
+    let live_tx = live_ctrl.wait_connected().await;
+
+    let mut ts = 1_700_000_500_000u64;
+    for place in ["room:crash", "room:live"] {
+        for sid in souls {
+            ts += 1_000;
+            let p = chat_percept(
+                place,
+                "per_owner",
+                &["per_owner", sid],
+                sid,
+                "say hello",
+                ts,
+            );
+            handle
+                .submit_and_wait_to_soul(sid, Input::Percept(Box::new(p)))
+                .await
+                .expect("turn");
+            wait_for_outcomes(dir.path(), &handle, sid, place, &[]).await;
+        }
+    }
+
+    crash_body.abort();
+    let mut crashed = Vec::new();
+    for sid in souls {
+        crashed.push(
+            wait_for_outcomes(
+                dir.path(),
+                &handle,
+                sid,
+                "room:crash",
+                &[ReceiptOutcome::Unknown],
+            )
+            .await,
+        );
+    }
+    let mut live = Vec::new();
+    for sid in souls {
+        live.push(wait_for_outcomes(dir.path(), &handle, sid, "room:live", &[]).await);
+    }
+
+    // One first receipt per live action, then a duplicate of each, then a late one for each
+    // action the crash already settled.
+    let receipts = live.iter().chain(&live).chain(&crashed);
+    for (rpc_id, action_id) in (9_001..).zip(receipts) {
+        BodyControl::send_receipt(
+            &live_tx,
+            rpc_id,
+            Receipt {
+                action_id: action_id.clone(),
+                capability_id: CapabilityId::new("chat.speak"),
+                outcome: ReceiptOutcome::Done,
+                reason_code: None,
+                detail: None,
+                termination_reason: Some(TerminationReason::Normal),
+                progress: None,
+                delivered_units: None,
+                h_act: None,
+                timestamp_ms: Time::from_millis(ts),
+            },
+        );
+    }
+    let ignored = || {
+        handle
+            .diagnostics()
+            .records()
+            .iter()
+            .filter(|r| r.message.contains("ignored duplicate or post-timeout"))
+            .count()
+    };
+    for _ in 0..200 {
+        if ignored() >= 4 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(ignored(), 4, "two duplicates and two late receipts");
+    for sid in souls {
+        for (place, outcome) in [
+            ("room:live", ReceiptOutcome::Done),
+            ("room:crash", ReceiptOutcome::Unknown),
+        ] {
+            wait_for_outcomes(dir.path(), &handle, sid, place, &[outcome]).await;
+        }
+    }
     rt.shutdown().await;
 }
 
