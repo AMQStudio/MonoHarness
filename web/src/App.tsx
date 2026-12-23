@@ -4,7 +4,7 @@ import {
   type MonoKitComposition,
 } from "./kit";
 import { syncUrlState } from "./lib/urlState";
-import { DICTS } from "./i18n";
+import { DICTS, setBrand } from "./i18n";
 import { applyTheme, useStore } from "./store";
 
 // Heavy overlays are code-split so the initial entry chunk stays lean.
@@ -24,12 +24,13 @@ export default function App({
   hideAuthGate = false,
   visibleSettingsSections,
   deploymentMode = "local",
-  brandVariant,
+  brandVariant = "harness",
   sidebarHeaderActionsSlot,
   sidebarFooterSlot,
   settingsHeaderSlot,
   onShare,
 }: MonoKitComposition = {}) {
+  setBrand(brandVariant);
   const needsSetup = useStore((s) => s.needsSetup);
   const bootReady = useStore((s) => s.bootReady);
   const connectModelOpen = useStore((s) => s.connectModelOpen);
@@ -116,7 +117,7 @@ export default function App({
         >
           {t.skipToMessage}
         </button>
-        <Sidebar brandVariant={brandVariant} headerActionsSlot={sidebarHeaderActionsSlot} footerSlot={sidebarFooterSlot} canShare={Boolean(onShare)} />
+        <Sidebar headerActionsSlot={sidebarHeaderActionsSlot} footerSlot={sidebarFooterSlot} canShare={Boolean(onShare)} />
         <Chat onShare={onShare} />
       </div>
       <Suspense fallback={null}>

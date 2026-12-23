@@ -34,7 +34,6 @@ use crate::provider::{
 use crate::seams::{DoorController, GatewaySeams};
 use crate::waist2::{BodyRouter, BodyRpcError};
 
-
 mod approvals;
 mod dispatch;
 mod handle;
@@ -46,8 +45,8 @@ mod wake;
 use self::approvals::{handle_resolve_approval, persist_door_approval_events};
 use self::dispatch::{
     checkpoint_all_bundle_wals, derive_wake_hint, dispatch_step_effects, drain_pending_usage,
-    last_error_of_failed_turn, maybe_send_user_visible_fallbacks,
-    persist_usage_to_bundles, refresh_waiting_plan, seed_budget_from_events, spawn_model_effect,
+    last_error_of_failed_turn, maybe_send_user_visible_fallbacks, persist_usage_to_bundles,
+    refresh_waiting_plan, seed_budget_from_events, spawn_model_effect,
 };
 use self::handle::CommitmentOp;
 pub(crate) use self::handle::ControlCommand;
@@ -55,6 +54,8 @@ pub use self::handle::{
     BodyConnectOutcome, GatewayError, GatewayHandle, IngressEnvelope, IngressQueue,
     SeedSessionMessage, TurnOutcome,
 };
+use self::memory_admin::CommitmentListItem;
+pub use self::memory_admin::{PromiseListItem, SoulMemoryStats, promise_list_items};
 use self::memory_admin::{
     collect_all_souls_memory_stats, get_event_for_soul_inner, handle_commitment_op,
     hard_forget_all_stores, inventory_all_stores, last_event_at_place_for_soul_inner,
@@ -62,22 +63,18 @@ use self::memory_admin::{
     list_promises_for_soul_inner, read_events_after_seq_inner, read_events_for_soul_inner,
     seed_session_messages_inner,
 };
-use self::memory_admin::CommitmentListItem;
-pub use self::memory_admin::{PromiseListItem, SoulMemoryStats, promise_list_items};
+pub use self::soul::apply_soul_config_overlay;
 use self::soul::{
     Soul, SoulBundleArgs, SoulCore, ensure_soul_bundle, offer_capabilities, place_bound_soul,
     revalidate_soul_bundle, seed_bundle_owners, soul_capability_view, spoofed_addressee,
     start_soul_plugins,
 };
-pub use self::soul::apply_soul_config_overlay;
 pub(crate) use self::soul::{
     capabilities_for_soul_view, soul_effective_gateway_config, soul_plugin_env, soul_secrets_path,
 };
-use self::start::{SoulBudgets, SoulSupervisors, shutdown_all_soul_supervisors};
 pub use self::start::{GatewayOptions, GatewayRuntime};
-use self::wake::{
-    WakeCoordinator, is_percept_trigger, turn_of_step, wake_key, wake_key_for_plan,
-};
+use self::start::{SoulBudgets, SoulSupervisors, shutdown_all_soul_supervisors};
+use self::wake::{WakeCoordinator, is_percept_trigger, turn_of_step, wake_key, wake_key_for_plan};
 
 /// Statistics asserting single-owner non-concurrent execution of `Core::step`.
 #[derive(Debug, Clone, Default)]
@@ -116,7 +113,6 @@ impl OwnershipStats {
         self.total_steps.load(Ordering::SeqCst)
     }
 }
-
 
 struct OwnerTaskContext {
     ingress: IngressQueue,
@@ -310,7 +306,6 @@ impl Drop for IngressCloseGuard {
         self.0.mark_closed();
     }
 }
-
 
 pub(crate) fn jiff_cron_mapper(
     timezone: &str,
@@ -670,7 +665,6 @@ async fn run_core_owner_task<S, F>(
     }
 }
 
-
 fn process_envelope(
     souls: &mut std::collections::BTreeMap<String, Soul>,
     target_id: &str,
@@ -954,7 +948,6 @@ fn process_one(
         }
     }
 }
-
 
 /// Control dispatch over the unified `souls` map. Approval resolves route by
 /// the ownership index; unknown or ambiguous ownership fails closed.
@@ -1258,7 +1251,6 @@ async fn handle_control_command(
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests;

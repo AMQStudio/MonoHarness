@@ -39,7 +39,6 @@ use self::native_tools::*;
 mod failover;
 use self::failover::*;
 
-
 mod execute;
 mod prepare;
 mod routes;
@@ -47,18 +46,20 @@ mod routes;
 use self::execute::{
     AttemptMeterCtx, BlockingSafeProvider, InFlightCall, ProviderSlot, WorkerOutcome,
 };
-pub use self::execute::{CANCELLED_BY_OWNER, TurnRegistry, conversation_id_for, lowest_side_call_effort};
+pub use self::execute::{
+    CANCELLED_BY_OWNER, TurnRegistry, conversation_id_for, lowest_side_call_effort,
+};
 pub use self::prepare::LastWakeContextStats;
 pub(crate) use self::prepare::{RenderRuntimeConfig, resolve_body_display_label};
-use self::routes::{Route, effective_model_timeout_ms, wire_effort};
-#[cfg(test)]
-use self::routes::{RouteSpec, alias_route};
+pub(crate) use self::routes::provider_for_registry;
 pub use self::routes::{
     LiveModel, ModelRoutes, ProviderInitError, build_model_routes, build_model_routes_async,
     build_provider_from_config, build_provider_from_config_async, purpose_from_name,
     select_cheapest_model,
 };
-pub(crate) use self::routes::provider_for_registry;
+use self::routes::{Route, effective_model_timeout_ms, wire_effort};
+#[cfg(test)]
+use self::routes::{RouteSpec, alias_route};
 
 type WaitPlaces =
     Arc<Mutex<std::collections::HashMap<(u64, Option<String>), monoharness_protocol::PlaceId>>>;
@@ -96,7 +97,6 @@ pub struct GatewayModelExecutor {
     circuit_breakers: CircuitBreakerRegistry,
     attachment_store: Arc<RwLock<Option<Arc<Mutex<crate::attachments::AttachmentStore>>>>>,
 }
-
 
 #[cfg(test)]
 mod tests;

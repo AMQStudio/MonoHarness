@@ -142,7 +142,6 @@ pub(super) fn encode_hex_bytes(bytes: &[u8]) -> String {
     out
 }
 
-
 impl GatewayModelExecutor {
     /// Creates a model executor over explicit per-purpose `routes`.
     #[must_use]
@@ -1015,10 +1014,11 @@ impl GatewayModelExecutor {
     }
 }
 
-
 /// Every segment the plan shows the model: transcript, recalled events,
 /// coalesced triggers, the trigger and the task's own segments.
-pub(super) fn plan_segments(plan: &ContextPlan) -> impl Iterator<Item = &monoharness_core::ContextSegment> {
+pub(super) fn plan_segments(
+    plan: &ContextPlan,
+) -> impl Iterator<Item = &monoharness_core::ContextSegment> {
     let s = &plan.sections;
     s.transcript
         .iter()
@@ -1031,4 +1031,3 @@ pub(super) fn plan_segments(plan: &ContextPlan) -> impl Iterator<Item = &monohar
                 .flat_map(monoharness_core::ModelTask::segments),
         )
 }
-

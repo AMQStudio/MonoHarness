@@ -25,7 +25,7 @@ export function SetupPage({
   return (
     <div className="flex h-full min-h-dvh flex-col overflow-y-auto bg-canvas text-fg" data-testid={testId}>
       <header className="flex items-center justify-between gap-3 px-4 py-4 sm:px-6">
-        <BrandLockup width={104} variant="mono" />
+        <BrandLockup width={104} />
         <div className="flex items-center gap-1">
           <select
             aria-label={t.language}

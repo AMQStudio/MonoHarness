@@ -880,7 +880,7 @@ fn param_str(p: &Value, key: &str) -> Option<String> {
 
 impl SoulRegistry {
     pub fn load_readonly(data_dir: &std::path::Path) -> Self {
-        Self::load_inner(data_dir, "Mono", "soul", 0, false)
+        Self::load_inner(data_dir, "MonoHarness", "soul", 0, false)
     }
 
     pub fn load(
@@ -940,7 +940,7 @@ impl SoulRegistry {
             let soul = SoulRecord {
                 soul_id: DEFAULT_SOUL_ID.to_owned(),
                 display_name: if default_display.is_empty() {
-                    "Mono".to_owned()
+                    "MonoHarness".to_owned()
                 } else {
                     default_display.to_owned()
                 },

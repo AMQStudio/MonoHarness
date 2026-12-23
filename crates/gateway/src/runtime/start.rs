@@ -336,5 +336,5 @@ pub(super) type SoulSupervisors = Arc<
     std::sync::Mutex<std::collections::BTreeMap<String, Arc<crate::supervisor::PluginSupervisor>>>,
 >;
 
-pub(super) type SoulBudgets = Arc<std::sync::Mutex<std::collections::BTreeMap<String, DailyBudgetTracker>>>;
-
+pub(super) type SoulBudgets =
+    Arc<std::sync::Mutex<std::collections::BTreeMap<String, DailyBudgetTracker>>>;

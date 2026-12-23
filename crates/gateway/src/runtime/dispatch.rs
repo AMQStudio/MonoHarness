@@ -174,7 +174,11 @@ pub(super) fn maybe_send_user_visible_fallbacks(
     }
 }
 
-pub(super) fn seed_budget_from_events(budget: &DailyBudgetTracker, events: &[EventRecord], now: Time) {
+pub(super) fn seed_budget_from_events(
+    budget: &DailyBudgetTracker,
+    events: &[EventRecord],
+    now: Time,
+) {
     let today = now.as_millis() / 86_400_000;
     let tasks: std::collections::BTreeMap<u64, ActionId> = events
         .iter()
@@ -218,7 +222,11 @@ pub(super) fn seed_budget_from_events(budget: &DailyBudgetTracker, events: &[Eve
     }
 }
 
-pub(super) fn persist_model_usage(core: &mut SoulCore, ctx: &OwnerTaskContext, usage: PersistedModelUsage) {
+pub(super) fn persist_model_usage(
+    core: &mut SoulCore,
+    ctx: &OwnerTaskContext,
+    usage: PersistedModelUsage,
+) {
     let Ok(bytes) = serde_json::to_vec(&usage) else {
         return;
     };
@@ -265,7 +273,6 @@ pub(super) fn persist_model_usage(core: &mut SoulCore, ctx: &OwnerTaskContext, u
         );
     }
 }
-
 
 pub(super) fn persist_usage_to_bundles(
     souls: &mut std::collections::BTreeMap<String, Soul>,
@@ -428,7 +435,12 @@ pub(super) fn refresh_waiting_plan(
 }
 
 /// Tells the core that the model is not asked for `plan`.
-pub(super) fn fail_request(ctx: &OwnerTaskContext, soul_id: &str, plan: &ContextPlan, reason: &str) {
+pub(super) fn fail_request(
+    ctx: &OwnerTaskContext,
+    soul_id: &str,
+    plan: &ContextPlan,
+    reason: &str,
+) {
     let failure = Input::ModelFailure {
         request_id: plan.trigger_event_id.unwrap_or(EventId::new(0)),
         reason: reason.to_owned(),
@@ -562,4 +574,3 @@ pub(super) fn spawn_model_effect(
         }
     });
 }
-

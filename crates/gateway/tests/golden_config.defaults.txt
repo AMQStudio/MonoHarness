@@ -7,7 +7,7 @@ GatewayConfig {
     data_dir: None,
     plugin_catalog_url: "",
     soul: SoulConfig {
-        name: "Mono",
+        name: "MonoHarness",
         language: "en",
         timezone: "UTC",
         seed: 1,
@@ -107,7 +107,7 @@ GatewayConfig {
   "data_dir": null,
   "plugin_catalog_url": "",
   "soul": {
-    "name": "Mono",
+    "name": "MonoHarness",
     "language": "en",
     "timezone": "UTC",
     "seed": 1,

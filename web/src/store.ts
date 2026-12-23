@@ -12,7 +12,7 @@ const api: MonoApiClient = new Proxy({} as MonoApiClient, {
   get: (_target, prop) => Reflect.get(getMonoApiClient(), prop),
 });
 import type { ActiveTurn, AttachmentInfo, ChatEvent, ParkReason, Session, TurnActivity, TurnError, TurnStatus, TurnView, UiMessage } from "./api/types";
-import { detectLocale, DICTS } from "./i18n";
+import { detectLocale, DICTS, productName } from "./i18n";
 import { MAX_ATTACHMENT_BYTES, sortSessionsRecentFirst } from "./lib/utils";
 import { effortInUse, modelInUse } from "./lib/models";
 import { requestsOf } from "./lib/requests";
@@ -168,7 +168,7 @@ function notifyWaiting(place: string, id: string, get: () => State): void {
   const soul = get().souls.find((s) => placeBelongsToSoul(place, s.id));
   const title = get().sessionsBySoul[soul?.id ?? ""]?.find((x) => x.place === place)?.title;
   void maybeNotifyBrowser({
-    kind: "answer", title: title || soul?.name || "Mono", body: DICTS[get().resolvedLocale].notifyAnswer,
+    kind: "answer", title: title || soul?.name || productName(), body: DICTS[get().resolvedLocale].notifyAnswer,
     place, soulId: soul?.id, tag: `mono-answer-${place}`, dedupKey: `${place}:answer:${id}`, get,
   });
 }
@@ -496,7 +496,7 @@ async function consumeChatStream(
       const ownerSoul = get().souls.find((s) => placeBelongsToSoul(place, s.id));
       void maybeNotifyBrowser({
         kind: "done",
-        title: ownerSoul?.name ?? "Mono",
+        title: ownerSoul?.name ?? productName(),
         body: msg.text.trim().slice(0, 140),
         place,
         soulId: ownerSoul?.id,
@@ -1072,7 +1072,7 @@ export const useStore = create<State>((set, get) => ({
           if (isPromise && (hidden || get().activePlace !== evPlace)) {
             void maybeNotifyBrowser({
               kind: "scheduled",
-              title: evSess?.title || ownerSoul?.name || "Mono",
+              title: evSess?.title || ownerSoul?.name || productName(),
               body: (typeof ev.text === "string" && ev.text.trim()) || DICTS[get().resolvedLocale].promiseUpdate,
               place: evPlace,
               soulId: ownerSoul?.id,
@@ -1083,7 +1083,7 @@ export const useStore = create<State>((set, get) => ({
           } else if (isTurnDone && hidden) {
             void maybeNotifyBrowser({
               kind: "done",
-              title: evSess?.title || ownerSoul?.name || "Mono",
+              title: evSess?.title || ownerSoul?.name || productName(),
               body: (typeof ev.text === "string" && ev.text.trim()) || DICTS[get().resolvedLocale].notifyDone,
               place: evPlace,
               soulId: ownerSoul?.id,

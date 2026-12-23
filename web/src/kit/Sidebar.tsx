@@ -26,11 +26,10 @@ import { useT } from "./useT";
 /** Plugin views beyond this many are under More. */
 const MAX_PLUGIN_VIEWS = 4;
 
-export function Sidebar({ headerActionsSlot, footerSlot, canShare = false, brandVariant = "mono" }: {
+export function Sidebar({ headerActionsSlot, footerSlot, canShare = false }: {
   headerActionsSlot?: ReactNode;
   footerSlot?: ReactNode;
   canShare?: boolean;
-  brandVariant?: "harness" | "mono";
 } = {}) {
   const t = useT();
   const phone = useMedia(PHONE);
@@ -75,7 +74,7 @@ export function Sidebar({ headerActionsSlot, footerSlot, canShare = false, brand
           style={width ? { "--pane-width": `${width}px` } as CSSProperties : undefined}
         >
           <div className="flex min-h-8 items-center gap-1 pb-3 pl-2">
-            <BrandLockup variant={brandVariant} width={96} />
+            <BrandLockup width={96} />
             <span className="ml-auto flex items-center gap-1">
               {headerActionsSlot}
               {phone

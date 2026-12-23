@@ -9,6 +9,8 @@
 
 ### First visit
 
+- The self-hosted product is called MonoHarness throughout; `brandVariant="mono"` of the kit names it Mono.
+
 - An account can be connected with any configuration: one that names no model registry uses `models.toml` beside it.
 - The assistant menu lists the assistants; choosing one shows its chats and makes it answer the next new chat.
 - The Web UI also works through a forwarded port (SSH, an editor): a request that changes something must come from

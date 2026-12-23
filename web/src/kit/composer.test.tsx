@@ -164,14 +164,14 @@ describe("model and thinking level", () => {
 describe("permission", () => {
   it("names what the server does in each mode and saves the choice", async () => {
     renderWithStore(<Chat />);
-    fireEvent.click(await screen.findByRole("button", { name: /^When Mono wants to do something: Approve for me/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^When MonoHarness wants to do something: Approve for me/ }));
     const menu = await screen.findByTestId("permission-popover");
     const options = within(menu).getAllByRole("menuitemradio");
     expect(options.map((o) => o.textContent)).toEqual([
       expect.stringContaining("Strict"), expect.stringMatching(/Approve for me.*blocked/), expect.stringContaining("Always approve"),
     ]);
     fireEvent.click(options[0]);
-    expect(await screen.findByRole("button", { name: "When Mono wants to do something: Strict" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "When MonoHarness wants to do something: Strict" })).toBeInTheDocument();
   });
 });
 

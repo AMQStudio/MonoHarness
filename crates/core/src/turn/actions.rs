@@ -372,9 +372,12 @@ fn handle_think_act<S: Store>(
     cost: Option<f32>,
     domain: Option<DomainId>,
 ) -> Result<bool, CoreError> {
-    if let Some(bad_id) =
-        check_citation_lock(core, ctx.wake_snapshot.as_ref(), &ctx.turn_created_ids, &used_ids)?
-    {
+    if let Some(bad_id) = check_citation_lock(
+        core,
+        ctx.wake_snapshot.as_ref(),
+        &ctx.turn_created_ids,
+        &used_ids,
+    )? {
         let dv = EventRecord::derived_from(
             &ctx.stored_thought,
             EventKind::DoorVerdict,
@@ -395,7 +398,15 @@ fn handle_think_act<S: Store>(
             }),
         );
         append_and_apply(core, dv)?;
-        record_withheld(core, &ctx.stored_thought, 0, 0.0, 0.0, "citation_lock", ctx.now)?;
+        record_withheld(
+            core,
+            &ctx.stored_thought,
+            0,
+            0.0,
+            0.0,
+            "citation_lock",
+            ctx.now,
+        )?;
         return Ok(false);
     }
 
@@ -529,11 +540,10 @@ fn handle_expect_act<S: Store>(
     }
 
     if expect_kind == ExpectKind::Promise
-        && let Some(conflict) = core.state().expectation_book.check_conflict(
-            &places,
-            promise_meta.as_ref(),
-            None,
-        )
+        && let Some(conflict) =
+            core.state()
+                .expectation_book
+                .check_conflict(&places, promise_meta.as_ref(), None)
     {
         let conflict_rec = EventRecord::derived_from(
             &ctx.stored_thought,
@@ -557,8 +567,7 @@ fn handle_expect_act<S: Store>(
             }),
         );
         let stored_conflict = append_and_apply(core, conflict_rec)?;
-        let mut wake_effects =
-            wake_reasoning_for_event(core, &stored_conflict, ctx.now, doors)?;
+        let mut wake_effects = wake_reasoning_for_event(core, &stored_conflict, ctx.now, doors)?;
         ctx.effects.append(&mut wake_effects);
         return Ok(());
     }
@@ -597,8 +606,7 @@ fn handle_expect_act<S: Store>(
         Vec::new(),
         None,
     );
-    let next_exp_id =
-        EventId::new(core.state().last_seq.as_u64().saturating_add(1).max(1));
+    let next_exp_id = EventId::new(core.state().last_seq.as_u64().saturating_add(1).max(1));
     ctx.turn_created_ids.insert(next_exp_id);
     open_rec.detail = Some(EventDetail::ExpectationRecordOpened {
         expectation_id: next_exp_id,
@@ -694,7 +702,15 @@ fn handle_revise_act<S: Store>(
             }),
         );
         append_and_apply(core, dv)?;
-        record_withheld(core, &ctx.stored_thought, 0, 0.0, 0.0, "immutable_revise", ctx.now)?;
+        record_withheld(
+            core,
+            &ctx.stored_thought,
+            0,
+            0.0,
+            0.0,
+            "immutable_revise",
+            ctx.now,
+        )?;
         return Ok(());
     }
 
@@ -739,190 +755,189 @@ fn handle_consolidate_act<S: Store>(
     output: ConsolidateOutput,
 ) -> Result<(), CoreError> {
     match output {
-    ConsolidateOutput::Gist {
-        about_ids,
-        places,
-        people,
-        ..
-    } => {
-        let place = places
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| ctx.stored_thought.place.clone());
-
-        // Monotonic `min(trust)` across all linked source events (`13.2`).
-        let mut source_taints: Vec<Taint> = vec![ctx.stored_thought.taint];
-        let mut source_audiences: Vec<Audience> = Vec::new();
-        for &sid in &about_ids {
-            if let Some(entry) = core.state().memory_entries.get(&sid) {
-                source_taints.push(entry.taint);
-                source_audiences.push(entry.audience.clone());
-            } else if let Some(rec) = core.store().get(sid)? {
-                source_taints.push(rec.taint);
-                source_audiences.push(rec.audience);
-            }
-        }
-        let min_taint = join_episode_taint(source_taints.iter());
-
-        // Match pending sleep episode (preventing duplicate gists on resumed runs, `12.1`).
-        let matched_ep_id = {
-            let about_set: BTreeSet<EventId> = about_ids.iter().copied().collect();
-            core.state()
-                .episode_book
-                .episodes
-                .values()
-                .find(|ep| ep.event_ids.iter().any(|id| about_set.contains(id)))
-                .map(|ep| ep.episode_id)
-                .or_else(|| {
-                    core.state()
-                        .pending_sleep_run
-                        .as_ref()
-                        .and_then(|r| r.pending_episode_ids.first().copied())
-                })
-        };
-
-        if let (Some(ep_id), Some(run)) =
-            (matched_ep_id, core.state().pending_sleep_run.as_ref())
-            && run.completed_episode_ids.contains(&ep_id)
-        {
-            // Already consolidated before interruption; skip duplicate gist.
-            return Ok(());
-        }
-
-        let gist_embeddings: Vec<monoharness_protocol::TaggedEmbedding> = {
-            let ep_embs: Vec<monoharness_protocol::TaggedEmbedding> = matched_ep_id
-                .and_then(|ep_id| core.state().episode_book.episodes.get(&ep_id))
-                .and_then(|ep| ep.centroid.clone())
+        ConsolidateOutput::Gist {
+            about_ids,
+            places,
+            people,
+            ..
+        } => {
+            let place = places
                 .into_iter()
-                .collect();
-            if ep_embs.is_empty() {
-                centroid_from_about_ids(&about_ids, &core.state().memory_entries)
-                    .into_iter()
-                    .collect()
-            } else {
-                ep_embs
-            }
-        };
-        let mut trace = crate::activation::ActivationTrace::default();
-        trace.record(ctx.now);
-        let gist_entry_embs = gist_embeddings.clone();
-        let entry = MemoryEntry {
-            event_id: ctx.stored_thought.id,
-            source_ids: about_ids.clone(),
-            is_gist: true,
-            timestamp_ms: ctx.now,
-            place: place.clone(),
-            actor: ActorId::new("soul"),
-            origin_actor: ctx.stored_thought.origin_actor.clone(),
-            basis: MemoryBasis::Inferred,
-            taint: min_taint,
-            audience: ctx.stored_thought.audience.clone(),
-            attachments: Vec::new(),
-            activation: trace,
-            importance: Default::default(),
-            embeddings: gist_embeddings,
-            concepts: people.into_iter().map(|p| p.into_inner()).collect(),
-            superseded_by: None,
-            erased: false,
-        };
-        core.state_mut().upsert_memory_entry(entry);
-        for emb in gist_entry_embs {
-            core.store_mut().index_vector(ctx.stored_thought.id, emb)?;
-        }
+                .next()
+                .unwrap_or_else(|| ctx.stored_thought.place.clone());
 
-        if let Some(ep_id) = matched_ep_id {
-            let (prev_gist, ep_state_label, ep_events) =
-                if let Some(ep) = core.state().episode_book.episodes.get(&ep_id) {
-                    (
-                        ep.gist_id,
-                        ep.state.as_str().to_owned(),
-                        ep.event_ids.clone(),
-                    )
-                } else {
-                    (None, "sealed".to_owned(), about_ids.clone())
-                };
-            let ep_closed = EventRecord::derived_from(
-                &ctx.stored_thought,
-                EventKind::EpisodeClosed,
-                ctx.now,
-                ActorId::new("core"),
-                place.clone(),
-                ctx.stored_thought.audience.clone(),
-                Some(min_taint),
-                NumericFeatures::default(),
-                OpaquePayload::default(),
-                Vec::new(),
-                Some(EventDetail::EpisodeClosed {
-                    episode_id: ep_id,
-                    place: place.clone(),
-                    state_label: ep_state_label,
-                    event_ids: ep_events,
-                    gist_id: Some(ctx.stored_thought.id),
-                    superseded_gist_id: prev_gist,
-                    merged_from: Vec::new(),
-                }),
-            );
-            append_and_apply(core, ep_closed)?;
-        }
-
-        // Trigger post-sleep `consolidate` verbatim-vs-gist verification (`10.2`).
-        // The verdict is a classification (faithful / conflict) over the
-        // gist and its sources, so it is requested as `Classify`; a
-        // `Consolidate` request would be answered with a new gist instead.
-        if !about_ids.is_empty() {
-            let scope = core.state().visible_scope_for(
-                ctx.stored_thought.audience.clone(),
-                Some(ctx.stored_thought.place.clone()),
-                ctx.now,
-            );
-            let mut sources = Vec::new();
-            let mut material_err = None;
+            // Monotonic `min(trust)` across all linked source events (`13.2`).
+            let mut source_taints: Vec<Taint> = vec![ctx.stored_thought.taint];
+            let mut source_audiences: Vec<Audience> = Vec::new();
             for &sid in &about_ids {
-                match task_segment_for(core, sid, &scope, ctx.now) {
-                    Ok(Some(seg)) => sources.push(seg),
-                    Ok(None) => {}
-                    Err(e) => material_err = Some(e),
+                if let Some(entry) = core.state().memory_entries.get(&sid) {
+                    source_taints.push(entry.taint);
+                    source_audiences.push(entry.audience.clone());
+                } else if let Some(rec) = core.store().get(sid)? {
+                    source_taints.push(rec.taint);
+                    source_audiences.push(rec.audience);
                 }
             }
-            let mut items = vec![ctx.stored_thought.id];
-            items.extend(about_ids.iter().copied());
-            let planned = match material_err {
-                Some(e) => Err(e),
-                None if sources.is_empty() => {
-                    Err("no source message of the gist is available".to_owned())
-                }
-                None => build_task_plan(
-                    core,
-                    &ctx.stored_thought,
-                    ModelTask::GistFaithful { sources },
-                    None,
-                    ctx.now,
-                    items,
-                ),
-            };
-            match planned {
-                Ok(plan) => {
-                    core.state_mut().expectation_book.pending_classify.insert(
-                        ctx.stored_thought.id,
-                        PendingClassifyKind::GistVerification {
-                            gist_id: ctx.stored_thought.id,
-                            source_ids: about_ids.clone(),
-                        },
-                    );
-                    ctx.effects.push(Effect::Model {
-                        purpose: ModelPurpose::Classify,
-                        plan,
-                    });
-                }
-                Err(reason) => {
-                    record_classify_refusal(core, &ctx.stored_thought, ctx.now, &reason)?;
-                }
-            }
-        }
+            let min_taint = join_episode_taint(source_taints.iter());
 
-        // Update active PendingSleepRun and finalize SleepRun if all episodes finished.
-        let finished_run =
-            if let Some(run) = core.state_mut().pending_sleep_run.as_mut() {
+            // Match pending sleep episode (preventing duplicate gists on resumed runs, `12.1`).
+            let matched_ep_id = {
+                let about_set: BTreeSet<EventId> = about_ids.iter().copied().collect();
+                core.state()
+                    .episode_book
+                    .episodes
+                    .values()
+                    .find(|ep| ep.event_ids.iter().any(|id| about_set.contains(id)))
+                    .map(|ep| ep.episode_id)
+                    .or_else(|| {
+                        core.state()
+                            .pending_sleep_run
+                            .as_ref()
+                            .and_then(|r| r.pending_episode_ids.first().copied())
+                    })
+            };
+
+            if let (Some(ep_id), Some(run)) =
+                (matched_ep_id, core.state().pending_sleep_run.as_ref())
+                && run.completed_episode_ids.contains(&ep_id)
+            {
+                // Already consolidated before interruption; skip duplicate gist.
+                return Ok(());
+            }
+
+            let gist_embeddings: Vec<monoharness_protocol::TaggedEmbedding> = {
+                let ep_embs: Vec<monoharness_protocol::TaggedEmbedding> = matched_ep_id
+                    .and_then(|ep_id| core.state().episode_book.episodes.get(&ep_id))
+                    .and_then(|ep| ep.centroid.clone())
+                    .into_iter()
+                    .collect();
+                if ep_embs.is_empty() {
+                    centroid_from_about_ids(&about_ids, &core.state().memory_entries)
+                        .into_iter()
+                        .collect()
+                } else {
+                    ep_embs
+                }
+            };
+            let mut trace = crate::activation::ActivationTrace::default();
+            trace.record(ctx.now);
+            let gist_entry_embs = gist_embeddings.clone();
+            let entry = MemoryEntry {
+                event_id: ctx.stored_thought.id,
+                source_ids: about_ids.clone(),
+                is_gist: true,
+                timestamp_ms: ctx.now,
+                place: place.clone(),
+                actor: ActorId::new("soul"),
+                origin_actor: ctx.stored_thought.origin_actor.clone(),
+                basis: MemoryBasis::Inferred,
+                taint: min_taint,
+                audience: ctx.stored_thought.audience.clone(),
+                attachments: Vec::new(),
+                activation: trace,
+                importance: Default::default(),
+                embeddings: gist_embeddings,
+                concepts: people.into_iter().map(|p| p.into_inner()).collect(),
+                superseded_by: None,
+                erased: false,
+            };
+            core.state_mut().upsert_memory_entry(entry);
+            for emb in gist_entry_embs {
+                core.store_mut().index_vector(ctx.stored_thought.id, emb)?;
+            }
+
+            if let Some(ep_id) = matched_ep_id {
+                let (prev_gist, ep_state_label, ep_events) =
+                    if let Some(ep) = core.state().episode_book.episodes.get(&ep_id) {
+                        (
+                            ep.gist_id,
+                            ep.state.as_str().to_owned(),
+                            ep.event_ids.clone(),
+                        )
+                    } else {
+                        (None, "sealed".to_owned(), about_ids.clone())
+                    };
+                let ep_closed = EventRecord::derived_from(
+                    &ctx.stored_thought,
+                    EventKind::EpisodeClosed,
+                    ctx.now,
+                    ActorId::new("core"),
+                    place.clone(),
+                    ctx.stored_thought.audience.clone(),
+                    Some(min_taint),
+                    NumericFeatures::default(),
+                    OpaquePayload::default(),
+                    Vec::new(),
+                    Some(EventDetail::EpisodeClosed {
+                        episode_id: ep_id,
+                        place: place.clone(),
+                        state_label: ep_state_label,
+                        event_ids: ep_events,
+                        gist_id: Some(ctx.stored_thought.id),
+                        superseded_gist_id: prev_gist,
+                        merged_from: Vec::new(),
+                    }),
+                );
+                append_and_apply(core, ep_closed)?;
+            }
+
+            // Trigger post-sleep `consolidate` verbatim-vs-gist verification (`10.2`).
+            // The verdict is a classification (faithful / conflict) over the
+            // gist and its sources, so it is requested as `Classify`; a
+            // `Consolidate` request would be answered with a new gist instead.
+            if !about_ids.is_empty() {
+                let scope = core.state().visible_scope_for(
+                    ctx.stored_thought.audience.clone(),
+                    Some(ctx.stored_thought.place.clone()),
+                    ctx.now,
+                );
+                let mut sources = Vec::new();
+                let mut material_err = None;
+                for &sid in &about_ids {
+                    match task_segment_for(core, sid, &scope, ctx.now) {
+                        Ok(Some(seg)) => sources.push(seg),
+                        Ok(None) => {}
+                        Err(e) => material_err = Some(e),
+                    }
+                }
+                let mut items = vec![ctx.stored_thought.id];
+                items.extend(about_ids.iter().copied());
+                let planned = match material_err {
+                    Some(e) => Err(e),
+                    None if sources.is_empty() => {
+                        Err("no source message of the gist is available".to_owned())
+                    }
+                    None => build_task_plan(
+                        core,
+                        &ctx.stored_thought,
+                        ModelTask::GistFaithful { sources },
+                        None,
+                        ctx.now,
+                        items,
+                    ),
+                };
+                match planned {
+                    Ok(plan) => {
+                        core.state_mut().expectation_book.pending_classify.insert(
+                            ctx.stored_thought.id,
+                            PendingClassifyKind::GistVerification {
+                                gist_id: ctx.stored_thought.id,
+                                source_ids: about_ids.clone(),
+                            },
+                        );
+                        ctx.effects.push(Effect::Model {
+                            purpose: ModelPurpose::Classify,
+                            plan,
+                        });
+                    }
+                    Err(reason) => {
+                        record_classify_refusal(core, &ctx.stored_thought, ctx.now, &reason)?;
+                    }
+                }
+            }
+
+            // Update active PendingSleepRun and finalize SleepRun if all episodes finished.
+            let finished_run = if let Some(run) = core.state_mut().pending_sleep_run.as_mut() {
                 if let Some(ep_id) = matched_ep_id {
                     run.pending_episode_ids.retain(|id| *id != ep_id);
                     if !run.completed_episode_ids.contains(&ep_id) {
@@ -940,176 +955,175 @@ fn handle_consolidate_act<S: Store>(
             } else {
                 None
             };
-        if let Some(done_run) = finished_run {
-            let sleep_rec = EventRecord::derived_from(
-                &ctx.stored_thought,
-                EventKind::SleepRun,
-                ctx.now,
-                ActorId::new("core"),
-                ctx.stored_thought.place.clone(),
-                ctx.stored_thought.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::default(),
-                Vec::new(),
-                Some(EventDetail::SleepRun {
-                    snapshot_ms: done_run.snapshot_ms,
-                    snapshot_seq: done_run.snapshot_seq,
-                    covered_event_ids: done_run.covered_event_ids,
-                    produced_ids: done_run.produced_gist_ids,
-                    tokens_used: done_run.tokens_used,
-                    episodes_processed: done_run.completed_episode_ids.len() as u64,
-                    cost_usd: 0.0,
-                    completed: true,
-                }),
-            );
-            append_and_apply(core, sleep_rec)?;
+            if let Some(done_run) = finished_run {
+                let sleep_rec = EventRecord::derived_from(
+                    &ctx.stored_thought,
+                    EventKind::SleepRun,
+                    ctx.now,
+                    ActorId::new("core"),
+                    ctx.stored_thought.place.clone(),
+                    ctx.stored_thought.audience.clone(),
+                    None,
+                    NumericFeatures::default(),
+                    OpaquePayload::default(),
+                    Vec::new(),
+                    Some(EventDetail::SleepRun {
+                        snapshot_ms: done_run.snapshot_ms,
+                        snapshot_seq: done_run.snapshot_seq,
+                        covered_event_ids: done_run.covered_event_ids,
+                        produced_ids: done_run.produced_gist_ids,
+                        tokens_used: done_run.tokens_used,
+                        episodes_processed: done_run.completed_episode_ids.len() as u64,
+                        cost_usd: 0.0,
+                        completed: true,
+                    }),
+                );
+                append_and_apply(core, sleep_rec)?;
+            }
         }
-    }
-    ConsolidateOutput::Procedure {
-        name,
-        steps,
-        required_cap_ids,
-        capability_schema_hash,
-        domain,
-    } => {
-        // Write Door (`R-43`): untrusted procedural consolidation is refused.
-        if ctx.stored_thought.taint != Taint::Trusted {
-            let dv = EventRecord::derived_from(
-                &ctx.stored_thought,
-                EventKind::DoorVerdict,
-                ctx.now,
-                ActorId::new("core"),
-                ctx.stored_thought.place.clone(),
-                ctx.stored_thought.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::default(),
-                Vec::new(),
-                Some(EventDetail::DoorVerdict {
-                    door: DoorKind::Action,
-                    target_event_id: Some(ctx.stored_thought.id),
-                    rule: "write_door_procedure_taint".to_owned(),
-                    verdict: "refuse: untrusted_procedure".to_owned(),
-                    removed_ids: Vec::new(),
-                }),
-            );
-            append_and_apply(core, dv)?;
-            return Ok(());
+        ConsolidateOutput::Procedure {
+            name,
+            steps,
+            required_cap_ids,
+            capability_schema_hash,
+            domain,
+        } => {
+            // Write Door (`R-43`): untrusted procedural consolidation is refused.
+            if ctx.stored_thought.taint != Taint::Trusted {
+                let dv = EventRecord::derived_from(
+                    &ctx.stored_thought,
+                    EventKind::DoorVerdict,
+                    ctx.now,
+                    ActorId::new("core"),
+                    ctx.stored_thought.place.clone(),
+                    ctx.stored_thought.audience.clone(),
+                    None,
+                    NumericFeatures::default(),
+                    OpaquePayload::default(),
+                    Vec::new(),
+                    Some(EventDetail::DoorVerdict {
+                        door: DoorKind::Action,
+                        target_event_id: Some(ctx.stored_thought.id),
+                        rule: "write_door_procedure_taint".to_owned(),
+                        verdict: "refuse: untrusted_procedure".to_owned(),
+                        removed_ids: Vec::new(),
+                    }),
+                );
+                append_and_apply(core, dv)?;
+                return Ok(());
+            }
+            let params = RegisterProcedureParams {
+                procedure_id: Some(ctx.stored_thought.id),
+                name: name.clone(),
+                steps: steps.clone(),
+                required_cap_ids: required_cap_ids.clone(),
+                capability_schema_hash: capability_schema_hash.clone(),
+                audience: ctx.stored_thought.audience.clone(),
+                domain: domain.clone(),
+                taint: ctx.stored_thought.taint,
+                now_ms: ctx.now,
+            };
+            let catalog_c = core.state().capability_catalog.clone();
+            if let Some(tp) = core
+                .state_mut()
+                .skill_book
+                .register_consolidated_procedure(params, &catalog_c)
+            {
+                core.state_mut().register_procedure(tp.to_context_entry());
+                let proc_ev = EventRecord::derived_from(
+                    &ctx.stored_thought,
+                    EventKind::LearningChange,
+                    ctx.now,
+                    ActorId::new("core"),
+                    ctx.stored_thought.place.clone(),
+                    ctx.stored_thought.audience.clone(),
+                    None,
+                    NumericFeatures::default(),
+                    OpaquePayload::default(),
+                    Vec::new(),
+                    Some(EventDetail::ProcedureUpdated {
+                        procedure_id: tp.procedure_id,
+                        name: tp.name,
+                        steps: tp.steps,
+                        required_cap_ids: tp.required_cap_ids,
+                        capability_schema_hash: tp.capability_schema_hash,
+                        domain: tp.domain,
+                        state_code: tp.state.code(),
+                        reason: tp.retired_reason,
+                    }),
+                );
+                append_and_apply(core, proc_ev)?;
+            }
         }
-        let params = RegisterProcedureParams {
-            procedure_id: Some(ctx.stored_thought.id),
-            name: name.clone(),
-            steps: steps.clone(),
-            required_cap_ids: required_cap_ids.clone(),
-            capability_schema_hash: capability_schema_hash.clone(),
-            audience: ctx.stored_thought.audience.clone(),
-            domain: domain.clone(),
-            taint: ctx.stored_thought.taint,
-            now_ms: ctx.now,
-        };
-        let catalog_c = core.state().capability_catalog.clone();
-        if let Some(tp) = core
-            .state_mut()
-            .skill_book
-            .register_consolidated_procedure(params, &catalog_c)
-        {
-            core.state_mut().register_procedure(tp.to_context_entry());
-            let proc_ev = EventRecord::derived_from(
-                &ctx.stored_thought,
-                EventKind::LearningChange,
-                ctx.now,
-                ActorId::new("core"),
-                ctx.stored_thought.place.clone(),
-                ctx.stored_thought.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::default(),
-                Vec::new(),
-                Some(EventDetail::ProcedureUpdated {
-                    procedure_id: tp.procedure_id,
-                    name: tp.name,
-                    steps: tp.steps,
-                    required_cap_ids: tp.required_cap_ids,
-                    capability_schema_hash: tp.capability_schema_hash,
-                    domain: tp.domain,
-                    state_code: tp.state.code(),
-                    reason: tp.retired_reason,
-                }),
-            );
-            append_and_apply(core, proc_ev)?;
-        }
-    }
-    ConsolidateOutput::Lesson {
-        pattern,
-        failure_signature,
-        contrastive_success_ids,
-        failure_ids,
-        domain,
-    } => {
-        if ctx.stored_thought.taint != Taint::Trusted {
-            let dv = EventRecord::derived_from(
-                &ctx.stored_thought,
-                EventKind::DoorVerdict,
-                ctx.now,
-                ActorId::new("core"),
-                ctx.stored_thought.place.clone(),
-                ctx.stored_thought.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::default(),
-                Vec::new(),
-                Some(EventDetail::DoorVerdict {
-                    door: DoorKind::Action,
-                    target_event_id: Some(ctx.stored_thought.id),
-                    rule: "write_door_lesson_taint".to_owned(),
-                    verdict: "refuse: untrusted_lesson".to_owned(),
-                    removed_ids: Vec::new(),
-                }),
-            );
-            append_and_apply(core, dv)?;
-            return Ok(());
-        }
-        let params = RecordLessonParams {
-            lesson_id: Some(ctx.stored_thought.id),
+        ConsolidateOutput::Lesson {
             pattern,
             failure_signature,
-            failure_ids,
             contrastive_success_ids,
+            failure_ids,
             domain,
-            audience: ctx.stored_thought.audience.clone(),
-            taint: ctx.stored_thought.taint,
-            now_ms: ctx.now,
-        };
-        if let Some(lesson) = core
-            .state_mut()
-            .skill_book
-            .record_consolidated_lesson(params)
-        {
-            let l_rec = EventRecord::derived_from(
-                &ctx.stored_thought,
-                EventKind::LearningChange,
-                ctx.now,
-                ActorId::new("core"),
-                ctx.stored_thought.place.clone(),
-                ctx.stored_thought.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::default(),
-                Vec::new(),
-                Some(EventDetail::LessonRecorded {
-                    lesson_id: lesson.lesson_id,
-                    pattern: lesson.pattern,
-                    failure_signature: lesson.failure_signature,
-                    failure_ids: lesson.failure_ids,
-                    contrastive_success_ids: lesson.contrastive_success_ids,
-                    domain: lesson.domain,
-                }),
-            );
-            append_and_apply(core, l_rec)?;
+        } => {
+            if ctx.stored_thought.taint != Taint::Trusted {
+                let dv = EventRecord::derived_from(
+                    &ctx.stored_thought,
+                    EventKind::DoorVerdict,
+                    ctx.now,
+                    ActorId::new("core"),
+                    ctx.stored_thought.place.clone(),
+                    ctx.stored_thought.audience.clone(),
+                    None,
+                    NumericFeatures::default(),
+                    OpaquePayload::default(),
+                    Vec::new(),
+                    Some(EventDetail::DoorVerdict {
+                        door: DoorKind::Action,
+                        target_event_id: Some(ctx.stored_thought.id),
+                        rule: "write_door_lesson_taint".to_owned(),
+                        verdict: "refuse: untrusted_lesson".to_owned(),
+                        removed_ids: Vec::new(),
+                    }),
+                );
+                append_and_apply(core, dv)?;
+                return Ok(());
+            }
+            let params = RecordLessonParams {
+                lesson_id: Some(ctx.stored_thought.id),
+                pattern,
+                failure_signature,
+                failure_ids,
+                contrastive_success_ids,
+                domain,
+                audience: ctx.stored_thought.audience.clone(),
+                taint: ctx.stored_thought.taint,
+                now_ms: ctx.now,
+            };
+            if let Some(lesson) = core
+                .state_mut()
+                .skill_book
+                .record_consolidated_lesson(params)
+            {
+                let l_rec = EventRecord::derived_from(
+                    &ctx.stored_thought,
+                    EventKind::LearningChange,
+                    ctx.now,
+                    ActorId::new("core"),
+                    ctx.stored_thought.place.clone(),
+                    ctx.stored_thought.audience.clone(),
+                    None,
+                    NumericFeatures::default(),
+                    OpaquePayload::default(),
+                    Vec::new(),
+                    Some(EventDetail::LessonRecorded {
+                        lesson_id: lesson.lesson_id,
+                        pattern: lesson.pattern,
+                        failure_signature: lesson.failure_signature,
+                        failure_ids: lesson.failure_ids,
+                        contrastive_success_ids: lesson.contrastive_success_ids,
+                        domain: lesson.domain,
+                    }),
+                );
+                append_and_apply(core, l_rec)?;
+            }
         }
-    }
-
     }
     Ok(())
 }
@@ -1154,14 +1168,11 @@ fn handle_resolve_act<S: Store>(
             }),
         );
         append_and_apply(core, res_rec)?;
-        if to_state == ExpectationLifecycleState::Reached
-            && exp.kind == ExpectKind::Goal
-        {
+        if to_state == ExpectationLifecycleState::Reached && exp.kind == ExpectKind::Goal {
             maybe_extract_procedure_from_goal(core, &exp, &ctx.stored_thought, ctx.now)?;
         }
         if is_fulfilled_state(to_state) {
-            let mut unblocked =
-                flush_deferred_dependents(core, expectation_id, ctx.now, doors)?;
+            let mut unblocked = flush_deferred_dependents(core, expectation_id, ctx.now, doors)?;
             ctx.effects.append(&mut unblocked);
         }
     }
@@ -1192,8 +1203,7 @@ fn handle_act<S: Store>(
         && let Some(turn) = &ctx.logical_turn
     {
         let state = turn.read(core)?;
-        let Some(speech) =
-            super::logical::classify_speech(&payload, &state, ctx.batch_has_work)
+        let Some(speech) = super::logical::classify_speech(&payload, &state, ctx.batch_has_work)
         else {
             return Ok(());
         };
@@ -1206,12 +1216,8 @@ fn handle_act<S: Store>(
         payload = OpaquePayload::from_bytes(speech.text.as_bytes());
     }
     if let Some(snap) = ctx.wake_snapshot.as_ref() {
-        places = redirect_communicative_places(
-            core.state(),
-            &capability_id,
-            places,
-            &snap.wake_place,
-        );
+        places =
+            redirect_communicative_places(core.state(), &capability_id, places, &snap.wake_place);
     }
     let is_task_capability = super::workers::is_task_capability(capability_id.as_str());
     if is_task_capability {
@@ -1237,7 +1243,8 @@ fn handle_act<S: Store>(
         origin_actor: ctx.stored_thought.origin_actor.clone(),
         taint: act_taint,
         payload: payload.clone(),
-        correlation_id: ctx.logical_turn
+        correlation_id: ctx
+            .logical_turn
             .as_ref()
             .map(|turn| monoharness_protocol::CorrelationId::new(&turn.id)),
         expected_effect: expected,
@@ -1247,9 +1254,12 @@ fn handle_act<S: Store>(
     action.validate(CURRENT_PROTOCOL_VERSION)?;
 
     // Guard 1: CitationLock (7.3)
-    if let Some(bad_id) =
-        check_citation_lock(core, ctx.wake_snapshot.as_ref(), &ctx.turn_created_ids, &used_ids)?
-    {
+    if let Some(bad_id) = check_citation_lock(
+        core,
+        ctx.wake_snapshot.as_ref(),
+        &ctx.turn_created_ids,
+        &used_ids,
+    )? {
         record_act_refused(
             core,
             &ctx.stored_thought,
@@ -1410,12 +1420,8 @@ fn handle_act<S: Store>(
             .and_then(|d| core.state().domain_calibration_offsets.get(d).copied())
             .unwrap_or(0.0);
         let c_cal = calibrate_confidence_0_20(confidence_0_20, dom_offset);
-        let p_rc = compute_report_threshold(
-            think_val,
-            think_cost,
-            core.config().certainty_bar,
-            true,
-        );
+        let p_rc =
+            compute_report_threshold(think_val, think_cost, core.config().certainty_bar, true);
 
         if !ctx.turn_allocated && motivation < DEFAULT_SPEAKING_BAR {
             record_withheld(
@@ -1516,8 +1522,7 @@ fn handle_act<S: Store>(
     if let (Some(turn), Some(mut question)) = (&ctx.logical_turn, question) {
         if matches!(
             doors.action(&mut action.clone()),
-            crate::ports::DoorDecision::Allow
-                | crate::ports::DoorDecision::Strip { .. }
+            crate::ports::DoorDecision::Allow | crate::ports::DoorDecision::Strip { .. }
         ) {
             question.set(
                 "question_id",
@@ -1540,9 +1545,10 @@ fn handle_act<S: Store>(
 
     let is_non_comm_tool = !is_communicative_capability(core.state(), &capability_id)
         && capability_id.as_str() != "working_memory.update";
-    let loop_place = ctx.wake_snapshot
-        .as_ref()
-        .map_or_else(|| ctx.stored_thought.place.clone(), |s| s.wake_place.clone());
+    let loop_place = ctx.wake_snapshot.as_ref().map_or_else(
+        || ctx.stored_thought.place.clone(),
+        |s| s.wake_place.clone(),
+    );
     let tool_target = extract_tool_target_key(payload.as_bytes());
     let tool_fp = is_non_comm_tool.then(|| crate::state::ToolCallFingerprint {
         capability_id: capability_id.clone(),
@@ -1653,8 +1659,7 @@ fn handle_act<S: Store>(
         ctx.now,
         doors,
     )?;
-    let is_held_pending_approval =
-        core.state().pending_approvals.contains_key(&action_id);
+    let is_held_pending_approval = core.state().pending_approvals.contains_key(&action_id);
     if let Some(fp) = tool_fp
         && !is_held_pending_approval
     {

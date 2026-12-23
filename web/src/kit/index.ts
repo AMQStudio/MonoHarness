@@ -49,7 +49,8 @@ export { MarkdownText } from "./assistant-ui/markdown-text";
 
 export { THEME } from "./tokens";
 
-export { en, id, DICTS, resolveLocaleSetting, detectLocale, type Dictionary } from "../i18n";
+import type { Brand } from "../i18n";
+export { en, id, DICTS, setBrand, type Brand, resolveLocaleSetting, detectLocale, type Dictionary } from "../i18n";
 export {
   GREETINGS, bucketForHour, greetingForDate, resolveLocale,
   type GreetingBucket, type UiLocaleResolved,
@@ -73,8 +74,8 @@ export interface MonoKitComposition {
   visibleSettingsSections?: SettingsSection[];
   /** "local" (default developer/daemon controls) or "managed" (consumer-friendly hosted UX). */
   deploymentMode?: DeploymentMode;
-  /** Sidebar wordmark lockup variant ("mono" by default). */
-  brandVariant?: "harness" | "mono";
+  /** Name and wordmark of the product: MonoHarness ("harness", the default) or Mono. */
+  brandVariant?: Brand;
   sidebarHeaderActionsSlot?: ReactNode;
   sidebarFooterSlot?: ReactNode;
   settingsHeaderSlot?: ReactNode;

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import App from "./App";
-import { resolveLocaleSetting } from "./i18n";
+import { DICTS, resolveLocaleSetting, setBrand } from "./i18n";
 import { bucketForHour } from "./lib/greetings";
 import { useStore } from "./store";
 
@@ -90,10 +90,10 @@ describe("chat list with several assistants", () => {
 describe("i18n EN/ID", () => {
   it("defaults to English and toggles to Indonesian", async () => {
     renderApp();
-    expect(await screen.findByPlaceholderText("Message Mono…")).toBeInTheDocument();
+    expect(await screen.findByPlaceholderText("Message MonoHarness…")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
     fireEvent.click(screen.getByRole("radio", { name: /^ID$/i }));
-    expect(await screen.findByPlaceholderText("Kirim pesan ke Mono…")).toBeInTheDocument();
+    expect(await screen.findByPlaceholderText("Kirim pesan ke MonoHarness…")).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /^ID$/i })).toHaveAttribute("aria-checked", "true");
   });
 
@@ -234,5 +234,14 @@ describe("lost connection", () => {
     expect(screen.queryByTestId("connection-lost")).not.toBeInTheDocument();
     act(() => useStore.setState({ connectionLost: true }));
     expect(screen.getByTestId("connection-lost")).toHaveTextContent("Connection lost");
+  });
+});
+
+describe("the name of the product", () => {
+  it("is MonoHarness on one's own computer and Mono where it is hosted", () => {
+    expect(DICTS.en.permissionTitle).toBe("When MonoHarness wants to do something");
+    setBrand("mono");
+    expect(DICTS.id.permissionTitle).toBe("Saat Mono ingin melakukan sesuatu");
+    setBrand("harness");
   });
 });

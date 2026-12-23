@@ -31,7 +31,7 @@
   "souls": [
     {
       "soul_id": "soul",
-      "display_name": "Mono",
+      "display_name": "MonoHarness",
       "bio": null,
       "avatar_url": null,
       "is_default": true,
@@ -44,7 +44,7 @@
         "soul": {
           "timezone": "UTC",
           "language": "en",
-          "name": "Mono"
+          "name": "MonoHarness"
         },
         "model": {
           "model": "alpha"

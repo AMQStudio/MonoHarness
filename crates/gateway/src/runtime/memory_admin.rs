@@ -97,8 +97,11 @@ pub fn commitment_list_items(
     items
 }
 
-
-pub(super) fn handle_commitment_op<S: Store>(core: Option<&mut Core<S>>, op: CommitmentOp, now: Time) {
+pub(super) fn handle_commitment_op<S: Store>(
+    core: Option<&mut Core<S>>,
+    op: CommitmentOp,
+    now: Time,
+) {
     match op {
         CommitmentOp::List {
             kind,
@@ -169,7 +172,6 @@ pub struct SoulMemoryStats {
     pub memory_facts: usize,
     pub memory_embeddings: usize,
 }
-
 
 pub(super) fn cold_soul_store_dirs(
     data_root: &std::path::Path,
@@ -764,4 +766,3 @@ pub(super) fn update_commitment_on_core<S: Store>(
     }
     Ok(true)
 }
-

@@ -233,7 +233,6 @@ impl Drop for ProviderSlot {
     }
 }
 
-
 impl GatewayModelExecutor {
     /// Executes `req` off the Core owner task under `model_timeout_ms` and returns the
     /// resulting Core [`Input`] (`ModelResult`, `ClassifyResult`, or `ModelFailure`).
@@ -668,9 +667,7 @@ impl GatewayModelExecutor {
         if let (Some(place), Some(pending)) = (plan_place, worker_outcome.compaction)
             && !pending.source_event_ids.is_empty()
         {
-            let sid = soul_id
-                .unwrap_or(crate::souls::DEFAULT_SOUL_ID)
-                .to_owned();
+            let sid = soul_id.unwrap_or(crate::souls::DEFAULT_SOUL_ID).to_owned();
             self.pending_compactions
                 .lock_unpoisoned("pending compactions lock")
                 .insert(
@@ -837,7 +834,6 @@ impl GatewayModelExecutor {
             reason: self.diagnostics.redact(&msg),
         }
     }
-
 }
 
 /// Stage 2 (call): run proactive compaction when needed, call the provider chain with failover,
@@ -1121,4 +1117,3 @@ pub fn lowest_side_call_effort(efforts: &[String]) -> Option<monoharness_reason:
 pub fn conversation_id_for(key: &str) -> String {
     format!("conv_{}", &blake3::hash(key.as_bytes()).to_hex()[..32])
 }
-

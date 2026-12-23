@@ -105,7 +105,6 @@ pub(super) fn persist_door_approval_events(
     }
 }
 
-
 /// Single approval resolution path for every assistant and every caller (web, chat body, CLI,
 /// out of band).
 pub(super) fn handle_resolve_approval(
@@ -232,4 +231,3 @@ pub(super) fn handle_resolve_approval(
     let _ = reply.send(res);
     false
 }
-

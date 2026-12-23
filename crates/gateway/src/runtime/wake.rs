@@ -79,7 +79,12 @@ impl WakeCoordinator {
             .min()
     }
 
-    pub(super) fn flush_expired_debounces(&mut self, soul: &mut Soul, ctx: &mut OwnerTaskContext, now: Time) {
+    pub(super) fn flush_expired_debounces(
+        &mut self,
+        soul: &mut Soul,
+        ctx: &mut OwnerTaskContext,
+        now: Time,
+    ) {
         let ready_keys: Vec<WakeKey> = self
             .slots
             .iter()
@@ -99,7 +104,13 @@ impl WakeCoordinator {
 
     /// Sends the oldest waiting plan of an idle slot whose turn still runs, and forgets the slot
     /// when there is none.
-    pub(super) fn send_next(&mut self, soul: &mut Soul, ctx: &mut OwnerTaskContext, key: &WakeKey, now: Time) {
+    pub(super) fn send_next(
+        &mut self,
+        soul: &mut Soul,
+        ctx: &mut OwnerTaskContext,
+        key: &WakeKey,
+        now: Time,
+    ) {
         let Some(slot) = self.slots.get_mut(key) else {
             return;
         };
@@ -120,7 +131,13 @@ impl WakeCoordinator {
 
     /// A message joined a turn at `key`. When its first prompt still waits for the person to
     /// finish typing, it waits a little longer.
-    pub(super) fn slide_debounce(&mut self, key: &WakeKey, debounce_ms: u64, max_wait_ms: u64, now: Time) {
+    pub(super) fn slide_debounce(
+        &mut self,
+        key: &WakeKey,
+        debounce_ms: u64,
+        max_wait_ms: u64,
+        now: Time,
+    ) {
         if let Some(slot) = self.slots.get_mut(key)
             && slot.debounce_deadline.is_some()
         {
@@ -138,4 +155,3 @@ pub(super) fn is_percept_trigger<S: Store>(core: &Core<S>, plan: &ContextPlan) -
             .is_some_and(|rec| rec.kind == EventKind::Percept)
     })
 }
-

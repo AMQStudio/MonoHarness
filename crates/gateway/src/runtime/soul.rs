@@ -726,7 +726,6 @@ pub(super) async fn ensure_soul_bundle(
     Ok(())
 }
 
-
 /// Per-soul capability view for doors sync: plugin-owned capabilities are
 /// visible only when the plugin is in the soul's `plugins` config; pure-body
 /// capabilities stay visible. Souls without a `plugins` config see the full

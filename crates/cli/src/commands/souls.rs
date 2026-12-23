@@ -35,7 +35,7 @@ fn load_registry_ctx(
 fn open_registry(cfg: Option<&GatewayConfig>, data_dir: &Path, now_ms: u64) -> SoulRegistry {
     let default_name = cfg
         .map(|c| c.soul.name.clone())
-        .unwrap_or_else(|| "Mono".to_owned());
+        .unwrap_or_else(|| "MonoHarness".to_owned());
     let owner = cfg
         .and_then(|c| c.persons.iter().find(|p| p.is_owner))
         .map(|p| p.actor_id.as_str().to_owned())

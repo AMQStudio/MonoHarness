@@ -247,7 +247,6 @@ impl IngressQueue {
     }
 }
 
-
 pub(crate) enum CommitmentOp {
     List {
         kind: Option<ExpectKind>,
@@ -276,7 +275,6 @@ pub(crate) enum CommitmentOp {
         reply: oneshot::Sender<Result<usize, GatewayError>>,
     },
 }
-
 
 pub(crate) enum ControlCommand {
     ReadEvents {
@@ -399,7 +397,6 @@ pub struct SeedSessionMessage {
     pub source: Option<String>,
 }
 
-
 /// Cloneable handle to interact with a running [`GatewayRuntime`].
 #[derive(Clone)]
 pub struct GatewayHandle {
@@ -418,14 +415,17 @@ pub struct GatewayHandle {
     pub(super) live_model: LiveModel,
     pub(super) preview: crate::preview::PreviewHub,
     pub(super) last_wake_stats: Arc<Mutex<Option<LastWakeContextStats>>>,
-    pub(super) plugin_supervisor: Arc<std::sync::RwLock<Option<crate::supervisor::PluginSupervisor>>>,
-    pub(super) discovery_cache: Arc<std::sync::RwLock<Option<Arc<monoharness_reason::DiscoveryCache>>>>,
+    pub(super) plugin_supervisor:
+        Arc<std::sync::RwLock<Option<crate::supervisor::PluginSupervisor>>>,
+    pub(super) discovery_cache:
+        Arc<std::sync::RwLock<Option<Arc<monoharness_reason::DiscoveryCache>>>>,
     pub(super) user_memory: Option<Arc<crate::user_memory::UserMemoryStore>>,
     pub(super) data_root: std::path::PathBuf,
     pub(super) provider_secrets: Arc<std::sync::RwLock<monoharness_reason::ProviderSecrets>>,
     pub(super) soul_supervisors: SoulSupervisors,
     pub(super) soul_budgets: SoulBudgets,
-    pub(super) event_seqs: Arc<Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<u64>>>>,
+    pub(super) event_seqs:
+        Arc<Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<u64>>>>,
     pub(super) souls_changed: tokio::sync::watch::Sender<u64>,
 }
 
@@ -1334,4 +1334,3 @@ impl GatewayHandle {
         }
     }
 }
-
