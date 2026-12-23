@@ -326,6 +326,122 @@ pub trait Store {
     }
 }
 
+impl<T: Store + ?Sized> Store for Box<T> {
+    fn append(&mut self, record: EventRecord) -> Result<EventId, StoreError> {
+        (**self).append(record)
+    }
+    fn read_in_order(
+        &self,
+        after: Option<EventId>,
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, StoreError> {
+        (**self).read_in_order(after, limit)
+    }
+    fn read_after_seq(
+        &self,
+        after: Option<LogSeq>,
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, StoreError> {
+        (**self).read_after_seq(after, limit)
+    }
+    fn read_place_tail(
+        &self,
+        place: &PlaceId,
+        kinds: &[EventKind],
+        before: Option<LogSeq>,
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, StoreError> {
+        (**self).read_place_tail(place, kinds, before, limit)
+    }
+    fn last_seq(&self) -> Result<LogSeq, StoreError> {
+        (**self).last_seq()
+    }
+    fn get(&self, id: EventId) -> Result<Option<EventRecord>, StoreError> {
+        (**self).get(id)
+    }
+    fn snapshot(&mut self, checkpoint: SnapshotCheckpoint) -> Result<(), StoreError> {
+        (**self).snapshot(checkpoint)
+    }
+    fn latest_checkpoint(&self) -> Result<Option<SnapshotCheckpoint>, StoreError> {
+        (**self).latest_checkpoint()
+    }
+    fn hard_forget_actors(
+        &mut self,
+        actors: &[ActorId],
+        reason: &str,
+        now: Time,
+    ) -> Result<HardForgetReport, StoreError> {
+        (**self).hard_forget_actors(actors, reason, now)
+    }
+    fn store_actors(&self) -> Result<Vec<ActorId>, StoreError> {
+        (**self).store_actors()
+    }
+    fn inventory_events(&self, actors: Option<&[ActorId]>) -> Result<u64, StoreError> {
+        (**self).inventory_events(actors)
+    }
+    fn candidates_by_vector(
+        &self,
+        tag: &EmbeddingTag,
+        query_vector: &[f32],
+        limit: usize,
+    ) -> Result<Vec<(EventId, f32)>, StoreError> {
+        (**self).candidates_by_vector(tag, query_vector, limit)
+    }
+    fn candidates_by_vector_visible(
+        &self,
+        tag: &EmbeddingTag,
+        query_vector: &[f32],
+        limit: usize,
+        allowed_ids: Option<&[EventId]>,
+    ) -> Result<Vec<(EventId, f32)>, StoreError> {
+        (**self).candidates_by_vector_visible(tag, query_vector, limit, allowed_ids)
+    }
+    fn candidates_by_text(
+        &self,
+        query_event_id: EventId,
+        limit: usize,
+    ) -> Result<Vec<EventId>, StoreError> {
+        (**self).candidates_by_text(query_event_id, limit)
+    }
+    fn candidates_by_text_partitioned(
+        &self,
+        query_event_id: EventId,
+        tag: Option<&EmbeddingTag>,
+        limit: usize,
+    ) -> Result<Vec<EventId>, StoreError> {
+        (**self).candidates_by_text_partitioned(query_event_id, tag, limit)
+    }
+    fn candidates_by_text_partitioned_scored(
+        &self,
+        query_event_id: EventId,
+        tag: Option<&EmbeddingTag>,
+        limit: usize,
+    ) -> Result<Vec<(EventId, f64)>, StoreError> {
+        (**self).candidates_by_text_partitioned_scored(query_event_id, tag, limit)
+    }
+    fn candidates_by_query_text(
+        &self,
+        query_text: &str,
+        exclude_event_id: Option<EventId>,
+        limit: usize,
+    ) -> Result<Vec<(EventId, f64)>, StoreError> {
+        (**self).candidates_by_query_text(query_text, exclude_event_id, limit)
+    }
+    fn index_vector(
+        &mut self,
+        event_id: EventId,
+        embedding: TaggedEmbedding,
+    ) -> Result<(), StoreError> {
+        (**self).index_vector(event_id, embedding)
+    }
+    fn release_vector(&mut self, event_id: EventId) -> Result<(), StoreError> {
+        (**self).release_vector(event_id)
+    }
+    fn checkpoint_wal(&mut self) -> Result<(), StoreError> {
+        (**self).checkpoint_wal()
+    }
+}
+
 /// Decision returned by one of the three Gateway doors.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DoorDecision {

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use monoharness_core::{
-    ContextPlan, Core, CoreConfig, CoreError, DoorDecision, Doors, Effect, EventKind, EventRecord,
+    ContextPlan, Core, CoreConfig, CoreError, DoorDecision, Effect, EventKind, EventRecord,
     ExpectationBook, Input, ModelPurpose, NumericFeatures, QueueClass, QueueOverflow, Store,
     StoreError, ThreeClassQueue,
 };
@@ -1702,10 +1702,9 @@ impl GatewayRuntime {
         > = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
         let (souls_changed, _) = tokio::sync::watch::channel(0u64);
 
-        let mut doors = doors;
+        let mut doors: Box<dyn DoorController> = Box::new(doors);
         doors.attach_router(router.clone());
         let owner_ctx = OwnerTaskContext {
-            doors: DoorsSlot::Global(doors),
             ingress: ingress.clone(),
             control_rx,
             usage_rx,
@@ -1716,16 +1715,15 @@ impl GatewayRuntime {
             clock: Arc::clone(&options.clock),
             stats: ownership_stats.clone(),
             pre_queue_service: pre_queue_for_owner,
+            guest_notice_cooldown: std::collections::HashMap::new(),
             burst_debounce_ms: config.runtime.burst_debounce_ms,
             burst_max_wait_ms: config.runtime.burst_max_wait_ms,
-            soul_language: config.soul.language.clone(),
             promises_snapshot: Arc::clone(&promises_snapshot),
             soul_data_root: data_root.clone(),
             soul_budgets: Arc::clone(&soul_budgets),
             base_config: config.clone(),
             provider_secrets: Arc::clone(&provider_secrets),
             main_provider_override,
-            soul_languages: std::collections::BTreeMap::new(),
             action_owners: std::collections::BTreeMap::new(),
             user_memory: user_memory.clone(),
             plugin_configs: config.plugins.clone(),
@@ -1738,7 +1736,7 @@ impl GatewayRuntime {
         };
 
         let owner_join = tokio::spawn(async move {
-            run_core_owner_task(open_store, core_config, owner_ctx, ready_tx).await;
+            run_core_owner_task(open_store, core_config, doors, owner_ctx, ready_tx).await;
         });
 
         ready_rx.await.map_err(|_| GatewayError::OwnerExited)??;
@@ -1879,8 +1877,7 @@ type SoulSupervisors = Arc<
 
 type SoulBudgets = Arc<std::sync::Mutex<std::collections::BTreeMap<String, DailyBudgetTracker>>>;
 
-struct OwnerTaskContext<D: DoorController> {
-    doors: DoorsSlot<D>,
+struct OwnerTaskContext {
     ingress: IngressQueue,
     control_rx: mpsc::Receiver<ControlCommand>,
     usage_rx: mpsc::Receiver<PersistedModelUsage>,
@@ -1891,15 +1888,17 @@ struct OwnerTaskContext<D: DoorController> {
     clock: Arc<dyn Clock>,
     stats: OwnershipStats,
     pre_queue_service: Option<Arc<PreQueueService>>,
+    guest_notice_cooldown: std::collections::HashMap<
+        (monoharness_protocol::PlaceId, monoharness_protocol::ActorId),
+        Time,
+    >,
     burst_debounce_ms: u64,
     burst_max_wait_ms: u64,
-    soul_language: String,
     soul_data_root: std::path::PathBuf,
     soul_budgets: SoulBudgets,
     base_config: GatewayConfig,
     provider_secrets: Arc<std::sync::RwLock<monoharness_reason::ProviderSecrets>>,
     main_provider_override: Option<Arc<dyn ModelProvider>>,
-    soul_languages: std::collections::BTreeMap<String, String>,
     promises_snapshot: Arc<Mutex<Vec<PromiseListItem>>>,
     /// Dispatcher-recorded ownership index for dispatched actions and held
     /// approvals, keyed by action id. Inserted only at trusted dispatcher
@@ -2148,12 +2147,7 @@ impl WakeCoordinator {
             .min()
     }
 
-    fn flush_expired_debounces<S: Store, D: DoorController>(
-        &mut self,
-        core: &mut Core<S>,
-        ctx: &mut OwnerTaskContext<D>,
-        now: Time,
-    ) {
+    fn flush_expired_debounces(&mut self, soul: &mut Soul, ctx: &mut OwnerTaskContext, now: Time) {
         let ready_keys: Vec<WakeKey> = self
             .slots
             .iter()
@@ -2167,32 +2161,26 @@ impl WakeCoordinator {
             .collect();
 
         for key in ready_keys {
-            self.send_next(core, ctx, &key, now);
+            self.send_next(soul, ctx, &key, now);
         }
     }
 
     /// Sends the oldest waiting plan of an idle slot whose turn still runs, and forgets the slot
     /// when there is none.
-    fn send_next<S: Store, D: DoorController>(
-        &mut self,
-        core: &mut Core<S>,
-        ctx: &mut OwnerTaskContext<D>,
-        key: &WakeKey,
-        now: Time,
-    ) {
+    fn send_next(&mut self, soul: &mut Soul, ctx: &mut OwnerTaskContext, key: &WakeKey, now: Time) {
         let Some(slot) = self.slots.get_mut(key) else {
             return;
         };
         slot.stop_debounce();
         while let Some(mut plan) = slot.waiting.pop_front() {
-            if !refresh_waiting_plan(core, ctx, &mut plan, now) {
+            if !refresh_waiting_plan(soul, ctx, &mut plan, now) {
                 continue;
             }
             slot.active_request_id = plan.trigger_event_id;
             if let Some(rid) = plan.trigger_event_id {
                 self.request_to_key.insert(rid, key.clone());
             }
-            spawn_model_effect(core, ctx, ModelPurpose::Reason, plan);
+            spawn_model_effect(&soul.core, ctx, ModelPurpose::Reason, plan);
             return;
         }
         self.slots.remove(key);
@@ -2235,20 +2223,20 @@ pub(crate) fn jiff_cron_mapper(
     })
 }
 
-async fn run_core_owner_task<S, F, D>(
+async fn run_core_owner_task<S, F>(
     open_store: F,
     core_config: CoreConfig,
-    mut ctx: OwnerTaskContext<D>,
+    mut doors: Box<dyn DoorController>,
+    mut ctx: OwnerTaskContext,
     ready_tx: oneshot::Sender<Result<(), GatewayError>>,
 ) where
-    S: Store + 'static,
+    S: Store + Send + 'static,
     F: FnOnce() -> Result<S, StoreError>,
-    D: DoorController,
 {
     let _ingress_close_guard = IngressCloseGuard(ctx.ingress.clone());
 
-    let store = match open_store() {
-        Ok(s) => s,
+    let store: Box<dyn Store + Send> = match open_store() {
+        Ok(s) => Box::new(s),
         Err(err) => {
             let _ = ready_tx.send(Err(GatewayError::Store(err.to_string())));
             return;
@@ -2278,8 +2266,8 @@ async fn run_core_owner_task<S, F, D>(
     let (used, limit) = ctx.budget.snapshot(startup_now);
     core.set_daily_budget(used as f64, limit.unwrap_or(0) as f64);
 
-    ctx.doors.replay_from_store_events(&startup_events);
-    for (action_id, h_act) in ctx.doors.pending_approvals() {
+    doors.replay_from_store_events(&startup_events);
+    for (action_id, h_act) in doors.pending_approvals() {
         index_insert(
             &mut ctx.action_owners,
             action_id,
@@ -2287,7 +2275,7 @@ async fn run_core_owner_task<S, F, D>(
             Some(h_act),
         );
     }
-    ctx.doors.sync_state_epoch(core.state().epoch);
+    doors.sync_state_epoch(core.state().epoch);
     publish_soul_seq(
         &ctx.event_seqs,
         &ctx.souls_changed,
@@ -2302,23 +2290,36 @@ async fn run_core_owner_task<S, F, D>(
         WakeCoordinator::default(),
     );
 
-    if core.state().startup_recovery_pending {
+    let startup_at = ctx.clock.now();
+    let sleep_not_before = startup_at.saturating_add_ms(core.config().sleep_idle_ms);
+    let mut default_soul = Soul {
+        core,
+        doors,
+        language: ctx.base_config.soul.language.clone(),
+        budget: ctx.budget.clone(),
+        epoch: None,
+    };
+    if default_soul.core.state().startup_recovery_pending {
         let now = ctx.clock.now();
-        ctx.doors.sync_runtime_state(
-            core.state().last_seq,
+        default_soul.doors.sync_runtime_state(
+            default_soul.core.state().last_seq,
             now,
             used,
             &ctx.router.all_capabilities(),
         );
-        ctx.doors.sync_state_epoch(core.state().epoch);
+        default_soul
+            .doors
+            .sync_state_epoch(default_soul.core.state().epoch);
         ctx.stats.enter_step();
-        let recovery_res = core.recover_startup(now, &mut ctx.doors);
+        let recovery_res = default_soul
+            .core
+            .recover_startup(now, &mut *default_soul.doors);
         ctx.stats.exit_step();
-        persist_door_approval_events(&mut core, &mut ctx);
+        persist_door_approval_events(&mut default_soul.core, &mut *default_soul.doors, &mut ctx);
         match recovery_res {
             Ok(effects) => {
                 dispatch_step_effects(
-                    &mut core,
+                    &mut default_soul,
                     &mut ctx,
                     wake_by_soul
                         .entry(crate::souls::DEFAULT_SOUL_ID.to_owned())
@@ -2341,21 +2342,10 @@ async fn run_core_owner_task<S, F, D>(
 
     let _ = ready_tx.send(Ok(()));
 
-    let startup_at = ctx.clock.now();
-    let sleep_not_before = startup_at.saturating_add_ms(core.config().sleep_idle_ms);
-    let mut bundles: std::collections::BTreeMap<String, SoulBundle<S>> =
-        std::collections::BTreeMap::new();
-    bundles.insert(
-        crate::souls::DEFAULT_SOUL_ID.to_owned(),
-        SoulBundle::Default(core),
-    );
-    let mut current_soul: String = crate::souls::DEFAULT_SOUL_ID.to_owned();
+    let mut souls: std::collections::BTreeMap<String, Soul> = std::collections::BTreeMap::new();
+    souls.insert(crate::souls::DEFAULT_SOUL_ID.to_owned(), default_soul);
     let mut last_fired_by_soul: std::collections::HashMap<String, Option<Time>> =
         std::collections::HashMap::new();
-    let mut guest_notice_cooldown: std::collections::HashMap<
-        (monoharness_protocol::PlaceId, monoharness_protocol::ActorId),
-        Time,
-    > = std::collections::HashMap::new();
 
     loop {
         // 1. Drain all pending ingress items in strict A > B > C order.
@@ -2425,9 +2415,9 @@ async fn run_core_owner_task<S, F, D>(
                     }
                 }
             }
-            let mut ensure_err = if bundles.contains_key(&target_id) {
+            let mut ensure_err = if souls.contains_key(&target_id) {
                 match revalidate_soul_bundle(
-                    &mut bundles,
+                    &mut souls,
                     &ctx.soul_data_root,
                     &target_id,
                     &ctx.soul_supervisors,
@@ -2436,31 +2426,24 @@ async fn run_core_owner_task<S, F, D>(
                     Err(e) if e.starts_with("soul epoch stale:") => {
                         ctx.model_exec.live_model().remove_soul_routes(&target_id);
                         ctx.model_exec.remove_soul_render_config(&target_id);
-                        ctx.soul_languages.remove(&target_id);
                         None
                     }
                     Err(e) => {
                         ctx.model_exec.live_model().remove_soul_routes(&target_id);
                         ctx.model_exec.remove_soul_render_config(&target_id);
-                        ctx.soul_languages.remove(&target_id);
                         Some(e)
                     }
                 }
             } else {
                 None
             };
-            if ensure_err.is_none() && !bundles.contains_key(&target_id) {
+            if ensure_err.is_none() && !souls.contains_key(&target_id) {
                 let args = SoulBundleArgs::from_ctx(&ctx, &core_config_template);
-                match ensure_soul_bundle(&mut bundles, &args, &target_id).await {
-                    Ok(soul_lang) => {
-                        ctx.soul_languages.insert(target_id.clone(), soul_lang);
-                    }
-                    Err(e) => {
-                        ensure_err = Some(e);
-                    }
+                if let Err(e) = ensure_soul_bundle(&mut souls, &args, &target_id).await {
+                    ensure_err = Some(e);
                 }
             }
-            seed_bundle_owners(&bundles, &mut ctx, &target_id);
+            seed_bundle_owners(&souls, &mut ctx, &target_id);
             if let Some(reason) = ensure_err {
                 ctx.diagnostics.log(
                     ctx.clock.now(),
@@ -2473,40 +2456,21 @@ async fn run_core_owner_task<S, F, D>(
                 }
                 continue;
             }
-            if current_soul != target_id {
-                // Global doors belong to the default soul; extra souls swap in
-                // their own bundle doors inside process_envelope, keeping the
-                // default soul's doors intact across switches.
-                if target_id == crate::souls::DEFAULT_SOUL_ID
-                    && let Some(epoch) = bundle_epoch(&bundles, &target_id)
-                {
-                    ctx.doors.sync_state_epoch(epoch);
-                }
-                current_soul = target_id.clone();
-            }
             trace_await(
                 "ingress",
                 &format!("soul={target_id} input={}", trace_input_label(&env.input)),
             );
             let lf = last_fired_by_soul.entry(target_id.clone()).or_insert(None);
-            process_envelope(
-                &mut bundles,
-                &target_id,
-                &mut wake_by_soul,
-                env,
-                &mut ctx,
-                &mut guest_notice_cooldown,
-                lf,
-            );
+            process_envelope(&mut souls, &target_id, &mut wake_by_soul, env, &mut ctx, lf);
         }
 
         // 2. Drain pending model usage events, non-blocking control commands, and expired burst
         //    debounce batches before sleeping.
-        drain_pending_usage(&mut bundles, &mut ctx);
+        drain_pending_usage(&mut souls, &mut ctx);
         while let Ok(cmd) = ctx.control_rx.try_recv() {
-            if handle_control_routed(
+            if handle_control_command(
                 cmd,
-                &mut bundles,
+                &mut souls,
                 &mut ctx,
                 &mut wake_by_soul,
                 &core_config_template,
@@ -2518,25 +2482,16 @@ async fn run_core_owner_task<S, F, D>(
         }
         let flush_now = ctx.clock.now();
         for (sid, coord) in wake_by_soul.iter_mut() {
-            match bundles.get_mut(sid) {
-                Some(SoulBundle::Default(c)) => {
-                    coord.flush_expired_debounces(c, &mut ctx, flush_now)
-                }
-                Some(SoulBundle::Extra(c, _, _)) => {
-                    coord.flush_expired_debounces(c, &mut ctx, flush_now)
-                }
-                None => {}
+            if let Some(soul) = souls.get_mut(sid) {
+                coord.flush_expired_debounces(soul, &mut ctx, flush_now);
             }
         }
 
         // 3. Compute nearest due time from Core, deferring overdue idle sleep consolidation
         //    until the freshly started daemon has been idle for `sleep_idle_ms`.
         let mut due_by_soul: Vec<(String, Time)> = Vec::new();
-        for (sid, bundle) in bundles.iter() {
-            let due = match bundle {
-                SoulBundle::Default(c) => c.next_due_with_sleep_floor(sleep_not_before),
-                SoulBundle::Extra(c, _, _) => c.next_due_with_sleep_floor(sleep_not_before),
-            };
+        for (sid, soul) in souls.iter() {
+            let due = soul.core.next_due_with_sleep_floor(sleep_not_before);
             let last = last_fired_by_soul.get(sid).copied().flatten();
             if due != last {
                 last_fired_by_soul.insert(sid.clone(), None);
@@ -2573,30 +2528,28 @@ async fn run_core_owner_task<S, F, D>(
             cmd = ctx.control_rx.recv() => {
                 match cmd {
                     Some(c) => {
-                        if handle_control_routed(c, &mut bundles, &mut ctx, &mut wake_by_soul, &core_config_template).await {
+                        if handle_control_command(c, &mut souls, &mut ctx, &mut wake_by_soul, &core_config_template).await {
                             return;
                         }
                     }
                     None => {
-                        drain_pending_usage(&mut bundles, &mut ctx);
+                        drain_pending_usage(&mut souls, &mut ctx);
                         return;
                     }
                 }
             }
             Some(usage) = ctx.usage_rx.recv() => {
-                persist_usage_to_bundles(&mut bundles, &ctx, usage);
-                drain_pending_usage(&mut bundles, &mut ctx);
+                persist_usage_to_bundles(&mut souls, &ctx, usage);
+                drain_pending_usage(&mut souls, &mut ctx);
             }
             _ = ctx.ingress.notified() => {}
             _ = debounce_fut => {
                 let flush_now = ctx.clock.now();
-        for (sid, coord) in wake_by_soul.iter_mut() {
-            match bundles.get_mut(sid) {
-                Some(SoulBundle::Default(c)) => coord.flush_expired_debounces(c, &mut ctx, flush_now),
-                Some(SoulBundle::Extra(c, _, _)) => coord.flush_expired_debounces(c, &mut ctx, flush_now),
-                None => {}
-            }
-        }
+                for (sid, coord) in wake_by_soul.iter_mut() {
+                    if let Some(soul) = souls.get_mut(sid) {
+                        coord.flush_expired_debounces(soul, &mut ctx, flush_now);
+                    }
+                }
             }
             _ = due_fut => {
                 if let Some(due_time) = active_due {
@@ -2612,228 +2565,22 @@ async fn run_core_owner_task<S, F, D>(
     }
 }
 
-/// Per-soul door slot in the owner context: exactly one soul's doors are active
-/// while the single dispatcher steps that soul's core. Swapped in/out around
-/// `process_one` for extra souls (the previous slot value is held in a local
-/// during the step and restored immediately after).
-enum DoorsSlot<D: DoorController> {
-    Global(D),
-    Extra(Box<crate::seams::ValveDoorController>),
+type SoulCore = Core<Box<dyn Store + Send>>;
+
+/// Runtime state of one assistant. The default assistant is simply the entry keyed by
+/// [`crate::souls::DEFAULT_SOUL_ID`].
+struct Soul {
+    core: SoulCore,
+    doors: Box<dyn DoorController>,
+    language: String,
+    budget: DailyBudgetTracker,
+    epoch: Option<u64>,
 }
 
-impl<D: DoorController> Doors for DoorsSlot<D> {
-    fn inbound(
-        &mut self,
-        percept: &mut monoharness_protocol::Percept,
-    ) -> monoharness_core::DoorDecision {
-        match self {
-            DoorsSlot::Global(d) => d.inbound(percept),
-            DoorsSlot::Extra(d) => d.inbound(percept),
-        }
-    }
-    fn context(&mut self, plan: &mut ContextPlan) -> monoharness_core::DoorDecision {
-        match self {
-            DoorsSlot::Global(d) => d.context(plan),
-            DoorsSlot::Extra(d) => d.context(plan),
-        }
-    }
-    fn action(
-        &mut self,
-        action: &mut monoharness_protocol::Action,
-    ) -> monoharness_core::DoorDecision {
-        match self {
-            DoorsSlot::Global(d) => d.action(action),
-            DoorsSlot::Extra(d) => d.action(action),
-        }
-    }
-    fn observe_item_audiences(&mut self, items: &[(EventId, Audience)]) {
-        match self {
-            DoorsSlot::Global(d) => d.observe_item_audiences(items),
-            DoorsSlot::Extra(d) => d.observe_item_audiences(items),
-        }
-    }
-    fn observe_conversation(
-        &mut self,
-        action_id: &ActionId,
-        place: Option<&monoharness_protocol::PlaceId>,
-    ) {
-        match self {
-            DoorsSlot::Global(d) => d.observe_conversation(action_id, place),
-            DoorsSlot::Extra(d) => d.observe_conversation(action_id, place),
-        }
-    }
-    fn observe_destination(&mut self, action_id: &ActionId, readers: Option<Audience>) {
-        match self {
-            DoorsSlot::Global(d) => d.observe_destination(action_id, readers),
-            DoorsSlot::Extra(d) => d.observe_destination(action_id, readers),
-        }
-    }
-}
-
-impl<D: DoorController> DoorController for DoorsSlot<D> {
-    fn sync_runtime_state(
-        &mut self,
-        log_seq: monoharness_core::LogSeq,
-        now: Time,
-        daily_tokens_used: u64,
-        capabilities: &[monoharness_protocol::CapabilityDescriptor],
-    ) {
-        match self {
-            DoorsSlot::Global(d) => {
-                d.sync_runtime_state(log_seq, now, daily_tokens_used, capabilities)
-            }
-            DoorsSlot::Extra(d) => {
-                d.sync_runtime_state(log_seq, now, daily_tokens_used, capabilities)
-            }
-        }
-    }
-    fn sync_state_epoch(&mut self, state_epoch: u64) {
-        match self {
-            DoorsSlot::Global(d) => d.sync_state_epoch(state_epoch),
-            DoorsSlot::Extra(d) => d.sync_state_epoch(state_epoch),
-        }
-    }
-    fn sync_peer_loop_state(
-        &mut self,
-        automated_actors: std::collections::BTreeSet<ActorId>,
-        consecutive_by_place: std::collections::BTreeMap<PlaceId, u32>,
-    ) {
-        match self {
-            DoorsSlot::Global(d) => d.sync_peer_loop_state(automated_actors, consecutive_by_place),
-            DoorsSlot::Extra(d) => d.sync_peer_loop_state(automated_actors, consecutive_by_place),
-        }
-    }
-    fn set_wake_hint(&mut self, hint: monoharness_valve::WakeDispatchHint) {
-        match self {
-            DoorsSlot::Global(d) => d.set_wake_hint(hint),
-            DoorsSlot::Extra(d) => d.set_wake_hint(hint),
-        }
-    }
-    fn take_pending_digest_holds(&mut self) -> Vec<monoharness_valve::HeldDigestSchedule> {
-        match self {
-            DoorsSlot::Global(d) => d.take_pending_digest_holds(),
-            DoorsSlot::Extra(d) => d.take_pending_digest_holds(),
-        }
-    }
-    fn approved_action_ids(&self) -> Vec<ActionId> {
-        match self {
-            DoorsSlot::Global(d) => d.approved_action_ids(),
-            DoorsSlot::Extra(d) => d.approved_action_ids(),
-        }
-    }
-    fn replay_from_store_events(&mut self, events: &[EventRecord]) {
-        match self {
-            DoorsSlot::Global(d) => d.replay_from_store_events(events),
-            DoorsSlot::Extra(d) => d.replay_from_store_events(events),
-        }
-    }
-    fn sync_item_audiences(&mut self, events: &[EventRecord]) {
-        match self {
-            DoorsSlot::Global(d) => d.sync_item_audiences(events),
-            DoorsSlot::Extra(d) => d.sync_item_audiences(events),
-        }
-    }
-    fn resolve_approval(
-        &mut self,
-        params: &ApprovalResolveParams,
-    ) -> Option<Result<ApprovalResolveResult, Waist2Error>> {
-        match self {
-            DoorsSlot::Global(d) => d.resolve_approval(params),
-            DoorsSlot::Extra(d) => d.resolve_approval(params),
-        }
-    }
-    fn record_in_band_rejection_audit(&mut self, params: &ApprovalResolveParams, detail: &str) {
-        match self {
-            DoorsSlot::Global(d) => d.record_in_band_rejection_audit(params, detail),
-            DoorsSlot::Extra(d) => d.record_in_band_rejection_audit(params, detail),
-        }
-    }
-    fn take_pending_approval_events(&mut self) -> Vec<EventRecord> {
-        match self {
-            DoorsSlot::Global(d) => d.take_pending_approval_events(),
-            DoorsSlot::Extra(d) => d.take_pending_approval_events(),
-        }
-    }
-    fn reload_valve(&mut self, config: crate::config::PolicySections<'_>) -> bool {
-        match self {
-            DoorsSlot::Global(d) => d.reload_valve(config),
-            DoorsSlot::Extra(d) => d.reload_valve(config),
-        }
-    }
-    fn take_approved_action(
-        &mut self,
-        action_id: &ActionId,
-    ) -> Option<monoharness_protocol::Action> {
-        match self {
-            DoorsSlot::Global(d) => d.take_approved_action(action_id),
-            DoorsSlot::Extra(d) => d.take_approved_action(action_id),
-        }
-    }
-    fn take_pending_denial_receipt(
-        &mut self,
-        action_id: &ActionId,
-    ) -> Option<monoharness_protocol::Receipt> {
-        match self {
-            DoorsSlot::Global(d) => d.take_pending_denial_receipt(action_id),
-            DoorsSlot::Extra(d) => d.take_pending_denial_receipt(action_id),
-        }
-    }
-    fn withdraw_approval(&mut self, action_id: &ActionId) {
-        match self {
-            DoorsSlot::Global(d) => d.withdraw_approval(action_id),
-            DoorsSlot::Extra(d) => d.withdraw_approval(action_id),
-        }
-    }
-    fn pending_approvals(&self) -> Vec<(ActionId, String)> {
-        match self {
-            DoorsSlot::Global(d) => d.pending_approvals(),
-            DoorsSlot::Extra(d) => d.pending_approval_pairs(),
-        }
-    }
-    fn has_live_approval_manager(&self) -> bool {
-        match self {
-            DoorsSlot::Global(d) => d.has_live_approval_manager(),
-            DoorsSlot::Extra(_) => true,
-        }
-    }
-}
-
-// Bundles live behind BTreeMap entries; the size asymmetry is intentional and
-// boxing the default-soul core would churn every generic call site.
-#[allow(clippy::large_enum_variant)]
-enum SoulBundle<S: Store> {
-    Default(Core<S>),
-    Extra(
-        Core<monoharness_store::SegmentedStore>,
-        Option<crate::seams::ValveDoorController>,
-        u64,
-    ),
-}
-
-fn bundle_epoch<S: Store>(
-    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
-    soul_id: &str,
-) -> Option<u64> {
-    match bundles.get(soul_id) {
-        Some(SoulBundle::Default(core)) => Some(core.state().epoch),
-        Some(SoulBundle::Extra(core, _, _)) => Some(core.state().epoch),
-        None => None,
-    }
-}
-
-fn default_core_mut<S: Store>(
-    bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
-) -> &mut Core<S> {
-    match bundles.get_mut(crate::souls::DEFAULT_SOUL_ID) {
-        Some(SoulBundle::Default(core)) => core,
-        _ => unreachable!("default soul bundle always present"),
-    }
-}
-
-/// Owned snapshot of everything bundle creation needs from the owner context.
-/// Passed into `ensure_soul_bundle` instead of `&OwnerTaskContext<D>` so the
-/// dispatcher never holds `&ctx` across the `spawn_blocking` await (that
-/// would require `D: Sync`); every field here is `Sync`.
+/// Owned snapshot of everything soul creation needs from the owner context.
+/// Passed into `ensure_soul_bundle` instead of `&OwnerTaskContext` so the
+/// dispatcher never holds `&ctx` across the `spawn_blocking` await; every field
+/// here is `Sync`.
 struct SoulBundleArgs {
     data_root: std::path::PathBuf,
     base_config: GatewayConfig,
@@ -2855,7 +2602,7 @@ struct SoulBundleArgs {
 }
 
 impl SoulBundleArgs {
-    fn from_ctx<D: DoorController>(ctx: &OwnerTaskContext<D>, template: &CoreConfig) -> Self {
+    fn from_ctx(ctx: &OwnerTaskContext, template: &CoreConfig) -> Self {
         use crate::sync_util::UnpoisonedRwLockExt;
         let secrets = ctx
             .provider_secrets
@@ -3467,13 +3214,13 @@ async fn start_soul_plugins(
     sup.start_enabled().await;
 }
 
-async fn ensure_soul_bundle<S: Store>(
-    bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
+async fn ensure_soul_bundle(
+    souls: &mut std::collections::BTreeMap<String, Soul>,
     args: &SoulBundleArgs,
     target: &str,
-) -> Result<String, String> {
-    if let Some(SoulBundle::Extra(_, _, _)) = bundles.get(target) {
-        return Ok(args.base_config.soul.language.clone());
+) -> Result<(), String> {
+    if souls.contains_key(target) {
+        return Ok(());
     }
     if target == crate::souls::DEFAULT_SOUL_ID {
         return Err("default soul bundle missing".to_owned());
@@ -3503,8 +3250,10 @@ async fn ensure_soul_bundle<S: Store>(
     }
 
     let root = data_root.join("souls").join(target);
-    let store = monoharness_store::SegmentedStore::open(monoharness_store::StoreConfig::new(root))
-        .map_err(|e| e.to_string())?;
+    let store: Box<dyn Store + Send> = Box::new(
+        monoharness_store::SegmentedStore::open(monoharness_store::StoreConfig::new(root))
+            .map_err(|e| e.to_string())?,
+    );
     let mut cfg = args.template.clone();
     cfg.seed = eff_cfg.soul.seed;
     cfg.daily_budget_limit = eff_cfg.model.daily_token_budget.unwrap_or(0) as f64;
@@ -3538,7 +3287,7 @@ async fn ensure_soul_bundle<S: Store>(
     doors.replay_from_store_events(&existing_events);
     doors.sync_state_epoch(core.state().epoch);
     args.model_exec.set_soul_render_config(target, &eff_cfg);
-    {
+    let budget = {
         let mut guard = args.soul_budgets.lock_unpoisoned("soul budgets lock");
         let tracker = guard.entry(target.to_owned()).or_insert_with(|| {
             let t = DailyBudgetTracker::new(args.now, eff_cfg.model.daily_token_budget);
@@ -3546,105 +3295,59 @@ async fn ensure_soul_bundle<S: Store>(
             t
         });
         tracker.set_limit(eff_cfg.model.daily_token_budget);
-    }
-    let soul_language = eff_cfg.soul.language.clone();
-    bundles.insert(
+        tracker.clone()
+    };
+    souls.insert(
         target.to_owned(),
-        SoulBundle::Extra(core, Some(doors), rec.epoch),
+        Soul {
+            core,
+            doors: Box::new(doors),
+            language: eff_cfg.soul.language.clone(),
+            budget,
+            epoch: Some(rec.epoch),
+        },
     );
-    Ok(soul_language)
+    Ok(())
 }
 
-fn process_envelope<S: Store, D: DoorController>(
-    bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
+fn process_envelope(
+    souls: &mut std::collections::BTreeMap<String, Soul>,
     target_id: &str,
     coords: &mut std::collections::BTreeMap<String, WakeCoordinator>,
     env: IngressEnvelope,
-    ctx: &mut OwnerTaskContext<D>,
-    guest_notice_cooldown: &mut std::collections::HashMap<
-        (monoharness_protocol::PlaceId, monoharness_protocol::ActorId),
-        Time,
-    >,
+    ctx: &mut OwnerTaskContext,
     last_fired_due: &mut Option<Time>,
 ) {
-    drain_pending_usage(bundles, ctx);
+    drain_pending_usage(souls, ctx);
     let coord = coords.entry(target_id.to_owned()).or_default();
-    match bundles.get_mut(target_id) {
-        Some(SoulBundle::Default(core)) => {
-            let now = ctx.clock.now();
-            let limit = ctx.budget.snapshot(now).1;
-            let soul_budget = {
-                let mut guard = ctx.soul_budgets.lock_unpoisoned("soul budgets lock");
-                guard
-                    .entry(target_id.to_owned())
-                    .or_insert_with(|| DailyBudgetTracker::new(now, limit))
-                    .clone()
-            };
-            let saved = std::mem::replace(&mut ctx.budget, soul_budget);
-            process_one(core, env, ctx, coord, guest_notice_cooldown, last_fired_due);
-            ctx.budget = saved;
-        }
-        Some(SoulBundle::Extra(core, doors, _)) => {
-            let now = ctx.clock.now();
-            let limit = ctx.budget.snapshot(now).1;
-            let soul_budget = {
-                let mut guard = ctx.soul_budgets.lock_unpoisoned("soul budgets lock");
-                guard
-                    .entry(target_id.to_owned())
-                    .or_insert_with(|| DailyBudgetTracker::new(now, limit))
-                    .clone()
-            };
-            let saved_budget = std::mem::replace(&mut ctx.budget, soul_budget);
-            let soul_lang = ctx
-                .soul_languages
-                .get(target_id)
-                .cloned()
-                .unwrap_or_else(|| ctx.soul_language.clone());
-            let saved_lang = std::mem::replace(&mut ctx.soul_language, soul_lang);
-            let extra_doors = doors
-                .take()
-                .expect("extra soul doors present outside its forwarded step");
-            let saved_doors =
-                std::mem::replace(&mut ctx.doors, DoorsSlot::Extra(Box::new(extra_doors)));
-            process_one(core, env, ctx, coord, guest_notice_cooldown, last_fired_due);
-            let restored = std::mem::replace(&mut ctx.doors, saved_doors);
-            match restored {
-                DoorsSlot::Extra(d) => *doors = Some(*d),
-                _ => unreachable!("extra soul doors swapped back after step"),
-            }
-            ctx.soul_language = saved_lang;
-            ctx.budget = saved_budget;
-        }
-        None => {}
+    if let Some(soul) = souls.get_mut(target_id) {
+        process_one(soul, env, ctx, coord, last_fired_due);
     }
 }
 
-fn process_one<S2: Store, D: DoorController>(
-    core: &mut Core<S2>,
+fn process_one(
+    soul: &mut Soul,
     mut env: IngressEnvelope,
-    ctx: &mut OwnerTaskContext<D>,
+    ctx: &mut OwnerTaskContext,
     wake_coord: &mut WakeCoordinator,
-    guest_notice_cooldown: &mut std::collections::HashMap<
-        (monoharness_protocol::PlaceId, monoharness_protocol::ActorId),
-        Time,
-    >,
     last_fired_due: &mut Option<Time>,
 ) {
     let now = ctx.clock.now();
-    let (used, limit) = ctx.budget.snapshot(now);
+    let (used, limit) = soul.budget.snapshot(now);
+    let core = &mut soul.core;
+    let doors = &mut *soul.doors;
     core.set_daily_budget(used as f64, limit.unwrap_or(0) as f64);
     let (soul_caps, settled) = soul_capability_view(ctx, core.state().soul_actor_id.as_str());
     offer_capabilities(core, ctx, &soul_caps, settled);
-    ctx.doors
-        .sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
-    ctx.doors.sync_state_epoch(core.state().epoch);
+    doors.sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
+    doors.sync_state_epoch(core.state().epoch);
     let automated_actors = core
         .state()
         .actor_facts
         .iter()
         .filter_map(|(actor, facts)| facts.automated_peer.then_some(actor.clone()))
         .collect();
-    ctx.doors.sync_peer_loop_state(
+    doors.sync_peer_loop_state(
         automated_actors,
         core.state().consecutive_automated_turns_by_place.clone(),
     );
@@ -3654,7 +3357,7 @@ fn process_one<S2: Store, D: DoorController>(
             .context_window_for_soul(core.state().soul_actor_id.as_str(), ModelPurpose::Reason),
     );
     if let Input::ResumeTurns { approved } = &mut env.input {
-        *approved = ctx.doors.approved_action_ids();
+        *approved = doors.approved_action_ids();
     }
     let prev_seq = core.state().last_seq;
     let is_tick = matches!(env.input, Input::Tick);
@@ -3691,12 +3394,12 @@ fn process_one<S2: Store, D: DoorController>(
         )),
         _ => None,
     };
-    ctx.doors.set_wake_hint(derive_wake_hint(core, &env.input));
+    doors.set_wake_hint(derive_wake_hint(core, &env.input));
     ctx.stats.enter_step();
-    let step_res = core.step(env.input, now, &mut ctx.doors);
+    let step_res = core.step(env.input, now, doors);
     ctx.stats.exit_step();
-    persist_door_approval_events(core, ctx);
-    let pending_digests = ctx.doors.take_pending_digest_holds();
+    persist_door_approval_events(core, doors, ctx);
+    let pending_digests = doors.take_pending_digest_holds();
     let new_events = if core.state().last_seq > prev_seq {
         let latest_seq = core
             .store()
@@ -3716,7 +3419,7 @@ fn process_one<S2: Store, D: DoorController>(
         Vec::new()
     };
     if !new_events.is_empty() {
-        ctx.doors.sync_item_audiences(&new_events);
+        doors.sync_item_audiences(&new_events);
         forget_settled_owners(
             &mut ctx.action_owners,
             core.state().soul_actor_id.as_str(),
@@ -3843,13 +3546,13 @@ fn process_one<S2: Store, D: DoorController>(
                     })
             });
             maybe_send_user_visible_fallbacks(
-                &*ctx,
+                ctx,
+                &soul.language,
                 last_error.as_deref(),
                 is_digest_turn,
                 &new_events,
                 &effects,
                 now,
-                guest_notice_cooldown,
             );
             let effects_spawned = effects.len();
             if let Some(key) = &message_key
@@ -3857,19 +3560,19 @@ fn process_one<S2: Store, D: DoorController>(
             {
                 wake_coord.slide_debounce(key, ctx.burst_debounce_ms, ctx.burst_max_wait_ms, now);
             }
-            dispatch_step_effects(core, ctx, wake_coord, effects, finished_wake, now);
+            dispatch_step_effects(soul, ctx, wake_coord, effects, finished_wake, now);
             if !is_tick {
                 *last_fired_due = None;
             }
             trace_await(
                 "ack-ok",
-                &format!("soul={}", core.state().soul_actor_id.as_str()),
+                &format!("soul={}", soul.core.state().soul_actor_id.as_str()),
             );
             if let Some(ack) = env.ack {
                 let _ = ack.send(Ok(TurnOutcome {
                     effects_spawned,
                     turn_id: message_key.and_then(|_| turn_of_step(&new_events)),
-                    next_due: core.next_due(),
+                    next_due: soul.core.next_due(),
                 }));
             }
         }
@@ -3882,7 +3585,7 @@ fn process_one<S2: Store, D: DoorController>(
                 &format!("Core::step failed: {msg}"),
             );
             if let Some(finished) = finished_wake {
-                dispatch_step_effects(core, ctx, wake_coord, Vec::new(), Some(finished), now);
+                dispatch_step_effects(soul, ctx, wake_coord, Vec::new(), Some(finished), now);
             }
             if let Some(ack) = env.ack {
                 let _ = ack.send(Err(GatewayError::Core(msg)));
@@ -3891,11 +3594,12 @@ fn process_one<S2: Store, D: DoorController>(
     }
 }
 
-fn persist_door_approval_events<S: Store, D: DoorController>(
-    core: &mut Core<S>,
-    ctx: &mut OwnerTaskContext<D>,
+fn persist_door_approval_events(
+    core: &mut SoulCore,
+    doors: &mut dyn DoorController,
+    ctx: &mut OwnerTaskContext,
 ) {
-    let events = ctx.doors.take_pending_approval_events();
+    let events = doors.take_pending_approval_events();
     for ev in events {
         let held_prompt =
             serde_json::from_slice::<monoharness_valve::ApprovalLogRecord>(ev.payload.as_bytes())
@@ -3993,17 +3697,16 @@ fn persist_door_approval_events<S: Store, D: DoorController>(
     }
 }
 
-/// Control dispatch with origin-soul routing for approval resolves: the
-/// ownership index decides the target core/doors; unknown or ambiguous
-/// ownership fails closed. All other control commands keep their existing
-/// default-soul semantics.
-async fn handle_control_routed<S: Store, D: DoorController>(
+/// Control dispatch over the unified `souls` map. Approval resolves route by
+/// the ownership index; unknown or ambiguous ownership fails closed.
+async fn handle_control_command(
     cmd: ControlCommand,
-    bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
-    ctx: &mut OwnerTaskContext<D>,
+    souls: &mut std::collections::BTreeMap<String, Soul>,
+    ctx: &mut OwnerTaskContext,
     wake_by_soul: &mut std::collections::BTreeMap<String, WakeCoordinator>,
     template: &CoreConfig,
 ) -> bool {
+    let default_id = crate::souls::DEFAULT_SOUL_ID;
     match cmd {
         ControlCommand::ResolveApproval {
             params,
@@ -4017,21 +3720,17 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             let mut owner =
                 lookup_approval_soul(&ctx.action_owners, &params.action_id, params.h_act.as_str());
             if owner.is_none() {
-                // Restart case: the owning bundle may not exist yet, so its
-                // replayed pending approvals are not seeded. Create+seed all
-                // registered souls once, then look up again.
+                // Restart case: lazily open and seed every registered soul once, then re-check.
                 let ids = crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root).soul_ids();
                 for sid in &ids {
-                    if sid == crate::souls::DEFAULT_SOUL_ID {
+                    if sid == default_id {
                         continue;
                     }
-                    if !bundles.contains_key(sid) {
+                    if !souls.contains_key(sid) {
                         let args = SoulBundleArgs::from_ctx(ctx, template);
-                        if let Ok(lang) = ensure_soul_bundle(bundles, &args, sid).await {
-                            ctx.soul_languages.insert(sid.clone(), lang);
-                        }
+                        let _ = ensure_soul_bundle(souls, &args, sid).await;
                     }
-                    seed_bundle_owners(bundles, ctx, sid);
+                    seed_bundle_owners(souls, ctx, sid);
                 }
                 owner = lookup_approval_soul(
                     &ctx.action_owners,
@@ -4040,37 +3739,14 @@ async fn handle_control_routed<S: Store, D: DoorController>(
                 );
             }
             match owner {
-                Some(soul) if soul != crate::souls::DEFAULT_SOUL_ID => {
-                    if let Err(reason) = revalidate_soul_bundle(
-                        bundles,
-                        &ctx.soul_data_root,
-                        &soul,
-                        &ctx.soul_supervisors,
-                    ) {
-                        let _ = reply.send(Err(Waist2Error::invalid_receipt_transition(reason)));
-                        return false;
-                    }
-                    handle_resolve_approval_extra(
-                        bundles,
-                        ctx,
-                        wake_by_soul,
-                        *params,
-                        from_in_band_body,
-                        reply,
-                        &soul,
-                    )
-                }
-                Some(_) => handle_control_command(
-                    ControlCommand::ResolveApproval {
-                        params,
-                        from_in_band_body,
-                        reply,
-                    },
-                    default_core_mut(bundles),
+                Some(soul_id) => handle_resolve_approval(
+                    souls,
                     ctx,
-                    wake_by_soul
-                        .entry(crate::souls::DEFAULT_SOUL_ID.to_owned())
-                        .or_default(),
+                    wake_by_soul,
+                    *params,
+                    from_in_band_body,
+                    reply,
+                    &soul_id,
                 ),
                 None => {
                     let _ = reply.send(Err(Waist2Error::invalid_receipt_transition(
@@ -4080,8 +3756,47 @@ async fn handle_control_routed<S: Store, D: DoorController>(
                 }
             }
         }
+        ControlCommand::ReadEvents { reply } => {
+            trace_await("control-read-events", "");
+            let res = read_events_for_soul_inner(souls, ctx, default_id);
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::ReadEventsAfter { after, reply } => {
+            trace_await("control-read-events-after", "");
+            let res = souls
+                .get(default_id)
+                .expect("default soul always present")
+                .core
+                .store()
+                .read_in_order(Some(after), usize::MAX)
+                .map_err(GatewayError::from);
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::NextDue { reply } => {
+            let core = &souls
+                .get(default_id)
+                .expect("default soul always present")
+                .core;
+            let now_ms = ctx.clock.now().as_millis();
+            *ctx.promises_snapshot
+                .lock_unpoisoned("promises snapshot lock") =
+                promise_list_items(&core.state().expectation_book, now_ms);
+            let _ = reply.send(core.next_due());
+            false
+        }
+        ControlCommand::ListPromises { reply } => {
+            let items = list_promises_for_soul_inner(souls, ctx, default_id);
+            if let Ok(list) = &items {
+                *ctx.promises_snapshot
+                    .lock_unpoisoned("promises snapshot lock") = list.clone();
+            }
+            let _ = reply.send(items);
+            false
+        }
         ControlCommand::ReadEventsForSoul { soul_id, reply } => {
-            let res = read_events_for_soul_inner(bundles, ctx, &soul_id);
+            let res = read_events_for_soul_inner(souls, ctx, &soul_id);
             let _ = reply.send(res);
             false
         }
@@ -4091,34 +3806,31 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             limit,
             reply,
         } => {
-            let res = read_events_after_seq_inner(bundles, ctx, &soul_id, after, limit);
+            let res = read_events_after_seq_inner(souls, ctx, &soul_id, after, limit);
             let _ = reply.send(res);
             false
         }
         ControlCommand::LastSeqForSoul { soul_id, reply } => {
-            let res = last_seq_for_soul_inner(bundles, ctx, &soul_id);
+            let res = last_seq_for_soul_inner(souls, ctx, &soul_id);
             let _ = reply.send(res);
             false
         }
         ControlCommand::GetEventForSoul { soul_id, id, reply } => {
-            let res = get_event_for_soul_inner(bundles, ctx, &soul_id, id);
+            let res = get_event_for_soul_inner(souls, ctx, &soul_id, id);
             let _ = reply.send(res);
             false
         }
         ControlCommand::HasUnfinishedWork { soul_id, reply } => {
-            let res = bundles.get(&soul_id).map(|b| match b {
-                SoulBundle::Default(c) => c.has_unfinished_work(),
-                SoulBundle::Extra(c, _, _) => c.has_unfinished_work(),
-            });
+            let res = souls.get(&soul_id).map(|s| s.core.has_unfinished_work());
             let _ = reply.send(Ok(res));
             false
         }
         ControlCommand::OpenTurns { soul_id, reply } => {
-            let open = bundles.get(&soul_id).map(|b| match b {
-                SoulBundle::Default(c) => c.open_turns(),
-                SoulBundle::Extra(c, _, _) => c.open_turns(),
-            });
-            let _ = reply.send(open.unwrap_or_default());
+            let open = souls
+                .get(&soul_id)
+                .map(|s| s.core.open_turns())
+                .unwrap_or_default();
+            let _ = reply.send(open);
             false
         }
         ControlCommand::TurnReport {
@@ -4126,11 +3838,9 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             turn_id,
             reply,
         } => {
-            let res = match bundles.get(&soul_id) {
-                Some(SoulBundle::Default(c)) => c
-                    .turn_report(&turn_id)
-                    .map_err(|e| GatewayError::Core(e.to_string())),
-                Some(SoulBundle::Extra(c, _, _)) => c
+            let res = match souls.get(&soul_id) {
+                Some(s) => s
+                    .core
                     .turn_report(&turn_id)
                     .map_err(|e| GatewayError::Core(e.to_string())),
                 None => Err(GatewayError::Core(format!("soul not found: {soul_id}"))),
@@ -4139,7 +3849,7 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             false
         }
         ControlCommand::ListPromisesForSoul { soul_id, reply } => {
-            let res = list_promises_for_soul_inner(bundles, ctx, &soul_id);
+            let res = list_promises_for_soul_inner(souls, ctx, &soul_id);
             let _ = reply.send(res);
             false
         }
@@ -4147,17 +3857,12 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             let key = soul_id
                 .as_deref()
                 .filter(|s| !s.is_empty())
-                .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
-            let now = ctx.clock.now();
-            match bundles.get_mut(key) {
-                Some(SoulBundle::Default(c)) => handle_commitment_op(Some(c), op, now),
-                Some(SoulBundle::Extra(c, _, _)) => handle_commitment_op(Some(c), op, now),
-                None => handle_commitment_op::<S>(None, op, now),
-            }
+                .unwrap_or(default_id);
+            handle_commitment_op(souls.get_mut(key).map(|s| &mut s.core), op, ctx.clock.now());
             false
         }
         ControlCommand::ListLearnedSkillsForSoul { soul_id, reply } => {
-            let res = list_learned_skills_for_soul_inner(bundles, &soul_id);
+            let res = list_learned_skills_for_soul_inner(souls, &soul_id);
             let _ = reply.send(res);
             false
         }
@@ -4168,15 +3873,12 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             items,
             reply,
         } => {
-            let res = seed_session_messages_inner(bundles, &soul_id, &place, &owner_actor, &items);
+            let res = seed_session_messages_inner(souls, &soul_id, &place, &owner_actor, &items);
             if let Ok(written) = &res
                 && *written > 0
-                && let Some(bundle) = bundles.get(&soul_id)
+                && let Some(soul) = souls.get(&soul_id)
             {
-                let seq = match bundle {
-                    SoulBundle::Default(c) => c.state().last_seq.as_u64(),
-                    SoulBundle::Extra(c, _, _) => c.state().last_seq.as_u64(),
-                };
+                let seq = soul.core.state().last_seq.as_u64();
                 publish_soul_seq(&ctx.event_seqs, &ctx.souls_changed, &soul_id, seq);
             }
             let _ = reply.send(res);
@@ -4184,16 +3886,16 @@ async fn handle_control_routed<S: Store, D: DoorController>(
         }
         ControlCommand::ReloadValve { config, reply } => {
             let plugins_changed = ctx.plugin_configs != config.plugins;
-            let mut applied = ctx.doors.reload_valve(config.policy_sections());
-            ctx.soul_language = config.soul.language.clone();
+            let mut applied = false;
             ctx.model_exec.reload_render_config(&config);
             ctx.router.apply_config(config.policy_sections());
             ctx.base_config = *config.clone();
             ctx.plugin_configs = config.plugins.clone();
             ctx.plugin_rbac_enabled = config.rbac.is_some();
-            if let Some(SoulBundle::Default(core)) = bundles.get_mut(crate::souls::DEFAULT_SOUL_ID)
-            {
-                core.set_soul_timezone(
+            if let Some(default_soul) = souls.get_mut(default_id) {
+                applied = default_soul.doors.reload_valve(config.policy_sections());
+                default_soul.language.clone_from(&config.soul.language);
+                default_soul.core.set_soul_timezone(
                     &config.soul.timezone,
                     Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
                 );
@@ -4201,19 +3903,20 @@ async fn handle_control_routed<S: Store, D: DoorController>(
 
             if !ctx.soul_data_root.as_os_str().is_empty() {
                 let reg = crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root);
-                for (sid, bundle) in bundles.iter_mut() {
-                    if let SoulBundle::Extra(core, Some(doors), _) = bundle
-                        && let Some(rec) = reg.soul_record(sid)
+                for (sid, soul) in souls.iter_mut() {
+                    if sid == default_id {
+                        continue;
+                    }
+                    if let Some(rec) = reg.soul_record(sid)
                         && let Ok((eff_cfg, _)) = soul_effective_gateway_config(&config, &rec)
                     {
-                        core.set_soul_timezone(
+                        soul.core.set_soul_timezone(
                             &eff_cfg.soul.timezone,
                             Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
                         );
-                        applied |= doors.reload_valve(eff_cfg.policy_sections());
+                        applied |= soul.doors.reload_valve(eff_cfg.policy_sections());
+                        soul.language.clone_from(&eff_cfg.soul.language);
                         ctx.model_exec.set_soul_render_config(sid, &eff_cfg);
-                        ctx.soul_languages
-                            .insert(sid.clone(), eff_cfg.soul.language.clone());
                         if plugins_changed {
                             let args = SoulBundleArgs::from_ctx(ctx, template);
                             start_soul_plugins(&args, &reg, &rec, &eff_cfg).await;
@@ -4225,57 +3928,51 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             false
         }
         ControlCommand::Shutdown { reply } => {
-            drain_pending_usage(bundles, ctx);
-            checkpoint_all_bundle_wals(bundles);
+            drain_pending_usage(souls, ctx);
+            checkpoint_all_bundle_wals(souls);
             shutdown_all_soul_supervisors(&ctx.soul_supervisors).await;
             let _ = reply.send(());
             true
         }
         ControlCommand::MemoryInventory { actors, reply } => {
-            let res = inventory_all_stores(bundles, ctx, actors.as_deref());
+            let res = inventory_all_stores(souls, ctx, actors.as_deref());
             let _ = reply.send(res);
             false
         }
         ControlCommand::AllSoulsMemoryStats { reply } => {
-            let res = collect_all_souls_memory_stats(bundles, ctx);
+            let res = collect_all_souls_memory_stats(souls, ctx);
             let _ = reply.send(res);
             false
         }
         ControlCommand::ListStoreActors { reply } => {
-            let res = list_all_store_actors(bundles, ctx);
+            let res = list_all_store_actors(souls, ctx);
             let _ = reply.send(res);
             false
         }
         ControlCommand::LivePendingApprovalIds { reply } => {
-            if !ctx.doors.has_live_approval_manager() {
+            let default_has_live = souls
+                .get(default_id)
+                .is_some_and(|s| s.doors.has_live_approval_manager());
+            if !default_has_live {
                 let _ = reply.send(None);
                 return false;
             }
             if !ctx.soul_data_root.as_os_str().is_empty() {
                 let ids = crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root).soul_ids();
                 for sid in &ids {
-                    if sid == crate::souls::DEFAULT_SOUL_ID || bundles.contains_key(sid) {
+                    if sid == default_id || souls.contains_key(sid) {
                         continue;
                     }
                     let args = SoulBundleArgs::from_ctx(ctx, template);
-                    if let Ok(lang) = ensure_soul_bundle(bundles, &args, sid).await {
-                        ctx.soul_languages.insert(sid.clone(), lang);
-                    }
+                    let _ = ensure_soul_bundle(souls, &args, sid).await;
                 }
             }
-            let mut out: Vec<String> = ctx
-                .doors
-                .pending_approvals()
-                .into_iter()
-                .map(|(aid, _)| aid.as_str().to_owned())
-                .collect();
-            for bundle in bundles.values() {
-                if let SoulBundle::Extra(_, Some(extra_doors), _) = bundle {
-                    for (aid, _) in extra_doors.pending_approval_pairs() {
-                        let s = aid.as_str().to_owned();
-                        if !out.contains(&s) {
-                            out.push(s);
-                        }
+            let mut out: Vec<String> = Vec::new();
+            for soul in souls.values() {
+                for (aid, _) in soul.doors.pending_approvals() {
+                    let s = aid.as_str().to_owned();
+                    if !out.contains(&s) {
+                        out.push(s);
                     }
                 }
             }
@@ -4287,24 +3984,16 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             reason,
             reply,
         } => {
-            let res = hard_forget_all_stores(bundles, ctx, &actors, &reason);
+            let res = hard_forget_all_stores(souls, ctx, &actors, &reason);
             let _ = reply.send(res);
             false
         }
-        other => handle_control_command(
-            other,
-            default_core_mut(bundles),
-            ctx,
-            wake_by_soul
-                .entry(crate::souls::DEFAULT_SOUL_ID.to_owned())
-                .or_default(),
-        ),
     }
 }
 
-fn cold_soul_store_dirs<S: Store>(
+fn cold_soul_store_dirs(
     data_root: &std::path::Path,
-    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
+    souls: &std::collections::BTreeMap<String, Soul>,
 ) -> Vec<(String, std::path::PathBuf)> {
     if data_root.as_os_str().is_empty() {
         return Vec::new();
@@ -4320,7 +4009,7 @@ fn cold_soul_store_dirs<S: Store>(
             continue;
         }
         let sid = entry.file_name().to_string_lossy().into_owned();
-        if sid == crate::souls::DEFAULT_SOUL_ID || bundles.contains_key(&sid) {
+        if sid == crate::souls::DEFAULT_SOUL_ID || souls.contains_key(&sid) {
             continue;
         }
         dirs.push((sid, path));
@@ -4329,21 +4018,22 @@ fn cold_soul_store_dirs<S: Store>(
     dirs
 }
 
-fn list_all_store_actors<S: Store, D: DoorController>(
-    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
-    ctx: &OwnerTaskContext<D>,
+fn list_all_store_actors(
+    souls: &std::collections::BTreeMap<String, Soul>,
+    ctx: &OwnerTaskContext,
 ) -> Result<Vec<ActorId>, GatewayError> {
     let mut set = std::collections::BTreeSet::new();
-    for bundle in bundles.values() {
-        let actors = match bundle {
-            SoulBundle::Default(c) => c.store().store_actors().map_err(GatewayError::from)?,
-            SoulBundle::Extra(c, _, _) => c.store().store_actors().map_err(GatewayError::from)?,
-        };
-        for actor in actors {
+    for soul in souls.values() {
+        for actor in soul
+            .core
+            .store()
+            .store_actors()
+            .map_err(GatewayError::from)?
+        {
             set.insert(actor);
         }
     }
-    for (_sid, dir) in cold_soul_store_dirs(&ctx.soul_data_root, bundles) {
+    for (_sid, dir) in cold_soul_store_dirs(&ctx.soul_data_root, souls) {
         let store = SegmentedStore::open(StoreConfig::new(dir)).map_err(GatewayError::from)?;
         for actor in store.store_actors().map_err(GatewayError::from)? {
             set.insert(actor);
@@ -4357,7 +4047,7 @@ fn list_all_store_actors<S: Store, D: DoorController>(
     Ok(set.into_iter().collect())
 }
 
-fn core_memory_stats<S: Store>(core: &Core<S>) -> SoulMemoryStats {
+fn core_memory_stats(core: &SoulCore) -> SoulMemoryStats {
     let st = core.state();
     let memory_events = st.memory_entries.values().filter(|m| !m.erased).count();
     let belief_facts = st
@@ -4383,19 +4073,15 @@ fn core_memory_stats<S: Store>(core: &Core<S>) -> SoulMemoryStats {
     }
 }
 
-fn collect_all_souls_memory_stats<S: Store, D: DoorController>(
-    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
-    ctx: &OwnerTaskContext<D>,
+fn collect_all_souls_memory_stats(
+    souls: &std::collections::BTreeMap<String, Soul>,
+    ctx: &OwnerTaskContext,
 ) -> std::collections::BTreeMap<String, SoulMemoryStats> {
     let mut out = std::collections::BTreeMap::new();
-    for (sid, bundle) in bundles {
-        let stats = match bundle {
-            SoulBundle::Default(c) => core_memory_stats(c),
-            SoulBundle::Extra(c, _, _) => core_memory_stats(c),
-        };
-        out.insert(sid.clone(), stats);
+    for (sid, soul) in souls {
+        out.insert(sid.clone(), core_memory_stats(&soul.core));
     }
-    for (sid, dir) in cold_soul_store_dirs(&ctx.soul_data_root, bundles) {
+    for (sid, dir) in cold_soul_store_dirs(&ctx.soul_data_root, souls) {
         if let Ok(store) = SegmentedStore::open(StoreConfig::new(dir))
             && let Ok(events) = store.inventory_events(None)
         {
@@ -4412,26 +4098,21 @@ fn collect_all_souls_memory_stats<S: Store, D: DoorController>(
     out
 }
 
-fn inventory_all_stores<S: Store, D: DoorController>(
-    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
-    ctx: &OwnerTaskContext<D>,
+fn inventory_all_stores(
+    souls: &std::collections::BTreeMap<String, Soul>,
+    ctx: &OwnerTaskContext,
     actors: Option<&[ActorId]>,
 ) -> Result<u64, GatewayError> {
     let mut total = 0u64;
-    for bundle in bundles.values() {
-        let count = match bundle {
-            SoulBundle::Default(c) => c
-                .store()
-                .inventory_events(actors)
-                .map_err(GatewayError::from)?,
-            SoulBundle::Extra(c, _, _) => c
-                .store()
-                .inventory_events(actors)
-                .map_err(GatewayError::from)?,
-        };
+    for soul in souls.values() {
+        let count = soul
+            .core
+            .store()
+            .inventory_events(actors)
+            .map_err(GatewayError::from)?;
         total = total.saturating_add(count);
     }
-    for (_sid, dir) in cold_soul_store_dirs(&ctx.soul_data_root, bundles) {
+    for (_sid, dir) in cold_soul_store_dirs(&ctx.soul_data_root, souls) {
         let store = SegmentedStore::open(StoreConfig::new(dir)).map_err(GatewayError::from)?;
         total = total.saturating_add(store.inventory_events(actors).map_err(GatewayError::from)?);
     }
@@ -4441,15 +4122,20 @@ fn inventory_all_stores<S: Store, D: DoorController>(
     Ok(total)
 }
 
-fn hard_forget_all_stores<S: Store, D: DoorController>(
-    bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
-    ctx: &mut OwnerTaskContext<D>,
+fn hard_forget_all_stores(
+    souls: &mut std::collections::BTreeMap<String, Soul>,
+    ctx: &mut OwnerTaskContext,
     actors: &[ActorId],
     reason: &str,
 ) -> Result<monoharness_core::HardForgetReport, GatewayError> {
     let now = ctx.clock.now();
     if actors.is_empty() {
-        let epoch = default_core_mut(bundles).state().epoch;
+        let epoch = souls
+            .get(crate::souls::DEFAULT_SOUL_ID)
+            .expect("default soul always present")
+            .core
+            .state()
+            .epoch;
         return Ok(monoharness_core::HardForgetReport {
             epoch,
             erased_event_ids: Vec::new(),
@@ -4462,38 +4148,24 @@ fn hard_forget_all_stores<S: Store, D: DoorController>(
     let mut erased_event_ids = Vec::new();
     let mut byte_scan_clean = true;
 
-    for (sid, bundle) in bundles.iter_mut() {
-        match bundle {
-            SoulBundle::Default(core) => {
-                let report = core
-                    .store_mut()
-                    .hard_forget_actors(actors, reason, now)
-                    .map_err(GatewayError::from)?;
-                core.hard_forget(Vec::new(), actors_vec.clone(), reason_owned.clone(), now)
-                    .map_err(GatewayError::from)?;
-                ctx.doors.sync_state_epoch(core.state().epoch);
-                default_epoch = report.epoch;
-                erased_event_ids.extend(report.erased_event_ids);
-                byte_scan_clean &= report.byte_scan_clean;
-            }
-            SoulBundle::Extra(core, doors_opt, _) => {
-                let report = core
-                    .store_mut()
-                    .hard_forget_actors(actors, reason, now)
-                    .map_err(GatewayError::from)?;
-                core.hard_forget(Vec::new(), actors_vec.clone(), reason_owned.clone(), now)
-                    .map_err(GatewayError::from)?;
-                if let Some(doors) = doors_opt.as_mut() {
-                    doors.sync_state_epoch(core.state().epoch);
-                }
-                let _ = sid;
-                erased_event_ids.extend(report.erased_event_ids);
-                byte_scan_clean &= report.byte_scan_clean;
-            }
+    for (sid, soul) in souls.iter_mut() {
+        let report = soul
+            .core
+            .store_mut()
+            .hard_forget_actors(actors, reason, now)
+            .map_err(GatewayError::from)?;
+        soul.core
+            .hard_forget(Vec::new(), actors_vec.clone(), reason_owned.clone(), now)
+            .map_err(GatewayError::from)?;
+        soul.doors.sync_state_epoch(soul.core.state().epoch);
+        if sid == crate::souls::DEFAULT_SOUL_ID {
+            default_epoch = report.epoch;
         }
+        erased_event_ids.extend(report.erased_event_ids);
+        byte_scan_clean &= report.byte_scan_clean;
     }
 
-    for (_sid, dir) in cold_soul_store_dirs(&ctx.soul_data_root, bundles) {
+    for (_sid, dir) in cold_soul_store_dirs(&ctx.soul_data_root, souls) {
         let mut store = SegmentedStore::open(StoreConfig::new(dir)).map_err(GatewayError::from)?;
         let report = store
             .hard_forget_actors(actors, reason, now)
@@ -4517,22 +4189,17 @@ fn hard_forget_all_stores<S: Store, D: DoorController>(
     })
 }
 
-fn read_events_for_soul_inner<S: Store, D: DoorController>(
-    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
-    ctx: &OwnerTaskContext<D>,
+fn read_events_for_soul_inner(
+    souls: &std::collections::BTreeMap<String, Soul>,
+    ctx: &OwnerTaskContext,
     soul_id: &str,
 ) -> Result<Vec<EventRecord>, GatewayError> {
-    if let Some(bundle) = bundles.get(soul_id) {
-        return match bundle {
-            SoulBundle::Default(c) => c
-                .store()
-                .read_in_order(None, usize::MAX)
-                .map_err(GatewayError::from),
-            SoulBundle::Extra(c, _, _) => c
-                .store()
-                .read_in_order(None, usize::MAX)
-                .map_err(GatewayError::from),
-        };
+    if let Some(soul) = souls.get(soul_id) {
+        return soul
+            .core
+            .store()
+            .read_in_order(None, usize::MAX)
+            .map_err(GatewayError::from);
     }
     if soul_id == crate::souls::DEFAULT_SOUL_ID || ctx.soul_data_root.as_os_str().is_empty() {
         return Ok(Vec::new());
@@ -4547,32 +4214,26 @@ fn read_events_for_soul_inner<S: Store, D: DoorController>(
         .map_err(GatewayError::from)
 }
 
-fn read_events_after_seq_inner<S: Store, D: DoorController>(
-    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
-    ctx: &OwnerTaskContext<D>,
+fn read_events_after_seq_inner(
+    souls: &std::collections::BTreeMap<String, Soul>,
+    ctx: &OwnerTaskContext,
     soul_id: &str,
     after: Option<monoharness_core::LogSeq>,
     limit: usize,
 ) -> Result<(u64, Vec<EventRecord>), GatewayError> {
-    if let Some(bundle) = bundles.get(soul_id) {
-        return match bundle {
-            SoulBundle::Default(c) => {
-                let last = c.store().last_seq().map_err(GatewayError::from)?.as_u64();
-                let events = c
-                    .store()
-                    .read_after_seq(after, limit)
-                    .map_err(GatewayError::from)?;
-                Ok((last, events))
-            }
-            SoulBundle::Extra(c, _, _) => {
-                let last = c.store().last_seq().map_err(GatewayError::from)?.as_u64();
-                let events = c
-                    .store()
-                    .read_after_seq(after, limit)
-                    .map_err(GatewayError::from)?;
-                Ok((last, events))
-            }
-        };
+    if let Some(soul) = souls.get(soul_id) {
+        let last = soul
+            .core
+            .store()
+            .last_seq()
+            .map_err(GatewayError::from)?
+            .as_u64();
+        let events = soul
+            .core
+            .store()
+            .read_after_seq(after, limit)
+            .map_err(GatewayError::from)?;
+        return Ok((last, events));
     }
     if soul_id == crate::souls::DEFAULT_SOUL_ID || ctx.soul_data_root.as_os_str().is_empty() {
         return Ok((0, Vec::new()));
@@ -4589,18 +4250,18 @@ fn read_events_after_seq_inner<S: Store, D: DoorController>(
     Ok((last, events))
 }
 
-fn last_seq_for_soul_inner<S: Store, D: DoorController>(
-    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
-    ctx: &OwnerTaskContext<D>,
+fn last_seq_for_soul_inner(
+    souls: &std::collections::BTreeMap<String, Soul>,
+    ctx: &OwnerTaskContext,
     soul_id: &str,
 ) -> Result<u64, GatewayError> {
-    if let Some(bundle) = bundles.get(soul_id) {
-        return Ok(match bundle {
-            SoulBundle::Default(c) => c.store().last_seq().map_err(GatewayError::from)?.as_u64(),
-            SoulBundle::Extra(c, _, _) => {
-                c.store().last_seq().map_err(GatewayError::from)?.as_u64()
-            }
-        });
+    if let Some(soul) = souls.get(soul_id) {
+        return Ok(soul
+            .core
+            .store()
+            .last_seq()
+            .map_err(GatewayError::from)?
+            .as_u64());
     }
     if soul_id == crate::souls::DEFAULT_SOUL_ID || ctx.soul_data_root.as_os_str().is_empty() {
         return Ok(0);
@@ -4613,17 +4274,14 @@ fn last_seq_for_soul_inner<S: Store, D: DoorController>(
     Ok(store.last_seq().map_err(GatewayError::from)?.as_u64())
 }
 
-fn get_event_for_soul_inner<S: Store, D: DoorController>(
-    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
-    ctx: &OwnerTaskContext<D>,
+fn get_event_for_soul_inner(
+    souls: &std::collections::BTreeMap<String, Soul>,
+    ctx: &OwnerTaskContext,
     soul_id: &str,
     id: EventId,
 ) -> Result<Option<EventRecord>, GatewayError> {
-    if let Some(bundle) = bundles.get(soul_id) {
-        return match bundle {
-            SoulBundle::Default(c) => c.store().get(id).map_err(GatewayError::from),
-            SoulBundle::Extra(c, _, _) => c.store().get(id).map_err(GatewayError::from),
-        };
+    if let Some(soul) = souls.get(soul_id) {
+        return soul.core.store().get(id).map_err(GatewayError::from);
     }
     if soul_id == crate::souls::DEFAULT_SOUL_ID || ctx.soul_data_root.as_os_str().is_empty() {
         return Ok(None);
@@ -4719,50 +4377,44 @@ fn seed_session_messages_on_core<S: Store>(
     Ok(written)
 }
 
-fn seed_session_messages_inner<S: Store>(
-    bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
+fn seed_session_messages_inner(
+    souls: &mut std::collections::BTreeMap<String, Soul>,
     soul_id: &str,
     place: &str,
     owner_actor: &ActorId,
     items: &[SeedSessionMessage],
 ) -> Result<usize, GatewayError> {
-    match bundles.get_mut(soul_id) {
-        Some(SoulBundle::Default(c)) => {
-            seed_session_messages_on_core(c, soul_id, place, owner_actor, items)
-        }
-        Some(SoulBundle::Extra(c, _, _)) => {
-            seed_session_messages_on_core(c, soul_id, place, owner_actor, items)
+    match souls.get_mut(soul_id) {
+        Some(soul) => {
+            seed_session_messages_on_core(&mut soul.core, soul_id, place, owner_actor, items)
         }
         None => Err(GatewayError::Core(format!("unknown soul '{soul_id}'"))),
     }
 }
 
-fn list_learned_skills_for_soul_inner<S: Store>(
-    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
+fn list_learned_skills_for_soul_inner(
+    souls: &std::collections::BTreeMap<String, Soul>,
     soul_id: &str,
 ) -> Result<Vec<crate::skills::LearnedSkillSummary>, GatewayError> {
-    match bundles.get(soul_id) {
-        Some(SoulBundle::Default(c)) => {
-            Ok(crate::skills::collect_learned_skills(&c.state().skill_book))
-        }
-        Some(SoulBundle::Extra(c, _, _)) => {
-            Ok(crate::skills::collect_learned_skills(&c.state().skill_book))
-        }
+    match souls.get(soul_id) {
+        Some(soul) => Ok(crate::skills::collect_learned_skills(
+            &soul.core.state().skill_book,
+        )),
         None => Ok(Vec::new()),
     }
 }
 
-fn list_promises_for_soul_inner<S: Store, D: DoorController>(
-    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
-    ctx: &OwnerTaskContext<D>,
+fn list_promises_for_soul_inner(
+    souls: &std::collections::BTreeMap<String, Soul>,
+    ctx: &OwnerTaskContext,
     soul_id: &str,
 ) -> Result<Vec<PromiseListItem>, GatewayError> {
     let now_ms = ctx.clock.now().as_millis();
-    match bundles.get(soul_id) {
-        Some(SoulBundle::Default(c)) => Ok(promise_list_items(&c.state().expectation_book, now_ms)),
-        Some(SoulBundle::Extra(c, _, _)) => {
-            Ok(promise_list_items(&c.state().expectation_book, now_ms))
-        }
+    match souls.get(soul_id) {
+        Some(soul) => Ok(promise_list_items(
+            &soul.core.state().expectation_book,
+            now_ms,
+        )),
         None => Ok(Vec::new()),
     }
 }
@@ -4901,99 +4553,87 @@ fn update_commitment_on_core<S: Store>(
     Ok(true)
 }
 
-/// Approval resolution against a non-default soul's core+doors (origin
-/// routing): mirrors the default-soul arm semantics with doors/budget
-/// swapped to the owning bundle for the duration of the resolve.
-fn handle_resolve_approval_extra<S: Store, D: DoorController>(
-    bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
-    ctx: &mut OwnerTaskContext<D>,
+/// Single approval resolution path for every assistant and every caller (web, chat body, CLI,
+/// out of band).
+fn handle_resolve_approval(
+    souls: &mut std::collections::BTreeMap<String, Soul>,
+    ctx: &mut OwnerTaskContext,
     wake_by_soul: &mut std::collections::BTreeMap<String, WakeCoordinator>,
     params: ApprovalResolveParams,
     from_in_band_body: Option<BodyId>,
     reply: oneshot::Sender<Result<ApprovalResolveResult, Waist2Error>>,
     soul_id: &str,
 ) -> bool {
-    let Some(SoulBundle::Extra(core, doors_opt, _)) = bundles.get_mut(soul_id) else {
+    if let Err(reason) =
+        revalidate_soul_bundle(souls, &ctx.soul_data_root, soul_id, &ctx.soul_supervisors)
+    {
+        let _ = reply.send(Err(Waist2Error::invalid_receipt_transition(reason)));
+        return false;
+    }
+    let Some(soul) = souls.get_mut(soul_id) else {
         let _ = reply.send(Err(Waist2Error::invalid_receipt_transition(
             "approval soul bundle unavailable",
         )));
         return false;
     };
-    let Some(extra_doors) = doors_opt.take() else {
-        let _ = reply.send(Err(Waist2Error::invalid_receipt_transition(
-            "approval soul doors unavailable",
-        )));
-        return false;
-    };
     let now = ctx.clock.now();
-    let limit = ctx.budget.snapshot(now).1;
-    let soul_budget = {
-        let mut guard = ctx.soul_budgets.lock_unpoisoned("soul budgets lock");
-        guard
-            .entry(soul_id.to_owned())
-            .or_insert_with(|| DailyBudgetTracker::new(now, limit))
-            .clone()
-    };
-    let saved_budget = std::mem::replace(&mut ctx.budget, soul_budget);
-    let saved_doors = std::mem::replace(&mut ctx.doors, DoorsSlot::Extra(Box::new(extra_doors)));
-    let (used, _limit) = ctx.budget.snapshot(now);
+    let (used, _limit) = soul.budget.snapshot(now);
     let (soul_caps, _) = soul_capability_view(ctx, soul_id);
-    ctx.doors
-        .sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
-    ctx.doors.sync_state_epoch(core.state().epoch);
-    let automated_actors = core
+    soul.doors
+        .sync_runtime_state(soul.core.state().last_seq, now, used, &soul_caps);
+    soul.doors.sync_state_epoch(soul.core.state().epoch);
+    let automated_actors = soul
+        .core
         .state()
         .actor_facts
         .iter()
         .filter_map(|(actor, facts)| facts.automated_peer.then_some(actor.clone()))
         .collect();
-    ctx.doors.sync_peer_loop_state(
+    soul.doors.sync_peer_loop_state(
         automated_actors,
-        core.state().consecutive_automated_turns_by_place.clone(),
+        soul.core
+            .state()
+            .consecutive_automated_turns_by_place
+            .clone(),
     );
-    core.set_model_context_window(
-        ctx.model_exec
-            .live_model()
-            .context_window_for_soul(core.state().soul_actor_id.as_str(), ModelPurpose::Reason),
-    );
+    soul.core
+        .set_model_context_window(ctx.model_exec.live_model().context_window_for_soul(
+            soul.core.state().soul_actor_id.as_str(),
+            ModelPurpose::Reason,
+        ));
 
     let res: Result<ApprovalResolveResult, Waist2Error> = 'resolve: {
         if let Some(bad_body) = from_in_band_body {
-            ctx.doors.record_in_band_rejection_audit(
+            soul.doors.record_in_band_rejection_audit(
                 &params,
                 &format!(
                     "approval/resolve rejected from untrusted or in-band body '{}'",
                     bad_body.as_str()
                 ),
             );
-            persist_door_approval_events(core, ctx);
+            persist_door_approval_events(&mut soul.core, &mut *soul.doors, ctx);
             break 'resolve Err(Waist2Error::invalid_receipt_transition(
                 "approval/resolve rejected from untrusted or in-band chat body",
             ));
         }
-        let Some(resolve_res) = ctx.doors.resolve_approval(&params) else {
+        let Some(resolve_res) = soul.doors.resolve_approval(&params) else {
             break 'resolve Err(Waist2Error {
                 code: -32601,
                 message: "approval/resolve capability is not wired in this Gateway".to_owned(),
                 data: None,
             });
         };
-        persist_door_approval_events(core, ctx);
+        // Record-first: persist resolution / rejection audit events before any dispatch.
+        persist_door_approval_events(&mut soul.core, &mut *soul.doors, ctx);
         match resolve_res {
             Err(werr) => Err(werr),
             Ok(ok_res) => {
                 if params.approved {
-                    if let Some(mut action) = ctx.doors.take_approved_action(&params.action_id) {
-                        let door_dec = ctx.doors.action(&mut action);
-                        persist_door_approval_events(core, ctx);
+                    if let Some(mut action) = soul.doors.take_approved_action(&params.action_id) {
+                        let door_dec = soul.doors.action(&mut action);
+                        persist_door_approval_events(&mut soul.core, &mut *soul.doors, ctx);
                         match door_dec {
                             DoorDecision::Allow | DoorDecision::Strip { .. } => {
-                                index_insert(
-                                    &mut ctx.action_owners,
-                                    action.action_id.clone(),
-                                    soul_id,
-                                    action.h_act.as_ref().map(|h| h.as_str().to_owned()),
-                                );
                                 ctx.router
                                     .spawn_dispatch_action(action, Some(soul_id.to_owned()));
                                 Ok(ok_res)
@@ -5007,15 +4647,17 @@ fn handle_resolve_approval_extra<S: Store, D: DoorController>(
                         Ok(ok_res)
                     }
                 } else {
-                    if let Some(receipt) = ctx.doors.take_pending_denial_receipt(&params.action_id)
+                    if let Some(receipt) = soul.doors.take_pending_denial_receipt(&params.action_id)
                     {
                         ctx.stats.enter_step();
-                        let step_res = core.step(Input::Receipt(receipt), now, &mut ctx.doors);
+                        let step_res =
+                            soul.core
+                                .step(Input::Receipt(receipt), now, &mut *soul.doors);
                         ctx.stats.exit_step();
-                        persist_door_approval_events(core, ctx);
+                        persist_door_approval_events(&mut soul.core, &mut *soul.doors, ctx);
                         if let Ok(effects) = step_res {
                             dispatch_step_effects(
-                                core,
+                                soul,
                                 ctx,
                                 wake_by_soul.entry(soul_id.to_owned()).or_default(),
                                 effects,
@@ -5030,311 +4672,12 @@ fn handle_resolve_approval_extra<S: Store, D: DoorController>(
         }
     };
 
-    let restored = std::mem::replace(&mut ctx.doors, saved_doors);
-    match restored {
-        DoorsSlot::Extra(d) => *doors_opt = Some(*d),
-        _ => unreachable!("extra soul doors swapped back after resolve"),
-    }
-    ctx.budget = saved_budget;
     if res.is_ok() {
         index_remove_soul(&mut ctx.action_owners, &params.action_id, soul_id);
     }
+    trace_await("control-resolve-reply", params.action_id.as_str());
     let _ = reply.send(res);
     false
-}
-
-fn handle_control_command<S: Store, D: DoorController>(
-    cmd: ControlCommand,
-    core: &mut Core<S>,
-    ctx: &mut OwnerTaskContext<D>,
-    wake_coord: &mut WakeCoordinator,
-) -> bool {
-    match cmd {
-        ControlCommand::ReadEvents { reply } => {
-            trace_await("control-read-events", "");
-            let res = core
-                .store()
-                .read_in_order(None, usize::MAX)
-                .map_err(GatewayError::from);
-            let _ = reply.send(res);
-            false
-        }
-        ControlCommand::ReadEventsAfter { after, reply } => {
-            trace_await("control-read-events-after", "");
-            let res = core
-                .store()
-                .read_in_order(Some(after), usize::MAX)
-                .map_err(GatewayError::from);
-            let _ = reply.send(res);
-            false
-        }
-        ControlCommand::NextDue { reply } => {
-            let now_ms = ctx.clock.now().as_millis();
-            *ctx.promises_snapshot
-                .lock_unpoisoned("promises snapshot lock") =
-                promise_list_items(&core.state().expectation_book, now_ms);
-            let _ = reply.send(core.next_due());
-            false
-        }
-        ControlCommand::ListPromises { reply } => {
-            let now_ms = ctx.clock.now().as_millis();
-            let items = promise_list_items(&core.state().expectation_book, now_ms);
-            *ctx.promises_snapshot
-                .lock_unpoisoned("promises snapshot lock") = items.clone();
-            let _ = reply.send(Ok(items));
-            false
-        }
-        ControlCommand::ReadEventsForSoul { soul_id: _, reply } => {
-            let res = core
-                .store()
-                .read_in_order(None, usize::MAX)
-                .map_err(GatewayError::from);
-            let _ = reply.send(res);
-            false
-        }
-        ControlCommand::ReadEventsAfterSeq {
-            soul_id: _,
-            after,
-            limit,
-            reply,
-        } => {
-            let res = core
-                .store()
-                .last_seq()
-                .and_then(|last| {
-                    core.store()
-                        .read_after_seq(after, limit)
-                        .map(|events| (last.as_u64(), events))
-                })
-                .map_err(GatewayError::from);
-            let _ = reply.send(res);
-            false
-        }
-        ControlCommand::LastSeqForSoul { soul_id: _, reply } => {
-            let res = core
-                .store()
-                .last_seq()
-                .map(|s| s.as_u64())
-                .map_err(GatewayError::from);
-            let _ = reply.send(res);
-            false
-        }
-        ControlCommand::GetEventForSoul {
-            soul_id: _,
-            id,
-            reply,
-        } => {
-            let res = core.store().get(id).map_err(GatewayError::from);
-            let _ = reply.send(res);
-            false
-        }
-        ControlCommand::HasUnfinishedWork { soul_id: _, reply } => {
-            let _ = reply.send(Ok(Some(core.has_unfinished_work())));
-            false
-        }
-        ControlCommand::OpenTurns { soul_id: _, reply } => {
-            let _ = reply.send(core.open_turns());
-            false
-        }
-        ControlCommand::TurnReport {
-            soul_id: _,
-            turn_id,
-            reply,
-        } => {
-            let _ = reply.send(
-                core.turn_report(&turn_id)
-                    .map_err(|e| GatewayError::Core(e.to_string())),
-            );
-            false
-        }
-        ControlCommand::ListPromisesForSoul { soul_id: _, reply } => {
-            let now_ms = ctx.clock.now().as_millis();
-            let items = promise_list_items(&core.state().expectation_book, now_ms);
-            let _ = reply.send(Ok(items));
-            false
-        }
-        ControlCommand::Commitment { op, .. } => {
-            handle_commitment_op(Some(core), op, ctx.clock.now());
-            false
-        }
-        ControlCommand::ListLearnedSkillsForSoul { soul_id: _, reply } => {
-            let items = crate::skills::collect_learned_skills(&core.state().skill_book);
-            let _ = reply.send(Ok(items));
-            false
-        }
-        ControlCommand::SeedSessionMessages {
-            soul_id,
-            place,
-            owner_actor,
-            items,
-            reply,
-        } => {
-            let res = seed_session_messages_on_core(core, &soul_id, &place, &owner_actor, &items);
-            let _ = reply.send(res);
-            false
-        }
-        ControlCommand::ReloadValve { config, reply } => {
-            let applied = ctx.doors.reload_valve(config.policy_sections());
-            ctx.soul_language = config.soul.language.clone();
-            ctx.model_exec.reload_render_config(&config);
-            ctx.router.apply_config(config.policy_sections());
-            ctx.base_config = *config;
-            let _ = reply.send(applied);
-            false
-        }
-        ControlCommand::Shutdown { reply } => {
-            let _ = reply.send(());
-            true
-        }
-        ControlCommand::MemoryInventory { actors, reply } => {
-            let res = core
-                .store()
-                .inventory_events(actors.as_deref())
-                .map_err(GatewayError::from);
-            let _ = reply.send(res);
-            false
-        }
-        ControlCommand::AllSoulsMemoryStats { reply } => {
-            let mut out = std::collections::BTreeMap::new();
-            out.insert(
-                core.state().soul_actor_id.as_str().to_owned(),
-                core_memory_stats(core),
-            );
-            let _ = reply.send(out);
-            false
-        }
-        ControlCommand::ListStoreActors { reply } => {
-            let res = core.store().store_actors().map_err(GatewayError::from);
-            let _ = reply.send(res);
-            false
-        }
-        ControlCommand::HardForget {
-            actors,
-            reason,
-            reply,
-        } => {
-            // Scrub first so the tombstone event appended by the core
-            // purge below survives even for an all-actors selector.
-            let now = ctx.clock.now();
-            let res = core
-                .store_mut()
-                .hard_forget_actors(&actors, &reason, now)
-                .map_err(GatewayError::from)
-                .and_then(|report| {
-                    core.hard_forget(Vec::new(), actors.clone(), reason.clone(), now)
-                        .map_err(GatewayError::from)
-                        .map(|_| report)
-                });
-            let _ = reply.send(res);
-            false
-        }
-        ControlCommand::ResolveApproval {
-            params,
-            from_in_band_body,
-            reply,
-        } => {
-            let params = *params;
-            let now = ctx.clock.now();
-            let (used, _limit) = ctx.budget.snapshot(now);
-            ctx.doors.sync_runtime_state(
-                core.state().last_seq,
-                now,
-                used,
-                &ctx.router.all_capabilities(),
-            );
-            ctx.doors.sync_state_epoch(core.state().epoch);
-
-            if let Some(bad_body) = from_in_band_body {
-                ctx.doors.record_in_band_rejection_audit(
-                    &params,
-                    &format!(
-                        "approval/resolve rejected from untrusted or in-band body '{}'",
-                        bad_body.as_str()
-                    ),
-                );
-                persist_door_approval_events(core, ctx);
-                let _ = reply.send(Err(Waist2Error::invalid_receipt_transition(
-                    "approval/resolve rejected from untrusted or in-band chat body",
-                )));
-                return false;
-            }
-
-            let Some(resolve_res) = ctx.doors.resolve_approval(&params) else {
-                let _ = reply.send(Err(Waist2Error {
-                    code: -32601,
-                    message: "approval/resolve capability is not wired in this Gateway".to_owned(),
-                    data: None,
-                }));
-                return false;
-            };
-
-            // Record-first: persist resolution / rejection audit events before any dispatch.
-            persist_door_approval_events(core, ctx);
-
-            let res = match resolve_res {
-                Err(werr) => Err(werr),
-                Ok(ok_res) => {
-                    if params.approved {
-                        if let Some(mut action) = ctx.doors.take_approved_action(&params.action_id)
-                        {
-                            let door_dec = ctx.doors.action(&mut action);
-                            persist_door_approval_events(core, ctx);
-                            match door_dec {
-                                DoorDecision::Allow | DoorDecision::Strip { .. } => {
-                                    ctx.router.spawn_dispatch_action(
-                                        action,
-                                        Some(crate::souls::DEFAULT_SOUL_ID.to_owned()),
-                                    );
-                                    Ok(ok_res)
-                                }
-                                DoorDecision::Refuse { reason, .. }
-                                | DoorDecision::Hold { reason, .. } => {
-                                    Err(Waist2Error::invalid_receipt_transition(reason))
-                                }
-                            }
-                        } else {
-                            Ok(ok_res)
-                        }
-                    } else {
-                        if let Some(receipt) =
-                            ctx.doors.take_pending_denial_receipt(&params.action_id)
-                        {
-                            ctx.stats.enter_step();
-                            let step_res = core.step(Input::Receipt(receipt), now, &mut ctx.doors);
-                            ctx.stats.exit_step();
-                            persist_door_approval_events(core, ctx);
-                            if let Ok(effects) = step_res {
-                                dispatch_step_effects(core, ctx, wake_coord, effects, None, now);
-                            }
-                            index_remove_soul(
-                                &mut ctx.action_owners,
-                                &params.action_id,
-                                crate::souls::DEFAULT_SOUL_ID,
-                            );
-                        }
-                        Ok(ok_res)
-                    }
-                }
-            };
-            trace_await("control-resolve-reply", params.action_id.as_str());
-            let _ = reply.send(res);
-            false
-        }
-        ControlCommand::LivePendingApprovalIds { reply } => {
-            if !ctx.doors.has_live_approval_manager() {
-                let _ = reply.send(None);
-            } else {
-                let out: Vec<String> = ctx
-                    .doors
-                    .pending_approvals()
-                    .into_iter()
-                    .map(|(aid, _)| aid.as_str().to_owned())
-                    .collect();
-                let _ = reply.send(Some(out));
-            }
-            false
-        }
-    }
 }
 
 const GUEST_REFUSAL_NOTICE_COOLDOWN_MS: u64 = 60_000;
@@ -5350,9 +4693,9 @@ fn turn_marker(event: &EventRecord, expected: &str) -> Option<serde_json::Value>
 }
 
 /// The error that a turn names when it gives up in this step: one masked, short line.
-fn last_error_of_failed_turn<S: Store, D: DoorController>(
-    core: &Core<S>,
-    ctx: &OwnerTaskContext<D>,
+fn last_error_of_failed_turn(
+    core: &SoulCore,
+    ctx: &OwnerTaskContext,
     new_events: &[EventRecord],
 ) -> Option<String> {
     let marker = new_events
@@ -5369,17 +4712,14 @@ fn last_error_of_failed_turn<S: Store, D: DoorController>(
 /// Delivers concise, rate-limited user-visible fallback notices on external messaging channels
 /// when a guest DM is refused at the inbound door, a model/turn `Failure` occurs, or a Core/Valve
 /// door refuses `chat.speak` without any reply being dispatched in that turn.
-fn maybe_send_user_visible_fallbacks<D: DoorController>(
-    ctx: &OwnerTaskContext<D>,
+fn maybe_send_user_visible_fallbacks(
+    ctx: &mut OwnerTaskContext,
+    soul_language: &str,
     last_error: Option<&str>,
     is_digest_turn: bool,
     new_events: &[EventRecord],
     effects: &[Effect],
     now: Time,
-    guest_cooldown: &mut std::collections::HashMap<
-        (monoharness_protocol::PlaceId, monoharness_protocol::ActorId),
-        Time,
-    >,
 ) {
     use monoharness_core::{DoorKind, EventDetail, EventKind};
     use monoharness_protocol::ReceiptOutcome;
@@ -5422,17 +4762,17 @@ fn maybe_send_user_visible_fallbacks<D: DoorController>(
                 && !ev.place.as_str().contains(":group:") =>
             {
                 let key = (ev.place.clone(), target_actor.clone());
-                let on_cooldown = guest_cooldown.get(&key).is_some_and(|last| {
+                let on_cooldown = ctx.guest_notice_cooldown.get(&key).is_some_and(|last| {
                     now.saturating_sub_ms(*last) < GUEST_REFUSAL_NOTICE_COOLDOWN_MS
                 });
                 if !on_cooldown && notified_places.insert(ev.place.clone()) {
-                    guest_cooldown.insert(key, now);
+                    ctx.guest_notice_cooldown.insert(key, now);
                     let kind = if verdict == "refuse: unknown_audience" {
                         crate::notices::GatewayNoticeKind::GuestDisabled
                     } else {
                         crate::notices::GatewayNoticeKind::GuestNotPermitted
                     };
-                    let notice = crate::notices::render_notice(&ctx.soul_language, kind);
+                    let notice = crate::notices::render_notice(soul_language, kind);
                     ctx.router.spawn_direct_reply(
                         ev.place.clone(),
                         target_actor,
@@ -5453,7 +4793,7 @@ fn maybe_send_user_visible_fallbacks<D: DoorController>(
                 ctx.router.spawn_direct_reply(
                     ev.place.clone(),
                     target_actor,
-                    crate::notices::render_notice(&ctx.soul_language, kind).to_owned(),
+                    crate::notices::render_notice(soul_language, kind).to_owned(),
                 );
             }
             (
@@ -5472,7 +4812,7 @@ fn maybe_send_user_visible_fallbacks<D: DoorController>(
                     ev.place.clone(),
                     target_actor,
                     crate::notices::render_notice(
-                        &ctx.soul_language,
+                        soul_language,
                         crate::notices::GatewayNoticeKind::DeliveryFailure,
                     )
                     .to_owned(),
@@ -5497,12 +4837,12 @@ fn maybe_send_user_visible_fallbacks<D: DoorController>(
                 });
                 let text = if is_budget {
                     crate::notices::render_notice(
-                        &ctx.soul_language,
+                        soul_language,
                         crate::notices::GatewayNoticeKind::BudgetExhausted,
                     )
                     .to_owned()
                 } else {
-                    crate::notices::render_gave_up(&ctx.soul_language, last_error)
+                    crate::notices::render_gave_up(soul_language, last_error)
                 };
                 ctx.router
                     .spawn_direct_reply(ev.place.clone(), target_actor, text);
@@ -5556,11 +4896,7 @@ fn seed_budget_from_events(budget: &DailyBudgetTracker, events: &[EventRecord], 
     }
 }
 
-fn persist_model_usage<S: Store, D: DoorController>(
-    core: &mut Core<S>,
-    ctx: &OwnerTaskContext<D>,
-    usage: PersistedModelUsage,
-) {
+fn persist_model_usage(core: &mut SoulCore, ctx: &OwnerTaskContext, usage: PersistedModelUsage) {
     let Ok(bytes) = serde_json::to_vec(&usage) else {
         return;
     };
@@ -5654,9 +4990,9 @@ pub(crate) fn capabilities_for_soul_view(
 /// Makes the model of this assistant see the tools in `view` and no others. While a plugin is
 /// still starting (not `settled`), the tools of disconnected bodies stay, so that a restart does
 /// not take them away for a moment. Ways to speak stay: replies need them.
-fn offer_capabilities<S: Store, D: DoorController>(
-    core: &mut Core<S>,
-    ctx: &OwnerTaskContext<D>,
+fn offer_capabilities(
+    core: &mut SoulCore,
+    ctx: &OwnerTaskContext,
     view: &[monoharness_protocol::CapabilityDescriptor],
     settled: bool,
 ) {
@@ -5704,8 +5040,8 @@ fn offer_capabilities<S: Store, D: DoorController>(
 
 /// Capabilities offered to an assistant: those of the plugins that are on for it. The flag says
 /// whether all these plugins have started or cannot start.
-fn soul_capability_view<D: DoorController>(
-    ctx: &OwnerTaskContext<D>,
+fn soul_capability_view(
+    ctx: &OwnerTaskContext,
     soul_id: &str,
 ) -> (Vec<monoharness_protocol::CapabilityDescriptor>, bool) {
     use crate::sync_util::UnpoisonedRwLockExt;
@@ -5812,8 +5148,8 @@ fn stop_soul_supervisor(supervisors: &SoulSupervisors, target: &str) {
     }
 }
 
-fn revalidate_soul_bundle<S: Store>(
-    bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
+fn revalidate_soul_bundle(
+    souls: &mut std::collections::BTreeMap<String, Soul>,
     data_root: &std::path::Path,
     target: &str,
     supervisors: &SoulSupervisors,
@@ -5823,23 +5159,20 @@ fn revalidate_soul_bundle<S: Store>(
     }
     let reg = crate::souls::SoulRegistry::load_readonly(data_root);
     let Some(rec) = reg.soul_record(target) else {
-        bundles.remove(target);
+        souls.remove(target);
         stop_soul_supervisor(supervisors, target);
         return Err(format!("soul not found: {target}"));
     };
     if rec.state == "tombstoned" {
-        bundles.remove(target);
+        souls.remove(target);
         stop_soul_supervisor(supervisors, target);
         return Err(format!("soul tombstoned: {target}"));
     }
-    let bundle_epoch = match bundles.get(target) {
-        Some(SoulBundle::Extra(_, _, epoch)) => Some(*epoch),
-        _ => None,
-    };
-    if let Some(epoch) = bundle_epoch
+    let soul_epoch = souls.get(target).and_then(|s| s.epoch);
+    if let Some(epoch) = soul_epoch
         && epoch != rec.epoch
     {
-        bundles.remove(target);
+        souls.remove(target);
         stop_soul_supervisor(supervisors, target);
         return Err(format!(
             "soul epoch stale: bundle {epoch}, registry {}",
@@ -5871,30 +5204,29 @@ fn spoofed_addressee(
 }
 
 /// Seeds the ownership index from a live bundle's replayed pending approvals.
-fn seed_bundle_owners<S: Store, D: DoorController>(
-    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
-    ctx: &mut OwnerTaskContext<D>,
+fn seed_bundle_owners(
+    souls: &std::collections::BTreeMap<String, Soul>,
+    ctx: &mut OwnerTaskContext,
     target: &str,
 ) {
-    if let Some(SoulBundle::Extra(_, Some(doors), _)) = bundles.get(target) {
-        for (action_id, h_act) in doors.pending_approval_pairs() {
+    if let Some(soul) = souls.get(target) {
+        for (action_id, h_act) in soul.doors.pending_approvals() {
             index_insert(&mut ctx.action_owners, action_id, target, Some(h_act));
         }
     }
 }
 
-fn persist_usage_to_bundles<S: Store, D: DoorController>(
-    bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
-    ctx: &OwnerTaskContext<D>,
+fn persist_usage_to_bundles(
+    souls: &mut std::collections::BTreeMap<String, Soul>,
+    ctx: &OwnerTaskContext,
     usage: PersistedModelUsage,
 ) {
     let sid = usage
         .soul_id
         .clone()
         .unwrap_or_else(|| crate::souls::DEFAULT_SOUL_ID.to_owned());
-    match bundles.get_mut(&sid) {
-        Some(SoulBundle::Default(core)) => persist_model_usage(core, ctx, usage),
-        Some(SoulBundle::Extra(core, _, _)) => persist_model_usage(core, ctx, usage),
+    match souls.get_mut(&sid) {
+        Some(soul) => persist_model_usage(&mut soul.core, ctx, usage),
         None => {
             ctx.diagnostics.log(
                 ctx.clock.now(),
@@ -5906,33 +5238,24 @@ fn persist_usage_to_bundles<S: Store, D: DoorController>(
     }
 }
 
-fn drain_pending_usage<S: Store, D: DoorController>(
-    bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
-    ctx: &mut OwnerTaskContext<D>,
+fn drain_pending_usage(
+    souls: &mut std::collections::BTreeMap<String, Soul>,
+    ctx: &mut OwnerTaskContext,
 ) {
     while let Ok(usage) = ctx.usage_rx.try_recv() {
-        persist_usage_to_bundles(bundles, ctx, usage);
+        persist_usage_to_bundles(souls, ctx, usage);
     }
 }
 
-fn checkpoint_all_bundle_wals<S: Store>(
-    bundles: &mut std::collections::BTreeMap<String, SoulBundle<S>>,
-) {
-    for bundle in bundles.values_mut() {
-        match bundle {
-            SoulBundle::Default(core) => {
-                let _ = core.store_mut().checkpoint_wal();
-            }
-            SoulBundle::Extra(core, _, _) => {
-                let _ = core.store_mut().checkpoint_wal();
-            }
-        }
+fn checkpoint_all_bundle_wals(souls: &mut std::collections::BTreeMap<String, Soul>) {
+    for soul in souls.values_mut() {
+        let _ = soul.core.store_mut().checkpoint_wal();
     }
 }
 
-fn dispatch_step_effects<S: Store, D: DoorController>(
-    core: &mut Core<S>,
-    ctx: &mut OwnerTaskContext<D>,
+fn dispatch_step_effects(
+    soul: &mut Soul,
+    ctx: &mut OwnerTaskContext,
     wake_coord: &mut WakeCoordinator,
     effects: Vec<Effect>,
     finished_wake: Option<EventId>,
@@ -5947,16 +5270,16 @@ fn dispatch_step_effects<S: Store, D: DoorController>(
         match effect {
             Effect::Model { purpose, plan } => {
                 if purpose != ModelPurpose::Reason {
-                    spawn_model_effect(core, ctx, purpose, plan);
+                    spawn_model_effect(&soul.core, ctx, purpose, plan);
                     continue;
                 }
                 let Some(key) = wake_key_for_plan(&plan) else {
-                    spawn_model_effect(core, ctx, purpose, plan);
+                    spawn_model_effect(&soul.core, ctx, purpose, plan);
                     continue;
                 };
                 let should_debounce = ctx.burst_debounce_ms > 0
                     && ctx.router.is_external_chat_place(&key.0)
-                    && is_percept_trigger(core, &plan);
+                    && is_percept_trigger(&soul.core, &plan);
                 let slot = wake_coord.slots.entry(key.clone()).or_default();
                 let is_chain_continuation =
                     finished_key.as_ref().is_some_and(|(fin_id, fin_key)| {
@@ -5967,7 +5290,7 @@ fn dispatch_step_effects<S: Store, D: DoorController>(
                     if let Some(rid) = plan.trigger_event_id {
                         wake_coord.request_to_key.insert(rid, key);
                     }
-                    spawn_model_effect(core, ctx, purpose, plan);
+                    spawn_model_effect(&soul.core, ctx, purpose, plan);
                 } else if slot.active_request_id.is_some() {
                     // One call at a time for a (place, audience).
                     slot.waiting.push_back(plan);
@@ -5979,28 +5302,28 @@ fn dispatch_step_effects<S: Store, D: DoorController>(
                     if let Some(rid) = plan.trigger_event_id {
                         wake_coord.request_to_key.insert(rid, key);
                     }
-                    spawn_model_effect(core, ctx, purpose, plan);
+                    spawn_model_effect(&soul.core, ctx, purpose, plan);
                 } else {
                     slot.waiting.push_back(plan);
-                    wake_coord.send_next(core, ctx, &key, now);
+                    wake_coord.send_next(soul, ctx, &key, now);
                 }
             }
             Effect::Dispatch(action) => {
                 index_insert(
                     &mut ctx.action_owners,
                     action.action_id.clone(),
-                    core.state().soul_actor_id.as_str(),
+                    soul.core.state().soul_actor_id.as_str(),
                     action.h_act.as_ref().map(|h| h.as_str().to_owned()),
                 );
-                let origin_soul = core.state().soul_actor_id.as_str().to_owned();
+                let origin_soul = soul.core.state().soul_actor_id.as_str().to_owned();
                 ctx.router.spawn_dispatch_action(action, Some(origin_soul));
             }
             Effect::Cancel { action_id } => {
-                ctx.doors.withdraw_approval(&action_id);
+                soul.doors.withdraw_approval(&action_id);
                 ctx.router.spawn_cancel_action(action_id);
             }
             Effect::AskOutcome(actions) => {
-                let origin_soul = core.state().soul_actor_id.as_str().to_owned();
+                let origin_soul = soul.core.state().soul_actor_id.as_str().to_owned();
                 ctx.router.spawn_ask_outcome(actions, origin_soul);
             }
         }
@@ -6011,25 +5334,25 @@ fn dispatch_step_effects<S: Store, D: DoorController>(
         && slot.active_request_id == Some(fin_id)
     {
         slot.active_request_id = None;
-        wake_coord.send_next(core, ctx, &key, now);
+        wake_coord.send_next(soul, ctx, &key, now);
     }
 }
 
 /// Brings a plan up to date that had to wait. `false` when it must not be sent: its turn has
 /// ended, or the context door refuses it now, which ends the turn.
-fn refresh_waiting_plan<S: Store, D: DoorController>(
-    core: &mut Core<S>,
-    ctx: &mut OwnerTaskContext<D>,
+fn refresh_waiting_plan(
+    soul: &mut Soul,
+    ctx: &mut OwnerTaskContext,
     plan: &mut ContextPlan,
     now: Time,
 ) -> bool {
-    let item_audiences = match core.refresh_waiting_plan(plan, now) {
+    let item_audiences = match soul.core.refresh_waiting_plan(plan, now) {
         Ok(Some(audiences)) => audiences,
         Ok(None) => return false,
         Err(_) => return true,
     };
-    ctx.doors.observe_item_audiences(&item_audiences);
-    let door_decision = ctx.doors.context(plan);
+    soul.doors.observe_item_audiences(&item_audiences);
+    let door_decision = soul.doors.context(plan);
     plan.refresh_static_prefix_digest();
     match door_decision {
         DoorDecision::Allow => true,
@@ -6046,7 +5369,7 @@ fn refresh_waiting_plan<S: Store, D: DoorController>(
             true
         }
         DoorDecision::Hold { .. } | DoorDecision::Refuse { .. } => {
-            let soul_id = core.state().soul_actor_id.as_str().to_owned();
+            let soul_id = soul.core.state().soul_actor_id.as_str().to_owned();
             fail_request(ctx, &soul_id, plan, "context refused");
             false
         }
@@ -6054,12 +5377,7 @@ fn refresh_waiting_plan<S: Store, D: DoorController>(
 }
 
 /// Tells the core that the model is not asked for `plan`.
-fn fail_request<D: DoorController>(
-    ctx: &OwnerTaskContext<D>,
-    soul_id: &str,
-    plan: &ContextPlan,
-    reason: &str,
-) {
+fn fail_request(ctx: &OwnerTaskContext, soul_id: &str, plan: &ContextPlan, reason: &str) {
     let failure = Input::ModelFailure {
         request_id: plan.trigger_event_id.unwrap_or(EventId::new(0)),
         reason: reason.to_owned(),
@@ -6146,9 +5464,9 @@ fn derive_wake_hint<S: Store>(
     }
 }
 
-fn spawn_model_effect<S: Store, D: DoorController>(
-    core: &Core<S>,
-    ctx: &OwnerTaskContext<D>,
+fn spawn_model_effect(
+    core: &SoulCore,
+    ctx: &OwnerTaskContext,
     purpose: ModelPurpose,
     plan: ContextPlan,
 ) {
