@@ -74,6 +74,9 @@ impl BodyRouter {
                 }
             }
         }
+        state
+            .manifest_capabilities
+            .insert(body_id.clone(), capabilities.clone());
     }
 
     /// Asks every plugin with a hook on this capability, all at once. Returns why the action

@@ -14,10 +14,11 @@ use monoharness_valve::{
     ApprovalResolveError, AttestedPlacePresence, DigestItem, DigestQueue, MAX_RETRY_ON_HELD,
     MAX_UNTRUSTED_PROMPTS_PER_HOUR, MIN_TRUSTED_SLOTS_PER_HOUR, MemoryWriteRequest,
     ProvenanceFrame, RUBBER_STAMP_LATENCY_MS, RiskTier, VERIFY_BEFORE_ABSTAIN_TAG, Valve,
-    ValveConfig, ValveReasonTag, ValveRuleToggle, ValveSnapshot, approval_signing_preimage,
-    classify_action_risk, classify_segment_provenance, compute_h_act, derive_approval_mac_key,
-    evaluate_recipient_local_time, has_authoritative_valve_block, join_compaction_taint,
-    render_valve_self_guide_framing, sign_approval_resolution, verify_approval_signature,
+    ValveConfig, ValveMode, ValveReasonTag, ValveRuleToggle, ValveSnapshot,
+    approval_signing_preimage, classify_action_risk, classify_segment_provenance, compute_h_act,
+    derive_approval_mac_key, evaluate_recipient_local_time, has_authoritative_valve_block,
+    join_compaction_taint, render_valve_self_guide_framing, sign_approval_resolution,
+    verify_approval_signature,
 };
 use proptest::prelude::*;
 
@@ -950,6 +951,7 @@ fn i_hitl_keyed_blake3_mac_verification_and_out_of_band_only() {
             now.saturating_add_ms(1_000),
         )),
         out_of_band_channel: false,
+        reason: None,
     };
     assert_eq!(
         valve.resolve_approval(&in_band),
@@ -959,6 +961,7 @@ fn i_hitl_keyed_blake3_mac_verification_and_out_of_band_only() {
     // Blank/forged signature fails closed
     let blank_sig = ApprovalResolveParams {
         out_of_band_channel: true,
+        reason: None,
         signature: Some("   ".to_owned()),
         ..in_band.clone()
     };
@@ -968,6 +971,7 @@ fn i_hitl_keyed_blake3_mac_verification_and_out_of_band_only() {
     );
     let wrong_sig = ApprovalResolveParams {
         out_of_band_channel: true,
+        reason: None,
         signature: Some(sign_approval_resolution(
             &wrong_key,
             &act.action_id,
@@ -986,6 +990,7 @@ fn i_hitl_keyed_blake3_mac_verification_and_out_of_band_only() {
     // Non-owner resolver fails closed
     let non_owner = ApprovalResolveParams {
         out_of_band_channel: true,
+        reason: None,
         resolver: ActorId::new("person:alice"),
         ..in_band.clone()
     };
@@ -1014,6 +1019,7 @@ fn i_hitl_keyed_blake3_mac_verification_and_out_of_band_only() {
             fast_ts,
         )),
         out_of_band_channel: true,
+        reason: None,
     };
     let outcome = valve.resolve_approval(&valid_oob).expect("valid OOB");
     assert!(outcome.rubber_stamped);
@@ -1536,4 +1542,55 @@ fn peer_loop_brake_derived_from_event_log_trips_on_flat_room_and_resets_on_human
 
     valve.update_snapshot(snap);
     assert_eq!(valve.inbound(&mut blocked_bot_percept), DoorDecision::Allow);
+}
+
+/// What each permission preset of the web app does with an everyday change, a risky step, and a
+/// risky step that comes from untrusted content. The labels in the app say exactly this.
+#[test]
+fn permission_modes_ask_block_or_check_nothing() {
+    let now = t_ms(9_000_000);
+    let mut snap = v2_snapshot(now);
+    snap.register_capability(CapabilityDescriptor {
+        id: CapabilityId::new("fs.write"),
+        description: "Write file".to_owned(),
+        places: vec![PlaceId::new("room:main")],
+        flags: CapabilityFlags::default(),
+        typical_latency_ms: 40,
+        capability_schema_hash: CapabilitySchemaHash::new("h_write"),
+        sensed_effect: None,
+    });
+
+    let verdicts = |mode: ValveMode, asks: bool| {
+        let config = ValveConfig {
+            mode,
+            pending_approval_enabled: asks,
+            ..ValveConfig::default()
+        };
+        [
+            ("fs.write", Taint::Trusted),
+            ("fs.delete", Taint::Trusted),
+            ("fs.delete", Taint::Untrusted),
+        ]
+        .map(|(capability, taint)| {
+            let mut valve =
+                Valve::with_default_policies(config.clone(), snap.clone()).expect("valve");
+            let owner = ("owner:muqsith", &["owner:muqsith"] as &[&str]);
+            let mut action = make_action("a", capability, "room:main", owner, taint, br"{}", now);
+            match valve.action(&mut action) {
+                DoorDecision::Allow => "runs",
+                DoorDecision::Hold { .. } => "asks",
+                DoorDecision::Refuse { .. } => "blocked",
+                _ => "other",
+            }
+        })
+    };
+    assert_eq!(
+        verdicts(ValveMode::Enforcing, true),
+        ["runs", "asks", "asks"]
+    );
+    assert_eq!(
+        verdicts(ValveMode::Partial, false),
+        ["runs", "runs", "blocked"]
+    );
+    assert_eq!(verdicts(ValveMode::Off, false), ["runs", "runs", "runs"]);
 }

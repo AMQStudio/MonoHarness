@@ -132,3 +132,20 @@ export function persistPinnedPlaces(pinned: Record<string, string[]>): void {
     localStorage.setItem("mono_pinned_places", JSON.stringify(pinned));
   } catch { /* noop */ }
 }
+
+const DRAFTS_KEY = "mono_drafts";
+
+export function storedDrafts(): Record<string, string> {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? "{}");
+    return Object.fromEntries(Object.entries(raw ?? {}).filter((e): e is [string, string] => typeof e[1] === "string"));
+  } catch {
+    return {};
+  }
+}
+
+export function persistDrafts(drafts: Record<string, string>) {
+  try {
+    localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+  } catch { /* storage can be full or switched off */ }
+}

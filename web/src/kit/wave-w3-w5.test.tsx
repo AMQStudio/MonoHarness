@@ -1,18 +1,13 @@
-import { segments } from "../lib/turnParts";
-import { ActivityGroup } from "./TurnActivity";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "./ChatCanvas";
 import { InlineDiagram, stripCodeFences } from "./InlineDiagram";
-import { MonoClientProvider } from "./MonoClientProvider";
 import { AssistantForm } from "./AssistantForm";
 import { Sidebar } from "./Sidebar";
 import { sanitizeSvgToDataUri } from "./PluginIcon";
 import { ScopedSettings } from "./ScopedSettings";
-import type { ProviderInfo, UiMessage } from "../api/types";
-import { OrderedTurnThought } from "./ThinkingTimeline";
-import { asstMsg, completedTurn, ev } from "../test-utils/turnFrames";
+import type { ProviderInfo } from "../api/types";
+import { completedTurn, ev } from "../test-utils/turnFrames";
 import { TimezonePicker } from "./TimezonePicker";
 import { MarkdownErrorBoundary, sharedMarkdownElements } from "./assistant-ui/markdown-text";
 import { defaultApiClient } from "./client";
@@ -64,19 +59,6 @@ afterEach(() => {
 });
 
 describe("Wave 3-5 WebUI features", () => {
-  it("#5: ThinkingTimeline renders waiting_model pill", () => {
-    renderWithStore(<>
-      <Chat />
-      <OrderedTurnThought
-        message={{ id: "a-wait", role: "assistant", text: "", pending: true, status: "running", started_at: new Date(Date.now() - 2000).toISOString(), phase: "waiting_model" }}
-      />
-    </>);
-
-    const pillText = screen.getByTestId("ordered-turn-status");
-    expect(pillText).toHaveTextContent(/Waiting for the provider…\s*·\s*\d+s/);
-    expect(pillText.querySelector(".mono-thinking-shimmer")).toBeTruthy();
-  });
-
   it("#9, #10, #16: PluginsTab supports icon_svg sanitization, managed locks, runtime lifecycle, per_assistant scope, and schema form", async () => {
     expect(sanitizeSvgToDataUri('<svg viewBox="0 0 24 24"><path d="M0 0"/></svg>')).toContain("data:image/svg+xml");
     expect(sanitizeSvgToDataUri('<svg><script>alert(1)</script></svg>')).toBeNull();
@@ -207,7 +189,7 @@ describe("Wave 3-5 WebUI features", () => {
     });
     renderWithStore(<Chat />);
     fireEvent.click(screen.getByRole("button", { name: /^Model/i }));
-    const listbox = await screen.findByRole("listbox", { name: /^Model/i });
+    const listbox = await screen.findByTestId("model-popover");
     expect(within(listbox).queryByText("Old Model")).not.toBeInTheDocument();
     fireEvent.click(within(listbox).getByText("GPT-4o"));
     expect(useStore.getState().composerModel).toBe("gpt-4o-2024");
@@ -251,30 +233,6 @@ describe("Wave 3-5 WebUI features", () => {
 
     renderWithStore(<Sidebar />);
     expect(screen.queryByRole("button", { name: "Workspace" })).not.toBeInTheDocument();
-  });
-
-  it("Bug & Gap 3: the status line hides model slugs, uses the brand loader, and the finished Thought is a clean disclosure", () => {
-    const { rerender } = renderWithStore(<OrderedTurnThought
-      message={{ id: "a-run", role: "assistant", text: "", pending: true, status: "running", started_at: new Date(Date.now() - 1000).toISOString(), phase: "waiting_model", phase_detail: "meta/muse-ember-1.1:free" } as UiMessage}
-    />);
-    const line = screen.getByTestId("ordered-turn-status");
-    expect(line).not.toHaveTextContent("meta/muse-ember-1.1:free");
-    // Brandkit Mono Continuum SVG infinity ribbon instead of 4-dot carnival
-    const loader = screen.getByTestId("continuum-loader");
-    expect(loader.querySelectorAll("svg path").length).toBeGreaterThanOrEqual(1);
-    expect(loader.querySelectorAll("span")).toHaveLength(0);
-
-    rerender(
-      <MotionConfig reducedMotion="user">
-        <MonoClientProvider>
-          <ActivityGroup segment={segments(asstMsg("a-done", [ev.reasoning(1, "Step by step", 4000), ev.speech("s", "Answer")]).parts ?? []).find((part) => part.type === "activity")!} mode="single" />
-        </MonoClientProvider>
-      </MotionConfig>,
-    );
-    const block = screen.getByTestId("reasoning-block");
-    expect(block).toHaveTextContent(/Thought for 4s/);
-    fireEvent.click(block.querySelector("summary") as HTMLElement);
-    expect(screen.getByText("Step by step")).toBeInTheDocument();
   });
 
   it("Bug & Gap 3: New chat starts a draft with the current assistant even with existing chats", async () => {
@@ -396,7 +354,8 @@ describe("Wave 3-5 WebUI features", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Add$/i }));
     expect(await screen.findByTestId("composer-plus-menu")).toBeInTheDocument();
     const textarea = screen.getByPlaceholderText(/Message/i);
-    fireEvent.focus(textarea);
+    fireEvent.pointerDown(textarea);
+    fireEvent.click(textarea);
     await waitFor(() => expect(screen.queryByTestId("composer-plus-menu")).not.toBeInTheDocument());
     unmount();
 
@@ -430,25 +389,12 @@ describe("Wave 3-5 WebUI features", () => {
 
     // Model selector shows Muse Ember strictly ONCE inside MONO folder
     fireEvent.click(screen.getByRole("button", { name: /^Model/i }));
-    const listbox = await screen.findByRole("listbox", { name: /^Model/i });
+    const listbox = await screen.findByTestId("model-popover");
     expect(within(listbox).getAllByText(/Muse Ember/i)).toHaveLength(1);
-    fireEvent.click(within(listbox).getByText(/Muse Ember/i));
+    expect(within(listbox).getByRole("radio", { name: "Extra high" })).toBeInTheDocument();
+    expect(within(listbox).getByRole("radio", { name: "Max" })).toBeInTheDocument();
 
-    // Effort selector includes XHigh and Max
-    fireEvent.click(screen.getByRole("button", { name: /^Thinking depth/i }));
-    const effortMenu = await screen.findByRole("menu", { name: /^Thinking depth/i });
-    expect(within(effortMenu).getByRole("menuitemradio", { name: /Extra high|XHigh/i })).toBeInTheDocument();
-    expect(within(effortMenu).getByRole("menuitemradio", { name: /Maximum/i })).toBeInTheDocument();
     chatRender.unmount();
-
-    // 2. Brandkit ThinkingTimeline SVG infinity ribbon + seamless shimmer
-    const tl = renderWithStore(<OrderedTurnThought
-      message={{ id: "a-run", role: "assistant", text: "", pending: true, status: "running", started_at: new Date().toISOString() }}
-    />);
-    const loader = screen.getByTestId("continuum-loader");
-    expect(loader.querySelector("svg path")).toBeTruthy();
-    expect(screen.getByTestId("ordered-turn-status").querySelector(".mono-thinking-shimmer")).toBeTruthy();
-    tl.unmount();
 
     // 3. Cross-soul scoping & non-ghosting fallback when stream ends empty/aborted
     const listSessionsSpy = vi.spyOn(defaultApiClient, "listSessions").mockImplementation(async (sid) => {
@@ -500,7 +446,7 @@ describe("Wave 3-5 WebUI features", () => {
 
     expect(useStore.getState().approvals).toEqual([]);
     const toasts = useStore.getState().toasts;
-    expect(toasts.some((t) => t.kind === "info" && t.text.includes("expired or been resolved"))).toBe(true);
+    expect(toasts.some((t) => t.kind === "info" && t.text === DICTS.en.requestGone)).toBe(true);
     expect(toasts.some((t) => t.kind === "err")).toBe(false);
 
     resolveSpy.mockRestore();

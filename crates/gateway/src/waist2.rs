@@ -528,6 +528,8 @@ struct RouterState {
     body_soul: BTreeMap<BodyId, String>,
     body_display_names: BTreeMap<BodyId, String>,
     body_capability_labels: BTreeMap<BodyId, BTreeMap<String, String>>,
+    /// What the manifest of a connected plugin says about its capabilities.
+    manifest_capabilities: BTreeMap<BodyId, BTreeMap<String, crate::plugins::PluginCapabilityMeta>>,
     body_visual_metadata: BTreeMap<BodyId, crate::plugins::PluginVisualMetadata>,
     attested_oob_bodies: BTreeSet<BodyId>,
     action_hooks: crate::waist2::hooks::ActionHooks,
@@ -1051,6 +1053,28 @@ impl BodyRouter {
             .lock_unpoisoned("router lock")
             .body_capability_labels
             .clone()
+    }
+
+    /// How to describe an action of `capability_id` to a person.
+    #[must_use]
+    pub fn capability_text(&self, capability_id: &str) -> crate::capabilities::CapabilityText {
+        let st = self.inner.lock_unpoisoned("router lock");
+        let offered = st.bodies.iter().find_map(|(body, conn)| {
+            let offers = |c: &&CapabilityDescriptor| c.id.as_str() == capability_id;
+            Some((body, conn.capabilities().iter().find(offers)?.flags.kind))
+        });
+        let manifest = offered.and_then(|(body, _)| {
+            let declared = st.manifest_capabilities.get(body)?;
+            declared.get(capability_id).cloned()
+        });
+        let advertised_label =
+            offered.and_then(|(body, _)| st.body_capability_labels.get(body)?.get(capability_id));
+        crate::capabilities::CapabilityText::new(
+            capability_id,
+            offered.and_then(|(_, kind)| kind),
+            advertised_label.map(String::as_str),
+            manifest.unwrap_or_default(),
+        )
     }
 
     /// Returns plugin-declared visual metadata (`_meta.icon_svg`, `_meta.assistant_scope`,

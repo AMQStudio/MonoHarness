@@ -1,0 +1,85 @@
+import { CircleAlert } from "lucide-react";
+import { useState } from "react";
+import type { UiMessage } from "../api/types";
+import { failureOf, type FailureAction } from "../lib/failures";
+import { useCopyToClipboard } from "../lib/useCopyToClipboard";
+import { extractUsageResetLabel } from "../lib/utils";
+import { useStore } from "../store";
+import { formatProviderName } from "./ProviderBrand";
+import { Button } from "./ui/button";
+import { useT } from "./useT";
+
+/** The provider that failed. */
+function useProvider(message: UiMessage): { id?: string; name: string } {
+  const t = useT();
+  const providers = useStore((s) => s.providers);
+  const metrics = message.parts?.findLast((p) => p.kind === "metrics");
+  const route = metrics?.kind === "metrics" ? metrics.metrics.provider_route : "";
+  const provider = providers.find((p) => p.id === route) ?? providers.find((p) => p.current);
+  if (provider) return { id: provider.id, name: formatProviderName(provider.id, provider.name) };
+  return { name: route ? formatProviderName(route) : t.theProvider };
+}
+
+/** A failed turn: what happened, what is kept, and the step that solves it. */
+export function TurnFailure({ message, onSwitchModel }: { message: UiMessage; onSwitchModel: () => void }) {
+  const t = useT();
+  const managed = useStore((s) => s.deploymentMode) === "managed";
+  const provider = useProvider(message);
+  const [details, setDetails] = useState(false);
+  const { isCopied, copyToClipboard } = useCopyToClipboard();
+  const store = useStore.getState;
+
+  const failure = failureOf(message.error_code);
+  const raw = [
+    message.error_code && `code: ${message.error_code}`,
+    message.error_upstream_status !== undefined && `status: ${message.error_upstream_status}`,
+    message.error, message.error_detail,
+  ].filter(Boolean).join("\n");
+  const kept = Boolean(message.parts?.some((p) => p.kind === "tool" || p.kind === "speech"));
+  const reset = failure.title === "failLimit" ? extractUsageResetLabel(raw) : null;
+  const say = (text: string) => text.replace("{provider}", provider.name);
+  const body = [
+    reset ? t.failLimitReset.replace("{time}", reset) : say(t[failure.body]),
+    kept ? t.failKept : "",
+  ].filter(Boolean).join(" ");
+
+  const again = () => void store().regenerate();
+  const actions: Record<FailureAction, { label: string; run: () => void }> = {
+    connect: { label: t.connect, run: () => store().setConnectModelOpen(true) },
+    key: { label: t.failUpdateKey, run: () => store().setConnectModelOpen(provider.id ?? true) },
+    model: { label: t.failChangeModel, run: onSwitchModel },
+    again: { label: t.tryAgain, run: again },
+    continue: kept ? { label: t.continueTurn, run: () => void store().sendMessage(t.continueMessage) } : { label: t.tryAgain, run: again },
+    edit: {
+      label: t.editMessage,
+      run: () => {
+        store().setDraft(store().messages.findLast((m) => m.role === "user")?.text ?? "");
+        document.querySelector<HTMLTextAreaElement>("#message")?.focus();
+      },
+    },
+    settings: { label: t.settings, run: () => { store().setSettings(true, "global", "model"); store().setSettingsQuery("budget"); } },
+  };
+  // Hosted accounts have no keys, providers or limits of their own to change.
+  const allowed = (action: FailureAction | undefined) => action && !(managed && ["connect", "key", "settings"].includes(action)) ? action : undefined;
+  const [main, second] = [...new Set([allowed(failure.action), allowed(failure.other), "again" as const])].filter((a) => a !== undefined);
+  return (
+    <div role="alert" data-testid="turn-failure" data-failure={message.error_code} className="mt-3 flex gap-2.5 rounded-lg border border-border bg-surface p-4 text-sm">
+      <CircleAlert className="mt-0.5 size-4 shrink-0 text-err" aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <p className="font-medium text-fg">{say(t[failure.title])}</p>
+        <p className="mt-0.5 max-w-[60ch] text-fg2">{body}</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button size="sm" onClick={actions[main].run}>{actions[main].label}</Button>
+          {second && actions[second].label !== actions[main].label ? <Button size="sm" variant="outline" onClick={actions[second].run}>{actions[second].label}</Button> : null}
+          {raw && !managed ? <Button size="sm" variant="ghost" aria-expanded={details} onClick={() => setDetails(!details)}>{details ? t.hideDetails : t.showDetails}</Button> : null}
+        </div>
+        {details ? (
+          <div className="mt-3 rounded-md bg-surface2 p-3">
+            <pre className="thin-scroll max-h-48 overflow-auto font-mono text-xs leading-5 whitespace-pre-wrap break-words text-fg2">{raw}</pre>
+            <Button size="xs" variant="outline" className="mt-2" onClick={() => copyToClipboard(raw)}>{isCopied ? t.copied : t.copy}</Button>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}

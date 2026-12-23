@@ -280,7 +280,7 @@ export async function sendPrompt(page: Page, text: string): Promise<void> {
   await page.getByRole("button", { name: "Send message" }).click();
 }
 
-const TRANSIENT = new Set(["streaming-caret", "waiting-elapsed", "assistant-live-region", "continuum-loader"]);
+const TRANSIENT = new Set(["turn-elapsed", "assistant-live-region"]);
 
 /** Normalizes durations/clock times so live and reload snapshots are comparable. */
 export function normalizeText(text: string): string {
@@ -315,11 +315,11 @@ export async function snapshotParts(page: Page): Promise<string[]> {
 /** Live DOM must equal the DOM rebuilt from GET /messages after a reload. */
 export async function expectLiveEqualsReload(page: Page, backend: TapeBackend): Promise<void> {
   expect(backend.isFinished, "tape must be fully replayed before the reload comparison").toBe(true);
-  await expect(page.getByTestId("ordered-turn-status")).toHaveCount(0);
+  await expect(page.getByTestId("turn-status")).toHaveCount(0);
   const live = await threadOutline(page);
   const liveParts = await snapshotParts(page);
   await page.reload();
-  await expect(page.getByTestId("ordered-turn-parts").first()).toBeVisible();
+  await expect(page.getByTestId("turn").first()).toBeVisible();
   // Wait on state, not a single early sample: poll until the rebuilt DOM stops changing
   // (or matches live); a mismatch still fails on the explicit assertions below.
   let reloaded: string[] = [];

@@ -5,8 +5,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use monoharness_protocol::{CapabilityDescriptor, sort_capabilities};
+use monoharness_protocol::{CapabilityDescriptor, CapabilityKind, sort_capabilities};
 use serde::{Deserialize, Serialize};
+
+use crate::plugins::{ActivityText, PluginCapabilityMeta};
 
 /// File name of the capability descriptor cache inside `<data_dir>`.
 pub const CAPABILITY_CACHE_FILENAME: &str = "capability_cache.json";
@@ -33,6 +35,109 @@ pub fn friendly_capability_label_with_declared(id: &str, declared_label: Option<
 #[must_use]
 pub fn friendly_capability_label(id: &str) -> String {
     friendly_capability_label_with_declared(id, None)
+}
+
+/// How to describe an action of one capability to a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapabilityText {
+    pub kind: Option<CapabilityKind>,
+    pub label: String,
+    /// Name of the argument that says what the action works on.
+    pub subject: Option<String>,
+    pub activity: BTreeMap<String, ActivityText>,
+}
+
+impl CapabilityText {
+    pub(crate) fn new(
+        id: &str,
+        kind: Option<CapabilityKind>,
+        advertised_label: Option<&str>,
+        manifest: PluginCapabilityMeta,
+    ) -> Self {
+        let reads = matches!(id, "skill.read" | "receipt.read" | "tool.describe");
+        Self {
+            kind: kind.or(reads.then_some(CapabilityKind::Read)),
+            label: friendly_capability_label_with_declared(
+                id,
+                advertised_label.or(manifest.label.as_deref()),
+            ),
+            subject: manifest.subject,
+            activity: if manifest.activity.is_empty() {
+                builtin_activity(id).unwrap_or_default()
+            } else {
+                manifest.activity
+            },
+        }
+    }
+}
+
+/// Step sentences of the Gateway and Core capabilities.
+fn builtin_activity(id: &str) -> Option<BTreeMap<String, ActivityText>> {
+    let [en_running, en_done, id_running, id_done] = match id {
+        "skill.read" => [
+            "Reading a guide",
+            "Read a guide",
+            "Membaca panduan",
+            "Panduan dibaca",
+        ],
+        "receipt.read" => [
+            "Reading an earlier result",
+            "Read an earlier result",
+            "Membaca hasil sebelumnya",
+            "Hasil sebelumnya dibaca",
+        ],
+        "tool.describe" => [
+            "Looking up how a tool works",
+            "Looked up how a tool works",
+            "Mencari cara kerja alat",
+            "Cara kerja alat ditemukan",
+        ],
+        "system.interaction_request" => [
+            "Asking you a question",
+            "Asked you a question",
+            "Mengajukan pertanyaan",
+            "Pertanyaan diajukan",
+        ],
+        "system.soul_manage" => [
+            "Changing assistants",
+            "Changed assistants",
+            "Mengubah asisten",
+            "Asisten diubah",
+        ],
+        "system.schedule_manage" => [
+            "Working on schedules",
+            "Worked on schedules",
+            "Mengurus jadwal",
+            "Jadwal diurus",
+        ],
+        "system.status_diagnose" => [
+            "Checking the system",
+            "Checked the system",
+            "Memeriksa sistem",
+            "Sistem diperiksa",
+        ],
+        "system.config_inspect" => [
+            "Looking at settings",
+            "Looked at settings",
+            "Melihat pengaturan",
+            "Pengaturan dilihat",
+        ],
+        "system.config_set" => [
+            "Changing settings",
+            "Changed settings",
+            "Mengubah pengaturan",
+            "Pengaturan diubah",
+        ],
+        _ => return None,
+    };
+    let text = |running: &str, done: &str| ActivityText {
+        running: running.to_owned(),
+        done: done.to_owned(),
+    };
+    Some(BTreeMap::from([
+        ("en".to_owned(), text(en_running, en_done)),
+        ("id".to_owned(), text(id_running, id_done)),
+    ]))
 }
 
 /// Returns a human-friendly display label for a plugin, preferring plugin-declared

@@ -116,17 +116,16 @@ describe("api.getPeople and api.resolveApproval contracts", () => {
     });
   });
 
-  it("sends { approved, decision, status } from resolveApproval", async () => {
+  it("sends the answer, with the reason when one was given", async () => {
     localStorage.removeItem("mono_mock_api");
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({ applied: true }), { status: 200 }),
     );
-    await api.resolveApproval("act-1", "approve");
+    await api.resolveApproval("act-1", "denied", "Use the bin");
     const init = fetchSpy.mock.calls[0]?.[1] as RequestInit;
     expect(JSON.parse(String(init.body))).toEqual({
-      approved: true,
-      decision: "approve",
-      status: "approved",
+      approved: false,
+      reason: "Use the bin",
     });
   });
 

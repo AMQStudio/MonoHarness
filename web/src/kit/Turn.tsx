@@ -1,0 +1,233 @@
+import { MessagePrimitive } from "@assistant-ui/react";
+import { Check, ChevronRight, Copy, FilePlus2, FileText, Globe, Info, Lightbulb, Shield, SquareTerminal, Wrench, type LucideIcon } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import type { TurnPart, UiMessage } from "../api/types";
+import { changedPaths, outcomeText, plural, statusOf, summaryOf, turnBlocks, type Sentence, type Step, type StepIcon } from "../lib/steps";
+import { isTurnActive, isTurnHalted, questionOf } from "../lib/turnParts";
+import { useCopyToClipboard } from "../lib/useCopyToClipboard";
+import { cn, focusRing, formatElapsedShort, normalizeReasoningSpacing } from "../lib/utils";
+import { useStore } from "../store";
+import { MarkdownText } from "./assistant-ui/markdown-text";
+import { AssistantMediaList } from "./AssistantMedia";
+import { BrandSymbol } from "./Brand";
+import { Plan } from "./Plan";
+import { PluginMessagePartCard } from "./PluginWebviewHost";
+import { TurnQuestionCard } from "./TurnQuestionCard";
+import { IconButton } from "./ui/button";
+import { useT } from "./useT";
+
+const LINE = "flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-md text-sm text-mutedfg hover:text-fg [&::-webkit-details-marker]:hidden";
+const CARD = "overflow-hidden rounded-lg border border-border";
+const STEP_ICONS: Record<StepIcon, LucideIcon> = {
+  read: FileText, write: FilePlus2, exec: SquareTerminal, network: Globe, other: Wrench, thought: Lightbulb, notice: Info,
+};
+
+/** Stable DOM identity of a part: live and reload must produce identical `[id, kind, status]`. */
+function partAttrs(part: TurnPart) {
+  return { "data-part-id": part.id, "data-part-kind": part.kind, "data-part-status": part.kind === "tool" ? part.state : part.status };
+}
+
+function SentenceText({ sentence: { before, subject, after } }: { sentence: Sentence }) {
+  return <>{before}{subject ? <span className="font-mono text-xs">{subject}</span> : null}{after}</>;
+}
+
+/** Raw input or output as text: a string as it is, a command's own output, or the whole value. */
+function rawText(value: unknown): string {
+  if (value == null || value === "") return "";
+  if (typeof value === "string") return value;
+  const { stdout, stderr } = value as { stdout?: unknown; stderr?: unknown };
+  if (typeof stdout === "string" || typeof stderr === "string") return [stdout, stderr].filter(Boolean).join("\n");
+  const text = JSON.stringify(value, null, 2);
+  return text === "{}" || text === "[]" ? "" : text;
+}
+
+function Raw({ title, text: whole, plain }: { title: string; text: string; plain?: boolean }) {
+  const t = useT();
+  // On a hosted account the machine's own services are not the person's to see.
+  const hosted = useStore((s) => s.deploymentMode) === "managed";
+  const text = hosted ? whole.replace(/https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])[^\s"'<>]*/g, "[internal service]") : whole;
+  const { isCopied, copyToClipboard } = useCopyToClipboard();
+  return (
+    <div className="bg-surface2 px-3 py-2">
+      <div className="flex min-h-7 items-center justify-between gap-2 text-xs text-mutedfg">
+        <span>{title}</span>
+        <IconButton size="icon-sm" label={isCopied ? t.copied : t.copy} onClick={() => copyToClipboard(text)}>
+          {isCopied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+        </IconButton>
+      </div>
+      <pre
+        tabIndex={0}
+        role="group"
+        aria-label={title}
+        className={cn(focusRing, "thin-scroll max-h-64 overflow-auto rounded-sm text-xs leading-5 whitespace-pre-wrap break-words text-fg2", plain ? "font-sans" : "font-mono")}
+      >{text}</pre>
+    </div>
+  );
+}
+
+/** `alone`: the only step of its group, which opens with the group. */
+function StepRow({ step, alone }: { step: Step; alone: boolean }) {
+  const t = useT();
+  const Icon = STEP_ICONS[step.icon];
+  const outcome = outcomeText(step, t);
+  const thought = step.icon === "thought";
+  const input = rawText(step.input);
+  const output = rawText(typeof step.output === "string" && thought ? normalizeReasoningSpacing(step.output) : step.output);
+  const head = (
+    <>
+      <Icon className={cn("size-4 shrink-0", step.outcome === "failed" ? "text-err" : "text-mutedfg")} aria-hidden="true" />
+      <span className="min-w-0 flex-1 break-words text-fg2">
+        <SentenceText sentence={step.sentence} />
+        {outcome ? <span className={step.outcome === "failed" ? "text-err" : "text-mutedfg"}> {outcome}</span> : null}
+        {step.reason ? <span className="block text-mutedfg">{t.youSaid.replace("{text}", step.reason)}</span> : null}
+      </span>
+      {step.ms >= 1000 && !thought ? <span className="shrink-0 text-xs text-mutedfg tabular-nums">{formatElapsedShort(step.ms / 1000)}</span> : null}
+    </>
+  );
+  const row = "flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm";
+  if (!input && !output) return <div data-testid="turn-step" {...partAttrs(step.part)} className={row}>{head}</div>;
+  return (
+    <details data-testid="turn-step" open={alone} {...partAttrs(step.part)}>
+      <summary className={cn(focusRing, row, "cursor-pointer list-none hover:bg-hover [&::-webkit-details-marker]:hidden")}>{head}</summary>
+      <div className="divide-y divide-border border-t border-border">
+        {input ? <Raw title={t.toolInput} text={input} /> : null}
+        {output ? (
+          <Raw
+            plain={thought}
+            title={thought ? t.thinking : step.exitCode ? t.toolOutputCode.replace("{code}", String(step.exitCode)) : t.toolOutput}
+            text={output}
+          />
+        ) : null}
+      </div>
+    </details>
+  );
+}
+
+function StepGroup({ steps }: { steps: Step[] }) {
+  const t = useT();
+  const summary = <span className="min-w-0 break-words"><SentenceText sentence={summaryOf(steps, t)} /></span>;
+  const alone = steps.length === 1;
+  if (alone && !steps[0].reason && !rawText(steps[0].input) && !rawText(steps[0].output)) {
+    return <div data-testid="turn-steps" className="text-sm text-mutedfg"><div data-testid="turn-step" {...partAttrs(steps[0].part)}>{summary}</div></div>;
+  }
+  return (
+    <details data-testid="turn-steps" className="group/steps">
+      <summary className={cn(focusRing, LINE)}>
+        {summary}
+        <ChevronRight className="size-4 shrink-0 transition-transform group-open/steps:rotate-90" aria-hidden="true" />
+      </summary>
+      <div className={cn(CARD, "mt-2 divide-y divide-border")}>
+        {steps.map((step) => <StepRow key={step.part.id} step={step} alone={alone} />)}
+      </div>
+    </details>
+  );
+}
+
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(id);
+  }, [since]);
+  return <span aria-hidden="true" data-testid="turn-elapsed" className="shrink-0 tabular-nums">{formatElapsedShort((now - since) / 1000)}</span>;
+}
+
+/** The one line of a working turn. The live region of the page says it aloud, without the seconds. */
+function StatusLine({ message }: { message: UiMessage }) {
+  const t = useT();
+  const locale = useStore((s) => s.resolvedLocale);
+  const status = statusOf(message, locale, t);
+  if (!status) return null;
+  const line = (
+    <>
+      {status.mark === "you"
+        ? <Shield className="size-4 shrink-0 text-warn" aria-hidden="true" />
+        : <span data-testid="working-mark" aria-hidden="true" className="mono-working flex w-6 shrink-0 justify-center"><BrandSymbol size={22} /></span>}
+      <span className="min-w-0 truncate"><SentenceText sentence={status.sentence} /></span>
+      {status.mark === "work" ? <Elapsed since={status.since} /> : null}
+    </>
+  );
+  if (!status.reasoning) return <div data-testid="turn-status" className="flex items-center gap-2 text-sm text-mutedfg">{line}</div>;
+  return (
+    <details data-testid="turn-status" className="group/status">
+      <summary className={cn(focusRing, LINE, "gap-2")}>
+        {line}
+        <ChevronRight className="size-4 shrink-0 transition-transform group-open/status:rotate-90" aria-hidden="true" />
+      </summary>
+      <p data-testid="live-reasoning" className="thin-scroll mt-2 max-h-64 overflow-auto text-sm whitespace-pre-wrap break-words text-mutedfg">{normalizeReasoningSpacing(status.reasoning)}</p>
+    </details>
+  );
+}
+
+function Changes({ paths }: { paths: readonly string[] }) {
+  const t = useT();
+  if (paths.length === 0) return null;
+  const title = plural(t.changedCount, paths.length);
+  return (
+    <div role="group" aria-label={title} data-testid="turn-changes" className={cn(CARD, "divide-y divide-border bg-surface text-sm")}>
+      <p className="px-3 py-2 font-medium text-fg">{title}</p>
+      <ul className="divide-y divide-border">
+        {paths.map((path) => (
+          <li key={path} className="flex items-center gap-2.5 px-3 py-2 text-fg2">
+            <FileText className="size-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 truncate" title={path}>{path}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** A turn: prose, finished steps, cards, and the status line while it works. */
+export function Turn({ message, contentLength, isInlineHtmlActive }: {
+  message: UiMessage;
+  /** Text parts the runtime exposes; it can be one commit behind `message.parts`. */
+  contentLength: number;
+  isInlineHtmlActive: (key: string) => boolean;
+}) {
+  const t = useT();
+  const locale = useStore((s) => s.resolvedLocale);
+  const parts = message.parts ?? [];
+  const active = isTurnActive(message);
+  const titleKey = (title: string | undefined) => (title ?? "").trim().toLowerCase();
+  const delivered = new Set(parts.flatMap((p) => (p.kind === "media" ? p.items.map((item) => titleKey(item.title)) : [])));
+  const shown = parts.filter((part) => part.kind !== "artifact" || part.inline?.eligible || !part.title || !delivered.has(titleKey(part.title)));
+  const plan = parts.findLast((part) => part.kind === "tasks");
+  let textIndex = 0;
+  const prose = (index: number, text: string): ReactNode => index < contentLength
+    ? <MessagePrimitive.PartByIndex index={index} components={{ Text: MarkdownText }} />
+    : <p className="whitespace-pre-wrap">{text}</p>;
+  const card = (part: TurnPart): ReactNode => {
+    switch (part.kind) {
+      case "speech": return prose(textIndex++, part.text);
+      case "media": return <AssistantMediaList messageId={message.id} items={part.items} isInlineHtmlActive={isInlineHtmlActive} />;
+      case "plugin_part": return <PluginMessagePartCard partType={part.part_type} pluginId={part.plugin_id} partKind={part.part_kind} data={part.data} />;
+      case "question": return <TurnQuestionCard messageId={message.id} item={questionOf(part)} />;
+      case "artifact": return (
+        <div data-testid="linked-artifact-card" data-artifact-id={part.artifact_id} className={cn(CARD, "flex items-center gap-2.5 bg-surface px-3 py-2 text-sm font-medium")}>
+          <FileText className="size-4 shrink-0 text-fg2" aria-hidden="true" />
+          <span className="min-w-0 break-words">{part.title || t.artifacts}</span>
+        </div>
+      );
+      default: return null;
+    }
+  };
+  return (
+    <div className="min-w-0 space-y-3 text-base leading-relaxed text-fg" data-testid="turn">
+      {turnBlocks(shown, locale, t).map((block) => block.type === "steps"
+        ? <StepGroup key={block.key} steps={block.steps} />
+        : <div key={block.part.id} {...partAttrs(block.part)} className={cn(block.part.kind === "speech" && "mono-committed-speech")}>{card(block.part)}</div>)}
+      {message.pending && message.preview_text ? (
+        <div data-streaming="true">{prose(textIndex, message.preview_text)}</div>
+      ) : null}
+      {active ? <StatusLine message={message} /> : (
+        <>
+          {/* While the turn works its plan is attached to the composer. */}
+          {plan ? <div {...partAttrs(plan)}><Plan tasks={plan.tasks} halted={isTurnHalted(message)} /></div> : null}
+          <Changes paths={changedPaths(parts)} />
+        </>
+      )}
+    </div>
+  );
+}

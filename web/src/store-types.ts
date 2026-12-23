@@ -1,6 +1,6 @@
 // Settings tabs and the shapes the app store holds: pending attachments, toasts and State.
 import type {
-  AliasModel, Approval, AttachmentInfo, AuthState, Delegation, LocaleSetting, MarketplaceEntry,
+  AliasModel, Approval, AttachmentInfo, AuthState, LocaleSetting, MarketplaceEntry,
   PluginContributions, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul, StatusResponse,
   ThemeSetting, UiMessage,
 } from "./api/types";
@@ -11,7 +11,14 @@ export type SettingsTab =
 /** Exact TUI scope tabs (crates/tui/src/settings.rs `tabs_for_scope`). */
 export const GLOBAL_SETTINGS_TABS: SettingsTab[] = ["appearance", "model", "providers", "plugins", "runtime"];
 export const BOT_SETTINGS_TABS: SettingsTab[] = ["soul", "model", "valve", "rbac", "plugins"];
-export type DrawerKind = "approvals" | "delegations" | null;
+
+/** A message written while the assistant works. */
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  attachments: AttachmentInfo[];
+}
+
 export type DeploymentMode = "local" | "managed";
 
 export interface PendingAttachment {
@@ -54,7 +61,8 @@ export interface State {
   loadedSessionPlace: string | null;
   auth: AuthState | null;
   authError: string | null;
-  connectModelOpen: boolean;
+  /** The connect screen; a provider id opens it with that provider chosen. */
+  connectModelOpen: boolean | string;
   contributions: PluginContributions | null;
   /** All declared contributions incl. hidden ones (for the toggler UI). */
   allContributions: PluginContributions | null;
@@ -82,7 +90,6 @@ export interface State {
   unreadPlaces: Record<string, number>;
   promiseAlertsByPlace: Record<string, boolean>;
   approvals: Approval[];
-  delegations: Delegation[];
   jobs: ScheduleJob[];
   providers: ProviderInfo[];
   /** Registry model aliases (`GET /api/models`), retired ones included and flagged. */
@@ -96,11 +103,14 @@ export interface State {
   pinnedPlaces: Record<string, string[]>;
   notificationsEnabled: boolean;
   shareTarget: { messageId?: string; place?: string } | null;
-  drawer: DrawerKind;
   quickSearchOpen: boolean;
   /** Assistant being edited: its id, `"new"`, or null when the form is closed. */
   assistantForm: string | null;
   pendingAttachments: PendingAttachment[];
+  /** Text not sent yet, by chat (`draftKey`). */
+  drafts: Record<string, string>;
+  /** Messages that wait for the turn of their chat to end. */
+  queueByPlace: Record<string, QueuedMessage[]>;
   composerModel: string;
   composerEffort: string;
   composerEffortTouched: boolean;
@@ -120,7 +130,7 @@ export interface State {
   login: (username: string, password: string) => Promise<boolean>;
   register: (username: string, password: string) => Promise<boolean>;
   logout: () => Promise<void>;
-  setConnectModelOpen: (open: boolean) => void;
+  setConnectModelOpen: (open: boolean | string) => void;
   loadContributions: () => Promise<void>;
   loadAllContributions: () => Promise<void>;
   setPluginUiVisibility: (hidden: string[]) => Promise<void>;
@@ -137,17 +147,23 @@ export interface State {
   forkSession: (place: string, options?: { up_to_message_id?: string; title?: string; soul_id?: string }) => Promise<Session | null>;
   togglePinSession: (place: string, soulId: string) => void;
   deleteSession: (place: string, soulId: string, options?: { deleteFiles?: boolean }) => Promise<void>;
-  sendMessage: (text: string, opts?: { attachments?: AttachmentInfo[] }) => Promise<void>;
+  setDraft: (text: string) => void;
+  /** Sends what was written: as the answer to an open request, into the queue while a turn runs, or as a message. */
+  submit: (text: string) => Promise<void>;
+  /** Stops the running turn, if any, and sends a queued message. */
+  sendNow: (place: string, id: string) => Promise<void>;
+  unqueue: (place: string, id: string) => void;
+  /** `place` sends to that chat without the files waiting at the composer. */
+  sendMessage: (text: string, opts?: { attachments?: AttachmentInfo[]; place?: string }) => Promise<void>;
   cancelStream: () => Promise<void>;
   regenerate: () => Promise<void>;
   addPendingFiles: (files: File[]) => void;
   retryPending: (index: number) => void;
   removePending: (index: number) => void;
   loadApprovals: () => Promise<void>;
-  resolveApproval: (id: string, decision: "approved" | "denied") => Promise<void>;
+  resolveApproval: (id: string, decision: "approved" | "denied", reason?: string) => Promise<void>;
   replyQuestion: (messageId: string, questionId: string, answers: string[]) => Promise<void>;
   dismissQuestion: (messageId: string, questionId: string) => Promise<void>;
-  loadDelegations: () => Promise<void>;
   loadJobs: () => Promise<void>;
   loadProviders: () => Promise<void>;
   loadModels: () => Promise<void>;
@@ -156,7 +172,6 @@ export interface State {
   setPluginsDirectoryOpen: (open: boolean) => void;
   setNotificationsEnabled: (enabled: boolean) => void;
   setShareTarget: (target: { messageId?: string; place?: string } | null) => void;
-  setDrawer: (d: DrawerKind) => void;
   setQuickSearchOpen: (open: boolean) => void;
   setAssistantForm: (target: string | null) => void;
   setComposerModel: (m: string) => void;

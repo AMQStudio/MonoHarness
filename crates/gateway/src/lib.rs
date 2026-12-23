@@ -56,7 +56,7 @@ pub use attachments::{
     upload_modality_slot_for_mime,
 };
 pub use capabilities::{
-    CAPABILITY_CACHE_FILENAME, CapabilityCache, friendly_capability_label,
+    CAPABILITY_CACHE_FILENAME, CapabilityCache, CapabilityText, friendly_capability_label,
     friendly_capability_label_with_declared, friendly_plugin_label,
 };
 pub use clock::{Clock, ClockTimeout, SystemClock, VirtualClock, run_with_clock_timeout};
@@ -123,7 +123,7 @@ pub use owner::{
     write_provider_key,
 };
 pub use plugins::{
-    AssistantScope, CapabilityKind, CapabilityUiMeta, ENV_BODY_STATE_DIR, ENV_PLUGIN_CONFIG,
+    ActivityText, AssistantScope, CapabilityKind, ENV_BODY_STATE_DIR, ENV_PLUGIN_CONFIG,
     ENV_PLUGIN_STATE_DIR, ENV_RBAC_ENABLED, HookEvent, HookOnFailure, MAX_ICON_SVG_BYTES,
     MAX_PLUGIN_HOOK_TIMEOUT_MS, PluginBootPlan, PluginCapabilityMeta, PluginChannelContributes,
     PluginConfigField, PluginContributes, PluginEnvContext, PluginEventsContributes,

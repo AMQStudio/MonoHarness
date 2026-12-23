@@ -1,14 +1,14 @@
 import { humanizePluginName } from "../kit/PluginIcon";
 import {
   mockActivity, mockApprovals, mockAuthState, mockConfig, mockConfigSchema,
-  mockContributionsGrouped, mockCustomSkills, mockDelegations, mockDoctor, mockHiddenPluginUi, mockJobs, mockLearnedSkills, mockLogin, mockLogout, mockMarketplace, mockPluginSkills,
+  mockContributionsGrouped, mockCustomSkills, mockDoctor, mockHiddenPluginUi, mockJobs, mockLearnedSkills, mockLogin, mockLogout, mockMarketplace, mockPluginSkills,
   mockMessages, mockModels, mockPeople, mockPlugins, mockPolicy, mockPromises, mockProviders, mockRbac, mockUsage,
   mockSessions, mockSouls, mockStatus, mockStreamChat, mockUpload,
   mockRegister as mockRegisterAuth,
 } from "./mock";
 import type {
   ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
-  Delegation, GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContributions, PluginInfo,
+  GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContributions, PluginInfo,
   AliasModel, ConnectModelRequest, CustomProviderSpec, DetectedAccess, ProviderInfo, ProviderModelInfo, ProviderPreset, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
   ParkReason, Soul, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
 } from "./types";
@@ -820,18 +820,15 @@ export const api = {
     const r = await request<Raw | Raw[]>("/api/approvals");
     return arr<Raw>(Array.isArray(r) ? r : r.approvals).map(normApproval);
   },
-  async resolveApproval(id: string, decision: "approved" | "denied" | "approve" | "deny"): Promise<ApprovalResolution | void> {
-    const isApprove = decision === "approve" || decision === "approved";
-    const wireDecision = isApprove ? "approve" : "deny";
-    const normalized = isApprove ? "approved" : "denied";
+  async resolveApproval(id: string, decision: "approved" | "denied", reason?: string): Promise<ApprovalResolution | void> {
     if (isMockApi()) {
       const a = mockApprovals.find((x) => x.id === id);
-      if (a) a.status = normalized;
+      if (a) a.status = decision;
       return;
     }
     const result = rec(await request(
       `/api/approvals/${encodeURIComponent(id)}/resolve`,
-      post({ approved: isApprove, decision: wireDecision, status: normalized }),
+      post({ approved: decision === "approved", ...(reason ? { reason } : {}) }),
     ));
     return {
       ...(result.turn_id ? { turn_id: str(result.turn_id) } : {}),
@@ -993,16 +990,6 @@ export const api = {
     };
   },
 
-  async listDelegations(): Promise<Delegation[]> {
-    if (isMockApi()) return [...mockDelegations];
-    const r = await request<Raw | Raw[]>("/api/delegations");
-    return arr<Raw>(Array.isArray(r) ? r : r.delegations).map((d) => ({
-      id: str(d.id), from_soul: str(d.from_soul ?? d.from), to_soul: str(d.to_soul ?? d.to),
-      status: str(d.status ?? "unknown"),
-      report: (d.report && typeof d.report === "object" ? d.report : d.result && typeof d.result === "object" && (d.result as Record<string, unknown>).report ? (d.result as Record<string, unknown>).report : undefined) as Delegation["report"],
-      created_at: d.created_at ? str(d.created_at) : undefined,
-    }));
-  },
 
   /** `onConnection(true)` when an attempt to reach the stream failed, `false` once it is open. */
   subscribeEvents(onEvent: (ev: GlobalEvent) => void, onConnection?: (lost: boolean) => void): () => void {

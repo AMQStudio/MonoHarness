@@ -682,6 +682,7 @@ impl ConciergeHarness {
                 resolver: ActorId::new(OWNER_ID),
                 resolved_at_ms: resolved_at,
                 out_of_band_channel: true,
+                reason: None,
                 signature: Some(sig),
             }),
         )
@@ -1409,6 +1410,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
                 resolver: ActorId::new(OWNER_ID),
                 resolved_at_ms: resolved_at,
                 out_of_band_channel: true,
+                reason: None,
                 signature: Some(sig),
             })
             .await

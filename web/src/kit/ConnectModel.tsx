@@ -58,10 +58,13 @@ function detectedHint(source: DetectedAccess["source"], t: Dictionary): string {
  * it only when that works, so finishing this screen means the first message gets a reply.
  */
 export function ConnectModel({
+  provider,
   onConnected,
   onSkip,
   onClose,
 }: {
+  /** Chosen from the start, with its key field open. */
+  provider?: string;
   onConnected: () => void;
   onSkip?: () => void;
   onClose?: () => void;
@@ -90,9 +93,11 @@ export function ConnectModel({
       if (!current) return;
       setPresets(all);
       setDetected(found);
+      const preset = all.find((p) => p.id === provider);
+      if (preset) setChoice({ kind: "preset", preset });
     });
     return () => { current = false; };
-  }, [api]);
+  }, [api, provider]);
 
   function choose(next: Choice) {
     setChoice(next);
@@ -297,7 +302,7 @@ export function ConnectModel({
 }
 
 /** The connect screen over the open app, for adding an account later. */
-export function ConnectDialog({ onClose }: { onClose: () => void }) {
+export function ConnectDialog({ provider, onClose }: { provider?: string; onClose: () => void }) {
   const t = DICTS[useStore((s) => s.resolvedLocale)];
   const finishSetup = useStore((s) => s.finishSetup);
   return (
@@ -305,7 +310,7 @@ export function ConnectDialog({ onClose }: { onClose: () => void }) {
       <Dialog.Portal>
         <Dialog.Content aria-describedby={undefined} className="fixed inset-0 z-50 bg-canvas outline-none">
           <Dialog.Title className="sr-only">{t.connectTitle}</Dialog.Title>
-          <ConnectModel onClose={onClose} onConnected={() => { onClose(); void finishSetup(); }} />
+          <ConnectModel provider={provider} onClose={onClose} onConnected={() => { onClose(); void finishSetup(); }} />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

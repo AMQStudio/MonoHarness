@@ -283,6 +283,13 @@
             "default": false,
             "type": "boolean"
           },
+          "reason": {
+            "description": "What the owner wants instead, in their own words. Read only with a denial.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "resolved_at_ms": {
             "$ref": "#/components/schemas/Time"
           },
@@ -2677,6 +2684,17 @@
           "schema": {
             "default": false,
             "type": "boolean"
+          }
+        },
+        {
+          "name": "reason",
+          "required": false,
+          "schema": {
+            "description": "What the owner wants instead, in their own words. Read only with a denial.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         {

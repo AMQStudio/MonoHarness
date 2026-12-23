@@ -65,13 +65,19 @@
               "name": "workspace.bg_status",
               "state": "running",
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Checking background command",
-                "id": "Memeriksa perintah latar"
-              },
-              "completed_label_i18n": {
-                "en": "Checked background command",
-                "id": "Memeriksa perintah latar"
+              "action": {
+                "kind": "read",
+                "label": "Background Command Status",
+                "activity": {
+                  "en": {
+                    "running": "Checking background work",
+                    "done": "Checked background work"
+                  },
+                  "id": {
+                    "running": "Memeriksa pekerjaan latar belakang",
+                    "done": "Memeriksa pekerjaan latar belakang"
+                  }
+                }
               }
             }
           }
@@ -98,13 +104,19 @@
                 "count": 10
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Checking background command",
-                "id": "Memeriksa perintah latar"
-              },
-              "completed_label_i18n": {
-                "en": "Checked background command",
-                "id": "Memeriksa perintah latar"
+              "action": {
+                "kind": "read",
+                "label": "Background Command Status",
+                "activity": {
+                  "en": {
+                    "running": "Checking background work",
+                    "done": "Checked background work"
+                  },
+                  "id": {
+                    "running": "Memeriksa pekerjaan latar belakang",
+                    "done": "Memeriksa pekerjaan latar belakang"
+                  }
+                }
               }
             }
           }
@@ -131,13 +143,20 @@
                 "command": "cd remotion-r6 && ls -la && echo '---CFG---' && cat remotion.config.js && echo '---PKG---' && cat package.json && echo '---NM---' && ls node_modules/.bin | head -20"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && ls -la && echo '---CFG---' && cat remotion.config.js && echo '---PKG---' && cat package.json && echo '---NM---' && ls node_modules/.bin | head -20"
               }
             }
           }
@@ -170,13 +189,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && ls -la && echo '---CFG---' && cat remotion.config.js && echo '---PKG---' && cat package.json && echo '---NM---' && ls node_modules/.bin | head -20"
               }
             }
           }
@@ -203,13 +229,20 @@
                 "command": "cd remotion-r6 && ls node_modules/.bin/remotion && npx --no-install remotion render src/index.jsx Audit6 out.mp4 --concurrency=1 --log=info 2>&1 | tail -40; echo EXIT=$?; ls -la out.mp4 2>/dev/null"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && ls node_modules/.bin/remotion && npx --no-install remotion render src/index.jsx Audit6 out.mp4 --concurrency=1 --log=info 2>&1 | tail -40; echo EXIT=$?; ls -la out.mp4 2>/dev/null"
               }
             }
           }
@@ -242,13 +275,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && ls node_modules/.bin/remotion && npx --no-install remotion render src/index.jsx Audit6 out.mp4 --concurrency=1 --log=info 2>&1 | tail -40; echo EXIT=$?; ls -la out.mp4 2>/dev/null"
               }
             }
           }
@@ -394,13 +434,20 @@
                 "cwd": "."
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "chromium --version; echo '---TEST1---'; timeout 20 chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --dump-dom about:blank 2>&1 | head -20; echo EXIT1=$?; echo '---LLIB---'; ldd /usr/bin/chromium 2>/dev/null | grep -i 'not found' | head; echo '---WRAPPER---'; file /usr/bin/…"
               }
             }
           }
@@ -434,13 +481,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "chromium --version; echo '---TEST1---'; timeout 20 chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --dump-dom about:blank 2>&1 | head -20; echo EXIT1=$?; echo '---LLIB---'; ldd /usr/bin/chromium 2>/dev/null | grep -i 'not found' | head; echo '---WRAPPER---'; file /usr/bin/…"
               }
             }
           }
@@ -487,13 +541,20 @@
                 "command": "cd remotion-r6 && (timeout 15 /usr/bin/chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --remote-debugging-port=9393 about:blank > /tmp/chr.log 2>&1 &) ; sleep 5; echo '---CURL---'; (curl -s -m 3 http://127.0.0.1:9393/json/version || echo CURL_FAIL); echo; echo '---NODE---'…"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && (timeout 15 /usr/bin/chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --remote-debugging-port=9393 about:blank > /tmp/chr.log 2>&1 &) ; sleep 5; echo '---CURL---'; (curl -s -m 3 http://127.0.0.1:9393/json/version || echo CURL_FAIL); echo; echo '---NODE---'…"
               }
             }
           }
@@ -526,13 +587,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && (timeout 15 /usr/bin/chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --remote-debugging-port=9393 about:blank > /tmp/chr.log 2>&1 &) ; sleep 5; echo '---CURL---'; (curl -s -m 3 http://127.0.0.1:9393/json/version || echo CURL_FAIL); echo; echo '---NODE---'…"
               }
             }
           }
@@ -560,13 +628,20 @@
                 "cwd": "."
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "sed -n 1,120p node_modules/@remotion/renderer/dist/open-browser.js 2>/dev/null | head -80; echo '===ARGS==='; grep -rn \"no-sandbox\\|disable-dev-shm\\|user-data-dir\\|headless\" node_modules/@remotion/renderer/dist/browser/*.js | head -40"
               }
             }
           }
@@ -600,13 +675,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "sed -n 1,120p node_modules/@remotion/renderer/dist/open-browser.js 2>/dev/null | head -80; echo '===ARGS==='; grep -rn \"no-sandbox\\|disable-dev-shm\\|user-data-dir\\|headless\" node_modules/@remotion/renderer/dist/browser/*.js | head -40"
               }
             }
           }
@@ -634,13 +716,20 @@
                 "cwd": "."
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && node -e \"console.log(require('@remotion/renderer/package.json').version)\" && echo '---FILES---' && ls node_modules/@remotion/renderer/dist | head -60 && echo '---OPENBROWSER---' && sed -n '1,180p' node_modules/@remotion/renderer/dist/open-browser.js"
               }
             }
           }
@@ -674,13 +763,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && node -e \"console.log(require('@remotion/renderer/package.json').version)\" && echo '---FILES---' && ls node_modules/@remotion/renderer/dist | head -60 && echo '---OPENBROWSER---' && sed -n '1,180p' node_modules/@remotion/renderer/dist/open-browser.js"
               }
             }
           }
@@ -708,13 +804,20 @@
                 "cwd": "."
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && grep -rn \"no-sandbox\\|remote-debugging\\|user-data-dir\\|headless\" node_modules/@remotion/renderer/dist/*.js | head -80; echo '---CONFIG---'; grep -rn \"NoSandbox\\|no-sandbox\\|BrowserExecutable\\|OpenGlRenderer\" node_modules/@remotion/cli/dist/config/*.js | head -40"
               }
             }
           }
@@ -748,13 +851,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && grep -rn \"no-sandbox\\|remote-debugging\\|user-data-dir\\|headless\" node_modules/@remotion/renderer/dist/*.js | head -80; echo '---CONFIG---'; grep -rn \"NoSandbox\\|no-sandbox\\|BrowserExecutable\\|OpenGlRenderer\" node_modules/@remotion/cli/dist/config/*.js | head -40"
               }
             }
           }
@@ -781,13 +891,20 @@
                 "command": "cd remotion-r6 && sed -n '60,200p' node_modules/@remotion/renderer/dist/open-browser.js; echo '===ENVPROXY==='; env | grep -i proxy; echo '===PORT0==='; timeout 15 chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --remote-debugging-port=0 --user-data-dir=/tmp/udd1 about:bla…"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && sed -n '60,200p' node_modules/@remotion/renderer/dist/open-browser.js; echo '===ENVPROXY==='; env | grep -i proxy; echo '===PORT0==='; timeout 15 chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --remote-debugging-port=0 --user-data-dir=/tmp/udd1 about:bla…"
               }
             }
           }
@@ -820,13 +937,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && sed -n '60,200p' node_modules/@remotion/renderer/dist/open-browser.js; echo '===ENVPROXY==='; env | grep -i proxy; echo '===PORT0==='; timeout 15 chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --remote-debugging-port=0 --user-data-dir=/tmp/udd1 about:bla…"
               }
             }
           }
@@ -853,13 +977,20 @@
                 "command": "cd remotion-r6 && sed -n '330,430p' node_modules/@remotion/renderer/dist/browser/BrowserRunner.js"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && sed -n '330,430p' node_modules/@remotion/renderer/dist/browser/BrowserRunner.js"
               }
             }
           }
@@ -892,13 +1023,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && sed -n '330,430p' node_modules/@remotion/renderer/dist/browser/BrowserRunner.js"
               }
             }
           }
@@ -948,13 +1086,20 @@
                 "cwd": "."
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && grep -rn \"setChromeMode\\|chromeMode\" node_modules/@remotion/cli/dist/config/index.js | head -20; echo '---OPENBROWSER 100-240---'; sed -n '100,240p' node_modules/@remotion/renderer/dist/open-browser.js"
               }
             }
           }
@@ -988,13 +1133,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && grep -rn \"setChromeMode\\|chromeMode\" node_modules/@remotion/cli/dist/config/index.js | head -20; echo '---OPENBROWSER 100-240---'; sed -n '100,240p' node_modules/@remotion/renderer/dist/open-browser.js"
               }
             }
           }
@@ -1022,13 +1174,20 @@
                 "cwd": "."
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "rm -rf /tmp/udd_old /tmp/udd_new; echo '===OLD==='; timeout 8 /usr/bin/chromium --headless=old --no-sandbox --disable-gpu --no-zygote --enable-automation --remote-debugging-port=0 --user-data-dir=/tmp/udd_old about:blank 2>&1 | grep -i -E 'devtools listening|error' | head -5; echo EXIT_OLD=$?; echo …"
               }
             }
           }
@@ -1062,13 +1221,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "rm -rf /tmp/udd_old /tmp/udd_new; echo '===OLD==='; timeout 8 /usr/bin/chromium --headless=old --no-sandbox --disable-gpu --no-zygote --enable-automation --remote-debugging-port=0 --user-data-dir=/tmp/udd_old about:blank 2>&1 | grep -i -E 'devtools listening|error' | head -5; echo EXIT_OLD=$?; echo …"
               }
             }
           }
@@ -1118,13 +1284,20 @@
                 "cwd": "."
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && echo '===CONFIG==='; cat remotion.config.js; echo '===PKG==='; cat package.json; echo '===LIST==='; ls src; echo '===CHROMEMODE-CLI==='; grep -rn \"chrome-mode\" node_modules/@remotion/cli/dist 2>/dev/null | head -5; echo '===FLAGS==='; grep -rn \"chromeMode\" node_modules/@remotion/cl…"
               }
             }
           }
@@ -1158,13 +1331,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "cd remotion-r6 && echo '===CONFIG==='; cat remotion.config.js; echo '===PKG==='; cat package.json; echo '===LIST==='; ls src; echo '===CHROMEMODE-CLI==='; grep -rn \"chrome-mode\" node_modules/@remotion/cli/dist 2>/dev/null | head -5; echo '===FLAGS==='; grep -rn \"chromeMode\" node_modules/@remotion/cl…"
               }
             }
           }
@@ -1191,13 +1371,20 @@
                 "path": "remotion-r6/src/Audit6.jsx"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Reading file",
-                "id": "Membaca berkas"
-              },
-              "completed_label_i18n": {
-                "en": "Read file",
-                "id": "Membaca berkas"
+              "action": {
+                "kind": "read",
+                "label": "Read Files",
+                "activity": {
+                  "en": {
+                    "running": "Reading {subject}",
+                    "done": "Read {subject}"
+                  },
+                  "id": {
+                    "running": "Membaca {subject}",
+                    "done": "Membaca {subject}"
+                  }
+                },
+                "subject": "remotion-r6/src/Audit6.jsx"
               }
             }
           }
@@ -1227,13 +1414,20 @@
                 "path": "remotion-r6/src/Audit6.jsx"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Reading file",
-                "id": "Membaca berkas"
-              },
-              "completed_label_i18n": {
-                "en": "Read file",
-                "id": "Membaca berkas"
+              "action": {
+                "kind": "read",
+                "label": "Read Files",
+                "activity": {
+                  "en": {
+                    "running": "Reading {subject}",
+                    "done": "Read {subject}"
+                  },
+                  "id": {
+                    "running": "Membaca {subject}",
+                    "done": "Membaca {subject}"
+                  }
+                },
+                "subject": "remotion-r6/src/Audit6.jsx"
               }
             }
           }
@@ -1261,13 +1455,20 @@
                 "cwd": "."
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "ls /usr/share/fonts 2>/dev/null | head; echo '---FONTS---'; find /usr/share/fonts -name '*.ttf' -o -name '*.otf' 2>/dev/null | head -20; echo '---BIN---'; ls -la remotion-r6/node_modules/.bin/ | head; echo '---CHROMIUMV---'; /usr/bin/chromium --version"
               }
             }
           }
@@ -1301,13 +1502,20 @@
                 "cwd": "/workspace/per_owner"
               },
               "plugin_id": "workspace",
-              "label_i18n": {
-                "en": "Running command",
-                "id": "Menjalankan perintah"
-              },
-              "completed_label_i18n": {
-                "en": "Ran command",
-                "id": "Menjalankan perintah"
+              "action": {
+                "kind": "exec",
+                "label": "Run Commands",
+                "activity": {
+                  "en": {
+                    "running": "Running {subject}",
+                    "done": "Ran {subject}"
+                  },
+                  "id": {
+                    "running": "Menjalankan {subject}",
+                    "done": "Menjalankan {subject}"
+                  }
+                },
+                "subject": "ls /usr/share/fonts 2>/dev/null | head; echo '---FONTS---'; find /usr/share/fonts -name '*.ttf' -o -name '*.otf' 2>/dev/null | head -20; echo '---BIN---'; ls -la remotion-r6/node_modules/.bin/ | head; echo '---CHROMIUMV---'; /usr/bin/chromium --version"
               }
             }
           }
@@ -1396,13 +1604,19 @@
             "count": 10
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Checking background command",
-            "id": "Memeriksa perintah latar"
-          },
-          "completed_label_i18n": {
-            "en": "Checked background command",
-            "id": "Memeriksa perintah latar"
+          "action": {
+            "kind": "read",
+            "label": "Background Command Status",
+            "activity": {
+              "en": {
+                "running": "Checking background work",
+                "done": "Checked background work"
+              },
+              "id": {
+                "running": "Memeriksa pekerjaan latar belakang",
+                "done": "Memeriksa pekerjaan latar belakang"
+              }
+            }
           }
         },
         {
@@ -1426,13 +1640,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "cd remotion-r6 && ls -la && echo '---CFG---' && cat remotion.config.js && echo '---PKG---' && cat package.json && echo '---NM---' && ls node_modules/.bin | head -20"
           }
         },
         {
@@ -1456,13 +1677,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "cd remotion-r6 && ls node_modules/.bin/remotion && npx --no-install remotion render src/index.jsx Audit6 out.mp4 --concurrency=1 --log=info 2>&1 | tail -40; echo EXIT=$?; ls -la out.mp4 2>/dev/null"
           }
         },
         {
@@ -1542,13 +1770,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "chromium --version; echo '---TEST1---'; timeout 20 chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --dump-dom about:blank 2>&1 | head -20; echo EXIT1=$?; echo '---LLIB---'; ldd /usr/bin/chromium 2>/dev/null | grep -i 'not found' | head; echo '---WRAPPER---'; file /usr/bin/…"
           }
         },
         {
@@ -1583,13 +1818,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "cd remotion-r6 && (timeout 15 /usr/bin/chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --remote-debugging-port=9393 about:blank > /tmp/chr.log 2>&1 &) ; sleep 5; echo '---CURL---'; (curl -s -m 3 http://127.0.0.1:9393/json/version || echo CURL_FAIL); echo; echo '---NODE---'…"
           }
         },
         {
@@ -1614,13 +1856,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "sed -n 1,120p node_modules/@remotion/renderer/dist/open-browser.js 2>/dev/null | head -80; echo '===ARGS==='; grep -rn \"no-sandbox\\|disable-dev-shm\\|user-data-dir\\|headless\" node_modules/@remotion/renderer/dist/browser/*.js | head -40"
           }
         },
         {
@@ -1645,13 +1894,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "cd remotion-r6 && node -e \"console.log(require('@remotion/renderer/package.json').version)\" && echo '---FILES---' && ls node_modules/@remotion/renderer/dist | head -60 && echo '---OPENBROWSER---' && sed -n '1,180p' node_modules/@remotion/renderer/dist/open-browser.js"
           }
         },
         {
@@ -1676,13 +1932,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "cd remotion-r6 && grep -rn \"no-sandbox\\|remote-debugging\\|user-data-dir\\|headless\" node_modules/@remotion/renderer/dist/*.js | head -80; echo '---CONFIG---'; grep -rn \"NoSandbox\\|no-sandbox\\|BrowserExecutable\\|OpenGlRenderer\" node_modules/@remotion/cli/dist/config/*.js | head -40"
           }
         },
         {
@@ -1706,13 +1969,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "cd remotion-r6 && sed -n '60,200p' node_modules/@remotion/renderer/dist/open-browser.js; echo '===ENVPROXY==='; env | grep -i proxy; echo '===PORT0==='; timeout 15 chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --remote-debugging-port=0 --user-data-dir=/tmp/udd1 about:bla…"
           }
         },
         {
@@ -1736,13 +2006,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "cd remotion-r6 && sed -n '330,430p' node_modules/@remotion/renderer/dist/browser/BrowserRunner.js"
           }
         },
         {
@@ -1780,13 +2057,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "cd remotion-r6 && grep -rn \"setChromeMode\\|chromeMode\" node_modules/@remotion/cli/dist/config/index.js | head -20; echo '---OPENBROWSER 100-240---'; sed -n '100,240p' node_modules/@remotion/renderer/dist/open-browser.js"
           }
         },
         {
@@ -1811,13 +2095,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "rm -rf /tmp/udd_old /tmp/udd_new; echo '===OLD==='; timeout 8 /usr/bin/chromium --headless=old --no-sandbox --disable-gpu --no-zygote --enable-automation --remote-debugging-port=0 --user-data-dir=/tmp/udd_old about:blank 2>&1 | grep -i -E 'devtools listening|error' | head -5; echo EXIT_OLD=$?; echo …"
           }
         },
         {
@@ -1855,13 +2146,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "cd remotion-r6 && echo '===CONFIG==='; cat remotion.config.js; echo '===PKG==='; cat package.json; echo '===LIST==='; ls src; echo '===CHROMEMODE-CLI==='; grep -rn \"chrome-mode\" node_modules/@remotion/cli/dist 2>/dev/null | head -5; echo '===FLAGS==='; grep -rn \"chromeMode\" node_modules/@remotion/cl…"
           }
         },
         {
@@ -1882,13 +2180,20 @@
             "path": "remotion-r6/src/Audit6.jsx"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Reading file",
-            "id": "Membaca berkas"
-          },
-          "completed_label_i18n": {
-            "en": "Read file",
-            "id": "Membaca berkas"
+          "action": {
+            "kind": "read",
+            "label": "Read Files",
+            "activity": {
+              "en": {
+                "running": "Reading {subject}",
+                "done": "Read {subject}"
+              },
+              "id": {
+                "running": "Membaca {subject}",
+                "done": "Membaca {subject}"
+              }
+            },
+            "subject": "remotion-r6/src/Audit6.jsx"
           }
         },
         {
@@ -1913,13 +2218,20 @@
             "cwd": "/workspace/per_owner"
           },
           "plugin_id": "workspace",
-          "label_i18n": {
-            "en": "Running command",
-            "id": "Menjalankan perintah"
-          },
-          "completed_label_i18n": {
-            "en": "Ran command",
-            "id": "Menjalankan perintah"
+          "action": {
+            "kind": "exec",
+            "label": "Run Commands",
+            "activity": {
+              "en": {
+                "running": "Running {subject}",
+                "done": "Ran {subject}"
+              },
+              "id": {
+                "running": "Menjalankan {subject}",
+                "done": "Menjalankan {subject}"
+              }
+            },
+            "subject": "ls /usr/share/fonts 2>/dev/null | head; echo '---FONTS---'; find /usr/share/fonts -name '*.ttf' -o -name '*.otf' 2>/dev/null | head -20; echo '---BIN---'; ls -la remotion-r6/node_modules/.bin/ | head; echo '---CHROMIUMV---'; /usr/bin/chromium --version"
           }
         },
         {

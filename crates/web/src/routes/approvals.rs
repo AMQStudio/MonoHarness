@@ -48,9 +48,16 @@ fn approval_human_prompt(canonical_payload_utf8: &str) -> Option<String> {
     trimmed_str(value.as_object()?, "human_prompt")
 }
 
-/// The subject and the arguments of a held action as the owner sees them. `None` when the payload
+/// Longest text the owner can pass on with a denial.
+const MAX_DENIAL_REASON_CHARS: usize = 4000;
+
+/// The subject and the arguments of a held action as the owner sees them: the argument the
+/// manifest names, or the action itself when it is nothing but one text. `None` when the payload
 /// is unknown or cannot be shown exactly; such an action must not be allowed.
-fn shown_payload(payload_utf8: &str) -> Option<(Option<String>, Value)> {
+fn shown_payload(
+    payload_utf8: &str,
+    subject_name: Option<&str>,
+) -> Option<(Option<String>, Value)> {
     if payload_utf8.trim().is_empty() || payload_utf8.contains(char::REPLACEMENT_CHARACTER) {
         return None;
     }
@@ -61,17 +68,15 @@ fn shown_payload(payload_utf8: &str) -> Option<(Option<String>, Value)> {
         fields.remove("human_prompt");
     }
     let subject = match &arguments {
-        Value::String(text) => Some(text.clone()),
-        Value::Object(fields) => {
-            let mut texts = fields.values().filter_map(Value::as_str);
-            texts
-                .next()
-                .filter(|_| texts.next().is_none())
-                .map(str::to_owned)
-        }
+        Value::String(text) => Some(text.as_str()),
+        Value::Object(fields) => subject_name
+            .and_then(|name| fields.get(name))
+            .or_else(|| fields.values().next().filter(|_| fields.len() == 1))
+            .and_then(Value::as_str),
         _ => None,
     }
-    .filter(|text| !text.trim().is_empty());
+    .filter(|text| !text.trim().is_empty())
+    .map(str::to_owned);
     Some((subject, arguments))
 }
 
@@ -81,27 +86,15 @@ pub(super) fn approval_request(
     capability_id: &str,
     payload_utf8: &str,
 ) -> Option<ApprovalRequest> {
-    let (subject, arguments) = shown_payload(payload_utf8)?;
-    let router = owner.handle().router();
-    let declared = router
-        .capabilities_by_body()
-        .into_iter()
-        .find_map(|(body, caps)| {
-            let cap = caps.into_iter().find(|c| c.id.as_str() == capability_id)?;
-            let label = router
-                .body_capability_labels()
-                .get(&body)
-                .and_then(|labels| labels.get(capability_id).cloned());
-            Some((cap.flags.kind, label))
-        });
-    let (kind, label) = declared.unwrap_or_default();
+    let text = owner.handle().router().capability_text(capability_id);
+    let (subject, arguments) = shown_payload(payload_utf8, text.subject.as_deref())?;
     Some(ApprovalRequest {
-        kind,
-        label: monoharness_gateway::friendly_capability_label_with_declared(
-            capability_id,
-            label.as_deref(),
-        ),
-        subject,
+        action: ActionText {
+            kind: text.kind,
+            label: text.label,
+            subject,
+            activity: text.activity,
+        },
         arguments,
     })
 }
@@ -196,6 +189,7 @@ pub async fn approvals_list_handler(State(s): State<AppState>) -> Response {
                         "soul_id": soul_id, "soul_name": soul_name,
                         "human_prompt": approval_human_prompt(&e.canonical_payload_utf8),
                         "displayable": request.is_some(),
+                        "chat": s.turns.chat_waiting_for(&e.action_id),
                     });
                     if let Ok(Value::Object(fields)) = serde_json::to_value(request) {
                         for (key, value) in fields {
@@ -237,6 +231,16 @@ pub async fn approval_resolve_handler(
     {
         return err_json(StatusCode::CONFLICT, "approval_not_displayable");
     }
+    let reason = body
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !approved && !text.is_empty())
+        .map(|text| {
+            text.chars()
+                .take(MAX_DENIAL_REASON_CHARS)
+                .collect::<String>()
+        });
     let h_act = body
         .get("h_act")
         .and_then(Value::as_str)
@@ -275,6 +279,7 @@ pub async fn approval_resolve_handler(
         resolved_at_ms,
         signature: Some(signature),
         out_of_band_channel: true,
+        reason: reason.clone(),
     };
     let (mut soul_id, _) = approval_soul(&s.owner, &entry.places, &entry.audience);
     let mut place = entry
@@ -318,6 +323,7 @@ pub async fn approval_resolve_handler(
                     TurnEvent::ApprovalResolved {
                         action_id: id.clone(),
                         approved,
+                        reason,
                     },
                     now_ms(&s.owner),
                 );
@@ -369,20 +375,24 @@ mod tests {
 
     #[test]
     fn a_request_shows_what_runs_or_cannot_be_shown_at_all() {
-        let (subject, arguments) =
-            shown_payload(r#"{"command":"rm -rf build","human_prompt":"May I clean up?"}"#)
-                .expect("displayable");
+        let (subject, arguments) = shown_payload(
+            r#"{"command":"rm -rf build","human_prompt":"May I clean up?"}"#,
+            None,
+        )
+        .expect("displayable");
         assert_eq!(subject.as_deref(), Some("rm -rf build"));
         assert_eq!(arguments, json!({ "command": "rm -rf build" }));
 
-        // Two texts: neither may stand for the whole action.
-        let (subject, arguments) =
-            shown_payload(r#"{"path":"a.txt","content":"x"}"#).expect("displayable");
+        // Two texts: only the manifest can say which one the action works on.
+        let two = r#"{"path":"a.txt","content":"x"}"#;
+        let named = shown_payload(two, Some("path")).expect("displayable");
+        assert_eq!(named.0.as_deref(), Some("a.txt"));
+        let (subject, arguments) = shown_payload(two, None).expect("displayable");
         assert_eq!(subject, None);
         assert_eq!(arguments, json!({ "path": "a.txt", "content": "x" }));
 
         for unknown in ["", "  ", "{\"command\":\"rm \u{fffd}\"}"] {
-            assert_eq!(shown_payload(unknown), None, "{unknown:?}");
+            assert_eq!(shown_payload(unknown, None), None, "{unknown:?}");
         }
     }
 }

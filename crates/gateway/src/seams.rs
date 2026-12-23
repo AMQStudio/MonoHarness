@@ -526,9 +526,10 @@ impl DoorController for ValveDoorController {
                             capability_id: outcome.pending.capability_id.clone(),
                             outcome: ReceiptOutcome::Refused,
                             reason_code: Some("approval_denied".to_owned()),
-                            detail: Some(
-                                "denied by owner via out-of-band approval/resolve".to_owned(),
-                            ),
+                            detail: Some(params.reason.as_deref().map_or_else(
+                                || "denied by owner via out-of-band approval/resolve".to_owned(),
+                                |reason| format!("denied by the owner, who said: {reason}"),
+                            )),
                             termination_reason: Some(TerminationReason::Normal),
                             progress: Some(0.0),
                             delivered_units: Some(0),

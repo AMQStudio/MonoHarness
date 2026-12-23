@@ -7,6 +7,7 @@ import { Dialog } from "./ui/dialog";
 import { downloadPluginBlob } from "./PluginWebviewHost";
 import { QuickSearch } from "./QuickSearch";
 import { ScopedSettings } from "./ScopedSettings";
+import { DICTS } from "../i18n";
 import { useStore } from "../store";
 import { renderWithStore } from "../test-utils/render";
 import { mockApi } from "../test-utils/mockApi";
@@ -33,7 +34,6 @@ beforeEach(() => {
     settingsTab: "appearance",
     settingsQuery: "",
     quickSearchOpen: false,
-    drawer: null,
     resolvedLocale: "en",
     localeSetting: "auto",
     composerModel: "",
@@ -81,20 +81,6 @@ describe("structured SSE errors (audit #4)", () => {
     expect(parseEnvelope(env)).toEqual(env);
   });
 
-  it("renders a Technical details disclosure in the inline error card", async () => {
-    useStore.setState({
-      messages: [
-        { id: "u1", role: "user", text: "Hello" },
-        { id: "a1", role: "assistant", text: "", error: "Request failed", error_code: "upstream_429", error_upstream_status: 429, error_detail: "rate limited: retry after 30s" },
-      ],
-    });
-    renderWithStore(<Chat />);
-    const alert = await screen.findByTestId("chat-inline-error");
-    expect(alert).toHaveTextContent(/Request failed/i);
-    expect(within(alert).getByText(/Technical details/i)).toBeInTheDocument();
-    expect(alert.textContent).toContain("upstream_429");
-    expect(alert.textContent).toContain("rate limited: retry after 30s");
-  });
 });
 
 describe("model aliases (GET /api/models)", () => {
@@ -124,16 +110,18 @@ describe("composer popovers and mentions (audit #6, #8)", () => {
     renderWithStore(<Chat />);
     fireEvent.click(await screen.findByRole("button", { name: /^Add$/i }));
     expect(await screen.findByTestId("composer-plus-menu")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /^Model:/i }));
+    // A press outside closes the open menu, the click that follows opens the next one.
+    fireEvent.pointerDown(document.body);
     await waitFor(() => expect(screen.queryByTestId("composer-plus-menu")).not.toBeInTheDocument());
-    expect(await screen.findByRole("listbox", { name: /^Model$/i })).toBeInTheDocument();
-    fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("listbox", { name: /^Model$/i })).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /^Model:/i }));
+    expect(await screen.findByTestId("model-popover")).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("model-popover")).not.toBeInTheDocument());
   });
 
-  it("shows the exact plugin status in @ mentions", async () => {
+  it("says in @ mentions which plugin needs attention", async () => {
     useStore.setState({
-      plugins: [{ id: "plugin-whatsapp", name: "WhatsApp", status: "stopped", enabled: true }],
+      plugins: [{ id: "plugin-whatsapp", name: "WhatsApp", status: "error", enabled: true }],
     });
     renderWithStore(<Chat />);
     const input = await screen.findByPlaceholderText(/Message Mono/i) as HTMLTextAreaElement;
@@ -141,7 +129,7 @@ describe("composer popovers and mentions (audit #6, #8)", () => {
     fireEvent.change(input, { target: { value: "Ask @", selectionStart: 5 } });
     const menu = await screen.findByTestId("composer-mention-popover");
     expect(menu).toHaveTextContent(/WhatsApp/i);
-    expect(within(menu).getByText(/Stopped/i)).toBeInTheDocument();
+    expect(within(menu).getByText(DICTS.en.needsAttention)).toBeInTheDocument();
   });
 });
 

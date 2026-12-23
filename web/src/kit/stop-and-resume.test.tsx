@@ -1,10 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Approval, TurnEnvelope } from "../api/types";
-import { normApproval, normMessage } from "../api/normalize";
+import type { TurnEnvelope } from "../api/types";
+import { normMessage } from "../api/normalize";
 import { useStore } from "../store";
 import { ev, frames } from "../test-utils/turnFrames";
-import { ApprovalsDrawer } from "./Drawers";
 import { setMonoApiClient, type MonoApiClient } from "./client";
 
 const PLACE = "web:stop-place";
@@ -12,41 +11,6 @@ const PLACE = "web:stop-place";
 afterEach(() => {
   setMonoApiClient(null);
   vi.restoreAllMocks();
-});
-
-describe("approval request", () => {
-  const show = (raw: Record<string, unknown>) => {
-    const approval: Approval = normApproval({ id: "a1", capability_id: "workspace.run", human_prompt: "May I clean up?", ...raw });
-    const resolveApproval = vi.fn(async () => undefined);
-    setMonoApiClient({ listApprovals: async () => [approval] } as unknown as MonoApiClient);
-    useStore.setState({ drawer: "approvals", approvals: [approval], resolveApproval });
-    render(<ApprovalsDrawer />);
-    return resolveApproval;
-  };
-
-  it("shows the exact command next to the model's sentence", () => {
-    const command = `rm -rf build && ${"x".repeat(2_000)}`;
-    show({ kind: "exec", label: "Run Commands", subject: command, arguments: { command }, displayable: true });
-    expect(within(screen.getByTestId("approval-subject")).getByText(command)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
-  });
-
-  it("shows every argument when there is no single subject", () => {
-    show({ label: "Write Files", arguments: { path: "a.md", content: "hello" }, displayable: true });
-    expect(screen.getByTestId("approval-subject")).toHaveTextContent('"content": "hello"');
-  });
-
-  it("never hides an argument behind the subject", () => {
-    show({ kind: "exec", label: "Run Commands", subject: "make", arguments: { command: "make", env: { TARGET: "wipe" } }, displayable: true });
-    expect(screen.getByTestId("approval-subject")).toHaveTextContent('"TARGET": "wipe"');
-  });
-
-  it("cannot be allowed when the action cannot be displayed", () => {
-    const resolveApproval = show({ displayable: false });
-    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
-    expect(resolveApproval).toHaveBeenCalledWith("a1", "denied");
-  });
 });
 
 describe("a turn that waits for approval", () => {

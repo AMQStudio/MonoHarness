@@ -1,5 +1,3 @@
-import { segments } from "../lib/turnParts";
-import { ActivityGroup } from "./TurnActivity";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,15 +8,13 @@ import { AssistantForm } from "./AssistantForm";
 import { Sidebar } from "./Sidebar";
 import { PluginIcon, humanizePluginName } from "./PluginIcon";
 import { PluginWebviewHost } from "./PluginWebviewHost";
-import { ModelSelect, ProviderLogo, formatModelName, formatProviderName } from "./ProviderBrand";
+import { ProviderLogo, formatModelName, formatProviderName } from "./ProviderBrand";
 import { QuickSearch } from "./QuickSearch";
 import { ScopedSettings } from "./ScopedSettings";
 import { defaultApiClient } from "./client";
 import { RuntimeHub } from "./settings/RuntimeHub";
 import { RbacMatrix } from "./settings/RbacMatrix";
 import { SchemaForm } from "./settings/SchemaForm";
-import { OrderedTurnThought, SourcePills, sourceDomains } from "./ThinkingTimeline";
-import { asstMsg, ev } from "../test-utils/turnFrames";
 import { displaySessionTitle } from "../lib/utils";
 import { mockConfig } from "../api/mock";
 import { useStore } from "../store";
@@ -48,7 +44,6 @@ beforeEach(() => {
     settingsTab: "appearance",
     settingsQuery: "",
     quickSearchOpen: false,
-    drawer: null,
     assistantForm: null,
     resolvedLocale: "en",
     localeSetting: "auto",
@@ -125,41 +120,6 @@ describe("AuthGate register → login flow", () => {
     } finally {
       useStore.setState({ register: prevRegister, login: prevLogin, resolvedLocale: prevLocale, authError: null });
     }
-  });
-});
-
-describe("OrderedTurnThought", () => {
-  it("live: Continuum loader + ticking elapsed while running", () => {
-    const now = Date.now();
-    const msg = asstMsg("a1", [], {
-      status: "running",
-      activity: { kind: "model", label_key: "activity.thinking", since_ms: now - 10_000, last_event_ms: now },
-    });
-    renderWithStore(<OrderedTurnThought message={msg} />);
-    expect(screen.getByTestId("continuum-loader")).toBeInTheDocument();
-    expect(screen.getByText(/Waiting for the provider/)).toBeInTheDocument();
-    expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/1\ds/);
-  });
-
-  it("completed: collapses to Thought for 7s, expands to the reasoning stream", async () => {
-    const msg = asstMsg("a1", [ev.reasoning(1, "deep thought trace", 7000), ev.speech("s", "Done.")]);
-    renderWithStore(<ActivityGroup segment={segments(msg.parts ?? []).find((part) => part.type === "activity")!} mode="single" />);
-    const block = screen.getByTestId("reasoning-block");
-    expect(block).toHaveTextContent(/Thought for 7s/);
-    fireEvent.click(block.querySelector("summary") as HTMLElement);
-    expect(await screen.findByText(/deep thought trace/)).toBeInTheDocument();
-  });
-
-  it("tools with plugin completed_label_i18n surface source domain pills", async () => {
-    const msg = asstMsg("a1", [
-      ev.tool("tc1", "web.search", "completed", {
-        completed_label_i18n: { en: "Searched the web" },
-        result: { urls: ["https://docs.amqs.net/guide", "https://example.com/x"] },
-      }),
-    ]);
-    expect(sourceDomains(msg)).toEqual(["docs.amqs.net", "example.com"]);
-    renderWithStore(<SourcePills message={msg} />);
-    expect(screen.getByText("docs.amqs.net")).toBeInTheDocument();
   });
 });
 
@@ -251,7 +211,7 @@ describe("settings parity pieces", () => {
     }
   });
 
-  it("Safety & Permissions Approval mode selector switches between YOLO, Auto, Request, and Strict", async () => {
+  it("Safety & Permissions Approval mode selector switches between all presets", async () => {
     useStore.setState({ settingsOpen: true, settingsScope: "soul", settingsTab: "valve" });
     renderWithStore(<ScopedSettings />);
     const autoCard = await screen.findByTestId("approval-mode-auto");
@@ -263,9 +223,9 @@ describe("settings parity pieces", () => {
     expect(mockConfig.valve).toMatchObject({ mode: "enforcing", pending_approval: true, chain_brake: true });
     expect(mockConfig).not.toHaveProperty("approval_mode");
     expect(mockConfig).not.toHaveProperty("hitl_r0");
-    const yoloCard = screen.getByTestId("approval-mode-yolo");
-    fireEvent.click(yoloCard);
-    await waitFor(() => expect(yoloCard).toHaveAttribute("aria-checked", "true"));
+    const neverCard = screen.getByTestId("approval-mode-never_ask");
+    fireEvent.click(neverCard);
+    await waitFor(() => expect(neverCard).toHaveAttribute("aria-checked", "true"));
     expect(mockConfig.valve).toMatchObject({ mode: "off", pending_approval: false, chain_brake: false });
     const requestCard = screen.getByTestId("approval-mode-request");
     fireEvent.click(requestCard);
@@ -369,59 +329,6 @@ describe("settings parity pieces", () => {
     expect(useStore.getState().contributions?.sidebar_views.map((c) => c.id)).toEqual(["ws-explorer"]);
   });
 
-  it("ChatCanvas renders inline error card with Retry and Open AI Providers on assistant error", async () => {
-    useStore.setState({
-      messages: [
-        { id: "u1", role: "user", text: "Hello" },
-        { id: "a1", role: "assistant", text: "", error: "No AI provider is configured yet." },
-      ],
-    });
-    renderWithStore(<Chat />);
-    const alert = await screen.findByTestId("chat-inline-error");
-    expect(alert).toHaveTextContent(/No AI provider is configured yet/i);
-    expect(screen.getByRole("button", { name: /Retry/i })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Open AI Providers/i }));
-    expect(useStore.getState().settingsOpen).toBe(true);
-    expect(useStore.getState().settingsTab).toBe("providers");
-  });
-
-  it("ChatCanvas composer supports / slash commands and @ mentions popovers with keyboard navigation", async () => {
-    useStore.setState({
-      contributions: {
-        sidebar_views: [],
-        status_bar: [],
-        settings_sections: [],
-        chat_panels: [],
-        message_parts: [],
-        composer_actions: [],
-        commands: [{ id: "ws-search", plugin_id: "plugin-workspace", title: "Workspace: Search files", entry: "search-files" }],
-      },
-    });
-    renderWithStore(<Chat />);
-    const input = await screen.findByPlaceholderText(/Message Mono/i) as HTMLTextAreaElement;
-    input.focus();
-
-    fireEvent.change(input, { target: { value: "/ap", selectionStart: 3 } });
-    const slashMenu = await screen.findByTestId("composer-slash-popover");
-    expect(slashMenu).toHaveTextContent(/\/approvals/i);
-    fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(useStore.getState().drawer).toBe("approvals"));
-    expect(input.value).toBe("");
-
-    fireEvent.change(input, { target: { value: "/", selectionStart: 1 } });
-    const allSlash = await screen.findByTestId("composer-slash-popover");
-    expect(allSlash).toHaveTextContent(/\/search-files/i);
-    fireEvent.keyDown(input, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByTestId("composer-slash-popover")).not.toBeInTheDocument());
-
-    fireEvent.change(input, { target: { value: "Ask @", selectionStart: 5 } });
-    const mentionMenu = await screen.findByTestId("composer-mention-popover");
-    expect(mentionMenu).toHaveTextContent(/@Mono/i);
-    expect(mentionMenu).toHaveTextContent(/Workspace/i);
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(input.value).toBe("Ask @Mono "));
-  });
 });
 
 describe("PluginWebviewHost", () => {
@@ -569,13 +476,6 @@ describe("waiting status, per-bot new chat, inherited model", () => {
     expect(search).toHaveTextContent(/Ctrl\+K/);
     fireEvent.mouseEnter(search);
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-  });
-
-  it("ModelSelect labels the inherit option with the inherited model", () => {
-    renderWithStore(<ModelSelect models={[]} value="" onChange={() => undefined} ariaLabel="Model" emptyLabel="Auto" inheritedModel="muse-ember-1.1" />);
-    const trigger = screen.getByLabelText(/Model:/);
-    expect(trigger).toHaveTextContent(/Muse Ember/);
-    expect(trigger).not.toHaveTextContent(/^Auto$/);
   });
 
   it("loadModels does not auto-pick a composer model override", async () => {

@@ -119,6 +119,13 @@
           "default": false,
           "type": "boolean"
         },
+        "reason": {
+          "description": "What the owner wants instead, in their own words. Read only with a denial.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "resolved_at_ms": {
           "$ref": "#/$defs/Time"
         },

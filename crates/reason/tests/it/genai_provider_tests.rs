@@ -1576,6 +1576,28 @@ fn long_reasoning_not_cancelled() {
 }
 
 #[test]
+fn a_call_later_in_a_turn_without_a_time_limit_is_answered() {
+    let reply = MockReply::sse(&[
+        format!(
+            "data: {}",
+            json!({"model":"m","choices":[{"delta":{"content":"{\"acts\":[]}"},"finish_reason":"stop"}]})
+        ),
+        "data: [DONE]".to_owned(),
+    ]);
+    let (url, _) = spawn_mock_server(vec![reply]);
+    let mut cfg = GenAiModelConfig::new(GenAiDialect::OpenAiChat, format!("{url}/v1"), None);
+    cfg.default_timeout_ms = monoharness_reason::NO_TIME_LIMIT_MS;
+    let provider = GenAiModelProvider::new(cfg).expect("provider");
+    let mut req = effort_request("m", ReasoningEffort::Off);
+    // What is left of "no limit" once the turn has run for a moment.
+    req.timeout_ms = monoharness_reason::NO_TIME_LIMIT_MS - 100;
+    let ok = provider
+        .invoke_streaming(&req, &mut |_| {})
+        .expect("the remaining time is a valid budget");
+    assert_eq!(ok.raw_text, r#"{"acts":[]}"#);
+}
+
+#[test]
 fn transport_drop_retried() {
     // First connection is dropped before any event; the retry flag drives a second try.
     let dropped = MockReply {

@@ -89,9 +89,8 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
   it("Item #2: model picker and ModelTab list registry aliases with their display names", async () => {
     const { unmount } = renderWithStore(<Chat />);
     fireEvent.click(screen.getByRole("button", { name: /^Model/i }));
-    const listbox = await screen.findByRole("listbox", { name: /^Model/i });
-    expect(within(listbox).getByText("Mono Fast")).toBeInTheDocument();
-    expect(within(listbox).getByText("mono-fast")).toBeInTheDocument();
+    const listbox = await screen.findByTestId("model-popover");
+    expect(within(listbox).getByRole("menuitemradio", { name: "Mono Fast" })).toHaveAttribute("aria-checked", "true");
     expect(listbox.querySelector(".lucide-folder")).toBeNull();
     unmount();
 
@@ -240,15 +239,15 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     });
     renderWithStore(<Chat />);
 
-    const alert = await screen.findByTestId("chat-inline-error");
-    expect(alert).toHaveTextContent(/model is currently unavailable/i);
-    expect(alert).not.toHaveTextContent(/Technical details/i);
+    const alert = await screen.findByTestId("turn-failure");
+    expect(alert).toHaveTextContent(/This model is not available/);
+    expect(alert).not.toHaveTextContent(/Show details/i);
     expect(alert).not.toHaveTextContent(/raw upstream stack/i);
     expect(within(alert).queryByRole("button", { name: /Open AI Providers/i })).not.toBeInTheDocument();
-    expect(within(alert).getByRole("button", { name: /Retry/i })).toBeInTheDocument();
+    expect(within(alert).getByRole("button", { name: "Try again" })).toBeInTheDocument();
 
-    fireEvent.click(within(alert).getByRole("button", { name: /Switch Model/i }));
-    expect(await screen.findByRole("listbox", { name: /^Model/i })).toBeInTheDocument();
+    fireEvent.click(within(alert).getByRole("button", { name: "Change model" }));
+    expect(await screen.findByTestId("model-popover")).toBeInTheDocument();
 
     // Connectors live in the composer + menu (U11).
     fireEvent.click(screen.getByRole("button", { name: /^Add$/i }));
@@ -269,9 +268,9 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     });
     const managedRender = renderWithStore(<ScopedSettings />);
     expect(screen.getByText("Quiet hours")).toBeInTheDocument();
-    expect(screen.queryByTestId("approval-mode-yolo")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("approval-mode-never_ask")).not.toBeInTheDocument();
     expect(screen.queryByTestId("approval-mode-auto")).not.toBeInTheDocument();
-    expect(screen.queryByText("Approval mode")).not.toBeInTheDocument();
+    expect(screen.queryByText("When Mono wants to do something")).not.toBeInTheDocument();
     managedRender.unmount();
 
     useStore.setState({
@@ -281,62 +280,12 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
       settingsTab: "valve",
     });
     const localRender = renderWithStore(<ScopedSettings />);
-    expect(screen.getByText("Approval mode")).toBeInTheDocument();
-    expect(screen.getByTestId("approval-mode-yolo")).toBeInTheDocument();
+    expect(screen.getByText("When Mono wants to do something")).toBeInTheDocument();
+    expect(screen.getByTestId("approval-mode-never_ask")).toBeInTheDocument();
     expect(screen.getByTestId("approval-mode-auto")).toBeInTheDocument();
     expect(screen.getByTestId("approval-mode-request")).toBeInTheDocument();
     expect(screen.getByTestId("approval-mode-strict")).toBeInTheDocument();
     localRender.unmount();
-  });
-
-  it("ChatCanvas hides Thinking depth dropdown when selected model does not support reasoning and filters exact efforts", async () => {
-    useStore.setState({
-      models: [
-        { alias: "qwen-plain", display_name: "Qwen Plain", supports_reasoning: false, floating: false, retired: false, current: true },
-        { alias: "glm-5.3", display_name: "GLM 5.3", supports_reasoning: true, efforts: ["low", "medium", "high"], floating: false, retired: false, current: false },
-        { alias: "reasoning-default", display_name: "Reasoning Default", supports_reasoning: true, floating: false, retired: false, current: false },
-      ],
-      composerModel: "qwen-plain",
-      composerEffort: "medium",
-    });
-
-    const chatRender = renderWithStore(<Chat />);
-    expect(screen.queryByRole("button", { name: /^Thinking depth/i })).not.toBeInTheDocument();
-
-    act(() => {
-      useStore.setState({ composerModel: "glm-5.3" });
-    });
-    const effortBtn = await screen.findByRole("button", { name: /^Thinking depth/i });
-    fireEvent.click(effortBtn);
-    const effortMenu = await screen.findByRole("menu", { name: /^Thinking depth/i });
-    expect(within(effortMenu).getByRole("menuitemradio", { name: /Low/i })).toBeInTheDocument();
-    expect(within(effortMenu).getByRole("menuitemradio", { name: /Medium/i })).toBeInTheDocument();
-    expect(within(effortMenu).getByRole("menuitemradio", { name: /High/i })).toBeInTheDocument();
-    expect(within(effortMenu).queryByRole("menuitemradio", { name: /Off|Minimal|Extra high|Max/i })).not.toBeInTheDocument();
-
-    act(() => {
-      useStore.setState({ composerModel: "reasoning-default" });
-    });
-    const effortMenu2 = await screen.findByRole("menu", { name: /^Thinking depth/i });
-    expect(within(effortMenu2).getByRole("menuitemradio", { name: /Medium/i })).toBeInTheDocument();
-    expect(within(effortMenu2).queryByRole("menuitemradio", { name: /Off|Minimal|Extra high|Max/i })).not.toBeInTheDocument();
-
-    // Managed mode hides local "Settings -> AI Model" emptyHint in composer ModelSelect
-    act(() => {
-      useStore.setState({
-        deploymentMode: "managed",
-        models: [],
-        composerModel: "",
-      });
-    });
-    const modelBtn = screen.getByRole("button", { name: /^Model/i });
-    fireEvent.click(modelBtn);
-    await waitFor(() => expect(screen.queryByText(/No models yet/i)).not.toBeInTheDocument());
-    act(() => {
-      useStore.setState({ deploymentMode: "local" });
-    });
-    expect(await screen.findByText(/No models yet/i)).toBeInTheDocument();
-    chatRender.unmount();
   });
 
   it("ChatCanvas strips raw [attachment:...] markers from user bubbles, renders images, opens a lightbox, and falls back to a file pill on error", async () => {
@@ -380,16 +329,17 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     });
     const chatRender = renderWithStore(<Chat />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Copy message/i }));
+    fireEvent.click(within(screen.getAllByTestId("message-toolbar")[0]).getByRole("button", { name: "Copy" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("Describe"));
 
-    const userActions = screen.getByTestId("user-message-actions");
+    const userActions = screen.getAllByTestId("message-toolbar")[0];
     expect(within(userActions).queryByRole("button", { name: /share/i })).toBeNull();
     expect(screen.queryByTestId("message-share-btn")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /^More actions/i }));
+    fireEvent.click(within(userActions).getByRole("button", { name: "More actions" }));
+    expect(await screen.findByRole("menuitem", { name: "Fork from here" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: /share/i })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /^More actions/i }));
+    fireEvent.click(within(userActions).getByRole("button", { name: "More actions", hidden: true }));
 
     fireEvent.click(screen.getByRole("button", { name: /Edit message/i }));
     const box = await screen.findByTestId("user-edit-box");
@@ -420,7 +370,6 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
       composerModel: "old-disabled-model",
     });
     const chatRender = renderWithStore(<Chat />);
-    await waitFor(() => expect(useStore.getState().composerModel).toBe("glm-5.3"));
     const modelBtn = screen.getByRole("button", { name: /^Model/i });
     fireEvent.click(modelBtn);
     expect(screen.queryByText(/old-disabled-model/i)).not.toBeInTheDocument();

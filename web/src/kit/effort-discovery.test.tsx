@@ -1,6 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { Chat } from "./ChatCanvas";
+import { screen } from "@testing-library/react";
 import { ScopedSettings } from "./ScopedSettings";
 import { useStore } from "../store";
 import { api } from "../api/client";
@@ -59,47 +58,6 @@ describe("effort discovery in composer and settings", () => {
       composerEffort: "medium",
       composerEffortTouched: false,
     });
-  });
-
-  it("composer effort menu lists exact model efforts and clamps default effort to nearest supported level", async () => {
-    renderWithStore(<Chat />);
-
-    // Default "medium" is not in DeepSeek's ["off", "low", "high", "max"], so it clamps to "high".
-    await waitFor(() => expect(useStore.getState().composerEffort).toBe("high"));
-
-    const trigger = screen.getByRole("button", { name: /^Thinking depth:/i });
-    expect(trigger).toHaveTextContent("High");
-    fireEvent.click(trigger);
-
-    const menu = await screen.findByRole("menu", { name: /Thinking depth/i });
-    const items = within(menu).getAllByRole("menuitemradio");
-    expect(items).toHaveLength(4);
-    expect(items.map((el) => el.textContent)).toEqual([
-      expect.stringContaining("Off"),
-      expect.stringContaining("Low"),
-      expect.stringContaining("High"),
-      expect.stringContaining("Max"),
-    ]);
-    expect(within(menu).queryByText(/^Medium/)).toBeNull();
-    expect(within(menu).getByRole("menuitemradio", { name: /^High/i })).toHaveAttribute("aria-checked", "true");
-  });
-
-  it("composer keeps configured default effort when it is in the model's supported list", async () => {
-    useStore.setState({
-      composerModel: "o3",
-      composerEffort: "medium",
-      composerEffortTouched: false,
-    });
-    renderWithStore(<Chat />);
-
-    await waitFor(() => expect(useStore.getState().composerEffort).toBe("medium"));
-    const trigger = screen.getByRole("button", { name: /^Thinking depth:/i });
-    expect(trigger).toHaveTextContent("Medium");
-    fireEvent.click(trigger);
-
-    const menu = await screen.findByRole("menu", { name: /Thinking depth/i });
-    expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(4);
-    expect(within(menu).getByRole("menuitemradio", { name: /^Medium/i })).toHaveAttribute("aria-checked", "true");
   });
 
   it("Settings -> AI Model does not render a Thinking depth control", async () => {

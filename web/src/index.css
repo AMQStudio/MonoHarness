@@ -198,68 +198,9 @@
   .mono-skeleton { animation: none; }
 }
 
-/* Thinking dots & gradient text sweep (works in both light & dark themes). */
-@keyframes mono-dot-pulse {
-  0%, 100% { transform: scale(0.92); opacity: 0.42; }
-  50% { transform: scale(1.38); opacity: 1; }
-}
-.mono-dot-pulse {
-  animation: mono-dot-pulse 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-@keyframes mono-orbit-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-.mono-orbit-spin {
-  animation: mono-orbit-spin 2.2s linear infinite;
-}
-@keyframes mono-continuum-breathe {
-  0%, 100% { transform: scale(0.95); opacity: 0.82; }
-  50% { transform: scale(1.04); opacity: 1; }
-}
-.mono-continuum-breathe {
-  animation: mono-continuum-breathe 2.4s ease-in-out infinite;
-  will-change: transform, opacity;
-}
-@keyframes mono-continuum-flow {
-  from { stroke-dashoffset: 490; }
-  to { stroke-dashoffset: 0; }
-}
-.mono-continuum-flow {
-  animation: mono-continuum-flow 2.4s linear infinite;
-}
-@keyframes mono-thinking-sweep {
-  0% { background-position: 100% 50%; }
-  100% { background-position: 0% 50%; }
-}
-.mono-thinking-shimmer {
-  background-image: linear-gradient(
-    90deg,
-    var(--muted-fg) 0%,
-    var(--muted-fg) 38%,
-    var(--fg) 50%,
-    var(--muted-fg) 62%,
-    var(--muted-fg) 100%
-  );
-  background-size: 300% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: mono-thinking-sweep 2.2s linear infinite;
-}
 @keyframes mono-caret-blink {
   0%, 45% { opacity: 0.85; }
   55%, 100% { opacity: 0.15; }
-}
-.mono-streaming-caret {
-  display: inline-block;
-  width: 2px;
-  height: 1.05em;
-  margin-left: 3px;
-  vertical-align: -0.15em;
-  border-radius: 999px;
-  background: currentColor;
-  animation: mono-caret-blink 1s ease-in-out infinite;
 }
 @keyframes mono-stream-fade {
   from { opacity: 0.55; }
@@ -283,17 +224,10 @@
   animation: mono-stream-fade 140ms ease-out;
 }
 @media (prefers-reduced-motion: reduce) {
-  .mono-dot-pulse, .mono-orbit-spin, .mono-continuum-breathe, .mono-continuum-flow { animation: none; }
   .aui-md[data-status="running"]::after,
   .aui-md[data-status="running"] *::after,
-  .aui-md[data-status="running"] > :last-child,
-  .mono-streaming-caret {
+  .aui-md[data-status="running"] > :last-child {
     animation: none;
-  }
-  .mono-thinking-shimmer {
-    animation: none;
-    background-image: none;
-    color: var(--fg);
   }
 }
 
@@ -301,7 +235,7 @@
 @keyframes mono-pop-in { from { opacity: 0; transform: translateY(4px); } }
 .mono-pop-in { animation: mono-pop-in 140ms ease-out; }
 @keyframes mono-slide-in { from { opacity: 0; transform: translateX(16px); } }
-/* A chat that is working: the only loop in the list. */
+/* Something is working: a chat in the list, or the open turn. */
 @keyframes mono-working { 50% { opacity: .35; transform: scaleX(.6); } }
 .mono-working { animation: mono-working 1.8s ease-in-out infinite; }
 .mono-slide-in { animation: mono-slide-in 140ms ease-out; }

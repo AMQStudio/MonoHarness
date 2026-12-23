@@ -1331,6 +1331,7 @@ async fn approval_resolve_routes_to_origin_soul_and_collision_refused() {
             resolver: ActorId::new("per_owner"),
             resolved_at_ms: resolved_at,
             out_of_band_channel: true,
+            reason: None,
             signature: Some(sig),
         }
     };

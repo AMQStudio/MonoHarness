@@ -10,8 +10,6 @@ import { applyTheme, useStore } from "./store";
 // Heavy overlays are code-split so the initial entry chunk stays lean.
 const ScopedSettings = lazy(() => import("./kit/ScopedSettings").then((m) => ({ default: m.ScopedSettings })));
 const PluginsDirectoryPage = lazy(() => import("./kit/PluginsDirectoryPage").then((m) => ({ default: m.PluginsDirectoryPage })));
-const ApprovalsDrawer = lazy(() => import("./kit/Drawers").then((m) => ({ default: m.ApprovalsDrawer })));
-const DelegationsDrawer = lazy(() => import("./kit/Drawers").then((m) => ({ default: m.DelegationsDrawer })));
 const ConnectModel = lazy(() => import("./kit/ConnectModel").then((m) => ({ default: m.ConnectModel })));
 const QuickSearch = lazy(() => import("./kit/QuickSearch").then((m) => ({ default: m.QuickSearch })));
 
@@ -115,7 +113,7 @@ export default function App({
         <button
           type="button"
           className="sr-only focus-visible:not-sr-only focus-visible:absolute focus-visible:top-2 focus-visible:left-2 focus-visible:z-50 focus-visible:rounded-md focus-visible:bg-accent focus-visible:px-3 focus-visible:py-2 focus-visible:text-sm focus-visible:font-medium focus-visible:text-accentfg"
-          onClick={() => document.querySelector<HTMLElement>("main textarea")?.focus()}
+          onClick={() => document.getElementById("message")?.focus()}
         >
           {t.skipToMessage}
         </button>
@@ -125,13 +123,11 @@ export default function App({
       <Suspense fallback={null}>
         <ScopedSettings visibleTabs={visibleSettingsTabs} headerSlot={settingsHeaderSlot} deploymentMode={deploymentMode} />
         <PluginsDirectoryPage deploymentMode={deploymentMode} />
-        <ApprovalsDrawer />
-        <DelegationsDrawer />
         <QuickSearch />
       </Suspense>
       {connectModelOpen ? (
         <Suspense fallback={null}>
-          <ConnectDialog onClose={() => setConnectModelOpen(false)} />
+          <ConnectDialog provider={typeof connectModelOpen === "string" ? connectModelOpen : undefined} onClose={() => setConnectModelOpen(false)} />
         </Suspense>
       ) : null}
       <Toasts />

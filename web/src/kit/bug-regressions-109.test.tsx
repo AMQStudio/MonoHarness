@@ -1,15 +1,13 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { UiMessage } from "../api/types";
 import {
   appendReasoningChunk,
   displaySessionTitle,
-  effortOptionsForModel,
   formatBytes,
   sortSessionsRecentFirst,
 } from "../lib/utils";
 import { useStore } from "../store";
-import { asstMsg, completedTurn, ev, frames, part } from "../test-utils/turnFrames";
+import { asstMsg, completedTurn, ev, frames } from "../test-utils/turnFrames";
 import { Chat } from "./ChatCanvas";
 import { Sidebar } from "./Sidebar";
 import { PluginsDirectoryPage } from "./PluginsDirectoryPage";
@@ -19,26 +17,11 @@ import { UniversalFilePreview } from "./UniversalFilePreview";
 import { evaluateFormulaExpression } from "./viewers/SpreadsheetViewer";
 import { RuntimeHub } from "./settings/RuntimeHub";
 import { defaultApiClient } from "./client";
-import { renderWithStore, phoneMatchMedia } from "../test-utils/render";
+import { renderWithStore } from "../test-utils/render";
 import { mockApi } from "../test-utils/mockApi";
 
 const ORIGINAL_SEND_MESSAGE = useStore.getState().sendMessage;
 
-function renderManagedError(msg: Partial<UiMessage> & Pick<UiMessage, "error">, deploymentMode: "managed" | "local" = "managed") {
-  useStore.setState({
-    deploymentMode,
-    messages: [
-      { id: "u1", role: "user", text: "Run task" },
-      {
-        id: "a1",
-        role: "assistant",
-        text: "",
-        ...msg,
-      },
-    ],
-  });
-  return renderWithStore(<Chat />);
-}
 
 beforeEach(() => {
   localStorage.clear();
@@ -119,7 +102,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(screen.queryByTestId("chat-loading-skeleton")).toBeNull();
       expect(screen.getByText("Build a clean summary report")).toBeInTheDocument();
       // One status line from real activity: before any token it says the provider is awaited, with the elapsed time.
-      expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/Waiting for the provider…\s*·\s*5s/);
+      expect(screen.getByTestId("turn-status")).toHaveTextContent(/^Thinking\s*5s$/);
     });
 
     it("never shows chat-loading-skeleton when streaming or messages exist even if loadingSessionPlace matches activePlace, and selectSession clears loadingSessionPlace on error", async () => {
@@ -137,82 +120,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       useStore.setState({ isStreaming: false, activePlace: "web:recent", messages: [] });
       await useStore.getState().selectSession("web:old", "soul");
       expect(useStore.getState().loadingSessionPlace).toBeNull();
-    });
-
-    it("a stalled turn (no event for 45s) shows the still-working variant with its timer", () => {
-      const now = Date.now();
-      useStore.setState({
-        isStreaming: true,
-        messages: [
-          { id: "u1", role: "user", text: "Slow one" },
-          asstMsg("a1", [part("reasoning:1", "running", { kind: "reasoning", text: "plan", t0: now - 70_000 })], {
-            status: "running",
-            activity: { kind: "model", label_key: "activity.thinking", since_ms: now - 80_000, last_event_ms: now - 60_000 },
-            extra: { started_at: new Date(now - 80_000).toISOString() },
-          }),
-        ],
-      });
-      renderWithStore(<Chat />);
-      expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/Still working, waiting for the model/);
-    });
-
-    it("ALL-IS-PLUGIN: localized en/id activity labels render as plain text in the status line and completed label in expanded Thought", async () => {
-      const now = Date.now();
-      useStore.setState({
-        resolvedLocale: "en",
-        localeSetting: "en",
-        isStreaming: true,
-        plugins: [
-          {
-            id: "mono-acme-oracle",
-            name: "Acme Oracle",
-            status: "running",
-            enabled: true,
-            capabilities: ["oracle.query"],
-            capability_meta: {
-              "oracle.query": {
-                activity_label_i18n: { en: "Querying Oracle…", id: "Memeriksa Oracle…" },
-                completed_label_i18n: { en: "Queried Oracle", id: "Selesai memeriksa Oracle" },
-              },
-            },
-          },
-        ],
-        messages: [
-          { id: "u1", role: "user", text: "Ask oracle" },
-          asstMsg("a1", [ev.speech("s1", "Checking oracle records.", "opening"), ev.tool("tc-ora", "oracle.query", "running", { plugin_id: "mono-acme-oracle" })], {
-            status: "running",
-            activity: { kind: "tool", label_key: "activity.tool", tool_name: "oracle.query", since_ms: now - 3200, last_event_ms: now },
-          }),
-        ],
-      });
-
-      renderWithStore(<Chat />);
-      const line = screen.getByTestId("ordered-turn-status");
-      expect(line).toHaveTextContent(/Querying Oracle…/);
-      expect(within(line).getByTestId("continuum-loader")).toBeInTheDocument();
-      expect(line.querySelector("svg[data-plugin-icon]")).toBeNull();
-
-      await act(async () => {
-        useStore.setState({ resolvedLocale: "id", localeSetting: "id" });
-      });
-      expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/Memeriksa Oracle…/);
-
-      await act(async () => {
-        useStore.setState({
-          isStreaming: false,
-          messages: [
-            { id: "u1", role: "user", text: "Ask oracle" },
-            asstMsg("a1", [
-              ev.reasoning(1, "Need the oracle.", 4000),
-              ev.speech("s1", "Checking oracle records.", "opening"),
-              ev.tool("tc-ora", "oracle.query", "completed", { plugin_id: "mono-acme-oracle", result: "42" }),
-              ev.speech("s2", "Oracle answered 42."),
-            ]),
-          ],
-        });
-      });
-      expect(screen.queryByTestId("ordered-turn-status")).toBeNull();
-      expect(screen.getByTestId("reasoning-block")).toHaveTextContent(/Berpikir selama 4 dtk/);
     });
 
     it("task parts flow into store state and render pinned while active, not on the turn surface", async () => {
@@ -276,7 +183,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       });
 
       renderWithStore(<Chat />);
-      expect(screen.getByTestId("ordered-turn-status")).toHaveTextContent(/Waiting for your answer/i);
+      expect(screen.getByTestId("turn-status")).toHaveTextContent(/Waiting for your answer/i);
       const qCard = screen.getByTestId("turn-question-card");
       expect(qCard).toHaveTextContent("Which export format?");
       expect(qCard).toHaveTextContent("Formatted document");
@@ -298,92 +205,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         });
       });
       expect(await screen.findByText(/Answered: PDF/i)).toBeInTheDocument();
-    });
-  });
-
-  describe("Appendix C #3: Inline error card diagnosability", () => {
-    it("renders distinct managed friendly messages for provider_timeout, rate_limited, and model_not_found", () => {
-      const cases: Array<{ code: string; rawError: string; expected: RegExp }> = [
-        {
-          code: "provider_timeout",
-          rawError: "upstream idle read timeout",
-          expected: /took too long to respond/i,
-        },
-        {
-          code: "rate_limited",
-          rawError: "429 too many requests",
-          expected: /temporarily busy/i,
-        },
-        {
-          code: "model_not_found",
-          rawError: "model missing at upstream",
-          expected: /currently unavailable/i,
-        },
-      ];
-
-      for (const item of cases) {
-        const { unmount } = renderManagedError({
-          error: item.rawError,
-          error_code: item.code,
-          error_detail: "raw trace payload",
-        }, "managed");
-
-        const alert = screen.getByTestId("chat-inline-error");
-        expect(alert).toHaveTextContent(item.expected);
-        expect(within(alert).queryByText(/Technical details/i)).toBeNull();
-        expect(within(alert).getByRole("button", { name: /Switch Model/i })).toBeInTheDocument();
-        unmount();
-      }
-    });
-
-    it("exposes technicalDetails (error_code, error_detail) in standalone local mode", () => {
-      renderManagedError({
-        error: "Upstream provider rejected request",
-        error_code: "provider_timeout",
-        error_upstream_status: 504,
-        error_detail: "gateway_idle_504_detail",
-      }, "local");
-
-      const alert = screen.getByTestId("chat-inline-error");
-      expect(alert).toHaveTextContent("Upstream provider rejected request");
-      expect(within(alert).getByText("Technical details")).toBeInTheDocument();
-      expect(within(alert).getByText(/code: provider_timeout/i)).toBeInTheDocument();
-      expect(within(alert).getByText(/upstream_status: 504/i)).toBeInTheDocument();
-      expect(within(alert).getByText(/gateway_idle_504_detail/i)).toBeInTheDocument();
-    });
-
-    it("renders chat-inline-error with Retry action and diagnosable budget/policy/provider reasons in managed mode (including auxiliary delivery notice)", () => {
-      const { unmount } = renderManagedError({
-        error: "The assistant withheld its reply.",
-        error_code: "reply_withheld",
-      }, "managed");
-
-      const alert = screen.getByTestId("chat-inline-error");
-      expect(alert).toHaveAttribute("data-notice-kind", "turn-error");
-      expect(alert).toHaveTextContent(/withheld its reply/i);
-      expect(alert).toHaveTextContent(/budget|policy|provider|gate/i);
-      expect(within(alert).getByRole("button", { name: /Retry/i })).toBeInTheDocument();
-      unmount();
-
-      const budgetRender = renderManagedError({
-        error: "context_door_blocked",
-        error_code: "daily_token_budget_exhausted",
-        error_detail: "daily_token_budget limit reached",
-      }, "managed");
-      expect(screen.getByTestId("chat-inline-error")).toHaveTextContent(/Daily token budget limit reached/i);
-      budgetRender.unmount();
-
-      const auxRender = renderManagedError({
-        text: "Here is the partial summary we already generated.",
-        error: "delivery_refused",
-        error_code: "delivery_refused",
-        error_detail: "cedar policy gate triggered",
-      }, "managed");
-      const auxAlert = screen.getByTestId("chat-inline-error");
-      expect(auxAlert).toHaveAttribute("data-notice-kind", "auxiliary-warning");
-      expect(auxAlert).toHaveTextContent("Delivery notice");
-      expect(auxAlert).toHaveTextContent(/safety\/policy gate/i);
-      auxRender.unmount();
     });
   });
 
@@ -441,53 +262,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
   });
 
   describe("Appendix C #35-#41 & Appendix D #96-#100: Patched kit invariants", () => {
-    it("ApprovalModeSelect renders role='menu' with 3 menuitemradio options each having label + non-empty description", async () => {
-      renderWithStore(<Chat />);
-      fireEvent.click(screen.getByRole("button", { name: /Approval mode/i }));
-
-      const menu = await screen.findByRole("menu", { name: /Approval mode/i });
-      const items = within(menu).getAllByRole("menuitemradio");
-      expect(items).toHaveLength(3);
-
-      const expectedOptions = [
-        { label: "Request", desc: "Asks before risky actions" },
-        { label: "Auto", desc: "Safe actions run automatically" },
-        { label: "YOLO", desc: "Runs immediately without asking" },
-      ];
-      items.forEach((item, idx) => {
-        expect(item).toHaveTextContent(expectedOptions[idx].label);
-        expect(item).toHaveTextContent(expectedOptions[idx].desc);
-      });
-    });
-
-    it("EffortSelect renders role='menu' dynamically filtered by effortOptionsForModel with non-empty descriptions", async () => {
-      expect(effortOptionsForModel({ supports_reasoning: false }, "medium")).toEqual([]);
-      expect(
-        effortOptionsForModel(
-          { supports_reasoning: true, efforts: ["low", "extra_high"] },
-          "low",
-        ),
-      ).toEqual(["low", "xhigh"]);
-
-      renderWithStore(<Chat />);
-      fireEvent.click(screen.getByRole("button", { name: /Thinking depth/i }));
-
-      const menu = await screen.findByRole("menu", { name: /Thinking depth/i });
-      const items = within(menu).getAllByRole("menuitemradio");
-      expect(items).toHaveLength(3);
-
-      const expectedEfforts = [
-        { label: "Low", desc: "Quick, concise reasoning" },
-        { label: "Medium", desc: "Balanced depth and speed" },
-        { label: "High", desc: "Deep analysis for harder problems" },
-      ];
-      items.forEach((item, idx) => {
-        expect(item).toHaveTextContent(expectedEfforts[idx].label);
-        expect(item).toHaveTextContent(expectedEfforts[idx].desc);
-      });
-      expect(within(menu).queryByText(/Maximum reasoning budget/i)).toBeNull();
-    });
-
     it("displaySessionTitle hides raw internal place IDs (web:soul, cli:terminal, tui:main) and preserves topic titles", () => {
       expect(displaySessionTitle({ place: "web:soul", title: "web:soul" }, "New chat")).toBe("New chat");
       expect(displaySessionTitle({ place: "cli:terminal", title: "cli:terminal" }, "New chat")).toBe("New chat");
@@ -520,32 +294,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
   });
 
   describe("Wave 2 (Post-Hunter Critical Fixes & Owner UX Refinements)", () => {
-    it("1. renders single bottom composer-approval-bar (and no top global-approval-banner) for active chat and resolves Approve/Deny", async () => {
-      const resolveSpy = vi.spyOn(defaultApiClient, "resolveApproval").mockResolvedValue();
-      useStore.setState({
-        approvals: [
-          {
-            id: "ap-cur-1",
-            soul_id: "soul",
-            soul_name: "Mono",
-            places: ["web:recent"],
-            action: "system.schedule_manage",
-            human_prompt: "Create reminder Evaluasi Mono?",
-            request: { kind: "write", label: "Manage Schedule", arguments: { action: "create", prompt: "Check status" } },
-            status: "pending",
-          },
-        ],
-      });
-
-      renderWithStore(<Chat />);
-      expect(screen.queryByTestId("global-approval-banner")).toBeNull();
-      const bar = await screen.findByTestId("composer-approval-bar");
-      expect(bar).toHaveTextContent("Create reminder Evaluasi Mono?");
-
-      fireEvent.click(within(bar).getByRole("button", { name: /Approve/i }));
-      await waitFor(() => expect(resolveSpy).toHaveBeenCalledWith("ap-cur-1", "approved"));
-    });
-
     it("2. renders solid bell for promise alerts, outline bell for scheduled chats, dot only for normal replies, and opens Schedules menu", async () => {
       mockApi({
         getPromises: [
@@ -681,7 +429,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
   });
 
   describe("Wave 2 #40 & #41: Attachment tiles, Share modal, and clean icon feedback toolbar", () => {
-    it("renders composer pending attachments as crisp square tiles for images and files with remove/retry controls", () => {
+    it("renders composer pending attachments as one tile per file with remove/retry controls", () => {
       const imgFile = new File(["img"], "preview.png", { type: "image/png" });
       const pdfFile = new File(["%PDF"], "spec.pdf", { type: "application/pdf" });
       useStore.setState({
@@ -695,9 +443,8 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       const container = screen.getByTestId("pending-attachments");
       const tiles = within(container).getAllByTestId("pending-attachment-tile");
       expect(tiles).toHaveLength(2);
-      expect(tiles[0].className).toContain("w-24");
-      expect(tiles[0].className).toContain("h-24");
-      expect(within(tiles[0]).getByRole("img", { name: "preview.png" })).toHaveAttribute("src", "blob:preview-1");
+      expect(tiles[0].querySelector("img")).toHaveAttribute("src", "blob:preview-1");
+      expect(tiles[0]).toHaveTextContent("preview.png");
       expect(within(tiles[0]).getByRole("button", { name: "Remove attachment: preview.png" })).toBeInTheDocument();
 
       expect(tiles[1]).toHaveTextContent("spec.pdf");
@@ -750,15 +497,14 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       });
 
       const standalone = renderWithStore(<Chat />);
-      expect(within(screen.getByTestId("user-message-actions")).queryByRole("button", { name: /share/i })).toBeNull();
-      expect(screen.queryByTestId("message-share-btn")).toBeNull();
+      fireEvent.click(within(screen.getAllByTestId("message-toolbar")[1]).getByRole("button", { name: "More actions" }));
+      expect(await screen.findByRole("menuitem", { name: "Fork from here" })).toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: /share/i })).toBeNull();
       standalone.unmount();
 
       renderWithStore(<Chat onShare={onShare} />);
-      expect(within(screen.getByTestId("user-message-actions")).getByTestId("user-share-btn")).toBeInTheDocument();
-
-      const shareBtn = screen.getByTestId("message-share-btn");
-      fireEvent.click(shareBtn);
+      fireEvent.click(within(screen.getAllByTestId("message-toolbar")[1]).getByRole("button", { name: "More actions" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Share up to here" }));
 
       const modal = await screen.findByTestId("share-chat-modal");
       expect(within(modal).getByTestId("share-privacy-caption")).toHaveTextContent(
@@ -803,22 +549,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       );
     });
 
-    it("renders icon-only Helpful / Not helpful buttons on assistant message toolbar without noisy A/B text", () => {
-      useStore.setState({
-        messages: [
-          { id: "u1", role: "user", text: "Summarize" },
-          { id: "a1", role: "assistant", text: "Done.", pending: false },
-        ],
-      });
-
-      renderWithStore(<Chat />);
-      const up = screen.getByTestId("feedback-a");
-      const down = screen.getByTestId("feedback-b");
-      expect(up).toHaveAttribute("aria-label", "Helpful");
-      expect(down).toHaveAttribute("aria-label", "Not helpful");
-      expect(up.textContent?.trim()).toBe("");
-      expect(down.textContent?.trim()).toBe("");
-    });
   });
 
   describe("Tahap 2 #43 & #44: Full-page Settings, Plugins|Skills directory, Space filters, Chat|Work, Pinned chats, Starter prompts, and Touch attach", () => {
@@ -1116,10 +846,10 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       await waitFor(() => expect(useStore.getState().composerEffort).toBe("max"));
 
       renderWithStore(<Chat />);
-      fireEvent.click(screen.getByRole("button", { name: /Thinking depth/i }));
-      const menu = await screen.findByRole("menu", { name: /Thinking depth/i });
-      expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(7);
-      expect(within(menu).getByRole("menuitemradio", { name: /^Max/i })).toHaveAttribute("aria-checked", "true");
+      fireEvent.click(screen.getByRole("button", { name: "Model: o3, Max" }));
+      const levels = within(await screen.findByTestId("model-popover")).getAllByRole("radio");
+      expect(levels).toHaveLength(7);
+      expect(levels[6]).toHaveAttribute("aria-checked", "true");
     });
 
     it("BUG-04: surfaces visible error toast when plugin enable/install fails with 500", async () => {
@@ -1285,8 +1015,8 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(createSpy).toHaveBeenCalledTimes(1);
 
       renderWithStore(<Chat />);
-      const alert = await screen.findByTestId("chat-inline-error");
-      fireEvent.click(within(alert).getByRole("button", { name: /^Retry$/i }));
+      const alert = await screen.findByTestId("turn-failure");
+      fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
       await waitFor(() => expect(streamSpy).toHaveBeenCalledTimes(2));
       expect(streamSpy.mock.calls[1][1].attachments).toEqual(["att:web:brief"]);
     });
@@ -1480,12 +1210,17 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       });
       secondSidebar.unmount();
 
-      // Desktop chat: user & assistant toolbars have inline Share + Fork
+      // Desktop chat: user & assistant toolbars have Share and Fork in one menu
       const desktopChat = renderWithStore(<Chat onShare={shareHandler} />);
-      fireEvent.click(screen.getByTestId("user-share-btn"));
+      const choose = async (message: number, action: string) => {
+        fireEvent.click(within(screen.getAllByTestId("message-toolbar")[message]).getByRole("button", { name: "More actions" }));
+        fireEvent.click(await screen.findByRole("menuitem", { name: action }));
+      };
+      await choose(0, "Share up to here");
       expect(useStore.getState().shareTarget).toEqual({ messageId: "m-u1" });
-      useStore.setState({ shareTarget: null });
-      fireEvent.click(screen.getByTestId("message-fork-btn"));
+      act(() => useStore.setState({ shareTarget: null }));
+      await waitFor(() => expect(screen.queryByTestId("share-chat-modal")).toBeNull());
+      await choose(1, "Fork from here");
       await waitFor(() =>
         expect(forkSpy).toHaveBeenCalledWith("web:soul-1", { up_to_message_id: "m-a1", soul_id: "soul" }),
       );
@@ -1498,7 +1233,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           ],
         });
       });
-      fireEvent.click(await screen.findByTestId("user-fork-btn"));
+      await choose(0, "Fork from here");
       await waitFor(() =>
         expect(forkSpy).toHaveBeenCalledWith("web:soul-1", { up_to_message_id: "m-u1", soul_id: "soul" }),
       );
@@ -1512,23 +1247,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         });
       });
       desktopChat.unmount();
-
-      // Phones: secondary actions collapse into overflow menus
-      const origMatchMedia = window.matchMedia;
-      window.matchMedia = phoneMatchMedia;
-      try {
-        renderWithStore(<Chat onShare={shareHandler} />);
-        expect(screen.queryByTestId("user-fork-btn")).toBeNull();
-        expect(screen.queryByTestId("message-fork-btn")).toBeNull();
-        fireEvent.click(screen.getByTestId("user-toolbar-overflow"));
-        expect(screen.getByTestId("user-toolbar-overflow-menu")).toBeInTheDocument();
-        expect(screen.getByTestId("user-fork-btn")).toBeInTheDocument();
-        fireEvent.click(screen.getByTestId("message-toolbar-overflow"));
-        expect(screen.getByTestId("message-toolbar-overflow-menu")).toBeInTheDocument();
-        expect(screen.getByTestId("message-fork-btn")).toBeInTheDocument();
-      } finally {
-        window.matchMedia = origMatchMedia;
-      }
     });
 
     function setupBootstrapEventHarness(
@@ -1541,7 +1259,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         listSouls: [{ id: "soul", name: "Mono", instructions: "", is_default: true }],
         listSessions: sessions,
         listApprovals: [],
-        listDelegations: [],
         listJobs: [],
         listProviders: [],
         listModels: [],

@@ -437,6 +437,7 @@ fn security_sensitive_concierge_mutations_always_hold_as_pending_approval_and_un
             resolved_at_ms: now,
             signature: Some(sig),
             out_of_band_channel: true,
+            reason: None,
         })
         .expect("out-of-band approval resolve must succeed");
 

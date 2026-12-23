@@ -63,15 +63,6 @@ fn enrich_web_plugin_entry(s: &AppState, obj: &mut serde_json::Map<String, Value
     {
         obj.insert("config_schema".to_owned(), json!(visual.config_schema));
     }
-    if !visual.capability_meta.is_empty()
-        || !obj.contains_key("capability_meta")
-        || obj
-            .get("capability_meta")
-            .and_then(Value::as_object)
-            .is_some_and(serde_json::Map::is_empty)
-    {
-        obj.insert("capability_meta".to_owned(), json!(visual.capability_meta));
-    }
     let managed = s.owner.is_plugin_managed(&id);
     obj.entry("managed".to_owned())
         .or_insert(Value::Bool(managed));

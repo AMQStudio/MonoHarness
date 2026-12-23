@@ -201,6 +201,36 @@
   `turn_cancel_soul`/`cancel_turn_for_soul` take an optional place, and
   `TurnRegistry::cancel_reasoning_for_soul` is now `cancel_reasoning_for`.
 
+### The turn and the composer (`ui-turn`, `ui-composer`)
+
+- A working turn has one quiet status line that names what happens now. Finished steps fold into one
+  line ("Read 3 items, ran 2 commands · 1 didn't work"); a click shows each step, the exact command
+  and its raw output. The plan sits at the composer while the turn works and in the turn afterwards.
+- A request to approve is joined to the composer and shows the exact command, never cut, and every
+  other argument. Enter alone never allows. Typing an answer denies the request and gives the text
+  to the assistant as the reason. The approvals and handoffs drawers are gone.
+- A failure names its cause and the next step (update the key, change the model, continue). Stopping
+  is not an error: the turn says whether something was changed and offers to continue.
+- Messages written while the assistant works are queued per chat and sent one by one after an
+  answer; "Send now" stops the turn first. Unsent text is kept per chat, also after a reload.
+- One popover for the model, grouped by account, with only the thinking levels the model declares.
+  The permission button says what the server does in each mode.
+- Capability manifests can name the `subject` argument and their step sentences per language
+  (`activity.<locale> = { running, done }`).
+- An action refused by a rule before it started is now a step of its turn, marked as blocked.
+- Fixed: a wrong key sent the message twice, and the history kept both.
+- Fixed: without a time limit, a model call later in a turn (after a background job, for example)
+  panicked and was retried.
+- Fixed: a request showed in the wrong chat, or nowhere, when the action's target was not a chat.
+  `GET /api/approvals` now returns the asking `chat`. The internal place `cap:…` is no longer listed
+  as a chat.
+- **Breaking:** `POST /api/approvals/{id}/resolve` from the web client sends `{ approved, reason? }`;
+  `approval/resolve` (Waist-2) takes an optional `reason`.
+- **Breaking:** `/api/plugins` no longer returns `capability_meta`, and tool parts carry `action`
+  (`kind`, `label`, `subject`, `activity`) instead of `label_i18n` and `completed_label_i18n`.
+- **Breaking:** `@monoharness/kit` no longer exports `ApprovalsDrawer`, `SourcePills`,
+  `ContinuumLoader`, `sourceDomains`, `useElapsedSeconds` and the entry `./kit/Drawers`.
+
 ### Provider presets, discovery & output limits (`provider-presets-and-discovery`, `model-call-guardrails`)
 
 - **Settings → AI Providers** now renders each provider as a collapsible folder with a provider

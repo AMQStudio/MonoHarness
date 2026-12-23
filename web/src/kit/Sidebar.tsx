@@ -4,6 +4,7 @@ import type { PluginContribution, Session } from "../api/types";
 import { groupChats } from "../lib/chatGroups";
 import { PHONE, useMedia } from "../lib/useMedia";
 import { cn, modHintCombo, modShiftHintCombo } from "../lib/utils";
+import { chatsOf } from "../lib/requests";
 import { useStore } from "../store";
 import { AssistantForm } from "./AssistantForm";
 import { BotAvatar } from "./BotAvatar";
@@ -168,7 +169,7 @@ function ChatList({ filter, canShare }: { filter: string | null; canShare: boole
   const [onRenamed] = useState(() => () => toggleRef.current.stopRenaming());
 
   const groups = useMemo(() => {
-    const asked = new Set(approvals.filter((a) => a.status === "pending").flatMap((a) => a.places ?? []));
+    const asked = new Set(approvals.flatMap(chatsOf));
     const shown: Record<string, Session[]> = filter ? { [filter]: sessionsBySoul[filter] ?? [] } : sessionsBySoul;
     return groupChats(shown, { waiting: (c) => Boolean(waitingPlaces[c.place]) || asked.has(c.place), pinned: pinnedPlaces });
   }, [sessionsBySoul, waitingPlaces, approvals, pinnedPlaces, filter]);

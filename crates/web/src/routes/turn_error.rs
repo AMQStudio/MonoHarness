@@ -108,7 +108,15 @@ pub(super) fn classify_turn_error(detail: &str) -> TurnError {
     let lower = detail.to_ascii_lowercase();
     let status = upstream_status_of(detail);
     let has = |needle: &str| lower.contains(needle);
-    if has("rate_limit") || has("rate limit") || has("429") || has("too many requests") {
+    // Checked first: some providers answer an empty balance with the status of a rate limit.
+    if status == Some(402) || has("insufficient_quota") || has("insufficient balance") {
+        TurnError::new(
+            "provider_no_credit",
+            "The AI provider account has no credit left.",
+            detail,
+            status.or(Some(402)),
+        )
+    } else if has("rate_limit") || has("rate limit") || has("429") || has("too many requests") {
         TurnError::new(
             "rate_limited",
             "The AI provider rate-limited the request. Wait a moment and try again.",

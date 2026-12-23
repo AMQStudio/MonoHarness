@@ -18,8 +18,8 @@ function question(page: Page, id: string) {
 }
 
 async function waitTurnSettled(page: Page) {
-  await expect(page.getByTestId("ordered-turn-parts").first()).toBeVisible();
-  await expect(page.getByTestId("ordered-turn-status")).toHaveCount(0, { timeout: 10_000 });
+  await expect(page.getByTestId("turn").first()).toBeVisible();
+  await expect(page.getByTestId("turn-status")).toHaveCount(0, { timeout: 10_000 });
 }
 
 test.describe("chat turn tapes", () => {
@@ -37,19 +37,19 @@ test.describe("chat turn tapes", () => {
     await expect(first, "T30: first Ask card must show its answer live").toContainText("Answered");
     const second = question(page, "ix-2");
     await expect(second, "T30: second Ask card must appear live without reload").toBeVisible();
-    await expect(page.getByTestId("turn-tool-group"), "One tool segment between questions").toHaveCount(1);
+    await expect(page.getByTestId("turn-steps"), "the thought, then one group of steps between the questions").toHaveCount(2);
     // Pinned task card: docked above the composer while the turn is active, not inline.
-    await expect(page.getByTestId("pinned-task-list"), "tasks pinned above the composer while active").toBeVisible();
-    await expect(page.getByTestId("chat-thread").getByTestId("turn-task-list")).toHaveCount(0);
-    await expect(page.getByTestId("turn-tool-activity").filter({ hasText: /Asked for input/ }), "U5: no tool row for the Ask card").toHaveCount(0);
+    await expect(page.getByTestId("composer-plan"), "tasks pinned above the composer while active").toBeVisible();
+    await expect(page.getByTestId("chat-thread").getByTestId("turn-plan")).toHaveCount(0);
+    await expect(page.getByTestId("turn-step").filter({ hasText: /Asked for input/ }), "U5: no tool row for the Ask card").toHaveCount(0);
     await expectScreenshot(page, "two-questions-live-pinned");
 
     await second.locator("textarea, input[type=text]").first().fill(questionAnswers(tape, "ix-2")[0] ?? "notes");
     await second.getByRole("button", { name: "Submit" }).click();
     await waitTurnSettled(page);
     await expect(second).toContainText("Answered");
-    await expect(page.getByTestId("pinned-task-list"), "pinned card returns to history when the turn ends").toHaveCount(0);
-    await expect(page.getByTestId("turn-task-list")).toHaveCount(1);
+    await expect(page.getByTestId("composer-plan"), "pinned card returns to history when the turn ends").toHaveCount(0);
+    await expect(page.getByTestId("turn-plan")).toHaveCount(1);
 
     await expectScreenshot(page, "two-questions");
     await checkA11y(page, testInfo);
@@ -81,14 +81,12 @@ test.describe("chat turn tapes", () => {
     await sendPrompt(page, tape.userText);
     await waitTurnSettled(page);
 
-    const group = page.getByTestId("turn-tool-group");
-    await expect(group, "One contiguous tool segment").toHaveCount(1);
+    await expect(page.getByTestId("turn-steps"), "the thought, then one group of steps after the opening words").toHaveCount(2);
+    const group = page.getByTestId("turn-steps").last();
     const header = group.locator("summary").first();
-    await expect(header, "T33: header must break statuses down").toContainText("5 ✓");
-    await expect(header, "T33: header must break statuses down").toContainText("1 ✕");
-    await expect(header).not.toContainText("6 ✕");
+    await expect(header, "T33: the summary counts what did not work, never the total").toContainText("1 didn’t work");
     await group.locator("summary").first().click();
-    await expect(group.getByTestId("turn-tool-activity")).toHaveCount(6);
+    await expect(group.getByTestId("turn-step"), "six actions and the background job").toHaveCount(7);
 
     // Opening the offscreen summary can scroll the thread before the screenshot.
     await page.getByTestId("chat-thread").evaluate((thread) => {
@@ -100,15 +98,14 @@ test.describe("chat turn tapes", () => {
     await expectLiveEqualsReload(page, backend);
   });
 
-  test("T34: waiting on a background job keeps logo + 'Waiting · elapsed' visible", async ({ page }, testInfo) => {
+  test("T34: waiting on a background job keeps the status line and its time visible", async ({ page }, testInfo) => {
     const tape = loadTape("background-wait-error");
     const backend = await openChat(page, tape);
     await sendPrompt(page, tape.userText);
 
-    const status = page.getByTestId("ordered-turn-status");
-    await expect(status, "T34: waiting indicator must appear when the turn parks").toContainText("Waiting");
-    await expect(status.locator("svg").first(), "T34: Mono logo in the waiting row").toBeVisible();
-    const elapsed = page.getByTestId("waiting-elapsed");
+    const status = page.getByTestId("turn-status");
+    await expect(status, "T34: waiting indicator must appear when the turn parks").toContainText("in the background");
+    const elapsed = page.getByTestId("turn-elapsed");
     const before = await elapsed.innerText();
     // Sample the whole wait: the indicator must never disappear.
     for (let i = 0; i < 6; i += 1) {
@@ -116,12 +113,11 @@ test.describe("chat turn tapes", () => {
       await page.waitForTimeout(400);
     }
     await expect.poll(() => elapsed.innerText(), { message: "T34: wait timer must tick" }).not.toBe(before);
-    await expect(page.getByTestId("background-job-card")).toHaveCount(1);
     await expectScreenshot(page, "background-waiting");
     await checkA11y(page, testInfo);
 
     backend.resume();
-    await expect(page.getByTestId("chat-inline-error")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("turn-failure")).toBeVisible({ timeout: 10_000 });
     await expect(status).toHaveCount(0);
   });
 
@@ -129,20 +125,18 @@ test.describe("chat turn tapes", () => {
     const tape = loadTape("background-wait-error");
     const backend = await openChat(page, tape);
     await sendPrompt(page, tape.userText);
-    await expect(page.getByTestId("waiting-elapsed")).toBeVisible();
+    await expect(page.getByTestId("turn-elapsed")).toBeVisible();
     backend.resume();
 
-    const card = page.getByTestId("chat-inline-error");
+    const card = page.getByTestId("turn-failure");
     await expect(card).toBeVisible({ timeout: 10_000 });
-    await expect(card.getByRole("button", { name: "Retry" })).toBeVisible();
+    await expect(card.getByRole("button", { name: /^(Continue|Try again)$/ }).first()).toBeVisible();
     await waitTurnSettled(page);
     // The error is already on screen as the inline card: no duplicate toast.
     await expect(page.getByTestId("toast")).toHaveCount(0);
 
     await expectScreenshot(page, "provider-error");
-    for (const summary of await page.locator("details:has([data-testid=background-job-card]) > summary").all()) {
-      await summary.click();
-    }
+    for (const steps of await page.getByTestId("turn-steps").all()) await steps.locator("summary").first().click();
     await checkA11y(page, testInfo);
     await expectLiveEqualsReload(page, backend);
   });
@@ -151,13 +145,12 @@ test.describe("chat turn tapes", () => {
     const tape = loadTape("background-wait-error");
     const backend = await openChat(page, tape);
     await sendPrompt(page, tape.userText);
-    await expect(page.getByTestId("waiting-elapsed")).toBeVisible();
+    await expect(page.getByTestId("turn-elapsed")).toBeVisible();
     backend.resume();
-    await expect(page.getByTestId("chat-inline-error")).toBeVisible({ timeout: 10_000 });
-    const tasks = page.getByTestId("turn-task-list");
+    await expect(page.getByTestId("turn-failure")).toBeVisible({ timeout: 10_000 });
+    const tasks = page.getByTestId("turn-plan");
     await expect(tasks).toBeVisible();
-    await expect(tasks, "U4: non-final tasks must read Stopped after a terminal error").not.toContainText(/In progress|Pending/);
-    await expect(tasks).toContainText("Stopped");
+    await expect(tasks, "U4: a plan step left open after a terminal error reads as not finished").toContainText("not finished");
   });
 
   test("HTML artifact delivery renders a card, live == reload", async ({ page }, testInfo) => {
@@ -169,15 +162,14 @@ test.describe("chat turn tapes", () => {
     const delivery = page.locator("[data-testid=media-artifact-card], [data-testid=media-inline-interactive], [data-testid=linked-artifact-card]");
     await expect(delivery.first()).toBeVisible();
     await expect(page.frameLocator("iframe[data-testid=inline-html-iframe]").locator("output")).toHaveText("1 + 2");
-    const groups = page.getByTestId("turn-tool-group");
+    const groups = page.getByTestId("turn-steps");
     await expect(groups, "Opening speech separates the two tool segments").toHaveCount(2);
-    await expect(groups.first().getByTestId("turn-tool-activity")).toHaveCount(1);
-    await expect(groups.last().getByTestId("turn-tool-activity")).toHaveCount(3);
-    await expect(page.locator("[data-testid=turn-tool-group][open]")).toHaveCount(0);
-    const changes = page.getByTestId("turn-changes-card");
-    await expect(changes, "one changes card listing the written file (mkdir/run are not changes)").toHaveCount(1);
-    await expect(changes.getByTestId("turn-changes-file")).toHaveText(["kalkulator.html"]);
-    await expect(changes.getByTestId("turn-changes-file")).toHaveAttribute("title", "audit6r3/skills/kalkulator.html");
+    await expect(groups.first().getByTestId("turn-step")).toHaveCount(2);
+    await expect(groups.last().getByTestId("turn-step")).toHaveCount(3);
+    await expect(page.locator("[data-testid=turn-steps][open]")).toHaveCount(0);
+    const changes = page.getByTestId("turn-changes");
+    await expect(changes, "one changes card listing the created folder and file, not the command").toHaveCount(1);
+    await expect(changes.getByRole("listitem")).toHaveText(["audit6r3/skills", "audit6r3/skills/kalkulator.html"]);
 
     await expectScreenshot(page, "html-artifact");
     await checkA11y(page, testInfo);
@@ -189,7 +181,7 @@ test.describe("chat turn tapes", () => {
     await openChat(page, tape);
     await sendPrompt(page, tape.userText);
     await waitTurnSettled(page);
-    const frame = page.getByTestId("ordered-turn-parts").locator("iframe");
+    const frame = page.getByTestId("turn").locator("iframe");
     await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
     await frame.contentFrame().getByRole("button", { name: "=" }).click();
     await expect(frame.contentFrame().locator("output")).toHaveText("3");
@@ -220,6 +212,6 @@ test.describe("composer", () => {
     const hidden = metrics.scrollbarWidth === "none" || metrics.webkitDisplay === "none" || metrics.overflowY === "hidden";
     expect(hidden, `T31: composer textarea shows the native scrollbar (${JSON.stringify(metrics)})`).toBe(true);
     await waitForLayoutSettled(page);
-    await expect(page.getByTestId("chat-composer-dropzone")).toHaveScreenshot("composer-multiline.png");
+    await expect(page.getByTestId("composer")).toHaveScreenshot("composer-multiline.png");
   });
 });

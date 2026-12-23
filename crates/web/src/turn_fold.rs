@@ -187,17 +187,27 @@ pub struct TurnMetrics {
     pub effort: Option<String>,
 }
 
-/// What an approval asks for, read from the held action itself.
+/// What a person reads about an action. The capability id is never part of it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ApprovalRequest {
+pub struct ActionText {
     /// Declared capability kind; absent when the plugin declares none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<monoharness_protocol::CapabilityKind>,
     pub label: String,
-    /// The one text argument of the action, such as the command that will run. Absent when the
-    /// action has none or several; `arguments` always has everything.
+    /// What the action works on, such as the command that will run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
+    /// Step sentences of the plugin, by language.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub activity: BTreeMap<String, monoharness_gateway::ActivityText>,
+}
+
+/// What an approval asks for, read from the held action itself. `arguments` always has
+/// everything that will run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalRequest {
+    #[serde(flatten)]
+    pub action: ActionText,
     pub arguments: Value,
 }
 
@@ -228,13 +238,9 @@ pub enum PartBody {
         #[serde(default, skip_serializing_if = "is_false")]
         is_error: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        plugin_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         approval_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        label_i18n: Option<BTreeMap<String, String>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        completed_label_i18n: Option<BTreeMap<String, String>>,
+        action: Option<Box<ActionText>>,
     },
     Tasks {
         tasks: Vec<WorkingTask>,
@@ -258,6 +264,9 @@ pub enum PartBody {
         decision: ApprovalDecision,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<Box<ApprovalRequest>>,
+        /// What the owner said when they did not allow it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     Artifact {
         artifact_id: String,

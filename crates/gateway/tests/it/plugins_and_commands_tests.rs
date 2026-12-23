@@ -1062,6 +1062,7 @@ account_id = "tg:user:123"
                 resolved_at_ms: Time::from_millis(5_001_000),
                 signature: Some(sig.clone()),
                 out_of_band_channel: true,
+                reason: None,
             },
         );
         ep_prompt
@@ -1088,6 +1089,7 @@ account_id = "tg:user:123"
                 resolved_at_ms: Time::from_millis(5_001_000),
                 signature: Some(sig),
                 out_of_band_channel: true,
+                reason: None,
             },
         );
         ep_prompt

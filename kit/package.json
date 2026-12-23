@@ -30,10 +30,6 @@
       "types": "./kit/PluginsDirectoryPage.tsx",
       "default": "./kit/PluginsDirectoryPage.tsx"
     },
-    "./kit/Drawers": {
-      "types": "./kit/Drawers.tsx",
-      "default": "./kit/Drawers.tsx"
-    },
     "./kit/ConnectModel": {
       "types": "./kit/ConnectModel.tsx",
       "default": "./kit/ConnectModel.tsx"

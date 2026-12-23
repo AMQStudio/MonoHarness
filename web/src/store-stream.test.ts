@@ -160,8 +160,10 @@ describe("token pacer", () => {
 describe("transient 401 retry", () => {
   it("retries once after a content-free 401 and succeeds", async () => {
     let calls = 0;
-    streamImpl = () => {
+    const bodies: unknown[] = [];
+    streamImpl = (_place, body) => {
       calls += 1;
+      bodies.push(body);
       return calls === 1
         ? eventsOf(completedTurn("turn-401", [ev.notice("HTTP 401 unauthorized", "upstream_error")], "failed", { code: "upstream_error", message: "HTTP 401 unauthorized", upstream_status: 401 }))
         : replyStream("recovered");
@@ -169,6 +171,8 @@ describe("transient 401 retry", () => {
     installFakeClient();
     await useStore.getState().sendMessage("hello");
     expect(streamCalls).toHaveLength(2);
+    // The history keeps the message once: the retry stands in for the failed turn.
+    expect(bodies[1]).toMatchObject({ text: "hello", replaces_turn: "turn-401" });
     const assistant = useStore.getState().messages.find((m) => m.role === "assistant");
     expect(assistant?.text).toBe("recovered");
     expect(assistant?.error).toBeUndefined();

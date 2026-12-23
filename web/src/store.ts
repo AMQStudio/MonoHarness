@@ -12,17 +12,19 @@ const api: MonoApiClient = new Proxy({} as MonoApiClient, {
 });
 import type { ActiveTurn, ChatEvent, ParkReason, Session, TurnActivity, TurnError, TurnStatus, TurnView, UiMessage } from "./api/types";
 import { detectLocale, DICTS } from "./i18n";
-import { MAX_ATTACHMENT_BYTES, extractUsageResetLabel, isUsageWindowExceeded, sortSessionsRecentFirst } from "./lib/utils";
+import { MAX_ATTACHMENT_BYTES, sortSessionsRecentFirst } from "./lib/utils";
+import { effortInUse, modelInUse } from "./lib/models";
+import { requestsOf } from "./lib/requests";
 import { applyFrame, deriveMessageFields, emptyView, foldTurn, isTerminalStatus } from "./lib/turnParts";
 import {
-  applyTheme, isSetupSkipped, isStoredDraft, persistActiveSelection, persistPinnedPlaces, storedActivePlace,
+  applyTheme, isSetupSkipped, isStoredDraft, persistActiveSelection, persistDrafts, persistPinnedPlaces, storedActivePlace, storedDrafts,
   storedActiveSoulId, storedLocale, storedPinnedPlaces, storedSidebarCollapsed, storedTheme,
 } from "./store-persist";
 import { PREVIEW_TAB, type PendingAttachment, type State } from "./store-types";
 import { filterHiddenContributions } from "./store-surfaces";
 
 export { CONTRIBUTION_SURFACES, filterHiddenContributions } from "./store-surfaces";
-export { BOT_SETTINGS_TABS, GLOBAL_SETTINGS_TABS, PREVIEW_TAB, type DeploymentMode, type DrawerKind, type FilePreview, type PendingAttachment, type SettingsTab, type Toast } from "./store-types";
+export { BOT_SETTINGS_TABS, GLOBAL_SETTINGS_TABS, PREVIEW_TAB, type DeploymentMode, type FilePreview, type PendingAttachment, type SettingsTab, type Toast } from "./store-types";
 export { applyTheme } from "./store-persist";
 
 function placeBelongsToSoul(place: string, soulId: string, explicitSoulId?: string): boolean {
@@ -82,6 +84,21 @@ type StreamingStateLike = {
 
 /** Whether `place` (default: active place) is streaming. Legacy `isStreaming`
  * is honoured only while no per-place map is populated. */
+/** Where the unsent text of a chat is kept; a chat that does not exist yet has one place for it. */
+export function draftKey(place: string | null): string {
+  return place ?? "new";
+}
+
+function uploadsReady(pending: readonly PendingAttachment[]): boolean {
+  return pending.every((p) => p.handle && !p.uploading && !p.error);
+}
+
+/** Model and thinking level that go with a message; the server's own choice when none was made here. */
+function nextTurnModel(s: State): { model?: string; effort?: string } {
+  const { alias } = modelInUse(s);
+  return { model: s.composerModel || s.deploymentMode === "managed" ? alias || undefined : undefined, effort: effortInUse(s) };
+}
+
 export function selectIsPlaceStreaming(s: StreamingStateLike, place?: string | null): boolean {
   const target = place ?? s.activePlace ?? null;
   const map = s.streamingByPlace ?? {};
@@ -102,14 +119,6 @@ function streamingPatchFor(s: State, place: string, streaming: boolean): Partial
   };
 }
 
-function usageWindowFriendlyMessage(locale: "en" | "id", parts: readonly (string | number | undefined | null)[]): string | null {
-  if (!isUsageWindowExceeded(parts)) return null;
-  const dict = DICTS[locale];
-  const reset = extractUsageResetLabel(parts.map((p) => String(p ?? "")).join(" "));
-  return reset
-    ? dict.usageWindowExceeded.replace("{reset}", reset)
-    : dict.usageWindowExceededNoReset;
-}
 const recentlyFinishedStreamAt = new Map<string, number>();
 const notifiedEventKeys = new Set<string>();
 
@@ -161,13 +170,10 @@ const RECONNECT_DELAY_MS = 400;
 
 type StreamFactory = (signal: AbortSignal, after?: number) => AsyncGenerator<ChatEvent>;
 
-function friendlyTurnError(get: () => State, err: TurnError): Pick<UiMessage, "error" | "error_code" | "error_upstream_status" | "error_detail"> {
-  const dict = DICTS[get().resolvedLocale];
-  const isTimeout = err.code === "provider_timeout" || /timed? ?out/i.test(err.message);
-  const usageFriendly = usageWindowFriendlyMessage(get().resolvedLocale, [err.code, err.message, err.detail, err.upstream_status]);
+function turnErrorFields(get: () => State, err: TurnError): Pick<UiMessage, "error" | "error_code" | "error_upstream_status" | "error_detail"> {
   return {
-    error: usageFriendly ?? (isTimeout ? dict.errorTimedOut : (err.message || dict.errorGeneric)),
-    error_code: err.code || (usageFriendly ? "usage_window_exceeded" : undefined),
+    error: err.message || DICTS[get().resolvedLocale].errorGeneric,
+    error_code: err.code,
     ...(err.upstream_status !== undefined ? { error_upstream_status: err.upstream_status } : {}),
     ...(err.detail ? { error_detail: err.detail } : {}),
   };
@@ -273,7 +279,7 @@ async function consumeChatStream(
     patchAssistant({
       ...fields,
       ...(turnId ? { turn_id: turnId } : {}),
-      ...(view.error ? friendlyTurnError(get, view.error) : {}),
+      ...(view.error ? turnErrorFields(get, view.error) : {}),
     });
   };
   const scheduleRender = () => {
@@ -349,8 +355,7 @@ async function consumeChatStream(
       if (isTerminalStatus(view.status)) {
         terminal = true;
         if (view.error) {
-          const friendly = friendlyTurnError(get, view.error);
-          receivedError = friendly.error ?? null;
+          receivedError = turnErrorFields(get, view.error).error ?? null;
           receivedErrorCode = [view.error.code, view.error.upstream_status !== undefined ? String(view.error.upstream_status) : ""].join(" ");
           if (receivedError) notifyTurnError(get, place, receivedError);
         }
@@ -361,14 +366,13 @@ async function consumeChatStream(
     const aborted = controller.signal.aborted && (userCancelledStream || cancelledPlaces.has(place));
     if (!aborted && !turnId) {
       const raw = e instanceof Error ? e.message : "Stream failed";
-      const usageFriendly = usageWindowFriendlyMessage(get().resolvedLocale, [raw]);
-      const friendly = usageFriendly ?? DICTS[get().resolvedLocale].errorGeneric;
+      const friendly = DICTS[get().resolvedLocale].errorGeneric;
       receivedError = friendly;
       receivedErrorCode = raw;
       patchAssistant({
         error: friendly,
         pending: false,
-        ...(usageFriendly ? { error_code: "usage_window_exceeded" } : {}),
+        error_code: (e as { code?: string } | null)?.code || "provider_connection_failed",
         error_detail: raw,
       });
       notifyTurnError(get, place, friendly);
@@ -469,7 +473,19 @@ async function consumeChatStream(
       });
     }
   }
-  return { sawContent, errorDetail: [receivedError ?? "", receivedErrorCode].filter(Boolean).join(" ") };
+  // Only a turn that ended well sends the next queued message; after a stop or a failure the user decides.
+  if (view.status === "completed") {
+    const [next] = get().queueByPlace[place] ?? [];
+    if (next) void sendQueued(place, next.id, get);
+  }
+  return { sawContent, turnId, errorDetail: [receivedError ?? "", receivedErrorCode].filter(Boolean).join(" ") };
+}
+
+async function sendQueued(place: string, id: string, get: () => State) {
+  const message = get().queueByPlace[place]?.find((m) => m.id === id);
+  if (!message) return;
+  get().unqueue(place, id);
+  await get().sendMessage(message.text, { place, attachments: message.attachments });
 }
 
 async function streamAssistantTurn(
@@ -658,7 +674,6 @@ export const useStore = create<State>((set, get) => ({
   unreadPlaces: {},
   promiseAlertsByPlace: {},
   approvals: [],
-  delegations: [],
   jobs: [],
   providers: [],
   models: [],
@@ -671,10 +686,11 @@ export const useStore = create<State>((set, get) => ({
   pinnedPlaces: storedPinnedPlaces(),
   notificationsEnabled: storedNotificationsEnabled(),
   shareTarget: null,
-  drawer: null,
   quickSearchOpen: false,
   assistantForm: null,
   pendingAttachments: [],
+  drafts: storedDrafts(),
+  queueByPlace: {},
   composerModel: "",
   composerEffort: "medium",
   composerEffortTouched: false,
@@ -841,9 +857,8 @@ export const useStore = create<State>((set, get) => ({
     set({ bootReady: true, initialLoading: true });
     await get().loadSoulsAndSessions();
     set({ initialLoading: false });
-    const [, , , , , , , activeTurnsRes] = await Promise.allSettled([
+    const [, , , , , , activeTurnsRes] = await Promise.allSettled([
       get().loadApprovals(),
-      get().loadDelegations(),
       get().loadJobs(),
       get().loadProviders(),
       get().loadModels(),
@@ -879,7 +894,8 @@ export const useStore = create<State>((set, get) => ({
       }
       const evPlace = typeof ev.place === "string" ? ev.place : typeof ev.session_place === "string" ? ev.session_place : "";
       if (evPlace) {
-        const asks = evType === "approval.created" || evType === "question.created";
+        // Open requests come from the approvals list; their events can arrive after the answer.
+        const asks = evType === "question.created";
         if (asks || evType === "approval.resolved" || evType.startsWith("turn.")) set((s) => waitingPatch(s, evPlace, asks));
         if (evType === "session_title" && typeof ev.title === "string" && ev.title) {
           set((s) => {
@@ -1336,6 +1352,11 @@ export const useStore = create<State>((set, get) => ({
         const nextByPlace = { ...s.messagesByPlace };
         delete nextByPlace[place];
         placeAssistantCache.delete(place);
+        const drafts = { ...s.drafts };
+        delete drafts[place];
+        const queueByPlace = { ...s.queueByPlace };
+        delete queueByPlace[place];
+        persistDrafts(drafts);
         const nextPlace = s.activePlace === place ? null : s.activePlace;
         if (s.activePlace === place) persistActiveSelection(s.activeSoulId, null);
         return {
@@ -1344,6 +1365,8 @@ export const useStore = create<State>((set, get) => ({
           loadingSessionPlace: s.loadingSessionPlace === place ? null : s.loadingSessionPlace,
           loadedSessionPlace: s.activePlace === place ? null : s.loadedSessionPlace,
           messagesByPlace: nextByPlace,
+          drafts,
+          queueByPlace,
           messages: s.activePlace === place ? [] : s.messages,
           unreadPlaces: nextUnread,
           processingPlaces: nextProc,
@@ -1433,21 +1456,51 @@ export const useStore = create<State>((set, get) => ({
       return { pendingAttachments: s.pendingAttachments.filter((_, i) => i !== index) };
     }),
 
+  setDraft: (text) => set((s) => {
+    const drafts = { ...s.drafts, [draftKey(s.activePlace)]: text };
+    if (!text) delete drafts[draftKey(s.activePlace)];
+    persistDrafts(drafts);
+    return { drafts };
+  }),
+  submit: async (text) => {
+    const trimmed = text.trim();
+    const { activePlace: place, approvals, pendingAttachments } = get();
+    if (!trimmed || !uploadsReady(pendingAttachments)) return;
+    get().setDraft("");
+    const [request] = requestsOf(approvals, place);
+    if (request) {
+      await get().resolveApproval(request.id, "denied", trimmed);
+    } else if (place && selectIsPlaceStreaming(get(), place)) {
+      const message = { id: nextMsgId("user"), text: trimmed, attachments: pendingAttachments.flatMap((p) => p.attachment ?? []) };
+      set((s) => ({ pendingAttachments: [], queueByPlace: { ...s.queueByPlace, [place]: [...(s.queueByPlace[place] ?? []), message] } }));
+    } else {
+      await get().sendMessage(trimmed);
+    }
+  },
+  sendNow: async (place, id) => {
+    if (selectIsPlaceStreaming(get(), place)) await get().cancelStream();
+    await sendQueued(place, id, get);
+  },
+  unqueue: (place, id) => set((s) => {
+    const { [place]: queue = [], ...others } = s.queueByPlace;
+    const left = queue.filter((m) => m.id !== id);
+    return { queueByPlace: left.length > 0 ? { ...others, [place]: left } : others };
+  }),
   sendMessage: async (text, opts) => {
     const trimmed = text.trim();
     if (!trimmed) return;
     // Attachments upload on add; never send while one is still uploading,
     // failed, or missing its handle (chips stay visible for retry/removal).
-    const pending = get().pendingAttachments;
-    if (pending.some((p) => p.uploading || p.error || !p.handle)) {
+    const pending = opts?.place ? [] : get().pendingAttachments;
+    if (!uploadsReady(pending)) {
       if (pending.some((p) => p.error)) {
         get().toast("err", DICTS[get().resolvedLocale].uploadFailed);
       }
       return;
     }
     const targetSoulId = get().activeSoulId;
-    let place = get().activePlace;
-    if (place && targetSoulId && !placeBelongsToSoul(place, targetSoulId)) {
+    let place = opts?.place ?? get().activePlace;
+    if (!opts?.place && place && targetSoulId && !placeBelongsToSoul(place, targetSoulId)) {
       place = null;
     }
     if (!place) {
@@ -1460,7 +1513,7 @@ export const useStore = create<State>((set, get) => ({
     const uploadedFromPending = pending.flatMap((p) => (p.attachment ? [p.attachment] : []));
     const reattached = (opts?.attachments ?? []).filter((a) => !uploadedFromPending.some((u) => u.handle === a.handle));
     const uploaded = [...reattached, ...uploadedFromPending];
-    set({ pendingAttachments: [] });
+    if (!opts?.place) set({ pendingAttachments: [] });
     const userId = nextMsgId("user");
     const assistantId = nextMsgId("assistant");
     const userMsg: UiMessage = {
@@ -1481,8 +1534,7 @@ export const useStore = create<State>((set, get) => ({
     const turnBody = {
       text: trimmed,
       attachments: uploaded.map((a) => a.handle),
-      model: get().composerModel || undefined,
-      effort: get().composerEffort || undefined,
+      ...nextTurnModel(get()),
     };
     const turnResult = await streamAssistantTurn(place, assistantId, turnBody, set, get);
     // Transient 401 right after (re)start: before any content arrived, one
@@ -1507,7 +1559,9 @@ export const useStore = create<State>((set, get) => ({
       const { promise: retryDelay, resolve: resolveRetryDelay } = Promise.withResolvers<void>();
       setTimeout(resolveRetryDelay, 1500);
       await retryDelay;
-      await streamAssistantTurn(place, assistantId, turnBody, set, get);
+      // The failed turn is on record; the retry takes its place, so the message is there once.
+      const replaces = turnResult.turnId ? { replaces_turn: turnResult.turnId } : {};
+      await streamAssistantTurn(place, assistantId, { ...turnBody, ...replaces }, set, get);
     }
   },
 
@@ -1582,8 +1636,7 @@ export const useStore = create<State>((set, get) => ({
     await streamAssistantTurn(place, assistantId, {
       text: `${lastUser.text}${artifactSuffix}`,
       ...(lastUser.attachments?.length ? { attachments: lastUser.attachments.map((a) => a.handle) } : {}),
-      model: get().composerModel || undefined,
-      effort: get().composerEffort || undefined,
+      ...nextTurnModel(get()),
       ...(replacesTurn ? { replaces_turn: replacesTurn } : {}),
     }, set, get);
   },
@@ -1591,12 +1644,11 @@ export const useStore = create<State>((set, get) => ({
   loadApprovals: async () => {
     try { const approvals = await api.listApprovals(); set({ approvals }); } catch { /* noop */ }
   },
-  resolveApproval: async (id, decision) => {
-    const approval = get().approvals.find((a) => a.id === id);
-    const approvalPlace = approval?.places?.find((p) => p === get().activePlace) ?? approval?.places?.[0] ?? get().activePlace;
+  resolveApproval: async (id, decision, reason) => {
+    const chat = get().approvals.find((a) => a.id === id)?.chat ?? get().activePlace;
     try {
-      const resolution = await api.resolveApproval(id, decision);
-      const targetPlace = resolution?.place ?? approvalPlace ?? undefined;
+      const resolution = await api.resolveApproval(id, decision, reason);
+      const targetPlace = resolution?.place ?? chat ?? undefined;
       // The part flips to approved/denied through the turn stream (single source of truth).
       set((s) => ({ approvals: s.approvals.map((a) => (a.id === id ? { ...a, status: decision } : a)) }));
       void get().loadApprovals();
@@ -1614,7 +1666,7 @@ export const useStore = create<State>((set, get) => ({
         msg.includes("approval_not_found")
       ) {
         set((s) => ({ approvals: s.approvals.filter((a) => a.id !== id) }));
-        get().toast("info", "This approval request has already expired or been resolved.");
+        get().toast("info", DICTS[get().resolvedLocale].requestGone);
         void get().loadApprovals();
         void api.getStatus().then((s) => set({ status: s })).catch(() => undefined);
         return;
@@ -1639,9 +1691,6 @@ export const useStore = create<State>((set, get) => ({
     } catch (e) {
       get().toast("err", e instanceof Error ? e.message : "Failed to skip question");
     }
-  },
-  loadDelegations: async () => {
-    try { const delegations = await api.listDelegations(); set({ delegations }); } catch { /* noop */ }
   },
   loadJobs: async () => {
     try {
@@ -1695,7 +1744,6 @@ export const useStore = create<State>((set, get) => ({
       persistPinnedPlaces(next);
       return { pinnedPlaces: next };
     }),
-  setDrawer: (drawer) => set({ drawer }),
   setQuickSearchOpen: (quickSearchOpen) => set({ quickSearchOpen }),
   setAssistantForm: (assistantForm) => set({ assistantForm }),
   setComposerModel: (composerModel) => set({ composerModel }),

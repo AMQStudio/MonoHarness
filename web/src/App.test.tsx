@@ -30,7 +30,6 @@ beforeEach(() => {
     plugins: [],
     marketplace: [],
     settingsOpen: false,
-    drawer: null,
     quickSearchOpen: false,
     pendingAttachments: [],
     isStreaming: false,
@@ -149,7 +148,7 @@ describe("chat streaming + attachments", () => {
     expect((input as HTMLTextAreaElement).value).toBe("Create an interactive architecture diagram in Workspace");
     fireEvent.click(screen.getByRole("button", { name: /Send message/i }));
     expect(await screen.findByText(/You said: Create an interactive architecture diagram/i, undefined, { timeout: 5000 })).toBeInTheDocument();
-    const thinking = await screen.findByTestId("reasoning-block", undefined, { timeout: 5000 });
+    const thinking = await screen.findByTestId("turn-steps", undefined, { timeout: 5000 });
     expect(thinking).toBeInTheDocument();
     fireEvent.click(thinking.querySelector("summary") as HTMLElement);
     expect(await screen.findByText(/Thinking through the request/i)).toBeInTheDocument();
@@ -181,54 +180,6 @@ describe("setup without a model", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
     await waitFor(() => expect(screen.queryByTestId("connect-card")).not.toBeInTheDocument());
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-});
-
-describe("approvals drawer", () => {
-  it("renders the agent's natural human_prompt and soul_name as the headline, keeping H_act in technical details", async () => {
-    renderApp();
-    await within(await screen.findByTestId("sidebar")).findByText("Welcome");
-    act(() => useStore.getState().setDrawer("approvals"));
-    const dialog = await screen.findByRole("dialog", { name: /Approvals/i });
-    const prompt = "May I write the project summary to notes.md?";
-    const headline = await within(dialog).findByText(prompt);
-    expect(within(dialog).getByText("Mono")).toBeInTheDocument();
-    expect(within(dialog).getByText("R2")).toBeInTheDocument();
-    expect(headline.closest("details")).toBeNull();
-    expect(within(dialog).getByText("Technical details")).toBeInTheDocument();
-    const details = dialog.querySelector("details");
-    expect(details).not.toBeNull();
-    expect(details?.hasAttribute("open")).toBe(false);
-    expect(details?.textContent).toContain("H_act:files.write:notes.md");
-    expect(details?.textContent).toContain("files.write");
-    expect(details?.textContent).toContain("notes.md");
-    expect(within(dialog).getByRole("button", { name: /^Approve$/ })).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: /^Deny$/ })).toBeInTheDocument();
-  });
-
-  it("falls back to a natural permission question when a legacy approval has no human_prompt", async () => {
-    renderApp();
-    await within(await screen.findByTestId("sidebar")).findByText("Welcome");
-    act(() => useStore.getState().setDrawer("approvals"));
-    const dialog = await screen.findByRole("dialog", { name: /Approvals/i });
-    await within(dialog).findByText("May I write the project summary to notes.md?");
-    act(() => {
-      useStore.setState({
-        approvals: [
-          {
-            id: "ap-legacy",
-            soul_id: "soul",
-            soul_name: "Mono",
-            action: "workspace.write",
-            risk_tier: "R2",
-            h_act: "H_act:workspace.write:notes.md",
-            status: "pending",
-            created_at: "2026-12-14T09:00:00Z",
-          },
-        ],
-      });
-    });
-    expect(await within(dialog).findByText("May Mono run workspace.write?")).toBeInTheDocument();
   });
 });
 

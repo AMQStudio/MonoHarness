@@ -191,6 +191,7 @@ pub enum TurnEvent {
     ApprovalResolved {
         action_id: String,
         approved: bool,
+        reason: Option<String>,
     },
     ModelCall(ModelCallSample),
     Error {
@@ -923,6 +924,7 @@ impl TurnRecord {
                             action_id: id,
                             decision: ApprovalDecision::Pending,
                             request,
+                            reason: None,
                         },
                         now,
                         &mut out,
@@ -939,9 +941,14 @@ impl TurnRecord {
             TurnEvent::ApprovalResolved {
                 action_id,
                 approved,
+                reason: said,
             } => {
                 self.update_part(&format!("approval:{action_id}"), now, &mut out, |p| {
-                    if let PartBody::Approval { decision, .. } = &mut p.body {
+                    if let PartBody::Approval {
+                        decision, reason, ..
+                    } = &mut p.body
+                    {
+                        *reason = said;
                         *decision = if approved {
                             ApprovalDecision::Approved
                         } else {
@@ -1338,6 +1345,23 @@ impl ActiveTurnRegistry {
             .and_then(|r| r.reason)
     }
 
+    /// Chat of the turn that waits for an answer to `action_id`. An action's own places say where
+    /// it goes, which need not be the chat that asked for it.
+    #[must_use]
+    pub fn chat_waiting_for(&self, action_id: &str) -> Option<String> {
+        let inner = self.lock();
+        inner
+            .turns
+            .iter()
+            .filter(|(_, record)| !record.status.is_terminal())
+            .find(|(_, record)| {
+                record.latest_parts().iter().any(|part| {
+                    matches!(&part.body, PartBody::Approval { action_id: held, .. } if held == action_id)
+                })
+            })
+            .map(|((_, place), _)| place.clone())
+    }
+
     /// Returns the non-terminal turn id for `(soul_id, place)`, if any.
     #[must_use]
     pub fn active_turn_id_for_place(&self, soul_id: &str, place: &str) -> Option<String> {
@@ -1715,10 +1739,8 @@ mod tests {
                 args: None,
                 result: None,
                 is_error: false,
-                plugin_id: None,
                 approval_id: None,
-                label_i18n: None,
-                completed_label_i18n: None,
+                action: None,
             },
         ))
     }

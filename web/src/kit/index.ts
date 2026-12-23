@@ -22,11 +22,10 @@ export {
 } from "./UniversalFilePreview";
 export { ScopedSettings } from "./ScopedSettings";
 export { PluginsDirectoryPage } from "./PluginsDirectoryPage";
-export { ApprovalsDrawer } from "./Drawers";
 export { ConnectModel } from "./ConnectModel";
 export { QuickSearch } from "./QuickSearch";
 export { AuthGate } from "./AuthGate";
-export { MessageToolbar, SourcePills, ContinuumLoader, sourceDomains, relativeTimeLabel, useElapsedSeconds } from "./ThinkingTimeline";
+export { MessageToolbar, relativeTimeLabel } from "./MessageToolbar";
 export { PluginWebviewHost } from "./PluginWebviewHost";
 export { PluginIcon, humanizePluginName, getPluginDisplayName, type PluginIconProps } from "./PluginIcon";
 export { BotAvatar, resizeAvatar } from "./BotAvatar";
@@ -38,7 +37,7 @@ export { ResetModal } from "./settings/ResetModal";
 export { Toasts } from "./Toasts";
 export { Dialog } from "./ui/dialog";
 export { BrandLockup, BrandSymbol, useIsDark } from "./Brand";
-export { ProviderLogo, ProviderSelect, ModelSelect, formatProviderName, formatModelName, inferBrandKey } from "./ProviderBrand";
+export { ProviderLogo, ProviderSelect, formatProviderName, formatModelName, inferBrandKey } from "./ProviderBrand";
 export { TimezonePicker, detectBrowserTimezone, formatTimezoneTime } from "./TimezonePicker";
 
 export { Button, IconButton, buttonVariants, type ButtonProps } from "./ui/button";
@@ -62,10 +61,10 @@ export {
 
 export type {
   Approval,
-  AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, Delegation, GlobalEvent, LocaleSetting,
+  AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, GlobalEvent, LocaleSetting,
   AliasModel, MarketplaceEntry, PluginConfigField, PluginContribution,
   PluginContributions, PluginInfo, ProviderInfo, RbacState, ResetMode, ResolvedLocale,
-  Session, SettingDescriptor, SetupStatus, Soul, StatusResponse, ThemeSetting, ToolCallInfo, UiMessage,
+  Session, SettingDescriptor, SetupStatus, Soul, StatusResponse, ThemeSetting, UiMessage,
 } from "../api/types";
 export { syncUrlState } from "../lib/urlState";
 export { GLOBAL_SETTINGS_TABS, BOT_SETTINGS_TABS, type DeploymentMode } from "../store";

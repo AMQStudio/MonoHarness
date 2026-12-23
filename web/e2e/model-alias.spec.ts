@@ -44,17 +44,17 @@ async function openWithRegistry(page: Page) {
   return { backend, writes };
 }
 
-const modelTrigger = (page: Page) => page.getByTestId("composer-meta").getByRole("button", { name: /^Model/ });
+const modelTrigger = (page: Page) => page.getByTestId("model-button");
 
 test("3.2: pick an alias, reload, the alias stays; payloads carry aliases only", async ({ page }) => {
   const { backend, writes } = await openWithRegistry(page);
   await expect(modelTrigger(page), "inherits the current alias by display name").toHaveAccessibleName("Model: Fast One");
 
   await modelTrigger(page).click();
-  const listbox = page.getByRole("listbox", { name: "Model" });
-  await expect(listbox.getByRole("option")).toHaveCount(2);
-  await expect(listbox, "retired aliases are hidden").not.toContainText("Old Zero");
-  await listbox.getByText("Deep Two").click();
+  const menu = page.getByTestId("model-popover");
+  await expect(menu.getByRole("menuitemradio")).toHaveCount(2);
+  await expect(menu, "retired aliases are hidden").not.toContainText("Old Zero");
+  await menu.getByText("Deep Two").click();
 
   await expect.poll(() => writes.length).toBe(1);
   const write = writes[0];

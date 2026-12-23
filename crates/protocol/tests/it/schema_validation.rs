@@ -452,6 +452,7 @@ fn every_method_envelope_validates_against_its_generated_schemas() {
             resolved_at_ms: Time::from_millis(300),
             signature: None,
             out_of_band_channel: false,
+            reason: None,
         },
     );
     assert_validates_against(

@@ -2275,6 +2275,9 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
     assert_eq!(shown["displayable"], true);
     assert_eq!(shown["arguments"]["prompt"], "Check status");
     assert!(shown["label"].as_str().is_some_and(|l| !l.is_empty()));
+    // The action goes to the gateway, but the chat that asked is where it is answered.
+    assert_eq!(shown["places"], json!(["system:gateway"]));
+    assert_eq!(shown["chat"], place);
     let latest_part = |body: &str, id: &str| {
         sse_envelopes(body)
             .into_iter()

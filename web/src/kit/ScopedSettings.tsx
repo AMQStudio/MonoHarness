@@ -16,7 +16,7 @@ import { ProviderLogo, formatProviderName } from "./ProviderBrand";
 import { TimezonePicker } from "./TimezonePicker";
 import type { MarketplaceEntry, PluginConfigField, PluginInfo, ProviderModelInfo, ProviderPreset, SettingDescriptor } from "../api/types";
 import { contributionVisibilityKey } from "../api/types";
-import { APPROVAL_PRESETS, detectPreset, valveValue, type ApprovalPreset } from "./approvalMode";
+import { APPROVAL_PRESETS, detectPreset, presetText, valveValue, type ApprovalPreset } from "./approvalMode";
 import { useConfig } from "./useConfig";
 import { useMonoApi } from "./MonoClientProvider";
 import { Button } from "./ui/button";
@@ -630,38 +630,26 @@ function ValveTab({ soulId, isManagedMode }: { soulId?: string; isManagedMode: b
     }
   }
 
-  const presetCards: {
-    id: ApprovalPreset;
-    label: string;
-    desc: string;
-    badge?: string;
-    caution?: string;
-  }[] = [
-    { id: "yolo", label: t.approvalYoloLabel, desc: t.approvalYoloDesc, caution: t.approvalYoloCaution },
-    { id: "auto", label: t.approvalAutoLabel, desc: t.approvalAutoDesc, badge: t.approvalRecommended },
-    { id: "request", label: t.approvalRequestLabel, desc: t.approvalRequestDesc },
-    { id: "strict", label: t.approvalStrictLabel, desc: t.approvalStrictDesc },
-  ];
+  const presets = presetText(t);
 
   return (
     <div className="space-y-4">
       {!isManagedMode ? (
         <div className="space-y-2">
           <div>
-            <h3 className="text-sm font-medium text-fg">{t.approvalModeTitle}</h3>
-            <p className="text-xs text-mutedfg">{t.approvalModeHint}</p>
+            <h3 className="text-sm font-medium text-fg">{t.permissionTitle}</h3>
           </div>
-          <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label={t.approvalModeTitle}>
-            {presetCards.map((p) => {
-              const selected = activePreset === p.id;
+          <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label={t.permissionTitle}>
+            {(["request", "auto", "never_ask", "strict"] as const).map((id) => {
+              const selected = activePreset === id;
               return (
                 <button
-                  key={p.id}
+                  key={id}
                   type="button"
                   role="radio"
                   aria-checked={selected}
-                  data-testid={`approval-mode-${p.id}`}
-                  onClick={() => void selectPreset(p.id)}
+                  data-testid={`approval-mode-${id}`}
+                  onClick={() => void selectPreset(id)}
                   className={cn(
                     "flex flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors",
                     selected
@@ -670,18 +658,10 @@ function ValveTab({ soulId, isManagedMode }: { soulId?: string; isManagedMode: b
                   )}
                 >
                   <div className="flex w-full items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-fg">{p.label}</span>
+                    <span className="text-sm font-semibold text-fg">{presets[id].label}</span>
                     {selected ? <Check className="size-4 text-accent" aria-hidden="true" /> : null}
-                    {p.badge ? (
-                      <span className="rounded-md border border-border bg-surface2 px-2 py-0.5 text-2xs font-medium text-fg2">
-                        {p.badge}
-                      </span>
-                    ) : null}
                   </div>
-                  <p className="text-xs leading-relaxed text-fg2">{p.desc}</p>
-                  {p.caution ? (
-                    <p className="text-2xs leading-snug text-warn">{p.caution}</p>
-                  ) : null}
+                  <p className="text-xs leading-relaxed text-fg2">{presets[id].hint}</p>
                 </button>
               );
             })}

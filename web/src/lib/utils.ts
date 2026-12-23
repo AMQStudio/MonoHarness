@@ -34,11 +34,6 @@ export function modShiftHintCombo(platform?: string): string {
 const FULL_EFFORT_SCALE = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const LEGACY_EFFORT_SCALE = ["low", "medium", "high"];
 
-/** True for a canonical effort value on the full ladder (preserved even when a model omits it). */
-export function isKnownEffort(value: string | undefined | null): boolean {
-  return Boolean(value && FULL_EFFORT_SCALE.includes(value.trim().toLowerCase()));
-}
-
 /** Canonical wire value for a provider-reported reasoning effort label. */
 function canonicalEffort(raw: string): string {
   const v = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
@@ -325,18 +320,6 @@ export function normalizeReasoningSpacing(text: string): string {
   return lastSlice === 0 ? text : out + text.slice(lastSlice);
 }
 
-/** True when an error payload means the rolling usage window is exhausted (N8). */
-export function isUsageWindowExceeded(parts: readonly (string | number | undefined | null)[]): boolean {
-  const joined = parts.filter((p) => p !== undefined && p !== null && String(p).length > 0).join(" ").toLowerCase();
-  return (
-    joined.includes("usage_window_exceeded") ||
-    joined.includes("usage window") ||
-    joined.includes("window_exceeded") ||
-    joined.includes("blockedwindow") ||
-    joined.includes("blocked_window")
-  );
-}
-
 /**
  * Extracts a human reset label from an error detail string (N8): an ISO
  * timestamp / clock time after a reset keyword, or a `retry_after` duration.
@@ -358,9 +341,7 @@ export function extractUsageResetLabel(raw: string | undefined | null): string |
   if (retryAfter) {
     const secs = Number(retryAfter[1]);
     if (Number.isFinite(secs) && secs > 0) {
-      if (secs < 90) return `in ${secs}s`;
-      if (secs < 5400) return `in ${Math.round(secs / 60)}m`;
-      return `in ${Math.max(1, Math.round(secs / 3600))}h`;
+      return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(Date.now() + secs * 1000));
     }
   }
   if (clock && hasResetKw) return clock[0];

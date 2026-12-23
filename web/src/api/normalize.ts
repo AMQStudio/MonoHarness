@@ -4,7 +4,7 @@ import { deriveMessageFields, foldTurn } from "../lib/turnParts";
 import { dedupeMediaItems, normalizeMediaPresentation } from "../lib/utils";
 import { arr, prefixApiUrl, rec, str, type Raw } from "./http";
 import type {
-  AliasModel, Approval, ApprovalRequest, AttachmentInfo, CapabilityUiMeta, MediaDeliveryItem, ParkReason,
+  AliasModel, Approval, ApprovalRequest, AttachmentInfo, MediaDeliveryItem, ParkReason,
   PluginConfigField, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul, TurnEnvelope, TurnPart, TurnQuestionItem, TurnQuestionOption,
   TurnStatus, UiMessage,
 } from "./types";
@@ -226,6 +226,7 @@ export function normAliasModel(m: Raw): AliasModel {
   return {
     alias: str(m.alias),
     display_name: str(m.display_name || m.alias),
+    ...(m.provider ? { provider: str(m.provider) } : {}),
     efforts: Array.isArray(m.efforts) ? (m.efforts as unknown[]).filter((v): v is string => typeof v === "string") : undefined,
     supports_reasoning: typeof m.supports_reasoning === "boolean" ? m.supports_reasoning : undefined,
     floating: Boolean(m.floating),
@@ -277,33 +278,6 @@ export function normPluginConfigSchema(raw: unknown): PluginConfigField[] | unde
     .filter((f): f is PluginConfigField => f !== null);
 }
 
-function normI18nMap(raw: unknown): Record<string, string> | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof v === "string" && v.trim()) out[k] = v;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function normCapabilityMeta(raw: unknown): Record<string, CapabilityUiMeta> | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const out: Record<string, CapabilityUiMeta> = {};
-  for (const [capId, val] of Object.entries(raw as Record<string, unknown>)) {
-    if (!val || typeof val !== "object") continue;
-    const recVal = val as Record<string, unknown>;
-    const activity = normI18nMap(recVal.activity_label_i18n);
-    const completed = normI18nMap(recVal.completed_label_i18n);
-    if (activity || completed) {
-      out[capId] = {
-        ...(activity ? { activity_label_i18n: activity } : {}),
-        ...(completed ? { completed_label_i18n: completed } : {}),
-      };
-    }
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
 export function normPlugin(r: Raw): PluginInfo {
   const id = str(r.id);
   const rawDisplay = r.display_name ? str(r.display_name).trim() : "";
@@ -321,7 +295,6 @@ export function normPlugin(r: Raw): PluginInfo {
     icon_svg: typeof r.icon_svg === "string" && r.icon_svg.trim() ? r.icon_svg : undefined,
     assistant_scope: assistantScope,
     ...(capabilities.length > 0 ? { capabilities } : {}),
-    capability_meta: normCapabilityMeta(r.capability_meta),
     config_schema: normPluginConfigSchema(r.config_schema),
     managed: r.managed == null ? undefined : Boolean(r.managed),
     runtime_managed_lifecycle: r.runtime_managed_lifecycle == null ? undefined : Boolean(r.runtime_managed_lifecycle),
@@ -351,6 +324,7 @@ export function normApproval(r: Raw): Approval {
     id: str(r.id ?? r.action_id),
     soul_id: r.soul_id ? str(r.soul_id) : undefined,
     soul_name: soulName,
+    ...(typeof r.chat === "string" ? { chat: r.chat } : {}),
     ...(places.length ? { places } : {}),
     action: r.action ? str(r.action) : r.capability_id ? str(r.capability_id) : undefined,
     summary: r.summary ? str(r.summary) : typeof r.payload === "string" ? r.payload : undefined,
@@ -362,6 +336,7 @@ export function normApproval(r: Raw): Approval {
             arguments: r.arguments,
             ...(typeof r.subject === "string" ? { subject: r.subject } : {}),
             ...(typeof r.kind === "string" ? { kind: r.kind as ApprovalRequest["kind"] } : {}),
+            ...(r.activity && typeof r.activity === "object" ? { activity: r.activity as ApprovalRequest["activity"] } : {}),
           },
         }
       : {}),

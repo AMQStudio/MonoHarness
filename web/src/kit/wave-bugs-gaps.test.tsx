@@ -1,14 +1,10 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BotAvatar } from "./BotAvatar";
 import { Chat } from "./ChatCanvas";
 import { InlineDiagram } from "./InlineDiagram";
-import { MonoClientProvider } from "./MonoClientProvider";
 import { Sidebar } from "./Sidebar";
 import { ScopedSettings } from "./ScopedSettings";
-import { OrderedTurnThought } from "./ThinkingTimeline";
-import { asstMsg, ev } from "../test-utils/turnFrames";
 import { RuntimeHub } from "./settings/RuntimeHub";
 import { defaultApiClient } from "./client";
 import { MAX_ATTACHMENT_BYTES, sortSessionsRecentFirst } from "../lib/utils";
@@ -76,36 +72,6 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     expect(spy).toHaveBeenCalledWith("web:old");
   });
 
-  it("A2 & A13: the status line shows Retrying (#n) and a humanized tool label, never a raw capability id", () => {
-    const now = Date.now();
-    const retryMsg = asstMsg("a1", [ev.retry(2)], {
-      status: "running",
-      activity: { kind: "retrying", label_key: "activity.retrying", since_ms: now - 4000, last_event_ms: now },
-      extra: { started_at: new Date(now - 4000).toISOString() },
-    });
-    const { rerender } = renderWithStore(<OrderedTurnThought message={retryMsg} />);
-    expect(screen.getByTestId("continuum-loader")).toBeInTheDocument();
-    const retryBar = screen.getByTestId("ordered-turn-status");
-    expect(retryBar).toHaveTextContent(/Retrying \(#2\)…/);
-    expect(retryBar).toHaveTextContent(/·\s*4s/);
-
-    const toolMsg = asstMsg("a1", [ev.tool("t1", "pdf.index", "running")], {
-      status: "running",
-      activity: { kind: "tool", label_key: "activity.tool", tool_name: "pdf.index", since_ms: now - 4000, last_event_ms: now },
-    });
-    rerender(
-      <MotionConfig reducedMotion="user">
-        <MonoClientProvider>
-          <OrderedTurnThought message={toolMsg} />
-        </MonoClientProvider>
-      </MotionConfig>,
-    );
-    const toolBar = screen.getByTestId("ordered-turn-status");
-    // No plugin i18n label for pdf.index in this fixture: generic status instead of the raw id.
-    expect(toolBar).toHaveTextContent(/pdf\.index|Thinking/);
-    expect(toolBar.textContent).toMatch(/·\s*4s/);
-  });
-
   it("A4-b: Delete chat uses a modal dialog with scheduled-task notice and delete-files checkbox", async () => {
     const spy = vi.spyOn(defaultApiClient, "deleteSession").mockResolvedValueOnce(undefined);
     renderWithStore(<Sidebar />);
@@ -163,20 +129,6 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     renderWithStore(<Sidebar />);
     expect(within(screen.getByTestId("session-row-web:recent")).getByText("Working")).toBeInTheDocument();
     expect(within(screen.getByTestId("session-row-web:old")).getByText("New reply")).toBeInTheDocument();
-  });
-
-  it("B2 & B3: Effort dropdown shows descriptions without icons filtered by model; Approval mode shows icons + descriptions", async () => {
-    renderWithStore(<Chat />);
-    const effortBtn = screen.getByRole("button", { name: /Thinking depth/i });
-    fireEvent.click(effortBtn);
-    const effortMenu = await screen.findByRole("menu", { name: /Thinking depth/i });
-    expect(within(effortMenu).getByText(/Balanced depth and speed/i)).toBeInTheDocument();
-    expect(within(effortMenu).queryByText(/Maximum reasoning budget/i)).not.toBeInTheDocument();
-
-    const approvalBtn = screen.getByRole("button", { name: /Approval mode/i });
-    fireEvent.click(approvalBtn);
-    const approvalMenu = await screen.findByRole("menu", { name: /Approval mode/i });
-    expect(within(approvalMenu).getByText(/Asks before risky actions/i)).toBeInTheDocument();
   });
 
   it("a hidden chat list takes no space; the header brings it back", () => {
@@ -246,6 +198,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     const retryBtn = await screen.findByRole("button", { name: /^Retry$/i });
     expect(screen.getByRole("button", { name: /^Send message$/i })).toBeDisabled();
 
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Look at this" } });
     fireEvent.click(retryBtn);
     await waitFor(() => {
       expect(uploadSpy).toHaveBeenCalledTimes(2);
@@ -264,33 +217,9 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     });
     renderWithStore(<Chat />);
     const toolbars = screen.getAllByTestId("message-toolbar");
-    expect(toolbars).toHaveLength(1);
-    expect(within(toolbars[0]).getAllByRole("button", { name: /Copy/i })).toHaveLength(1);
-  });
-
-  it("shows single bottom Composer Approval Bar for pending approvals and resolves inline", async () => {
-    const resolveSpy = vi.spyOn(defaultApiClient, "resolveApproval").mockResolvedValue();
-    useStore.setState({
-      approvals: [
-        {
-          id: "ap-other-1",
-          soul_id: "sushi",
-          soul_name: "Sushi",
-          places: ["web:sushi:1"],
-          action: "workspace.write",
-          human_prompt: "May Sushi write menu.md?",
-          request: { kind: "write", label: "Write File", subject: "menu.md", arguments: { path: "menu.md" } },
-          status: "pending",
-        },
-      ],
-    });
-    renderWithStore(<Chat />);
-    expect(screen.queryByTestId("global-approval-banner")).toBeNull();
-    const bar = await screen.findByTestId("composer-approval-bar");
-    expect(bar).toHaveTextContent("Sushi");
-    expect(bar).toHaveTextContent("May Sushi write menu.md?");
-    fireEvent.click(within(bar).getByRole("button", { name: /Approve/i }));
-    await waitFor(() => expect(resolveSpy).toHaveBeenCalledWith("ap-other-1", "approved"));
+    // One for the message of the person, one for the finished answer.
+    expect(toolbars).toHaveLength(2);
+    expect(within(toolbars[1]).getAllByRole("button", { name: /Copy/i })).toHaveLength(1);
   });
 
   it("RuntimeHub policy tab renders PolicyReport { valve_mode, rules, rbac } shape", async () => {

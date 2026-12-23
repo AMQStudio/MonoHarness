@@ -2070,6 +2070,7 @@ fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once(
                 resolved_at_ms: Time::from_millis(5_001_000),
                 signature: Some(valid_sig.clone()),
                 out_of_band_channel: true,
+                reason: None,
             },
         );
         let _ = body_tx.send(serde_json::to_string(&inband_req).unwrap());
@@ -2099,6 +2100,7 @@ fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once(
                     .to_owned(),
             ),
             out_of_band_channel: true,
+            reason: None,
         };
         let bad_res = handle.resolve_approval(bad_oob).await;
         assert!(bad_res.is_err());
@@ -2115,6 +2117,7 @@ fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once(
             resolved_at_ms: Time::from_millis(5_001_000),
             signature: Some(valid_sig),
             out_of_band_channel: true,
+            reason: None,
         };
         let ok_res: ApprovalResolveResult = handle
             .resolve_approval(good_oob.clone())
@@ -2272,6 +2275,7 @@ fn waist2_attested_oob_body_approval_resolve_deny_and_restart_replay() {
                 resolved_at_ms: deny_ts,
                 signature: Some(deny_sig),
                 out_of_band_channel: true,
+                reason: None,
             },
         );
         let _ = body_tx.send(serde_json::to_string(&deny_req).unwrap());

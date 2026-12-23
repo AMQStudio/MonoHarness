@@ -1116,6 +1116,7 @@ impl GatewayOwner {
                 json!({
                     "alias": m.alias,
                     "display_name": m.display_name,
+                    "provider": first.as_ref().map(|r| r.provider.clone()),
                     "efforts": efforts,
                     "supports_reasoning": supports_reasoning,
                     "floating": m.floating,

@@ -1,0 +1,237 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { normApproval } from "../api/normalize";
+import type { ActionText, UiMessage } from "../api/types";
+import { useStore } from "../store";
+import { chatStoreState, renderWithStore } from "../test-utils/render";
+import { asstMsg, ev, part } from "../test-utils/turnFrames";
+import { Chat } from "./ChatCanvas";
+import { defaultApiClient } from "./client";
+
+const RUN: ActionText = { kind: "exec", label: "Run Commands", subject: "npm test" };
+const WRITE: ActionText = { kind: "write", label: "Write Files", subject: "b.md" };
+const TASKS = [
+  { id: "t1", title: "Read the SOP", status: "completed" },
+  { id: "t2", title: "Render the video", status: "in_progress" },
+  { id: "t3", title: "Send to chat", status: "pending" },
+];
+const { regenerate, sendMessage, resolveApproval } = useStore.getState();
+
+beforeEach(() => {
+  localStorage.clear();
+  localStorage.setItem("mono_mock_api", "1");
+  useStore.setState({ drafts: {}, queueByPlace: {}, deploymentMode: "local", connectModelOpen: false, providers: [], regenerate, sendMessage, resolveApproval });
+});
+afterEach(() => { vi.restoreAllMocks(); });
+
+function show(answer: UiMessage, state: Partial<ReturnType<typeof useStore.getState>> = {}) {
+  return renderWithStore(<Chat />, { ...chatStoreState([{ id: "u1", role: "user", text: "go" }, answer]), ...state });
+}
+
+describe("a turn", () => {
+  it("shows prose, steps and cards in order, each with its stable identity", () => {
+    const { container } = show(asstMsg("a1", [
+      ev.speech("1", "First I look.", "opening"),
+      ev.tool("2", "x", "completed", { action: RUN, args: { command: "npm test" }, result: { exit_code: 1, stdout: "2 failed" } }),
+      ev.artifact("art", "Report"),
+      ev.speech("3", "Done."),
+    ]));
+    expect([...container.querySelectorAll("[data-part-id]")].map((n) => [n.getAttribute("data-part-id"), n.getAttribute("data-part-status")]))
+      .toEqual([["speech:1", "done"], ["tool:2", "completed"], ["artifact:art", "done"], ["speech:3", "done"]]);
+    const steps = screen.getByTestId("turn-steps");
+    expect(steps).not.toHaveAttribute("open");
+    expect(steps.querySelector("summary")).toHaveTextContent("Ran npm test · didn’t work");
+    // The raw output is one click away and says how the command ended.
+    expect(within(steps).getByRole("group", { name: "Result, stopped with code 1" })).toHaveTextContent("2 failed");
+  });
+
+  it("hides the machine's own services on a hosted account only", () => {
+    const answer = asstMsg("a1", [ev.tool("1", "x", "completed", { action: RUN, result: "see http://127.0.0.1:4319/api now" })]);
+    const local = show(answer);
+    expect(screen.getByTestId("turn-step")).toHaveTextContent("http://127.0.0.1:4319/api");
+    local.unmount();
+    show(answer, { deploymentMode: "managed" });
+    expect(screen.getByTestId("turn-step")).toHaveTextContent("see [internal service] now");
+  });
+
+  it("has one status line while it works, which opens to the live reasoning, and tools under it only when done", async () => {
+    show(asstMsg("a1", [part("reasoning:1", "running", { kind: "reasoning", text: "Compare both plans" })], { status: "running" }));
+    expect(screen.getByTestId("turn-status")).toHaveTextContent(/^Thinking/);
+    expect(screen.getByTestId("live-reasoning")).toHaveTextContent("Compare both plans");
+    expect(screen.getByTestId("turn-elapsed")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getAllByTestId("message-toolbar")).toHaveLength(1); // only the person's
+    act(() => useStore.setState({ messages: [{ id: "u1", role: "user", text: "go" }, asstMsg("a1", [ev.speech("1", "Done.")])] }));
+    expect(screen.queryByTestId("turn-status")).toBeNull();
+    expect(screen.getAllByTestId("message-toolbar")).toHaveLength(2);
+  });
+
+  it("speaks through one polite live region, without the seconds", () => {
+    show(asstMsg("a1", [ev.tool("1", "x", "running", { action: RUN })], { status: "running" }));
+    expect(screen.getByTestId("assistant-live-region")).toHaveTextContent(/^Running npm test$/);
+  });
+
+  it("lists changed files when it is over", () => {
+    show(asstMsg("a1", [ev.tool("1", "x", "completed", { action: WRITE, args: { path: "b.md" } }), ev.speech("2", "Done.")]));
+    expect(within(screen.getByRole("group", { name: "1 item changed" })).getByText("b.md")).toBeInTheDocument();
+  });
+});
+
+describe("the plan", () => {
+  it("sits at the composer while the turn works, folds to the current step, and moves into the turn afterwards", () => {
+    const live = show(asstMsg("a1", [ev.tasks(TASKS)], { status: "running" }));
+    expect(screen.queryByTestId("turn-plan")).toBeNull();
+    const plan = screen.getByTestId("composer-plan");
+    const toggle = within(plan).getByRole("button");
+    expect(toggle).toHaveTextContent("Step 2 of 3 Render the video");
+    expect(within(plan).getAllByRole("listitem")).toHaveLength(3);
+    fireEvent.click(toggle);
+    expect(within(plan).queryByRole("list")).toBeNull();
+    live.unmount();
+    show(asstMsg("a1", [ev.tasks(TASKS)], { status: "failed", extra: { error: "x" } }));
+    expect(screen.queryByTestId("composer-plan")).toBeNull();
+    const rows = within(screen.getByTestId("turn-plan")).getAllByRole("listitem");
+    expect(rows.map((r) => /not finished/.test(r.textContent ?? ""))).toEqual([false, true, true]);
+  });
+});
+
+describe("a stopped turn", () => {
+  it("is not an error and says whether something changed; Continue asks for the rest", () => {
+    const send = vi.fn(async () => undefined);
+    const clean = show(asstMsg("a1", [ev.speech("1", "I was")], { status: "interrupted" }), { sendMessage: send });
+    expect(screen.getByTestId("turn-stopped")).toHaveTextContent("You stopped this. Nothing was changed.");
+    expect(screen.queryByTestId("turn-failure")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(send).toHaveBeenCalledWith("Continue where you stopped.");
+    clean.unmount();
+    show(asstMsg("a1", [ev.tool("1", "x", "completed", { action: RUN })], { status: "interrupted" }));
+    expect(screen.getByTestId("turn-stopped")).toHaveTextContent("What was already done stays.");
+  });
+});
+
+describe("a failed turn", () => {
+  const failed = (code: string, extra: Partial<UiMessage> = {}, events: Parameters<typeof asstMsg>[1] = []) =>
+    asstMsg("a1", events, { status: "failed", extra: { error: "raw provider text", error_code: code, ...extra } });
+
+  it.each([
+    ["no_provider", "No model is connected", "Connect"],
+    ["provider_auth_failed", "DeepSeek did not accept the key", "Update key"],
+    ["provider_no_credit", "DeepSeek has no credit left", "Change model"],
+    ["rate_limited", "The usage limit is reached", "Try again"],
+    ["provider_timeout", "DeepSeek stopped answering", "Try again"],
+    ["model_not_found", "This model is not available", "Change model"],
+    ["empty_reply", "The model gave no usable answer", "Try again"],
+    ["reply_withheld", "A safety rule stopped this answer", "Edit message"],
+    ["doom_loop", "Mono got stuck", "Try again"],
+    ["restart_loop", "The app restarted during this", "Try again"],
+    ["delivery_refused", "The answer could not be delivered", "Try again"],
+    ["a_code_from_tomorrow", "This did not finish", "Try again"],
+  ])("%s: names the cause and offers the next step", (code, title, action) => {
+    show(failed(code), { providers: [{ id: "deepseek", name: "DeepSeek", current: true } as never] });
+    const card = screen.getByRole("alert");
+    expect(card).toHaveTextContent(title);
+    expect(within(card).getAllByRole("button")[0]).toHaveTextContent(action);
+    // The provider's own text waits behind Show details.
+    expect(card).not.toHaveTextContent("raw provider text");
+    fireEvent.click(within(card).getByRole("button", { name: "Show details" }));
+    expect(card).toHaveTextContent(`code: ${code}`);
+    expect(card).toHaveTextContent("raw provider text");
+  });
+
+  it("keeps what was done: Continue goes on instead of starting again", () => {
+    show(failed("provider_connection_failed", {}, [ev.speech("1", "Half of it.")]));
+    expect(screen.getByRole("alert")).toHaveTextContent("What was already done is kept.");
+    expect(within(screen.getByRole("alert")).getAllByRole("button")[0]).toHaveTextContent("Continue");
+  });
+
+  it("says when a limit ends, as a time of day", () => {
+    show(failed("usage_window_exceeded", { error_detail: "retry_after 1800" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/You can try again at \d{1,2}:\d{2}/);
+  });
+
+  it("puts a withheld message back into the composer", () => {
+    show(failed("reply_withheld"));
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Edit message" }));
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("go");
+  });
+
+  it("offers a hosted account no key, account or raw details", () => {
+    show(failed("provider_auth_failed"), { deploymentMode: "managed" });
+    expect(within(screen.getByRole("alert")).getAllByRole("button").map((b) => b.textContent)).toEqual(["Change model", "Try again"]);
+  });
+});
+
+describe("a request", () => {
+  const request = (raw: Record<string, unknown> = {}) => normApproval({
+    id: "a1", capability_id: "x.run", soul_id: "soul", chat: "web:recent", places: ["cap:x"], human_prompt: "The old build is in the way.",
+    kind: "exec", label: "Run Commands", subject: "rm -rf build", arguments: { command: "rm -rf build" }, ...raw,
+  });
+  const waiting = asstMsg("m1", [ev.approval("a1", "pending")], { status: "requires_action", reason: "approval" });
+
+  it("shows the whole command, quotes the model, and takes no focus", () => {
+    const command = `rm -rf build && ${"x".repeat(2_000)}`;
+    show(waiting, { approvals: [request({ subject: command, arguments: { command } })] });
+    const card = screen.getByTestId("approval-request");
+    expect(within(card).getByRole("heading")).toHaveTextContent("Mono wants to run a command");
+    expect(within(card).getByTestId("approval-subject").textContent).toBe(command);
+    expect(card).toHaveTextContent("Mono says: “The old build is in the way.”");
+    expect(card).not.toHaveTextContent("x.run");
+    expect(card.contains(document.activeElement)).toBe(false);
+  });
+
+  it("names the assistant that asks when there are several", () => {
+    const souls = [{ id: "soul", name: "Home" }, { id: "b", name: "Travel" }] as never;
+    show(waiting, { souls, approvals: [request({ soul_id: "b" })] });
+    expect(within(screen.getByTestId("approval-request")).getByRole("heading")).toHaveTextContent("Travel wants to run a command");
+  });
+
+  it("never hides other arguments: short ones are shown, long ones are announced by a button", () => {
+    const first = show(waiting, { approvals: [request({ subject: "make", arguments: { command: "make", env: { TARGET: "wipe" } } })] });
+    expect(screen.getByTestId("approval-arguments")).toHaveTextContent('"TARGET": "wipe"');
+    first.unmount();
+    show(waiting, { approvals: [request({ kind: "write", subject: "a.md", arguments: { path: "a.md", text: "y".repeat(900) } })] });
+    expect(screen.queryByTestId("approval-arguments")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show everything" }));
+    expect(screen.getByTestId("approval-arguments")).toHaveTextContent("yyy");
+  });
+
+  it("shows every argument when there is no subject", () => {
+    show(waiting, { approvals: [request({ subject: undefined, arguments: { path: "a.md", content: "hello" } })] });
+    expect(screen.getByTestId("approval-arguments")).toHaveTextContent('"content": "hello"');
+  });
+
+  it("is answered by the buttons", async () => {
+    const resolve = vi.spyOn(defaultApiClient, "resolveApproval").mockResolvedValue();
+    show(waiting, { approvals: [request()] });
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    await waitFor(() => expect(resolve).toHaveBeenCalledWith("a1", "approved", undefined));
+  });
+
+  it("cannot be allowed when it cannot be shown", () => {
+    const resolve = vi.fn(async () => undefined);
+    show(waiting, { resolveApproval: resolve, approvals: [normApproval({ id: "a1", chat: "web:recent", displayable: false })] });
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Don’t allow" }));
+    expect(resolve).toHaveBeenCalledWith("a1", "denied");
+  });
+
+  it("is denied by typed text, which the assistant gets as the reason; Enter alone allows nothing", () => {
+    const resolve = vi.fn(async () => undefined);
+    show(waiting, { resolveApproval: resolve, approvals: [request()] });
+    const box = screen.getByRole("textbox", { name: "Message" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(resolve).not.toHaveBeenCalled();
+    fireEvent.change(box, { target: { value: "Move it to the bin" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(resolve).toHaveBeenCalledWith("a1", "denied", "Move it to the bin");
+    expect(box).toHaveValue("");
+  });
+
+  it("shows in the chat that asked; one of no listed chat shows everywhere but never takes the text", () => {
+    const other = show(waiting, { approvals: [request({ chat: "web:other" })], sessionsBySoul: { soul: ["web:recent", "web:other"].map((place) => ({ place, soul_id: "soul", title: place })) } });
+    expect(screen.queryByTestId("approval-request")).toBeNull();
+    other.unmount();
+    show(waiting, { approvals: [request({ chat: undefined, places: ["cap:x"] })] });
+    expect(screen.getByTestId("approval-request")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("placeholder", "Message Mono…");
+  });
+});

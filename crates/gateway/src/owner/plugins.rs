@@ -36,7 +36,6 @@ impl GatewayOwner {
                 icon_svg: m.icon_svg,
                 assistant_scope: m.assistant_scope,
                 config_schema: m.config_schema,
-                capability_meta: m.capability_meta,
             })
             .unwrap_or_default();
         if let Some(live) = live_meta {
@@ -48,9 +47,6 @@ impl GatewayOwner {
             }
             if !live.config_schema.is_empty() {
                 merged.config_schema = live.config_schema.clone();
-            }
-            if !live.capability_meta.is_empty() {
-                merged.capability_meta = live.capability_meta.clone();
             }
         }
         if merged.icon_svg.is_none() {
@@ -123,7 +119,6 @@ impl GatewayOwner {
                     icon_svg: m.icon_svg,
                     assistant_scope: m.assistant_scope,
                     config_schema: m.config_schema,
-                    capability_meta: m.capability_meta,
                 })
                 .unwrap_or_default();
             if let Some(live) = live_visual {
@@ -135,9 +130,6 @@ impl GatewayOwner {
                 }
                 if !live.config_schema.is_empty() {
                     visual.config_schema = live.config_schema.clone();
-                }
-                if !live.capability_meta.is_empty() {
-                    visual.capability_meta = live.capability_meta.clone();
                 }
             }
             let icon_path = match crate::plugins::resolve_plugin_icon_from_dirs(&candidate_dirs) {

@@ -393,6 +393,7 @@ fn waist2_every_method_round_trips_hook_decide_included() {
             resolved_at_ms: Time::from_millis(300),
             signature: Some("blake3-mac:deadbeef".to_owned()),
             out_of_band_channel: true,
+            reason: None,
         }),
         Waist2Call::QuestionAnswer(QuestionAnswerParams {
             headers: headers.clone(),

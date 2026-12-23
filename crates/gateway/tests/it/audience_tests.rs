@@ -322,6 +322,7 @@ async fn cross_audience_owner_approval_is_one_card_and_sends_after_it() {
                 NOW,
             )),
             out_of_band_channel: true,
+            reason: None,
         })
         .await
         .expect("approval");

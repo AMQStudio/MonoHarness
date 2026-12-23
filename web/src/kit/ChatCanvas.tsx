@@ -1,34 +1,25 @@
-import { AssistantRuntimeProvider, ComposerPrimitive, ThreadPrimitive, fromThreadMessageLike, useAui, useExternalStoreRuntime } from "@assistant-ui/react";
+import { AssistantRuntimeProvider, ThreadPrimitive, fromThreadMessageLike, useExternalStoreRuntime } from "@assistant-ui/react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowDown, Check, Loader2, RotateCcw, ShieldAlert, Sparkles, WifiOff, X } from "lucide-react";
+import { ArrowDown, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApprovalSubject } from "./ApprovalSubject";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
-import { cn, displaySessionTitle, effortOptionsForModel, formatBytes, isArtifactPresentation, isKnownEffort, mediaFilePath, nearestSupportedEffort } from "../lib/utils";
+import { cn, displaySessionTitle, isArtifactPresentation, mediaFilePath } from "../lib/utils";
 import { selectIsPlaceStreaming, useStore } from "../store";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { BrandSymbol } from "./Brand";
-import { toolStepLabel, useElapsedSeconds } from "./ThinkingTimeline";
-import { activeTurnTasks, isVisibleSpeech, runningPartOf, toolCallOf } from "../lib/turnParts";
+import { sentenceText, statusOf } from "../lib/steps";
+import { isVisibleSpeech } from "../lib/turnParts";
 import { ChatHeader } from "./ChatHeader";
 import { SidePanel } from "./SidePanel";
 import { PHONE, WIDE, useMedia } from "../lib/useMedia";
-import { ConnectCard } from "./ConnectModel";
-import { TurnTaskCard } from "./TurnActivity";
-import { ModelSelect } from "./ProviderBrand";
-import { Button } from "./ui/button";
 import { Skeleton } from "./ui/skeleton";
 import { ShareChatModal, type ShareRequest, type ShareResult } from "./ShareChatModal";
 import { useT } from "./useT";
-import { AttachmentTypeBadge } from "./AttachmentTypeBadge";
 import { isHtmlMedia } from "./AssistantMedia";
-import { ApprovalModeSelect, EffortSelect } from "./ComposerSelects";
-import { ComposerInputArea, type ComposerPopoverKind } from "./ComposerInputArea";
-import { friendlyUsageWindowMessage, friendlyManagedError } from "./managedErrors";
+import { Composer, type ComposerPopover } from "./Composer";
 import { type Actions, ActionsCtx, MessageItem } from "./MessageItem";
 
 export type { ShareRequest, ShareResult };
-export { friendlyManagedError, friendlyUsageWindowMessage };
 
 function classifyChatDrag(dt: DataTransfer | null | undefined): "files" | null {
   if (!dt) return null;
@@ -49,7 +40,7 @@ function toThreadParts(m: UiMessage) {
 
 function EmptyStarterPrompts() {
   const t = useT();
-  const aui = useAui();
+  const setDraft = useStore((s) => s.setDraft);
   return (
     <motion.div
       initial={{ opacity: 0, y: 6 }}
@@ -64,9 +55,8 @@ function EmptyStarterPrompts() {
           key={prompt}
           type="button"
           onClick={() => {
-            aui.composer.setText(prompt, { origin: "user" });
-            const textarea = document.querySelector<HTMLTextAreaElement>("textarea");
-            textarea?.focus();
+            setDraft(prompt);
+            document.getElementById("message")?.focus();
           }}
           className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border/80 bg-surface/80 px-3.5 py-2 text-left text-xs text-fg2 transition-colors hover:border-borderstrong hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
@@ -82,78 +72,42 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   const t = useT();
   const messages = useStore((s) => s.messages);
   const isStreaming = useStore((s) => selectIsPlaceStreaming(s, s.activePlace));
-  // Task list of the open place's active turn, docked above the composer.
-  const pinnedTasks = useMemo(() => activeTurnTasks(messages), [messages]);
-  const streamingMessage = [...messages].reverse().find((m) => m.pending);
-  const runningPart = runningPartOf(streamingMessage?.parts);
-  const streamingStartedMs = streamingMessage?.started_at ? Date.parse(streamingMessage.started_at) : Number.NaN;
-  const sinceMs = runningPart && runningPart.t0 > 0
-    ? (Number.isFinite(streamingStartedMs) ? Math.max(streamingStartedMs, runningPart.t0) : runningPart.t0)
-    : (Number.isFinite(streamingStartedMs) ? streamingStartedMs : undefined);
-  const streamingStartedAt = sinceMs != null ? new Date(sinceMs).toISOString() : undefined;
-  const streamingElapsedSec = useElapsedSeconds(streamingStartedAt, undefined, isStreaming);
   const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
-  let committedAnnouncement = "";
-  if (lastAssistant) {
-    const speechParts = (lastAssistant.parts ?? []).filter((p) => p.kind === "speech");
-    const lastSpeech = speechParts[speechParts.length - 1];
-    if (lastSpeech && lastSpeech.kind === "speech") committedAnnouncement = lastSpeech.text;
-  }
-  const assistantDone = Boolean(lastAssistant && !lastAssistant.pending && !isStreaming);
-  const liveAnnouncement = committedAnnouncement.trim()
-    ? `${committedAnnouncement.trim().slice(0, 600)}${assistantDone ? ` ${t.responseComplete}` : ""}`
-    : (assistantDone ? t.responseComplete : "");
+  // One live region: what the turn does now, a request, then the answer. Never the seconds.
+  const locale = useStore((s) => s.resolvedLocale);
+  const status = lastAssistant ? statusOf(lastAssistant, locale, t) : null;
+  const answer = lastAssistant?.status === "completed" ? lastAssistant.text.trim().slice(0, 600) : "";
+  const announcement = status ? sentenceText(status.sentence) : lastAssistant?.text ? `${t.responseComplete} ${answer}` : "";
   const sendMessage = useStore((s) => s.sendMessage);
-  const cancelStream = useStore((s) => s.cancelStream);
   const regenerate = useStore((s) => s.regenerate);
   const activeSoulId = useStore((s) => s.activeSoulId);
   const souls = useStore((s) => s.souls);
   const resolvedLocale = useStore((s) => s.resolvedLocale);
-  const pendingAttachments = useStore((s) => s.pendingAttachments);
   const addPendingFiles = useStore((s) => s.addPendingFiles);
-  const retryPending = useStore((s) => s.retryPending);
-  const removePending = useStore((s) => s.removePending);
-  const models = useStore((s) => s.models);
-  const updateSoul = useStore((s) => s.updateSoul);
-  const composerModel = useStore((s) => s.composerModel);
-  const setComposerModel = useStore((s) => s.setComposerModel);
-  const composerEffort = useStore((s) => s.composerEffort);
-  const setComposerEffort = useStore((s) => s.setComposerEffort);
-  const syncComposerEffort = useStore((s) => s.syncComposerEffort);
   const error = useStore((s) => s.error);
   const initialLoading = useStore((s) => s.initialLoading);
   const loadingSessionPlace = useStore((s) => s.loadingSessionPlace);
-  const connectionLost = useStore((s) => s.connectionLost);
   const phone = useMedia(PHONE);
   const wide = useMedia(WIDE);
   // The chat list and, below 1200 px, the side panel lie over the chat.
   const covered = useStore((s) => (phone && s.mobileSidebarOpen) || (!wide && s.panel !== null));
-  const plugins = useStore((s) => s.plugins);
   const activePlace = useStore((s) => s.activePlace);
   const sessionsBySoul = useStore((s) => s.sessionsBySoul);
   const forkSession = useStore((s) => s.forkSession);
   const shareTarget = useStore((s) => s.shareTarget);
   const setShareTarget = useStore((s) => s.setShareTarget);
-  const approvals = useStore((s) => s.approvals);
-  const resolveApproval = useStore((s) => s.resolveApproval);
-  const setDrawer = useStore((s) => s.setDrawer);
-  const [resolvingApprovalId, setResolvingApprovalId] = useState<string | null>(null);
-  const [openPopover, setOpenPopover] = useState<ComposerPopoverKind>(null);
-  const composerRootRef = useRef<HTMLDivElement | null>(null);
+  const [openPopover, setOpenPopover] = useState<ComposerPopover>(null);
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
-  const setConnectModelOpen = useStore((s) => s.setConnectModelOpen);
   const needsModel = useStore((s) => s.status?.needs_setup === true) && !isManagedMode;
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [nearBottom, setNearBottom] = useState(true);
   const stickRef = useRef(true);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragMode, setDragMode] = useState<"artifact" | "files" | null>(null);
   const dragDepthRef = useRef(0);
   const viewportDragDepthRef = useRef(0);
 
   const activeSoul = souls.find((s) => s.id === activeSoulId) ?? null;
-  const inheritedModel = activeSoul?.model || models.find((m) => m.current)?.alias;
   const greeting = useMemo(
     () => greetingForDate(resolvedLocale, bucketForHour(new Date().getHours()), new Date()),
     [resolvedLocale],
@@ -176,8 +130,6 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
     const session = (sessionsBySoul[activeSoulId] ?? []).find((s) => s.place === activePlace);
     return session ? displaySessionTitle(session, t.untitledChat) : null;
   }, [activeSoulId, activePlace, sessionsBySoul, t.newChat]);
-
-  const pluginsNeedAttention = plugins.some((p) => p.status === "error" || !p.enabled);
 
   const lastAssistantId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -204,9 +156,6 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
         .map((p) => (p as unknown as { text: string }).text)
         .join("");
       await sendRef.current(text);
-    },
-    onCancel: async () => {
-      await cancelStream();
     },
     onReload: async () => {
       await regenerate();
@@ -247,13 +196,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
           });
         }
       : undefined,
-    onSwitchModel: () => {
-      setOpenPopover("model");
-      requestAnimationFrame(() => {
-        const modelBtn = composerRootRef.current?.querySelector<HTMLButtonElement>(`button[aria-haspopup="listbox"][aria-label^="${t.model}"]`);
-        modelBtn?.focus();
-      });
-    },
+    onSwitchModel: () => setOpenPopover("model"),
     running: isStreaming,
   };
 
@@ -321,102 +264,6 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
     addPendingFiles(Array.from(files));
   }
 
-  // Retired aliases are never offered; a soul still pinned to one shows it as its current value.
-  const modelOptions = useMemo(
-    () => models.filter((m) => !m.retired).map((m) => ({ id: m.alias, name: m.display_name })),
-    [models],
-  );
-
-  // Managed mode: never surface a stale/unentitled alias; fall back to the current (or first) entitled one.
-  const managedFallbackModel = useMemo(() => {
-    if (!isManagedMode || modelOptions.length === 0) return "";
-    return models.find((m) => m.current && !m.retired)?.alias ?? modelOptions[0].id;
-  }, [isManagedMode, modelOptions, models]);
-  const managedAllowedIds = useMemo(() => new Set(modelOptions.map((m) => m.id)), [modelOptions]);
-  const rawInheritedModel = inheritedModel;
-  const effectiveInheritedModel =
-    managedFallbackModel && rawInheritedModel && !managedAllowedIds.has(rawInheritedModel)
-      ? managedFallbackModel
-      : rawInheritedModel;
-  const effectiveComposerModel =
-    managedFallbackModel && composerModel && !managedAllowedIds.has(composerModel)
-      ? managedFallbackModel
-      : composerModel;
-  useEffect(() => {
-    if (!managedFallbackModel) return;
-    if (composerModel && !managedAllowedIds.has(composerModel)) {
-      setComposerModel(managedFallbackModel);
-    } else if (!composerModel && rawInheritedModel && !managedAllowedIds.has(rawInheritedModel)) {
-      setComposerModel(managedFallbackModel);
-    }
-  }, [managedFallbackModel, composerModel, rawInheritedModel, managedAllowedIds, setComposerModel]);
-
-  // The picker pins the alias on the active soul, so the choice survives a reload.
-  const handleSelectComposerModel = useCallback(
-    (alias: string) => {
-      setComposerModel(alias);
-      if (alias && activeSoulId && alias !== activeSoul?.model) void updateSoul(activeSoulId, { model: alias });
-    },
-    [setComposerModel, activeSoulId, activeSoul?.model, updateSoul],
-  );
-
-  const selectedModelId = effectiveComposerModel || effectiveInheritedModel;
-  const selectedModelEntry = models.find((m) => m.alias === selectedModelId);
-  const effortValues = useMemo(
-    () => effortOptionsForModel(selectedModelEntry, composerEffort),
-    [selectedModelEntry, composerEffort],
-  );
-  useEffect(() => {
-    if (!selectedModelEntry || selectedModelEntry.supports_reasoning === false) return;
-    const supported = effortOptionsForModel(selectedModelEntry, "");
-    if (supported.length === 0) return;
-    if (selectedModelEntry.efforts && selectedModelEntry.efforts.length > 0) {
-      const nearest = nearestSupportedEffort(composerEffort, supported);
-      if (nearest && nearest !== composerEffort) {
-        syncComposerEffort(nearest);
-      }
-      return;
-    }
-    if (selectedModelEntry.supports_reasoning !== true) return;
-    // Preserve a hydrated ladder value (e.g. Max) when the model has no explicit effort list.
-    if (composerEffort && isKnownEffort(composerEffort)) return;
-    if (composerEffort && !supported.includes(composerEffort)) {
-      syncComposerEffort(nearestSupportedEffort(composerEffort, supported));
-    }
-  }, [selectedModelEntry, composerEffort, syncComposerEffort]);
-
-  const hasFailedUpload = pendingAttachments.some((a) => Boolean(a.error));
-  const attachmentsBlocked = pendingAttachments.some((a) => a.uploading || Boolean(a.error));
-
-  const pendingApprovals = useMemo(
-    () => approvals.filter((a) => a.status === "pending"),
-    [approvals],
-  );
-  // Single approval surface right above the composer: prioritize active chat, then active soul, then any pending approval.
-  const activeApproval = useMemo(() => {
-    if (pendingApprovals.length === 0) return null;
-    if (activePlace) {
-      const forPlace = pendingApprovals.find((a) => a.places?.includes(activePlace));
-      if (forPlace) return forPlace;
-    }
-    if (activeSoulId) {
-      const forSoul = pendingApprovals.find((a) => a.soul_id === activeSoulId);
-      if (forSoul) return forSoul;
-    }
-    return pendingApprovals[0] ?? null;
-  }, [pendingApprovals, activeSoulId, activePlace]);
-
-  async function handleBannerResolve(id: string, decision: "approved" | "denied") {
-    setResolvingApprovalId(id);
-    try {
-      await resolveApproval(id, decision);
-    } finally {
-      setResolvingApprovalId(null);
-    }
-  }
-
-  const streamingToolLabel = runningPart?.kind === "tool" ? toolStepLabel(toolCallOf(runningPart), plugins, resolvedLocale) : undefined;
-
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ActionsCtx.Provider value={actions}>
@@ -467,7 +314,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                 className="thin-scroll min-h-0 flex-1 overflow-y-auto"
               >
                 {showChatSkeleton ? (
-                  <div className="mx-auto w-full max-w-[736px] space-y-4 px-4 py-8" data-testid="chat-loading-skeleton" aria-label={t.loadingChats}>
+                  <div className="mx-auto w-full max-w-[720px] space-y-4 px-4 py-8" data-testid="chat-loading-skeleton" aria-label={t.loadingChats}>
                     <div className="ml-auto w-2/3"><Skeleton className="h-12 rounded-2xl" /></div>
                     <div className="w-4/5 space-y-2">
                       <Skeleton className="h-4 w-3/4 rounded-md" />
@@ -498,7 +345,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     {needsModel ? null : <EmptyStarterPrompts />}
                   </div>
                 ) : (
-                  <div key={activePlace ?? "draft"} data-testid="chat-thread" className="mx-auto w-full max-w-[736px] py-[21px]">
+                  <div key={activePlace ?? "draft"} data-testid="chat-thread" className="mx-auto w-full max-w-[720px] py-[21px]">
                     <ThreadPrimitive.Messages components={{ Message: MessageItem }} />
                   </div>
                 )}
@@ -518,14 +365,13 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                 ) : null}
               </AnimatePresence>
 
-              <div className="shrink-0 px-3 pt-[13px] pb-[21px] sm:px-4">
+              <div className="shrink-0 px-2 pt-2 pb-3 sm:px-4 sm:pb-4">
                 <div
-                  ref={composerRootRef}
                   data-testid="chat-composer-dropzone"
                   className={cn(
-                    "mx-auto w-full max-w-[736px] rounded-3xl border-2 border-dashed transition-[opacity,border-color] duration-150 ease-out",
-                    dragMode === "artifact" && "border-accent px-5 pt-2.5 pb-1",
-                    dragMode === "files" && "border-borderstrong px-5 pt-2.5 pb-1",
+                    "mx-auto w-full max-w-[692px] rounded-xl border-2 border-dashed transition-[opacity,border-color] duration-150 ease-out",
+                    dragMode === "artifact" && "border-accent",
+                    dragMode === "files" && "border-borderstrong",
                     !dragMode && "border-transparent",
                   )}
                   onDragEnter={(e) => {
@@ -558,187 +404,13 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     if (files.length) handleFiles(e.clipboardData.files);
                   }}
                 >
-                  {connectionLost ? (
-                    <p role="status" data-testid="connection-lost" className="mb-2 flex items-center gap-2 px-2 text-xs text-fg2">
-                      <WifiOff className="size-4 shrink-0 text-err" aria-hidden="true" /> {t.connectionLost}
-                    </p>
-                  ) : null}
-                  {needsModel ? <ConnectCard onConnect={() => setConnectModelOpen(true)} /> : null}
-                  {pinnedTasks ? <TurnTaskCard tasks={pinnedTasks} pinned /> : null}
-                  {activeApproval ? (
-                    <div
-                      role="region"
-                      aria-label={t.pendingApprovalBanner}
-                      data-testid="composer-approval-bar"
-                      className="mb-2 flex flex-wrap items-center gap-2 rounded-2xl border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-fg"
-                    >
-                      <ShieldAlert className="size-4 shrink-0 text-warn" aria-hidden="true" />
-                      <span className="rounded-md border border-warn/30 bg-surface px-2 py-0.5 font-semibold text-fg">
-                        {activeApproval.soul_name?.trim() || activeApproval.soul_id?.trim() || "Mono"}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate font-medium text-fg">
-                        {activeApproval.human_prompt
-                          || activeApproval.summary
-                          || t.approvalPermissionFallback
-                            .replace("{bot}", activeApproval.soul_name?.trim() || activeApproval.soul_id?.trim() || "Mono")
-                            .replace("{action}", activeApproval.action ?? "action")}
-                      </span>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <Button
-                          type="button"
-                          size="xs"
-                          disabled={!activeApproval.request || resolvingApprovalId === activeApproval.id}
-                          onClick={() => void handleBannerResolve(activeApproval.id, "approved")}
-                        >
-                          <Check className="size-3" aria-hidden="true" />
-                          {t.approve}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="destructive"
-                          disabled={resolvingApprovalId === activeApproval.id}
-                          onClick={() => void handleBannerResolve(activeApproval.id, "denied")}
-                        >
-                          <X className="size-3" aria-hidden="true" />
-                          {t.denyAction}
-                        </Button>
-                        {pendingApprovals.length > 1 ? (
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="outline"
-                            onClick={() => setDrawer("approvals")}
-                          >
-                            {t.pendingApprovalsMore.replace("{n}", String(pendingApprovals.length - 1))}
-                          </Button>
-                        ) : null}
-                      </div>
-                      <div className="w-full"><ApprovalSubject approval={activeApproval} /></div>
-                    </div>
-                  ) : null}
-                  {pendingAttachments.length > 0 ? (
-                    <div className="mb-2 flex flex-wrap gap-2" data-testid="pending-attachments">
-                      {pendingAttachments.map((a, i) => {
-                        const isImage = Boolean(a.previewUrl && a.file.type.startsWith("image/"));
-                        return (
-                          <div
-                            key={i}
-                            data-testid="pending-attachment-tile"
-                            className={cn(
-                              "group relative flex w-24 h-24 shrink-0 flex-col overflow-hidden rounded-xl border bg-surface2 text-xs text-fg2",
-                              a.error ? "border-err/60 bg-err/10" : "border-border",
-                            )}
-                          >
-                            {isImage ? (
-                              <img src={a.previewUrl} alt={a.file.name} className="size-full object-cover" />
-                            ) : (
-                              <div className="flex flex-1 flex-col items-center justify-between p-2">
-                                <div className="flex flex-1 items-center justify-center">
-                                  <AttachmentTypeBadge filename={a.file.name} mimeType={a.file.type} />
-                                </div>
-                                <div className="w-full text-center">
-                                  <span className="block truncate text-2xs font-medium text-fg">{a.file.name}</span>
-                                  <span className="block text-2xs text-mutedfg">{formatBytes(a.file.size)}</span>
-                                </div>
-                              </div>
-                            )}
-                            {a.uploading ? (
-                              <span className="absolute inset-0 flex items-center justify-center bg-surface/70">
-                                <Loader2 className="size-4 animate-spin text-fg" aria-hidden="true" />
-                              </span>
-                            ) : null}
-                            {a.error ? (
-                              <div className="absolute inset-x-1 bottom-1 flex flex-col items-center gap-1 rounded-lg bg-surface/95 px-1 py-1 text-center">
-                                <span className="line-clamp-1 text-2xs text-err">{a.error}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => retryPending(i)}
-                                  className="inline-flex items-center gap-1 rounded-md border border-err/40 bg-surface px-1.5 py-0.5 text-2xs font-medium text-fg hover:bg-hover"
-                                >
-                                  <RotateCcw className="size-2.5" aria-hidden="true" />
-                                  {t.retryUpload}
-                                </button>
-                              </div>
-                            ) : null}
-                            <button
-                              type="button"
-                              aria-label={`${t.removeAttachment}: ${a.file.name}`}
-                              onClick={() => removePending(i)}
-                              className="absolute right-1 top-1 inline-flex size-5 items-center justify-center rounded-full bg-surface/90 text-mutedfg transition-opacity hover:text-fg sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
-                            >
-                              <X className="size-3" />
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-                  {hasFailedUpload ? (
-                    <p className="mb-1.5 px-2 text-xs text-err" role="status">{t.uploadBlockedHint}</p>
-                  ) : null}
-
-                  <ComposerPrimitive.Root className="relative flex flex-col rounded-2xl border border-control bg-surface px-2.5 pt-2.5 pb-2 transition-colors focus-within:border-fg">
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      multiple
-                      className="hidden"
-                      aria-label={t.attach}
-                      onChange={(e) => { handleFiles(e.target.files); e.target.value = ""; }}
-                    />
-                    <ComposerInputArea
-                      fileInputRef={fileInputRef}
-                      isStreaming={isStreaming}
-                      openPopover={openPopover}
-                      setOpenPopover={setOpenPopover}
-                      pluginsNeedAttention={pluginsNeedAttention}
-                      sendBlocked={attachmentsBlocked || needsModel}
-                    />
-                  </ComposerPrimitive.Root>
-                  <div className="mt-1.5 flex flex-wrap items-center justify-end gap-x-1 gap-y-1 px-1" data-testid="composer-meta">
-                    {pendingAttachments.length > 0 ? (
-                      <span className="mr-auto text-2xs text-mutedfg">{t.attachNote}</span>
-                    ) : null}
-                    <ModelSelect
-                      compact
-                      models={modelOptions}
-                      value={effectiveComposerModel}
-                      onChange={handleSelectComposerModel}
-                      ariaLabel={t.model}
-                      emptyLabel={t.auto}
-                      emptyHint={isManagedMode ? undefined : t.noEnabledModelsHint}
-                      inheritedModel={effectiveInheritedModel}
-                      className="w-auto min-w-0"
-                      open={openPopover === "model"}
-                      onOpenChange={(o) => setOpenPopover(o ? "model" : null)}
-                    />
-                    {effortValues.length > 0 ? (
-                      <EffortSelect
-                        values={effortValues}
-                        value={composerEffort}
-                        onChange={setComposerEffort}
-                        open={openPopover === "effort"}
-                        onOpenChange={(o) => setOpenPopover(o ? "effort" : null)}
-                      />
-                    ) : null}
-                    <ApprovalModeSelect
-                      soulId={activeSoulId ?? undefined}
-                      open={openPopover === "approval"}
-                      onOpenChange={(o) => setOpenPopover(o ? "approval" : null)}
-                    />
-                  </div>
-                  {isStreaming ? (
-                    <p className="mt-1.5 px-2 text-2xs tabular-nums text-mutedfg" aria-live="polite">
-                      {streamingToolLabel ?? t.thinkingLabel} · {streamingElapsedSec ?? 0}s
-                    </p>
-                  ) : null}
+                  <Composer popover={openPopover} setPopover={setOpenPopover} />
                 </div>
               </div>
             </ThreadPrimitive.Root>
           </div>
           <div className="sr-only" aria-live="polite" aria-atomic="true" data-testid="assistant-live-region">
-            {liveAnnouncement}
+            {announcement}
           </div>
           <ShareChatModal
             open={Boolean(onShare && shareTarget)}

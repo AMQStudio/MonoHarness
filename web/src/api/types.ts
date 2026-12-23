@@ -108,23 +108,6 @@ export interface ScheduleJob {
   due_at?: string;
 }
 
-export interface CapabilityUiMeta {
-  activity_label_i18n?: Record<string, string>;
-  completed_label_i18n?: Record<string, string>;
-}
-
-export interface ToolCallInfo {
-  id: string;
-  name: string;
-  args?: unknown;
-  result?: unknown;
-  is_error?: boolean;
-  status?: string;
-  plugin_id?: string;
-  activity_label_i18n?: Record<string, string>;
-  completed_label_i18n?: Record<string, string>;
-}
-
 export interface AttachmentInfo {
   handle: string;
   filename: string;
@@ -149,14 +132,6 @@ export interface MediaDeliveryItem {
   title?: string;
   /** `inline` = chat-bubble only. `artifact` = durable artifact pane delivery. */
   presentation?: "inline" | "artifact";
-}
-
-export interface BgTaskInfo {
-  id: string;
-  command?: string;
-  status: "running" | "exited" | "killed" | "failed" | string;
-  exit_code?: number;
-  output_preview?: string;
 }
 
 export interface TurnTaskInfo {
@@ -239,13 +214,12 @@ type PartBody =
   | { kind: "summary"; text: string }
   | {
       kind: "tool"; call_id: string; name: string; state: ToolState; args?: unknown; result?: unknown;
-      is_error?: boolean; plugin_id?: string; approval_id?: string;
-      label_i18n?: Record<string, string>; completed_label_i18n?: Record<string, string>;
+      is_error?: boolean; approval_id?: string; action?: ActionText;
     }
   | { kind: "tasks"; tasks: TurnTaskInfo[] }
   | { kind: "job"; job_id: string; state: "running" | "exited" | "lost"; command?: string; exit_code?: number; output_preview?: string }
   | { kind: "question"; question: TurnQuestionItem; state: QuestionState }
-  | { kind: "approval"; action_id: string; decision: ApprovalDecision; request?: ApprovalRequest }
+  | { kind: "approval"; action_id: string; decision: ApprovalDecision; request?: ApprovalRequest; reason?: string }
   | {
       kind: "artifact"; artifact_id: string; title: string; artifact_kind: string; version: number;
       inline?: { mime: string; eligible: boolean; bytes?: number };
@@ -557,6 +531,8 @@ export interface CustomProviderSpec {
 export interface AliasModel {
   alias: string;
   display_name: string;
+  /** Provider of the first route. */
+  provider?: string;
   efforts?: string[];
   supports_reasoning?: boolean;
   floating: boolean;
@@ -612,7 +588,6 @@ export interface PluginInfo {
   icon_svg?: string;
   assistant_scope?: "all_assistants" | "per_assistant";
   capabilities?: string[];
-  capability_meta?: Record<string, CapabilityUiMeta>;
   config_schema?: PluginConfigField[];
   managed?: boolean;
   runtime_managed_lifecycle?: boolean;
@@ -641,10 +616,18 @@ export interface MarketplaceEntry {
 }
 
 /** What an approval asks for, read by the host from the held action itself. */
-export interface ApprovalRequest {
+/** What a person reads about an action. */
+export interface ActionText {
   kind?: "read" | "write" | "exec" | "network";
   label: string;
+  /** What the action works on, such as the command. */
   subject?: string;
+  /** Step sentences of the plugin, by language. */
+  activity?: Record<string, { running: string; done: string }>;
+}
+
+/** What a held action would run; `arguments` always has everything. */
+export interface ApprovalRequest extends ActionText {
   arguments: unknown;
 }
 
@@ -652,6 +635,9 @@ export interface Approval {
   id: string;
   soul_id?: string;
   soul_name?: string;
+  /** The chat whose turn waits for the answer, when it is a chat of this app. */
+  chat?: string;
+  /** Where the action goes; not always the chat that asked. */
   places?: string[];
   action?: string;
   summary?: string;
@@ -680,25 +666,6 @@ export interface ApprovalResolution {
   turn_id?: string;
   place?: string;
   stream_url?: string;
-}
-
-export interface TaskReport {
-  status: "completed" | "incomplete" | "failed" | "cancelled";
-  result: string;
-  artifacts?: { id: string; kind: string; path?: string }[];
-  decisions?: string[];
-  remaining_work_or_risks?: string[];
-  lessons?: { text: string; source_event_ids: number[] }[];
-  event_refs?: number[];
-}
-
-export interface Delegation {
-  id: string;
-  from_soul: string;
-  to_soul: string;
-  status: string;
-  report?: TaskReport;
-  created_at?: string;
 }
 
 /** Stream frames are turn envelopes; the client folds them with `applyEnvelope`. */

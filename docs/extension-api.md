@@ -40,6 +40,9 @@ title = "Open"
 kind = "read"        # "read" | "write" | "exec" | "network"; left out = changes state
 spill = false
 label = "Read"
+subject = "path"     # the argument that says what the action is about
+activity.en = { running = "Reading {subject}", done = "Read {subject}" }
+activity.id = { running = "Membaca {subject}", done = "Membaca {subject}" }
 
 [contributes.channel]
 place_prefixes = ["demo:"]
@@ -54,6 +57,12 @@ capability_id = "demo.check"
 timeout_ms = 250     # clamped to 1..=5000
 on_failure = "allow" # "allow" (default) | "deny": what happens without an answer in time
 ```
+
+`subject` and `activity` are the words people see. While an action runs, the chat shows the `running`
+sentence, afterwards the `done` sentence, in the language of the page. `{subject}` is replaced with
+the value of the argument that `subject` names. The same value is shown whole when the owner is asked
+to approve the action, so name the argument that matters most: the command, the path, the recipient.
+Without `activity` the chat uses a general sentence for the `kind`, and without a `kind` the `label`.
 
 A manifest without `[contributes]` remains valid and runs with no UI contributions.
 

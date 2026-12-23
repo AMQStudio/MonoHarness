@@ -92,12 +92,6 @@ fn artifact_part_body(id: &str, data: &Value) -> PartBody {
     }
 }
 
-pub(super) struct CapUiEntry {
-    pub(super) plugin_id: String,
-    pub(super) activity_label_i18n: Option<BTreeMap<String, String>>,
-    pub(super) completed_label_i18n: Option<BTreeMap<String, String>>,
-}
-
 pub(super) struct TurnDriver {
     turns: Arc<ActiveTurnRegistry>,
     sessions: Arc<std::sync::Mutex<crate::artifacts::SessionsMeta>>,
@@ -131,7 +125,6 @@ pub(super) struct TurnDriver {
     /// file yields exactly one live card even if its receipt is observed twice.
     emitted_media_keys: std::collections::HashSet<String>,
     media_parts: usize,
-    cap_ui_meta: HashMap<String, CapUiEntry>,
     working: crate::working_context::WorkingContext,
     _place_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
     started_at: std::time::Instant,
@@ -181,7 +174,6 @@ impl TurnDriver {
             cancelled: false,
             emitted_media_keys: Default::default(),
             media_parts: 0,
-            cap_ui_meta: build_cap_ui_meta_map(state),
             working: crate::working_context::WorkingContext::default(),
             _place_guard: None,
             started_at: now,
@@ -401,7 +393,7 @@ impl TurnDriver {
             self.pending_tool_ids.insert(aid.to_owned());
         }
         let args = ev.get("payload").cloned().map(decode_payload_value);
-        let ui = self.cap_ui_meta.get(cap);
+        let action = self.step_text(cap, args.as_ref());
         let body = PartBody::Tool {
             call_id: aid.to_owned(),
             name: cap.to_owned(),
@@ -413,14 +405,30 @@ impl TurnDriver {
             args: self.safe_detail(args),
             result: None,
             is_error: false,
-            plugin_id: ui.map(|u| u.plugin_id.clone()),
             approval_id: (held || self.held_tool_ids.contains(aid)).then(|| aid.to_owned()),
-            label_i18n: ui.and_then(|u| u.activity_label_i18n.clone()),
-            completed_label_i18n: ui.and_then(|u| u.completed_label_i18n.clone()),
+            action: Some(Box::new(action)),
         };
         self.part(format!("tool:{aid}"), PartStatus::Running, body);
         if !held {
             self.phase("tool_call", Some(cap));
+        }
+    }
+
+    /// The step text of an action. Its subject is the argument the manifest names, masked and
+    /// cut to a readable length; the request that asks the owner shows it whole.
+    fn step_text(&self, capability_id: &str, args: Option<&Value>) -> ActionText {
+        let text = self.owner.handle().router().capability_text(capability_id);
+        let parsed = args.and_then(parse_value_json);
+        let subject = text.subject.as_deref().and_then(|name| {
+            let value = parsed.as_ref()?.get(name)?.as_str()?.trim();
+            let masked = self.owner.runlog().mask(value);
+            (!masked.is_empty()).then(|| masked.chars().take(300).collect())
+        });
+        ActionText {
+            kind: text.kind,
+            label: text.label,
+            subject,
+            activity: text.activity,
         }
     }
 
@@ -481,6 +489,19 @@ impl TurnDriver {
             self.pending_tool_ids.remove(aid);
             return;
         }
+        if outcome == "refused"
+            && !self.action_caps_by_id.contains_key(aid)
+            && detail_field(ev, "reason_code").is_some_and(Value::is_string)
+            && let Some(cap) = detail_field(ev, "capability_id").and_then(Value::as_str)
+        {
+            // A rule refused the action before it started, so no action event opened its step.
+            let mut refused = ev.clone();
+            refused["kind"] = json!("action");
+            refused["payload"] = Value::Null;
+            let spoken = self.final_spoken;
+            self.tool_action(&refused, aid, cap);
+            self.final_spoken = spoken;
+        }
         let Some(cap) = self.action_caps_by_id.get(aid).cloned() else {
             return;
         };
@@ -515,24 +536,19 @@ impl TurnDriver {
             self.media(&data);
         }
         if let Some(ui_parts) = data["ui_parts"].as_array() {
+            let b2p = self.owner.body_to_plugin_map();
             let plugin_id = self
-                .cap_ui_meta
-                .get(&cap)
-                .map(|u| u.plugin_id.clone())
-                .or_else(|| {
-                    let b2p = self.owner.body_to_plugin_map();
-                    self.owner
-                        .handle()
-                        .router()
-                        .capabilities_by_body()
-                        .iter()
-                        .find_map(|(body_id, caps)| {
-                            caps.iter().any(|c| c.id.as_str() == cap).then(|| {
-                                b2p.get(body_id.as_str())
-                                    .cloned()
-                                    .unwrap_or_else(|| body_id.as_str().to_owned())
-                            })
-                        })
+                .owner
+                .handle()
+                .router()
+                .capabilities_by_body()
+                .iter()
+                .find_map(|(body_id, caps)| {
+                    caps.iter().any(|c| c.id.as_str() == cap).then(|| {
+                        b2p.get(body_id.as_str())
+                            .cloned()
+                            .unwrap_or_else(|| body_id.as_str().to_owned())
+                    })
                 })
                 .unwrap_or_default();
             if !plugin_id.is_empty() {

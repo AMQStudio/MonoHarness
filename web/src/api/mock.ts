@@ -1,6 +1,6 @@
 import type {
   Approval, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
-  AliasModel, Delegation, LearnedSkill, MarketplaceEntry, PluginInfo,
+  AliasModel, LearnedSkill, MarketplaceEntry, PluginInfo,
   ProviderInfo, RbacState, ScheduleJob, Session, Soul, StatusResponse, TurnPart, UiMessage,
 } from "./types";
 
@@ -256,10 +256,6 @@ export const mockApprovals: Approval[] = [
     status: "pending",
     created_at: "2026-12-14T09:00:00Z",
   },
-];
-
-export const mockDelegations: Delegation[] = [
-  { id: "d1", from_soul: "Mono", to_soul: "Sushi", status: "completed", report: { status: "completed", result: "Suggested three dinner ideas." }, created_at: "2026-12-14T09:00:00Z" },
 ];
 
 export const mockCustomSkills: CustomSkill[] = [];

@@ -46,7 +46,6 @@ export function QuickSearch() {
   const setPluginsDirectoryOpen = useStore((s) => s.setPluginsDirectoryOpen);
   const setSettings = useStore((s) => s.setSettings);
   const setSettingsQuery = useStore((s) => s.setSettingsQuery);
-  const setDrawer = useStore((s) => s.setDrawer);
   const startDraftSession = useStore((s) => s.startDraftSession);
   const activeSoulId = useStore((s) => s.activeSoulId);
   const contributions = useStore((s) => s.contributions);
@@ -113,8 +112,6 @@ export function QuickSearch() {
       { section: "commands", label: t.newBot, sub: "", run: () => { setAssistantForm("new"); close(); } },
       { section: "commands", label: isManagedMode ? t.connectors : t.plugins, sub: "", run: () => { setPluginsDirectoryOpen(true); close(); } },
       { section: "commands", label: t.theme, sub: "", run: () => { cycleTheme(); close(); } },
-      { section: "commands", label: t.approvals, sub: "", run: () => { setDrawer("approvals"); close(); } },
-      { section: "commands", label: t.delegations, sub: "", run: () => { setDrawer("delegations"); close(); } },
       ...(isManagedMode ? [] : [{ section: "commands" as const, label: t.connectTitle, sub: "", run: () => { setConnectModelOpen(true); close(); } }]),
       { section: "commands", label: t.logOut, sub: "", run: () => { void logout(); close(); } },
     ];
@@ -139,7 +136,7 @@ export function QuickSearch() {
       .sort((a, b) => order[a.section] - order[b.section] || (((b as PaletteEntry & { score?: number }).score ?? 0) - ((a as PaletteEntry & { score?: number }).score ?? 0)))
       .slice(0, 40);
   }, [query, souls, sessionsBySoul, schemaRows, contributions, t, activeSoulId, theme,
-    setAssistantForm, setPluginsDirectoryOpen, selectSession, setSettings, setSettingsQuery, setDrawer, startDraftSession,
+    setAssistantForm, setPluginsDirectoryOpen, selectSession, setSettings, setSettingsQuery, startDraftSession,
     setTheme, setConnectModelOpen, isManagedMode, logout, openPanel, setOpen, api, toast]);
 
   const sectionLabel: Record<PaletteEntry["section"], string> = {

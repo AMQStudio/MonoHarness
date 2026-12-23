@@ -370,6 +370,7 @@ async fn resolve(
         resolved_at_ms: now,
         signature: Some(sig),
         out_of_band_channel: true,
+        reason: None,
     };
     call(
         c,
