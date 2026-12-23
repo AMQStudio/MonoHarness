@@ -1047,11 +1047,16 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
 
     match super::destination::ask_action_door(core, &mut action, audience_source, doors)? {
         DoorDecision::Allow | DoorDecision::Strip { .. } => {
+            // A message belongs to the place it is sent to, a tool call to the conversation that
+            // made it: a tool's own place is only where it runs.
             let primary_place = action
                 .places
                 .first()
-                .cloned()
-                .unwrap_or_else(|| causing_thought.place.clone());
+                .filter(|_| {
+                    super::actions::is_communicative_capability(core.state(), &capability_id)
+                })
+                .unwrap_or(&causing_thought.place)
+                .clone();
             let action_rec = EventRecord::derived_from(
                 causing_thought,
                 EventKind::Action,

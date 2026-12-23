@@ -93,7 +93,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       },
     }).createSession;
     renderWithStore(<Sidebar />);
-    fireEvent.click(screen.getByRole("button", { name: "Show chats of: All assistants" }));
+    fireEvent.click(screen.getByRole("button", { name: "Assistant: All assistants" }));
     fireEvent.click(await screen.findByRole("menuitemradio", { name: "Sushi" }));
     fireEvent.click(screen.getByRole("button", { name: "New chat" }));
     expect(createSpy).not.toHaveBeenCalled();

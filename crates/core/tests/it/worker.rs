@@ -503,3 +503,31 @@ fn worker_failure_of_a_tool_stays_in_the_task() -> Result<(), CoreError> {
     assert_eq!(place(plans(&back)[0]), HOME, "a report is never held back");
     Ok(())
 }
+
+/// The labels of the calls and results that the model sees of its own turn.
+fn own_steps(plan: &ContextPlan) -> Vec<&str> {
+    plan.sections
+        .transcript
+        .iter()
+        .map(|segment| segment.label.as_str())
+        .filter(|label| label.starts_with("transcript_tool"))
+        .collect()
+}
+
+#[test]
+fn worker_sees_its_own_calls_as_the_parent_does() -> Result<(), CoreError> {
+    let read: (&str, &[u8]) = ("workspace.read", br#"{"path":"t"}"#);
+    let mut chat = Chat::new()?;
+    let asked = chat.owner_says("read it")?;
+    let called = chat.answer(wake_request(&asked).expect("wake"), &[read])?;
+    let next = chat.done(&dispatches(&called)[0], Some("text"))?;
+    let parent = own_steps(plans(&next)[0]);
+    assert_eq!(parent, ["transcript_tool_call", "transcript_tool_result"]);
+
+    let mut chat = Chat::new()?;
+    let workers = start(&mut chat, &["trains"])?;
+    let called = chat.answer(request(&workers[0]), &[read])?;
+    let next = chat.done(&dispatches(&called)[0], Some("text"))?;
+    assert_eq!(own_steps(plans(&next)[0]), parent);
+    Ok(())
+}

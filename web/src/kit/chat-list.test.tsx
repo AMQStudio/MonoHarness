@@ -41,7 +41,7 @@ describe("chat list", () => {
 
   it("one assistant: no filter and no avatar", () => {
     renderWithStore(<Sidebar />, { ...chatStoreState([]), sidebarCollapsed: false });
-    expect(screen.queryByRole("button", { name: /^Show chats of/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Assistant: All/ })).toBeNull();
     expect(screen.getByTestId("session-row-web:recent").querySelector("img, svg:not(.lucide)")).toBeNull();
   });
 

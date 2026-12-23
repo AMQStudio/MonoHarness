@@ -798,7 +798,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       act(() => {
         emitGlobal?.({ type: "soul_created", soul_id: "riset" });
       });
-      fireEvent.click(await screen.findByRole("button", { name: "Show chats of: All assistants" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Assistant: All assistants" }));
       expect(await screen.findByRole("menuitemradio", { name: "RisetBot" })).toBeInTheDocument();
       expect(soulsSpy).toHaveBeenCalledTimes(2);
     });

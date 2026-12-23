@@ -54,7 +54,7 @@ describe("chat list with several assistants", () => {
     const list = within(await screen.findByTestId("sidebar"));
     expect(await list.findByText("Welcome")).toBeInTheDocument();
     expect(list.getByText("Dinner ideas")).toBeInTheDocument();
-    fireEvent.click(list.getByRole("button", { name: "Show chats of: All assistants" }));
+    fireEvent.click(list.getByRole("button", { name: "Assistant: All assistants" }));
     fireEvent.click(await screen.findByRole("menuitemradio", { name: "Sushi" }));
     expect(list.getByText("Dinner ideas")).toBeInTheDocument();
     expect(list.queryByText("Welcome")).not.toBeInTheDocument();
@@ -83,7 +83,7 @@ describe("chat list with several assistants", () => {
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete assistant" }));
     await waitFor(() => expect(useStore.getState().souls.map((x) => x.id)).not.toContain("sushi"));
     // One assistant left: no filter.
-    await waitFor(() => expect(screen.queryByRole("button", { name: /^Show chats of/ })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Assistant: All/ })).not.toBeInTheDocument());
   });
 });
 

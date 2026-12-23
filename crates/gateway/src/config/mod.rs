@@ -220,8 +220,8 @@ pub struct ModelConfig {
 /// providers, aliases and routes) plus the failover policy shared by every alias.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RegistryConfig {
-    /// Registry file, resolved against the config directory. `None` = no registry (the
-    /// gateway then serves only an injected provider).
+    /// Registry file, resolved against the config directory. A loaded configuration that names
+    /// none uses `models.toml` beside it; `None` = the gateway serves only an injected provider.
     pub path: Option<PathBuf>,
     /// `[registry.fallback]` breaker and retry policy for route failover within one alias.
     pub fallback: ModelFallbackConfig,
@@ -1251,19 +1251,7 @@ where
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let models_path = config_dir.join("models.toml");
-        if !models_path.exists() {
-            if let Some(parent) = models_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent).map_err(|e| ConfigError::Io {
-                    path: parent.display().to_string(),
-                    detail: e.to_string(),
-                })?;
-            }
-            std::fs::write(&models_path, DEFAULT_MODELS_TOML).map_err(|e| ConfigError::Io {
-                path: models_path.display().to_string(),
-                detail: e.to_string(),
-            })?;
-        }
+        let models_path = own_models_file(config_dir)?;
         default_cfg.registry.path = Some(PathBuf::from("models.toml"));
         write_default_config(&paths.config_path, &default_cfg)?;
         default_cfg.registry.path = Some(models_path);
@@ -1294,7 +1282,27 @@ pub fn load_config_file(
         path: config_path.display().to_string(),
         detail: e.to_string(),
     })?;
-    parse_config_str(&raw, config_path, secrets_path)
+    let mut config = parse_config_str(&raw, config_path, secrets_path)?;
+    if config.registry.path.is_none() {
+        let dir = config_path.parent().unwrap_or_else(|| Path::new(""));
+        config.registry.path = Some(own_models_file(dir)?);
+    }
+    Ok(config)
+}
+
+/// `models.toml` beside the configuration, written with no accounts when it is not there. A
+/// configuration that names no registry uses it, so an account can always be connected.
+fn own_models_file(config_dir: &Path) -> Result<PathBuf, ConfigError> {
+    let path = config_dir.join("models.toml");
+    if !path.exists() {
+        let failed = |e: std::io::Error| ConfigError::Io {
+            path: path.display().to_string(),
+            detail: e.to_string(),
+        };
+        std::fs::create_dir_all(config_dir).map_err(failed)?;
+        std::fs::write(&path, DEFAULT_MODELS_TOML).map_err(failed)?;
+    }
+    Ok(path)
 }
 
 /// Parses and validates `monoharness.toml` text, rejecting inline secrets, newer versions, and
