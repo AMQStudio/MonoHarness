@@ -7,6 +7,18 @@
 - The Web UI also works through a forwarded port (SSH, an editor): a request that changes something must come from
   the address it asks, and that address must be loopback.
 - An error on the sign-in page names its reason and no longer moves the button.
+### Shutdown, plugin readiness, and notices
+
+- Open SSE streams (`/api/events/stream`, `/api/turns/{turn_id}/stream`) now close on a server
+  shutdown watch signal alongside graceful HTTP shutdown so stopping the web server ends streams
+  cleanly without waiting for timeouts.
+- Stdio capability plugins now run the same pre-start readiness check (`status --json` and
+  argument-based secret fallback) as adapters, waiting in `needs_setup` and reporting missing
+  required keys before starting.
+- `LICENSE` now lists all bundled web build font and icon licenses (Figtree, JetBrains Mono,
+  KaTeX, and Lucide).
+- `core::turn::actions::handle_model_result_input` is split into one handler function per
+  `ThoughtAct` arm with identical events and ordering.
 
 ### Short-lived workers (`ephemeral-workers`)
 

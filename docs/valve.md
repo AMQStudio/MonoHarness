@@ -72,11 +72,11 @@ The tier comes only from the flags a capability declares, never from its name. A
   - Receipts of the gateway's own `system.*` state tools (config inspect, status, subscription, soul management) do not lower turn taint; the plugin catalog and schedules still do, because they can carry outside text; receipts of other tools carrying output (web, files, plugins) still do.
   - A refused action returns a receipt with the rule, a plain-language reason and an instruction not to retry; a second identical refusal in one turn ends the turn with that explanation.
 - **Token Budget & Chain Brake**:
-  - Enforces `daily_token_budget` (`100_000` default) and `max_chain_wakes` (`8` default), blocking excess monitors/wakes (`BudgetExhausted`, `ChainBrake`) while exempting single-shot promises (`valve_v1::budget_exhaustion_blocks_monitors_exempts_single_shot_promises_and_chain_brake_fires`).
+  - Enforces optional `model.daily_token_budget` (`Option<u64>`, absent/`null` means unlimited) and `max_chain_wakes` (`8` default), blocking excess monitors/wakes (`BudgetExhausted`, `ChainBrake`) while exempting single-shot promises.
 - **DST-Safe Quiet Hours & Proactive Digests (`quiet_hours` in `monoharness-valve`)**:
   - Uses `jiff::tz::TimeZone` (IANA timezones, no fixed offsets) for local wall-clock evaluation across `[quiet_start_hour, quiet_end_hour)` (`22:00..07:00` default).
   - Non-urgent proactive notifications during quiet hours batch into `3x/day` digest hours `DIGEST_HOURS_LOCAL = [8, 13, 19]` (`ValveReasonTag::QuietHoursDigest`), capped at `PROACTIVE_DAILY_CAP = 8` (`DailyCapReached`).
-  - Urgency `>= EMERGENCY_URGENCY_CUTOFF (0.90)` bypasses both quiet hours and the daily cap (`IMMEDIATE_URGENCY_CUTOFF = 0.60` for daytime immediate delivery). Verified in `valve_v2::quiet_hours_dst_transitions_c_daily_digests_and_emergency_override`.
+  - Proactive classification derives strictly from `TurnCause` (`person`, `automated_peer`, `requested`, `proactive`, `digest`), never from urgency cutoffs or wordlists. Held items are persisted as `digest:` commitments in Core's commitment book and delivered once per `(place, audience)` group after the digest message obtains a receipt.
 
 ---
 

@@ -288,3 +288,107 @@ async fn restart_keeps_an_action_that_waits_for_approval() {
     });
     assert!(!settled, "the held action got a result");
 }
+
+/// Starts a Telegram/WhatsApp-style turn (no client turn id / `correlation_id`) and copies the
+/// disk state while the model call is still in flight or after it has already answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_repeats_interrupted_channel_model_call_once_and_not_when_answered() {
+    use monoharness_protocol::{ActorId, Audience, OpaquePayload, Percept, PlaceId, Time};
+    use tokio::sync::Notify;
+
+    struct HoldingProvider {
+        calls: std::sync::atomic::AtomicUsize,
+        entered: Arc<Notify>,
+        gate: Arc<Notify>,
+    }
+    impl ModelProvider for HoldingProvider {
+        fn provider_name(&self) -> &str {
+            "holding"
+        }
+        fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 0 {
+                self.entered.notify_waiters();
+                let rt = tokio::runtime::Handle::current();
+                rt.block_on(self.gate.notified());
+            }
+            let _ = request;
+            ScriptedModelProvider::from_replies([ScriptedReply::text(
+                json!({"acts": []}).to_string(),
+            )])
+            .invoke(request)
+        }
+    }
+
+    let tg_place = "tg:dm:4242";
+    let dir = test_dir();
+    let entered = Arc::new(Notify::new());
+    let gate = Arc::new(Notify::new());
+    let provider = Arc::new(HoldingProvider {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        entered: Arc::clone(&entered),
+        gate: Arc::clone(&gate),
+    });
+    let (rt, _owner) = boot_on_disk(dir.path(), provider).await;
+    let handle = rt.handle();
+    let _body = connect_silent_body(&handle, &[tg_place], None).await;
+    let mut percept = Percept::minimal(
+        ActorId::new("per_owner"),
+        PlaceId::new(tg_place),
+        Audience::new([ActorId::new("per_owner"), ActorId::new("soul")]),
+        Time::from_millis(1_700_000_600_000),
+        OpaquePayload::from_bytes(b"hello from telegram"),
+    );
+    percept.addressees = vec![ActorId::new("soul")];
+    handle
+        .submit_and_wait(monoharness_core::Input::Percept(Box::new(percept)))
+        .await
+        .expect("submit tg percept");
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("model call started");
+
+    // Snapshot while the channel model call is interrupted mid-flight.
+    let interrupted = test_dir();
+    copy_dir(dir.path(), interrupted.path());
+    gate.notify_waiters();
+    rt.shutdown().await;
+
+    // 1. Interrupted channel turn repeats its model call ONCE after restart.
+    let model = Arc::new(Listening::default());
+    let (rt2, owner2) = boot_on_disk(interrupted.path(), Arc::clone(&model) as _).await;
+    let handle2 = rt2.handle();
+    let _body2 = connect_silent_body(&handle2, &[tg_place], None).await;
+    owner2.resume_turns().await;
+    for _ in 0..200 {
+        if !model.0.lock().expect("prompts").is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let prompts = model.0.lock().expect("prompts").clone();
+    assert_eq!(
+        prompts.len(),
+        1,
+        "interrupted channel model call must repeat once after restart"
+    );
+    assert!(
+        prompts[0].contains("the process restarted during this turn"),
+        "{}",
+        prompts[0]
+    );
+    rt2.shutdown().await;
+
+    // 2. Now that the turn has answered, a further restart must NOT answer twice.
+    let model3 = Arc::new(Listening::default());
+    let (rt3, owner3) = boot_on_disk(interrupted.path(), Arc::clone(&model3) as _).await;
+    let handle3 = rt3.handle();
+    let _body3 = connect_silent_body(&handle3, &[tg_place], None).await;
+    owner3.resume_turns().await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(
+        model3.0.lock().expect("prompts").is_empty(),
+        "answered channel turn must not answer twice after restart"
+    );
+    rt3.shutdown().await;
+}

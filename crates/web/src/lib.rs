@@ -65,6 +65,9 @@ pub struct AppState {
     /// Tenant-policy state (hot-reloaded). In standalone mode this stays
     /// permanently `Missing` and is never consulted for enforcement.
     pub tenant_policy: Arc<TenantPolicyState>,
+    /// Broadcasts `true` when the HTTP server begins shutting down so open SSE
+    /// streams terminate immediately instead of holding connections open.
+    pub shutdown: tokio::sync::watch::Sender<bool>,
 }
 
 impl AppState {
@@ -120,6 +123,7 @@ impl AppState {
             turns: Arc::new(turn_registry::ActiveTurnRegistry::with_data_dir(&data_dir)),
             questions: Arc::new(working_context::PendingQuestionRegistry::new()),
             stale_approvals: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            shutdown: tokio::sync::watch::channel(false).0,
         }
     }
 }

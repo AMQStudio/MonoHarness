@@ -122,14 +122,22 @@ pub struct WebServerHandle {
     pub boot_url: String,
     /// Per-boot auth secrets (cookie + CSRF already derivable).
     pub auth: Arc<AuthState>,
+    shutdown: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl WebServerHandle {
-    /// Aborts the serve task (graceful enough for local owner process exit).
-    pub async fn shutdown(self) {
-        self.task.abort();
-        let _ = self.task.await;
+    /// Signals open SSE streams and graceful HTTP shutdown, exiting cleanly
+    /// within a short bound.
+    pub async fn shutdown(mut self) {
+        let _ = self.shutdown.send(true);
+        if tokio::time::timeout(std::time::Duration::from_secs(3), &mut self.task)
+            .await
+            .is_err()
+        {
+            self.task.abort();
+            let _ = self.task.await;
+        }
     }
 }
 
@@ -167,9 +175,21 @@ pub async fn start(state: AppState, config: WebConfig) -> Result<WebServerHandle
         eprintln!("{warning}");
     }
     let app = build_app(state.clone());
+    let shutdown = state.shutdown.clone();
+    let mut shutdown_rx = shutdown.subscribe();
     tokio::spawn(routes::resume_interrupted_turns(state));
     let task = tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, app).await {
+        let signal = async move {
+            while !*shutdown_rx.borrow() {
+                if shutdown_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        };
+        if let Err(e) = axum::serve(listener, app)
+            .with_graceful_shutdown(signal)
+            .await
+        {
             eprintln!("web server error: {e}");
         }
     });
@@ -177,6 +197,7 @@ pub async fn start(state: AppState, config: WebConfig) -> Result<WebServerHandle
         port,
         boot_url,
         auth,
+        shutdown,
         task,
     })
 }

@@ -45,7 +45,7 @@ Updates flow from both **automatic tool-receipt extraction** and model-emitted *
 
 ### Pinned `[WORKING_MEMORY]` Context Slot
 
-When non-empty and within `VisibleScope` (`Δ_NI = 0`), `ContextPlan` and `render` in `monoharness-reason` pin `[WORKING_MEMORY]` ahead of rolling volatile slots (`[WORKING_SET]`, `[RECALLED]`, `[PLACE_TAIL]`). Under finite `max_context_bytes`, `enforce_context_budget` never evicts `[WORKING_MEMORY]`, preserving exact paths, plan steps, and error traces across 30+ turns, sleep compaction, and restarts.
+When non-empty and within `VisibleScope` (`Δ_NI = 0`), `ContextPlan` and `render` in `monoharness-reason` place `[WORKING_MEMORY]` inside the volatile "now" block after the append-only conversation transcript (`[WORKING_SET]` and `[PLACE_TAIL]` are removed). Under finite `max_context_bytes`, `enforce_context_budget` never evicts `[WORKING_MEMORY]`, preserving exact paths, plan steps, and error traces across long turns, compaction, and restarts.
 
 ### Capability-Triggered `[CAPABILITY_DISCIPLINE]`
 
