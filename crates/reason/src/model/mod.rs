@@ -1735,4 +1735,39 @@ mod tests {
         let parsed: Value = serde_json::from_str(&envelope).expect("acts envelope");
         assert_eq!(parsed["acts"][0]["payload"], "");
     }
+
+    #[test]
+    fn plain_words_become_task_report_when_only_report_is_offered() {
+        let report_def = NativeToolDef {
+            capability_id: "task.report".to_owned(),
+            name: "task_report".to_owned(),
+            description: "Report".to_owned(),
+            parameters: native_tool_parameters(),
+            places: vec!["task:act-1".to_owned()],
+            default_place: Some("task:act-1".to_owned()),
+        };
+        let speak_def = NativeToolDef {
+            capability_id: "chat.speak".to_owned(),
+            name: "chat_speak".to_owned(),
+            description: "Speak".to_owned(),
+            parameters: native_tool_parameters(),
+            places: vec!["web:soul".to_owned()],
+            default_place: Some("web:soul".to_owned()),
+        };
+
+        let envelope = synthesize_single_speak_acts("Trains leave at noon.", &[report_def]);
+        let parsed: Value = serde_json::from_str(&envelope).expect("report envelope");
+        assert_eq!(parsed["acts"][0]["capability_id"], "task.report");
+        let payload: Value =
+            serde_json::from_str(parsed["acts"][0]["payload"].as_str().expect("payload"))
+                .expect("json payload");
+        assert_eq!(payload["status"], "completed");
+        assert_eq!(payload["result"], "Trains leave at noon.");
+
+        let speak_env = synthesize_single_speak_acts("Hello!", &[speak_def]);
+        let parsed_speak: Value = serde_json::from_str(&speak_env).expect("speak envelope");
+        assert_eq!(parsed_speak["acts"][0]["capability_id"], "chat.speak");
+
+        assert_eq!(synthesize_single_speak_acts("Raw text", &[]), "Raw text");
+    }
 }

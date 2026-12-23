@@ -101,3 +101,42 @@ describe("what a turn changed", () => {
     ]))).toEqual(["b.md"]);
   });
 });
+
+describe("side task jobs", () => {
+  it("keeps running task lines visible with activity and shows done tasks cleanly", () => {
+    const running = ev.job("act-1", "running", {
+      command: "Check pricing",
+      place: "task:act-1",
+      activity: "thinking",
+    } as Record<string, unknown>);
+    const blocks = turnBlocks(asstMsg("a", [running], { status: "running" }).parts ?? [], "en", t);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].type).toBe("steps");
+    if (blocks[0].type === "steps") {
+      expect(sentenceText(blocks[0].steps[0].sentence)).toBe("Task: Check pricing · thinking");
+    }
+
+    const done = ev.job("act-1", "exited", {
+      command: "Check pricing",
+      place: "task:act-1",
+      exit_code: 0,
+      output_preview: "Starts at $20/mo.",
+    } as Record<string, unknown>);
+    expect(texts([done])).toEqual(["Task done: Check pricing"]);
+    expect(texts([done], "id")).toEqual(["Tugas selesai: Check pricing"]);
+  });
+
+  it("shows the running task title and activity on the status line while waiting", () => {
+    const running = ev.job("act-1", "running", {
+      command: "Check docs",
+      place: "task:act-1",
+      activity: "waiting_approval",
+    } as Record<string, unknown>);
+    const status = statusOf(
+      asstMsg("a", [running], { status: "requires_action", reason: "background_job" }),
+      "en",
+      t,
+    );
+    expect(status && sentenceText(status.sentence)).toBe("Task: Check docs · waiting for approval");
+  });
+});

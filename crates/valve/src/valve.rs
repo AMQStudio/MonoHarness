@@ -530,7 +530,7 @@ impl Valve {
             if cap.flags.gateway_internal || cap.id.as_str() == "approval.prompt" {
                 return false;
             }
-            if is_owner_or_internal {
+            if is_owner_or_internal || cap.id.as_str() == "task.report" {
                 return true;
             }
             if cap.flags.identity_changing {
@@ -1050,11 +1050,14 @@ impl Valve {
         };
 
         let is_trusted_owner_chain = effective_taint == Taint::Trusted && roles.is_owner;
-        // `tool.describe` answers only about capabilities this turn was already shown, so a role
-        // needs no grant of its own for it.
+        // `tool.describe` answers only about capabilities this turn was already shown, and
+        // `task.report` ends a task the core already let start; neither needs a role grant of its
+        // own.
         let rbac_decision = if self.config.is_rule_active(ValveRuleToggle::Rbac)
-            && action.capability_id.as_str() != "tool.describe"
-        {
+            && !matches!(
+                action.capability_id.as_str(),
+                "tool.describe" | "task.report"
+            ) {
             self.config.rbac.as_ref().map(|rbac| {
                 let evaluate = |place: Option<&PlaceId>| {
                     rbac.evaluate_with_optional_owner(

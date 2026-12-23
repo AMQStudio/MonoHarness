@@ -25,3 +25,4 @@ pub(crate) use sleep_and_beliefs::{
 };
 pub use step::TurnExitReason;
 pub(crate) use step::execute_turn;
+pub(crate) use workers::turn_report;

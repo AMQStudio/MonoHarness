@@ -335,6 +335,24 @@ async fn connect_speaking_body(owner: &GatewayOwner) {
                 });
                 let reply = json!({"jsonrpc": "2.0", "id": request["id"], "result": found});
                 let _ = body_write.write_all(format!("{reply}\n").as_bytes()).await;
+            } else if request["method"] == "action/execute" {
+                let params = &request["params"];
+                let receipt = json!({
+                    "action_id": params["action_id"],
+                    "capability_id": params["capability_id"],
+                    "outcome": "done",
+                    "termination_reason": "normal",
+                    "progress": 1.0,
+                    "delivered_units": 1,
+                    "h_act": params["h_act"],
+                    "timestamp_ms": 1,
+                });
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "result": { "accepted": true, "receipt": receipt },
+                });
+                let _ = body_write.write_all(format!("{reply}\n").as_bytes()).await;
             }
         }
     });

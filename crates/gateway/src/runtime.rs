@@ -517,6 +517,12 @@ pub(crate) enum ControlCommand {
         soul_id: String,
         reply: oneshot::Sender<Vec<EventId>>,
     },
+    /// Report of one turn of `soul_id`, or `None` while it is still open.
+    TurnReport {
+        soul_id: String,
+        turn_id: String,
+        reply: oneshot::Sender<Result<Option<monoharness_protocol::TaskReport>, GatewayError>>,
+    },
     NextDue {
         reply: oneshot::Sender<Option<Time>>,
     },
@@ -884,6 +890,33 @@ impl GatewayHandle {
             .await
             .map_err(|_| GatewayError::OwnerExited)?;
         rx.await.map_err(|_| GatewayError::OwnerExited)
+    }
+
+    /// Waits until `turn_id` of `soul_id` has ended and returns its report.
+    pub(crate) async fn turn_ended(
+        &self,
+        soul_id: &str,
+        turn_id: &str,
+    ) -> Result<monoharness_protocol::TaskReport, GatewayError> {
+        let mut seq = self.subscribe_soul_seq(soul_id);
+        loop {
+            let _ = seq.borrow_and_update();
+            let (reply, rx) = oneshot::channel();
+            self.control_tx
+                .send(ControlCommand::TurnReport {
+                    soul_id: soul_id.to_owned(),
+                    turn_id: turn_id.to_owned(),
+                    reply,
+                })
+                .await
+                .map_err(|_| GatewayError::OwnerExited)?;
+            if let Some(report) = rx.await.map_err(|_| GatewayError::OwnerExited)?? {
+                return Ok(report);
+            }
+            if seq.changed().await.is_err() {
+                return Err(GatewayError::OwnerExited);
+            }
+        }
     }
 
     /// Subscribes to notifications emitted when a new soul starts recording events.
@@ -3975,6 +4008,23 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             let _ = reply.send(open.unwrap_or_default());
             false
         }
+        ControlCommand::TurnReport {
+            soul_id,
+            turn_id,
+            reply,
+        } => {
+            let res = match bundles.get(&soul_id) {
+                Some(SoulBundle::Default(c)) => c
+                    .turn_report(&turn_id)
+                    .map_err(|e| GatewayError::Core(e.to_string())),
+                Some(SoulBundle::Extra(c, _, _)) => c
+                    .turn_report(&turn_id)
+                    .map_err(|e| GatewayError::Core(e.to_string())),
+                None => Err(GatewayError::Core(format!("soul not found: {soul_id}"))),
+            };
+            let _ = reply.send(res);
+            false
+        }
         ControlCommand::ListPromisesForSoul { soul_id, reply } => {
             let res = list_promises_for_soul_inner(bundles, ctx, &soul_id);
             let _ = reply.send(res);
@@ -4961,6 +5011,17 @@ fn handle_control_command<S: Store, D: DoorController>(
         }
         ControlCommand::OpenTurns { soul_id: _, reply } => {
             let _ = reply.send(core.open_turns());
+            false
+        }
+        ControlCommand::TurnReport {
+            soul_id: _,
+            turn_id,
+            reply,
+        } => {
+            let _ = reply.send(
+                core.turn_report(&turn_id)
+                    .map_err(|e| GatewayError::Core(e.to_string())),
+            );
             false
         }
         ControlCommand::ListPromisesForSoul { soul_id: _, reply } => {

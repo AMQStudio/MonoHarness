@@ -22,10 +22,10 @@ use crate::registry_admin_tests::{
     CHAT_REPLY, Env, Seen, boot, boot_guarded, config_text, registry_text, serve_with,
 };
 
-const PLACE: &str = "room:main";
+pub(crate) const PLACE: &str = "room:main";
 
 /// A provider answer calling one native tool.
-fn calls(name: &str, arguments: &Value) -> &'static str {
+pub(crate) fn calls(name: &str, arguments: &Value) -> &'static str {
     let reply = json!({
         "model": "m",
         "choices": [{
@@ -46,7 +46,7 @@ fn calls(name: &str, arguments: &Value) -> &'static str {
 }
 
 /// Answers the model calls with `replies` in order, then with no acts.
-fn script(replies: Vec<&'static str>) -> (String, Seen) {
+pub(crate) fn script(replies: Vec<&'static str>) -> (String, Seen) {
     let next = AtomicUsize::new(0);
     serve_with(move |line, _| {
         if !line.contains("/chat/completions") {
@@ -57,7 +57,7 @@ fn script(replies: Vec<&'static str>) -> (String, Seen) {
     })
 }
 
-fn capability(id: &str, flags: CapabilityFlags) -> CapabilityDescriptor {
+pub(crate) fn capability(id: &str, flags: CapabilityFlags) -> CapabilityDescriptor {
     CapabilityDescriptor {
         id: CapabilityId::new(id),
         description: format!("Summary of {id}. Details of the {id} payload."),
@@ -69,7 +69,7 @@ fn capability(id: &str, flags: CapabilityFlags) -> CapabilityDescriptor {
     }
 }
 
-fn speak() -> CapabilityDescriptor {
+pub(crate) fn speak() -> CapabilityDescriptor {
     capability(
         "chat.speak",
         CapabilityFlags {
@@ -80,14 +80,14 @@ fn speak() -> CapabilityDescriptor {
     )
 }
 
-fn listed(flags: CapabilityFlags) -> CapabilityFlags {
+pub(crate) fn listed(flags: CapabilityFlags) -> CapabilityFlags {
     CapabilityFlags {
         on_demand: true,
         ..flags
     }
 }
 
-fn message_from(actor: &str, text: &str, at: u64) -> Percept {
+pub(crate) fn message_from(actor: &str, text: &str, at: u64) -> Percept {
     let mut p = Percept::minimal(
         ActorId::new(actor),
         PlaceId::new(PLACE),
@@ -105,7 +105,7 @@ async fn wait_for(signal: &tokio::sync::Notify, what: &str) {
         .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
 }
 
-async fn events_until(
+pub(crate) async fn events_until(
     env: &Env,
     what: &str,
     done: impl Fn(&[monoharness_core::EventRecord]) -> bool,
@@ -123,7 +123,10 @@ async fn events_until(
 }
 
 /// Receipt outcomes recorded for `capability_id`.
-fn outcomes(events: &[monoharness_core::EventRecord], capability_id: &str) -> Vec<ReceiptOutcome> {
+pub(crate) fn outcomes(
+    events: &[monoharness_core::EventRecord],
+    capability_id: &str,
+) -> Vec<ReceiptOutcome> {
     events
         .iter()
         .filter_map(|e| match &e.detail {
@@ -137,7 +140,7 @@ fn outcomes(events: &[monoharness_core::EventRecord], capability_id: &str) -> Ve
         .collect()
 }
 
-fn tool_names(request: &Value) -> Vec<String> {
+pub(crate) fn tool_names(request: &Value) -> Vec<String> {
     request["tools"]
         .as_array()
         .expect("tools")
@@ -160,7 +163,7 @@ fn guardrails(rbac: Option<monoharness_valve::RbacConfig>) -> ValveDoorControlle
     ValveDoorController::new(Valve::with_default_policies(config, snapshot).expect("valve"))
 }
 
-async fn guarded_env(base: &str, rbac: Option<monoharness_valve::RbacConfig>) -> Env {
+pub(crate) async fn guarded_env(base: &str, rbac: Option<monoharness_valve::RbacConfig>) -> Env {
     let doors = tokio::task::spawn_blocking(move || guardrails(rbac))
         .await
         .expect("valve task");
@@ -433,7 +436,7 @@ async fn hello_request_stays_within_budget() {
     );
 }
 
-async fn say(env: &Env, text: &str, at: u64) {
+pub(crate) async fn say(env: &Env, text: &str, at: u64) {
     env.owner
         .handle()
         .submit_and_wait(Input::Percept(Box::new(message_from(
@@ -445,7 +448,7 @@ async fn say(env: &Env, text: &str, at: u64) {
         .expect("turn");
 }
 
-fn model_requests(seen: &Seen) -> Vec<Value> {
+pub(crate) fn model_requests(seen: &Seen) -> Vec<Value> {
     seen.lock()
         .unwrap()
         .iter()
@@ -454,7 +457,7 @@ fn model_requests(seen: &Seen) -> Vec<Value> {
         .collect()
 }
 
-async fn wait_for_requests(seen: &Seen, count: usize) -> Vec<Value> {
+pub(crate) async fn wait_for_requests(seen: &Seen, count: usize) -> Vec<Value> {
     for _ in 0..600 {
         let requests = model_requests(seen);
         if requests.len() >= count {

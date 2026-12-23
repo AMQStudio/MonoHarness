@@ -11,7 +11,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use monoharness_core::{EventDetail, EventKind, EventRecord, Input, ModelPurpose};
+use monoharness_core::{EventDetail, Input, ModelPurpose};
 use monoharness_protocol::{
     ActorId, ApprovalResolveParams, Audience, BodyId, CapabilityDescriptor, CapabilityFlags,
     ChannelId, OpaquePayload, OriginActor, Percept, PlaceId, Taint,
@@ -179,6 +179,8 @@ pub struct GatewayOwner {
     interactions: crate::interactions::InteractionManager,
     mcp: crate::mcp_client::McpRegistry,
     souls: Arc<Mutex<crate::souls::SoulRegistry>>,
+    /// Running delegations by task id: the assistant and the turn that works on them.
+    delegated_turns: Arc<Mutex<std::collections::BTreeMap<String, (String, String)>>>,
     /// Optional live-notification hooks wired by the web layer (SSE): soul creation
     /// and schedule firings, so sidebars/bells update without reload.
     soul_created_hook: Arc<Mutex<Option<OwnerLiveHook>>>,
@@ -262,6 +264,7 @@ impl GatewayOwner {
             interactions: crate::interactions::InteractionManager::new(),
             mcp: crate::mcp_client::McpRegistry::default(),
             souls: Arc::new(Mutex::new(souls_registry)),
+            delegated_turns: Arc::default(),
             soul_created_hook: Arc::new(Mutex::new(None)),
             schedule_fired_hook: Arc::new(Mutex::new(None)),
             concierge_ready: ready_rx,
@@ -307,6 +310,7 @@ impl GatewayOwner {
             interactions: self.interactions.clone(),
             mcp: self.mcp.clone(),
             souls: Arc::clone(&self.souls),
+            delegated_turns: Arc::clone(&self.delegated_turns),
             soul_created_hook: Arc::clone(&self.soul_created_hook),
             schedule_fired_hook: Arc::clone(&self.schedule_fired_hook),
             concierge_ready: self.concierge_ready.clone(),
@@ -2418,38 +2422,6 @@ fn add_discovered_alias(
     )
     .map_err(AdminError::invalid_params)?;
     Ok(alias)
-}
-
-/// Extracts user-visible text from a chat event payload: speak-act payloads
-/// in ThoughtBatch JSON, plain JSON `text`/`content` envelopes, or raw text.
-fn chat_text_of_event(ev: &EventRecord) -> Option<String> {
-    let text = String::from_utf8_lossy(ev.payload.as_bytes());
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let draft = crate::preview::draft_text_of(trimmed, ev.place.as_str());
-    if !draft.trim().is_empty() {
-        return Some(draft);
-    }
-    if trimmed.starts_with('{') {
-        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-            for key in ["text", "content", "message"] {
-                if let Some(s) = v.get(key).and_then(Value::as_str)
-                    && !s.trim().is_empty()
-                {
-                    return Some(s.to_owned());
-                }
-            }
-            if let Some(s) = v.pointer("/message/text").and_then(Value::as_str)
-                && !s.trim().is_empty()
-            {
-                return Some(s.to_owned());
-            }
-        }
-        return None;
-    }
-    Some(trimmed.to_owned())
 }
 
 /// Sets `[providers.<id>] api_key` in `secrets.toml`, keeping everything else, and leaves the

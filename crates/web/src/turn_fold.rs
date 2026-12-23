@@ -260,6 +260,12 @@ pub enum PartBody {
         exit_code: Option<i32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_preview: Option<String>,
+        /// Private place of a side task (`task:<action id>`) when this job is one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<String>,
+        /// Current activity of a running side task.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<String>,
     },
     Question {
         question: TurnQuestionItem,

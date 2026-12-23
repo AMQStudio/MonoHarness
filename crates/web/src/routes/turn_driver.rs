@@ -113,6 +113,10 @@ pub(super) struct TurnDriver {
     pending_tool_ids: std::collections::HashSet<String>,
     held_tool_ids: std::collections::HashSet<String>,
     action_caps_by_id: HashMap<String, String>,
+    /// Running child task places (`task:<action id>` -> `<action id>`).
+    task_places: HashMap<String, String>,
+    /// Display titles of child tasks by action id.
+    task_titles: HashMap<String, String>,
     speeches: BTreeMap<String, String>,
     spoken: std::collections::HashSet<String>,
     causal_ids: std::collections::HashSet<u64>,
@@ -169,6 +173,8 @@ impl TurnDriver {
             pending_tool_ids: Default::default(),
             held_tool_ids: Default::default(),
             action_caps_by_id: HashMap::new(),
+            task_places: HashMap::new(),
+            task_titles: HashMap::new(),
             speeches: Default::default(),
             spoken: Default::default(),
             causal_ids: Default::default(),
@@ -401,6 +407,35 @@ impl TurnDriver {
         if cap == "chat.send_media" {
             return;
         }
+        // A side task is shown as one background job line rather than a raw tool row.
+        if cap == "task.start" {
+            let args = ev
+                .get("payload")
+                .cloned()
+                .map(decode_payload_value)
+                .and_then(|v| parse_value_json(&v));
+            let title = args
+                .as_ref()
+                .and_then(|v| v.get("title")?.as_str())
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(|t| self.owner.runlog().mask(t))
+                .map(|t| t.chars().take(80).collect::<String>())
+                .unwrap_or_else(|| "task".to_owned());
+            let task_place = format!("task:{aid}");
+            self.task_places.insert(task_place.clone(), aid.to_owned());
+            self.task_titles.insert(aid.to_owned(), title.clone());
+            self.publish(TurnEvent::JobUpdate {
+                job_id: aid.to_owned(),
+                command: Some(title),
+                state: JobState::Running,
+                exit_code: None,
+                output_preview: None,
+                place: Some(task_place),
+                activity: Some("queued".to_owned()),
+            });
+            return;
+        }
         self.final_spoken = false;
         // Synchronous actions can finish without a separate asynchronous receipt.
         if cap != "receipt.read" {
@@ -533,6 +568,48 @@ impl TurnDriver {
                 .approval_resolved(&self.turn_id, aid, approved, None, now);
         }
         if cap == "chat.speak" {
+            return;
+        }
+        if cap == "task.start" {
+            let task_place = format!("task:{aid}");
+            self.task_places.remove(&task_place);
+            let title = self.task_titles.get(aid).cloned();
+            let raw = detail_field(ev, "detail")
+                .filter(|v| !v.is_null())
+                .or_else(|| ev.get("payload"))
+                .cloned()
+                .map(decode_payload_value);
+            let parsed = raw.as_ref().and_then(parse_value_json);
+            let status = parsed
+                .as_ref()
+                .and_then(|v| v.get("status")?.as_str())
+                .unwrap_or(if matches!(outcome.as_str(), "ok" | "done") {
+                    "completed"
+                } else {
+                    "failed"
+                });
+            let result_text = parsed
+                .as_ref()
+                .and_then(|v| v.get("result")?.as_str())
+                .or_else(|| raw.as_ref().and_then(Value::as_str))
+                .map(|s| self.owner.runlog().mask(s.trim()))
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(1200).collect::<String>());
+            let (state, exit_code) = match status {
+                "cancelled" => (JobState::Lost, None),
+                "failed" => (JobState::Exited, Some(1)),
+                _ => (JobState::Exited, Some(0)),
+            };
+            self.publish(TurnEvent::JobUpdate {
+                job_id: aid.to_owned(),
+                command: title,
+                state,
+                exit_code,
+                output_preview: result_text,
+                place: Some(task_place),
+                activity: None,
+            });
+            self.phase("waiting_model", None);
             return;
         }
         let raw = detail_field(ev, "detail")
@@ -815,6 +892,8 @@ impl TurnDriver {
                             .as_i64()
                             .and_then(|c| i32::try_from(c).ok()),
                         output_preview,
+                        place: None,
+                        activity: None,
                     });
                 }
                 self.phase("waiting_model", None);
@@ -881,6 +960,16 @@ impl TurnDriver {
                 let aid = detail_field(ev, "action_id")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
+                let ev_place = event_place(ev);
+                let task_aid = self.task_places.get(&ev_place).cloned().or_else(|| {
+                    let tid = Self::turn_named_by(ev)?;
+                    let a = tid.strip_prefix("turn-task-")?;
+                    self.task_places.get(&format!("task:{a}")).cloned()
+                });
+                if let Some(task_aid) = task_aid {
+                    self.observe_task_event(ev, &task_aid, &kind, aid).await;
+                    continue;
+                }
                 if kind == "verdict"
                     && let Some(label) = detail_field(ev, "label").and_then(Value::as_str)
                     && label.starts_with("turn.")
@@ -973,6 +1062,60 @@ impl TurnDriver {
         true
     }
 
+    async fn observe_task_event(&mut self, ev: &Value, task_aid: &str, kind: &str, aid: &str) {
+        let task_place = format!("task:{task_aid}");
+        let update_activity = |this: &Self, activity: String| {
+            this.publish(TurnEvent::JobUpdate {
+                job_id: task_aid.to_owned(),
+                command: this.task_titles.get(task_aid).cloned(),
+                state: JobState::Running,
+                exit_code: None,
+                output_preview: None,
+                place: Some(task_place.clone()),
+                activity: Some(activity),
+            });
+        };
+        match kind {
+            "verdict" => {
+                if detail_field(ev, "label").and_then(Value::as_str) == Some("turn.started") {
+                    update_activity(self, "thinking".to_owned());
+                }
+            }
+            "action" => {
+                if let Some(cap) = detail_field(ev, "capability_id").and_then(Value::as_str)
+                    && !matches!(cap, "task.report" | "working_memory.update")
+                {
+                    let args = ev.get("payload").cloned().map(decode_payload_value);
+                    let text = self.step_text(cap, args.as_ref());
+                    let label = match text.subject {
+                        Some(subject) => format!("{}: {subject}", text.label),
+                        None => text.label,
+                    };
+                    update_activity(self, label);
+                }
+            }
+            "receipt" => {
+                let outcome = detail_field(ev, "outcome")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if outcome == "held"
+                    && let Some(cap) = detail_field(ev, "capability_id").and_then(Value::as_str)
+                {
+                    let payload = self.held_payload(aid).await;
+                    let request = payload.and_then(|text| {
+                        super::approvals::approval_request(&self.owner, cap, &text)
+                    });
+                    self.hold(aid, request);
+                    update_activity(self, "waiting_approval".to_owned());
+                } else {
+                    update_activity(self, "thinking".to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn emit_bg_events_from_receipt(&mut self, raw_res: Option<&Value>) {
         let Some(parsed) = raw_res.and_then(parse_value_json) else {
             return;
@@ -1002,6 +1145,8 @@ impl TurnDriver {
                 state: JobState::Running,
                 exit_code: None,
                 output_preview: None,
+                place: None,
+                activity: None,
             });
             return;
         }
@@ -1044,6 +1189,8 @@ impl TurnDriver {
                 state,
                 exit_code,
                 output_preview,
+                place: None,
+                activity: None,
             });
         }
     }

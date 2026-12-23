@@ -175,6 +175,8 @@ pub enum TurnEvent {
         state: JobState,
         exit_code: Option<i32>,
         output_preview: Option<String>,
+        place: Option<String>,
+        activity: Option<String>,
     },
     QuestionResolved {
         id: String,
@@ -861,6 +863,8 @@ impl TurnRecord {
                 state,
                 exit_code,
                 output_preview,
+                place,
+                activity,
             } => {
                 let id = format!("job:{job_id}");
                 if self.latest_part(&id).is_none() {
@@ -870,6 +874,8 @@ impl TurnRecord {
                         state,
                         exit_code,
                         output_preview,
+                        place,
+                        activity,
                     };
                     let status = job_status(state);
                     self.upsert_new(&id, status, body, now, &mut out);
@@ -880,6 +886,8 @@ impl TurnRecord {
                             state: s,
                             exit_code: x,
                             output_preview: o,
+                            place: pl,
+                            activity: a,
                             ..
                         } = &mut p.body
                         {
@@ -893,6 +901,10 @@ impl TurnRecord {
                             if output_preview.is_some() {
                                 *o = output_preview;
                             }
+                            if place.is_some() {
+                                *pl = place;
+                            }
+                            *a = activity;
                         }
                         p.status = job_status(state);
                     });

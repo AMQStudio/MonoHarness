@@ -509,7 +509,10 @@ fn deliver<S: Store>(
 
 /// What the turn `id` reports, or what the log says about one that ended without a report.
 /// `None` while it is open. An unknown turn has failed.
-fn turn_report<S: Store>(core: &Core<S>, id: &str) -> Result<Option<TaskReport>, CoreError> {
+pub(crate) fn turn_report<S: Store>(
+    core: &Core<S>,
+    id: &str,
+) -> Result<Option<TaskReport>, CoreError> {
     let turn = core.state().turns.get(id);
     if turn.is_some_and(|turn| turn.open) {
         return Ok(None);

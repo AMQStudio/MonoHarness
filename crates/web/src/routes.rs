@@ -190,6 +190,7 @@ fn is_internal_place(place: &str) -> bool {
         || place.starts_with("plugin:")
         || place.starts_with("body:")
         || place.starts_with("cap:")
+        || place.starts_with("task:")
         || place.starts_with("builtin-")
 }
 
@@ -215,6 +216,33 @@ fn resolve_soul_for_place(owner: &GatewayOwner, place: &str) -> Option<String> {
         return Some(default_soul_id(owner));
     }
     None
+}
+
+/// Finds the soul whose event log holds `place`, checking every known soul for `task:*` places.
+async fn resolve_soul_for_task_place(owner: &GatewayOwner, place: &str) -> Option<String> {
+    if !place.starts_with("task:") {
+        return resolve_soul_for_place(owner, place);
+    }
+    let mut souls = vec![default_soul_id(owner)];
+    if let Ok(listed) = owner.souls_list()
+        && let Some(rows) = listed.get("souls").and_then(Value::as_array)
+    {
+        for row in rows {
+            if let Some(id) = row.get("soul_id").and_then(Value::as_str)
+                && !souls.iter().any(|s| s == id)
+            {
+                souls.push(id.to_owned());
+            }
+        }
+    }
+    for soul in souls {
+        if let Ok(events) = all_events_for_soul(owner, &soul).await
+            && events.iter().any(|ev| event_place(ev) == place)
+        {
+            return Some(soul);
+        }
+    }
+    resolve_soul_for_place(owner, place)
 }
 
 // ---------------------------------------------------------------- router
@@ -384,6 +412,7 @@ mod tests {
         assert!(is_internal_place("gateway:model"));
         assert!(is_internal_place("system:gateway"));
         assert!(is_internal_place("core:body_state"));
+        assert!(is_internal_place("task:act-1"));
         assert!(!is_internal_place("web:soul"));
         assert!(!is_internal_place("web:soul:abc123"));
     }

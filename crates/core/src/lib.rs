@@ -599,6 +599,14 @@ impl<S: Store> Core<S> {
         turns.filter(|t| t.open).map(|t| t.started).collect()
     }
 
+    /// Report of turn `turn_id`, or `None` while it is still open.
+    pub fn turn_report(
+        &self,
+        turn_id: &str,
+    ) -> Result<Option<monoharness_protocol::TaskReport>, CoreError> {
+        turn::turn_report(self, turn_id)
+    }
+
     /// Appends a `context.compacted` marker covering `source_event_ids` with the exact
     /// intersection audience and lowest (`Taint::join_min`) taint of its sources.
     ///

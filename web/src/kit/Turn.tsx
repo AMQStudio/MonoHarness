@@ -1,6 +1,7 @@
 import { MessagePrimitive } from "@assistant-ui/react";
 import { Check, ChevronRight, Copy, FilePlus2, FileText, Globe, Info, Lightbulb, Shield, SquareTerminal, Wrench, type LucideIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
+import { api } from "../api/client";
 import type { TurnPart, UiMessage } from "../api/types";
 import { changedPaths, outcomeText, plural, statusOf, summaryOf, turnBlocks, type Sentence, type Step, type StepIcon } from "../lib/steps";
 import { isTurnActive, isTurnHalted, questionOf } from "../lib/turnParts";
@@ -82,6 +83,19 @@ function StepRow({ step, alone }: { step: Step; alone: boolean }) {
         {step.reason ? <span className="block text-mutedfg">{t.youSaid.replace("{text}", step.reason)}</span> : null}
       </span>
       {step.ms >= 1000 && !thought ? <span className="shrink-0 text-xs text-mutedfg tabular-nums">{formatElapsedShort(step.ms / 1000)}</span> : null}
+      {step.part.kind === "job" && step.part.state === "running" && step.part.place?.startsWith("task:") ? (
+        <button
+          type="button"
+          className={cn(focusRing, "shrink-0 rounded px-1.5 py-0.5 text-xs text-mutedfg hover:bg-hover hover:text-fg")}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (step.part.kind === "job" && step.part.place) void api.cancelChat(step.part.place);
+          }}
+        >
+          {t.stepTaskStop}
+        </button>
+      ) : null}
     </>
   );
   const row = "flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm";

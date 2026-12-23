@@ -54,14 +54,19 @@ impl CapabilityText {
         advertised_label: Option<&str>,
         manifest: PluginCapabilityMeta,
     ) -> Self {
-        let reads = matches!(id, "skill.read" | "receipt.read" | "tool.describe");
+        let reads = matches!(
+            id,
+            "skill.read" | "receipt.read" | "tool.describe" | "task.start" | "task.report"
+        );
         Self {
             kind: kind.or(reads.then_some(CapabilityKind::Read)),
             label: friendly_capability_label_with_declared(
                 id,
                 advertised_label.or(manifest.label.as_deref()),
             ),
-            subject: manifest.subject,
+            subject: manifest
+                .subject
+                .or_else(|| (id == "task.start").then(|| "title".to_owned())),
             activity: if manifest.activity.is_empty() {
                 builtin_activity(id).unwrap_or_default()
             } else {
@@ -91,6 +96,18 @@ fn builtin_activity(id: &str) -> Option<BTreeMap<String, ActivityText>> {
             "Looked up how a tool works",
             "Mencari cara kerja alat",
             "Cara kerja alat ditemukan",
+        ],
+        "task.start" => [
+            "Working on {subject}",
+            "Finished {subject}",
+            "Mengerjakan {subject}",
+            "Selesai {subject}",
+        ],
+        "task.report" => [
+            "Reporting the task result",
+            "Reported the task result",
+            "Melaporkan hasil tugas",
+            "Hasil tugas dilaporkan",
         ],
         "system.interaction_request" => [
             "Asking you a question",
@@ -171,6 +188,8 @@ fn builtin_capability_label(id: &str) -> Option<&'static str> {
         "system.schedule_manage" => "Manage Schedules",
         "system.subscription_info" => "View Plan & Usage",
         "skill.read" => "Read Skill SOP",
+        "task.start" => "Start Task",
+        "task.report" => "Report Task",
         _ => return None,
     })
 }

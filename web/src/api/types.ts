@@ -219,7 +219,7 @@ type PartBody =
       is_error?: boolean; approval_id?: string; action?: ActionText;
     }
   | { kind: "tasks"; tasks: TurnTaskInfo[] }
-  | { kind: "job"; job_id: string; state: "running" | "exited" | "lost"; command?: string; exit_code?: number; output_preview?: string }
+  | { kind: "job"; job_id: string; state: "running" | "exited" | "lost"; command?: string; exit_code?: number; output_preview?: string; place?: string; activity?: string }
   | { kind: "question"; question: TurnQuestionItem; state: QuestionState }
   | { kind: "approval"; action_id: string; decision: ApprovalDecision; request?: ApprovalRequest; reason?: string }
   | {

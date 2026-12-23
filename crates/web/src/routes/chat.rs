@@ -515,6 +515,17 @@ pub async fn chat_handler(
 }
 
 pub async fn cancel_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
+    if let Some(action) = place.strip_prefix("task:") {
+        let Some(soul) = resolve_soul_for_task_place(&s.owner, &place).await else {
+            return err_json(StatusCode::NOT_FOUND, "soul_not_found");
+        };
+        let cancelled = s
+            .owner
+            .turn_cancel_by_id(&soul, &format!("turn-task-{action}"))
+            .await
+            .is_ok();
+        return ok_json(json!({ "cancelled": cancelled }));
+    }
     let soul = resolve_soul_for_place(&s.owner, &place).unwrap_or_else(|| soul_from_place(&place));
     if s.owner.soul_routable_known(&soul) {
         let turn_id = s.turns.active_turn_id_for_place(&soul, &place);

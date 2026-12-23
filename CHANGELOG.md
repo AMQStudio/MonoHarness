@@ -2,6 +2,32 @@
 
 ## v0.1.0-rc.2 (unreleased)
 
+### Short-lived workers (`ephemeral-workers`)
+
+- Added `task.start {title, goal, context, tools?}` and `task.report` so an assistant can hand a
+  self-contained side task to an ordinary turn of itself in a private `task:<action id>` place. Up
+  to three workers run at once per assistant; further tasks wait in queue order.
+- A worker only receives the parent turn's tools intersected with `tools`, never speech, owner
+  questions, or `task.*`. A worker inherits the parent's trust level and passes its lowest trust
+  level back on the report receipt.
+- Guests permitted to call `task.start` may disclose and execute `task.report` inside their worker
+  turn without needing a separate role grant.
+- When a daily token limit is configured, a worker gets one quarter of the remaining daily budget
+  at its first model call and receives one final step offering only `task.report` when spent.
+  Without a daily limit, workers have no budget share.
+- Plain words from a worker become its `task.report`. Ending without a report produces an
+  `incomplete` report from recorded events.
+- Added built-in activity sentences (EN/ID), labels, `read` kind, and `title` subject for
+  `task.start` and `task.report`.
+- Web shows each side task as one background job line (`job:<action id>`) with title, state,
+  current activity, elapsed time, and a Stop control; opening it shows the report. Held actions
+  inside a worker ask for approval on the parent's turn. Internal `task:*` places are hidden from
+  the session list, readable at `GET /api/sessions/{place}/messages`, and stoppable via
+  `POST /api/sessions/{place}/cancel`.
+- **Breaking:** Named-soul delegation now settles directly from the receiving turn's report
+  (`Core::turn_report` / `GatewayHandle::turn_ended`) instead of polling the receiver's event log on
+  a timer, and cancelling a delegation stops the receiving turn.
+
 ### Settings and plugins (`ui-settings-and-plugins`)
 
 - Settings is one page with six sections: General, Models, Assistants, Permissions, Plugins and

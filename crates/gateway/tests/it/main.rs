@@ -26,6 +26,7 @@ mod soul_isolation_tests;
 mod stop_tests;
 mod tool_disclosure_tests;
 mod webui_first_tests;
+mod worker_tests;
 
 /// Locates the `fake_plugin` example binary across both the default workspace
 /// `target/` directory and a custom Cargo `build.build-dir` location.

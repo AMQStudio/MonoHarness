@@ -62,7 +62,7 @@ fn overlay_live_turns(
 }
 
 pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
-    let Some(soul_id) = resolve_soul_for_place(&s.owner, &place) else {
+    let Some(soul_id) = resolve_soul_for_task_place(&s.owner, &place).await else {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     };
     let events = match all_events_for_soul(&s.owner, &soul_id).await {

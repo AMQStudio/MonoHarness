@@ -103,3 +103,60 @@ pub(crate) fn render_turn_note(note: &TurnNote, extras: &RenderExtras) -> String
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monoharness_protocol::CapabilityId;
+
+    #[test]
+    fn renders_task_notes_and_running_activities() {
+        let extras = RenderExtras::default();
+        let note = TurnNote {
+            in_task: true,
+            report_now: true,
+            running_tasks: vec![
+                RunningTask {
+                    title: "Read docs".to_owned(),
+                    activity: TaskActivity::Queued,
+                },
+                RunningTask {
+                    title: "Compare pages".to_owned(),
+                    activity: TaskActivity::Thinking,
+                },
+                RunningTask {
+                    title: "Fetch pricing".to_owned(),
+                    activity: TaskActivity::Using(CapabilityId::new("web.fetch")),
+                },
+                RunningTask {
+                    title: "Edit file".to_owned(),
+                    activity: TaskActivity::WaitingForApproval,
+                },
+            ],
+            ..TurnNote::default()
+        };
+        let rendered = render_turn_note(&note, &extras);
+        assert!(rendered.contains("This is a side task."), "{rendered}");
+        assert!(
+            rendered.contains("The budget of this task is used. Report now what you have."),
+            "{rendered}"
+        );
+        assert!(rendered.contains("Side tasks still running:"), "{rendered}");
+        assert!(
+            rendered.contains(r#"- "Read docs" waits for its turn."#),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(r#"- "Compare pages" is thinking."#),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(r#"- "Fetch pricing" uses `web.fetch`."#),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(r#"- "Edit file" waits for an approval."#),
+            "{rendered}"
+        );
+    }
+}

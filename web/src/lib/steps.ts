@@ -74,6 +74,18 @@ function toolOutcome(part: PartOf<"tool">, decision: PartOf<"approval">["decisio
 const DECISION_OUTCOME = { pending: "waiting", approved: "ok", denied: "denied", expired: "expired" } as const;
 const JOB_OUTCOME = { running: "running", exited: "ok", lost: "stopped" } as const;
 
+function taskActivityText(activity: string | undefined, t: Dictionary): string {
+  if (!activity) return "";
+  if (activity === "queued") return t.stepTaskQueued;
+  if (activity === "thinking") return t.stepTaskThinking;
+  if (activity === "waiting_approval") return t.stepTaskWaitingApproval;
+  return activity;
+}
+
+function isTaskJob(part: StepPart): part is PartOf<"job"> {
+  return part.kind === "job" && Boolean(part.place?.startsWith("task:"));
+}
+
 function stepOf(part: StepPart, approvals: ReadonlyMap<string, PartOf<"approval">>, locale: string, t: Dictionary): Step | null {
   const ms = part.t1 == null ? 0 : Math.max(0, part.t1 - part.t0);
   switch (part.kind) {
@@ -97,6 +109,15 @@ function stepOf(part: StepPart, approvals: ReadonlyMap<string, PartOf<"approval"
     }
     case "job": {
       const outcome = part.exit_code ? "failed" : JOB_OUTCOME[part.state];
+      if (part.place?.startsWith("task:")) {
+        const title = part.command ?? t.stepJob;
+        const base = fill(outcome === "running" ? t.stepTaskRunning : t.stepTaskDone, title);
+        const activity = outcome === "running" ? taskActivityText(part.activity, t) : "";
+        return {
+          part, outcome, icon: "read", ms, exitCode: part.exit_code, output: part.output_preview,
+          sentence: activity ? { ...base, after: `${base.after} · ${activity}` } : base,
+        };
+      }
       return {
         part, outcome, icon: "exec", ms, exitCode: part.exit_code, output: part.output_preview,
         sentence: part.command ? fill(outcome === "running" ? t.stepJobRunning : t.stepJobRan, part.command) : fill(t.stepJob, undefined),
@@ -143,7 +164,7 @@ export function turnBlocks(parts: readonly TurnPart[], locale: string, t: Dictio
     if (part.kind === "approval" && held.has(part.action_id)) continue;
     if (part.kind === "tool" && part.name === ASK_USER && asked.has(part.step)) continue;
     const step = stepOf(part as StepPart, approvals, locale, t);
-    if (!step || step.outcome === "running" || step.outcome === "waiting") continue;
+    if (!step || ((step.outcome === "running" || step.outcome === "waiting") && !isTaskJob(step.part))) continue;
     const last = blocks.at(-1);
     if (last?.type === "steps") last.steps.push(step);
     else blocks.push({ type: "steps", key: part.id, steps: [step] });
@@ -226,6 +247,11 @@ export function statusOf(message: UiMessage, locale: string, t: Dictionary): Sta
   if (message.status === "requires_action") {
     if (message.park_reason !== "background_job") return line("you", fill(t.waitingForAnswer, undefined));
     const job = parts.findLast((p) => p.kind === "job" && p.state === "running");
+    if (job?.kind === "job" && isTaskJob(job) && job.command) {
+      const base = fill(t.stepTaskRunning, job.command);
+      const activity = taskActivityText(job.activity, t);
+      return line("work", activity ? { ...base, after: `${base.after} · ${activity}` } : base);
+    }
     return line("work", job?.kind === "job" && job.command ? fill(t.stepJobRunning, job.command) : fill(t.waitingBackgroundJob, undefined));
   }
   const retry = parts.findLast((p) => p.kind === "retry" && p.state === "waiting");
