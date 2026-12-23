@@ -2853,7 +2853,7 @@ mod tests {
             monoharness_core::NoopDoors,
             crate::runtime::GatewayOptions {
                 clock: Arc::new(crate::clock::SystemClock::new()),
-                provider: None,
+                provider: Some(Arc::new(monoharness_reason::ScriptedModelProvider::new())),
                 diagnostics: crate::DiagnosticSink::new(&secrets),
                 cues: crate::CueRecorder::new(),
                 seams: crate::GatewaySeams::default(),

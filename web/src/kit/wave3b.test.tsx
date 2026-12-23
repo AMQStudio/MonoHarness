@@ -272,7 +272,7 @@ describe("PluginIcon and humanization", () => {
 describe("waiting status, per-bot new chat, inherited model", () => {
   it("New chat starts with the listed assistant; the header lets the person choose another one", async () => {
     renderWithStore(<><Sidebar /><Chat /></>);
-    fireEvent.click(within(screen.getByTestId("sidebar")).getByRole("button", { name: "New chat" }));
+    fireEvent.click(within(screen.getByTestId("sidebar")).getByRole("button", { name: "New chat: Mono" }));
     fireEvent.click(screen.getByRole("button", { name: "Assistant for this chat: Mono" }));
     fireEvent.click(await screen.findByRole("menuitemradio", { name: "Sushi" }));
     expect(useStore.getState()).toMatchObject({ activeSoulId: "sushi", activePlace: null });

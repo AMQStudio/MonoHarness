@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-use crate::config::{BodyTransportConfig, PluginConfig};
+use crate::config::{BodyTransportConfig, PluginConfig, PluginKind};
 use crate::plugins::{PluginEnvContext, build_plugin_env};
 
 /// How long a readiness check may run before the argument-based fallback is used.
@@ -181,16 +181,18 @@ pub async fn probe_plugin_setup(config: &PluginConfig, env_ctx: &PluginEnvContex
     }
 }
 
-/// Runs the plugin's readiness check for any stdio plugin (adapter or capability). Non-stdio
+/// Whether the plugin has what it needs to start. An adapter is asked with `status --json`; a
+/// capability plugin starts when it is first used, so only what it declares is checked. Other
 /// transports are considered ready.
 pub async fn check_readiness(config: &PluginConfig, env_ctx: &PluginEnvContext) -> Readiness {
     let BodyTransportConfig::Stdio { command, args } = &config.transport else {
         return Readiness::ok();
     };
-    match run_status(config, command, args, env_ctx).await {
-        Some(r) => r,
-        None => fallback(config, env_ctx),
-    }
+    let told = match config.kind {
+        PluginKind::Adapter => run_status(config, command, args, env_ctx).await,
+        PluginKind::Capability => None,
+    };
+    told.unwrap_or_else(|| fallback(config, env_ctx))
 }
 
 async fn run_status(
@@ -231,7 +233,6 @@ async fn run_status(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::PluginKind;
 
     #[tokio::test]
     async fn capability_plugin_with_missing_required_secret_is_not_ready() {

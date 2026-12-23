@@ -9,7 +9,7 @@
 //! gateway command registry (`GatewayOwner::command_run_soul`) — the same
 //! governed path slash commands take.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use axum::Json;
 use axum::body::Bytes;
@@ -17,6 +17,7 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
+use monoharness_gateway::BodyTransportConfig;
 use monoharness_gateway::marketplace::plugin_install_root;
 use monoharness_gateway::plugins::{
     PluginIconResolution, PluginManifest, PluginUiContributions, load_plugin_manifest,
@@ -169,7 +170,7 @@ pub fn default_plugin_roots() -> Vec<PathBuf> {
     vec![plugin_install_root()]
 }
 
-/// Candidate dirs for one plugin under the state's configured roots.
+/// Folders that may hold the manifest and views of one plugin.
 #[must_use]
 pub fn plugin_candidate_dirs(state: &AppState, plugin_id: &str) -> Vec<PathBuf> {
     if !valid_plugin_id(plugin_id) {
@@ -180,7 +181,19 @@ pub fn plugin_candidate_dirs(state: &AppState, plugin_id: &str) -> Vec<PathBuf> 
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    roots.iter().map(|root| root.join(plugin_id)).collect()
+    // First where its program is, as for its capabilities: a plugin can run from any folder.
+    let program_dir = state.owner.effective_plugins().into_iter().find_map(|p| {
+        match (p.id == plugin_id).then_some(p.transport)? {
+            BodyTransportConfig::Stdio { command, .. } => Path::new(&command)
+                .is_absolute()
+                .then(|| Path::new(&command).parent().map(Path::to_path_buf))?,
+            BodyTransportConfig::UnixSocket { .. } => None,
+        }
+    });
+    program_dir
+        .into_iter()
+        .chain(roots.iter().map(|root| root.join(plugin_id)))
+        .collect()
 }
 
 /// Resolves declared manifest metadata (`display_name`, `icon`, `icon_svg`,

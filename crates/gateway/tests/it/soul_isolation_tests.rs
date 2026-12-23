@@ -1629,11 +1629,19 @@ async fn actions_at(
     } else {
         soul_store_events(dir, sid)
     };
+    // A tool call stands in the conversation that made it; what it opened names where it runs.
+    let runs_there = |action: &ActionId| {
+        events.iter().any(|e| {
+            matches!(&e.detail, Some(EventDetail::ExpectationRecordOpened { action_id: Some(id), places, .. })
+                if id == action && places.iter().any(|p| p.as_str() == place))
+        })
+    };
     let mut actions: Vec<(ActionId, Vec<ReceiptOutcome>)> = events
         .iter()
-        .filter(|e| e.place.as_str() == place)
         .filter_map(|e| match &e.detail {
-            Some(EventDetail::Action { action_id, .. }) => Some((action_id.clone(), Vec::new())),
+            Some(EventDetail::Action { action_id, .. }) if runs_there(action_id) => {
+                Some((action_id.clone(), Vec::new()))
+            }
             _ => None,
         })
         .collect();
@@ -1649,7 +1657,7 @@ async fn actions_at(
     actions
 }
 
-/// Polls until `sid` has one action at `place` with exactly `outcomes`, and returns its id.
+/// Polls until `sid` has one action that runs at `place` with exactly `outcomes`, and returns its id.
 pub(crate) async fn wait_for_outcomes(
     dir: &std::path::Path,
     handle: &GatewayHandle,

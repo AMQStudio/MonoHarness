@@ -95,7 +95,7 @@ describe("Wave 3-5 WebUI features", () => {
   it("Bug & Gap 3: New chat starts a draft with the current assistant even with existing chats", async () => {
     renderWithStore(<Sidebar />);
     expect(useStore.getState().activePlace).toBe("web:recent");
-    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "New chat: Mono" }));
     expect(useStore.getState().activeSoulId).toBe("soul");
     expect(useStore.getState().activePlace).toBeNull();
 

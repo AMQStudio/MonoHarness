@@ -1,10 +1,10 @@
 import { Check, ChevronDown, Menu, MoreHorizontal, PanelLeft, PanelRight, SquarePen } from "lucide-react";
 import { useState } from "react";
 import { displaySessionTitle } from "../lib/utils";
-import { PREVIEW_TAB, useStore } from "../store";
+import { useStore } from "../store";
 import { BotAvatar } from "./BotAvatar";
 import { RenameChat, useChatMenu } from "./ChatMenu";
-import { panelKey, usePanelAvailable } from "./SidePanel";
+import { panelKey, useFirstPanel } from "./SidePanel";
 import { Button, IconButton } from "./ui/button";
 import { Popover } from "./ui/popover";
 import { MenuItem } from "./ui/row";
@@ -23,9 +23,8 @@ export function ChatHeader({ canShare }: { canShare: boolean }) {
   const startDraftSession = useStore((s) => s.startDraftSession);
   const statusItems = useStore((s) => s.contributions?.status_bar);
   const panel = useStore((s) => s.panel);
-  const firstPanel = useStore((s) => (s.pluginPreview ? PREVIEW_TAB : s.contributions?.chat_panels[0] ? panelKey(s.contributions.chat_panels[0]) : null));
+  const firstPanel = useFirstPanel();
   const openPanel = useStore((s) => s.openPanel);
-  const panelAvailable = usePanelAvailable();
   const chatMenu = useChatMenu(canShare);
   const soul = souls.find((x) => x.id === soulId);
   const title = place ? displaySessionTitle(chat, t.untitledChat) : "";
@@ -58,9 +57,7 @@ export function ChatHeader({ canShare }: { canShare: boolean }) {
             ? <Button key={panelKey(c)} variant="ghost" size="sm" className="max-w-40 max-md:hidden" onClick={() => openPanel(panelKey(c))}><span className="truncate">{c.title}</span></Button>
             : <span key={panelKey(c)} className="max-w-40 truncate px-2 text-xs text-mutedfg max-md:hidden">{c.title}</span>
         ))}
-        {panelAvailable ? (
-          <IconButton label={t.sidePanel} aria-expanded={panel !== null} data-testid="side-panel-button" onClick={() => openPanel(panel ? null : firstPanel)}><PanelRight /></IconButton>
-        ) : null}
+        <IconButton label={t.sidePanel} aria-expanded={panel !== null} data-testid="side-panel-button" onClick={() => openPanel(panel ? null : firstPanel)}><PanelRight /></IconButton>
         <IconButton label={t.newChat} className="md:hidden" onClick={() => startDraftSession()}><SquarePen /></IconButton>
       </span>
       {chatMenu.menu}

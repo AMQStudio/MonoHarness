@@ -2,12 +2,12 @@ import { ArrowLeft, FileDiff, FileText, X } from "lucide-react";
 import { Suspense, lazy, memo, useEffect, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import type { PluginContribution, PluginContributions } from "../api/types";
 import { PHONE, WIDE, useMedia } from "../lib/useMedia";
-import { CHANGES_TAB, PREVIEW_TAB, useStore } from "../store";
+import { CHANGES_TAB, EMPTY_TAB, PREVIEW_TAB, useStore } from "../store";
 import { ChangesPanel, useOpenChanges } from "./DisplayItems";
 import { PluginIcon } from "./PluginIcon";
 import { ResizeHandle } from "./ResizeHandle";
 import { UniversalFilePreview } from "./UniversalFilePreview";
-import { IconButton } from "./ui/button";
+import { Button, IconButton } from "./ui/button";
 import { useStay } from "./ui/stay";
 import { Tabs } from "./ui/tabs";
 import { useT } from "./useT";
@@ -29,9 +29,13 @@ export function findPanel(contributions: PluginContributions | null, key: string
   return [...chat_panels, ...sidebar_views, ...status_bar, ...commands].find((c) => c.entry && (panelKey(c) === key || c.id === key));
 }
 
-/** Whether the side panel has something to show in this chat. */
-export function usePanelAvailable(): boolean {
-  return useStore((s) => Boolean(s.panel || s.pluginPreview || s.changes || s.contributions?.chat_panels.length));
+/** What the button of the side panel opens: the open file, the first plugin panel, the changed files, or a hint. */
+export function useFirstPanel(): string {
+  const hasChanges = useOpenChanges().length > 0;
+  return useStore((s) => {
+    const plugin = s.contributions?.chat_panels[0];
+    return s.pluginPreview ? PREVIEW_TAB : plugin ? panelKey(plugin) : hasChanges ? CHANGES_TAB : EMPTY_TAB;
+  });
 }
 
 /**
@@ -44,6 +48,7 @@ export const SidePanel = memo(function SidePanel() {
   const preview = useStore((s) => s.pluginPreview);
   const contributions = useStore((s) => s.contributions);
   const openPanel = useStore((s) => s.openPanel);
+  const setSettings = useStore((s) => s.setSettings);
   const hasChanges = useOpenChanges().length > 0;
   const width = useStore((s) => s.paneWidths.panel);
   const setPaneWidth = useStore((s) => s.setPaneWidth);
@@ -51,8 +56,8 @@ export const SidePanel = memo(function SidePanel() {
   const phone = useMedia(PHONE);
   const ref = useRef<HTMLElement | null>(null);
 
-  const view = panel && panel !== PREVIEW_TAB && panel !== CHANGES_TAB ? findPanel(contributions, panel) : undefined;
-  const missing = panel === PREVIEW_TAB ? !preview : panel === CHANGES_TAB ? !hasChanges : Boolean(panel && contributions && !view);
+  const view = panel && ![PREVIEW_TAB, CHANGES_TAB, EMPTY_TAB].includes(panel) ? findPanel(contributions, panel) : undefined;
+  const missing = panel === PREVIEW_TAB ? !preview : panel === CHANGES_TAB ? !hasChanges : panel === EMPTY_TAB ? false : Boolean(panel && contributions && !view);
   // A link can name a plugin that is gone, or a file from an earlier visit.
   useEffect(() => { if (missing) openPanel(null); }, [missing, openPanel]);
 
@@ -108,7 +113,12 @@ export const SidePanel = memo(function SidePanel() {
         {phone ? null : <IconButton label={t.closePanel} onClick={() => openPanel(null)}><X /></IconButton>}
       </div>
       <div role="tabpanel" aria-label={tabs.find((x) => x.id === (view ? panelKey(view) : panel))?.label} className="min-h-0 flex-1 overflow-auto">
-        {panel === CHANGES_TAB ? <ChangesPanel /> : panel === PREVIEW_TAB && preview ? (
+        {panel === EMPTY_TAB ? (
+          <div className="space-y-3 p-5 text-sm text-fg2">
+            <p>{t.sidePanelEmpty}</p>
+            <Button size="sm" variant="outline" onClick={() => setSettings(true, "plugins")}>{t.plugins}</Button>
+          </div>
+        ) : panel === CHANGES_TAB ? <ChangesPanel /> : panel === PREVIEW_TAB && preview ? (
           <div className="p-3">
             <UniversalFilePreview name={preview.name ?? "file"} mime={preview.mime} streamUrl={preview.streamUrl} textContent={preview.text} />
           </div>

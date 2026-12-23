@@ -25,7 +25,7 @@ import { CHANGES_TAB, PREVIEW_TAB, type NotificationKind, type PendingAttachment
 import { filterHiddenContributions } from "./store-surfaces";
 
 export { CONTRIBUTION_SURFACES, filterHiddenContributions } from "./store-surfaces";
-export { CHANGES_TAB, PREVIEW_TAB, SETTINGS_SECTIONS, type DeploymentMode, type FilePreview, type NotificationKind, type PendingAttachment, type SettingsSection, type Toast } from "./store-types";
+export { CHANGES_TAB, EMPTY_TAB, PREVIEW_TAB, SETTINGS_SECTIONS, type DeploymentMode, type FilePreview, type NotificationKind, type PendingAttachment, type SettingsSection, type Toast } from "./store-types";
 export { applyTheme } from "./store-persist";
 
 function placeBelongsToSoul(place: string, soulId: string, explicitSoulId?: string): boolean {
@@ -126,7 +126,7 @@ const notifiedEventKeys = new Set<string>();
 const NOTIFICATIONS_KEY = "mono_notifications";
 
 function storedNotifications(): Record<NotificationKind, boolean> {
-  const all = { answer: true, done: true, scheduled: false };
+  const all = { answer: true, done: true, scheduled: true };
   try {
     return { ...all, ...JSON.parse(localStorage.getItem(NOTIFICATIONS_KEY) ?? "{}") };
   } catch {
@@ -152,7 +152,8 @@ async function maybeNotifyBrowser(opts: {
     const first = notifiedEventKeys.values().next().value;
     if (first) notifiedEventKeys.delete(first);
   }
-  if (inQuietHours(await api.getConfig().catch(() => ({})), new Date())) return;
+  // The server holds back what may wait; a message at a named time comes then.
+  if (opts.kind !== "scheduled" && inQuietHours(await api.getConfig().catch(() => ({})), new Date())) return;
   try {
     const n = new Notification(opts.title, { body: opts.body, tag: opts.tag });
     n.onclick = () => {

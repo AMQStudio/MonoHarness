@@ -84,7 +84,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     await waitFor(() => expect(spy).toHaveBeenCalledWith("web:recent", { deleteFiles: true }));
   });
 
-  it("A6 & B8: New chat for a filtered assistant opens an ephemeral draft without persisting empty chats until first message", async () => {
+  it("A6 & B8: New chat of an assistant opens an ephemeral draft without persisting empty chats until first message", async () => {
     const createSpy = mockApi({
       createSession: {
         place: "web:sushi-draft-1",
@@ -93,9 +93,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       },
     }).createSession;
     renderWithStore(<Sidebar />);
-    fireEvent.click(screen.getByRole("button", { name: "Assistant: All assistants" }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Sushi" }));
-    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "New chat: Sushi" }));
     expect(createSpy).not.toHaveBeenCalled();
     expect(useStore.getState().activeSoulId).toBe("sushi");
     expect(useStore.getState().activePlace).toBeNull();

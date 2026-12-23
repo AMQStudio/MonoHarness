@@ -7,12 +7,19 @@
 - A tool call is recorded in the conversation that made it, not at the place of the plugin that runs it. The model saw
   results without the calls that led to them, and repeated calls it had already made. Existing logs are not rewritten.
 
+### Always in reach
+
+- The sidebar has one section for each assistant, with its own chats and New chat; a section can be closed.
+- Scheduled and the panels of plugins are always in the sidebar, and the side panel button always in the header. The
+  views of a plugin that runs from any folder are found beside its program.
+- Browser notifications for scheduled messages are on by default, are offered once something is scheduled, and are not
+  held back a second time in quiet hours.
+
 ### First visit
 
 - The self-hosted product is called MonoHarness throughout; `brandVariant="mono"` of the kit names it Mono.
 
 - An account can be connected with any configuration: one that names no model registry uses `models.toml` beside it.
-- The assistant menu lists the assistants; choosing one shows its chats and makes it answer the next new chat.
 - The Web UI also works through a forwarded port (SSH, an editor): a request that changes something must come from
   the address it asks, and that address must be loopback.
 - An error on the sign-in page names its reason and no longer moves the button.
@@ -21,9 +28,7 @@
 - Open SSE streams (`/api/events/stream`, `/api/turns/{turn_id}/stream`) now close on a server
   shutdown watch signal alongside graceful HTTP shutdown so stopping the web server ends streams
   cleanly without waiting for timeouts.
-- Stdio capability plugins now run the same pre-start readiness check (`status --json` and
-  argument-based secret fallback) as adapters, waiting in `needs_setup` and reporting missing
-  required keys before starting.
+- A capability plugin with a missing required key waits in `needs_setup` and names the key, as adapters do.
 - `LICENSE` now lists all bundled web build font and icon licenses (Figtree, JetBrains Mono,
   KaTeX, and Lucide).
 - `core::turn::actions::handle_model_result_input` is split into one handler function per

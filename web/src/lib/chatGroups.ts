@@ -1,36 +1,18 @@
 import type { Session } from "../api/types";
 import { displaySessionTitle } from "./utils";
 
-export type ChatGroupId = "waiting" | "pinned" | "today" | "week" | "older";
-export interface ChatGroup {
-  id: ChatGroupId;
-  chats: Session[];
+export interface ListedChat {
+  chat: Session;
+  waiting: boolean;
+  pinned: boolean;
 }
 
-const DAY_MS = 86_400_000;
-
-/** Chats of all given assistants, newest first, in the order the list shows them. Empty chats and groups are left out. */
-export function groupChats(
-  sessionsBySoul: Record<string, Session[]>,
-  { waiting, pinned, now = new Date() }: {
-    waiting: (chat: Session) => boolean;
-    pinned: Record<string, string[]>;
-    now?: Date;
-  },
-): ChatGroup[] {
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const groups: Record<ChatGroupId, Session[]> = { waiting: [], pinned: [], today: [], week: [], older: [] };
-  const chats = Object.values(sessionsBySoul).flat().sort((a, b) => (b.last_activity_ms ?? 0) - (a.last_activity_ms ?? 0));
-  for (const chat of chats) {
-    const at = chat.last_activity_ms ?? 0;
+/** The chats of one assistant as its section lists them: those that wait for an answer, the pinned ones, then the newest. */
+export function listChats(sessions: Session[], { waiting, pinned }: { waiting: (chat: Session) => boolean; pinned: string[] }): ListedChat[] {
+  const rank = (x: ListedChat) => (x.waiting ? 0 : x.pinned ? 1 : 2);
+  return sessions
+    .map((chat) => ({ chat, waiting: waiting(chat), pinned: Boolean(chat.pinned) || pinned.includes(chat.place) }))
     // The server always lists an assistant's first chat, also before anything was said in it.
-    if (!at && !displaySessionTitle(chat, "") && !waiting(chat)) continue;
-    const id: ChatGroupId = waiting(chat) ? "waiting"
-      : chat.pinned || pinned[chat.soul_id]?.includes(chat.place) ? "pinned"
-      : at >= today ? "today"
-      : at >= today - 7 * DAY_MS ? "week"
-      : "older";
-    groups[id].push(chat);
-  }
-  return (Object.keys(groups) as ChatGroupId[]).filter((id) => groups[id].length > 0).map((id) => ({ id, chats: groups[id] }));
+    .filter((x) => x.waiting || x.chat.last_activity_ms || displaySessionTitle(x.chat, ""))
+    .sort((a, b) => rank(a) - rank(b) || (b.chat.last_activity_ms ?? 0) - (a.chat.last_activity_ms ?? 0));
 }

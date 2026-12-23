@@ -1,9 +1,8 @@
-import { MoreHorizontal } from "lucide-react";
+import { MoreHorizontal, Pin } from "lucide-react";
 import { memo } from "react";
-import type { Session, Soul } from "../api/types";
+import type { Session } from "../api/types";
 import { cn, displaySessionTitle } from "../lib/utils";
 import { useStore } from "../store";
-import { BotAvatar } from "./BotAvatar";
 import { RenameChat, type ChatRef } from "./ChatMenu";
 import { Button } from "./ui/button";
 import { rowClass } from "./ui/row";
@@ -27,11 +26,10 @@ function StateMark({ state }: { state: ChatState }) {
 }
 
 /** A chat in the list. It re-renders only when its own data or state changes. */
-export const ChatRow = memo(function ChatRow({ chat, waiting, soul, renaming, menuOpen, onMenu, onRenamed }: {
+export const ChatRow = memo(function ChatRow({ chat, waiting, pinned, renaming, menuOpen, onMenu, onRenamed }: {
   chat: Session;
   waiting: boolean;
-  /** Shown as a small avatar while chats of several assistants are listed. */
-  soul?: Soul;
+  pinned: boolean;
   renaming: boolean;
   menuOpen: boolean;
   onMenu: (chat: ChatRef, anchor: HTMLElement) => void;
@@ -68,10 +66,9 @@ export const ChatRow = memo(function ChatRow({ chat, waiting, soul, renaming, me
         onClick={() => { void selectSession(chat.place, chat.soul_id); setMobileSidebarOpen(false); }}
         className={cn(rowClass, "-outline-offset-2 group-hover:bg-hover max-md:pr-11", active ? "bg-hover font-medium text-fg" : "text-fg2 group-hover:text-fg")}
       >
-        {soul ? <BotAvatar soul={soul} size={16} /> : null}
         <span className="min-w-0 flex-1 truncate">{title}</span>
         {/* The menu button takes this place while the row is pointed at. */}
-        <span className={cn("flex md:group-focus-within:invisible md:group-hover:invisible", menuOpen && "md:invisible")}><StateMark state={state} /></span>
+        <span className={cn("flex md:group-focus-within:invisible md:group-hover:invisible", menuOpen && "md:invisible")}>{pinned && !state ? <Pin className="size-3.5 text-mutedfg" role="img" aria-label={t.pinnedSection} /> : <StateMark state={state} />}</span>
       </button>
       <Button
         variant="ghost"

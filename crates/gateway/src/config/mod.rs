@@ -29,6 +29,8 @@ use crate::secrets::{SecretsLoadError, load_provider_secrets, validate_no_inline
 /// Current supported `monoharness.toml` schema version.
 pub const CURRENT_CONFIG_VERSION: u32 = 1;
 
+/// The registry beside a configuration that names none.
+const MODELS_FILENAME: &str = "models.toml";
 /// Canonical config filename.
 pub const CONFIG_FILENAME: &str = "monoharness.toml";
 
@@ -1252,7 +1254,7 @@ where
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         let models_path = own_models_file(config_dir)?;
-        default_cfg.registry.path = Some(PathBuf::from("models.toml"));
+        default_cfg.registry.path = Some(PathBuf::from(MODELS_FILENAME));
         write_default_config(&paths.config_path, &default_cfg)?;
         default_cfg.registry.path = Some(models_path);
         created_default = true;
@@ -1283,17 +1285,19 @@ pub fn load_config_file(
         detail: e.to_string(),
     })?;
     let mut config = parse_config_str(&raw, config_path, secrets_path)?;
-    if config.registry.path.is_none() {
-        let dir = config_path.parent().unwrap_or_else(|| Path::new(""));
+    let dir = config_path.parent().unwrap_or_else(|| Path::new(""));
+    if config.registry.path.is_none()
+        && (config.model.model.is_empty() || dir.join(MODELS_FILENAME).exists())
+    {
         config.registry.path = Some(own_models_file(dir)?);
     }
     Ok(config)
 }
 
 /// `models.toml` beside the configuration, written with no accounts when it is not there. A
-/// configuration that names no registry uses it, so an account can always be connected.
+/// configuration that names neither a registry nor a model uses it, so an account can be connected.
 fn own_models_file(config_dir: &Path) -> Result<PathBuf, ConfigError> {
-    let path = config_dir.join("models.toml");
+    let path = config_dir.join(MODELS_FILENAME);
     if !path.exists() {
         let failed = |e: std::io::Error| ConfigError::Io {
             path: path.display().to_string(),

@@ -1,7 +1,7 @@
-import { CalendarClock, Check, ChevronsUpDown, LogOut, MoreHorizontal, PanelLeft, Plug, Plus, Puzzle, Search, Settings, SlidersHorizontal, SquarePen, Users, X } from "lucide-react";
+import { CalendarClock, ChevronDown, LogOut, MoreHorizontal, PanelLeft, Pencil, Plug, Plus, Puzzle, Search, Settings, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import type { PluginContribution, Session, Soul } from "../api/types";
-import { groupChats } from "../lib/chatGroups";
+import type { PluginContribution, Soul } from "../api/types";
+import { listChats } from "../lib/chatGroups";
 import { PHONE, useMedia } from "../lib/useMedia";
 import { useStay } from "./ui/stay";
 import { useGlide } from "./ui/useGlide";
@@ -12,7 +12,7 @@ import { useStore } from "../store";
 import { AssistantForm } from "./AssistantForm";
 import { BotAvatar } from "./BotAvatar";
 import { BrandLockup } from "./Brand";
-import { useChatMenu } from "./ChatMenu";
+import { useChatMenu, type ChatRef } from "./ChatMenu";
 import { ChatRow } from "./ChatRow";
 import { PluginIcon } from "./PluginIcon";
 import { ResizeHandle } from "./ResizeHandle";
@@ -40,10 +40,7 @@ export function Sidebar({ headerActionsSlot, footerSlot, canShare = false }: {
   const layerOpen = useStore((s) => s.mobileSidebarOpen);
   const setLayerOpen = useStore((s) => s.setMobileSidebarOpen);
   const setQuickSearchOpen = useStore((s) => s.setQuickSearchOpen);
-  const startDraftSession = useStore((s) => s.startDraftSession);
   const setSettings = useStore((s) => s.setSettings);
-  const [soulFilter, setSoulFilter] = useState<string | null>(null);
-  const filter = useStore((s) => (s.souls.length > 1 && s.souls.some((x) => x.id === soulFilter) ? soulFilter : null));
   const visible = phone ? layerOpen : !collapsed;
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const pane = useRef<HTMLElement | null>(null);
@@ -82,13 +79,11 @@ export function Sidebar({ headerActionsSlot, footerSlot, canShare = false }: {
                 : <IconButton label={t.hideChatList} onClick={toggleSidebar}><PanelLeft /></IconButton>}
             </span>
           </div>
-          <Row icon={<SquarePen />} onClick={() => { startDraftSession(filter ?? undefined); setLayerOpen(false); }}>{t.newChat}</Row>
           <Row icon={<Search />} trailing={<Shortcut>{modHintCombo()}</Shortcut>} onClick={() => setQuickSearchOpen(true)}>{t.searchShort}</Row>
           <ScheduledEntry />
           <PluginViews />
           <Row icon={<Puzzle />} onClick={() => { setSettings(true, "plugins"); setLayerOpen(false); }}>{t.plugins}</Row>
-          <AssistantPicker value={filter} onChange={setSoulFilter} />
-          <ChatList filter={filter} canShare={canShare} />
+          <Assistants canShare={canShare} />
           <div className="-mx-2 border-t border-border px-2 pt-2">
             {footerSlot}
             <AccountRow />
@@ -101,23 +96,23 @@ export function Sidebar({ headerActionsSlot, footerSlot, canShare = false }: {
   );
 }
 
-/** Shown once something is scheduled. */
 function ScheduledEntry() {
   const t = useT();
-  const shown = useStore((s) => s.schedules.length > 0 || s.scheduledPage !== null);
   const active = useStore((s) => s.scheduledPage !== null);
   const openScheduled = useStore((s) => s.openScheduled);
-  return shown ? <Row icon={<CalendarClock />} active={active} onClick={() => openScheduled({})}>{t.scheduled}</Row> : null;
+  return <Row icon={<CalendarClock />} active={active} onClick={() => openScheduled({})}>{t.scheduled}</Row>;
 }
 
+/** What plugins show: their panels beside the chat and their own pages. */
 function PluginViews() {
   const t = useT();
-  const views = useStore((s) => s.contributions?.sidebar_views);
+  const contributions = useStore((s) => s.contributions);
   const panel = useStore((s) => s.panel);
   const openPanel = useStore((s) => s.openPanel);
   const setLayerOpen = useStore((s) => s.setMobileSidebarOpen);
   const [moreOpen, setMoreOpen] = useState(false);
-  if (!views?.length) return null;
+  if (!contributions) return null;
+  const views = [...contributions.chat_panels, ...contributions.sidebar_views];
   const props = (view: PluginContribution) => ({
     icon: <PluginIcon id={view.plugin_id} name={view.plugin_name} size={16} />,
     active: panel === panelKey(view),
@@ -136,112 +131,120 @@ function PluginViews() {
   );
 }
 
-/** Chooses the assistant: whose chats are listed and who gets the next new chat. */
-function AssistantPicker({ value, onChange }: { value: string | null; onChange: (soulId: string | null) => void }) {
+/** Chats of one section that are listed before "Show more". */
+const LISTED = 8;
+const CLOSED_KEY = "mono_closed_assistants";
+
+/** Every assistant with its own chats below it; a section can be closed. */
+function Assistants({ canShare }: { canShare: boolean }) {
   const t = useT();
   const souls = useStore((s) => s.souls);
+  const loading = useStore((s) => s.initialLoading && s.souls.length === 0);
   const setAssistantForm = useStore((s) => s.setAssistantForm);
-  const setSettings = useStore((s) => s.setSettings);
-  const startDraftSession = useStore((s) => s.startDraftSession);
-  const [open, setOpen] = useState(false);
-  const single = souls.length === 1;
-  const chosen = single ? souls[0] : souls.find((x) => x.id === value);
-  const choose = (run: () => void) => () => { run(); setOpen(false); };
-  const pick = (soul: Soul) => choose(() => {
-    if (single) return;
-    onChange(soul.id);
-    if (useStore.getState().messages.length === 0) startDraftSession(soul.id);
-  });
-  if (souls.length === 0) return null;
+  const chatMenu = useChatMenu(canShare);
+  // Rows are memoised, so what they receive must not change with every render.
+  const menuRef = useRef(chatMenu);
+  menuRef.current = chatMenu;
+  const [onMenu] = useState(() => (...args: Parameters<typeof chatMenu.toggle>) => menuRef.current.toggle(...args));
+  const [onRenamed] = useState(() => () => menuRef.current.stopRenaming());
+
   return (
-    <div className="pt-3">
-      <Popover
-        open={open}
-        onOpenChange={setOpen}
-        align="start"
-        aria-label={t.assistant}
-        className="thin-scroll max-h-[60vh] w-64 overflow-y-auto"
-        trigger={(
-          <Row
-            aria-haspopup="menu"
-            aria-label={`${t.assistant}: ${chosen?.name ?? t.scopeGlobal}`}
-            icon={chosen ? <BotAvatar soul={chosen} size={16} /> : <Users />}
-            trailing={<ChevronsUpDown />}
-            className="font-medium"
-          >
-            {chosen?.name ?? t.scopeGlobal}
-          </Row>
-        )}
-      >
-        <p className="px-2.5 pt-1.5 pb-2 text-xs leading-[18px] text-mutedfg">{t.pickAssistantHint}</p>
-        {single ? null : <MenuItem role="menuitemradio" aria-checked={!chosen} icon={<Users />} trailing={chosen ? null : <Check />} onClick={choose(() => onChange(null))}>{t.scopeGlobal}</MenuItem>}
-        {souls.map((soul) => (
-          <MenuItem key={soul.id} role="menuitemradio" aria-checked={soul === chosen} icon={<BotAvatar soul={soul} size={16} />} trailing={soul === chosen ? <Check /> : null} onClick={pick(soul)}>
-            {soul.name}
-          </MenuItem>
-        ))}
-        <div role="separator" className="my-1.5 border-t border-border" />
-        <MenuItem icon={<Plus />} onClick={choose(() => setAssistantForm("new"))}>{t.newBot}</MenuItem>
-        <MenuItem icon={<SlidersHorizontal />} onClick={choose(() => setSettings(true, "assistants"))}>{t.manageAssistants}</MenuItem>
-      </Popover>
-    </div>
+    <nav className="thin-scroll -mx-2 mt-2 min-h-0 flex-1 overflow-y-auto border-t border-border px-2 pt-2" aria-label={t.chatList}>
+      {loading ? (
+        <div className="space-y-1.5 pt-2" data-testid="sidebar-skeleton" role="status" aria-label={t.loadingChats}>
+          {["w-4/5", "w-3/5", "w-2/3", "w-1/2"].map((w) => <div key={w} className="flex h-[34px] items-center px-2"><div className={cn("mono-late h-3 rounded-md bg-surface2", w)} /></div>)}
+        </div>
+      ) : (
+        <>
+          {souls.map((soul) => (
+            <AssistantSection key={soul.id} soul={soul} openMenu={chatMenu.openPlace} renaming={chatMenu.renaming} onMenu={onMenu} onRenamed={onRenamed} />
+          ))}
+          <Row icon={<Plus />} className="mt-1" onClick={() => setAssistantForm("new")}>{t.newBot}</Row>
+        </>
+      )}
+      {chatMenu.menu}
+    </nav>
   );
 }
 
-function ChatList({ filter, canShare }: { filter: string | null; canShare: boolean }) {
+function useClosed(id: string): [boolean, () => void] {
+  const read = () => { try { return JSON.parse(localStorage.getItem(CLOSED_KEY) ?? "[]") as string[]; } catch { return []; } };
+  const [closed, setClosed] = useState(() => read().includes(id));
+  return [closed, () => {
+    const others = read().filter((x) => x !== id);
+    try { localStorage.setItem(CLOSED_KEY, JSON.stringify(closed ? others : [...others, id])); } catch { /* noop */ }
+    setClosed(!closed);
+  }];
+}
+
+function AssistantSection({ soul, openMenu, renaming, onMenu, onRenamed }: {
+  soul: Soul;
+  openMenu: string | null;
+  renaming: ChatRef | null;
+  onMenu: (chat: ChatRef, anchor: HTMLElement) => void;
+  onRenamed: () => void;
+}) {
   const t = useT();
-  const souls = useStore((s) => s.souls);
-  const sessionsBySoul = useStore((s) => s.sessionsBySoul);
+  const sessions = useStore((s) => s.sessionsBySoul[soul.id]);
   const waitingPlaces = useStore((s) => s.waitingPlaces);
   const approvals = useStore((s) => s.approvals);
-  const pinnedPlaces = useStore((s) => s.pinnedPlaces);
-  const loading = useStore((s) => s.initialLoading && s.souls.length === 0);
-  const chatMenu = useChatMenu(canShare);
-  const { renaming } = chatMenu;
-  // Rows are memoised, so what they receive must not change with every render.
-  const toggleRef = useRef(chatMenu);
-  toggleRef.current = chatMenu;
-  const [onMenu] = useState(() => (...args: Parameters<typeof chatMenu.toggle>) => toggleRef.current.toggle(...args));
-  const [onRenamed] = useState(() => () => toggleRef.current.stopRenaming());
-
-  const groups = useMemo(() => {
+  const pinned = useStore((s) => s.pinnedPlaces[soul.id]);
+  const active = useStore((s) => s.activeSoulId === soul.id);
+  const atNewChat = useStore((s) => s.activeSoulId === soul.id && !s.activePlace && !s.scheduledPage);
+  const startDraftSession = useStore((s) => s.startDraftSession);
+  const setAssistantForm = useStore((s) => s.setAssistantForm);
+  const setLayerOpen = useStore((s) => s.setMobileSidebarOpen);
+  const several = useStore((s) => s.souls.length > 1);
+  const [closed, toggle] = useClosed(soul.id);
+  const [all, setAll] = useState(false);
+  const chats = useMemo(() => {
     const asked = new Set(approvals.flatMap(chatsOf));
-    const shown: Record<string, Session[]> = filter ? { [filter]: sessionsBySoul[filter] ?? [] } : sessionsBySoul;
-    return groupChats(shown, { waiting: (c) => Boolean(waitingPlaces[c.place]) || asked.has(c.place), pinned: pinnedPlaces });
-  }, [sessionsBySoul, waitingPlaces, approvals, pinnedPlaces, filter]);
-  const list = useRef<HTMLDivElement | null>(null);
-  useGlide(list, "y", groups.map((g) => [g.id, ...g.chats.map((c) => c.place)].join()).join("|"));
-  const names = { waiting: t.waitingForYou, pinned: t.pinnedSection, today: t.today, week: t.last7Days, older: t.older };
+    return listChats(sessions ?? [], { waiting: (c) => Boolean(waitingPlaces[c.place]) || asked.has(c.place), pinned: pinned ?? [] });
+  }, [sessions, waitingPlaces, approvals, pinned]);
+  const shown = all ? chats : chats.slice(0, LISTED);
+  const list = useRef<HTMLUListElement | null>(null);
+  useGlide(list, "y", shown.map((x) => x.chat.place).join("|"));
 
   return (
-    <nav className="thin-scroll -mx-2 min-h-0 flex-1 overflow-y-auto px-2" aria-label={t.chatList}>
-      {loading ? (
-        <div className="space-y-1.5 pt-10" data-testid="sidebar-skeleton" role="status" aria-label={t.loadingChats}>
-          {["w-4/5", "w-3/5", "w-2/3", "w-1/2"].map((w) => <div key={w} className="flex h-[34px] items-center px-2"><div className={cn("mono-late h-3 rounded-md bg-surface2", w)} /></div>)}
-        </div>
-      ) : groups.length === 0 ? (
-        <p className="px-2 pt-5 text-xs text-mutedfg">{t.noChatsYet}</p>
-      ) : <div ref={list}>{groups.map((group) => (
-        <section key={group.id} aria-label={names[group.id]}>
-          <h2 className="px-2 pt-[18px] pb-1.5 text-2xs font-medium text-mutedfg">{names[group.id]}</h2>
-          <ul>
-            {group.chats.map((chat) => (
+    <section aria-label={soul.name} className="pb-2">
+      <div className="group/soul relative flex items-center">
+        <Row
+          aria-expanded={!closed}
+          icon={<BotAvatar soul={soul} size={20} />}
+          trailing={(
+            <>
+              {closed && chats.some((x) => x.waiting) ? <span className="size-2.5 shrink-0 rounded-full border-2 border-fg" role="img" aria-label={t.waitingForYou} /> : null}
+              <ChevronDown className={cn("transition-transform duration-200", closed && "-rotate-90")} />
+            </>
+          )}
+          className={cn("pr-2 font-medium", active && "text-fg")}
+          onClick={toggle}
+        >
+          {soul.name}
+        </Row>
+        <IconButton size="icon-sm" label={`${t.editBot}: ${soul.name}`} className="absolute! right-8 md:opacity-0 md:group-focus-within/soul:opacity-100 md:group-hover/soul:opacity-100" onClick={() => setAssistantForm(soul.id)}><Pencil /></IconButton>
+      </div>
+      {closed ? null : (
+        <div className="ml-[17px] border-l border-border pl-1.5">
+          <Row icon={<Plus />} active={atNewChat} aria-label={several ? `${t.newChat}: ${soul.name}` : undefined} onClick={() => { startDraftSession(soul.id); setLayerOpen(false); }}>{t.newChat}</Row>
+          <ul ref={list}>
+            {shown.map(({ chat, waiting, pinned: isPinned }) => (
               <ChatRow
-                key={`${chat.soul_id}|${chat.place}`}
+                key={chat.place}
                 chat={chat}
-                waiting={group.id === "waiting"}
-                soul={souls.length > 1 && !filter ? souls.find((x) => x.id === chat.soul_id) : undefined}
+                waiting={waiting}
+                pinned={isPinned}
                 renaming={renaming?.place === chat.place && renaming.soulId === chat.soul_id}
-                menuOpen={chatMenu.openPlace === chat.place}
+                menuOpen={openMenu === chat.place}
                 onMenu={onMenu}
                 onRenamed={onRenamed}
               />
             ))}
           </ul>
-        </section>
-      ))}</div>}
-      {chatMenu.menu}
-    </nav>
+          {chats.length > LISTED ? <Row className="text-xs text-mutedfg" onClick={() => setAll(!all)}>{all ? t.showLess : t.showMoreChats.replace("{n}", String(chats.length - LISTED))}</Row> : null}
+        </div>
+      )}
+    </section>
   );
 }
 

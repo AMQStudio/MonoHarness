@@ -739,11 +739,8 @@ async fn config_apply_valve_rule_toggles_hot_reload_live_valve_and_policy_get() 
     // 2. Live hot-reload via `config.apply` updates both `policy.get` and the running Valve
     //    controller for the very next turn.
     let env = boot(|_| {}, true).await;
-    std::fs::write(
-        env.dir.path().join("monoharness.toml"),
-        "version = 1\n[model]\nalias = \"mock\"\n",
-    )
-    .expect("write initial monoharness.toml");
+    std::fs::write(env.dir.path().join("monoharness.toml"), "version = 1\n")
+        .expect("write initial monoharness.toml");
 
     let mut c = AdminClient::connect(env.dir.path()).await.unwrap();
     let before = call(&mut c, "policy.get", Value::Null).await.unwrap();

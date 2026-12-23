@@ -469,7 +469,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
   });
 
   describe("Tahap 2 #43 & #44: Full-page Settings, Plugins|Skills directory, Space filters, Chat|Work, Pinned chats, Starter prompts, and Touch attach", () => {
-    it("ChatCanvas hides redundant Chat | Work switcher, shows no panel button without a panel, and starter prompts fill composer draft without auto-sending", async () => {
+    it("ChatCanvas hides redundant Chat | Work switcher, always shows the panel button, and starter prompts fill composer draft without auto-sending", async () => {
       const sendSpy = vi.fn().mockResolvedValue(undefined);
       useStore.setState({
         messages: [],
@@ -478,7 +478,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       renderWithStore(<Chat />);
       expect(screen.queryByTestId("mode-switcher")).toBeNull();
-      expect(screen.queryByTestId("side-panel-button")).toBeNull();
+      expect(screen.getByTestId("side-panel-button")).toBeInTheDocument();
 
       const starters = screen.getByTestId("empty-starter-prompts");
       const buttons = within(starters).getAllByRole("button");
@@ -531,7 +531,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(JSON.parse(localStorage.getItem("mono_pinned_places") || "{}")).toEqual({
         soul: ["web:soul-pin"],
       });
-      expect(within(await screen.findByRole("region", { name: "Pinned" })).getByText("Pinned Plan")).toBeInTheDocument();
+      expect(await screen.findByRole("img", { name: "Pinned" })).toBeInTheDocument();
 
       const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-testid^='session-row-']"));
       expect(rows.map((r) => r.getAttribute("data-testid"))).toEqual([
@@ -552,7 +552,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       // Unpin persists clean localStorage
       fireEvent.click(screen.getByRole("button", { name: "More actions: Pinned Plan" }));
       fireEvent.click(await screen.findByRole("menuitem", { name: "Unpin chat" }));
-      expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull();
+      expect(screen.queryByRole("img", { name: "Pinned" })).toBeNull();
     });
   });
 
@@ -798,8 +798,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       act(() => {
         emitGlobal?.({ type: "soul_created", soul_id: "riset" });
       });
-      fireEvent.click(await screen.findByRole("button", { name: "Assistant: All assistants" }));
-      expect(await screen.findByRole("menuitemradio", { name: "RisetBot" })).toBeInTheDocument();
+      expect(await screen.findByRole("region", { name: "RisetBot" })).toBeInTheDocument();
       expect(soulsSpy).toHaveBeenCalledTimes(2);
     });
 

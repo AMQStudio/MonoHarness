@@ -31,6 +31,8 @@ export interface FilePreview {
 }
 
 export const PREVIEW_TAB = "preview";
+/** The side panel when nothing has been opened in it yet. */
+export const EMPTY_TAB = "empty";
 export const CHANGES_TAB = "changes";
 
 /** The file whose changes are open, and the turn that made them. */

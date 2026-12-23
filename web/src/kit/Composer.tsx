@@ -184,12 +184,13 @@ function Contexts() {
 
 const OFFERED_KEY = "mono_notifications_offered";
 
-/** Offers browser notifications once, when work first goes on in the background. */
+/** Offers browser notifications once, when work first goes on in the background or something is scheduled. */
 function NotifyOffer() {
   const t = useT();
   const background = useStore((s) => inBackground(s.messages));
+  const scheduled = useStore((s) => s.schedules.length > 0);
   const [offered, setOffered] = useState(() => localStorage.getItem(OFFERED_KEY) !== null);
-  const offer = background && !offered && typeof Notification !== "undefined" && Notification.permission === "default";
+  const offer = (background || scheduled) && !offered && typeof Notification !== "undefined" && Notification.permission === "default";
   const answer = (accepted: boolean) => {
     localStorage.setItem(OFFERED_KEY, "1");
     setOffered(true);
@@ -197,7 +198,7 @@ function NotifyOffer() {
   };
   return <Reveal>{offer ? (
     <div role="group" aria-label={t.notifyOffer} data-testid="notify-offer" className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3.5 py-2 text-sm text-fg2">
-      <span className="min-w-0 flex-1 basis-60">{t.notifyOffer}</span>
+      <span className="min-w-0 flex-1 basis-60">{background ? t.notifyOffer : t.notifyOfferScheduled}</span>
       <Button size="sm" variant="ghost" onClick={() => answer(false)}>{t.notifyDecline}</Button>
       <Button size="sm" variant="outline" onClick={() => answer(true)}>{t.notifyAccept}</Button>
     </div>

@@ -49,21 +49,20 @@ beforeEach(() => {
 });
 
 describe("chat list with several assistants", () => {
-  it("lists the chats of all assistants together and filters by one", async () => {
+  it("lists the chats of every assistant in its own section", async () => {
     renderApp();
     const list = within(await screen.findByTestId("sidebar"));
     expect(await list.findByText("Welcome")).toBeInTheDocument();
     expect(list.getByText("Dinner ideas")).toBeInTheDocument();
-    fireEvent.click(list.getByRole("button", { name: "Assistant: All assistants" }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Sushi" }));
-    expect(list.getByText("Dinner ideas")).toBeInTheDocument();
-    expect(list.queryByText("Welcome")).not.toBeInTheDocument();
+    const sushi = within(list.getByRole("region", { name: "Sushi" }));
+    expect(sushi.getByText("Dinner ideas")).toBeInTheDocument();
+    expect(sushi.queryByText("Welcome")).not.toBeInTheDocument();
   });
 
-  it("New chat pressed while the app still loads opens a new chat, not the last one", async () => {
+  it("a new chat asked for while the app still loads opens a new chat, not the last one", async () => {
     renderApp();
     act(() => useStore.setState({ souls: [], sessionsBySoul: {}, activeSoulId: null, activePlace: null }));
-    fireEvent.click(within(await screen.findByTestId("sidebar")).getByRole("button", { name: "New chat" }));
+    act(() => useStore.getState().startDraftSession());
     await act(() => useStore.getState().loadSoulsAndSessions());
     expect(useStore.getState()).toMatchObject({ activeSoulId: "soul", activePlace: null });
     // Only once: the next refresh keeps the chat that is open by then.
@@ -82,8 +81,7 @@ describe("chat list with several assistants", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Delete assistant" }));
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete assistant" }));
     await waitFor(() => expect(useStore.getState().souls.map((x) => x.id)).not.toContain("sushi"));
-    // One assistant left: no filter.
-    await waitFor(() => expect(screen.queryByRole("button", { name: /^Assistant: All/ })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Sushi" })).not.toBeInTheDocument());
   });
 });
 
