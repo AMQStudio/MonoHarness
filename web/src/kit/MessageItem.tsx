@@ -103,7 +103,7 @@ export const MessageItem: FC = memo(function MessageItem() {
               onSend={(next) => { setEditing(false); actions.onEditSend(next, atts); }}
             />
           ) : markers.text.trim() || atts.length === 0 ? (
-            <div className="inline-block rounded-xl bg-surface2 px-3.5 py-2.5 text-base leading-relaxed text-fg">
+            <div className="ms-auto w-fit rounded-xl bg-surface2 px-3.5 py-2.5 text-base leading-relaxed text-fg">
               <MessagePrimitive.Parts components={{ Text: UserText }} />
             </div>
           ) : null}
