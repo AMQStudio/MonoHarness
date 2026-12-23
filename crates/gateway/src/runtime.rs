@@ -501,6 +501,12 @@ pub(crate) enum ControlCommand {
         soul_id: String,
         reply: oneshot::Sender<Result<u64, GatewayError>>,
     },
+    /// Last event recorded at `place` for `soul_id` (O(1) indexed lookup, never scans full log).
+    LastEventAtPlaceForSoul {
+        soul_id: String,
+        place: PlaceId,
+        reply: oneshot::Sender<Result<Option<EventRecord>, GatewayError>>,
+    },
     /// Single event lookup by id for `soul_id` (O(1) indexed get).
     GetEventForSoul {
         soul_id: String,
@@ -813,6 +819,28 @@ impl GatewayHandle {
                 soul_id: sid,
                 after,
                 limit,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Returns the last event recorded at `place` for `soul_id` via the `(place, seq)` index.
+    pub async fn last_event_at_place_for_soul(
+        &self,
+        soul_id: Option<&str>,
+        place: PlaceId,
+    ) -> Result<Option<EventRecord>, GatewayError> {
+        let sid = soul_id
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::souls::DEFAULT_SOUL_ID)
+            .to_owned();
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::LastEventAtPlaceForSoul {
+                soul_id: sid,
+                place,
                 reply: tx,
             })
             .await
@@ -4100,6 +4128,15 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             let _ = reply.send(res);
             false
         }
+        ControlCommand::LastEventAtPlaceForSoul {
+            soul_id,
+            place,
+            reply,
+        } => {
+            let res = last_event_at_place_for_soul_inner(bundles, ctx, &soul_id, &place);
+            let _ = reply.send(res);
+            false
+        }
         ControlCommand::GetEventForSoul { soul_id, id, reply } => {
             let res = get_event_for_soul_inner(bundles, ctx, &soul_id, id);
             let _ = reply.send(res);
@@ -4587,6 +4624,47 @@ fn read_events_after_seq_inner<S: Store, D: DoorController>(
         .read_after_seq(after, limit)
         .map_err(GatewayError::from)?;
     Ok((last, events))
+}
+
+fn last_event_at_place_for_soul_inner<S: Store, D: DoorController>(
+    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
+    ctx: &OwnerTaskContext<D>,
+    soul_id: &str,
+    place: &PlaceId,
+) -> Result<Option<EventRecord>, GatewayError> {
+    const PLACE_KINDS: [EventKind; 5] = [
+        EventKind::Percept,
+        EventKind::Action,
+        EventKind::Receipt,
+        EventKind::Verdict,
+        EventKind::ExpectationOpened,
+    ];
+    if let Some(bundle) = bundles.get(soul_id) {
+        return match bundle {
+            SoulBundle::Default(c) => c
+                .store()
+                .read_place_tail(place, &PLACE_KINDS, None, 1)
+                .map(|mut rows| rows.pop())
+                .map_err(GatewayError::from),
+            SoulBundle::Extra(c, _, _) => c
+                .store()
+                .read_place_tail(place, &PLACE_KINDS, None, 1)
+                .map(|mut rows| rows.pop())
+                .map_err(GatewayError::from),
+        };
+    }
+    if soul_id == crate::souls::DEFAULT_SOUL_ID || ctx.soul_data_root.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    let dir = ctx.soul_data_root.join("souls").join(soul_id);
+    if !dir.join("hot.db").is_file() {
+        return Ok(None);
+    }
+    let store = SegmentedStore::open(StoreConfig::new(dir)).map_err(GatewayError::from)?;
+    store
+        .read_place_tail(place, &PLACE_KINDS, None, 1)
+        .map(|mut rows| rows.pop())
+        .map_err(GatewayError::from)
 }
 
 fn last_seq_for_soul_inner<S: Store, D: DoorController>(
@@ -5115,6 +5193,26 @@ fn handle_control_command<S: Store, D: DoorController>(
                 .store()
                 .last_seq()
                 .map(|s| s.as_u64())
+                .map_err(GatewayError::from);
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::LastEventAtPlaceForSoul {
+            soul_id: _,
+            place,
+            reply,
+        } => {
+            const PLACE_KINDS: [EventKind; 5] = [
+                EventKind::Percept,
+                EventKind::Action,
+                EventKind::Receipt,
+                EventKind::Verdict,
+                EventKind::ExpectationOpened,
+            ];
+            let res = core
+                .store()
+                .read_place_tail(&place, &PLACE_KINDS, None, 1)
+                .map(|mut rows| rows.pop())
                 .map_err(GatewayError::from);
             let _ = reply.send(res);
             false

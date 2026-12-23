@@ -347,6 +347,13 @@
     "notes": [
       "transcript_truncated: older turns were omitted because the conversation exceeded the model context window."
     ],
+    "turn_root_ids": [
+      8,
+      53
+    ],
+    "running_turn_message_ids": [
+      53
+    ],
     "now_ms": 9000,
     "knowledge_cutoff": null,
     "anchor_check_due": false,
@@ -371,6 +378,12 @@
     "total_estimated_bytes": 794
   },
   "dropped_items": [
+    {
+      "slot": "recalled",
+      "event_id": 33,
+      "estimated_bytes": 160,
+      "reason": "budget_exceeded"
+    },
     {
       "slot": "recalled",
       "event_id": 30,
@@ -414,14 +427,8 @@
       "reason": "budget_exceeded"
     },
     {
-      "slot": "recalled",
-      "event_id": 8,
-      "estimated_bytes": 160,
-      "reason": "budget_exceeded"
-    },
-    {
       "slot": "transcript",
-      "event_id": 33,
+      "event_id": 8,
       "estimated_bytes": 226,
       "reason": "budget_exceeded"
     },

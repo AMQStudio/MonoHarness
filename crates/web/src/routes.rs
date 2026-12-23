@@ -76,16 +76,6 @@ const DEFAULT_SOUL_ID: &str = "soul";
 /// soul-less system assistant users configure MonoHarness through by chat.
 pub(crate) const CONCIERGE_PLACE: &str = "system:gateway";
 
-/// How long the chat SSE stream waits for this turn's recorded reply after
-/// admission. Real provider calls routinely take 3–10s+ (plus embeddings,
-/// tools, and approvals), so the previous 2s window (20×100ms) dropped most
-/// live replies and leaked them into the next turn. 120s matches the
-/// gateway's default model timeout; the axum keep-alive comment stream
-/// (15s) holds the connection open meanwhile.
-const CHAT_FLUSH_TIMEOUT: Duration = Duration::from_secs(120);
-/// Watchdog for a turn submission that never returns an admission result.
-const CHAT_TURN_WATCHDOG: Duration = Duration::from_secs(180);
-
 // ---------------------------------------------------------------- helpers
 
 pub fn err_json(status: StatusCode, msg: &str) -> Response {
@@ -238,9 +228,7 @@ async fn resolve_soul_for_task_place(owner: &GatewayOwner, place: &str) -> Optio
         }
     }
     for soul in souls {
-        if let Ok(events) = all_events_for_soul(owner, &soul).await
-            && events.iter().any(|ev| event_place(ev) == place)
-        {
+        if let Ok(Some(_)) = owner.last_event_at_place_for_soul(Some(&soul), place).await {
             return Some(soul);
         }
     }

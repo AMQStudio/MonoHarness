@@ -702,3 +702,82 @@ fn second_compaction_uses_prior_marker_through_seq_so_later_events_stay_visible(
     );
     Ok(())
 }
+
+#[test]
+fn real_summary_replaces_cut_only_marker_at_same_through_seq()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
+    let r1 = ask(
+        &mut core,
+        msg("owner", "web:dm", &["owner", "soul"], "one", 1_000, None),
+    )?;
+    let e1 = reason_plan(&r1).trigger_event_id.expect("e1");
+    let r2 = ask(
+        &mut core,
+        msg("owner", "web:dm", &["owner", "soul"], "two", 2_000, None),
+    )?;
+    let e2 = reason_plan(&r2).trigger_event_id.expect("e2");
+    // Cut-only marker covering e1..=e2.
+    core.record_context_compaction(
+        PlaceId::new("web:dm"),
+        vec![e1, e2],
+        Vec::new(),
+        None,
+        t(2_500),
+    )?
+    .expect("cut-only marker");
+    let before = ask(
+        &mut core,
+        msg("owner", "web:dm", &["owner", "soul"], "three", 3_000, None),
+    )?;
+    let p_before = reason_plan(&before);
+    assert!(
+        p_before
+            .sections
+            .notes
+            .iter()
+            .any(|n| n.contains("transcript_truncated")),
+        "cut-only marker must carry truncation note"
+    );
+
+    // Real summary covering the exact same through_seq (e1..=e2).
+    core.record_context_compaction(
+        PlaceId::new("web:dm"),
+        vec![e1, e2],
+        Vec::new(),
+        Some("summary replacing cut"),
+        t(3_500),
+    )?
+    .expect("summary marker");
+    let after = ask(
+        &mut core,
+        msg("owner", "web:dm", &["owner", "soul"], "four", 4_000, None),
+    )?;
+    let p_after = reason_plan(&after);
+    assert!(
+        !p_after
+            .sections
+            .notes
+            .iter()
+            .any(|n| n.contains("transcript_truncated")),
+        "real summary must clear truncation note when replacing cut-only marker at same through_seq"
+    );
+    assert!(
+        p_after
+            .sections
+            .transcript
+            .iter()
+            .any(|s| s.label == "transcript_summary"),
+        "real summary segment must be shown instead of the cut-only marker"
+    );
+    Ok(())
+}
+
+#[test]
+fn transcript_budget_bytes_lies_above_gateway_80_pct_dense_code_tokens() {
+    let budget = monoharness_core::context::transcript_budget_bytes(Some(24_000), usize::MAX);
+    assert!(
+        budget > 24_000 * 4,
+        "core last-resort byte budget ({budget}) must exceed 24k * 4 so gateway 80% summary runs first on dense code/JSON"
+    );
+}

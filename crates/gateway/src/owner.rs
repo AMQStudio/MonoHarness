@@ -2049,6 +2049,19 @@ impl GatewayOwner {
         }))
     }
 
+    /// Returns the last event recorded at `place` for `soul_id` (`None` if absent).
+    pub async fn last_event_at_place_for_soul(
+        &self,
+        soul_id: Option<&str>,
+        place: &str,
+    ) -> Result<Option<monoharness_core::EventRecord>, AdminError> {
+        self.require_soul_known(soul_id)?;
+        self.handle
+            .last_event_at_place_for_soul(soul_id, PlaceId::new(place))
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
     /// Returns the last assigned log sequence number for `soul_id` (`0` if empty).
     pub async fn last_seq_for_soul(&self, soul_id: Option<&str>) -> Result<u64, AdminError> {
         self.require_soul_known(soul_id)?;

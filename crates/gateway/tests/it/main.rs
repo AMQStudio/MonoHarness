@@ -10,6 +10,7 @@ mod governance_tests;
 mod guest_tests;
 mod hook_tests;
 mod identity_tests;
+mod long_work_tests;
 mod mcp_integration_tests;
 mod model_registry_tests;
 mod multi_body_tests;

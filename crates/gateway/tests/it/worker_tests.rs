@@ -338,13 +338,30 @@ async fn worker_permissions_untrusted_parent_gives_untrusted_worker_and_report()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn worker_permissions_untrusted_parent_taints_report_after_clean_worker() {
-    // Parent first reads a tool result (so parent becomes Untrusted), then spawns a worker that
-    // calls NO tools and only reports. Both brief and report MUST be Untrusted.
-    let (base, _seen) = script(vec![
-        calls("files_read", &json!({ "payload": "{\"path\":\"note\"}" })),
-        task_start_call("summarize", "Summarize nothing", None),
-        task_report_call("clean summary"),
-    ]);
+    // Parent first reads a tool result (so parent becomes Untrusted), asks a question, a trusted
+    // owner reply answers it (so Request 2 and its `task.start` action are directly Trusted), and
+    // then the parent spawns a worker that calls NO tools and only reports. Both brief and report
+    // MUST still be Untrusted because of the parent turn's prior untrusted read.
+    let step = std::sync::Arc::new(AtomicUsize::new(0));
+    let step_srv = std::sync::Arc::clone(&step);
+    let (base, _seen) = serve_with(move |line, _body| {
+        if !line.contains("/chat/completions") {
+            return (404, "{}");
+        }
+        let n = step_srv.fetch_add(1, Ordering::SeqCst);
+        let reply = match n {
+            0 => calls("files_read", &json!({ "payload": "{\"path\":\"note\"}" })),
+            1 => calls(
+                "chat_speak",
+                &json!({
+                    "payload": "{\"speech_role\":\"question\",\"text\":\"Proceed with summary?\",\"options\":[\"Yes\",\"No\"]}"
+                }),
+            ),
+            2 => task_start_call("summarize", "Summarize nothing", None),
+            _ => task_report_call("clean summary"),
+        };
+        (200, reply)
+    });
     let env = guarded_env(&base, None).await;
     let (_body, ctrl, _executed) = spawn_mock_body_with_caps(
         env.owner.handle(),
@@ -355,17 +372,59 @@ async fn worker_permissions_untrusted_parent_taints_report_after_clean_worker() 
     let body_tx = ctrl.wait_connected().await;
 
     say(&env, "read note then summarize", 1_000_000).await;
+    events_until(&env, "turn waiting on owner question", |events| {
+        events.iter().any(|e| {
+            matches!(&e.detail, Some(EventDetail::Verdict { label, .. })
+                if label == "turn.waiting_question")
+        })
+    })
+    .await;
+    // Trusted owner message joins/answers the running parent turn between `files.read` and `task.start`.
+    let mut joined = message_from("per_owner", "Yes, summarize it", 1_000_500);
+    joined.taint = Taint::Trusted;
+    env.owner
+        .handle()
+        .submit_and_wait(Input::Percept(Box::new(joined)))
+        .await
+        .expect("joined trusted owner message");
 
     let events = events_until(&env, "task.start receipt delivered", |events| {
         task_start_receipt(events).is_some()
     })
     .await;
 
+    let start_action = events
+        .iter()
+        .find(|e| {
+            matches!(&e.detail, Some(EventDetail::Action { capability_id, .. })
+                if capability_id.as_str() == "task.start")
+        })
+        .expect("task.start action");
+    let cause_info: Vec<_> = start_action
+        .caused_by
+        .iter()
+        .map(|cid| {
+            events.iter().find(|e| e.id == *cid).map(|e| {
+                (
+                    e.id.as_u64(),
+                    format!("{:?}", e.kind),
+                    format!("{:?}", e.taint),
+                )
+            })
+        })
+        .collect();
+    assert_eq!(
+        start_action.taint,
+        Taint::Trusted,
+        "precondition: joined trusted owner message must make task.start action itself Trusted (caused_by={cause_info:?}, total_events={})",
+        events.len()
+    );
+
     let brief = task_brief_event(&events).expect("task brief");
     assert_eq!(
         brief.taint,
         Taint::Untrusted,
-        "brief must inherit parent turn taint even when parent spoke from trusted input"
+        "brief must inherit parent turn taint even after a trusted owner message joined the turn"
     );
     let receipt = task_start_receipt(&events).expect("task.start receipt");
     assert_eq!(

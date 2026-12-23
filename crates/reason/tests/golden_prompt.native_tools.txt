@@ -308,6 +308,12 @@
     "commitments": [],
     "working_set_cues": [],
     "recalled": [],
+    "turn_root_ids": [
+      8
+    ],
+    "running_turn_message_ids": [
+      8
+    ],
     "now_ms": 2000,
     "knowledge_cutoff": null,
     "anchor_check_due": false,

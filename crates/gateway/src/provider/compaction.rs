@@ -115,84 +115,48 @@ fn safe_cut_positions(transcript: &[ModelMessage]) -> Vec<bool> {
     safe
 }
 
-/// Splits `transcript` into `(older, kept, recent)` strictly at safe boundaries (never
-/// separating a tool call from its result, even if a user message arrived while a tool ran).
-///
-/// Earlier turns go first, keeping the running turn whole and as many turns before it as fit in
-/// `keep_recent_tokens`. When the running turn is most of the prompt, or nothing precedes it,
-/// its own older finished steps go too and its request stays word for word in `kept`.
+/// Splits `transcript` into `(older, kept, recent)` using the single shared rule in
+/// `monoharness_core::context::split_indices_for_compaction`: a turn starts only at its root
+/// event, no tool call is ever separated from its result, and every person message of the
+/// running turn (root + joined) stays verbatim in `kept`.
 pub(super) fn split_transcript_for_compaction(
     transcript: &[ModelMessage],
     keep_recent_tokens: usize,
 ) -> TranscriptSplit {
     let safe = safe_cut_positions(transcript);
-    let turn_starts: Vec<usize> = transcript
+    let items: Vec<monoharness_core::context::CompactionItem> = transcript
         .iter()
         .enumerate()
-        .filter_map(|(i, m)| {
-            (safe[i] && m.meta.as_ref().is_some_and(|meta| meta.is_turn_start)).then_some(i)
+        .map(|(i, m)| {
+            let meta = m.meta.as_ref();
+            monoharness_core::context::CompactionItem {
+                is_turn_root: meta.is_some_and(|x| x.is_turn_start),
+                safe_before: safe[i],
+                is_turn_message: meta.is_some_and(|x| x.is_turn_message),
+                cost: msg_tokens(m),
+            }
         })
         .collect();
-    let split = turn_starts.last().and_then(|&running| {
-        let before = || split_before_running_turn(transcript, &turn_starts, keep_recent_tokens);
-        let inside = || split_inside_running_turn(transcript, &safe, running, keep_recent_tokens);
-        let running_tokens = tokens_of(&transcript[running..]);
-        // Dropping the earlier turns would then free too little.
-        if running_tokens > keep_recent_tokens && running_tokens * 2 > tokens_of(transcript) {
-            inside().or_else(before)
-        } else {
-            before().or_else(inside)
-        }
-    });
-    split.unwrap_or_else(|| TranscriptSplit {
-        older: Vec::new(),
-        kept: Vec::new(),
-        recent: transcript.to_vec(),
-    })
-}
-
-fn tokens_of(messages: &[ModelMessage]) -> usize {
-    messages.iter().map(msg_tokens).sum()
-}
-
-fn split_before_running_turn(
-    transcript: &[ModelMessage],
-    turn_starts: &[usize],
-    keep_recent_tokens: usize,
-) -> Option<TranscriptSplit> {
-    let (&running, earlier) = turn_starts.split_last()?;
-    let cut = earlier
-        .iter()
-        .rev()
-        .copied()
-        .take_while(|&start| tokens_of(&transcript[start..]) <= keep_recent_tokens)
-        .last()
-        .unwrap_or(running);
-    (cut > 0).then(|| TranscriptSplit {
-        older: transcript[..cut].to_vec(),
-        kept: Vec::new(),
-        recent: transcript[cut..].to_vec(),
-    })
-}
-
-fn split_inside_running_turn(
-    transcript: &[ModelMessage],
-    safe: &[bool],
-    request: usize,
-    keep_recent_tokens: usize,
-) -> Option<TranscriptSplit> {
-    if tokens_of(transcript) <= keep_recent_tokens {
-        return None;
+    match monoharness_core::context::split_indices_for_compaction(&items, keep_recent_tokens) {
+        Some(split) => TranscriptSplit {
+            older: split
+                .older
+                .into_iter()
+                .map(|i| transcript[i].clone())
+                .collect(),
+            kept: split
+                .kept
+                .into_iter()
+                .map(|i| transcript[i].clone())
+                .collect(),
+            recent: transcript[split.recent_start..].to_vec(),
+        },
+        None => TranscriptSplit {
+            older: Vec::new(),
+            kept: Vec::new(),
+            recent: transcript.to_vec(),
+        },
     }
-    let request_tokens = msg_tokens(&transcript[request]);
-    let fits = |cut: usize| request_tokens + tokens_of(&transcript[cut..]) <= keep_recent_tokens;
-    let cuts = || (request + 2..transcript.len()).filter(|&i| safe[i]);
-    let cut = cuts().find(|&i| fits(i)).or_else(|| cuts().next_back())?;
-    Some(TranscriptSplit {
-        older: [&transcript[..request], &transcript[request + 1..cut]].concat(),
-        kept: vec![transcript[request].clone()],
-        recent: transcript[cut..].to_vec(),
-    })
 }
 
 fn collect_event_ids(msgs: &[ModelMessage], include_prior_sources: bool) -> Vec<EventId> {
@@ -292,12 +256,18 @@ fn summarize_text_in_pieces(
 }
 
 /// Builds a compacted version of `req` by summarising older complete turns (or older finished
-/// steps of a single long running turn) through `summarize`. On summary failure, drops the
-/// oldest slice and appends the truncation note to the final "now" message.
+/// steps of a single long running turn) through `summarize`.
+///
+/// When `summarize` fails:
+/// - If `!allow_cut_without_summary` and the uncompacted prompt still fits `context_window`,
+///   returns `None` so the prompt is sent uncut and summarisation retries on the next step.
+/// - Otherwise (prompt exceeds `context_window`, or provider rejected its length), drops the
+///   older slice and appends the truncation note to the final "now" message.
 pub(super) fn compact_request(
     req: &ModelRequest,
     keep_recent_tokens: usize,
     context_window: Option<u64>,
+    allow_cut_without_summary: bool,
     summarize: &mut dyn FnMut(&ModelRequest) -> Option<String>,
 ) -> Option<CompactionOutcome> {
     if req.messages.len() <= 2 {
@@ -327,6 +297,12 @@ pub(super) fn compact_request(
         0,
         summarize,
     );
+    if summary_text.is_none() && !allow_cut_without_summary {
+        let total_tokens: usize = req.messages.iter().map(msg_tokens).sum();
+        if context_window.is_some_and(|win| total_tokens <= win as usize) {
+            return None;
+        }
+    }
 
     let mut messages = Vec::with_capacity(
         2 + split.kept.len() + split.recent.len() + usize::from(summary_text.is_some()),
@@ -360,8 +336,18 @@ pub(super) fn compact_request(
     })
 }
 
-/// Default recent-message token budget kept verbatim during compaction.
-pub(super) const DEFAULT_KEEP_RECENT_TOKENS: usize = COMPACTION_KEEP_RECENT_TOKENS;
+/// Scales the recent-message keep budget down to at most 25% of `context_window` on small
+/// windows so compaction can actually run (instead of refusing to cut because `20_000` exceeds
+/// the whole window).
+#[must_use]
+pub(super) fn keep_recent_tokens_for_window(context_window: Option<u64>) -> usize {
+    match context_window.filter(|&w| w > 0) {
+        Some(win) => COMPACTION_KEEP_RECENT_TOKENS
+            .min((win / 4) as usize)
+            .max(256),
+        None => COMPACTION_KEEP_RECENT_TOKENS,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -374,6 +360,19 @@ mod tests {
         TranscriptMessageMeta {
             event_ids: vec![EventId::new(event_id)],
             is_turn_start,
+            is_turn_message: false,
+            is_tool_call: false,
+            is_tool_result: false,
+            call_ref: None,
+            prior_source_ids: Vec::new(),
+        }
+    }
+
+    fn joined_meta(event_id: u64) -> TranscriptMessageMeta {
+        TranscriptMessageMeta {
+            event_ids: vec![EventId::new(event_id)],
+            is_turn_start: false,
+            is_turn_message: true,
             is_tool_call: false,
             is_tool_result: false,
             call_ref: None,
@@ -385,6 +384,7 @@ mod tests {
         TranscriptMessageMeta {
             event_ids: vec![EventId::new(event_id)],
             is_turn_start: false,
+            is_turn_message: false,
             is_tool_call: true,
             is_tool_result: false,
             call_ref: Some(call_ref.to_owned()),
@@ -396,6 +396,7 @@ mod tests {
         TranscriptMessageMeta {
             event_ids: vec![EventId::new(event_id)],
             is_turn_start: false,
+            is_turn_message: false,
             is_tool_call: false,
             is_tool_result: true,
             call_ref: Some(call_ref.to_owned()),
@@ -507,7 +508,7 @@ mod tests {
         ]);
 
         let mut seen = Vec::new();
-        let outcome = compact_request(&req, 4, Some(220), &mut |sreq| {
+        let outcome = compact_request(&req, 4, Some(220), false, &mut |sreq| {
             assert!(sreq.max_output_tokens.is_none());
             assert!(sreq.temperature.is_none());
             seen.push(sreq.clone());
@@ -546,7 +547,7 @@ mod tests {
             ModelMessage::with_meta(MessageRole::Assistant, "oldest reply", meta(2, false)),
             ModelMessage::with_meta(MessageRole::User, "newest turn stays", meta(3, true)),
         ]);
-        let outcome = compact_request(&req, 4, None, &mut |_| None).expect("fallback ran");
+        let outcome = compact_request(&req, 4, None, true, &mut |_| None).expect("fallback ran");
         assert!(outcome.summary.is_none());
         assert_eq!(
             outcome.source_event_ids,
@@ -632,7 +633,7 @@ mod tests {
             next_id += 1;
         }
         let req = make_req(msgs);
-        let outcome = compact_request(&req, 2_000, Some(8_000), &mut |_| {
+        let outcome = compact_request(&req, 2_000, Some(8_000), false, &mut |_| {
             Some("## Goal\nRefactor auth\n## Decisions\n-\n## Facts (with event ids)\n-\n## Files and artifacts\n-\n## Open work\n-".to_owned())
         })
         .expect("single long running turn must compact");
@@ -708,6 +709,87 @@ mod tests {
             !(recent_ids.contains(&4) && !recent_ids.contains(&2)),
             "cut separated tool call 2 from result 4: older={} recent_ids={recent_ids:?}",
             split.older.len()
+        );
+    }
+
+    #[test]
+    fn joined_message_stays_with_root_across_compactions() {
+        let mut msgs = vec![ModelMessage::with_meta(
+            MessageRole::User,
+            "FIRST REQUEST: write CHANGES.md",
+            meta(1, true),
+        )];
+        let mut next = 2u64;
+        for i in 0..20u64 {
+            let r = format!("a{i}");
+            msgs.push(ModelMessage::with_meta(
+                MessageRole::User,
+                "call",
+                call_meta(next, &r),
+            ));
+            next += 1;
+            msgs.push(ModelMessage::with_meta(
+                MessageRole::User,
+                "output ".repeat(50),
+                result_meta(next, &r),
+            ));
+            next += 1;
+        }
+        let joined_id = next;
+        msgs.push(ModelMessage::with_meta(
+            MessageRole::User,
+            "SECOND MESSAGE: also include module index",
+            joined_meta(joined_id),
+        ));
+        next += 1;
+        for i in 0..30u64 {
+            let r = format!("b{i}");
+            msgs.push(ModelMessage::with_meta(
+                MessageRole::User,
+                "call",
+                call_meta(next, &r),
+            ));
+            next += 1;
+            msgs.push(ModelMessage::with_meta(
+                MessageRole::User,
+                "output ".repeat(50),
+                result_meta(next, &r),
+            ));
+            next += 1;
+        }
+        let req1 = make_req(msgs);
+        let c1 = compact_request(&req1, 800, Some(24_000), false, &mut |_| {
+            Some("## Goal\nmodules\n## Decisions\n-\n## Facts (with event ids)\n-\n## Files and artifacts\n-\n## Open work\n-".to_owned())
+        })
+        .expect("first compaction");
+        assert!(c1.kept_event_ids.contains(&EventId::new(1)));
+        assert!(c1.kept_event_ids.contains(&EventId::new(joined_id)));
+        assert!(
+            c1.request
+                .messages
+                .iter()
+                .any(|m| message_text(m).contains("write CHANGES.md"))
+        );
+        assert!(
+            c1.request
+                .messages
+                .iter()
+                .any(|m| message_text(m).contains("also include module index"))
+        );
+    }
+
+    #[test]
+    fn summary_failure_when_prompt_fits_returns_none_and_sends_uncut() {
+        let req = make_req(vec![
+            ModelMessage::with_meta(MessageRole::User, "oldest turn", meta(1, true)),
+            ModelMessage::with_meta(MessageRole::Assistant, "oldest reply", meta(2, false)),
+            ModelMessage::with_meta(MessageRole::User, "newest turn stays", meta(3, true)),
+        ]);
+        // Window is large enough that the uncompacted prompt fits; a failed summary must NOT cut.
+        let outcome = compact_request(&req, 4, Some(24_000), false, &mut |_| None);
+        assert!(
+            outcome.is_none(),
+            "when summary fails and prompt still fits context_window, must send uncut"
         );
     }
 }

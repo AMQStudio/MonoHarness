@@ -138,7 +138,6 @@ pub(super) struct TurnDriver {
     /// Keeps the next turn of this chat waiting while this one works. A turn that waits for a
     /// person or a job gives it back.
     place_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
-    started_at: std::time::Instant,
     last_activity_at: std::time::Instant,
     flushing_started_at: Option<std::time::Instant>,
     finished: bool,
@@ -191,7 +190,6 @@ impl TurnDriver {
             media_parts: 0,
             working: crate::working_context::WorkingContext::default(),
             place_guard: None,
-            started_at: now,
             last_activity_at: now,
             flushing_started_at: None,
             finished: false,
@@ -1308,7 +1306,6 @@ impl TurnDriver {
 }
 
 pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
-    let mut max_flush_start = drv.flushing_started_at;
     let mut needs_flush_read = drv.flushing_started_at.is_some();
     while !drv.finished {
         if *drv.ended_rx.borrow() || !drv.turns.contains_running(&drv.turn_id) {
@@ -1327,9 +1324,7 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
             drv.result_rx = None;
             match result {
                 Ok(_) => {
-                    let now = std::time::Instant::now();
-                    drv.flushing_started_at = Some(now);
-                    max_flush_start = Some(now);
+                    drv.flushing_started_at = Some(std::time::Instant::now());
                     needs_flush_read = true;
                 }
                 Err(err) => {
@@ -1351,104 +1346,26 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
         //    Previews come first: they tell of what happened before the log entry.
         let seq_ahead = *drv.seq_rx.borrow_and_update() > drv.cursor_seq;
         let preview_first = drv.preview.as_ref().is_some_and(|p| p.has_next());
-        if let Some(flush_start) = drv.flushing_started_at {
+        if drv.flushing_started_at.is_some() {
             if (needs_flush_read || seq_ahead) && !preview_first {
                 needs_flush_read = false;
-                let prev_seen = drv.seen_window_events;
                 if drv.poll_flush_step().await {
                     drv.finished = true;
                     drv.flushing_started_at = None;
                     continue;
                 }
-                let now = std::time::Instant::now();
-                if drv.seen_window_events > prev_seen || !drv.pending_tool_ids.is_empty() {
-                    drv.flushing_started_at = Some(now);
-                }
-                if drv.turns.is_parked(&drv.turn_id) {
-                    max_flush_start = Some(now);
-                    drv.flushing_started_at = Some(now);
-                }
+                drv.flushing_started_at = Some(std::time::Instant::now());
                 continue;
             }
-            if drv.turns.is_parked(&drv.turn_id) {
-                let now = std::time::Instant::now();
-                max_flush_start = Some(now);
-                drv.flushing_started_at = Some(now);
-            } else {
-                let hard_cap_elapsed =
-                    max_flush_start.is_some_and(|s| s.elapsed() >= CHAT_FLUSH_TIMEOUT * 5);
-                if flush_start.elapsed() >= CHAT_FLUSH_TIMEOUT || hard_cap_elapsed {
-                    drv.finished = true;
-                    drv.flushing_started_at = None;
-                    let err = TurnError::new(
-                        "provider_timeout",
-                        "The assistant timed out before answering. Try again.",
-                        format!(
-                            "no reply recorded within {}s for this turn at {}",
-                            CHAT_FLUSH_TIMEOUT.as_secs(),
-                            drv.place
-                        ),
-                        None,
-                    );
-                    err.record(&drv.owner, &drv.place);
-                    drv.drain_model_calls().await;
-                    drv.publish(TurnEvent::Error {
-                        payload: err.payload(),
-                    });
-                    drv.publish(TurnEvent::Done { ok: false });
-                    drv.spawn_titler_if_needed();
-                    continue;
-                }
-            }
-        } else {
-            let stream_cap_elapsed = drv.started_at.elapsed() >= Duration::from_secs(600);
-            if drv.result_rx.is_some()
-                && (drv.last_activity_at.elapsed() >= CHAT_TURN_WATCHDOG || stream_cap_elapsed)
-            {
-                drv.result_rx = None;
-                drv.finished = true;
-                let err = TurnError::new(
-                    "provider_timeout",
-                    "The assistant timed out before answering. Try again.",
-                    format!(
-                        "turn submission did not complete within {}s at {}",
-                        CHAT_TURN_WATCHDOG.as_secs(),
-                        drv.place
-                    ),
-                    None,
-                );
-                err.record(&drv.owner, &drv.place);
-                drv.drain_model_calls().await;
-                drv.publish(TurnEvent::Error {
-                    payload: err.payload(),
-                });
-                drv.publish(TurnEvent::Done { ok: false });
-                drv.spawn_titler_if_needed();
-                continue;
-            }
-            if drv.result_rx.is_none() {
-                break;
-            }
+            // While Core says the turn is open, never end it by a wall-clock timeout:
+            // retries (429, long thinking) keep showing their phase/wait until Core ends
+            // the turn or the gateway channel closes.
+        } else if drv.result_rx.is_none() {
+            break;
         }
 
-        // 3. Compute the next watchdog deadline (no periodic log polling).
-        let deadline: Option<Duration> = if let Some(flush_start) = drv.flushing_started_at {
-            if drv.turns.is_parked(&drv.turn_id) {
-                None
-            } else {
-                let d1 = CHAT_FLUSH_TIMEOUT.saturating_sub(flush_start.elapsed());
-                let d2 = max_flush_start
-                    .map(|s| (CHAT_FLUSH_TIMEOUT * 5).saturating_sub(s.elapsed()))
-                    .unwrap_or(d1);
-                Some(d1.min(d2))
-            }
-        } else if drv.result_rx.is_some() {
-            let d1 = CHAT_TURN_WATCHDOG.saturating_sub(drv.last_activity_at.elapsed());
-            let d2 = Duration::from_secs(600).saturating_sub(drv.started_at.elapsed());
-            Some(d1.min(d2))
-        } else {
-            None
-        };
+        // 3. No wall-clock deadline while a turn is open in Core (wakes on preview,
+        //    submission result, new event seq, or gateway shutdown).
 
         // 4. Wait until preview arrives, submission completes, a new event is appended,
         //    or the watchdog expires.
@@ -1457,7 +1374,6 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
             Submit(Result<Result<Value, TurnError>, tokio::sync::oneshot::error::RecvError>),
             SeqChanged(bool),
             Ended,
-            Timeout,
         }
         let wake = {
             let preview_opt = &mut drv.preview;
@@ -1480,12 +1396,6 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
                 } => Wake::Submit(res),
                 ch = seq_rx.changed() => Wake::SeqChanged(ch.is_ok()),
                 _ = ended_rx.changed() => Wake::Ended,
-                () = async {
-                    match deadline {
-                        Some(d) => tokio::time::sleep(d).await,
-                        None => std::future::pending().await,
-                    }
-                } => Wake::Timeout,
             }
         };
 
@@ -1563,9 +1473,7 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
             Wake::Preview(None) => drv.preview = None,
             Wake::Submit(Ok(Ok(_))) => {
                 drv.result_rx = None;
-                let now = std::time::Instant::now();
-                drv.flushing_started_at = Some(now);
-                max_flush_start = Some(now);
+                drv.flushing_started_at = Some(std::time::Instant::now());
                 needs_flush_read = true;
             }
             Wake::Submit(Ok(Err(err))) => {
@@ -1591,7 +1499,6 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
             Wake::Ended => {
                 drv.finished = true;
             }
-            Wake::Timeout => {}
         }
     }
     // Before the next turn of this place may start: keep what was shown, so a reload shows it.
