@@ -10,6 +10,7 @@ import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
 import { useT } from "../useT";
 import { Pairing } from "./Pairing";
+import { PluginSkills } from "./Skills";
 import { PluginField, fieldText, fieldValue } from "./PluginFields";
 import { Empty, Page, Section, SettingRow, SwitchRow, useChange, useManaged } from "./parts";
 
@@ -182,6 +183,7 @@ export function PluginPage({ plugin, soulId, onChanged }: { plugin: PluginInfo; 
       {(contributions?.settings_sections ?? []).filter((c) => c.plugin_id === plugin.id && !listed).map((c) => (
         <Section key={c.id} title={c.title}><PluginWebviewHost contribution={c} embedded /></Section>
       ))}
+      {soul ? null : <PluginSkills pluginId={plugin.id} />}
       {soul ? null : <Menus plugin={plugin} />}
       {managed || listed || locked ? null : (
         <Section title={t.setProcess}>

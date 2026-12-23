@@ -7,6 +7,7 @@ import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
 import { Stay } from "../ui/stay";
 import { Field, Input, Textarea } from "../ui/field";
+import { getPluginDisplayName } from "../PluginIcon";
 import { useT } from "../useT";
 import { Empty, Section, SettingRow, SwitchRow, errorText, useChange } from "./parts";
 
@@ -63,19 +64,50 @@ function Learned({ skills, onChanged }: { skills: SkillsState["learned_skills"];
   );
 }
 
-/** Written instructions an assistant can follow, and what it learned itself. */
-export function Skills({ query }: { query: string }) {
+function useSkills() {
   const t = useT();
   const api = useMonoApi();
   const soulId = useStore((s) => s.activeSoulId) ?? undefined;
   const [state, setState] = useState<SkillsState | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const file = useRef<HTMLInputElement>(null);
   const load = useCallback(async () => {
     try { setState(await api.listSkills(soulId)); } catch (e) { setError(errorText(e, t.errorGeneric)); }
   }, [api, soulId, t]);
   useEffect(() => { void load(); }, [load]);
+  return { state, error, load };
+}
+
+function SkillRow({ skill, action, onOpen, onChanged }: { skill: CustomSkill; action: string; onOpen: () => void; onChanged: () => Promise<void> }) {
+  const api = useMonoApi();
+  return (
+    <SwitchRow label={skill.name} hint={skill.description} checked={skill.enabled} testId={`skill-${skill.slug}`}
+      onSave={async (enabled) => { await api.updateSkill(skill.slug, { enabled }); await onChanged(); }}
+      extra={<Button size="sm" variant="ghost" aria-label={`${action} ${skill.name}`} onClick={onOpen}>{action}</Button>} />
+  );
+}
+
+/** The skills a plugin brings, on its own page. Changing one makes a copy that belongs to the person. */
+export function PluginSkills({ pluginId }: { pluginId: string }) {
+  const t = useT();
+  const { state, load } = useSkills();
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const skills = (state?.plugin_skills ?? []).filter((s) => s.plugin_id === pluginId);
+  if (skills.length === 0) return null;
+  return (
+    <Section title={t.skillsTab} hint={t.setPluginSkillsHint} testId="plugin-skills">
+      {skills.map((s) => <SkillRow key={s.slug} skill={s} action={t.setCustomize} onOpen={() => setDraft({ ...draftOf(s), slug: undefined })} onChanged={load} />)}
+      <Stay>{draft ? <SkillForm start={draft} onClose={() => setDraft(null)} onSaved={load} /> : null}</Stay>
+    </Section>
+  );
+}
+
+/** Written instructions an assistant can follow: one's own, and what it learned itself. Those of plugins are on the plugin's page. */
+export function Skills({ query }: { query: string }) {
+  const t = useT();
+  const setSettings = useStore((s) => s.setSettings);
+  const { state, error, load } = useSkills();
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const file = useRef<HTMLInputElement>(null);
 
   const importFile = async (f: File | undefined) => {
     const content = await f?.text().catch(() => "");
@@ -84,14 +116,9 @@ export function Skills({ query }: { query: string }) {
   if (error) return <p role="alert" className="text-err">{error}</p>;
   if (!state) return <Empty>{t.loading}</Empty>;
   const match = (s: { name?: string; title?: string; description?: string }) => `${s.name ?? s.title} ${s.description ?? ""}`.toLowerCase().includes(query);
-  const row = (s: CustomSkill, action: string, start: Draft) => (
-    <SwitchRow key={s.slug} label={s.name} hint={s.description} checked={s.enabled} testId={`skill-${s.slug}`}
-      onSave={async (enabled) => { await api.updateSkill(s.slug, { enabled }); await load(); }}
-      extra={<Button size="sm" variant="ghost" aria-label={`${action} ${s.name}`} onClick={() => setDraft(start)}>{action}</Button>} />
-  );
-  // One list: where a skill came from makes no difference to what it does. One that a plugin brought is changed as a copy.
   const own = state.custom_skills.filter(match);
-  const included = (state.plugin_skills ?? []).filter(match);
+  const included = state.plugin_skills ?? [];
+  const plugins = [...new Set(included.map((s) => s.plugin_id ?? ""))].filter((id) => id && included.some((s) => s.plugin_id === id && match(s)));
   return (
     <>
       <Section title={t.setSkillsTitle} hint={t.setSkillsHint} testId="skills" action={(
@@ -101,10 +128,21 @@ export function Skills({ query }: { query: string }) {
           <Button size="sm" variant="outline" data-testid="new-skill" onClick={() => setDraft({ name: "", description: "", tags: "", content: "" })}><Plus aria-hidden="true" />{t.newSkill}</Button>
         </span>
       )}>
-        {own.length + included.length === 0 ? <Empty>{query ? t.noResults : t.noSkillsYet}</Empty> : null}
-        {own.map((s) => row(s, t.edit, draftOf(s)))}
-        {included.map((s) => row(s, t.setCustomize, { ...draftOf(s), slug: undefined }))}
+        {own.length === 0 ? <Empty>{query ? t.noResults : t.noSkillsYet}</Empty> : own.map((s) => <SkillRow key={s.slug} skill={s} action={t.edit} onOpen={() => setDraft(draftOf(s))} onChanged={load} />)}
       </Section>
+      {plugins.length > 0 ? (
+        <Section title={t.setPluginSkills}>
+          {plugins.map((id) => {
+            const name = getPluginDisplayName({ id });
+            const names = included.filter((s) => s.plugin_id === id).map((s) => s.name).join(", ");
+            return (
+              <SettingRow key={id} label={name} hint={names}>
+                <Button size="sm" variant="ghost" aria-label={`${t.setManage} ${name}`} onClick={() => setSettings(true, "plugins", id)}>{t.setManage}</Button>
+              </SettingRow>
+            );
+          })}
+        </Section>
+      ) : null}
       <Learned skills={state.learned_skills.filter(match)} onChanged={load} />
       <Stay>{draft ? <SkillForm start={draft} onClose={() => setDraft(null)} onSaved={load} /> : null}</Stay>
     </>

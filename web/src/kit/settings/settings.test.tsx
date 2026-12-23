@@ -222,6 +222,18 @@ describe("Plugins", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Not saved: no release");
   });
 
+  it("the skills of a plugin are switched on the page of that plugin", async () => {
+    const skill = { slug: "pdf", name: "PDF files", content: "Read it", enabled: true, plugin_id: "maps" };
+    const calls = mockApi({ listPlugins: [{ id: "maps", name: "maps", enabled: true, status: "running" }], listMarketplace: [], listSkills: { custom_skills: [], plugin_skills: [skill], learned_skills: [] }, updateSkill: skill });
+    open("plugins");
+    fireEvent.click(await screen.findByRole("tab", { name: "Skills" }));
+    expect(await screen.findByText("PDF files")).toBeInTheDocument();
+    expect(screen.queryByTestId("skill-pdf")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Manage Maps" }));
+    fireEvent.click(await screen.findByTestId("skill-pdf"));
+    await waitFor(() => expect(calls.updateSkill).toHaveBeenCalledWith("pdf", { enabled: false }));
+  });
+
   it("writes, changes and deletes a skill, and keeps a learned one", async () => {
     const skill = { slug: "report", name: "Report", content: "Write it", enabled: true };
     mockApi({ listPlugins: [], listMarketplace: [], listSkills: { custom_skills: [skill], plugin_skills: [], learned_skills: [{ id: "l1", title: "Sort mail", lifecycle: "Active" }] } });
