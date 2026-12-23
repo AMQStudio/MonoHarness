@@ -96,9 +96,11 @@ pub(super) fn handle_model_failure_input<S: Store>(
         }
     };
     let rec = append_and_apply(core, rec)?;
-    if let Some(turn) = super::logical::for_event(core, &rec)? {
+    if let Some(turn) = super::logical::for_event(core, &rec)?
+        && !turn.read(core)?.terminal
+    {
         let cancelled = matches!(&rec.detail, Some(EventDetail::Failure {detail, ..})
-            if detail == "cancelled" || detail == "canceled");
+            if matches!(detail.as_str(), "cancelled" | "canceled" | "cancelled_by_owner"));
         let phase = if cancelled {
             super::logical::CANCELLED
         } else {

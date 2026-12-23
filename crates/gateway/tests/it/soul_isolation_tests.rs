@@ -38,7 +38,7 @@ fn soul_store_events(dir: &std::path::Path, sid: &str) -> Vec<EventRecord> {
     store.read_in_order(None, usize::MAX).unwrap_or_default()
 }
 
-fn test_dir() -> TempDir {
+pub(crate) fn test_dir() -> TempDir {
     tempfile::Builder::new()
         .prefix("soul-iso-")
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
@@ -106,7 +106,7 @@ fn request_text(req: &ModelRequest) -> String {
         .join("\n")
 }
 
-fn chat_percept(
+pub(crate) fn chat_percept(
     place: &str,
     actor: &str,
     audience: &[&str],
@@ -137,7 +137,7 @@ async fn boot(dir: &std::path::Path) -> (GatewayRuntime, Arc<GatewayOwner>) {
     boot_inner(dir, Arc::new(ScriptedModelProvider::new())).await
 }
 
-async fn boot_inner(
+pub(crate) async fn boot_inner(
     dir: &std::path::Path,
     provider: Arc<dyn ModelProvider>,
 ) -> (GatewayRuntime, Arc<GatewayOwner>) {
@@ -253,7 +253,7 @@ async fn boot_inner_full(
 /// `serve`/`web` composition. Regression coverage for live cross-soul
 /// delegations failing `door_blocked` (`agent_not_permitted`) while
 /// `NoopDoors` tests masked the defect.
-async fn boot_live_valve(
+pub(crate) async fn boot_live_valve(
     dir: &std::path::Path,
     provider: Arc<dyn ModelProvider>,
 ) -> (GatewayRuntime, Arc<GatewayOwner>) {
@@ -892,7 +892,7 @@ async fn extra_soul_state_survives_restart_and_resumes() {
 
 /// Provider that emits a mandatory-approval `system.plugin_manage` enable act
 /// when the wake text carries a marker (distinct plugin id per marker).
-struct ActOnMarkerProvider;
+pub(crate) struct ActOnMarkerProvider;
 
 fn plugin_manage_act_json(plugin_id: &str) -> String {
     let payload: Vec<u8> = json!({"action": "enable", "id": plugin_id})
@@ -1426,7 +1426,7 @@ async fn actions_at(
 }
 
 /// Polls until `sid` has one action at `place` with exactly `outcomes`, and returns its id.
-async fn wait_for_outcomes(
+pub(crate) async fn wait_for_outcomes(
     dir: &std::path::Path,
     handle: &GatewayHandle,
     sid: &str,

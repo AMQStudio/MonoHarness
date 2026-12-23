@@ -104,6 +104,9 @@ pub trait DoorController: Doors + Send {
         None
     }
 
+    /// Drops the held request for an action that was cancelled, so it can no longer be approved.
+    fn withdraw_approval(&mut self, _action_id: &ActionId) {}
+
     /// Snapshot of currently held approvals as `(action_id, h_act)` pairs, for
     /// rebuilding the dispatcher's cross-soul ownership index after replay.
     /// Default: empty (controllers without an approval manager).
@@ -335,6 +338,9 @@ impl Doors for ValveDoorController {
 }
 
 impl DoorController for ValveDoorController {
+    fn withdraw_approval(&mut self, action_id: &ActionId) {
+        self.valve.withdraw_approval(action_id);
+    }
     fn pending_approvals(&self) -> Vec<(ActionId, String)> {
         self.pending_approval_pairs()
     }

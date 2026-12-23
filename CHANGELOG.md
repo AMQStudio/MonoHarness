@@ -34,6 +34,44 @@
   `z-ai-glm-5.3-free`. Brands are matched on whole tokens, so a name that only contains a brand
   name no longer gets its logo.
 
+### Stopping a turn (`stop-reaches-plugins`)
+
+- Fixed: Stop ended the turn and the model call but not the work a plugin was doing, so a shell
+  command kept running. Every unfinished action of the stopped turn now settles once as
+  `canceled_by_core`, and its plugin gets `action/cancel`. Stop does not wait for the plugin.
+- Fixed: a request that waited for approval could still be approved after its turn was stopped.
+- **Breaking:** core steps can return `Effect::Cancel { action_id }`. A receipt for an action of a
+  stopped turn is refused as a duplicate. `BodyRouter::cancel_action_on_body` is replaced by
+  `spawn_cancel_action`, and `ActionSettlementTracker::register_pending` returns `None` for an
+  action that was cancelled before it reached a body.
+- Fixed: stopping one chat also stopped the model call of the same assistant's other chats, which
+  then ended with an error.
+- Fixed: a stopped turn showed "Provider error" and was gone after a reload. It now ends as
+  `interrupted`, keeps its partial text and steps, and shows no error.
+- The gateway forgets which soul owns an action once the action is settled, so that index no longer
+  grows for as long as the process runs.
+
+### Turns that are true and safe to approve (`ui-turn`, server side)
+
+- `GET /api/approvals` and the turn's `approval` part state what will run, read from the held
+  action: `kind`, `label`, `subject` (when the action has exactly one text argument) and the full
+  `arguments`. The approval bar shows the exact command next to the model's sentence. A request
+  that cannot be displayed (`displayable: false`) cannot be allowed (`approval_not_displayable`).
+- Held actions are steps of their turn from the moment they are held, with their final result:
+  completed, failed, denied or cancelled.
+- The parts of an ended turn are kept in the event log (`Input::RecordTurnView`, marker
+  `turn.view`), so a reloaded turn shows the same steps, reasoning and changed files as the live
+  one, always in a single assistant message. A hard forget erases them with the person's events.
+- Regenerate replaces the last reply in the history as well: a reload shows the question once, with
+  the new reply. `POST /api/sessions/{place}/chat` takes the replaced turn as `replaces_turn`;
+  that turn stays in the event log.
+- Replies stream for every model. A model without declared reasoning support is asked to stream
+  too, and a reply written as plain text next to native tool calls is shown while it is written;
+  before, only the structured form was.
+- **Breaking:** `DraftExtractor::new` takes whether plain text may be shown,
+  `turn_cancel_soul`/`cancel_turn_for_soul` take an optional place, and
+  `TurnRegistry::cancel_reasoning_for_soul` is now `cancel_reasoning_for`.
+
 ### Provider presets, discovery & output limits (`provider-presets-and-discovery`, `model-call-guardrails`)
 
 - **Settings → AI Providers** now renders each provider as a collapsible folder with a provider

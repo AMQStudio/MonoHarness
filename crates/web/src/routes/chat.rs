@@ -462,7 +462,18 @@ pub async fn chat_handler(
             }
         }
     }
-    chat_sse_response(&s, place, soul_id, text, auto_title, attachment_handle_ids).await
+    let response = chat_sse_response(
+        &s,
+        place,
+        soul_id.clone(),
+        text,
+        auto_title,
+        attachment_handle_ids,
+    )
+    .await;
+    let replaced = body.get("replaces_turn").and_then(Value::as_str);
+    mark_replaced_turn(&s, &soul_id, replaced, response.status().is_success()).await;
+    response
 }
 
 pub async fn cancel_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
@@ -476,17 +487,17 @@ pub async fn cancel_handler(State(s): State<AppState>, Path(place): Path<String>
         let cancelled = s
             .turns
             .cancel_active_for_place(&soul, &place, now_ms(&s.owner));
+        if let Some(tid) = &turn_id {
+            // Before the model call: a turn that ended through its model call would keep its
+            // actions and background jobs.
+            let _ = s.owner.turn_cancel_by_id(&soul, tid).await;
+        }
         let reasoning_cancelled = s
             .owner
-            .turn_cancel_soul(Some(&soul))
+            .turn_cancel_soul(Some(&soul), Some(&place))
             .ok()
             .and_then(|v| v.get("cancelled").and_then(Value::as_bool))
             .unwrap_or(false);
-        if let Some(tid) = &turn_id {
-            // Mark the logical turn terminal so parked approvals, questions or
-            // background jobs cannot wake it after the user stopped it.
-            let _ = s.owner.turn_cancel_by_id(&soul, tid).await;
-        }
         ok_json(json!({ "cancelled": cancelled || reasoning_cancelled }))
     } else {
         ok_json(s.owner.turn_cancel())
@@ -507,9 +518,14 @@ pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<Str
     let cancelled_reg = s
         .turns
         .cancel_active_for_place(&soul, &place, now_ms(&s.owner));
+    if let Some(tid) = &stale_turn_id
+        && s.owner.soul_routable_known(&soul)
+    {
+        let _ = s.owner.turn_cancel_by_id(&soul, tid).await;
+    }
     let cancelled_owner = if s.owner.soul_routable_known(&soul) {
         s.owner
-            .turn_cancel_soul(Some(&soul))
+            .turn_cancel_soul(Some(&soul), Some(&place))
             .ok()
             .and_then(|v| v.get("cancelled").and_then(Value::as_bool))
             .unwrap_or(false)
@@ -520,11 +536,6 @@ pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<Str
             .and_then(Value::as_bool)
             .unwrap_or(false)
     };
-    if let Some(tid) = &stale_turn_id
-        && s.owner.soul_routable_known(&soul)
-    {
-        let _ = s.owner.turn_cancel_by_id(&soul, tid).await;
-    }
     if cancelled_reg || cancelled_owner {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -547,12 +558,32 @@ pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<Str
     let last_user = messages
         .iter()
         .rev()
-        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
-        .and_then(|m| m.get("text").and_then(Value::as_str).map(ToOwned::to_owned));
-    let Some(last_user) = last_user else {
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"));
+    let Some(text) = last_user.and_then(|m| m["text"].as_str()) else {
         return err_json(StatusCode::BAD_REQUEST, "no_user_message_to_regenerate");
     };
-    chat_sse_response(&s, place, soul, last_user, None, Vec::new()).await
+    let replaced = last_user.and_then(|m| m["turn_id"].as_str());
+    let response =
+        chat_sse_response(&s, place, soul.clone(), text.to_owned(), None, Vec::new()).await;
+    mark_replaced_turn(&s, &soul, replaced, response.status().is_success()).await;
+    response
+}
+
+/// Once the turn that asks the same question again has started, the history shows it instead of
+/// the turn it replaces.
+async fn mark_replaced_turn(s: &AppState, soul_id: &str, turn_id: Option<&str>, started: bool) {
+    if let Some(turn_id) = turn_id
+        && started
+        && let Err(e) = s
+            .owner
+            .turn_view_record(soul_id, turn_id, &crate::sse::replaced_turn_view())
+            .await
+    {
+        s.owner.runlog().warn(
+            "turn",
+            &format!("replaced turn was not marked: {}", e.message),
+        );
+    }
 }
 
 pub async fn turn_spill_get_handler(

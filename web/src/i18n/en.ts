@@ -166,6 +166,7 @@ export const en = {
   technicalDetails: "Technical details",
   payload: "Data sent",
   thisAction: "this action",
+  approvalNotDisplayable: "This action cannot be shown, so it cannot be allowed.",
   noDelegations: "No handoffs between assistants yet.",
   delegationFrom: "From",
   delegationTo: "To",

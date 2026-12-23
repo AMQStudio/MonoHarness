@@ -187,6 +187,20 @@ pub struct TurnMetrics {
     pub effort: Option<String>,
 }
 
+/// What an approval asks for, read from the held action itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalRequest {
+    /// Declared capability kind; absent when the plugin declares none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<monoharness_protocol::CapabilityKind>,
+    pub label: String,
+    /// The one text argument of the action, such as the command that will run. Absent when the
+    /// action has none or several; `arguments` always has everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    pub arguments: Value,
+}
+
 /// Kind-specific content of a part (closed union).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -242,6 +256,8 @@ pub enum PartBody {
     Approval {
         action_id: String,
         decision: ApprovalDecision,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<Box<ApprovalRequest>>,
     },
     Artifact {
         artifact_id: String,
