@@ -147,7 +147,7 @@ const TASK_SHARE: u64 = 4;
 struct DailyBudgetState {
     utc_day: u64,
     used_tokens: u64,
-    daily_limit: u64,
+    daily_limit: Option<u64>,
     usage: BTreeMap<(&'static str, UsedRoute), UsageCounts>,
     /// Tokens that each task of today has left.
     tasks: BTreeMap<ActionId, u64>,
@@ -207,14 +207,14 @@ pub const fn purpose_name(purpose: ModelPurpose) -> &'static str {
 }
 
 impl DailyBudgetTracker {
-    /// Creates a new tracker for `daily_limit` starting at `now`.
+    /// Creates a new tracker for optional `daily_limit` starting at `now`.
     #[must_use]
-    pub fn new(now: Time, daily_limit: u64) -> Self {
+    pub fn new(now: Time, daily_limit: Option<u64>) -> Self {
         Self {
             state: Arc::new(Mutex::new(DailyBudgetState {
                 utc_day: utc_day_of(now),
                 used_tokens: 0,
-                daily_limit: daily_limit.max(1),
+                daily_limit: daily_limit.map(|l| l.max(1)),
                 usage: BTreeMap::new(),
                 tasks: BTreeMap::new(),
             })),
@@ -222,7 +222,7 @@ impl DailyBudgetTracker {
     }
 
     /// Records `tokens` at `now`, rolling over cleanly at UTC midnight, and returns `(used, limit)`.
-    pub fn record_tokens(&self, now: Time, tokens: u64) -> (u64, u64) {
+    pub fn record_tokens(&self, now: Time, tokens: u64) -> (u64, Option<u64>) {
         let mut st = self.state.lock_unpoisoned("daily budget lock");
         st.roll_over(now);
         st.used_tokens = st.used_tokens.saturating_add(tokens);
@@ -237,7 +237,7 @@ impl DailyBudgetTracker {
         purpose: ModelPurpose,
         used: &UsedRoute,
         usage: Option<monoharness_reason::TokenUsage>,
-    ) -> (u64, u64) {
+    ) -> (u64, Option<u64>) {
         let out = self.record_tokens(now, usage.map_or(0, |u| u.total_tokens));
         let mut st = self.state.lock_unpoisoned("daily budget lock");
         let c = st
@@ -269,9 +269,9 @@ impl DailyBudgetTracker {
     }
 
     /// Updates the UTC daily token limit without discarding today's recorded usage.
-    pub fn set_limit(&self, daily_limit: u64) {
+    pub fn set_limit(&self, daily_limit: Option<u64>) {
         let mut st = self.state.lock_unpoisoned("daily budget lock");
-        st.daily_limit = daily_limit.max(1);
+        st.daily_limit = daily_limit.map(|l| l.max(1));
     }
 
     /// Today's usage per `(purpose, provider, alias, upstream model)`.
@@ -293,7 +293,7 @@ impl DailyBudgetTracker {
 
     /// Returns current `(used_tokens, daily_limit)` at `now`.
     #[must_use]
-    pub fn snapshot(&self, now: Time) -> (u64, u64) {
+    pub fn snapshot(&self, now: Time) -> (u64, Option<u64>) {
         let mut st = self.state.lock_unpoisoned("daily budget lock");
         st.roll_over(now);
         (st.used_tokens, st.daily_limit)

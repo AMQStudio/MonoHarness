@@ -57,7 +57,7 @@ pub const MAX_RECEIPT_ARTIFACT_BYTES: usize = 256 * 1024;
 /// Threshold above which tool receipt text spills over into [`CoreState::receipt_artifacts`].
 pub const RECEIPT_SPILLOVER_THRESHOLD_BYTES: usize = 4_096;
 /// Maximum bytes returned by a single internal `receipt.read` slice.
-pub const ARTIFACT_READ_MAX_BYTES: usize = 4_096;
+pub const ARTIFACT_READ_MAX_BYTES: usize = 32_768;
 /// Maximum recent tool-call fingerprints retained per place for loop detection.
 pub const MAX_RECENT_TOOL_FINGERPRINTS: usize = 16;
 
@@ -226,6 +226,50 @@ pub struct CompactedSummaryEntry {
     pub erased: bool,
 }
 
+/// Why a logical turn started, recorded on `turn.started` and folded into [`TurnEntry`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnCause {
+    /// A person's message.
+    #[default]
+    Person,
+    /// A message from an automated peer.
+    AutomatedPeer,
+    /// Something a person asked for (reminder, single-shot promise, approval, goal/effect).
+    Requested,
+    /// A monitor or anything nobody directly asked for.
+    Proactive,
+    /// A scheduled digest delivering already-held proactive items.
+    Digest,
+}
+
+impl TurnCause {
+    /// Canonical lowercase marker string stored on `turn.started`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::AutomatedPeer => "automated_peer",
+            Self::Requested => "requested",
+            Self::Proactive => "proactive",
+            Self::Digest => "digest",
+        }
+    }
+
+    /// Parses the canonical marker string back into [`TurnCause`].
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "person" => Some(Self::Person),
+            "automated_peer" => Some(Self::AutomatedPeer),
+            "requested" => Some(Self::Requested),
+            "proactive" => Some(Self::Proactive),
+            "digest" => Some(Self::Digest),
+            _ => None,
+        }
+    }
+}
+
 /// Where a logical turn starts in the log, whether it is open, and its folded progress.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnEntry {
@@ -236,6 +280,11 @@ pub struct TurnEntry {
     pub place: PlaceId,
     pub audience: Audience,
     pub origin_actor: OriginActor,
+    #[serde(default)]
+    pub cause: TurnCause,
+    /// Held `digest:` expectation ids delivered by this turn when `cause == TurnCause::Digest`.
+    #[serde(default)]
+    pub digest_ids: Vec<EventId>,
     pub open: bool,
     pub progress: TurnProgress,
 }
@@ -328,7 +377,7 @@ pub struct CoreState {
     pub consecutive_automated_turns_by_place: BTreeMap<PlaceId, u32>,
     /// Event-sourced, per-soul structured Working Memory state.
     #[serde(default)]
-    pub working_memory: WorkingMemoryState,
+    pub working_memory: BTreeMap<PlaceId, WorkingMemoryState>,
     /// Bounded content-addressed spillover store for oversized tool receipts.
     #[serde(default)]
     pub receipt_artifacts: BTreeMap<String, ReceiptArtifact>,
@@ -425,7 +474,7 @@ impl CoreState {
             recorded_config: None,
             config_loaded_count: 0,
             consecutive_automated_turns_by_place: BTreeMap::new(),
-            working_memory: WorkingMemoryState::default(),
+            working_memory: BTreeMap::new(),
             receipt_artifacts: BTreeMap::new(),
             recent_tool_fingerprints: BTreeMap::new(),
             recent_tool_errors: BTreeMap::new(),
@@ -785,7 +834,7 @@ impl CoreState {
         }
         if self.ledger.daily_budget_limit == 0.0 && self.daily_budget_limit > 0.0 {
             card.budget_headroom_ratio =
-                (1.0 - (self.daily_budget_used / self.daily_budget_limit)).clamp(0.0, 1.0);
+                Some((1.0 - (self.daily_budget_used / self.daily_budget_limit)).clamp(0.0, 1.0));
         }
         if self.ledger.principle_alpha <= 1.0
             && self.ledger.principle_beta <= 1.0
@@ -1162,7 +1211,7 @@ pub(crate) fn build_receipt_spillover(full_text: &str) -> ReceiptSpilloverResult
         let tail = &stored_content[tail_start..];
         let truncated = total_bytes.saturating_sub(head.len() + tail.len());
         let pointer = format!(
-            "[artifact:blake3:{short_hash} bytes={total_bytes} lines={total_lines} truncated={truncated} — call receipt.read(hash=\"{short_hash}\", offset_bytes=0, limit_bytes=4000) or receipt.read(hash=\"{short_hash}\", offset_line=1, limit_lines=120) to inspect; use query to grep]"
+            "[artifact:blake3:{short_hash} bytes={total_bytes} lines={total_lines} truncated={truncated} — call receipt.read(hash=\"{short_hash}\") to read up to 32 KB (pass offset_bytes/limit_bytes for more, or query to grep)]"
         );
         summary = format!("{head}\n...\n{pointer}\n...\n{tail}");
         if summary.len() <= RECEIPT_SPILLOVER_THRESHOLD_BYTES {

@@ -33,7 +33,7 @@ MonoHarness provides automatic long-horizon task state **without manual role pre
 
 ### Event-Sourced `WorkingMemoryState` (`working_memory` in `monoharness-core`)
 
-Per-soul structured working memory is persisted as `EventKind::LearningChange` (`EventDetail::WorkingMemoryUpdated`, `MGEV` detail tag `43`), projected/replayed deterministically in `CoreState`, checkpointed in `SNAPSHOT_VERSION = 16` (backward-compatible with `v15`), and scrubbed on matching `HardForget`:
+Per-place structured working memory (`BTreeMap<PlaceId, WorkingMemoryState>`) is persisted as `EventKind::LearningChange` (`EventDetail::WorkingMemoryUpdated`, `MGEV` detail tag `43`), projected/replayed deterministically per place in `CoreState`, checkpointed in `SNAPSHOT_VERSION = 19` (breaking change, no migration), dropped from state when empty or finished (all plan steps `Done`), and scrubbed only in places whose audience/event matches `HardForget`. Long-term memory stays shared by the assistant; only the plan of the work in hand belongs to a place.
 
 - `active_goal`: current task objective and explicit user constraints (`MAX_CONSTRAINTS = 16`)
 - `plan_steps`: ordered checklist items (`pending | in_progress | done | blocked`, `MAX_PLAN_STEPS = 32`)

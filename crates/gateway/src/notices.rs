@@ -95,7 +95,7 @@ pub fn render_owner_status(
     model_id: &str,
     model_context_window: Option<u64>,
     daily_tokens_used: u64,
-    daily_token_limit: u64,
+    daily_token_limit: Option<u64>,
     timezone: &str,
     connected_bodies: &[String],
 ) -> String {
@@ -117,6 +117,13 @@ pub fn render_owner_status(
     } else {
         timezone.trim()
     };
+    let budget_limit = daily_token_limit.map_or_else(
+        || match lang {
+            "id" => "tanpa batas".to_owned(),
+            _ => "no limit".to_owned(),
+        },
+        |l| format!("{l} token{}", if lang == "id" { "" } else { "s" }),
+    );
     match lang {
         "id" => {
             let bodies = if connected_bodies.is_empty() {
@@ -127,7 +134,7 @@ pub fn render_owner_status(
             format!(
                 "Status: {soul_name}\n\
                  Model: {model_line}{ctx_suffix}\n\
-                 Anggaran harian: {daily_tokens_used}/{daily_token_limit} token\n\
+                 Anggaran harian: {daily_tokens_used}/{budget_limit}\n\
                  Zona waktu: {tz}\n\
                  Plugin/adapter aktif: {bodies}"
             )
@@ -141,7 +148,7 @@ pub fn render_owner_status(
             format!(
                 "Status: {soul_name}\n\
                  Model: {model_line}{ctx_suffix}\n\
-                 Daily budget: {daily_tokens_used}/{daily_token_limit} tokens\n\
+                 Daily budget: {daily_tokens_used}/{budget_limit}\n\
                  Timezone: {tz}\n\
                  Connected bodies: {bodies}"
             )

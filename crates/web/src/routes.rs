@@ -700,6 +700,15 @@ mod tests {
         let b_err = extract_turn_error(&budget, "web:soul").expect("budget error");
         assert_eq!(b_err.code, "daily_token_budget_exhausted");
 
+        let failed_budget = vec![json!({
+            "place": "web:soul",
+            "kind": "verdict",
+            "payload": r#"{"reason":"budget_exhausted"}"#,
+            "detail": { "detail_kind": "verdict", "label": "turn.failed" }
+        })];
+        let fb_err = extract_turn_error(&failed_budget, "web:soul").expect("turn.failed budget");
+        assert_eq!(fb_err.code, "daily_token_budget_exhausted");
+
         let tool_fail = vec![
             json!({
                 "place": "web:soul",

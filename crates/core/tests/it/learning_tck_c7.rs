@@ -539,7 +539,7 @@ fn four_pillar_self_card_and_recalibration_preserve_owner_signed_identity() {
     );
     assert_eq!(card.calibration_samples, 6);
     assert!(card.calibration_ece >= 0.0);
-    assert!((card.budget_headroom_ratio - 0.75).abs() < 1e-9);
+    assert!((card.budget_headroom_ratio.expect("budget headroom") - 0.75).abs() < 1e-9);
     assert!(core.state().ledger.recalibration_count >= 1);
 
     // OwnerSigned identity MUST remain completely immutable across recalibration & capability changes!

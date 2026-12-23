@@ -197,7 +197,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_PEOPLE_MANAGE,
-            "Manage known people, platform accounts (preserving single-owner invariant), and live bilateral identity links. JSON payload: {\"action\": \"list|upsert_person|delete_person|add_account|remove_account|link_initiate|link_verify|link_unlink\", ...}.",
+            "Manage known people's accounts and identity links (preserving single-owner invariant). Only call when the owner asks to manage accounts or links; facts people share about themselves are remembered from the conversation. JSON payload: {\"action\": \"list|upsert_person|delete_person|add_account|remove_account|link_initiate|link_verify|link_unlink\", ...}.",
             true,
             150,
         ),

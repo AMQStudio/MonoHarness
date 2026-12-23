@@ -91,7 +91,7 @@ fn build_auto_recall_query_text(
 ) -> Option<String> {
     let body = String::from_utf8_lossy(trigger.payload.as_bytes());
     let body = body.trim();
-    let title = visible_working_memory(state, scope, now)
+    let title = visible_working_memory(state, &trigger.place, scope, now)
         .and_then(|wm| wm.active_goal)
         .map(|g| g.trim().to_owned())
         .filter(|g| !g.is_empty());
@@ -356,7 +356,7 @@ fn assemble_full_context_plan<S: Store>(
         .map(|event| trigger_segment(core, event))
         .collect();
 
-    let working_memory = visible_working_memory(core.state(), &scope, now);
+    let working_memory = visible_working_memory(core.state(), place, &scope, now);
     let mut sim_query_parts = query_terms;
     if let Some(goal) = working_memory
         .as_ref()
@@ -527,11 +527,12 @@ pub(crate) fn refresh_waiting_plan<S: Store>(
 
 fn visible_working_memory(
     state: &CoreState,
+    place: &PlaceId,
     scope: &VisibleScope,
     now: Time,
 ) -> Option<WorkingMemoryState> {
-    let wm = &state.working_memory;
-    if wm.is_empty() {
+    let wm = state.working_memory.get(place)?;
+    if wm.is_empty() || wm.is_finished() {
         return None;
     }
     if wm.audience.is_empty() || scope.allows(&wm.audience, wm.last_event_id, now) {
@@ -631,7 +632,7 @@ fn maybe_disclose_artifact_read(
 fn receipt_read_descriptor() -> CapabilityDescriptor {
     CapabilityDescriptor {
         id: CapabilityId::new("receipt.read"),
-        description: "Read a spilled tool receipt like cat/grep. JSON {\"hash\":\"<16-hex>\"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains.".to_owned(),
+        description: "Read a spilled tool receipt like cat/grep. JSON {\"hash\":\"<16-hex>\"} returns up to 32 KB by default; pass offset_bytes/limit_bytes (larger on request) or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail. The output includes a next_cursor when more remains.".to_owned(),
         places: Vec::new(),
         flags: core_tool_flags("receipt.read").unwrap_or_default(),
         typical_latency_ms: 2,
@@ -1330,7 +1331,7 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                     action_id: action_id.clone(),
                     capability_id,
                     outcome: ReceiptOutcome::Held,
-                    reason_code: None,
+                    reason_code: Some(reason),
                     detail: None,
                     termination_reason: None,
                     progress: None,
@@ -1388,7 +1389,12 @@ fn execute_working_memory_update_act<S: Store>(
 ) -> Result<(), CoreError> {
     match parse_working_memory_update_json(action.payload.as_bytes()) {
         Ok(update) => {
-            let mut preview = core.state().working_memory.clone();
+            let mut preview = core
+                .state()
+                .working_memory
+                .get(primary_place)
+                .cloned()
+                .unwrap_or_default();
             preview.apply_update(
                 &update,
                 action_rec.id,
@@ -1476,6 +1482,16 @@ pub(super) fn wake_reasoning_for_expectation<S: Store>(
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
+    wake_reasoning_for_expectations(core, exp, &[exp.expectation_id], now, doors)
+}
+
+pub(super) fn wake_reasoning_for_expectations<S: Store>(
+    core: &mut Core<S>,
+    exp: &ExpectationRecord,
+    related: &[EventId],
+    now: Time,
+    doors: &mut dyn Doors,
+) -> Result<Vec<Effect>, CoreError> {
     let subject = match core.store().get(exp.target_event_id)? {
         Some(target) => target,
         None => {
@@ -1500,7 +1516,27 @@ pub(super) fn wake_reasoning_for_expectation<S: Store>(
             append_and_apply(core, about)?
         }
     };
-    super::logical::start_proactive(core, &subject, &[exp.expectation_id], now, doors)
+    let cause = if exp
+        .condition
+        .starts_with(crate::expectations::DIGEST_CONDITION_PREFIX)
+    {
+        crate::state::TurnCause::Digest
+    } else if exp
+        .recurrence
+        .as_ref()
+        .is_some_and(|r| !crate::expectations::is_at_set_hours(&r.schedule))
+    {
+        crate::state::TurnCause::Proactive
+    } else {
+        // Somebody chose this time, also when it lies in the quiet hours.
+        crate::state::TurnCause::Requested
+    };
+    let digest_ids = if cause == crate::state::TurnCause::Digest {
+        related
+    } else {
+        &[]
+    };
+    super::logical::start_proactive(core, &subject, cause, digest_ids, related, now, doors)
 }
 
 const fn taint_rank(t: Taint) -> u8 {

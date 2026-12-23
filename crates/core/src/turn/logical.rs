@@ -11,7 +11,7 @@ use monoharness_protocol::{
 use crate::context::{BeforeEnd, FailingCapability, TurnNote};
 use crate::event::{EventDetail, EventKind, EventRecord, NumericFeatures};
 use crate::ports::{Doors, Store};
-use crate::state::{TurnEntry, TurnProgress};
+use crate::state::{TurnCause, TurnEntry, TurnProgress};
 use crate::{Core, CoreError, Effect};
 
 pub(super) use crate::state::TurnProgress as Progress;
@@ -125,17 +125,30 @@ pub(super) fn start<S: Store>(
         id: turn_id(root),
         root: root.clone(),
     };
-    turn.record(core, root, STARTED, obj(Vec::new()), now)?;
+    let cause = if core.state().is_automated_actor(&root.actor) {
+        TurnCause::AutomatedPeer
+    } else {
+        TurnCause::Person
+    };
+    turn.record(
+        core,
+        root,
+        STARTED,
+        obj(vec![("cause".into(), s(cause.as_str()))]),
+        now,
+    )?;
     let effects = wake_reasoning_for_event_with_extra(core, root, &[], now, doors)?;
     close_unasked(core, &turn, root, &effects, now)?;
     Ok(effects)
 }
 
 /// Starts a turn that no message asked for, about `subject`: a reminder that is due, a promise
-/// that failed. `related` are further events its first prompt shows.
+/// that failed, a monitor, or a scheduled digest. `related` are further events its first prompt shows.
 pub(super) fn start_proactive<S: Store>(
     core: &mut Core<S>,
     subject: &EventRecord,
+    cause: TurnCause,
+    digest_ids: &[EventId],
     related: &[EventId],
     now: Time,
     doors: &mut dyn Doors,
@@ -149,13 +162,36 @@ pub(super) fn start_proactive<S: Store>(
         ),
         root: subject.clone(),
     };
-    let started = turn.record(core, subject, STARTED, obj(Vec::new()), now)?;
+    let mut fields = vec![("cause".into(), s(cause.as_str()))];
+    if !digest_ids.is_empty() {
+        let joined = digest_ids
+            .iter()
+            .map(|id| id.as_u64().to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        fields.push(("digest_ids".into(), s(&joined)));
+    }
+    let started = turn.record(core, subject, STARTED, obj(fields), now)?;
     // What the subject came from belongs to the prompt too, such as the request behind a promise.
     let mut related = related.to_vec();
     related.extend(&subject.caused_by);
     let effects = wake_reasoning_about(core, &[subject], &started, &related, now, doors)?;
     close_unasked(core, &turn, &started, &effects, now)?;
     Ok(effects)
+}
+
+/// Returns the folded [`TurnCause`] and place of the turn that issued `request_id`.
+pub(crate) fn turn_cause_and_place_for_request<S: Store>(
+    core: &Core<S>,
+    request_id: EventId,
+) -> Option<(TurnCause, monoharness_protocol::PlaceId)> {
+    if request_id.as_u64() == 0 {
+        return None;
+    }
+    let ev = core.store().get(request_id).ok()??;
+    let turn = for_event(core, &ev).ok()??;
+    let entry = core.state().turns.get(&turn.id)?;
+    Some((entry.cause, entry.place.clone()))
 }
 
 /// Closes a turn whose prompt the context door refused, so that it takes no more messages.
@@ -167,7 +203,28 @@ pub(super) fn close_unasked<S: Store>(
     now: Time,
 ) -> Result<(), CoreError> {
     if !effects.iter().any(|e| matches!(e, Effect::Model { .. })) && !turn.read(core)?.terminal {
-        let reason = obj(vec![("reason".into(), s("context_refused"))]);
+        let door_reason = core
+            .store()
+            .read_after_seq(Some(cause.seq), 64)?
+            .into_iter()
+            .rev()
+            .find_map(|ev| match ev.detail {
+                Some(EventDetail::DoorVerdict {
+                    door: crate::DoorKind::Context,
+                    verdict,
+                    ..
+                }) => {
+                    let r = verdict
+                        .strip_prefix("refuse: ")
+                        .or_else(|| verdict.strip_prefix("hold: "))
+                        .unwrap_or(&verdict)
+                        .trim();
+                    (!r.is_empty()).then(|| r.to_owned())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| "context_refused".to_owned());
+        let reason = obj(vec![("reason".into(), s(&door_reason))]);
         turn.record(core, cause, FAILED, reason, now)?;
     }
     Ok(())
@@ -1013,18 +1070,41 @@ pub(super) fn record_step_action<S: Store>(
             Some(EventDetail::Receipt {
                 action_id: id,
                 outcome: ReceiptOutcome::Held,
+                reason_code,
                 ..
             }) if id == action_id => {
-                turn.record(
-                    core,
-                    &event,
-                    WAIT_APPROVAL,
-                    obj(vec![
-                        ("action_id".into(), s(action_id.as_str())),
-                        ("step".into(), u(thought.id.as_u64())),
-                    ]),
-                    now,
-                )?;
+                // Digest holds (quiet hours / daily cap) are stored in Core's commitment book,
+                // not waiting on owner approval; complete the turn cleanly instead of sticking it
+                // in `turn.waiting_approval`.
+                if matches!(
+                    reason_code.as_deref(),
+                    Some("quiet_hours_digest" | "daily_cap_reached")
+                ) {
+                    turn.record(
+                        core,
+                        &event,
+                        COMPLETED,
+                        obj(vec![
+                            ("action_id".into(), s(action_id.as_str())),
+                            (
+                                "reason".into(),
+                                s(reason_code.as_deref().unwrap_or("digest_held")),
+                            ),
+                        ]),
+                        now,
+                    )?;
+                } else {
+                    turn.record(
+                        core,
+                        &event,
+                        WAIT_APPROVAL,
+                        obj(vec![
+                            ("action_id".into(), s(action_id.as_str())),
+                            ("step".into(), u(thought.id.as_u64())),
+                        ]),
+                        now,
+                    )?;
+                }
             }
             Some(EventDetail::Receipt {
                 action_id: id,
@@ -1560,12 +1640,29 @@ pub(crate) fn index_marker(turns: &mut BTreeMap<String, TurnEntry>, marker: &Eve
                 .map(EventId::new)
                 .or_else(|| marker.caused_by.first().copied())
                 .unwrap_or(marker.id);
+            let cause = data
+                .get("cause")
+                .and_then(Value::as_str)
+                .and_then(TurnCause::parse)
+                .unwrap_or(TurnCause::Person);
+            let digest_ids = data
+                .get("digest_ids")
+                .and_then(Value::as_str)
+                .map(|raw| {
+                    raw.split(',')
+                        .filter_map(|part| part.trim().parse::<u64>().ok())
+                        .map(EventId::new)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             let entry = TurnEntry {
                 started: marker.id,
                 root,
                 place: marker.place.clone(),
                 audience: marker.audience.clone(),
                 origin_actor: marker.origin_actor.clone(),
+                cause,
+                digest_ids,
                 open: true,
                 progress: TurnProgress {
                     task_tools: data.get("tools").and_then(Value::as_array).map(|tools| {

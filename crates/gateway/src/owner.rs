@@ -185,6 +185,8 @@ pub struct GatewayOwner {
     /// and schedule firings, so sidebars/bells update without reload.
     soul_created_hook: Arc<Mutex<Option<OwnerLiveHook>>>,
     schedule_fired_hook: Arc<Mutex<Option<OwnerLiveHook>>>,
+    /// Tracks chat titles whose generation already failed so they are logged once and not retried.
+    failed_title_keys: Arc<Mutex<std::collections::BTreeSet<String>>>,
     concierge_ready: tokio::sync::watch::Receiver<bool>,
     concierge_guard: Option<Arc<ConciergeShutdownGuard>>,
 }
@@ -267,6 +269,7 @@ impl GatewayOwner {
             delegated_turns: Arc::default(),
             soul_created_hook: Arc::new(Mutex::new(None)),
             schedule_fired_hook: Arc::new(Mutex::new(None)),
+            failed_title_keys: Arc::new(Mutex::new(std::collections::BTreeSet::new())),
             concierge_ready: ready_rx,
             concierge_guard: Some(Arc::new(ConciergeShutdownGuard { shutdown_tx })),
         };
@@ -313,6 +316,7 @@ impl GatewayOwner {
             delegated_turns: Arc::clone(&self.delegated_turns),
             soul_created_hook: Arc::clone(&self.soul_created_hook),
             schedule_fired_hook: Arc::clone(&self.schedule_fired_hook),
+            failed_title_keys: Arc::clone(&self.failed_title_keys),
             concierge_ready: self.concierge_ready.clone(),
             concierge_guard: None,
         }
@@ -386,9 +390,8 @@ impl GatewayOwner {
     }
 
     /// Generates a concise 2-to-5 word chat title via the configured lightweight `Classify`
-    /// model route with reasoning disabled (`ReasoningEffort::Off`, `ResponseSchemaMode::None`).
-    /// Returns `None` when running offline/scripted or if the provider call fails so callers
-    /// can safely retain deterministic heuristic titles with 0 extra latency on user turns.
+    /// model route using the lowest reasoning effort level the route supports (omitted when
+    /// unknown) and no output token cap. Failed titles are logged once and not retried.
     #[must_use]
     pub fn generate_short_title(
         &self,
@@ -460,6 +463,14 @@ impl GatewayOwner {
             );
             return None;
         }
+        let title_key = format!("{sid}:{}", blake3::hash(user_clip.as_bytes()).to_hex());
+        if self
+            .failed_title_keys
+            .lock_unpoisoned("failed title keys lock")
+            .contains(&title_key)
+        {
+            return None;
+        }
         let mut req = monoharness_reason::ModelRequest::text(
             monoharness_protocol::EventId::new(0),
             ModelPurpose::Classify,
@@ -468,15 +479,39 @@ impl GatewayOwner {
             prompt,
         );
         req.response_schema = monoharness_reason::ResponseSchemaMode::None;
-        req.reasoning_effort = Some(monoharness_reason::ReasoningEffort::Off);
-        req.max_output_tokens = Some(256);
+        req.reasoning_effort = self
+            .handle
+            .live_model()
+            .lowest_side_call_effort_for_soul(sid, ModelPurpose::Classify);
+        req.max_output_tokens = None;
         req.temperature = Some(0.2);
         req.timeout_ms = 20_000;
 
-        let invoke_once = |r: &monoharness_reason::ModelRequest| -> Option<String> {
-            match provider.invoke(r) {
-                Ok(res) => sanitize_generated_short_title(&res.raw_text),
-                Err(err) => {
+        match provider.invoke(&req) {
+            Ok(res) => match sanitize_generated_short_title(&res.raw_text) {
+                Some(title) => Some(title),
+                None => {
+                    if self
+                        .failed_title_keys
+                        .lock_unpoisoned("failed title keys lock")
+                        .insert(title_key)
+                    {
+                        self.runlog.warn(
+                            "title",
+                            &format!(
+                                "generate_short_title returned empty title soul={sid} model={model}"
+                            ),
+                        );
+                    }
+                    None
+                }
+            },
+            Err(err) => {
+                if self
+                    .failed_title_keys
+                    .lock_unpoisoned("failed title keys lock")
+                    .insert(title_key)
+                {
                     self.runlog.warn(
                         "title",
                         &format!(
@@ -484,27 +519,10 @@ impl GatewayOwner {
                             err.class, err.detail
                         ),
                     );
-                    None
                 }
+                None
             }
-        };
-
-        if let Some(title) = invoke_once(&req) {
-            return Some(title);
         }
-        // Fallback retry without forcing `reasoning_effort = off` and with a
-        // wider token ceiling for thinking/reasoning relays that reject `off`
-        // or spend tokens before emitting the short topic title.
-        req.reasoning_effort = None;
-        req.max_output_tokens = Some(512);
-        let title = invoke_once(&req);
-        if title.is_none() {
-            self.runlog.warn(
-                "title",
-                &format!("generate_short_title empty title after retry soul={sid} model={model}"),
-            );
-        }
-        title
     }
 
     /// Waits until the built-in in-process `builtin-concierge` Waist-2 body has finished
@@ -946,7 +964,7 @@ impl GatewayOwner {
             .collect();
         Ok(json!({
             "day_utc": now.as_millis() / 86_400_000,
-            "budget": { "used": used, "limit": limit, "left": limit.saturating_sub(used) },
+            "budget": { "used": used, "limit": limit, "left": limit.map(|l| l.saturating_sub(used)) },
             "cost_usd": total,
             "purposes": purposes,
             "soul_id": sid,
@@ -977,7 +995,7 @@ impl GatewayOwner {
             .collect();
         json!({
             "day_utc": now.as_millis() / 86_400_000,
-            "budget": { "used": used, "limit": limit, "left": limit.saturating_sub(used) },
+            "budget": { "used": used, "limit": limit, "left": limit.map(|l| l.saturating_sub(used)) },
             "cost_usd": total,
             "purposes": purposes,
         })
@@ -2160,11 +2178,12 @@ impl GatewayOwner {
             now_ms,
             status_text: format!("Mono is running. Model: {}", cfg.model.model),
             doctor_text: format!(
-                "Mono doctor (gateway): model {} \u{00B7} bodies connected: {} \u{00B7} usage {used} / {limit} tokens. Full checks: run /doctor in the Mono TUI.",
+                "Mono doctor (gateway): model {} \u{00B7} bodies connected: {} \u{00B7} usage {used} / {} tokens. Full checks: run /doctor in the Mono TUI.",
                 cfg.model.model,
                 bodies.len(),
+                limit.map_or_else(|| "no limit".to_owned(), |l| l.to_string()),
             ),
-            usage_text: if limit > 0 {
+            usage_text: if let Some(limit) = limit {
                 format!("Usage today: {used} / {limit} tokens")
             } else {
                 "Usage today: no daily token limit set.".to_owned()

@@ -639,13 +639,32 @@ fn format_people_approval_summary(payload: &[u8]) -> String {
     }
 }
 
+fn is_read_only_manage_action(payload: &[u8]) -> bool {
+    let Ok(serde_json::Value::Object(obj)) = serde_json::from_slice::<serde_json::Value>(payload)
+    else {
+        return false;
+    };
+    matches!(
+        obj.get("action")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim),
+        Some("list" | "status" | "discover" | "inspect")
+    )
+}
+
 /// Evaluates whether a concierge action deterministically requires mandatory out-of-band
 /// Owner Approval (`PendingApproval`) even for a `Trusted` owner with RBAC `Allow`.
+///
+/// Reading actions on any `*_manage` capability never ask for approval; missing, unknown,
+/// or unparseable actions still ask.
 ///
 /// Returns `Some(human_readable_summary)` when mandatory approval is required, or `None`
 /// when the action may proceed without an approval hold.
 #[must_use]
 pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) -> Option<String> {
+    if capability_id.ends_with("_manage") && is_read_only_manage_action(payload) {
+        return None;
+    }
     match capability_id {
         "system.rbac_manage" => Some(format_rbac_approval_summary(payload)),
         "system.people_manage" => Some(format_people_approval_summary(payload)),
@@ -667,10 +686,7 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             match action {
-                Some(
-                    "status" | "list" | "discover" | "stop" | "restart" | "disable" | "setup"
-                    | "pair",
-                ) => None,
+                Some("stop" | "restart" | "disable" | "setup" | "pair") => None,
                 Some("enable") => Some(match plugin_id {
                     Some(id) => sanitize_approval_summary(&format!(
                         "Enable plugin '{id}' on startup (persists plugin and exposes its tools/surfaces)"
@@ -746,7 +762,6 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             match action {
-                Some("list") => None,
                 Some("create") => Some(match soul_label {
                     Some(name) => sanitize_approval_summary(&format!("Create assistant '{name}'")),
                     None => "Create new assistant".to_owned(),
@@ -780,7 +795,6 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             match action {
-                Some("list") => None,
                 Some("create") => {
                     let desc = obj
                         .get("cron")

@@ -35,7 +35,7 @@ pub struct CommandRuntimeSnapshot {
     pub model_id: String,
     pub model_context_window: Option<u64>,
     pub daily_tokens_used: u64,
-    pub daily_token_limit: u64,
+    pub daily_token_limit: Option<u64>,
     pub connected_bodies: Vec<String>,
     pub last_wake: Option<crate::provider::LastWakeContextStats>,
 }
@@ -206,9 +206,10 @@ fn status_text(
 
 fn usage_parity_text(runtime: Option<&CommandRuntimeSnapshot>) -> String {
     match runtime {
-        Some(rt) if rt.daily_token_limit > 0 => format!(
+        Some(rt) if rt.daily_token_limit.is_some_and(|l| l > 0) => format!(
             "Usage today: {} / {} tokens",
-            rt.daily_tokens_used, rt.daily_token_limit
+            rt.daily_tokens_used,
+            rt.daily_token_limit.unwrap_or(0)
         ),
         Some(_) => "Usage today: no daily token limit set.".to_owned(),
         None => "usage unavailable".to_owned(),
@@ -252,7 +253,8 @@ fn doctor_text(runtime: Option<&CommandRuntimeSnapshot>) -> String {
             },
             rt.connected_bodies.len(),
             rt.daily_tokens_used,
-            rt.daily_token_limit,
+            rt.daily_token_limit
+                .map_or_else(|| "unlimited".to_owned(), |l| l.to_string()),
         ),
         None => "doctor unavailable".to_owned(),
     }

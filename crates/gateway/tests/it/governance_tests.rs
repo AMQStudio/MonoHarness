@@ -720,9 +720,8 @@ async fn config_apply_valve_rule_toggles_hot_reload_live_valve_and_policy_get() 
     .expect("cold config parses");
     let owner = ActorId::new("per_owner");
     // Use 00:00:01 UTC so quiet hours (23:00-07:00 UTC) are deterministically active when enabled.
-    let mut cold_snap =
+    let cold_snap =
         build_valve_snapshot(cold_cfg.policy_sections(), &owner, Time::from_millis(1_000));
-    cold_snap.active_recipient = Some(owner.clone());
     let cold_valve = tokio::task::block_in_place(|| {
         Valve::with_default_policies(build_valve_config(cold_cfg.policy_sections()), cold_snap)
     })

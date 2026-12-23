@@ -62,6 +62,23 @@ pub trait DoorController: Doors + Send {
     /// Synchronizes Core's `state_epoch` (`HardForget` counter) into the door controller.
     fn sync_state_epoch(&mut self, _state_epoch: u64) {}
 
+    /// Synchronizes automated peer loop state from Core into the door controller.
+    fn sync_peer_loop_state(
+        &mut self,
+        _automated_actors: std::collections::BTreeSet<ActorId>,
+        _consecutive_by_place: std::collections::BTreeMap<PlaceId, u32>,
+    ) {
+    }
+
+    /// Sets the proactive/promise wake hints derived from the current turn's root cause.
+    fn set_wake_hint(&mut self, _hint: monoharness_valve::WakeDispatchHint) {}
+
+    /// Drains proactive notifications held for quiet hours or the daily cap so the host
+    /// persists them in Core's commitment book.
+    fn take_pending_digest_holds(&mut self) -> Vec<monoharness_valve::HeldDigestSchedule> {
+        Vec::new()
+    }
+
     /// Reconstructs persisted approval and digest state from append-only events on startup.
     fn replay_from_store_events(&mut self, _events: &[EventRecord]) {}
 
@@ -434,6 +451,11 @@ impl DoorController for ValveDoorController {
             snap.recipient_timezones.remove(&gone);
         }
         let tz = config.soul.timezone.trim();
+        snap.assistant_timezone = if tz.is_empty() {
+            "UTC".to_owned()
+        } else {
+            tz.to_owned()
+        };
         for person in config.persons {
             snap.known_actors.insert(person.actor_id.clone());
             self.config_persons.insert(person.actor_id.clone());
@@ -474,6 +496,24 @@ impl DoorController for ValveDoorController {
 
     fn sync_state_epoch(&mut self, state_epoch: u64) {
         self.valve.snapshot_mut().state_epoch = state_epoch;
+    }
+
+    fn sync_peer_loop_state(
+        &mut self,
+        automated_actors: std::collections::BTreeSet<ActorId>,
+        consecutive_by_place: std::collections::BTreeMap<PlaceId, u32>,
+    ) {
+        self.valve
+            .snapshot_mut()
+            .sync_peer_loop_state(automated_actors, consecutive_by_place);
+    }
+
+    fn set_wake_hint(&mut self, hint: monoharness_valve::WakeDispatchHint) {
+        self.valve.snapshot_mut().current_wake_hint = hint;
+    }
+
+    fn take_pending_digest_holds(&mut self) -> Vec<monoharness_valve::HeldDigestSchedule> {
+        self.valve.take_pending_digest_holds()
     }
 
     fn replay_from_store_events(&mut self, events: &[EventRecord]) {

@@ -9,7 +9,7 @@ use crate::state::{ActorFactsEntry, CoreState};
 
 const SNAPSHOT_MAGIC: &[u8; 4] = b"MGSN";
 /// Current `MGSN` snapshot wire format version (MessagePack body; no legacy compat).
-pub const SNAPSHOT_VERSION: u16 = 18;
+pub const SNAPSHOT_VERSION: u16 = 19;
 const SNAPSHOT_HEADER_LEN: usize = 4 + 2 + 32;
 
 /// Encodes `state` as `[4-byte magic b"MGSN"][u16 LE version][32-byte blake3][rmp_serde(CoreState)]`.
@@ -134,11 +134,17 @@ mod tests {
         state.epoch = 3;
         state.next_action_seq = 9;
         state.last_timestamp_ms = Some(Time::from_millis(123_456));
-        state.working_memory.active_goal = Some("Ship postcard codecs".to_owned());
-        state.working_memory.plan_steps.push(PlanStep {
-            step: "Verify roundtrip".to_owned(),
-            status: PlanStepStatus::InProgress,
-        });
+        let wm = crate::working_memory::WorkingMemoryState {
+            active_goal: Some("Ship postcard codecs".to_owned()),
+            plan_steps: vec![PlanStep {
+                step: "Verify roundtrip".to_owned(),
+                status: PlanStepStatus::InProgress,
+            }],
+            ..Default::default()
+        };
+        state
+            .working_memory
+            .insert(PlaceId::new("cli:terminal"), wm);
 
         let aud = Audience::new([ActorId::new("owner"), ActorId::new("soul")]);
         state.skill_book.record_sim_attempt(RecordSimAttemptParams {

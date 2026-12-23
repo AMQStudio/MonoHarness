@@ -761,12 +761,14 @@ pub fn render_context_plan_for_purpose(
     }
 
     // Procedures (with defensive schema-hash validation)
-    slots_in_order.push(ContextSlotKind::Procedures);
     let (proc_text, extra_stale) = render_procedures(sections, extras);
-    if !dynamic_context.is_empty() {
-        dynamic_context.push('\n');
+    if !sections.procedures.is_empty() {
+        slots_in_order.push(ContextSlotKind::Procedures);
+        if !dynamic_context.is_empty() {
+            dynamic_context.push('\n');
+        }
+        dynamic_context.push_str(&proc_text);
     }
-    dynamic_context.push_str(&proc_text);
 
     // Retrieved SIM skill lessons (proven fixes and negative carry-over warnings)
     if !sections.sim_lessons.is_empty() {
@@ -784,10 +786,12 @@ pub fn render_context_plan_for_purpose(
     dynamic_context.push('\n');
     dynamic_context.push_str(&render_source_cards(&sections.source_cards));
 
-    // Commitments
-    slots_in_order.push(ContextSlotKind::Commitments);
-    dynamic_context.push('\n');
-    dynamic_context.push_str(&render_commitments(&sections.commitments));
+    // Commitments (omitted when empty)
+    if !sections.commitments.is_empty() {
+        slots_in_order.push(ContextSlotKind::Commitments);
+        dynamic_context.push('\n');
+        dynamic_context.push_str(&render_commitments(&sections.commitments));
+    }
 
     // Structured Working Memory (pinned ahead of the rolling trigger, immune to tail eviction)
     if let Some(wm) = sections.working_memory.as_ref().filter(|w| !w.is_empty()) {
@@ -832,10 +836,12 @@ pub fn render_context_plan_for_purpose(
     dynamic_context.push('\n');
     dynamic_context.push_str(&render_trigger(sections, extras));
 
-    // Recalled items not already present in the transcript.
-    slots_in_order.push(ContextSlotKind::Recalled);
-    dynamic_context.push('\n');
-    dynamic_context.push_str(&render_recalled(sections, extras));
+    // Recalled items not already present in the transcript (omitted when empty).
+    if let Some(recalled_block) = render_recalled_opt(sections, extras) {
+        slots_in_order.push(ContextSlotKind::Recalled);
+        dynamic_context.push('\n');
+        dynamic_context.push_str(&recalled_block);
+    }
 
     let mut full_prompt = String::with_capacity(
         static_prefix.len()
@@ -1217,11 +1223,9 @@ fn render_self_card(card: &CoreSelfCard) -> String {
         "pillar_2_calibration: samples={} brier={:.4}",
         card.calibration_samples, card.calibration_brier
     );
-    let _ = writeln!(
-        out,
-        "pillar_3_budget: headroom_ratio={:.4}",
-        card.budget_headroom_ratio
-    );
+    if let Some(headroom) = card.budget_headroom_ratio {
+        let _ = writeln!(out, "pillar_3_budget: headroom_ratio={headroom:.4}");
+    }
     let _ = writeln!(
         out,
         "pillar_4_principles: alpha={:.3} beta={:.3} contradiction_flags={}",
@@ -1611,9 +1615,7 @@ fn render_transcript_messages(
     out
 }
 
-fn render_recalled(sections: &ContextSections, extras: &RenderExtras) -> String {
-    let mut out = String::new();
-    out.push_str("[RECALLED]\n");
+fn render_recalled_opt(sections: &ContextSections, extras: &RenderExtras) -> Option<String> {
     let already_shown_ids: BTreeSet<EventId> = sections
         .transcript
         .iter()
@@ -1627,23 +1629,23 @@ fn render_recalled(sections: &ContextSections, extras: &RenderExtras) -> String 
                 .is_none_or(|eid| !already_shown_ids.contains(&eid))
         })
         .collect();
+    if ordered.is_empty() {
+        return None;
+    }
     ordered.sort_by_key(|seg| {
         (
             seg.timestamp_ms.map_or(u64::MAX, Time::as_millis),
             seg.event_id.map_or(u64::MAX, EventId::as_u64),
         )
     });
-    if ordered.is_empty() {
-        out.push_str("- none\n");
-    } else {
-        for seg in ordered {
-            let credence = resolve_recalled_credence(seg, &sections.source_cards, extras);
-            out.push_str(&render_segment(seg, extras, credence));
-            out.push('\n');
-        }
+    let mut out = String::from("[RECALLED]\n");
+    for seg in ordered {
+        let credence = resolve_recalled_credence(seg, &sections.source_cards, extras);
+        out.push_str(&render_segment(seg, extras, credence));
+        out.push('\n');
     }
     out.push_str("[/RECALLED]");
-    out
+    Some(out)
 }
 
 fn resolve_recalled_credence(
@@ -1865,14 +1867,6 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
                 rt_parts.push(format!("lang={clean}"));
             }
         }
-        if rt.caller_is_owner
-            && let Some(tz) = &rt.soul_timezone
-        {
-            let clean = sanitize_single_line(tz);
-            if !clean.is_empty() {
-                rt_parts.push(format!("tz={clean}"));
-            }
-        }
         if let Some(role) = &rt.caller_role {
             let clean = sanitize_single_line(role);
             if !clean.is_empty() {
@@ -1979,21 +1973,6 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
                     "available_catalog_plugins: [{}]",
                     catalog_items.join(", ")
                 ));
-            }
-            if let Some(tz) = rt
-                .soul_timezone
-                .as_deref()
-                .or(extras.timezone.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                && let Some(local) = format_local_datetime(sections.now_ms, tz)
-            {
-                lines.push(format!("local_time: {local} ({tz})"));
-                if let Some((local_iso, offset)) = format_local_iso8601(sections.now_ms, tz) {
-                    lines.push(format!(
-                        "local_iso: {local_iso} (timezone={tz}, offset={offset})"
-                    ));
-                }
             }
             lines.push(
                 "subscription_policy: strictly_read_only(direct_user_to_Account_Usage_in_App_Mono)"
@@ -2131,31 +2110,20 @@ fn render_temporal(sections: &ContextSections, extras: &RenderExtras) -> String 
     if let Some(tz) = tz_clean
         && let Some(local) = format_local_datetime(sections.now_ms, tz)
     {
-        if let Some((local_iso, offset)) = format_local_iso8601(sections.now_ms, tz) {
+        let tz_s = sanitize_single_line(tz);
+        if let Some((_local_iso, offset)) = format_local_iso8601(sections.now_ms, tz) {
             let _ = writeln!(
                 out,
-                "local_timezone: {} (UTC{offset})",
-                sanitize_single_line(tz)
-            );
-            let _ = writeln!(out, "local_iso_now: {local_iso}");
-            let _ = writeln!(out, "local_now: {local}");
-            let _ = writeln!(
-                out,
-                "schedule_time_rule: Active user timezone is {} (UTC{offset}). Convert local wall-clock times (e.g. WIB) using offset {offset} or exact UTC — NEVER append 'Z' to a local wall-clock time; set timezone=\"{}\" in system.schedule_manage.",
-                sanitize_single_line(tz),
-                sanitize_single_line(tz)
+                "local: {local} — never append 'Z' to local times (use {offset}); set timezone=\"{tz_s}\" in system.schedule_manage."
             );
         } else {
-            let _ = writeln!(out, "local_now: {local}");
+            let _ = writeln!(out, "local: {local}");
         }
     }
-    match &sections.knowledge_cutoff {
-        Some(cutoff) if !cutoff.trim().is_empty() => {
-            let _ = writeln!(out, "knowledge_cutoff: {}", sanitize_single_line(cutoff));
-        }
-        _ => {
-            out.push_str("knowledge_cutoff: none\n");
-        }
+    if let Some(cutoff) = &sections.knowledge_cutoff
+        && !cutoff.trim().is_empty()
+    {
+        let _ = writeln!(out, "knowledge_cutoff: {}", sanitize_single_line(cutoff));
     }
     if sections.anchor_check_due {
         out.push_str("anchor_check_due: true\n");
@@ -2366,7 +2334,7 @@ mod tests {
         assert!(
             rendered
                 .dynamic_context
-                .contains("local_timezone: Asia/Jakarta"),
+                .contains("timezone=\"Asia/Jakarta\""),
             "dynamic context must include soul timezone: {}",
             rendered.dynamic_context
         );

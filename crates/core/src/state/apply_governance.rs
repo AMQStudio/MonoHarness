@@ -81,6 +81,14 @@ impl CoreState {
             self.logged_declass_tokens
                 .retain(|tok| !tok.payload.scope.is_empty());
 
+            self.expectation_book.expectations.retain(|_, exp| {
+                !target_event_ids.contains(&exp.origin_event_id)
+                    && !target_event_ids.contains(&exp.target_event_id)
+                    && !exp.about_ids.iter().any(|id| target_event_ids.contains(id))
+                    && !target_actor_ids
+                        .iter()
+                        .any(|a| exp.audience.contains(a) || exp.people.contains(a))
+            });
             for actor in target_actor_ids {
                 self.actor_facts.remove(actor);
                 self.actor_exchanges.remove(actor);
@@ -148,16 +156,12 @@ impl CoreState {
                 .recompute_centroids_from_entries(&self.memory_entries);
             self.belief_book
                 .recompute_after_forget(target_event_ids, target_actor_ids);
-            if target_actor_ids
-                .iter()
-                .any(|a| self.working_memory.audience.contains(a))
-                || self
-                    .working_memory
-                    .last_event_id
-                    .is_some_and(|eid| target_event_ids.contains(&eid))
-            {
-                self.working_memory = WorkingMemoryState::default();
-            }
+            self.working_memory.retain(|_, wm| {
+                !target_actor_ids.iter().any(|a| wm.audience.contains(a))
+                    && !wm
+                        .last_event_id
+                        .is_some_and(|eid| target_event_ids.contains(&eid))
+            });
             self.unconsolidated_count = self.episode_book.unconsolidated_events.len();
             if let Some(run) = &mut self.pending_sleep_run {
                 run.covered_event_ids

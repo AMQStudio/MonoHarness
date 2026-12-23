@@ -38,11 +38,10 @@ pub use policy::{
     PolicyError, PolicyRule,
 };
 pub use quiet_hours::{
-    DIGEST_HOURS_LOCAL, DigestBatch, DigestItem, DigestLogRecord, DigestQueue,
-    EMERGENCY_URGENCY_CUTOFF, IMMEDIATE_URGENCY_CUTOFF, LocalDateKey, LocalTimeView,
-    PROACTIVE_DAILY_CAP, ProactiveCapTracker, ProactiveEvaluation, QUIET_END_HOUR,
-    QUIET_START_HOUR, QuietHoursError, evaluate_proactive_notification,
-    evaluate_recipient_local_time, is_hour_in_quiet_window, next_digest_slot_ms,
+    DIGEST_HOURS_LOCAL, HeldDigestSchedule, LocalDateKey, LocalTimeView, PROACTIVE_DAILY_CAP,
+    ProactiveCapTracker, ProactiveEvaluation, QUIET_END_HOUR, QUIET_START_HOUR, QuietHoursError,
+    evaluate_proactive_notification, evaluate_recipient_local_time, is_hour_in_quiet_window,
+    next_digest_slot_ms,
 };
 pub use rbac::{
     ApprovalMode, PERMISSION_AGENT_CONVERSE, PlaceAccessRule, RbacConfig, RbacDecision,

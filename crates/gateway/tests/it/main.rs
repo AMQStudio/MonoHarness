@@ -18,6 +18,7 @@ mod parallel_tools_tests;
 mod plugins_and_commands_tests;
 mod prequeue_tool_rag_tests;
 mod preview_tests;
+mod proactive_delivery_tests;
 mod receipt_tests;
 mod registry_admin_tests;
 mod restart_tests;

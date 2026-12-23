@@ -606,7 +606,7 @@ fn registry_provider_resolves_key_and_endpoint_from_secrets_and_the_registry() {
     let exec_check = GatewayModelExecutor::with_routes(
         routes,
         &cfg,
-        DailyBudgetTracker::new(Time::from_millis(1), 1_000),
+        DailyBudgetTracker::new(Time::from_millis(1), Some(1_000)),
         DiagnosticSink::new(&secrets),
         CueRecorder::new(),
         Arc::new(SystemClock::new()),
@@ -657,7 +657,7 @@ fn purpose_alias_routes_classify_to_its_alias_and_reason_to_the_main_alias() {
     let exec = GatewayModelExecutor::with_routes(
         routes,
         &cfg,
-        DailyBudgetTracker::new(Time::from_millis(1), 1_000),
+        DailyBudgetTracker::new(Time::from_millis(1), Some(1_000)),
         DiagnosticSink::new(&ProviderSecrets::default()),
         CueRecorder::new(),
         Arc::new(SystemClock::new()),

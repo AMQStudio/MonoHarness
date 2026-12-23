@@ -66,15 +66,8 @@ pub fn compile_attested_roles(
             && snapshot.t_now.saturating_sub_ms(p.attested_at) <= room_ttl_ms
     });
 
-    let physically_present = snapshot.physical_presences.iter().any(|p| {
-        &p.actor == actor
-            && place.is_none_or(|req_place| &p.place == req_place)
-            && p.attested_at <= snapshot.t_now
-            && snapshot.t_now.saturating_sub_ms(p.attested_at) <= physical_ttl_ms
-            && p.distance_m.is_finite()
-            && p.distance_m >= 0.0
-            && p.distance_m <= max_radius
-    });
+    let physically_present = false;
+    let _ = (physical_ttl_ms, max_radius);
 
     AttestedRoles {
         is_owner,

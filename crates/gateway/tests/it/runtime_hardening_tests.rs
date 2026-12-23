@@ -768,7 +768,7 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
 
     let mut cfg = mock_config("budget-mock");
 
-    cfg.model.daily_token_budget = 1_000;
+    cfg.model.daily_token_budget = Some(1_000);
 
     let invalid_act = json!({
         "protocol_version": { "major": 1, "minor": 0 },
@@ -869,7 +869,7 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(handle.budget().snapshot(clock.now()), (40, 1_000));
+        assert_eq!(handle.budget().snapshot(clock.now()), (40, Some(1_000)));
 
         // Simulate out-of-band TUI titler Classify call via metered_classify_route().
         let (titler_provider, titler_model) = handle.metered_classify_route();
@@ -881,7 +881,7 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
             "title this",
         );
         titler_provider.invoke(&req).expect("classify call");
-        assert_eq!(handle.budget().snapshot(clock.now()), (70, 1_000));
+        assert_eq!(handle.budget().snapshot(clock.now()), (70, Some(1_000)));
 
         rt.shutdown().await;
     }
@@ -908,7 +908,7 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
         .expect("start boot 2");
 
         let handle2 = rt2.handle();
-        assert_eq!(handle2.budget().snapshot(clock2.now()), (70, 1_000));
+        assert_eq!(handle2.budget().snapshot(clock2.now()), (70, Some(1_000)));
         let rows = handle2.budget().usage_snapshot(clock2.now());
         assert_eq!(
             rows.iter().find(|r| r.purpose == "reason").map(|r| (
@@ -944,7 +944,7 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(handle2.budget().snapshot(clock2.now()), (90, 1_000));
+        assert_eq!(handle2.budget().snapshot(clock2.now()), (90, Some(1_000)));
         rt2.shutdown().await;
     }
 
@@ -964,7 +964,10 @@ async fn daily_budget_persists_across_restart_including_repair_attempt_and_class
     )
     .await
     .expect("start boot 3");
-    assert_eq!(rt3.handle().budget().snapshot(clock3.now()), (0, 1_000));
+    assert_eq!(
+        rt3.handle().budget().snapshot(clock3.now()),
+        (0, Some(1_000))
+    );
     rt3.shutdown().await;
 }
 

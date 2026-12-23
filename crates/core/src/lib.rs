@@ -119,7 +119,7 @@ pub use state::{
     ARTIFACT_READ_MAX_BYTES, ActorFactsEntry, CoreState, InFlightAction,
     MAX_RECEIPT_ARTIFACT_BYTES, MAX_RECEIPT_ARTIFACTS, MAX_RECENT_TOOL_FINGERPRINTS,
     PendingApprovalEntry, RECEIPT_SPILLOVER_THRESHOLD_BYTES, ReceiptArtifact, ToolCallFingerprint,
-    ToolErrorStreak, WakeSnapshotRecord,
+    ToolErrorStreak, TurnCause, WakeSnapshotRecord,
 };
 pub use turn::{
     TurnExitReason, build_fallback_task_report, core_tool_flags, door_refusal_detail,
@@ -716,6 +716,95 @@ impl<S: Store> Core<S> {
             self.state.apply_event(&stored);
         }
         Ok(Some(id))
+    }
+
+    /// Persists a proactive message held for quiet hours or the daily cap inside Core's
+    /// commitment book so restart recovery and the normal timer deliver it once at
+    /// `scheduled_at_ms`, and `HardForget` of any source event removes it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_held_digest(
+        &mut self,
+        action_id: ActionId,
+        place: PlaceId,
+        audience: Audience,
+        capability_id: CapabilityId,
+        payload: OpaquePayload,
+        scheduled_at_ms: Time,
+        reason: &str,
+        caused_by: Vec<EventId>,
+        now: Time,
+    ) -> Result<EventId, CoreError> {
+        let origin_event_id = caused_by.first().copied().unwrap_or(EventId::new(0));
+        let exp_id = EventId::new(self.state.last_seq.as_u64().saturating_add(1).max(1));
+        let expiry_ms =
+            Time::from_millis(scheduled_at_ms.as_millis().saturating_add(7 * 86_400_000));
+        let people: Vec<ActorId> = audience
+            .members
+            .iter()
+            .filter(|a| *a != &self.state.soul_actor_id)
+            .cloned()
+            .collect();
+        let rec = EventRecord::new_root(
+            EventKind::ExpectationOpened,
+            now,
+            self.state.soul_actor_id.clone(),
+            place.clone(),
+            audience,
+            OriginActor::new(self.state.soul_actor_id.clone()),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            payload,
+            Vec::new(),
+            Some(EventDetail::ExpectationRecordOpened {
+                expectation_id: exp_id,
+                origin_event_id,
+                target_event_id: origin_event_id,
+                kind: monoharness_protocol::ExpectKind::Promise,
+                places: vec![place],
+                people,
+                domain: None,
+                condition: format!("{}{reason}", expectations::DIGEST_CONDITION_PREFIX),
+                condition_embeddings: Vec::new(),
+                due_ms: scheduled_at_ms,
+                expiry_ms,
+                recurrence: None,
+                promise_meta: None,
+                urgency_weight: 0.0,
+                action_id: Some(action_id),
+                capability_id: Some(capability_id),
+                channel: None,
+                lat_min_ms: 0,
+                lat_max_ms: 0,
+                delta_pred: None,
+                sigma_channel: None,
+                correlation_id: None,
+                declared_sensor: false,
+                act_embeddings: Vec::new(),
+                expected_reply_embeddings: Vec::new(),
+                is_judged_silence: false,
+                silence_propensity: None,
+                silence_sender: None,
+                stakes: 0.0,
+                medium: None,
+                about_ids: caused_by,
+                accept_done_receipt: false,
+                expected_latency_ms: 0,
+            }),
+        );
+        let id = self.store.append(rec)?;
+        if let Some(stored) = self.store.get(id)? {
+            self.state.apply_event(&stored);
+        }
+        Ok(id)
+    }
+
+    /// Returns the recorded [`TurnCause`] and place of the turn that issued `request_id`.
+    #[must_use]
+    pub fn turn_cause_and_place_for_request(
+        &self,
+        request_id: EventId,
+    ) -> Option<(TurnCause, PlaceId)> {
+        turn::logical::turn_cause_and_place_for_request(self, request_id)
     }
 
     /// Brings a plan up to date that the shell held back: messages that joined its turn since
