@@ -7,9 +7,21 @@
 - A tool call is recorded in the conversation that made it, not at the place of the plugin that runs it. The model saw
   results without the calls that led to them, and repeated calls it had already made. Existing logs are not rewritten.
 
+### A messenger for assistants
+
+- Each assistant is a contact with one conversation that goes on; there is no "new chat". Channels are groups of
+  assistants. Conversations from before are under "Other chats".
+- The side panel has Tasks, Files and Profile of the open conversation. Model, thinking, approvals, plugins and use
+  belong to an assistant and are in its Profile; the message field has none of them.
+- An assistant has an icon and a colour, or a photo. Its colour is on its picture and on what is said to it.
+- The message field takes attachments, emoji (`:name`), `@` for assistants and plugins, and `/` for commands.
+- Search also finds messages and opens the chat at the message found.
+- What was finished while nobody was here is said once, above the list.
+- A plugin can be used by some assistants only, each with values of its own.
+- **Breaking:** the web client reads `GET /api/conversations` instead of the list of sessions of each assistant.
+
 ### Always in reach
 
-- The sidebar has one section for each assistant, with its own chats and New chat; a section can be closed.
 - Scheduled and the panels of plugins are always in the sidebar, and the side panel button always in the header. The
   views of a plugin that runs from any folder are found beside its program.
 - Browser notifications for scheduled messages are on by default, are offered once something is scheduled, and are not

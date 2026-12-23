@@ -1,8 +1,9 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useStore } from "../../store";
+import { FILES_TAB, useStore } from "../../store";
 import { mockApi } from "../../test-utils/mockApi";
 import { chat, chatStoreState, renderWithStore } from "../../test-utils/render";
+import { SidePanel } from "../SidePanel";
 import { Files } from "./Files";
 import { Profile } from "./Profile";
 import { Tasks } from "./Tasks";
@@ -101,4 +102,17 @@ it("files: the newest version once, made here and sent apart; a press opens it",
   expect(screen.getAllByRole("button").map((x) => x.textContent)).toEqual(["plan.pdf", "brief.txt"]);
   fireEvent.click(screen.getByRole("button", { name: "plan.pdf" }));
   expect(useStore.getState().pluginPreview).toMatchObject({ name: "plan.pdf", streamUrl: expect.stringContaining(encodeURIComponent("att:two")) });
+});
+
+it("a plugin's view of files is found under File, not as one more tab", async () => {
+  const none = { sidebar_views: [], message_parts: [], composer_actions: [], status_bar: [], settings_sections: [], commands: [] };
+  const view = (id: string, title: string, more = {}) => ({ id, title, plugin_id: "work", plugin_name: "Work", entry: `${id}.html`, ...more });
+  renderWithStore(<SidePanel />, { ...base, activePlace: "web:soul", panel: FILES_TAB, pluginPreview: null, contributions: { ...none, chat_panels: [view("made", "Artifacts"), view("folder", "Working folder", { under: "files" })] } });
+  const tabs = () => screen.getAllByRole("tab").map((x) => [x.textContent, x.getAttribute("aria-selected")]);
+  expect(tabs()).toEqual([["Tasks", "false"], ["Files", "true"], ["Profile", "false"], ["Artifacts", "false"]]);
+  fireEvent.click(screen.getByRole("button", { name: "Working folder" }));
+  expect(useStore.getState().panel).toBe("work:folder");
+  expect(tabs()[1]).toEqual(["Files", "true"]);
+  fireEvent.click(screen.getByRole("tab", { name: "Files" }));
+  expect(await screen.findByRole("button", { name: "Working folder" })).toBeInTheDocument();
 });

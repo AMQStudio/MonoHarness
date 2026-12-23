@@ -7,7 +7,6 @@ import { ChangesPanel, useOpenChanges } from "./DisplayItems";
 import { Files } from "./panel/Files";
 import { Profile } from "./panel/Profile";
 import { Tasks } from "./panel/Tasks";
-import { PluginIcon } from "./PluginIcon";
 import { ResizeHandle } from "./ResizeHandle";
 import { UniversalFilePreview } from "./UniversalFilePreview";
 import { IconButton } from "./ui/button";
@@ -94,23 +93,25 @@ export const SidePanel = memo(function SidePanel() {
     </aside>
   );
   if (!open || !panel) return frame(last.current);
-  const views = contributions?.chat_panels ?? [];
-  const listed = view && !views.some((c) => panelKey(c) === panelKey(view)) ? [...views, view] : views;
+  const views = (contributions?.chat_panels ?? []).filter((c) => !(chat && c.under === "files"));
+  const inFiles = Boolean(chat && view?.under === "files");
+  const listed = view && !inFiles && !views.some((c) => panelKey(c) === panelKey(view)) ? [...views, view] : views;
   const tabs = [
     ...(chat ? [{ id: TASKS_TAB, label: t.tasks }, { id: FILES_TAB, label: t.files }, { id: PROFILE_TAB, label: t.profile }] : []),
-    ...listed.map((c) => ({ id: panelKey(c), label: c.title, icon: <PluginIcon id={c.plugin_id} name={c.plugin_name} size={16} /> })),
+    ...listed.map((c) => ({ id: panelKey(c), label: c.title })),
     ...(hasChanges ? [{ id: CHANGES_TAB, label: t.changes, icon: <FileDiff className="size-4 shrink-0" aria-hidden="true" /> }] : []),
     ...(preview ? [{ id: PREVIEW_TAB, label: preview.name ?? t.preview, icon: <FileText className="size-4 shrink-0" aria-hidden="true" /> }] : []),
   ];
+  const current = inFiles ? FILES_TAB : view ? panelKey(view) : panel;
   last.current = (
     <>
       {covers ? null : <ResizeHandle edge="left" label={t.resizePanel} min={320} keep={CHAT_MIN} onResize={(w) => setPaneWidth("panel", w)} className="inset-y-0" />}
       <div className="flex h-[60px] shrink-0 items-center gap-1 px-2.5">
         {phone ? <IconButton label={t.backToChat} onClick={() => openPanel(null)}><ArrowLeft /></IconButton> : null}
-        <Tabs className="flex-1" label={t.sidePanel} value={view ? panelKey(view) : panel} onChange={openPanel} items={tabs} />
+        <Tabs className="flex-1" label={t.sidePanel} value={current} onChange={openPanel} items={tabs} />
         {phone ? null : <IconButton label={t.closePanel} onClick={() => openPanel(null)}><X /></IconButton>}
       </div>
-      <div role="tabpanel" aria-label={tabs.find((x) => x.id === (view ? panelKey(view) : panel))?.label} className="min-h-0 flex-1 overflow-auto">
+      <div role="tabpanel" aria-label={tabs.find((x) => x.id === current)?.label} className="min-h-0 flex-1 overflow-auto">
         {chat && OWN_TABS.includes(panel) ? (
           <div key={`${chat.place} ${panel}`} className="mono-place px-3 pb-6">
             {panel === TASKS_TAB ? <Tasks chat={chat} /> : panel === FILES_TAB ? <Files /> : <Profile chat={chat} />}

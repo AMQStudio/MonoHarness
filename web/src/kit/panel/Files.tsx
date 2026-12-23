@@ -1,4 +1,4 @@
-import { FileDiff, FileText } from "lucide-react";
+import { ChevronRight, FileDiff, FileText, Folder } from "lucide-react";
 import { useMemo } from "react";
 import { fileChanges } from "../../lib/display";
 import { mediaFilePath } from "../../lib/utils";
@@ -13,6 +13,10 @@ export function Files() {
   const api = useMonoApi();
   const messages = useStore((s) => s.messages);
   const openChanges = useStore((s) => s.openChanges);
+  const openPanel = useStore((s) => s.openPanel);
+  const contributions = useStore((s) => s.contributions);
+  // A plugin can put a view of its own here, like the folder an assistant works in.
+  const views = contributions?.chat_panels.filter((c) => c.under === "files") ?? [];
   const setPreview = useStore((s) => s.setPluginPreview);
   const { changed, made, sent } = useMemo(() => {
     // The newest version of a file is the one to open.
@@ -24,9 +28,10 @@ export function Files() {
       sent: once(newestFirst.flatMap((m) => (m.attachments ?? []).map((a) => ({ name: a.filename, a })))),
     };
   }, [messages]);
-  if (!changed.length && !made.length && !sent.length) return <p className="px-3 py-2 text-sm text-mutedfg">{t.filesEmpty}</p>;
   return (
     <>
+      {views.length ? <List>{views.map((v) => <Cell key={v.id} icon={<Folder />} title={v.title} onClick={() => openPanel(`${v.plugin_id}:${v.id}`)}><ChevronRight className="size-4 shrink-0 text-mutedfg" aria-hidden="true" /></Cell>)}</List> : null}
+      {!changed.length && !made.length && !sent.length ? <p className="px-3 py-2 text-sm text-mutedfg">{t.filesEmpty}</p> : null}
       {made.length ? <List title={t.filesMade}>{made.map(({ name, item }) => <Cell key={name} icon={<FileText />} title={name} onClick={() => setPreview({ name, mime: item.mime_type, streamUrl: item.handle ? api.attachmentUrl(item.handle) : item.url, text: item.content })} />)}</List> : null}
       {changed.length ? <List title={t.changes}>{changed.map((f) => <Cell key={f.name} icon={<FileDiff />} title={f.name.split("/").pop()} hint={f.name.includes("/") ? f.name : undefined} onClick={() => openChanges({ messageId: f.messageId, path: f.name })} />)}</List> : null}
       {sent.length ? <List title={t.filesSent}>{sent.map(({ name, a }) => <Cell key={a.handle} icon={<FileText />} title={name} onClick={() => setPreview({ name, mime: a.mime_type, streamUrl: api.attachmentUrl(a.handle) })} />)}</List> : null}

@@ -443,6 +443,8 @@ export interface PluginContribution {
   plugin_name?: string;
   title: string;
   entry?: string;
+  /** Shown inside a tab the panel already has, instead of a tab of its own. */
+  under?: "files";
   icon?: string;
 }
 
