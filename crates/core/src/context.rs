@@ -755,12 +755,17 @@ pub const NOTE_TRANSCRIPT_TRUNCATED: &str = "transcript_truncated: older turns w
 /// Returns the transcript byte budget for a wake given optional model `context_window`
 /// (in tokens) and `config_max_bytes`.
 ///
-/// With a known window this uses the full window (`window * 4` bytes) so the 80% summary
-/// trigger always runs before the emergency cut.
+/// Compaction order:
+/// 1. Gateway proactive summary at 80% of `context_window` (measured on real provider
+///    `prompt_tokens`) runs first.
+/// 2. Gateway reactive summary on provider length rejection (`400`/`413`) runs second.
+/// 3. This Core byte budget (`window * 6` bytes when `context_window` is known, safely above
+///    `window * 4` even for dense code/JSON plus per-event overhead) is the last resort for a
+///    prompt that cannot even be assembled or sent.
 #[must_use]
 pub fn transcript_budget_bytes(context_window: Option<u64>, config_max_bytes: usize) -> usize {
     let from_window = context_window.filter(|&w| w > 0).map(|w| {
-        let bytes = u128::from(w) * 4;
+        let bytes = u128::from(w) * 6;
         usize::try_from(bytes).unwrap_or(usize::MAX)
     });
     match (from_window, config_max_bytes) {
@@ -768,6 +773,126 @@ pub fn transcript_budget_bytes(context_window: Option<u64>, config_max_bytes: us
         (Some(w), cfg) => w.min(cfg),
         (None, usize::MAX) => DEFAULT_TRANSCRIPT_MAX_BYTES,
         (None, cfg) => cfg,
+    }
+}
+
+/// Compaction metadata for one item in a chronological transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactionItem {
+    /// True only for the root event that started a logical turn (never for joined messages).
+    pub is_turn_root: bool,
+    /// True when cutting immediately before this item leaves no tool call open.
+    pub safe_before: bool,
+    /// True when this item is a person message belonging to the running turn (root or joined).
+    pub is_turn_message: bool,
+    /// Estimated token (or byte) cost of this item.
+    pub cost: usize,
+}
+
+/// Index partition produced by [`split_indices_for_compaction`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionSplit {
+    /// Indices to summarise or drop (everything before `recent_start` except `kept`).
+    pub older: Vec<usize>,
+    /// Indices kept verbatim despite lying before `recent_start` (root + joined messages).
+    pub kept: Vec<usize>,
+    /// First index of the verbatim recent tail (`items[recent_start..]`).
+    pub recent_start: usize,
+}
+
+/// Single shared compaction rule used by both Core's last-resort cut and Gateway's summary
+/// compaction: a turn starts only at its root event, and when compacting inside a running turn,
+/// EVERY person message of that turn (the root and all that joined it) stays verbatim in `kept`.
+#[must_use]
+pub fn split_indices_for_compaction(
+    items: &[CompactionItem],
+    keep_recent_cost: usize,
+) -> Option<CompactionSplit> {
+    if items.is_empty() {
+        return None;
+    }
+    let total_cost: usize = items.iter().map(|i| i.cost).sum();
+    let turn_starts: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| (item.safe_before && item.is_turn_root).then_some(i))
+        .collect();
+    let running = turn_starts.last().copied().or_else(|| {
+        items
+            .iter()
+            .position(|item| item.is_turn_message && item.safe_before)
+    })?;
+
+    let split_before = || -> Option<CompactionSplit> {
+        let (&last, earlier) = turn_starts.split_last()?;
+        let cut = earlier
+            .iter()
+            .rev()
+            .copied()
+            .take_while(|&start| {
+                items[start..].iter().map(|i| i.cost).sum::<usize>() <= keep_recent_cost
+            })
+            .last()
+            .unwrap_or(last);
+        if cut == 0 {
+            return None;
+        }
+        let mut kept = Vec::new();
+        let mut older = Vec::new();
+        for (i, item) in items.iter().enumerate().take(cut) {
+            if item.is_turn_message {
+                kept.push(i);
+            } else {
+                older.push(i);
+            }
+        }
+        (!older.is_empty()).then_some(CompactionSplit {
+            older,
+            kept,
+            recent_start: cut,
+        })
+    };
+
+    let split_inside = || -> Option<CompactionSplit> {
+        if total_cost <= keep_recent_cost {
+            return None;
+        }
+        let is_kept_before =
+            |idx: usize, cut: usize| idx < cut && (idx == running || items[idx].is_turn_message);
+        let fits = |cut: usize| {
+            let kept_cost: usize = (0..cut)
+                .filter(|&i| is_kept_before(i, cut))
+                .map(|i| items[i].cost)
+                .sum();
+            let recent_cost: usize = items[cut..].iter().map(|i| i.cost).sum();
+            kept_cost.saturating_add(recent_cost) <= keep_recent_cost
+        };
+        // Only split inside the running turn when at least one finished step sits between
+        // `running` and `cut`; otherwise `split_before` keeps the running turn whole.
+        let search_from = running.saturating_add(2).min(items.len());
+        let cuts = || (search_from..items.len()).filter(|&i| items[i].safe_before);
+        let cut = cuts().find(|&i| fits(i)).or_else(|| cuts().next_back())?;
+        let mut kept = Vec::new();
+        let mut older = Vec::new();
+        for i in 0..cut {
+            if is_kept_before(i, cut) {
+                kept.push(i);
+            } else {
+                older.push(i);
+            }
+        }
+        (!older.is_empty()).then_some(CompactionSplit {
+            older,
+            kept,
+            recent_start: cut,
+        })
+    };
+
+    let running_cost: usize = items[running..].iter().map(|i| i.cost).sum();
+    if running_cost > keep_recent_cost && running_cost.saturating_mul(2) > total_cost {
+        split_inside().or_else(split_before)
+    } else {
+        split_before().or_else(split_inside)
     }
 }
 
@@ -864,6 +989,12 @@ pub struct ContextSections {
     /// Short runtime notes placed in the "now" block (truncation notice, progress note, etc.).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// Root event ids of logical turns present in `transcript` (only these start a turn).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub turn_root_ids: std::collections::BTreeSet<EventId>,
+    /// Person message event ids belonging to the running turn (root + all that joined it).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub running_turn_message_ids: std::collections::BTreeSet<EventId>,
     pub now_ms: Time,
     pub knowledge_cutoff: Option<String>,
     pub anchor_check_due: bool,

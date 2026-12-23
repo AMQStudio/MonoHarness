@@ -2307,7 +2307,15 @@ impl GatewayModelExecutor {
                             let trimmed = s.raw_text.trim();
                             (!trimmed.is_empty()).then(|| trimmed.to_owned())
                         }
-                        Err(_) => None,
+                        Err(f) => {
+                            summary_meter.diagnostics.log(
+                                sum_now,
+                                LogLevel::Warn,
+                                "gateway.compaction",
+                                &format!("summary call failed: {}", f.detail),
+                            );
+                            None
+                        }
                     }
                 };
                 let mut compaction_record: Option<PendingCompaction> = None;
@@ -2321,8 +2329,9 @@ impl GatewayModelExecutor {
                     && compaction::needs_proactive_compaction(Some(last_tok), route.context_window)
                     && let Some(comp) = compaction::compact_request(
                         &req,
-                        compaction::DEFAULT_KEEP_RECENT_TOKENS,
+                        compaction::keep_recent_tokens_for_window(route.context_window),
                         route.context_window,
+                        false,
                         &mut summarize,
                     ) {
                     compaction_record = Some(PendingCompaction {
@@ -2354,8 +2363,9 @@ impl GatewayModelExecutor {
                     && compaction::is_length_rejection(failure)
                     && let Some(comp) = compaction::compact_request(
                         &active_req,
-                        compaction::DEFAULT_KEEP_RECENT_TOKENS,
+                        compaction::keep_recent_tokens_for_window(route.context_window),
                         route.context_window,
+                        true,
                         &mut summarize,
                     )
                     && (comp.request.messages.len() < active_req.messages.len()

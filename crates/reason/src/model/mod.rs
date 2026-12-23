@@ -82,8 +82,10 @@ pub enum MessagePart {
 pub struct TranscriptMessageMeta {
     /// Event ids represented by this message (for compaction lineage and audience intersection).
     pub event_ids: Vec<EventId>,
-    /// True when this message starts a user turn (compaction cuts only at safe turn starts).
+    /// True only for the root event that started a logical turn (never for joined messages).
     pub is_turn_start: bool,
+    /// True when this message belongs to the running turn's kept person messages (root + joined).
+    pub is_turn_message: bool,
     /// True when this message is a non-communicative tool call record.
     pub is_tool_call: bool,
     /// True when this message is a tool result record.
@@ -1322,6 +1324,16 @@ pub(crate) fn decode_model_response(
     }
 
     let output = match request.purpose {
+        // Schema-free consolidation callers (transcript compaction summary) ask for plain text
+        // via `ResponseSchemaMode::None`; surface the raw reply without parsing ThoughtActs.
+        ModelPurpose::Consolidate if request.response_schema == ResponseSchemaMode::None => {
+            ModelOutput::ThoughtActs(ParsedModelActs {
+                protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+                acts: Vec::new(),
+                rubrics: Vec::new(),
+                fallback_plain_text: false,
+            })
+        }
         ModelPurpose::Reason | ModelPurpose::Consolidate => {
             match parse_thought_output_with_options(&parse_source, request.parse_options) {
                 Ok(parsed) => ModelOutput::ThoughtActs(parsed),

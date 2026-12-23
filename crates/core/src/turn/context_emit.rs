@@ -316,15 +316,16 @@ fn assemble_full_context_plan<S: Store>(
     exclude_transcript.insert(trigger.id);
     exclude_transcript.insert(trigger_event_id);
     exclude_transcript.extend(earlier_triggers.iter().map(|event| event.id));
-    let (transcript, mut known_audiences, mut notes) = collect_transcript(
-        core,
-        place,
-        &scope,
-        &exclude_transcript,
-        extra_items,
-        &soul_id,
-        now,
-    )?;
+    let (transcript, mut known_audiences, mut notes, turn_root_ids, running_turn_message_ids) =
+        collect_transcript(
+            core,
+            place,
+            &scope,
+            &exclude_transcript,
+            extra_items,
+            &soul_id,
+            now,
+        )?;
     known_audiences
         .entry(trigger.id)
         .or_insert_with(|| trigger.audience.clone());
@@ -398,6 +399,8 @@ fn assemble_full_context_plan<S: Store>(
         working_set_cues: receipt_cues,
         recalled,
         notes,
+        turn_root_ids,
+        running_turn_message_ids,
         now_ms: now,
         knowledge_cutoff: core.state().knowledge_cutoff.clone(),
         anchor_check_due,
@@ -1784,6 +1787,8 @@ type CollectedTranscript = (
     Vec<ContextSegment>,
     BTreeMap<EventId, Audience>,
     Vec<String>,
+    BTreeSet<EventId>,
+    BTreeSet<EventId>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -1836,7 +1841,10 @@ fn collect_transcript<S: Store>(
         }
         let replace = best_summary
             .as_ref()
-            .is_none_or(|(prev_through, _, _, _)| entry.through_seq > *prev_through);
+            .is_none_or(|(prev_through, prev_truncated, _, _)| {
+                entry.through_seq > *prev_through
+                    || (*prev_truncated && !entry.truncated && entry.through_seq == *prev_through)
+            });
         if replace {
             best_summary = Some((
                 entry.through_seq,
@@ -1972,72 +1980,66 @@ fn collect_transcript<S: Store>(
         kept_records = by_seq.into_values().collect();
     }
 
-    // 4. When there is no summary and the transcript exceeds the byte budget, pick ONE safe
-    //    cut (never separating a tool call from its result and never dropping the running turn's
-    //    request) and persist a cut-only `context.compacted` marker.
+    // Collect turn roots for this place and all person messages belonging to the running turn
+    // (the root event plus every message that joined it).
+    let turn_root_ids: BTreeSet<EventId> = core
+        .state()
+        .turns
+        .values()
+        .filter(|t| &t.place == place)
+        .map(|t| t.root)
+        .filter(|root| ordered.iter().chain(&kept_records).any(|r| r.id == *root))
+        .collect();
+    let mut running_turn_message_ids: BTreeSet<EventId> = BTreeSet::new();
+    if let Some(entry) = core
+        .state()
+        .turns
+        .values()
+        .filter(|t| &t.place == place && t.open)
+        .max_by_key(|t| t.started)
+    {
+        running_turn_message_ids.insert(entry.root);
+        for &mid in entry
+            .progress
+            .messages
+            .iter()
+            .chain(entry.progress.pending_input.iter())
+        {
+            if let Ok(Some(rec)) = core.store().get(mid)
+                && rec.kind == EventKind::Percept
+            {
+                running_turn_message_ids.insert(mid);
+            }
+        }
+    }
+
+    // 4. Last-resort cut when there is no summary and the transcript exceeds Core's byte budget.
+    //    Uses the exact same `split_indices_for_compaction` rule as Gateway's summary compaction:
+    //    only a turn's root starts a turn, and every message of the running turn stays verbatim.
     if best_summary.is_none() && total_bytes > budget_bytes && ordered.len() > 1 {
         let safe = safe_cut_positions(core.state(), &ordered);
-        let safe_turn_starts: Vec<usize> = ordered
+        let items: Vec<crate::context::CompactionItem> = ordered
             .iter()
             .enumerate()
-            .filter_map(|(i, r)| (r.kind == EventKind::Percept && safe[i]).then_some(i))
+            .map(|(i, r)| crate::context::CompactionItem {
+                is_turn_root: r.kind == EventKind::Percept && turn_root_ids.contains(&r.id),
+                safe_before: safe[i],
+                is_turn_message: r.kind == EventKind::Percept
+                    && running_turn_message_ids.contains(&r.id),
+                cost: estimate_record_bytes(r),
+            })
             .collect();
-        let last_safe_turn_start = safe_turn_starts.last().copied().unwrap_or(0);
-        if last_safe_turn_start > 0 {
-            let mut cut_idx = 0usize;
-            for &ts_idx in &safe_turn_starts {
-                if ts_idx == 0 {
-                    continue;
-                }
-                let remaining_bytes: usize =
-                    ordered[ts_idx..].iter().map(estimate_record_bytes).sum();
-                cut_idx = ts_idx;
-                if remaining_bytes <= budget_bytes || ts_idx == last_safe_turn_start {
-                    break;
-                }
-            }
-            if cut_idx > 0 {
-                let cut_ids: Vec<EventId> = ordered[..cut_idx].iter().map(|r| r.id).collect();
-                if let Ok(Some(_)) =
-                    core.record_context_compaction(place.clone(), cut_ids, Vec::new(), None, now)
-                {
-                    ordered.drain(..cut_idx);
-                    notes.push(crate::context::NOTE_TRANSCRIPT_TRUNCATED.to_owned());
-                }
-            }
-        } else if ordered.len() > 2 && ordered[0].kind == EventKind::Percept {
-            // Single long running turn: keep the request verbatim via `kept_event_ids` and cut
-            // older finished steps up to the earliest safe position (no open tool call).
-            let mut cut_idx = 0usize;
-            let req_bytes = estimate_record_bytes(&ordered[0]);
-            for i in 2..ordered.len() {
-                if !safe[i] {
-                    continue;
-                }
-                let remaining_bytes = req_bytes
-                    + ordered[i..]
-                        .iter()
-                        .map(estimate_record_bytes)
-                        .sum::<usize>();
-                cut_idx = i;
-                if remaining_bytes <= budget_bytes {
-                    break;
-                }
-            }
-            if cut_idx > 1 {
-                let req_rec = ordered[0].clone();
-                let cut_ids: Vec<EventId> = ordered[1..cut_idx].iter().map(|r| r.id).collect();
-                if let Ok(Some(_)) = core.record_context_compaction(
-                    place.clone(),
-                    cut_ids,
-                    vec![req_rec.id],
-                    None,
-                    now,
-                ) {
-                    ordered.drain(..cut_idx);
-                    kept_records.push(req_rec);
-                    notes.push(crate::context::NOTE_TRANSCRIPT_TRUNCATED.to_owned());
-                }
+        if let Some(split) = crate::context::split_indices_for_compaction(&items, budget_bytes) {
+            let cut_ids: Vec<EventId> = split.older.iter().map(|&i| ordered[i].id).collect();
+            let kept_ids: Vec<EventId> = split.kept.iter().map(|&i| ordered[i].id).collect();
+            if let Ok(Some(_)) =
+                core.record_context_compaction(place.clone(), cut_ids, kept_ids, None, now)
+            {
+                let mut new_kept: Vec<EventRecord> =
+                    split.kept.iter().map(|&i| ordered[i].clone()).collect();
+                kept_records.append(&mut new_kept);
+                ordered = ordered.split_off(split.recent_start);
+                notes.push(crate::context::NOTE_TRANSCRIPT_TRUNCATED.to_owned());
             }
         }
     }
@@ -2073,7 +2075,13 @@ fn collect_transcript<S: Store>(
             label,
         ));
     }
-    Ok((transcript, audiences, notes))
+    Ok((
+        transcript,
+        audiences,
+        notes,
+        turn_root_ids,
+        running_turn_message_ids,
+    ))
 }
 
 /// Rebuilds `plan.sections.transcript` from events after the latest visible compaction marker,
@@ -2117,9 +2125,14 @@ fn refresh_transcript<S: Store>(
         .recalled
         .retain(|s| s.event_id.is_none_or(|id| !trigger_ids.contains(&id)));
 
-    let (transcript, known_audiences, notes) =
+    let (transcript, known_audiences, notes, turn_root_ids, running_turn_message_ids) =
         collect_transcript(core, &place, &scope, &trigger_ids, &[], &soul_id, now)?;
     plan.sections.transcript = transcript;
+    plan.sections.turn_root_ids = turn_root_ids;
+    plan.sections.running_turn_message_ids = running_turn_message_ids;
+    plan.sections
+        .notes
+        .retain(|n| n != crate::context::NOTE_TRANSCRIPT_TRUNCATED);
     for note in notes {
         if !plan.sections.notes.contains(&note) {
             plan.sections.notes.push(note);

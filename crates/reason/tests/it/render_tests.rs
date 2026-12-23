@@ -154,6 +154,8 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
         working_memory: None,
         transcript: Vec::new(),
         notes: Vec::new(),
+        turn_root_ids: Default::default(),
+        running_turn_message_ids: Default::default(),
         working_set_cues: Vec::new(),
         recalled: vec![ContextSegment {
             slot: ContextSlotKind::Recalled,

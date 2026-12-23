@@ -308,6 +308,12 @@
     "commitments": [],
     "working_set_cues": [],
     "recalled": [],
+    "turn_root_ids": [
+      8
+    ],
+    "running_turn_message_ids": [
+      8
+    ],
     "now_ms": 2000,
     "knowledge_cutoff": null,
     "anchor_check_due": false,
@@ -776,6 +782,13 @@ id=8 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PER
     ],
     "working_set_cues": [],
     "recalled": [],
+    "turn_root_ids": [
+      8,
+      16
+    ],
+    "running_turn_message_ids": [
+      16
+    ],
     "now_ms": 4000,
     "knowledge_cutoff": null,
     "anchor_check_due": false,
@@ -1272,6 +1285,14 @@ id=16 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PE
     "commitments": [],
     "working_set_cues": [],
     "recalled": [],
+    "turn_root_ids": [
+      8,
+      16,
+      20
+    ],
+    "running_turn_message_ids": [
+      20
+    ],
     "now_ms": 4500,
     "knowledge_cutoff": null,
     "anchor_check_due": false,
@@ -1760,6 +1781,15 @@ id=20 by=visitor place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_
     ],
     "working_set_cues": [],
     "recalled": [],
+    "turn_root_ids": [
+      8,
+      12,
+      16,
+      20
+    ],
+    "running_turn_message_ids": [
+      12
+    ],
     "now_ms": 10000,
     "knowledge_cutoff": null,
     "anchor_check_due": false,

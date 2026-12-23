@@ -1511,7 +1511,16 @@ fn render_transcript_messages(
         let prior_source_ids = eid_meta
             .map(|m| m.prior_source_ids.clone())
             .unwrap_or_default();
-        let is_turn_start = seg.label == "transcript_user";
+        let is_turn_start = seg.event_id.is_some_and(|eid| {
+            if !sections.turn_root_ids.is_empty() {
+                sections.turn_root_ids.contains(&eid)
+            } else {
+                seg.label == "transcript_user"
+            }
+        });
+        let is_turn_message = seg
+            .event_id
+            .is_some_and(|eid| sections.running_turn_message_ids.contains(&eid));
         let is_tool_call = seg.label == "transcript_tool_call";
         let is_tool_result = seg.label == "transcript_tool_result";
         let call_ref = if is_tool_call || is_tool_result {
@@ -1522,6 +1531,7 @@ fn render_transcript_messages(
         let meta = Some(crate::model::TranscriptMessageMeta {
             event_ids,
             is_turn_start,
+            is_turn_message,
             is_tool_call,
             is_tool_result,
             call_ref,
