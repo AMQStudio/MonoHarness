@@ -63,7 +63,7 @@ export function Sidebar({ headerActionsSlot, footerSlot, canShare = false }: {
           data-still={stay.still}
           data-testid="sidebar"
           aria-label={t.chatList}
-          onKeyDown={(e) => { if (phone && e.key === "Escape") setLayerOpen(false); }}
+          onKeyDown={(e) => { if (phone && e.key === "Escape" && !e.defaultPrevented) setLayerOpen(false); }}
           className="mono-pane relative flex h-full w-[var(--pane-width,312px)] shrink-0 flex-col bg-sidebar px-2 pt-3 pb-1 md:pt-1 md:pb-0 text-fg max-md:fixed max-md:inset-0 max-md:z-40 max-md:w-full"
           style={width ? { "--pane-width": `${width}px` } as CSSProperties : undefined}
         >

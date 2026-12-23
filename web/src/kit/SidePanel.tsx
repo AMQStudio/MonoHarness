@@ -86,7 +86,7 @@ export const SidePanel = memo(function SidePanel() {
       data-still={still}
       aria-label={t.sidePanel}
       data-testid="side-panel"
-      onKeyDown={(e) => { if (e.key === "Escape") openPanel(null); }}
+      onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) openPanel(null); }}
       className="mono-pane absolute inset-0 z-20 flex min-w-0 flex-col bg-canvas max-md:fixed max-md:z-40 md:rounded-3xl md:overflow-hidden min-[1200px]:relative min-[1200px]:inset-auto min-[1200px]:w-[var(--pane-width,var(--panel))] min-[1200px]:max-w-[calc(100%-400px)] min-[1200px]:shrink-0"
       style={{ "--panel": panel && OWN_TABS.includes(panel) ? "348px" : "min(46%, 680px)", ...(width ? { "--pane-width": `${width}px` } : {}) } as CSSProperties}
     >

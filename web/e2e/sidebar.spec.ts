@@ -125,12 +125,10 @@ test.describe("sidebar", () => {
     await page.keyboard.press("Escape");
     await expect(menu).not.toBeVisible();
 
-    // Pin via right click (move pointer/focus off row so the hover menu button yields to the pin badge)
+    // Pin via right click
     await openChatContextMenu(page, "Alpha Chat");
     await clickMenuAction(page, /pin/i);
-    await page.mouse.move(700, 400);
-    await page.getByTestId("chat-thread").click().catch(() => undefined);
-    await expect(sidebar.getByRole("img", { name: /pin/i }).or(sidebar.getByTestId("session-pin-badge")).first()).toBeVisible();
+    await expect(sidebar.getByRole("img", { name: /pin/i }).first()).toBeVisible();
 
     // Rename
     await openChatContextMenu(page, "Alpha Chat");
