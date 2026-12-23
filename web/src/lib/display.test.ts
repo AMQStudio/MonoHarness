@@ -39,4 +39,9 @@ describe("fileChanges", () => {
   it("leaves out a file that came and went, and steps that did not work", () => {
     expect(fileChanges([tool([diff("a", "created")]), tool([diff("a", "deleted")]), tool([diff("b", "created")], { state: "error" })])).toEqual([]);
   });
+  it("leaves out a folder that holds a changed file, but keeps one alone", () => {
+    const wrote = (path: string) => tool([], { action: { kind: "write" }, args: { path } });
+    expect(fileChanges([wrote("a/b"), wrote("a/b/c.md"), wrote("a/bc")]).map((f) => f.path)).toEqual(["a/b/c.md", "a/bc"]);
+    expect(fileChanges([wrote("a/b/")]).map((f) => f.path)).toEqual(["a/b/"]);
+  });
 });

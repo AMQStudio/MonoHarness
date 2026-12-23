@@ -92,6 +92,14 @@ describe("the plan", () => {
     const rows = within(screen.getByTestId("turn-plan")).getAllByRole("listitem");
     expect(rows.map((r) => /not finished/.test(r.textContent ?? ""))).toEqual([false, true, true]);
   });
+  it("is one line when every step is done, and opens on a click", () => {
+    show(asstMsg("a1", [ev.tasks(TASKS.map((task) => ({ ...task, status: "completed" }))), ev.speech("2", "Done.")]));
+    const plan = screen.getByTestId("turn-plan");
+    const toggle = within(plan).getByRole("button", { name: "3 of 3 steps done" });
+    expect(within(plan).queryByRole("list")).toBeNull();
+    fireEvent.click(toggle);
+    expect(within(plan).getAllByRole("listitem")).toHaveLength(3);
+  });
 });
 
 describe("a stopped turn", () => {
