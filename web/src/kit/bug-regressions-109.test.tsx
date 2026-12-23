@@ -531,6 +531,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
             places: ["web:recent"],
             action: "system.schedule_manage",
             human_prompt: "Create reminder Evaluasi Mono?",
+            request: { kind: "write", label: "Manage Schedule", arguments: { action: "create", prompt: "Check status" } },
             status: "pending",
           },
         ],

@@ -831,6 +831,87 @@ fn trigger_percept_id(ev: &Value, by_id: &HashMap<u64, &Value>) -> Option<u64> {
     None
 }
 
+/// The view recorded for a turn that a regenerated one replaces.
+pub(crate) fn replaced_turn_view() -> Value {
+    json!({ "replaced": true })
+}
+
+/// Payload of a `turn.*` marker, and the client view when it carries one.
+fn turn_marker_data(marker: &Value) -> (Value, Value) {
+    let mut data = decode_payload_value(marker["payload"].clone());
+    if let Some(raw) = data.as_str() {
+        data = serde_json::from_str(raw).unwrap_or_default();
+    }
+    let view = data["view"]
+        .as_str()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    (data, view)
+}
+
+/// Puts the view of an ended turn on that turn's one assistant message, which is created with
+/// `id` after the user's message when the turn ended before it said anything.
+pub(crate) fn show_ended_turn(
+    out: &mut Vec<Value>,
+    turn_id: &str,
+    view: &Value,
+    id: &Value,
+    place: &str,
+) {
+    let Some(events) = view["events"].as_array() else {
+        return;
+    };
+    let of_turn = |m: &Value, role: &str| m["role"] == role && m["turn_id"] == turn_id;
+    let Some(asked) = out.iter().rposition(|m| of_turn(m, "user")) else {
+        return;
+    };
+    let answer = out.iter().position(|m| of_turn(m, "assistant"));
+    let mut message = answer.map_or_else(
+        || {
+            let text = events
+                .iter()
+                .map(|e| &e["ev"]["part"])
+                .filter(|p| p["kind"] == "speech" && p["incomplete_reason"] != "retried")
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            json!({
+                "id": id,
+                "role": "assistant",
+                "text": text,
+                "content": text,
+                "kind": "action",
+                "place": place,
+                "turn_id": turn_id,
+                "timestamp_ms": view["finished_at_ms"],
+            })
+        },
+        |at| out[at].clone(),
+    );
+    message["events"] = json!(events);
+    let mut meta = json!({});
+    for (key, at) in [
+        ("started_at", "started_at_ms"),
+        ("finished_at", "finished_at_ms"),
+    ] {
+        if let Some(ms) = view[at].as_u64() {
+            meta[key] = json!(crate::routes::iso_from_ms(ms));
+        }
+    }
+    if let (Some(from), Some(to)) = (
+        view["started_at_ms"].as_u64(),
+        view["finished_at_ms"].as_u64(),
+    ) {
+        meta["duration_ms"] = json!(to.saturating_sub(from));
+    }
+    if let Some(error) = events.iter().rev().find_map(|e| e["ev"].get("error")) {
+        meta["error"] = error.clone();
+    }
+    message["meta"] = meta;
+    out.retain(|m| !of_turn(m, "assistant"));
+    out.insert(answer.unwrap_or(asked + 1), message);
+}
+
 pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) -> Vec<Value> {
     // id -> (place, kind), for resolving a speak/send_media action recorded at a
     // model-addressed place (often the prompt-example `cli:terminal`)
@@ -862,6 +943,7 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
         .collect();
     let mut seen_turns = HashSet::new();
     let mut event_turns = HashMap::new();
+    let mut replaced_turns = HashSet::new();
     for marker in events
         .iter()
         .filter(|e| event_kind(e) == "verdict" && event_place(e) == place)
@@ -875,19 +957,28 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
         let Some(target) = detail_field(marker, "target_event_id").and_then(Value::as_u64) else {
             continue;
         };
-        let payload = decode_payload_value(marker["payload"].clone());
-        let data = if let Some(raw) = payload.as_str() {
-            serde_json::from_str(raw).unwrap_or_default()
-        } else {
-            payload
-        };
+        let (data, view) = turn_marker_data(marker);
         if let Some(id) = data["turn_id"].as_str() {
+            if view == replaced_turn_view() {
+                replaced_turns.insert(id.to_owned());
+            }
             event_turns.insert(target, id.to_owned());
         }
     }
     let mut out: Vec<Value> = Vec::new();
     for ev in events {
         let kind = event_kind(ev);
+        if kind == "verdict"
+            && event_place(ev) == place
+            && detail_field(ev, "label").and_then(Value::as_str) == Some("turn.view")
+        {
+            let (data, view) = turn_marker_data(ev);
+            if let Some(id) = data["turn_id"].as_str() {
+                show_ended_turn(&mut out, id, &view, &ev["seq"], place);
+            }
+            (group_trigger, last_speak_segment, group_preamble_thought) = (None, None, None);
+            continue;
+        }
         let turn_id = event_turns
             .get(&event_id_value(ev))
             .map(String::as_str)
@@ -1081,6 +1172,11 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
         }
         out.push(msg);
     }
+    out.retain(|m| {
+        m["turn_id"]
+            .as_str()
+            .is_none_or(|id| !replaced_turns.contains(id))
+    });
     out
 }
 
@@ -1326,6 +1422,45 @@ mod tests {
         let media = assistants[0]["media"].as_array().expect("media array");
         assert_eq!(media.len(), 1);
         assert_eq!(media[0]["path"], "laporan.docx");
+    }
+
+    #[test]
+    fn a_stored_turn_shows_as_one_message_even_when_it_said_nothing() {
+        let view = json!({"started_at_ms": 1000, "finished_at_ms": 4000, "events": [
+            {"v": 2, "turn_id": "turn-1", "seq": 2, "ts": 1, "ev": {"type": "part.upsert", "part": {"id": "speech:partial", "kind": "speech", "text": "half a sen", "status": "incomplete", "incomplete_reason": "cancelled"}}},
+            {"v": 2, "turn_id": "turn-1", "seq": 3, "ts": 1, "ev": {"type": "turn.status", "status": "interrupted"}},
+        ]});
+        let percept = json!({"id": 1, "seq": 1, "place": "web:soul", "kind": "percept", "actor": "per_owner", "payload": "report", "detail": {"detail_kind": "percept_meta", "correlation_id": "turn-1"}});
+        let speak = |id: u64, text: &str| json!({"id": id, "seq": id, "place": "web:soul", "kind": "action", "actor": "soul", "caused_by": [id + 100], "detail": {"detail_kind": "action", "capability_id": "chat.speak", "correlation_id": "turn-1"}, "payload": text});
+        let marker = json!({"id": 9, "seq": 9, "place": "web:soul", "kind": "verdict", "detail": {"detail_kind": "verdict", "label": "turn.view", "target_event_id": 1}, "payload": json!({"turn_id": "turn-1", "root_event_id": 1, "view": view.to_string()}).to_string()});
+        let next = json!({"id": 10, "seq": 10, "place": "web:soul", "kind": "percept", "actor": "per_owner", "payload": "next", "detail": {"detail_kind": "percept_meta", "correlation_id": "turn-2"}});
+
+        for (spoken, text) in [
+            (vec![], "half a sen"),
+            (vec![speak(3, "first"), speak(4, "second")], "first"),
+        ] {
+            let mut events = vec![percept.clone()];
+            events.extend(spoken);
+            events.extend([marker.clone(), next.clone()]);
+            let msgs = messages_from_events(&events, "web:soul", "per_owner");
+            let roles: Vec<_> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
+            assert_eq!(roles, ["user", "assistant", "user"], "{msgs:?}");
+            assert_eq!(msgs[1]["text"], text);
+            assert_eq!(msgs[1]["events"], view["events"]);
+            assert_eq!(msgs[1]["meta"]["duration_ms"], 3000);
+            assert!(msgs[1]["meta"].get("error").is_none());
+        }
+        // A regenerated reply took its place, whichever of the two records came first.
+        let mut replaced = marker.clone();
+        replaced["payload"] = json!(json!({"turn_id": "turn-1", "root_event_id": 1, "view": replaced_turn_view().to_string()}).to_string());
+        for markers in [[&marker, &replaced], [&replaced, &marker]] {
+            let events = [&percept, markers[0], markers[1], &next].map(Clone::clone);
+            let msgs = messages_from_events(&events, "web:soul", "per_owner");
+            assert_eq!(msgs.len(), 1, "{msgs:?}");
+            assert_eq!(msgs[0]["text"], "next");
+        }
+        // Without its question (the chat was cleared) the stored turn stays out of the history.
+        assert!(messages_from_events(&[marker], "web:soul", "per_owner").is_empty());
     }
 
     #[test]

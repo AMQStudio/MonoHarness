@@ -168,6 +168,7 @@ export const id: Dictionary = {
   technicalDetails: "Detail teknis",
   payload: "Data yang dikirim",
   thisAction: "tindakan ini",
+  approvalNotDisplayable: "Tindakan ini tidak dapat ditampilkan, jadi tidak dapat diizinkan.",
   noDelegations: "Belum ada operan tugas antar asisten.",
   delegationFrom: "Dari",
   delegationTo: "Ke",

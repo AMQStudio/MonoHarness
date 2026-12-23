@@ -187,6 +187,7 @@ impl Input {
             Self::Tick => QueueClass::C,
             Self::Percept(_)
             | Self::Receipt(_)
+            | Self::RecordTurnView { .. }
             | Self::ModelResult { .. }
             | Self::ClassifyResult { .. }
             | Self::ModelFailure { .. }

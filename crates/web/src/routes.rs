@@ -37,9 +37,9 @@ use crate::sse::{
     event_kind, event_place, messages_from_events, sse_event, value_text,
 };
 use crate::turn_fold::{
-    Activity, ActivityKind, CostSource, InlineInfo, JobState, NoticeLevel, Part, PartBody,
-    PartStatus, QuestionState, SpeechRole, ToolState, TurnEnvelope, TurnErrorInfo, TurnEv,
-    TurnStatus,
+    Activity, ActivityKind, ApprovalRequest, CostSource, InlineInfo, JobState, NoticeLevel, Part,
+    PartBody, PartStatus, QuestionState, SpeechRole, ToolState, TurnEnvelope, TurnErrorInfo,
+    TurnEv, TurnStatus,
 };
 use crate::turn_registry::{ActiveTurnRegistry, ModelCallSample, TurnEvent};
 use crate::working_context::{QuestionOption, TurnQuestionItem, WorkingTask, WorkingTaskStatus};

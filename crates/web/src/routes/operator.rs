@@ -91,7 +91,7 @@ pub async fn people_link_delete_handler(
 }
 
 /// Epoch-ms -> ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`, civil-from-days).
-pub(super) fn iso_from_ms(ms: u64) -> String {
+pub(crate) fn iso_from_ms(ms: u64) -> String {
     let secs = ms / 1000;
     let days = i64::try_from(secs / 86_400).unwrap_or(0);
     let day_secs = secs % 86_400;

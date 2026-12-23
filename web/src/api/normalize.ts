@@ -4,7 +4,7 @@ import { deriveMessageFields, foldTurn } from "../lib/turnParts";
 import { dedupeMediaItems, normalizeMediaPresentation } from "../lib/utils";
 import { arr, prefixApiUrl, rec, str, type Raw } from "./http";
 import type {
-  AliasModel, Approval, AttachmentInfo, CapabilityUiMeta, MediaDeliveryItem, ParkReason,
+  AliasModel, Approval, ApprovalRequest, AttachmentInfo, CapabilityUiMeta, MediaDeliveryItem, ParkReason,
   PluginConfigField, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul, TurnEnvelope, TurnPart, TurnQuestionItem, TurnQuestionOption,
   TurnStatus, UiMessage,
 } from "./types";
@@ -355,6 +355,16 @@ export function normApproval(r: Raw): Approval {
     action: r.action ? str(r.action) : r.capability_id ? str(r.capability_id) : undefined,
     summary: r.summary ? str(r.summary) : typeof r.payload === "string" ? r.payload : undefined,
     human_prompt: humanPrompt,
+    ...(typeof r.label === "string" && r.arguments !== undefined
+      ? {
+          request: {
+            label: r.label,
+            arguments: r.arguments,
+            ...(typeof r.subject === "string" ? { subject: r.subject } : {}),
+            ...(typeof r.kind === "string" ? { kind: r.kind as ApprovalRequest["kind"] } : {}),
+          },
+        }
+      : {}),
     risk_tier: r.risk_tier ? str(r.risk_tier) : undefined,
     h_act: r.h_act ?? r.H_act ? str(r.h_act ?? r.H_act) : undefined,
     payload,

@@ -186,6 +186,7 @@ pub enum TurnEvent {
         soul_id: String,
         place: String,
         verdict: Option<String>,
+        request: Option<Box<crate::turn_fold::ApprovalRequest>>,
     },
     ApprovalResolved {
         action_id: String,
@@ -889,6 +890,7 @@ impl TurnRecord {
                 soul_id,
                 place,
                 verdict,
+                request,
             } => {
                 let mut payload = json!({
                     "type": "approval.created",
@@ -911,6 +913,7 @@ impl TurnRecord {
                         PartBody::Approval {
                             action_id: id,
                             decision: ApprovalDecision::Pending,
+                            request,
                         },
                         now,
                         &mut out,
@@ -991,6 +994,29 @@ impl TurnRecord {
             f(&mut part);
             self.upsert(part, now, out);
         }
+    }
+
+    /// The log without superseded versions: each part once, at the position of its first
+    /// upsert, then the current status. Folds to the same view as the whole log.
+    fn compact_events(&self) -> Vec<TurnEnvelope> {
+        let mut out: Vec<TurnEnvelope> = Vec::new();
+        let mut at: HashMap<&str, usize> = HashMap::new();
+        let mut status = None;
+        for env in &self.log {
+            match &env.ev {
+                TurnEv::PartUpsert { part } => match at.get(part.id.as_str()) {
+                    Some(&i) => out[i].ev = env.ev.clone(),
+                    None => {
+                        at.insert(&part.id, out.len());
+                        out.push(env.clone());
+                    }
+                },
+                TurnEv::Status { .. } => status = Some(env),
+                _ => {}
+            }
+        }
+        out.extend(status.cloned());
+        out
     }
 
     fn snapshot(&self) -> TurnSnapshot {
@@ -1382,6 +1408,20 @@ impl ActiveTurnRegistry {
             .map(|r| (r.log.iter().cloned().collect(), r.status, r.started_at_ms))
     }
 
+    /// What the client was shown of an ended turn, ready to be stored; `None` while it runs.
+    #[must_use]
+    pub fn ended_view(&self, turn_id: &str) -> Option<Value> {
+        let inner = self.lock();
+        let rec = inner.turns.get(inner.by_id.get(turn_id)?)?;
+        rec.status.is_terminal().then(|| {
+            json!({
+                "started_at_ms": rec.started_at_ms,
+                "finished_at_ms": rec.finished_at_ms,
+                "events": rec.compact_events(),
+            })
+        })
+    }
+
     /// Applies one lifecycle event: appends durable envelopes to the log and
     /// broadcasts them to subscribers without folding a server-side `TurnView`.
     pub fn publish(&self, turn_id: &str, event: TurnEvent, now_ms: u64) {
@@ -1450,6 +1490,7 @@ impl ActiveTurnRegistry {
                     soul_id: soul_id.to_owned(),
                     place: place.to_owned(),
                     verdict: verdict.map(ToOwned::to_owned),
+                    request: None,
                 },
                 0,
             );
@@ -1963,6 +2004,7 @@ mod tests {
                 soul_id: "soul".into(),
                 place: "web:soul:t".into(),
                 verdict: None,
+                request: None,
             },
             1002,
         );
@@ -1985,6 +2027,39 @@ mod tests {
             })
         ));
         assert!(view.parts.iter().all(|p| p.status != PartStatus::Running));
+    }
+
+    #[test]
+    fn the_stored_view_of_an_ended_turn_folds_like_its_whole_log() {
+        let reg = ActiveTurnRegistry::new();
+        let (tid, _rx) = start(&reg, 1000);
+        reg.publish(&tid, tool("a", ToolState::Running), 1001);
+        reg.publish(&tid, speech("s1", "first"), 1002);
+        reg.publish(&tid, tool("a", ToolState::Completed), 1003);
+        reg.publish(&tid, tool("b", ToolState::Running), 1004);
+        reg.publish(
+            &tid,
+            TurnEvent::Delta {
+                text: "half a sen".to_owned(),
+            },
+            1005,
+        );
+        assert!(reg.ended_view(&tid).is_none(), "the turn still runs");
+        reg.publish(&tid, TurnEvent::Cancelled, 1006);
+
+        let stored = reg.ended_view(&tid).expect("ended");
+        let events: Vec<TurnEnvelope> =
+            serde_json::from_value(stored["events"].clone()).expect("envelopes");
+        let mut view = TestView::default();
+        for env in &events {
+            fold_apply(&mut view, env);
+        }
+        let live = view_of(&reg, &tid);
+        assert_eq!(view.parts, live.parts);
+        assert_eq!(view.status, TurnStatus::Interrupted);
+        assert_eq!(view.error, None);
+        assert_eq!(view.speech_text(), "first\n\nhalf a sen");
+        assert_eq!(events.len(), view.parts.len() + 1, "no superseded version");
     }
 
     #[test]

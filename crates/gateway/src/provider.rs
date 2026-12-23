@@ -163,8 +163,6 @@ struct RouteSpec {
     label: String,
     /// Upstream model id of the route (the route's own `model`).
     upstream_model: String,
-    /// Registry capability: the route's model is declared to reason.
-    reasoning: bool,
     /// Registry context window of the route's model, when declared.
     context_window: Option<u64>,
     fallbacks: Vec<RouteSpec>,
@@ -188,7 +186,6 @@ impl ModelRoutes {
             model: model.to_owned(),
             label: SCRIPTED_LABEL.to_owned(),
             upstream_model: model.to_owned(),
-            reasoning: false,
             context_window: None,
             fallbacks: Vec::new(),
         };
@@ -217,7 +214,6 @@ impl ModelRoutes {
             .map(|(label, model, provider)| RouteSpec {
                 provider,
                 upstream_model: model.clone(),
-                reasoning: false,
                 context_window: None,
                 model,
                 label,
@@ -285,7 +281,6 @@ fn alias_route(
                 model: route_model_name(alias, idx),
                 label: r.provider,
                 upstream_model: r.upstream_model,
-                reasoning: r.capabilities.reasoning == Some(true),
                 context_window: r.context_window,
                 fallbacks: Vec::new(),
             })
@@ -348,7 +343,6 @@ struct Route {
     model: String,
     label: String,
     upstream_model: String,
-    reasoning: bool,
     context_window: Option<u64>,
     fallbacks: Vec<Route>,
 }
@@ -446,7 +440,6 @@ impl LiveRoutes {
                 model: r.model,
                 label: r.label,
                 upstream_model: r.upstream_model,
-                reasoning: r.reasoning,
                 context_window: r.context_window,
                 fallbacks: r.fallbacks.into_iter().map(wrap).collect(),
             }
@@ -793,6 +786,7 @@ struct InFlightCall {
     cancelled: tokio::sync::Notify,
     /// Origin soul for owner-cancel routing (internal tag, never from wire).
     soul_id: Option<String>,
+    place: Option<PlaceId>,
     started: std::time::Instant,
     /// Milliseconds from `started` to the first streamed token; [`Self::NO_TOKEN`] until then.
     first_token_ms: AtomicU64,
@@ -868,6 +862,7 @@ impl TurnRegistry {
         request_id: EventId,
         purpose: ModelPurpose,
         soul_id: Option<String>,
+        place: Option<PlaceId>,
     ) -> (Arc<InFlightCall>, InFlightGuard) {
         let key = self.next_key.fetch_add(1, Ordering::Relaxed);
         let call = Arc::new(InFlightCall {
@@ -876,6 +871,7 @@ impl TurnRegistry {
             claimed: AtomicBool::new(false),
             cancelled: tokio::sync::Notify::new(),
             soul_id,
+            place,
             started: std::time::Instant::now(),
             first_token_ms: AtomicU64::new(InFlightCall::NO_TOKEN),
             reasoning_chars: AtomicU64::new(0),
@@ -926,13 +922,15 @@ impl TurnRegistry {
         diagnostics: &DiagnosticSink,
         now: Time,
     ) -> Vec<EventId> {
-        self.cancel_reasoning_for_soul(None, ingress, diagnostics, now)
+        self.cancel_reasoning_for(None, None, ingress, diagnostics, now)
     }
 
-    /// Cancels in-flight `Reason` calls belonging to `soul_id` (`None` cancels all souls).
-    pub fn cancel_reasoning_for_soul(
+    /// Cancels in-flight `Reason` calls belonging to `soul_id` (`None` cancels all souls) and,
+    /// when `place` is given, triggered in that conversation.
+    pub fn cancel_reasoning_for(
         &self,
         soul_id: Option<&str>,
+        place: Option<&str>,
         ingress: &IngressQueue,
         diagnostics: &DiagnosticSink,
         now: Time,
@@ -949,6 +947,7 @@ impl TurnRegistry {
                 }
                 Some(sid) => c.soul_id.as_deref() == Some(sid),
             })
+            .filter(|c| place.is_none() || c.place.as_ref().map(PlaceId::as_str) == place)
             .cloned()
             .collect();
         let mut cancelled = Vec::new();
@@ -2089,17 +2088,13 @@ impl GatewayModelExecutor {
             );
         }
         // A draft preview is offered for a reasoning call triggered at the preview hub's own
-        // place or a `web:` place while a listener is present, when the registry declares the
-        // model supports reasoning OR the profile explicitly configures reasoning effort.
+        // place or a `web:` place while a listener is present. Whether the model reasons does
+        // not matter: a provider that cannot stream answers with one whole reply.
         if purpose == ModelPurpose::Reason
             && self.preview.is_active()
             && plan.place.as_ref().is_some_and(|p| {
                 p.as_str() == self.preview.place() || p.as_str().starts_with("web:")
             })
-            && (route.reasoning
-                || rcfg
-                    .reasoning_effort
-                    .is_some_and(|e| e != monoharness_reason::ReasoningEffort::Off))
             && let Some(place) = plan.place.as_ref()
         {
             self.preview.mark_eligible_for(
@@ -2221,7 +2216,9 @@ impl GatewayModelExecutor {
             self.progress_note_ms,
         );
 
-        let (call, _in_flight_guard) = self.turns.register(request_id, purpose, soul_id.clone());
+        let (call, _in_flight_guard) =
+            self.turns
+                .register(request_id, purpose, soul_id.clone(), wait_place.clone());
         let (res_tx, mut res_rx) = tokio::sync::oneshot::channel::<WorkerOutcome>();
         let call_for_worker = Arc::clone(&call);
         let diagnostics = self.diagnostics.clone();
@@ -2828,7 +2825,7 @@ mod tests {
     }
 
     #[test]
-    fn route_capabilities_and_usage_route_come_from_the_registry() {
+    fn usage_route_comes_from_the_registry() {
         let registry = Registry::parse(include_str!("../tests/fixtures/model-registry/valid.toml"))
             .expect("valid fixture");
         let provider: Arc<dyn ModelProvider> = Arc::new(ScriptedModelProvider::new());
@@ -2837,17 +2834,10 @@ mod tests {
             .find(|m| m.routes.len() == 2 && m.retired_message.is_none())
             .expect("alias with two routes");
         let main = alias_route(&provider, &registry, &twin.alias).expect("route");
-        assert!(main.reasoning, "explicit capability reasoning = true");
         assert_eq!(main.fallbacks.len(), 1);
         let second = registry.resolve_route(&twin.alias, 1).expect("route 1");
         assert_eq!(main.fallbacks[0].label, second.provider);
         assert_eq!(main.fallbacks[0].upstream_model, second.upstream_model);
-        let floating = registry.aliases().find(|m| m.floating).expect("floating");
-        let plain = alias_route(&provider, &registry, &floating.alias).expect("route");
-        assert!(
-            !plain.reasoning,
-            "undeclared capability never counts as reasoning"
-        );
     }
 
     #[test]
@@ -3937,18 +3927,42 @@ max_retries = 3
     }
 
     #[test]
+    fn stopping_one_conversation_leaves_the_model_calls_of_the_others() {
+        let reg = TurnRegistry::default();
+        let ingress = IngressQueue::new();
+        let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
+        let mut guards = Vec::new();
+        for (id, place) in [(1, Some("web:soul:a")), (2, Some("web:soul:b")), (3, None)] {
+            guards.push(reg.register(
+                EventId::new(id),
+                ModelPurpose::Reason,
+                None,
+                place.map(PlaceId::new),
+            ));
+        }
+        let cancel = |place| {
+            let soul = Some(crate::souls::DEFAULT_SOUL_ID);
+            reg.cancel_reasoning_for(soul, place, &ingress, &diagnostics, Time::from_millis(1))
+        };
+        assert_eq!(cancel(Some("web:soul:a")), [EventId::new(1)]);
+        assert_eq!(cancel(None), [EventId::new(2), EventId::new(3)]);
+    }
+
+    #[test]
     fn turn_registry_counts_in_flight_per_soul() {
         let reg = TurnRegistry::default();
         let (_c1, g1) = reg.register(
             EventId::new(1),
             ModelPurpose::Reason,
             Some("bot-a".to_owned()),
+            None,
         );
-        let (_c2, g2) = reg.register(EventId::new(2), ModelPurpose::Reason, None);
+        let (_c2, g2) = reg.register(EventId::new(2), ModelPurpose::Reason, None, None);
         let (_c3, g3) = reg.register(
             EventId::new(3),
             ModelPurpose::Classify,
             Some("bot-a".to_owned()),
+            None,
         );
         assert_eq!(reg.in_flight(), 3);
         assert_eq!(reg.in_flight_for_soul(Some("bot-a")), 2);

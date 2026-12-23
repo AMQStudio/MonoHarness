@@ -251,6 +251,7 @@ export const mockApprovals: Approval[] = [
     human_prompt: "May I write the project summary to notes.md?",
     risk_tier: "R2",
     h_act: "H_act:files.write:notes.md",
+    request: { kind: "write", label: "Write Files", arguments: { path: "notes.md", content: "# Project summary\n\nMonoHarness approvals are now human-first." } },
     payload: { path: "notes.md", content: "# Project summary\n\nMonoHarness approvals are now human-first." },
     status: "pending",
     created_at: "2026-12-14T09:00:00Z",

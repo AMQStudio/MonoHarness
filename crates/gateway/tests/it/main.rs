@@ -17,6 +17,7 @@ mod receipt_tests;
 mod registry_admin_tests;
 mod runtime_hardening_tests;
 mod soul_isolation_tests;
+mod stop_tests;
 mod webui_first_tests;
 
 /// Locates the `fake_plugin` example binary across both the default workspace

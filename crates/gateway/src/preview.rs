@@ -314,19 +314,40 @@ pub fn draft_text_of(output: &str, place: &str) -> String {
     parts.join("\n\n")
 }
 
+/// Draft text of a streamed answer that may be written in either form: structured acts, or, when
+/// `plain_text` is allowed (the model calls tools natively), the reply itself. The first
+/// character tells them apart: acts are a JSON object, bare or in a code fence.
+fn draft_text_in_either_form(output: &str, place: &str, plain_text: bool) -> String {
+    let start = output.trim_start();
+    let body = match start.strip_prefix("```") {
+        Some(fenced) => fenced.split_once('\n').map_or("", |(_, body)| body),
+        // One or two backticks may still grow into a fence.
+        None if !start.is_empty() && "```".starts_with(start) => "",
+        None => start,
+    };
+    match body.trim_start().chars().next() {
+        None => String::new(),
+        Some('{') => draft_text_of(body, place),
+        Some(_) if plain_text => start.to_owned(),
+        Some(_) => String::new(),
+    }
+}
+
 /// Incremental draft extraction over the streamed output of one model call.
 #[derive(Debug)]
 pub struct DraftExtractor {
     place: String,
+    plain_text: bool,
     buf: String,
     last: String,
 }
 
 impl DraftExtractor {
     #[must_use]
-    pub fn new(place: &str) -> Self {
+    pub fn new(place: &str, plain_text: bool) -> Self {
         Self {
             place: place.to_owned(),
+            plain_text,
             buf: String::new(),
             last: String::new(),
         }
@@ -335,7 +356,7 @@ impl DraftExtractor {
     /// Adds a text delta; returns the new draft text when it changed.
     pub fn push(&mut self, delta: &str) -> Option<String> {
         self.buf.push_str(delta);
-        let text = draft_text_of(&self.buf, &self.place);
+        let text = draft_text_in_either_form(&self.buf, &self.place, self.plain_text);
         // The draft only grows: a re-parse that yields something shorter or different is held back
         // until it catches up (a half-written escape, a payload still reordering).
         if text.len() > self.last.len() && text.starts_with(&self.last) {
@@ -702,7 +723,7 @@ mod tests {
     #[test]
     fn extractor_publishes_only_growth() {
         let full = string_output("hello world");
-        let mut ex = DraftExtractor::new(PLACE);
+        let mut ex = DraftExtractor::new(PLACE, false);
         let mut seen = Vec::new();
         for ch in full.chars() {
             if let Some(t) = ex.push(&ch.to_string()) {
@@ -715,6 +736,43 @@ mod tests {
                 .all(|w| w[1].len() > w[0].len() && w[1].starts_with(&w[0]))
         );
         assert_eq!(ex.text(), "hello world");
+    }
+
+    /// Every draft the extractor offers while `full` arrives one character at a time.
+    fn drafts_of(full: &str, plain_text: bool) -> Vec<String> {
+        let mut ex = DraftExtractor::new(PLACE, plain_text);
+        full.chars()
+            .filter_map(|ch| ex.push(&ch.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_reply_written_as_plain_text_grows_with_every_character() {
+        for reply in [
+            "Halo dunia",
+            "```rust\nfn main() {}\n```\nDone.",
+            "[1] a source",
+        ] {
+            let drafts = drafts_of(reply, true);
+            assert_eq!(drafts.last().map(String::as_str), Some(reply));
+            assert!(drafts.len() > reply.len() / 2, "{drafts:?}");
+            assert!(drafts_of(reply, false).is_empty(), "plain text not allowed");
+        }
+    }
+
+    #[test]
+    fn structured_acts_never_show_as_plain_text() {
+        let acts = string_output("hello");
+        let thought = r#"{"acts":[{"act":"think","thought":"private reasoning"}]}"#;
+        for full in [acts.clone(), format!("```json\n{acts}\n```")] {
+            assert_eq!(drafts_of(&full, true).last().unwrap(), "hello");
+            assert!(
+                drafts_of(&full, true)
+                    .iter()
+                    .all(|d| "hello".starts_with(d.as_str()))
+            );
+        }
+        assert!(drafts_of(thought, true).is_empty());
     }
 
     #[tokio::test]

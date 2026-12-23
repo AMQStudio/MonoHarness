@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::mini_json::{Value, b, obj, opt_s, opt_string, s, u};
 use monoharness_protocol::{
-    ActionId, ActorId, EventId, OpaquePayload, ReceiptOutcome, Taint, Time,
+    ActionId, ActorId, EventId, OpaquePayload, ReceiptOutcome, Taint, TerminationReason, Time,
 };
 
 use crate::event::{EventDetail, EventKind, EventRecord, NumericFeatures};
@@ -25,6 +25,7 @@ pub(super) const QUESTION_RESOLVED: &str = "turn.question_resolved";
 pub(super) const COMPLETED: &str = "turn.completed";
 pub(super) const FAILED: &str = "turn.failed";
 pub(super) const CANCELLED: &str = "turn.cancelled";
+const VIEW: &str = "turn.view";
 const STALLED: &str = "turn.non_progress";
 const RETRY: &str = "turn.recovery";
 
@@ -1081,15 +1082,13 @@ fn background_without_logical_turn<S: Store>(
     wake_reasoning_without_recall(core, &evidence, &extra, now, doors)
 }
 
-/// Cancels the logical turn identified by `correlation_id` (user Stop / regenerate).
-/// Idempotent: a terminal or unknown turn produces no events.
-pub(super) fn cancel_turn<S: Store>(
-    core: &mut Core<S>,
+/// The turn identified by `correlation_id` and the marker that started it.
+fn started_turn<S: Store>(
+    core: &Core<S>,
     correlation_id: &monoharness_protocol::CorrelationId,
-    now: Time,
-) -> Result<Vec<Effect>, CoreError> {
+) -> Result<Option<(LogicalTurn, EventRecord)>, CoreError> {
     let id = correlation_id.as_str();
-    let Some(marker) = core
+    let marker = core
         .store()
         .read_in_order(None, usize::MAX)?
         .into_iter()
@@ -1097,14 +1096,49 @@ pub(super) fn cancel_turn<S: Store>(
         .find(|marker| {
             label(marker) == Some(STARTED)
                 && metadata(marker).get("turn_id").and_then(Value::as_str) == Some(id)
-        })
-    else {
+        });
+    let Some(marker) = marker else {
+        return Ok(None);
+    };
+    Ok(root_of_marker(core, &marker)?.map(|turn| (turn, marker)))
+}
+
+/// Records the client view of a turn; an unknown turn produces no event.
+pub(super) fn record_view<S: Store>(
+    core: &mut Core<S>,
+    correlation_id: &monoharness_protocol::CorrelationId,
+    view: &OpaquePayload,
+    now: Time,
+) -> Result<Vec<Effect>, CoreError> {
+    if let Some((turn, marker)) = started_turn(core, correlation_id)? {
+        let text = String::from_utf8_lossy(view.as_bytes());
+        turn.record(
+            core,
+            &marker,
+            VIEW,
+            obj(vec![("view".into(), s(&text))]),
+            now,
+        )?;
+    }
+    Ok(Vec::new())
+}
+
+/// Cancels the logical turn identified by `correlation_id` (user Stop / regenerate): settles
+/// its unfinished actions as cancelled and tells whoever runs them to stop. The same goes for
+/// an action whose background job the turn still waits for; its plugin decides whether the job
+/// was meant to outlive the turn.
+/// Idempotent: a terminal or unknown turn produces no events.
+pub(super) fn cancel_turn<S: Store>(
+    core: &mut Core<S>,
+    correlation_id: &monoharness_protocol::CorrelationId,
+    now: Time,
+    doors: &mut dyn Doors,
+) -> Result<Vec<Effect>, CoreError> {
+    let Some((turn, marker)) = started_turn(core, correlation_id)? else {
         return Ok(Vec::new());
     };
-    let Some(turn) = root_of_marker(core, &marker)? else {
-        return Ok(Vec::new());
-    };
-    if turn.read(core)?.terminal {
+    let progress = turn.read(core)?;
+    if progress.terminal {
         return Ok(Vec::new());
     }
     turn.record(
@@ -1114,7 +1148,28 @@ pub(super) fn cancel_turn<S: Store>(
         obj(vec![("reason".into(), s("turn_cancelled"))]),
         now,
     )?;
-    Ok(Vec::new())
+    let mut effects: Vec<Effect> = progress
+        .jobs
+        .iter()
+        .filter(|(job, _)| !progress.completed_jobs.contains(*job))
+        .map(|(_, action)| Effect::Cancel {
+            action_id: ActionId::new(action),
+        })
+        .collect();
+    for action in progress.actions.keys() {
+        if !progress.settled.contains(action) {
+            effects.extend(super::receipts::handle_cancel_action_input(
+                core,
+                ActionId::new(action),
+                TerminationReason::CanceledByCore,
+                Some("turn_cancelled".to_owned()),
+                None,
+                now,
+                doors,
+            )?);
+        }
+    }
+    Ok(effects)
 }
 
 #[cfg(test)]

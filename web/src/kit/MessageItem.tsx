@@ -351,6 +351,9 @@ export const MessageItem: FC = memo(function MessageItem() {
           ) : null}
         </div>
       ) : null}
+      {raw?.status === "interrupted" ? (
+        <p className="mt-2 text-xs text-mutedfg" data-testid="turn-stopped">{t.stopped}</p>
+      ) : null}
       {raw ? <SourcePills message={raw} /> : null}
       {raw?.error ? (
         <div
