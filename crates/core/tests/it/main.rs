@@ -10,4 +10,5 @@ mod logical_turn;
 mod prior_loaded;
 mod restart;
 mod sim_reliability_c9;
+mod turn_reads;
 mod working_memory_c8;

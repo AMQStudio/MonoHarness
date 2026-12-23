@@ -352,6 +352,73 @@ impl Store for SegmentedStore {
         Ok(combined)
     }
 
+    fn read_place_tail(
+        &self,
+        place: &PlaceId,
+        kinds: &[EventKind],
+        before: Option<LogSeq>,
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, StoreError> {
+        if limit == 0 || kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (existing_shards, hot_rows) = {
+            let conn = self.hot_conn.lock().expect("hot_conn mutex poisoned");
+            let existing_shards = shards::list_shards(&conn)?;
+            let hot_rows = log::read_hot_place_tail(&conn, place, kinds, before, limit)?;
+            (existing_shards, hot_rows)
+        };
+        if hot_rows.len() >= limit || existing_shards.is_empty() {
+            return Ok(hot_rows);
+        }
+        let shards_dir = self.config.shards_dir();
+        let mut remaining = limit.saturating_sub(hot_rows.len());
+        let mut shard_chunks: Vec<Vec<EventRecord>> = Vec::new();
+        for shard in existing_shards.iter().rev() {
+            if remaining == 0 {
+                break;
+            }
+            if before.is_some_and(|b| shard.min_seq >= b) {
+                continue;
+            }
+            let rows = shards::read_shard_place_tail(
+                shard,
+                &shards_dir,
+                place,
+                kinds,
+                before,
+                remaining,
+            )?;
+            remaining = remaining.saturating_sub(rows.len());
+            if !rows.is_empty() {
+                shard_chunks.push(rows);
+            }
+        }
+        let mut combined = Vec::with_capacity(limit);
+        for mut chunk in shard_chunks.into_iter().rev() {
+            combined.append(&mut chunk);
+        }
+        combined.extend(hot_rows);
+        combined.sort_by_key(|r| r.seq);
+        let start = combined.len().saturating_sub(limit);
+        if start > 0 {
+            combined.drain(0..start);
+        }
+        Ok(combined)
+    }
+
+    fn last_seq(&self) -> Result<LogSeq, StoreError> {
+        let conn = self.hot_conn.lock().expect("hot_conn mutex poisoned");
+        let hot = log::hot_last_seq(&conn)?;
+        if hot > LogSeq::ZERO {
+            return Ok(hot);
+        }
+        let existing_shards = shards::list_shards(&conn)?;
+        Ok(existing_shards
+            .last()
+            .map_or(LogSeq::ZERO, |s| s.max_seq))
+    }
+
     fn get(&self, id: EventId) -> Result<Option<EventRecord>, StoreError> {
         let existing_shards = {
             let conn = self.hot_conn.lock().expect("hot_conn mutex poisoned");

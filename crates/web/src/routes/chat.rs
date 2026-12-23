@@ -388,15 +388,10 @@ pub async fn chat_handler(
     }
 
     let now_ms = s.owner.handle().clock().now().as_millis();
-    let max_eid = all_events_for_soul(&s.owner, &soul_id)
+    let max_eid = s
+        .owner
+        .last_seq_for_soul(Some(&soul_id))
         .await
-        .ok()
-        .and_then(|evs| {
-            evs.iter()
-                .filter(|ev| event_place(ev) == place)
-                .map(event_id_value)
-                .max()
-        })
         .unwrap_or(0);
     let auto_title = {
         let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());

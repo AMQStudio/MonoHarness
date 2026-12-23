@@ -112,7 +112,9 @@ pub(super) struct TurnDriver {
     current_draft: String,
     last_emitted_draft: String,
     emitted_text: String,
-    start_total: usize,
+    cursor_seq: u64,
+    seq_rx: tokio::sync::watch::Receiver<u64>,
+    ended_rx: tokio::sync::watch::Receiver<bool>,
     seen_window_events: usize,
     pending_tool_ids: std::collections::HashSet<String>,
     held_tool_ids: std::collections::HashSet<String>,
@@ -147,6 +149,8 @@ impl TurnDriver {
         user_prompt: String,
     ) -> Self {
         let now = std::time::Instant::now();
+        let seq_rx = state.owner.handle().subscribe_soul_seq(&soul_id);
+        let ended_rx = state.turns.subscribe_turn_ended(&turn_id);
         Self {
             turns: Arc::clone(&state.turns),
             sessions: Arc::clone(&state.sessions),
@@ -161,7 +165,9 @@ impl TurnDriver {
             current_draft: String::new(),
             last_emitted_draft: String::new(),
             emitted_text: String::new(),
-            start_total: 0,
+            cursor_seq: 0,
+            seq_rx,
+            ended_rx,
             seen_window_events: 0,
             pending_tool_ids: Default::default(),
             held_tool_ids: Default::default(),
@@ -707,70 +713,84 @@ impl TurnDriver {
     }
 
     async fn poll_flush_step(&mut self) -> bool {
-        let Ok(batch) = self
-            .owner
-            .events_since_soul(
-                self.start_total + self.seen_window_events,
-                Some(&self.soul_id),
-            )
-            .await
-        else {
-            return false;
-        };
-        let Some(events) = batch["events"].as_array() else {
-            return false;
-        };
-        self.seen_window_events += events.len();
         let mut error = None;
-        for ev in events {
-            let kind = event_kind(ev);
-            let aid = detail_field(ev, "action_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if kind == "verdict"
-                && let Some(label) = detail_field(ev, "label").and_then(Value::as_str)
-                && label.starts_with("turn.")
+        loop {
+            let Ok(batch) = self
+                .owner
+                .events_since_seq(self.cursor_seq, 256, Some(&self.soul_id))
+                .await
+            else {
+                return false;
+            };
+            let Some(events) = batch["events"].as_array() else {
+                return false;
+            };
+            if events.is_empty() {
+                if let Some(total) = batch["total"].as_u64() {
+                    self.cursor_seq = self.cursor_seq.max(total);
+                }
+                break;
+            }
+            let batch_len = events.len();
+            self.seen_window_events += batch_len;
+            if let Some(last_seq) = events.last().and_then(|ev| ev.get("seq").and_then(Value::as_u64))
             {
-                if let Some(data) = ev
-                    .get("payload")
-                    .cloned()
-                    .map(decode_payload_value)
-                    .as_ref()
-                    .and_then(parse_value_json)
-                    && data["turn_id"] == self.turn_id
+                self.cursor_seq = self.cursor_seq.max(last_seq);
+            }
+            for ev in events {
+                let kind = event_kind(ev);
+                let aid = detail_field(ev, "action_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if kind == "verdict"
+                    && let Some(label) = detail_field(ev, "label").and_then(Value::as_str)
+                    && label.starts_with("turn.")
                 {
-                    self.observe_marker(label, &data).await;
-                }
-                continue;
-            }
-            let scoped = detail_field(ev, "correlation_id").and_then(Value::as_str);
-            let belongs = scoped == Some(self.turn_id.as_str())
-                || (!aid.is_empty() && self.action_caps_by_id.contains_key(aid))
-                || (scoped.is_none() && event_place(ev) == self.place)
-                || event_caused_by(ev)
-                    .iter()
-                    .any(|id| self.causal_ids.contains(id));
-            if !belongs {
-                continue;
-            }
-            self.causal_ids.insert(event_id_value(ev));
-            self.last_activity_at = std::time::Instant::now();
-            match kind.as_str() {
-                "action" => {
-                    if let Some(cap) = detail_field(ev, "capability_id").and_then(Value::as_str) {
-                        self.tool_action(ev, aid, cap);
+                    if let Some(data) = ev
+                        .get("payload")
+                        .cloned()
+                        .map(decode_payload_value)
+                        .as_ref()
+                        .and_then(parse_value_json)
+                        && data["turn_id"] == self.turn_id
+                    {
+                        self.observe_marker(label, &data).await;
                     }
+                    continue;
                 }
-                "receipt" => self.receipt(ev, aid).await,
-                // Only a model-call failure is terminal here. Withheld/decision
-                // records are intermediate: the logical turn recovers and its
-                // terminal state is signalled by turn.completed / turn.failed.
-                "failure" => {
-                    if let Some(e) = extract_turn_error(std::slice::from_ref(ev), &self.place) {
-                        error = Some(e);
+                let scoped = detail_field(ev, "correlation_id").and_then(Value::as_str);
+                let belongs = scoped == Some(self.turn_id.as_str())
+                    || (!aid.is_empty() && self.action_caps_by_id.contains_key(aid))
+                    || (scoped.is_none() && event_place(ev) == self.place)
+                    || event_caused_by(ev)
+                        .iter()
+                        .any(|id| self.causal_ids.contains(id));
+                if !belongs {
+                    continue;
+                }
+                self.causal_ids.insert(event_id_value(ev));
+                self.last_activity_at = std::time::Instant::now();
+                match kind.as_str() {
+                    "action" => {
+                        if let Some(cap) = detail_field(ev, "capability_id").and_then(Value::as_str)
+                        {
+                            self.tool_action(ev, aid, cap);
+                        }
                     }
+                    "receipt" => self.receipt(ev, aid).await,
+                    // Only a model-call failure is terminal here. Withheld/decision
+                    // records are intermediate: the logical turn recovers and its
+                    // terminal state is signalled by turn.completed / turn.failed.
+                    "failure" => {
+                        if let Some(e) = extract_turn_error(std::slice::from_ref(ev), &self.place) {
+                            error = Some(e);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
+            }
+            if batch_len < 256 {
+                break;
             }
         }
         if !self.current_draft.is_empty() {
@@ -922,92 +942,15 @@ impl TurnDriver {
 
 pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
     let mut max_flush_start = drv.flushing_started_at;
+    let mut needs_flush_read = drv.flushing_started_at.is_some();
     while !drv.finished {
-        if !drv.turns.contains_running(&drv.turn_id) {
+        if *drv.ended_rx.borrow() || !drv.turns.contains_running(&drv.turn_id) {
             drv.finished = true;
             break;
         }
         drv.turns.heartbeat(&drv.turn_id, now_ms(&drv.owner));
-        if (drv.result_rx.is_some() || drv.flushing_started_at.is_some())
-            && let Some(preview) = drv.preview.as_mut()
-        {
-            match tokio::time::timeout(Duration::from_millis(30), preview.recv()).await {
-                Ok(Some(PreviewEvent::Draft { text, .. })) => {
-                    let is_fresh_step_draft = drv.current_draft.is_empty();
-                    let suppress_repeat =
-                        is_fresh_step_draft && text.trim() == drv.emitted_text.trim();
-                    if suppress_repeat {
-                        drv.touch();
-                        continue;
-                    }
-                    let suffix = if !drv.current_draft.is_empty() {
-                        text.strip_prefix(&drv.current_draft)
-                            .unwrap_or(&text)
-                            .to_owned()
-                    } else if !drv.emitted_text.is_empty()
-                        && !drv.emitted_text.ends_with('\n')
-                        && !text.starts_with('\n')
-                    {
-                        format!("\n\n{text}")
-                    } else {
-                        text.clone()
-                    };
-                    drv.current_draft = text.clone();
-                    if !text.is_empty() {
-                        drv.last_emitted_draft = text;
-                    }
-                    if !suffix.is_empty() {
-                        drv.emitted_text.push_str(&suffix);
-                        drv.publish(TurnEvent::Delta { text: suffix });
-                    }
-                    drv.touch();
-                    continue;
-                }
-                Ok(Some(PreviewEvent::Reasoning { text, .. })) => {
-                    // Owner decision: show the model's real reasoning in the collapsed
-                    // Thought disclosure. Reasoning is observer-only text, never tool
-                    // payloads or secrets.
-                    if !text.is_empty() {
-                        drv.publish(TurnEvent::Thinking { text });
-                    }
-                    drv.touch();
-                    continue;
-                }
-                Ok(Some(PreviewEvent::Phase {
-                    phase,
-                    tool_name,
-                    attempt,
-                    detail,
-                    ..
-                })) => {
-                    if phase == "retry" {
-                        drv.current_draft.clear();
-                    }
-                    drv.publish(TurnEvent::Phase {
-                        phase,
-                        tool_name,
-                        attempt: attempt.map(u64::from),
-                        detail,
-                    });
-                    drv.touch();
-                    continue;
-                }
-                Ok(Some(call @ PreviewEvent::ModelCall { .. })) => {
-                    // Usage attribution only; never counts as stream activity.
-                    drv.record_model_call(&call);
-                    continue;
-                }
-                Ok(Some(PreviewEvent::End { .. })) => {
-                    if !drv.current_draft.is_empty() {
-                        drv.last_emitted_draft = drv.current_draft.clone();
-                    }
-                    drv.current_draft.clear();
-                }
-                Ok(None) => drv.preview = None,
-                Err(_) => {}
-            }
-        }
 
+        // 1. Check if submission result already arrived.
         if let Some(rx) = drv.result_rx.as_mut()
             && let Ok(result) = rx.try_recv()
         {
@@ -1017,10 +960,7 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
                     let now = std::time::Instant::now();
                     drv.flushing_started_at = Some(now);
                     max_flush_start = Some(now);
-                    if drv.poll_flush_step().await {
-                        drv.finished = true;
-                        drv.flushing_started_at = None;
-                    }
+                    needs_flush_read = true;
                 }
                 Err(err) => {
                     drv.finished = true;
@@ -1036,36 +976,71 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
             continue;
         }
 
+        // 2. Drain new events whenever the watch sequence moved ahead of our cursor
+        //    (catches any event appended between reading and waiting).
+        let seq_ahead = *drv.seq_rx.borrow_and_update() > drv.cursor_seq;
         if let Some(flush_start) = drv.flushing_started_at {
-            let prev_seen = drv.seen_window_events;
-            if drv.poll_flush_step().await {
-                drv.finished = true;
-                drv.flushing_started_at = None;
+            if needs_flush_read || seq_ahead {
+                needs_flush_read = false;
+                let prev_seen = drv.seen_window_events;
+                if drv.poll_flush_step().await {
+                    drv.finished = true;
+                    drv.flushing_started_at = None;
+                    continue;
+                }
+                let now = std::time::Instant::now();
+                if drv.seen_window_events > prev_seen || !drv.pending_tool_ids.is_empty() {
+                    drv.flushing_started_at = Some(now);
+                }
+                if drv.turns.is_parked(&drv.turn_id) {
+                    max_flush_start = Some(now);
+                    drv.flushing_started_at = Some(now);
+                }
                 continue;
-            }
-            let now = std::time::Instant::now();
-            if drv.seen_window_events > prev_seen || !drv.pending_tool_ids.is_empty() {
-                drv.flushing_started_at = Some(now);
             }
             if drv.turns.is_parked(&drv.turn_id) {
-                // A parked turn stays `requires_action` with its stream open; the flush
-                // watchdog is held back until approval/question/background work resumes it.
+                let now = std::time::Instant::now();
                 max_flush_start = Some(now);
                 drv.flushing_started_at = Some(now);
-                tokio::time::sleep(Duration::from_millis(350)).await;
-                continue;
+            } else {
+                let hard_cap_elapsed =
+                    max_flush_start.is_some_and(|s| s.elapsed() >= CHAT_FLUSH_TIMEOUT * 5);
+                if flush_start.elapsed() >= CHAT_FLUSH_TIMEOUT || hard_cap_elapsed {
+                    drv.finished = true;
+                    drv.flushing_started_at = None;
+                    let err = TurnError::new(
+                        "provider_timeout",
+                        "The assistant timed out before answering. Try again.",
+                        format!(
+                            "no reply recorded within {}s for this turn at {}",
+                            CHAT_FLUSH_TIMEOUT.as_secs(),
+                            drv.place
+                        ),
+                        None,
+                    );
+                    err.record(&drv.owner, &drv.place);
+                    drv.drain_model_calls().await;
+                    drv.publish(TurnEvent::Error {
+                        payload: err.payload(),
+                    });
+                    drv.publish(TurnEvent::Done { ok: false });
+                    drv.spawn_titler_if_needed();
+                    continue;
+                }
             }
-            let hard_cap_elapsed =
-                max_flush_start.is_some_and(|s| s.elapsed() >= CHAT_FLUSH_TIMEOUT * 5);
-            if flush_start.elapsed() >= CHAT_FLUSH_TIMEOUT || hard_cap_elapsed {
+        } else {
+            let stream_cap_elapsed = drv.started_at.elapsed() >= Duration::from_secs(600);
+            if drv.result_rx.is_some()
+                && (drv.last_activity_at.elapsed() >= CHAT_TURN_WATCHDOG || stream_cap_elapsed)
+            {
+                drv.result_rx = None;
                 drv.finished = true;
-                drv.flushing_started_at = None;
                 let err = TurnError::new(
                     "provider_timeout",
                     "The assistant timed out before answering. Try again.",
                     format!(
-                        "no reply recorded within {}s for this turn at {}",
-                        CHAT_FLUSH_TIMEOUT.as_secs(),
+                        "turn submission did not complete within {}s at {}",
+                        CHAT_TURN_WATCHDOG.as_secs(),
                         drv.place
                     ),
                     None,
@@ -1079,40 +1054,172 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
                 drv.spawn_titler_if_needed();
                 continue;
             }
-            tokio::time::sleep(CHAT_FLUSH_POLL).await;
-            continue;
+            if drv.result_rx.is_none() {
+                break;
+            }
         }
 
-        let stream_cap_elapsed = drv.started_at.elapsed() >= Duration::from_secs(600);
-        if drv.result_rx.is_some()
-            && (drv.last_activity_at.elapsed() >= CHAT_TURN_WATCHDOG || stream_cap_elapsed)
-        {
-            drv.result_rx = None;
-            drv.finished = true;
-            let err = TurnError::new(
-                "provider_timeout",
-                "The assistant timed out before answering. Try again.",
-                format!(
-                    "turn submission did not complete within {}s at {}",
-                    CHAT_TURN_WATCHDOG.as_secs(),
-                    drv.place
-                ),
-                None,
-            );
-            err.record(&drv.owner, &drv.place);
-            drv.drain_model_calls().await;
-            drv.publish(TurnEvent::Error {
-                payload: err.payload(),
-            });
-            drv.publish(TurnEvent::Done { ok: false });
-            drv.spawn_titler_if_needed();
-            continue;
-        }
+        // 3. Compute the next watchdog deadline (no periodic log polling).
+        let deadline: Option<Duration> = if let Some(flush_start) = drv.flushing_started_at {
+            if drv.turns.is_parked(&drv.turn_id) {
+                None
+            } else {
+                let d1 = CHAT_FLUSH_TIMEOUT.saturating_sub(flush_start.elapsed());
+                let d2 = max_flush_start
+                    .map(|s| (CHAT_FLUSH_TIMEOUT * 5).saturating_sub(s.elapsed()))
+                    .unwrap_or(d1);
+                Some(d1.min(d2))
+            }
+        } else if drv.result_rx.is_some() {
+            let d1 = CHAT_TURN_WATCHDOG.saturating_sub(drv.last_activity_at.elapsed());
+            let d2 = Duration::from_secs(600).saturating_sub(drv.started_at.elapsed());
+            Some(d1.min(d2))
+        } else {
+            None
+        };
 
-        if drv.result_rx.is_none() && drv.flushing_started_at.is_none() {
-            break;
+        // 4. Wait until preview arrives, submission completes, a new event is appended,
+        //    or the watchdog expires.
+        enum Wake {
+            Preview(Option<PreviewEvent>),
+            Submit(Result<Result<Value, TurnError>, tokio::sync::oneshot::error::RecvError>),
+            SeqChanged(bool),
+            Ended,
+            Timeout,
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        let wake = {
+            let preview_opt = &mut drv.preview;
+            let result_opt = &mut drv.result_rx;
+            let seq_rx = &mut drv.seq_rx;
+            let ended_rx = &mut drv.ended_rx;
+            tokio::select! {
+                ev = async {
+                    match preview_opt.as_mut() {
+                        Some(p) => p.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => Wake::Preview(ev),
+                res = async {
+                    match result_opt.as_mut() {
+                        Some(rx) => rx.await,
+                        None => std::future::pending().await,
+                    }
+                } => Wake::Submit(res),
+                ch = seq_rx.changed() => Wake::SeqChanged(ch.is_ok()),
+                _ = ended_rx.changed() => Wake::Ended,
+                () = async {
+                    match deadline {
+                        Some(d) => tokio::time::sleep(d).await,
+                        None => std::future::pending().await,
+                    }
+                } => Wake::Timeout,
+            }
+        };
+
+        match wake {
+            Wake::Preview(Some(PreviewEvent::Draft { text, .. })) => {
+                let is_fresh_step_draft = drv.current_draft.is_empty();
+                let suppress_repeat =
+                    is_fresh_step_draft && text.trim() == drv.emitted_text.trim();
+                if suppress_repeat {
+                    drv.touch();
+                    continue;
+                }
+                let suffix = if !drv.current_draft.is_empty() {
+                    text.strip_prefix(&drv.current_draft)
+                        .unwrap_or(&text)
+                        .to_owned()
+                } else if !drv.emitted_text.is_empty()
+                    && !drv.emitted_text.ends_with('\n')
+                    && !text.starts_with('\n')
+                {
+                    format!("\n\n{text}")
+                } else {
+                    text.clone()
+                };
+                drv.current_draft = text.clone();
+                if !text.is_empty() {
+                    drv.last_emitted_draft = text;
+                }
+                if !suffix.is_empty() {
+                    drv.emitted_text.push_str(&suffix);
+                    drv.publish(TurnEvent::Delta { text: suffix });
+                }
+                drv.touch();
+            }
+            Wake::Preview(Some(PreviewEvent::Reasoning { text, .. })) => {
+                if !text.is_empty() {
+                    drv.publish(TurnEvent::Thinking { text });
+                }
+                drv.touch();
+            }
+            Wake::Preview(Some(PreviewEvent::Phase {
+                phase,
+                tool_name,
+                attempt,
+                detail,
+                ..
+            })) => {
+                if phase == "retry" {
+                    drv.current_draft.clear();
+                }
+                drv.publish(TurnEvent::Phase {
+                    phase,
+                    tool_name,
+                    attempt: attempt.map(u64::from),
+                    detail,
+                });
+                drv.touch();
+            }
+            Wake::Preview(Some(call @ PreviewEvent::ModelCall { .. })) => {
+                drv.record_model_call(&call);
+            }
+            Wake::Preview(Some(PreviewEvent::End { .. })) => {
+                if !drv.current_draft.is_empty() {
+                    drv.last_emitted_draft = drv.current_draft.clone();
+                }
+                drv.current_draft.clear();
+                if drv.flushing_started_at.is_some() {
+                    needs_flush_read = true;
+                }
+            }
+            Wake::Preview(None) => drv.preview = None,
+            Wake::Submit(Ok(Ok(_))) => {
+                drv.result_rx = None;
+                let now = std::time::Instant::now();
+                drv.flushing_started_at = Some(now);
+                max_flush_start = Some(now);
+                needs_flush_read = true;
+            }
+            Wake::Submit(Ok(Err(err))) => {
+                drv.result_rx = None;
+                drv.finished = true;
+                err.record(&drv.owner, &drv.place);
+                drv.drain_model_calls().await;
+                drv.publish(TurnEvent::Error {
+                    payload: err.payload(),
+                });
+                drv.publish(TurnEvent::Done { ok: false });
+                drv.spawn_titler_if_needed();
+            }
+            Wake::Submit(Err(_)) => {
+                drv.result_rx = None;
+            }
+            Wake::SeqChanged(true) => {
+                if drv.flushing_started_at.is_some() {
+                    needs_flush_read = true;
+                }
+            }
+            Wake::SeqChanged(false) => {
+                if drv.flushing_started_at.is_some() {
+                    needs_flush_read = true;
+                }
+            }
+            Wake::Ended => {
+                drv.finished = true;
+            }
+            Wake::Timeout => {}
+        }
     }
     // Before the next turn of this place may start: keep what was shown, so a reload shows it.
     if let Some(view) = drv.turns.ended_view(&drv.turn_id)
@@ -1145,11 +1252,10 @@ pub(super) async fn spawn_queued_or_immediate_turn(
         auto_title,
         text.clone(),
     );
-    // Capture the pre-turn event count AFTER acquiring the per-place gate so prior turn's
-    // assistant texts never leak into this turn's window.
-    let start_total = all_events_for_soul(&owner, &soul_id)
-        .await
-        .map_or(0, |e| e.len());
+    // Capture the pre-turn sequence AFTER subscribing to the watch channel and acquiring the
+    // per-place gate so no event appended between reading and waiting can be missed.
+    let seq_rx = owner.handle().subscribe_soul_seq(&soul_id);
+    let start_seq = owner.last_seq_for_soul(Some(&soul_id)).await.unwrap_or(0);
     let preview = owner.handle().preview().subscribe_for_place(&place);
     let correlation = turn_id.clone();
     let (tx, result_rx) = tokio::sync::oneshot::channel::<Result<Value, TurnError>>();
@@ -1172,7 +1278,8 @@ pub(super) async fn spawn_queued_or_immediate_turn(
     let mut driver = TurnDriver::new(&state, turn_id.clone(), soul_id, place, prompt_for_title);
     driver.preview = Some(preview);
     driver.result_rx = Some(result_rx);
-    driver.start_total = start_total;
+    driver.cursor_seq = start_seq;
+    driver.seq_rx = seq_rx;
     driver._place_guard = Some(place_guard);
     tokio::spawn(run_turn_driver(driver));
     (turn_id, rx)
@@ -1196,9 +1303,11 @@ pub(super) async fn follow_restarted_turn(
         turn.place.clone(),
         turn.started_at_ms,
     );
+    let seq_rx = state.owner.handle().subscribe_soul_seq(&turn.soul_id);
     let mut driver = TurnDriver::new(&state, turn.turn_id, turn.soul_id, turn.place, turn.prompt);
     driver.preview = Some(preview);
-    driver.start_total = turn.first_event;
+    driver.cursor_seq = turn.first_event as u64;
+    driver.seq_rx = seq_rx;
     driver.flushing_started_at = Some(std::time::Instant::now());
     driver._place_guard = Some(place_guard);
     run_turn_driver(driver).await;

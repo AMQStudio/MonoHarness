@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
-use monoharness_protocol::{ActorId, EmbeddingTag, EventId, TaggedEmbedding, Time};
+use monoharness_protocol::{ActorId, EmbeddingTag, EventId, PlaceId, TaggedEmbedding, Time};
 
 use crate::event::{EventDetail, EventKind, EventRecord, LogSeq};
 use crate::ports::{HardForgetReport, SnapshotCheckpoint, Store, StoreError};
@@ -14,6 +14,7 @@ use crate::recall::format_indexed_event_text;
 pub struct MemStore {
     raw_logs: BTreeMap<LogSeq, Vec<u8>>,
     id_to_seq: BTreeMap<EventId, LogSeq>,
+    place_seqs: BTreeMap<PlaceId, BTreeSet<LogSeq>>,
     vectors: BTreeMap<EventId, Vec<TaggedEmbedding>>,
     snapshots: Vec<SnapshotCheckpoint>,
     next_id: u64,
@@ -30,6 +31,7 @@ impl MemStore {
         Self {
             raw_logs: BTreeMap::new(),
             id_to_seq: BTreeMap::new(),
+            place_seqs: BTreeMap::new(),
             vectors: BTreeMap::new(),
             snapshots: Vec::new(),
             next_id: 1,
@@ -69,6 +71,9 @@ impl MemStore {
         }
         self.raw_logs.insert(seq, raw_bytes);
         self.id_to_seq.insert(id, seq);
+        if let Ok(rec) = EventRecord::decode_and_upcast(self.raw_logs.get(&seq).expect("inserted")) {
+            self.place_seqs.entry(rec.place).or_default().insert(seq);
+        }
         seq
     }
 
@@ -135,8 +140,12 @@ impl Store for MemStore {
             }
         }
         for id in &erased {
-            if let Some(seq) = self.id_to_seq.remove(id) {
-                self.raw_logs.remove(&seq);
+            if let Some(seq) = self.id_to_seq.remove(id)
+                && let Some(raw) = self.raw_logs.remove(&seq)
+                && let Ok(rec) = self.decode_at(seq, &raw)
+                && let Some(seqs) = self.place_seqs.get_mut(&rec.place)
+            {
+                seqs.remove(&seq);
             }
             self.vectors.remove(id);
         }
@@ -186,6 +195,10 @@ impl Store for MemStore {
         let encoded = record.encode_bytes();
         self.raw_logs.insert(assigned_seq, encoded);
         self.id_to_seq.insert(assigned_id, assigned_seq);
+        self.place_seqs
+            .entry(record.place)
+            .or_default()
+            .insert(assigned_seq);
         for emb in attached_embeddings {
             self.insert_vector(assigned_id, emb);
         }
@@ -226,6 +239,44 @@ impl Store for MemStore {
             out.push(self.decode_at(seq, raw)?);
         }
         Ok(out)
+    }
+
+    fn read_place_tail(
+        &self,
+        place: &PlaceId,
+        kinds: &[EventKind],
+        before: Option<LogSeq>,
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, StoreError> {
+        if limit == 0 || kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(seqs) = self.place_seqs.get(place) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        let iter: Box<dyn Iterator<Item = &LogSeq>> = match before {
+            Some(cursor) => Box::new(seqs.range((Unbounded, Excluded(cursor))).rev()),
+            None => Box::new(seqs.iter().rev()),
+        };
+        for &seq in iter {
+            if out.len() >= limit {
+                break;
+            }
+            let Some(raw) = self.raw_logs.get(&seq) else {
+                continue;
+            };
+            let rec = self.decode_at(seq, raw)?;
+            if kinds.contains(&rec.kind) {
+                out.push(rec);
+            }
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    fn last_seq(&self) -> Result<LogSeq, StoreError> {
+        Ok(self.raw_logs.last_key_value().map_or(LogSeq::ZERO, |(k, _)| *k))
     }
 
     fn get(&self, id: EventId) -> Result<Option<EventRecord>, StoreError> {

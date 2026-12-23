@@ -95,7 +95,10 @@ impl CoreState {
                 timestamp_ms: record.timestamp_ms,
             };
             if *outcome == ReceiptOutcome::Held {
-                self.in_flight_actions.remove(action_id);
+                let action_event_id = self
+                    .in_flight_actions
+                    .remove(action_id)
+                    .map_or(record.id, |inflight| inflight.event_id);
                 self.pending_approvals.insert(
                     action_id.clone(),
                     PendingApprovalEntry {
@@ -103,6 +106,7 @@ impl CoreState {
                         capability_id: capability_id.clone(),
                         h_act: h_act.clone(),
                         held_at_ms: record.timestamp_ms,
+                        event_id: action_event_id,
                     },
                 );
                 self.push_receipt_cue(format!(

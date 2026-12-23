@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use monoharness_core::{EventRecord, LogSeq, StoreError};
-use monoharness_protocol::{ActorId, EventId, Time};
+use monoharness_core::{EventKind, EventRecord, LogSeq, StoreError};
+use monoharness_protocol::{ActorId, EventId, PlaceId, Time};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::schema::{init_shard_schema, map_io_err, map_sqlite_err, open_readonly_shard};
@@ -194,6 +194,23 @@ pub fn read_shard_after_seq(
         out.push(rec);
     }
     Ok(out)
+}
+
+/// Reads up to `limit` events at `place` with `kind` in `kinds` and `seq < before` from a sealed
+/// shard, returning them in ascending `LogSeq` order.
+pub fn read_shard_place_tail(
+    shard: &ShardInfo,
+    shards_dir: &Path,
+    place: &PlaceId,
+    kinds: &[EventKind],
+    before: Option<LogSeq>,
+    limit: usize,
+) -> Result<Vec<EventRecord>, StoreError> {
+    if limit == 0 || kinds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let conn = open_verified_readonly_shard(shard, shards_dir)?;
+    crate::log::read_table_place_tail(&conn, place, kinds, before, limit)
 }
 
 /// Seals all `hot.db` events with `seq <= through_seq` into a new read-only temporal shard file.

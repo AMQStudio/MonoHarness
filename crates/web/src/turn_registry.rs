@@ -256,6 +256,7 @@ struct TurnRecord {
     session_title: Option<String>,
     finished_at: Option<Instant>,
     finished_at_ms: Option<u64>,
+    ended_tx: tokio::sync::watch::Sender<bool>,
     tx: broadcast::Sender<TurnEnvelope>,
 }
 
@@ -1122,6 +1123,7 @@ impl ActiveTurnRegistry {
             .collect();
         for key in expired_keys {
             if let Some(removed) = inner.turns.remove(&key) {
+                let _ = removed.ended_tx.send_replace(true);
                 inner.by_id.remove(&removed.turn_id);
             }
         }
@@ -1174,10 +1176,12 @@ impl ActiveTurnRegistry {
         let key = (soul_id.clone(), place.clone());
 
         if let Some(prev) = inner.turns.remove(&key) {
+            let _ = prev.ended_tx.send_replace(true);
             inner.by_id.remove(&prev.turn_id);
         }
 
         let (tx, rx) = broadcast::channel(TURN_CHANNEL_CAPACITY);
+        let (ended_tx, _) = tokio::sync::watch::channel(false);
         let mut record = TurnRecord {
             turn_id: turn_id.clone(),
             soul_id: soul_id.clone(),
@@ -1203,6 +1207,7 @@ impl ActiveTurnRegistry {
             session_title: auto_title.clone(),
             finished_at: None,
             finished_at_ms: None,
+            ended_tx,
             tx,
         };
         let mut applied = Applied::default();
@@ -1430,6 +1435,25 @@ impl ActiveTurnRegistry {
         })
     }
 
+    /// Subscribes to a one-shot wake signal fired when `turn_id` becomes terminal, is
+    /// replaced, or is removed from the registry. Returns an already-signalled receiver
+    /// when `turn_id` is absent or already terminal.
+    #[must_use]
+    pub fn subscribe_turn_ended(&self, turn_id: &str) -> tokio::sync::watch::Receiver<bool> {
+        let inner = self.lock();
+        if let Some(key) = inner.by_id.get(turn_id)
+            && let Some(rec) = inner.turns.get(key)
+        {
+            if rec.status.is_terminal() {
+                let (_, rx) = tokio::sync::watch::channel(true);
+                return rx;
+            }
+            return rec.ended_tx.subscribe();
+        }
+        let (_, rx) = tokio::sync::watch::channel(true);
+        rx
+    }
+
     /// Applies one lifecycle event: appends durable envelopes to the log and
     /// broadcasts them to subscribers without folding a server-side `TurnView`.
     pub fn publish(&self, turn_id: &str, event: TurnEvent, now_ms: u64) {
@@ -1442,6 +1466,9 @@ impl ActiveTurnRegistry {
                 return;
             };
             let applied = rec.apply(event, now_ms);
+            if rec.status.is_terminal() {
+                let _ = rec.ended_tx.send_replace(true);
+            }
             for env in applied.envelopes {
                 let _ = rec.tx.send(env);
             }

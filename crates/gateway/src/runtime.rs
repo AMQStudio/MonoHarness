@@ -7,10 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use monoharness_core::{
-    ContextPlan, ContextSegment, ContextSlotKind, Core, CoreConfig, CoreError, DoorDecision, Doors,
+    ContextPlan, ContextSegment, Core, CoreConfig, CoreError, DoorDecision, Doors,
     Effect, EventKind, EventRecord, ExpectationBook, Input, ModelPurpose, NumericFeatures,
-    QueueClass, QueueOverflow, Store, StoreError, ThreeClassQueue, enforce_context_budget,
-    segment_from_event,
+    QueueClass, QueueOverflow, Store, StoreError, ThreeClassQueue,
 };
 use monoharness_protocol::{
     ActionId, ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BodyId, EventId,
@@ -488,6 +487,29 @@ pub(crate) enum ControlCommand {
         after: monoharness_protocol::EventId,
         reply: oneshot::Sender<Result<Vec<EventRecord>, GatewayError>>,
     },
+    /// Events strictly after `after` sequence number for `soul_id` (cursor read; O(new events)).
+    ReadEventsAfterSeq {
+        soul_id: String,
+        after: Option<monoharness_core::LogSeq>,
+        limit: usize,
+        reply: oneshot::Sender<Result<(u64, Vec<EventRecord>), GatewayError>>,
+    },
+    /// Last recorded sequence number for `soul_id` (O(1) from live bundle, or MAX(seq) cold).
+    LastSeqForSoul {
+        soul_id: String,
+        reply: oneshot::Sender<Result<u64, GatewayError>>,
+    },
+    /// Single event lookup by id for `soul_id` (O(1) indexed get).
+    GetEventForSoul {
+        soul_id: String,
+        id: EventId,
+        reply: oneshot::Sender<Result<Option<EventRecord>, GatewayError>>,
+    },
+    /// Whether an open bundle has unfinished work left from restart (O(1)).
+    HasUnfinishedWork {
+        soul_id: String,
+        reply: oneshot::Sender<Result<Option<bool>, GatewayError>>,
+    },
     NextDue {
         reply: oneshot::Sender<Option<Time>>,
     },
@@ -618,6 +640,8 @@ pub struct GatewayHandle {
     provider_secrets: Arc<std::sync::RwLock<monoharness_reason::ProviderSecrets>>,
     soul_supervisors: SoulSupervisors,
     soul_budgets: SoulBudgets,
+    event_seqs: Arc<Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<u64>>>>,
+    souls_changed: tokio::sync::watch::Sender<u64>,
 }
 
 impl GatewayHandle {
@@ -756,6 +780,114 @@ impl GatewayHandle {
             .await
             .map_err(|_| GatewayError::OwnerExited)?;
         rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Reads up to `limit` events recorded strictly after sequence `after` for `soul_id`,
+    /// returning `(latest_seq, events)`.
+    pub async fn read_events_after_seq(
+        &self,
+        soul_id: Option<&str>,
+        after: Option<monoharness_core::LogSeq>,
+        limit: usize,
+    ) -> Result<(u64, Vec<EventRecord>), GatewayError> {
+        let sid = soul_id
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::souls::DEFAULT_SOUL_ID)
+            .to_owned();
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::ReadEventsAfterSeq {
+                soul_id: sid,
+                after,
+                limit,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Returns the latest recorded sequence number for `soul_id`.
+    pub async fn last_seq_for_soul(&self, soul_id: Option<&str>) -> Result<u64, GatewayError> {
+        let sid = soul_id
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::souls::DEFAULT_SOUL_ID)
+            .to_owned();
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::LastSeqForSoul {
+                soul_id: sid,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Fetches a single event by id for `soul_id`.
+    pub async fn get_event_for_soul(
+        &self,
+        soul_id: Option<&str>,
+        id: EventId,
+    ) -> Result<Option<EventRecord>, GatewayError> {
+        let sid = soul_id
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::souls::DEFAULT_SOUL_ID)
+            .to_owned();
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::GetEventForSoul {
+                soul_id: sid,
+                id,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Returns `Some(bool)` if `soul_id` has a live bundle in the owner, or `None` if cold.
+    pub async fn has_unfinished_work_live(
+        &self,
+        soul_id: Option<&str>,
+    ) -> Result<Option<bool>, GatewayError> {
+        let sid = soul_id
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::souls::DEFAULT_SOUL_ID)
+            .to_owned();
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::HasUnfinishedWork {
+                soul_id: sid,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Subscribes to notifications emitted when a new soul starts recording events.
+    #[must_use]
+    pub fn subscribe_souls_changed(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.souls_changed.subscribe()
+    }
+
+    /// Subscribes to the monotonic last-sequence watch channel for `soul_id`.
+    /// Callers MUST read from their cursor after subscribing (or after `changed()`).
+    #[must_use]
+    pub fn subscribe_soul_seq(&self, soul_id: &str) -> tokio::sync::watch::Receiver<u64> {
+        let key = if soul_id.is_empty() {
+            crate::souls::DEFAULT_SOUL_ID
+        } else {
+            soul_id
+        };
+        let mut map = self.event_seqs.lock_unpoisoned("event seqs lock");
+        if let Some(tx) = map.get(key) {
+            return tx.subscribe();
+        }
+        let (tx, rx) = tokio::sync::watch::channel(0u64);
+        map.insert(key.to_owned(), tx);
+        rx
     }
 
     /// Queries `Core::next_due()` via the owner task.
@@ -1511,6 +1643,10 @@ impl GatewayRuntime {
                 .into_iter()
                 .collect(),
         ));
+        let event_seqs: Arc<
+            Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<u64>>>,
+        > = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
+        let (souls_changed, _) = tokio::sync::watch::channel(0u64);
 
         let owner_ctx = OwnerTaskContext {
             doors: DoorsSlot::Global(doors),
@@ -1541,6 +1677,8 @@ impl GatewayRuntime {
             plugin_config_dir: options.plugin_config_dir.clone(),
             plugin_rbac_enabled: config.rbac.is_some(),
             soul_supervisors: Arc::clone(&soul_supervisors),
+            event_seqs: Arc::clone(&event_seqs),
+            souls_changed: souls_changed.clone(),
         };
 
         let owner_join = tokio::spawn(async move {
@@ -1587,6 +1725,8 @@ impl GatewayRuntime {
             provider_secrets,
             soul_supervisors,
             soul_budgets,
+            event_seqs,
+            souls_changed,
         };
 
         Ok(Self {
@@ -1717,6 +1857,37 @@ struct OwnerTaskContext<D: DoorController> {
     plugin_config_dir: Option<std::path::PathBuf>,
     plugin_rbac_enabled: bool,
     soul_supervisors: SoulSupervisors,
+    event_seqs: Arc<Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<u64>>>>,
+    souls_changed: tokio::sync::watch::Sender<u64>,
+}
+
+fn publish_soul_seq(
+    event_seqs: &Arc<Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<u64>>>>,
+    souls_changed: &tokio::sync::watch::Sender<u64>,
+    soul_id: &str,
+    seq: u64,
+) {
+    let mut inserted = false;
+    {
+        let mut map = event_seqs.lock_unpoisoned("event seqs lock");
+        if let Some(tx) = map.get(soul_id) {
+            tx.send_if_modified(|cur| {
+                if seq > *cur {
+                    *cur = seq;
+                    true
+                } else {
+                    false
+                }
+            });
+        } else {
+            let (tx, _rx) = tokio::sync::watch::channel(seq);
+            map.insert(soul_id.to_owned(), tx);
+            inserted = true;
+        }
+    }
+    if inserted {
+        souls_changed.send_modify(|rev| *rev = rev.saturating_add(1));
+    }
 }
 
 /// One ownership record in the dispatcher's action index.
@@ -2061,6 +2232,12 @@ async fn run_core_owner_task<S, F, D>(
         );
     }
     ctx.doors.sync_state_epoch(core.state().epoch);
+    publish_soul_seq(
+        &ctx.event_seqs,
+        &ctx.souls_changed,
+        crate::souls::DEFAULT_SOUL_ID,
+        core.state().last_seq.as_u64(),
+    );
 
     let mut wake_by_soul: std::collections::BTreeMap<String, WakeCoordinator> =
         std::collections::BTreeMap::new();
@@ -2242,14 +2419,12 @@ async fn run_core_owner_task<S, F, D>(
             }
             if current_soul != target_id {
                 // Global doors belong to the default soul; extra souls swap in
-                // their own bundle doors inside process_envelope (replayed at
-                // bundle creation, then kept with the bundle across switches).
-                if target_id == crate::souls::DEFAULT_SOUL_ID {
-                    let events = bundle_events(&bundles, &target_id);
-                    ctx.doors.replay_from_store_events(&events);
-                    if let Some(epoch) = bundle_epoch(&bundles, &target_id) {
-                        ctx.doors.sync_state_epoch(epoch);
-                    }
+                // their own bundle doors inside process_envelope, keeping the
+                // default soul's doors intact across switches.
+                if target_id == crate::souls::DEFAULT_SOUL_ID
+                    && let Some(epoch) = bundle_epoch(&bundles, &target_id)
+                {
+                    ctx.doors.sync_state_epoch(epoch);
                 }
                 current_soul = target_id.clone();
             }
@@ -2452,6 +2627,12 @@ impl<D: DoorController> DoorController for DoorsSlot<D> {
             DoorsSlot::Extra(d) => d.sync_state_epoch(state_epoch),
         }
     }
+    fn approved_action_ids(&self) -> Vec<ActionId> {
+        match self {
+            DoorsSlot::Global(d) => d.approved_action_ids(),
+            DoorsSlot::Extra(d) => d.approved_action_ids(),
+        }
+    }
     fn replay_from_store_events(&mut self, events: &[EventRecord]) {
         match self {
             DoorsSlot::Global(d) => d.replay_from_store_events(events),
@@ -2539,23 +2720,6 @@ enum SoulBundle<S: Store> {
         Option<crate::seams::ValveDoorController>,
         u64,
     ),
-}
-
-fn bundle_events<S: Store>(
-    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
-    soul_id: &str,
-) -> Vec<EventRecord> {
-    match bundles.get(soul_id) {
-        Some(SoulBundle::Default(core)) => core
-            .store()
-            .read_in_order(None, usize::MAX)
-            .unwrap_or_default(),
-        Some(SoulBundle::Extra(core, _, _)) => core
-            .store()
-            .read_in_order(None, usize::MAX)
-            .unwrap_or_default(),
-        None => Vec::new(),
-    }
 }
 
 fn bundle_epoch<S: Store>(
@@ -3322,10 +3486,7 @@ fn process_one<S2: Store, D: DoorController>(
         .sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
     ctx.doors.sync_state_epoch(core.state().epoch);
     if let Input::ResumeTurns { approved } = &mut env.input {
-        *approved = match core.store().read_in_order(None, usize::MAX) {
-            Ok(events) => monoharness_valve::approved_action_ids(&events),
-            Err(_) => Vec::new(),
-        };
+        *approved = ctx.doors.approved_action_ids();
     }
     let prev_seq = core.state().last_seq;
     let is_tick = matches!(env.input, Input::Tick);
@@ -3342,6 +3503,17 @@ fn process_one<S2: Store, D: DoorController>(
     ctx.stats.exit_step();
     persist_door_approval_events(core, ctx);
     let new_events = if core.state().last_seq > prev_seq {
+        let latest_seq = core
+            .store()
+            .last_seq()
+            .unwrap_or(core.state().last_seq)
+            .as_u64();
+        publish_soul_seq(
+            &ctx.event_seqs,
+            &ctx.souls_changed,
+            core.state().soul_actor_id.as_str(),
+            latest_seq,
+        );
         core.store()
             .read_after_seq(Some(prev_seq), usize::MAX)
             .unwrap_or_default()
@@ -3512,6 +3684,17 @@ fn persist_door_approval_events<S: Store, D: DoorController>(
             );
             continue;
         }
+        let latest_seq = core
+            .store()
+            .last_seq()
+            .unwrap_or(core.state().last_seq)
+            .as_u64();
+        publish_soul_seq(
+            &ctx.event_seqs,
+            &ctx.souls_changed,
+            core.state().soul_actor_id.as_str(),
+            latest_seq,
+        );
 
         if let Some((prompt_place, audience, req)) = held_prompt {
             index_insert(
@@ -3635,6 +3818,34 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             let _ = reply.send(res);
             false
         }
+        ControlCommand::ReadEventsAfterSeq {
+            soul_id,
+            after,
+            limit,
+            reply,
+        } => {
+            let res = read_events_after_seq_inner(bundles, ctx, &soul_id, after, limit);
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::LastSeqForSoul { soul_id, reply } => {
+            let res = last_seq_for_soul_inner(bundles, ctx, &soul_id);
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::GetEventForSoul { soul_id, id, reply } => {
+            let res = get_event_for_soul_inner(bundles, ctx, &soul_id, id);
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::HasUnfinishedWork { soul_id, reply } => {
+            let res = bundles.get(&soul_id).map(|b| match b {
+                SoulBundle::Default(c) => c.has_unfinished_work(),
+                SoulBundle::Extra(c, _, _) => c.has_unfinished_work(),
+            });
+            let _ = reply.send(Ok(res));
+            false
+        }
         ControlCommand::ListPromisesForSoul { soul_id, reply } => {
             let res = list_promises_for_soul_inner(bundles, ctx, &soul_id);
             let _ = reply.send(res);
@@ -3666,6 +3877,16 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             reply,
         } => {
             let res = seed_session_messages_inner(bundles, &soul_id, &place, &owner_actor, &items);
+            if let Ok(written) = &res
+                && *written > 0
+                && let Some(bundle) = bundles.get(&soul_id)
+            {
+                let seq = match bundle {
+                    SoulBundle::Default(c) => c.state().last_seq.as_u64(),
+                    SoulBundle::Extra(c, _, _) => c.state().last_seq.as_u64(),
+                };
+                publish_soul_seq(&ctx.event_seqs, &ctx.souls_changed, &soul_id, seq);
+            }
             let _ = reply.send(res);
             false
         }
@@ -4027,6 +4248,93 @@ fn read_events_for_soul_inner<S: Store, D: DoorController>(
     store
         .read_in_order(None, usize::MAX)
         .map_err(GatewayError::from)
+}
+
+fn read_events_after_seq_inner<S: Store, D: DoorController>(
+    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
+    ctx: &OwnerTaskContext<D>,
+    soul_id: &str,
+    after: Option<monoharness_core::LogSeq>,
+    limit: usize,
+) -> Result<(u64, Vec<EventRecord>), GatewayError> {
+    if let Some(bundle) = bundles.get(soul_id) {
+        return match bundle {
+            SoulBundle::Default(c) => {
+                let last = c.store().last_seq().map_err(GatewayError::from)?.as_u64();
+                let events = c
+                    .store()
+                    .read_after_seq(after, limit)
+                    .map_err(GatewayError::from)?;
+                Ok((last, events))
+            }
+            SoulBundle::Extra(c, _, _) => {
+                let last = c.store().last_seq().map_err(GatewayError::from)?.as_u64();
+                let events = c
+                    .store()
+                    .read_after_seq(after, limit)
+                    .map_err(GatewayError::from)?;
+                Ok((last, events))
+            }
+        };
+    }
+    if soul_id == crate::souls::DEFAULT_SOUL_ID || ctx.soul_data_root.as_os_str().is_empty() {
+        return Ok((0, Vec::new()));
+    }
+    let dir = ctx.soul_data_root.join("souls").join(soul_id);
+    if !dir.join("hot.db").is_file() {
+        return Ok((0, Vec::new()));
+    }
+    let store = SegmentedStore::open(StoreConfig::new(dir)).map_err(GatewayError::from)?;
+    let last = store.last_seq().map_err(GatewayError::from)?.as_u64();
+    let events = store
+        .read_after_seq(after, limit)
+        .map_err(GatewayError::from)?;
+    Ok((last, events))
+}
+
+fn last_seq_for_soul_inner<S: Store, D: DoorController>(
+    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
+    ctx: &OwnerTaskContext<D>,
+    soul_id: &str,
+) -> Result<u64, GatewayError> {
+    if let Some(bundle) = bundles.get(soul_id) {
+        return Ok(match bundle {
+            SoulBundle::Default(c) => c.store().last_seq().map_err(GatewayError::from)?.as_u64(),
+            SoulBundle::Extra(c, _, _) => c.store().last_seq().map_err(GatewayError::from)?.as_u64(),
+        });
+    }
+    if soul_id == crate::souls::DEFAULT_SOUL_ID || ctx.soul_data_root.as_os_str().is_empty() {
+        return Ok(0);
+    }
+    let dir = ctx.soul_data_root.join("souls").join(soul_id);
+    if !dir.join("hot.db").is_file() {
+        return Ok(0);
+    }
+    let store = SegmentedStore::open(StoreConfig::new(dir)).map_err(GatewayError::from)?;
+    Ok(store.last_seq().map_err(GatewayError::from)?.as_u64())
+}
+
+fn get_event_for_soul_inner<S: Store, D: DoorController>(
+    bundles: &std::collections::BTreeMap<String, SoulBundle<S>>,
+    ctx: &OwnerTaskContext<D>,
+    soul_id: &str,
+    id: EventId,
+) -> Result<Option<EventRecord>, GatewayError> {
+    if let Some(bundle) = bundles.get(soul_id) {
+        return match bundle {
+            SoulBundle::Default(c) => c.store().get(id).map_err(GatewayError::from),
+            SoulBundle::Extra(c, _, _) => c.store().get(id).map_err(GatewayError::from),
+        };
+    }
+    if soul_id == crate::souls::DEFAULT_SOUL_ID || ctx.soul_data_root.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    let dir = ctx.soul_data_root.join("souls").join(soul_id);
+    if !dir.join("hot.db").is_file() {
+        return Ok(None);
+    }
+    let store = SegmentedStore::open(StoreConfig::new(dir)).map_err(GatewayError::from)?;
+    store.get(id).map_err(GatewayError::from)
 }
 
 fn seed_session_messages_on_core<S: Store>(
@@ -4468,6 +4776,46 @@ fn handle_control_command<S: Store, D: DoorController>(
                 .read_in_order(None, usize::MAX)
                 .map_err(GatewayError::from);
             let _ = reply.send(res);
+            false
+        }
+        ControlCommand::ReadEventsAfterSeq {
+            soul_id: _,
+            after,
+            limit,
+            reply,
+        } => {
+            let res = core
+                .store()
+                .last_seq()
+                .and_then(|last| {
+                    core.store()
+                        .read_after_seq(after, limit)
+                        .map(|events| (last.as_u64(), events))
+                })
+                .map_err(GatewayError::from);
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::LastSeqForSoul { soul_id: _, reply } => {
+            let res = core
+                .store()
+                .last_seq()
+                .map(|s| s.as_u64())
+                .map_err(GatewayError::from);
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::GetEventForSoul {
+            soul_id: _,
+            id,
+            reply,
+        } => {
+            let res = core.store().get(id).map_err(GatewayError::from);
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::HasUnfinishedWork { soul_id: _, reply } => {
+            let _ = reply.send(Ok(Some(core.has_unfinished_work())));
             false
         }
         ControlCommand::ListPromisesForSoul { soul_id: _, reply } => {
@@ -5260,156 +5608,9 @@ fn refresh_coalesced_plan<S: Store, D: DoorController>(
     plan: &mut ContextPlan,
     now: Time,
 ) -> bool {
-    const PLACE_TAIL_LIMIT: usize = 16;
-
-    let Some(place) = plan
-        .place
-        .as_ref()
-        .or_else(|| {
-            plan.visible_scope
-                .as_ref()
-                .and_then(|s| s.target_place.as_ref())
-        })
-        .cloned()
-    else {
+    let Ok(item_audiences) = core.refresh_place_tail(plan, now) else {
         return true;
     };
-    let Some(scope) = plan.visible_scope.clone() else {
-        return true;
-    };
-    let Some(trigger_id) = plan.trigger_event_id else {
-        return true;
-    };
-
-    let all_records = core
-        .store()
-        .read_after_seq(None, usize::MAX)
-        .unwrap_or_default();
-    let soul_id = core.state().soul_actor_id.clone();
-
-    let mut trigger_ids: std::collections::BTreeSet<EventId> = plan
-        .sections
-        .coalesced_triggers
-        .iter()
-        .chain(plan.sections.trigger.iter())
-        .filter_map(|s| s.event_id)
-        .collect();
-    trigger_ids.insert(trigger_id);
-
-    // Never bury or duplicate batched trigger bubbles inside `[RECALLED]` or `plan.items`.
-    plan.sections
-        .recalled
-        .retain(|s| s.event_id.is_none_or(|id| !trigger_ids.contains(&id)));
-
-    let recalled_set: std::collections::BTreeSet<EventId> = plan
-        .sections
-        .recalled
-        .iter()
-        .filter_map(|s| s.event_id)
-        .collect();
-    let trigger_thread = core
-        .state()
-        .episode_book
-        .thread_for_event(trigger_id)
-        .or_else(|| {
-            core.store().get(trigger_id).ok().flatten().and_then(|t| {
-                t.caused_by
-                    .iter()
-                    .find_map(|cid| core.state().episode_book.thread_for_event(*cid))
-            })
-        });
-
-    let candidates: Vec<&EventRecord> = all_records
-        .iter()
-        .filter(|rec| {
-            !trigger_ids.contains(&rec.id)
-                && rec.place == place
-                && !recalled_set.contains(&rec.id)
-                && matches!(rec.kind, EventKind::Percept | EventKind::Action)
-                && !rec.payload.is_empty()
-                && !core
-                    .state()
-                    .memory_entries
-                    .get(&rec.id)
-                    .is_some_and(|m| m.erased)
-                && scope.allows_in(Some(&rec.place), &rec.audience, Some(rec.id), now)
-        })
-        .collect();
-
-    let selected: Vec<&EventRecord> = if let Some(tid) = trigger_thread {
-        if candidates.len() <= PLACE_TAIL_LIMIT {
-            candidates
-        } else {
-            let mut same_thread: Vec<&EventRecord> = Vec::new();
-            let mut off_thread: Vec<&EventRecord> = Vec::new();
-            for rec in candidates {
-                if core.state().episode_book.thread_for_event(rec.id) == Some(tid) {
-                    same_thread.push(rec);
-                } else {
-                    off_thread.push(rec);
-                }
-            }
-            let same_start = same_thread.len().saturating_sub(PLACE_TAIL_LIMIT);
-            let mut out: Vec<&EventRecord> = same_thread[same_start..].to_vec();
-            let remaining = PLACE_TAIL_LIMIT.saturating_sub(out.len());
-            if remaining > 0 {
-                let off_start = off_thread.len().saturating_sub(remaining);
-                out.extend_from_slice(&off_thread[off_start..]);
-            }
-            out.sort_by_key(|r| (r.timestamp_ms, r.seq, r.id));
-            out
-        }
-    } else {
-        let start = candidates.len().saturating_sub(PLACE_TAIL_LIMIT);
-        candidates[start..].to_vec()
-    };
-
-    plan.sections.place_tail = selected
-        .into_iter()
-        .map(|rec| {
-            let basis = core.state().memory_entries.get(&rec.id).map(|m| m.basis);
-            let is_same_thread = trigger_thread.is_some()
-                && core.state().episode_book.thread_for_event(rec.id) == trigger_thread;
-            segment_from_event(
-                ContextSlotKind::PlaceTail,
-                rec,
-                &soul_id,
-                basis,
-                false,
-                if is_same_thread {
-                    "place_tail_thread"
-                } else {
-                    "place_tail"
-                },
-            )
-        })
-        .collect();
-    plan.sections.now_ms = now;
-    plan.dropped_items = enforce_context_budget(&mut plan.sections);
-
-    let mut item_ids: std::collections::BTreeSet<EventId> = plan.items.iter().copied().collect();
-    for seg in plan
-        .sections
-        .recalled
-        .iter()
-        .chain(plan.sections.working_set.iter())
-        .chain(plan.sections.place_tail.iter())
-        .chain(plan.sections.coalesced_triggers.iter())
-        .chain(plan.sections.trigger.iter())
-    {
-        if let Some(eid) = seg.event_id {
-            item_ids.insert(eid);
-        }
-    }
-    let item_audiences: Vec<(EventId, Audience)> = item_ids
-        .iter()
-        .filter_map(|&id| {
-            all_records
-                .iter()
-                .find(|r| r.id == id)
-                .map(|r| (id, r.audience.clone()))
-        })
-        .collect();
     ctx.doors.observe_item_audiences(&item_audiences);
     let door_decision = ctx.doors.context(plan);
     plan.refresh_static_prefix_digest();

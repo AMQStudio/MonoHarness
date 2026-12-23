@@ -562,6 +562,22 @@ impl<S: Store> Core<S> {
         std::mem::take(&mut self.recovery_report.interrupted)
     }
 
+    /// Whether the interrupted work recorded at [`Core::open`] is non-empty.
+    #[must_use]
+    pub fn has_unfinished_work(&self) -> bool {
+        !self.recovery_report.interrupted.is_empty()
+    }
+
+    /// Rebuilds `plan.sections.place_tail` using bounded store lookups, reapplies the context
+    /// budget, and returns item audiences for the context door.
+    pub fn refresh_place_tail(
+        &self,
+        plan: &mut ContextPlan,
+        now: Time,
+    ) -> Result<Vec<(EventId, Audience)>, CoreError> {
+        turn::refresh_place_tail(self, plan, now)
+    }
+
     /// Configures the opaque [`ActorId`] representing the soul itself (default `"soul"`).
     pub fn set_soul_actor_id(&mut self, actor_id: ActorId) {
         self.state.soul_actor_id = actor_id;

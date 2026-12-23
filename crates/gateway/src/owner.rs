@@ -1992,6 +1992,52 @@ impl GatewayOwner {
         Ok(json!({ "total": total, "events": events_json, "budget": self.budget_json() }))
     }
 
+    /// Cursor read by sequence number: returns `{total, events, budget, soul_id}` with only
+    /// events strictly after `after_seq` (`0` reads from the beginning).
+    pub async fn events_since_seq(
+        &self,
+        after_seq: u64,
+        limit: usize,
+        soul_id: Option<&str>,
+    ) -> Result<Value, AdminError> {
+        self.require_soul_known(soul_id)?;
+        let sid = soul_id
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+        let cursor = (after_seq > 0).then(|| monoharness_core::LogSeq::new(after_seq));
+        let (total_seq, events) = self
+            .handle
+            .read_events_after_seq(Some(sid), cursor, limit)
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))?;
+        let events_json = serde_json::to_value(&events)
+            .map_err(|e| AdminError::server(format!("failed to encode events: {e}")))?;
+        let budget = if sid == crate::souls::DEFAULT_SOUL_ID {
+            self.budget_json()
+        } else {
+            let (used, limit_tok) = self
+                .handle
+                .budget_for_soul(Some(sid))
+                .snapshot(self.handle.clock().now());
+            json!({ "used": used, "limit": limit_tok, "cost_usd": Value::Null })
+        };
+        Ok(json!({
+            "total": total_seq,
+            "events": events_json,
+            "budget": budget,
+            "soul_id": sid,
+        }))
+    }
+
+    /// Returns the last assigned log sequence number for `soul_id` (`0` if empty).
+    pub async fn last_seq_for_soul(&self, soul_id: Option<&str>) -> Result<u64, AdminError> {
+        self.require_soul_known(soul_id)?;
+        self.handle
+            .last_seq_for_soul(soul_id)
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
     /// `commands.list`: `{commands:[CommandSpec]}` of the gateway slash-command registry.
     #[must_use]
     pub fn commands_list(&self) -> Value {

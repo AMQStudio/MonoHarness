@@ -1582,3 +1582,86 @@ fn sealed_file_checked() {
         shard.shard_id
     );
 }
+
+#[test]
+fn place_tail_uses_index_filters_kinds_and_crosses_shards() {
+    let dir = TempDir::new().unwrap();
+    let cfg = StoreConfig::new(dir.path().join("place_tail_data"));
+    let mut store = SegmentedStore::open(cfg).expect("open store");
+    let place_a = PlaceId::new("web:a");
+    let place_b = PlaceId::new("web:b");
+    let actor = ActorId::new("owner");
+    let aud = Audience::new([actor.clone()]);
+
+    for i in 1..=30u64 {
+        let place = if i % 3 == 0 { &place_a } else { &place_b };
+        let kind = if i % 5 == 0 {
+            EventKind::Decision
+        } else if i % 2 == 0 {
+            EventKind::Action
+        } else {
+            EventKind::Percept
+        };
+        let mut rec = EventRecord::new_root(
+            kind,
+            Time::from_millis(i * 100),
+            actor.clone(),
+            place.clone(),
+            aud.clone(),
+            OriginActor::new(actor.clone()),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(format!("ev-{i}").as_bytes()),
+            Vec::new(),
+            None,
+        );
+        rec.id = EventId::new(i);
+        store.append(rec).expect("append");
+    }
+
+    assert_eq!(store.last_seq().expect("last_seq"), LogSeq::new(30));
+
+    // Seal the first half into a read-only shard so read_place_tail spans shard + hot.db.
+    store
+        .seal_through_seq(LogSeq::new(15), Time::from_millis(2000))
+        .expect("seal");
+
+    let kinds = [EventKind::Percept, EventKind::Action];
+    let tail = store
+        .read_place_tail(&place_a, &kinds, None, 4)
+        .expect("read tail");
+    let seqs: Vec<u64> = tail.iter().map(|r| r.seq.as_u64()).collect();
+    assert_eq!(seqs, vec![18, 21, 24, 27], "ascending order, Decision 30 excluded");
+
+    let before_21 = store
+        .read_place_tail(&place_a, &kinds, Some(LogSeq::new(21)), 5)
+        .expect("read before 21");
+    let before_seqs: Vec<u64> = before_21.iter().map(|r| r.seq.as_u64()).collect();
+    assert_eq!(
+        before_seqs,
+        vec![3, 6, 9, 12, 18],
+        "must cross shard boundary in ascending seq order"
+    );
+
+    let plan: String = store
+        .with_hot_connection(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "EXPLAIN QUERY PLAN SELECT seq, raw_bytes FROM events
+                     WHERE place = ?1 AND kind_code IN (1, 7) AND seq < ?2
+                     ORDER BY seq DESC LIMIT 16",
+                )
+                .expect("prepare explain");
+            let lines: Vec<String> = stmt
+                .query_map(rusqlite::params!["web:a", 25i64], |r| r.get::<_, String>(3))
+                .expect("query explain")
+                .map(|r| r.expect("row"))
+                .collect();
+            Ok(lines.join(" | "))
+        })
+        .expect("explain");
+    assert!(
+        plan.contains("idx_events_place_seq"),
+        "expected query plan to use idx_events_place_seq, got: {plan}"
+    );
+}

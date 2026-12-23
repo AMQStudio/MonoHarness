@@ -1,6 +1,6 @@
 //! Turn continuity derived from the initiating percept and its durable events.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::mini_json::{Value, b, obj, opt_s, opt_string, s, u};
 use monoharness_protocol::{
@@ -9,8 +9,10 @@ use monoharness_protocol::{
 
 use crate::event::{EventDetail, EventKind, EventRecord, NumericFeatures};
 use crate::ports::{Doors, Store};
-use crate::state::TurnEntry;
+use crate::state::{TurnEntry, TurnProgress};
 use crate::{Core, CoreError, Effect};
+
+pub(super) use crate::state::TurnProgress as Progress;
 
 use super::context_emit::{
     append_and_apply, wake_reasoning_for_event_with_extra, wake_reasoning_without_recall,
@@ -132,22 +134,23 @@ pub(super) fn find_requested<S: Store>(
     let Some(id) = requested_id(event) else {
         return Ok(None);
     };
-    for marker in core
-        .store()
-        .read_in_order(None, usize::MAX)?
-        .into_iter()
-        .rev()
+    let Some(entry) = core.state().turns.get(id) else {
+        return Ok(None);
+    };
+    if entry.place != event.place
+        || entry.audience != event.audience
+        || entry.origin_actor != event.origin_actor
     {
-        if marker.place == event.place
-            && marker.audience == event.audience
-            && marker.origin_actor == event.origin_actor
-            && label(&marker) == Some(STARTED)
-            && metadata(&marker).get("turn_id").and_then(Value::as_str) == Some(id)
-        {
-            return root_of_marker(core, &marker);
-        }
+        return Ok(None);
     }
-    Ok(None)
+    Ok(core
+        .store()
+        .get(entry.root)?
+        .filter(|root| root.kind == EventKind::Percept)
+        .map(|root| LogicalTurn {
+            id: id.to_owned(),
+            root,
+        }))
 }
 
 impl LogicalTurn {
@@ -184,18 +187,13 @@ impl LogicalTurn {
     }
 
     pub(super) fn read<S: Store>(&self, core: &Core<S>) -> Result<Progress, CoreError> {
-        let mut progress = Progress::default();
-        for event in core.store().read_in_order(Some(self.root.id), usize::MAX)? {
-            if event.caused_by.contains(&self.root.id)
-                && let Some(label) = label(&event)
-            {
-                let data = metadata(&event);
-                if data.get("turn_id").and_then(Value::as_str) == Some(&self.id) {
-                    progress.apply(label, &data, event.id);
-                }
-            }
-        }
-        Ok(progress)
+        Ok(core
+            .state()
+            .turns
+            .get(&self.id)
+            .filter(|entry| entry.root == self.root.id)
+            .map(|entry| entry.progress.clone())
+            .unwrap_or_default())
     }
 
     pub(super) fn wake<S: Store>(
@@ -262,33 +260,7 @@ impl LogicalTurn {
 pub(super) const DISPATCHED: &str = "turn.dispatched";
 pub(super) const SETTLED: &str = "turn.settled";
 
-#[derive(Default)]
-pub(super) struct Progress {
-    pub terminal: bool,
-    pub question: Option<String>,
-    pub opening: bool,
-    pub speech: BTreeSet<String>,
-    pub plan_pending: bool,
-    pub final_action: Option<String>,
-    pub actions: BTreeMap<String, EventId>,
-    /// Non-tool speech actions (opening/progress/final), tracked so a speech-only
-    /// receipt can wake the turn to continue instead of stalling.
-    pub speech_actions: BTreeSet<String>,
-    pub settled: BTreeSet<String>,
-    pub jobs: BTreeMap<String, String>,
-    pub completed_jobs: BTreeSet<String>,
-    pub evidence: Vec<EventId>,
-    pub stalled: usize,
-    pub recoveries: usize,
-    /// Restarts since the turn last got something done.
-    pub restarts: usize,
-    /// The process stopped at least once during this turn.
-    pub restarted: bool,
-    /// Door refusals in this turn as `(capability|rule, explanation)`.
-    pub refusals: Vec<(String, String)>,
-}
-
-impl Progress {
+impl TurnProgress {
     fn apply(&mut self, phase: &str, data: &Value, event: EventId) {
         let action = data.get("action_id").and_then(Value::as_str);
         let job = data.get("job_id").and_then(Value::as_str);
@@ -1123,18 +1095,41 @@ pub(crate) fn index_marker(turns: &mut BTreeMap<String, TurnEntry>, marker: &Eve
     };
     match phase {
         STARTED => {
+            let root = data
+                .get("root_event_id")
+                .and_then(Value::as_u64)
+                .map(EventId::new)
+                .or_else(|| marker.caused_by.first().copied())
+                .unwrap_or(marker.id);
             let entry = TurnEntry {
                 started: marker.id,
+                root,
+                place: marker.place.clone(),
+                audience: marker.audience.clone(),
+                origin_actor: marker.origin_actor.clone(),
                 open: true,
+                progress: TurnProgress::default(),
             };
             turns.insert(id.to_owned(), entry);
         }
-        COMPLETED | FAILED | CANCELLED => {
-            if let Some(turn) = turns.get_mut(id) {
-                turn.open = false;
+        _ => {
+            if let Some(turn) = turns.get_mut(id)
+                && marker.caused_by.contains(&turn.root)
+            {
+                turn.progress.apply(phase, &data, marker.id);
+                if turn.progress.terminal {
+                    turn.open = false;
+                    // Retain only fields read after close (`terminal`, `restarted`) so
+                    // finished turns do not keep growing `CoreState` and snapshots.
+                    let restarted = turn.progress.restarted;
+                    turn.progress = TurnProgress {
+                        terminal: true,
+                        restarted,
+                        ..TurnProgress::default()
+                    };
+                }
             }
         }
-        _ => {}
     }
 }
 

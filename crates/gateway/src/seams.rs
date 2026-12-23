@@ -114,6 +114,11 @@ pub trait DoorController: Doors + Send {
         Vec::new()
     }
 
+    /// Actions the owner already approved in the log (so restart recovery skips full-log replay).
+    fn approved_action_ids(&self) -> Vec<ActionId> {
+        Vec::new()
+    }
+
     /// Whether this controller is backed by a live `ApprovalManager` (true for
     /// [`ValveDoorController`], false for [`NoopDoors`]).
     fn has_live_approval_manager(&self) -> bool {
@@ -157,6 +162,7 @@ pub struct ValveDoorController {
     valve: Valve,
     pending_events: Vec<EventRecord>,
     approved_actions: BTreeMap<ActionId, Action>,
+    approved_action_ids: Vec<ActionId>,
     held_actions: BTreeMap<ActionId, Action>,
     denial_receipts: BTreeMap<ActionId, Receipt>,
     /// `[[person]]` actors last applied to the snapshot, so a removed person stops being known.
@@ -190,6 +196,7 @@ impl ValveDoorController {
             valve,
             pending_events: Vec::new(),
             approved_actions: BTreeMap::new(),
+            approved_action_ids: Vec::new(),
             held_actions: BTreeMap::new(),
             denial_receipts: BTreeMap::new(),
             config_persons,
@@ -350,6 +357,9 @@ impl DoorController for ValveDoorController {
     fn pending_approvals(&self) -> Vec<(ActionId, String)> {
         self.pending_approval_pairs()
     }
+    fn approved_action_ids(&self) -> Vec<ActionId> {
+        self.approved_action_ids.clone()
+    }
     fn has_live_approval_manager(&self) -> bool {
         true
     }
@@ -435,6 +445,7 @@ impl DoorController for ValveDoorController {
     fn replay_from_store_events(&mut self, events: &[EventRecord]) {
         // Soul switch isolation: transient per-soul door state must not carry over.
         self.approved_actions.clear();
+        self.approved_action_ids = monoharness_valve::approved_action_ids(events);
         self.held_actions.clear();
         self.denial_receipts.clear();
         self.pending_events.clear();
@@ -497,6 +508,9 @@ impl DoorController for ValveDoorController {
                 self.pending_events.push(ev);
 
                 if params.approved {
+                    if !self.approved_action_ids.contains(&params.action_id) {
+                        self.approved_action_ids.push(params.action_id.clone());
+                    }
                     if let Some(act) = outcome
                         .action
                         .or_else(|| self.held_actions.remove(&params.action_id))

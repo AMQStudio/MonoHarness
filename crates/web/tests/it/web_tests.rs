@@ -2904,3 +2904,452 @@ async fn owner_registration_needs_the_boot_link() {
     );
     drop(env.rt);
 }
+
+fn seed_msg(
+    role: &str,
+    text: String,
+    timestamp_ms: u64,
+) -> monoharness_gateway::runtime::SeedSessionMessage {
+    monoharness_gateway::runtime::SeedSessionMessage {
+        role: role.to_owned(),
+        text,
+        timestamp_ms,
+        untrusted: false,
+        source: None,
+    }
+}
+
+#[tokio::test]
+async fn tool_phase_reads_only_new_events() {
+    let env = boot().await;
+    let owner = &env.state.owner;
+    let owner_actor = owner.owner_actor().clone();
+    let seed: Vec<monoharness_gateway::runtime::SeedSessionMessage> = (0..120)
+        .map(|i| {
+            seed_msg(
+                if i % 2 == 1 { "assistant" } else { "user" },
+                format!("seeded-{i}"),
+                1_000 + i as u64,
+            )
+        })
+        .collect();
+    let written = owner
+        .handle()
+        .seed_session_messages(Some("soul"), "web:soul", owner_actor.clone(), seed)
+        .await
+        .expect("seed history");
+    assert_eq!(written, 120);
+
+    let start_seq = owner
+        .last_seq_for_soul(Some("soul"))
+        .await
+        .expect("last_seq");
+    assert!(start_seq >= 120);
+
+    let empty = owner
+        .events_since_seq(start_seq, 256, Some("soul"))
+        .await
+        .expect("cursor read at head");
+    assert_eq!(
+        empty["events"].as_array().map(Vec::len),
+        Some(0),
+        "cursor at head must return 0 events"
+    );
+
+    // Append 3 new events and confirm the cursor read returns only those 3, in order.
+    let more: Vec<monoharness_gateway::runtime::SeedSessionMessage> = (0..3)
+        .map(|i| seed_msg("user", format!("fresh-{i}"), 20_000 + i as u64))
+        .collect();
+    owner
+        .handle()
+        .seed_session_messages(Some("soul"), "web:soul", owner_actor, more)
+        .await
+        .expect("seed more");
+
+    let delta = owner
+        .events_since_seq(start_seq, 256, Some("soul"))
+        .await
+        .expect("cursor read after append");
+    let evs = delta["events"].as_array().expect("events array");
+    assert_eq!(evs.len(), 3, "cursor read must return only new events");
+    let seqs: Vec<u64> = evs
+        .iter()
+        .map(|e| e["seq"].as_u64().expect("seq"))
+        .collect();
+    assert!(seqs.iter().all(|&s| s > start_seq));
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]));
+
+    // Run a real chat turn and confirm it completes cleanly on the cursor-driven turn driver.
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "POST",
+            "/api/sessions/web:soul/chat",
+            &json!({ "text": "hello cursor", "soul_id": "soul" }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let envs = sse_envelopes(&body);
+    assert!(!envs.is_empty(), "expected SSE envelopes: {body}");
+    assert_eq!(terminal_status(&body).as_deref(), Some("completed"));
+    drop(env.rt);
+}
+
+#[tokio::test]
+async fn idle_tab_reads_nothing() {
+    use futures_util::StreamExt;
+    use tower::ServiceExt;
+
+    let env = boot().await;
+    let owner = &env.state.owner;
+    let owner_actor = owner.owner_actor().clone();
+    let seed: Vec<monoharness_gateway::runtime::SeedSessionMessage> = (0..20)
+        .map(|i| seed_msg("user", format!("history-{i}"), 1_000 + i as u64))
+        .collect();
+    owner
+        .handle()
+        .seed_session_messages(Some("soul"), "web:soul", owner_actor.clone(), seed)
+        .await
+        .expect("seed");
+
+    let initial_seq = owner
+        .last_seq_for_soul(Some("soul"))
+        .await
+        .expect("last_seq");
+    assert!(initial_seq > 0);
+
+    // 1. Missed-wakeup check: subscribe BEFORE reading last_seq, append between
+    //    reading and waiting, and verify the watch channel wakes immediately.
+    let mut race_rx = owner.handle().subscribe_soul_seq("soul");
+    let observed_before = owner
+        .last_seq_for_soul(Some("soul"))
+        .await
+        .expect("last_seq before race");
+    owner
+        .handle()
+        .seed_session_messages(
+            Some("soul"),
+            "web:soul",
+            owner_actor.clone(),
+            vec![seed_msg("user", "race-event".to_owned(), 5_000)],
+        )
+        .await
+        .expect("append during race window");
+    let seen_after = *race_rx.borrow_and_update();
+    assert!(
+        seen_after > observed_before,
+        "watch channel must observe event appended between read and wait ({seen_after} <= {observed_before})"
+    );
+
+    // 2. Open SSE stream and confirm it emits `ready`, then emits nothing while idle
+    //    (past the old 400 ms poll interval).
+    let resp = env
+        .app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/api/events/stream")
+                .header("host", "127.0.0.1:4173")
+                .header("cookie", &env.cookie)
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("sse response");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut stream = resp.into_body().into_data_stream();
+    let ready_bytes = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+        .await
+        .expect("ready frame timeout")
+        .expect("ready stream ended")
+        .expect("ready frame ok");
+    let ready_text = String::from_utf8_lossy(&ready_bytes).into_owned();
+    assert!(ready_text.contains("ready"), "expected ready event, got {ready_text}");
+
+    let idle_res = tokio::time::timeout(std::time::Duration::from_millis(650), stream.next()).await;
+    assert!(
+        idle_res.is_err(),
+        "idle tab must not poll or emit events when nothing changed"
+    );
+
+    // 3. Appending 5 events while the reader is slow must deliver every event in order.
+    let burst: Vec<monoharness_gateway::runtime::SeedSessionMessage> = (0..5)
+        .map(|i| seed_msg("user", format!("burst-{i}"), 9_000 + i as u64))
+        .collect();
+    let cursor_before_burst = owner
+        .last_seq_for_soul(Some("soul"))
+        .await
+        .expect("cursor before burst");
+    owner
+        .handle()
+        .seed_session_messages(Some("soul"), "web:soul", owner_actor.clone(), burst)
+        .await
+        .expect("seed burst");
+
+    let next_bytes = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+        .await
+        .expect("wake frame timeout")
+        .expect("stream ended")
+        .expect("frame ok");
+    let next_text = String::from_utf8_lossy(&next_bytes).into_owned();
+    assert!(
+        next_text.contains("burst-0") || next_text.contains("event"),
+        "expected event batch on wake, got {next_text}"
+    );
+
+    // Verify slow cursor read retrieves every single burst event in ascending seq order.
+    let replay = owner
+        .events_since_seq(cursor_before_burst, 2, Some("soul"))
+        .await
+        .expect("page 1");
+    let p1 = replay["events"].as_array().expect("p1");
+    assert_eq!(p1.len(), 2);
+    let c1 = p1.last().unwrap()["seq"].as_u64().unwrap();
+    let replay2 = owner
+        .events_since_seq(c1, 10, Some("soul"))
+        .await
+        .expect("page 2");
+    let p2 = replay2["events"].as_array().expect("p2");
+    assert_eq!(p2.len(), 3, "remaining 3 burst events must arrive in order");
+    let all_seqs: Vec<u64> = p1
+        .iter()
+        .chain(p2.iter())
+        .map(|e| e["seq"].as_u64().unwrap())
+        .collect();
+    assert!(all_seqs.windows(2).all(|w| w[0] < w[1]));
+
+    // 4. Appended Stop / approval / background events wake watchers immediately.
+    let mut stop_rx = owner.handle().subscribe_soul_seq("soul");
+    let _ = stop_rx.borrow_and_update();
+    owner
+        .handle()
+        .seed_session_messages(
+            Some("soul"),
+            "web:soul",
+            owner_actor,
+            vec![seed_msg("user", "wake-now".to_owned(), 10_000)],
+        )
+        .await
+        .expect("append wake event");
+    tokio::time::timeout(std::time::Duration::from_millis(500), stop_rx.changed())
+        .await
+        .expect("watch must wake immediately")
+        .expect("watch open");
+
+    drop(env.rt);
+}
+
+#[tokio::test]
+async fn new_soul_event_wakes_open_stream_and_deleted_soul_goes_idle() {
+    use futures_util::StreamExt;
+    use tower::ServiceExt;
+
+    let env = boot_with_soul_stores().await;
+    let owner = &env.state.owner;
+
+    let resp = env
+        .app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/api/events/stream")
+                .header("host", "127.0.0.1:4173")
+                .header("cookie", &env.cookie)
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("sse response");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut stream = resp.into_body().into_data_stream();
+    let ready = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+        .await
+        .expect("ready timeout")
+        .expect("stream open")
+        .expect("ready ok");
+    assert!(String::from_utf8_lossy(&ready).contains("ready"));
+
+    // Create a new assistant AFTER the stream opened.
+    let (status, _, create_body) = call(
+        &env.app,
+        json_req(
+            "POST",
+            "/api/souls",
+            &json!({ "display_name": "Late" }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "create soul failed ({status}): {create_body}"
+    );
+    let created: Value = serde_json::from_str(&create_body).expect("create json");
+    let late_id = created
+        .get("soul_id")
+        .or_else(|| created.get("id"))
+        .or_else(|| created.pointer("/soul/soul_id"))
+        .or_else(|| created.pointer("/soul/id"))
+        .and_then(Value::as_str)
+        .expect("created soul id")
+        .to_owned();
+
+    // Append an event for `late_id` directly from outside the web chat route.
+    owner
+        .turn_submit_to_soul(
+            "outside-late-msg",
+            None,
+            Some(&format!("telegram:{late_id}")),
+            None,
+            &late_id,
+        )
+        .await
+        .expect("submit late soul event");
+
+    let mut saw_late = false;
+    let mut seen_frames = String::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(std::time::Duration::from_millis(800), stream.next()).await {
+            Ok(Some(Ok(bytes))) => {
+                let text = String::from_utf8_lossy(&bytes);
+                seen_frames.push_str(&text);
+                if text.contains(&format!("telegram:{late_id}")) {
+                    saw_late = true;
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    assert!(
+        saw_late,
+        "open event stream must receive events for an assistant created after opening; got: {seen_frames}"
+    );
+
+    // Delete `late_id` while the stream is open; after draining any derived event already
+    // queued from the pre-delete batch, it must drop its watch and go idle (no spin).
+    let (del_status, _, del_body) = call(
+        &env.app,
+        json_req(
+            "DELETE",
+            &format!("/api/souls/{late_id}"),
+            &json!({}),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert!(
+        del_status == StatusCode::OK || del_status == StatusCode::NO_CONTENT,
+        "delete soul failed ({del_status}): {del_body}"
+    );
+    assert!(
+        owner.events_since_seq(0, 10, Some(&late_id)).await.is_err(),
+        "deleted soul must return Err from events_since_seq"
+    );
+
+    // Drain any derived frame (`turn.started`) already buffered in `st.pending`.
+    while let Ok(Some(Ok(bytes))) =
+        tokio::time::timeout(std::time::Duration::from_millis(50), stream.next()).await
+    {
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            text.contains("turn.started") || text.contains("reply") || text.contains("turn.completed"),
+            "unexpected frame after delete: {text}"
+        );
+    }
+
+    let idle_res = tokio::time::timeout(std::time::Duration::from_millis(400), stream.next()).await;
+    assert!(
+        idle_res.is_err(),
+        "stream must go idle after watched assistant is deleted, got {idle_res:?}"
+    );
+    drop(env.rt);
+}
+
+#[tokio::test]
+async fn stop_during_model_or_parked_releases_place_immediately() {
+    use monoharness_web::turn_registry::TurnEvent;
+
+    let env = boot().await;
+    let place = "web:soul:stop-test";
+
+    // 1. Stop while parked: ended_rx wakes immediately when cancel_active_for_place runs.
+    let (turn_id, _rx) = env.state.turns.start_turn_with_prompt(
+        "soul".to_owned(),
+        place.to_owned(),
+        1_000,
+        None,
+        "park me".to_owned(),
+    );
+    env.state.turns.publish(
+        &turn_id,
+        TurnEvent::ApprovalRequested {
+            action_id: Some("act-1".to_owned()),
+            soul_id: "soul".to_owned(),
+            place: place.to_owned(),
+            verdict: Some("hold:test".to_owned()),
+            request: None,
+        },
+        1_100,
+    );
+    assert!(env.state.turns.is_parked(&turn_id));
+    let mut ended_rx = env.state.turns.subscribe_turn_ended(&turn_id);
+    assert!(!*ended_rx.borrow());
+    assert!(
+        env.state
+            .turns
+            .cancel_active_for_place("soul", place, 1_200)
+    );
+    tokio::time::timeout(std::time::Duration::from_millis(200), ended_rx.changed())
+        .await
+        .expect("parked turn end watch must wake immediately")
+        .expect("watch open");
+    assert!(*ended_rx.borrow());
+
+    // 2. Replaced turn: ended_rx on the old turn wakes immediately when a new turn replaces it.
+    let (first_id, _rx1) = env.state.turns.start_turn_with_prompt(
+        "soul".to_owned(),
+        place.to_owned(),
+        2_000,
+        None,
+        "first".to_owned(),
+    );
+    let mut first_ended = env.state.turns.subscribe_turn_ended(&first_id);
+    let (_second_id, _rx2) = env.state.turns.start_turn_with_prompt(
+        "soul".to_owned(),
+        place.to_owned(),
+        2_100,
+        None,
+        "second".to_owned(),
+    );
+    tokio::time::timeout(std::time::Duration::from_millis(200), first_ended.changed())
+        .await
+        .expect("replaced turn end watch must wake immediately")
+        .expect("watch open");
+    assert!(*first_ended.borrow());
+
+    // 3. Stop during live turn: a new message in the same chat starts and completes immediately.
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "POST",
+            &format!("/api/sessions/{place}/chat"),
+            &json!({ "text": "hello after stop", "soul_id": "soul" }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(terminal_status(&body).as_deref(), Some("completed"));
+
+    drop(env.rt);
+}

@@ -23,32 +23,20 @@ const DEFAULT_PROMISE_RETRY_BASE_MS: u64 = 1_000;
 use super::wake::flush_deferred_dependents;
 
 fn find_action_or_held_event_by_id<S: Store>(
-    store: &S,
+    core: &Core<S>,
     action_id: &ActionId,
 ) -> Result<Option<EventRecord>, CoreError> {
-    let events = store.read_in_order(None, usize::MAX)?;
-    let mut held_match: Option<EventRecord> = None;
-    for ev in events.into_iter().rev() {
-        match (&ev.kind, &ev.detail) {
-            (EventKind::Action, Some(EventDetail::Action { action_id: aid, .. }))
-                if aid == action_id =>
-            {
-                return Ok(Some(ev));
-            }
-            (
-                EventKind::Receipt,
-                Some(EventDetail::Receipt {
-                    action_id: aid,
-                    outcome: ReceiptOutcome::Held,
-                    ..
-                }),
-            ) if aid == action_id && held_match.is_none() => {
-                held_match = Some(ev);
-            }
-            _ => {}
-        }
+    if let Some(inflight) = core.state().in_flight_actions.get(action_id)
+        && let Some(ev) = core.store().get(inflight.event_id)?
+    {
+        return Ok(Some(ev));
     }
-    Ok(held_match)
+    if let Some(pending) = core.state().pending_approvals.get(action_id)
+        && let Some(ev) = core.store().get(pending.event_id)?
+    {
+        return Ok(Some(ev));
+    }
+    Ok(None)
 }
 
 pub(super) fn handle_receipt_input<S: Store>(
@@ -95,7 +83,7 @@ pub(super) fn handle_receipt_input<S: Store>(
                 }
             }
             None if was_pending_approval => {
-                match find_action_or_held_event_by_id(core.store(), &receipt.action_id)? {
+                match find_action_or_held_event_by_id(core, &receipt.action_id)? {
                     Some(p) => (
                         p.place.clone(),
                         p.audience.clone(),
@@ -412,9 +400,10 @@ pub(super) fn handle_cancel_action_input<S: Store>(
                 ),
             }
         } else if let Some(pa) = core.state().pending_approvals.get(&action_id) {
-            match find_action_or_held_event_by_id(core.store(), &action_id)? {
+            let pa_cap = pa.capability_id.clone();
+            match find_action_or_held_event_by_id(core, &action_id)? {
                 Some(p) => (
-                    pa.capability_id.clone(),
+                    pa_cap,
                     p.place.clone(),
                     p.audience.clone(),
                     p.origin_actor.clone(),

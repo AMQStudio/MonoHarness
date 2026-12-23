@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use monoharness_protocol::{
     ActionId, ActorId, Audience, BodyId, BodyStatus, CapabilityDescriptor, CapabilityId, ChannelId,
-    DeclassToken, DomainId, EventId, ExpectKind, HAct, HistoryStart, OpaquePayload, OwnerSigned,
-    PlaceId, Receipt, ReceiptOutcome, Taint, TerminationReason, Time, VisibleScope,
+    DeclassToken, DomainId, EventId, ExpectKind, HAct, HistoryStart, OpaquePayload, OriginActor,
+    OwnerSigned, PlaceId, Receipt, ReceiptOutcome, Taint, TerminationReason, Time, VisibleScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -122,6 +122,7 @@ pub struct PendingApprovalEntry {
     pub capability_id: CapabilityId,
     pub h_act: Option<HAct>,
     pub held_at_ms: Time,
+    pub event_id: EventId,
 }
 
 /// Per-actor reliability prior and teacher weight supplied by Gateway.
@@ -146,12 +147,45 @@ pub struct WakeSnapshotRecord {
     pub anchor_check_due: bool,
 }
 
-/// Where a logical turn starts in the log, and whether it is still going on.
+/// Folded progress of one logical turn, updated as each `turn.*` marker is applied.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnProgress {
+    pub terminal: bool,
+    pub question: Option<String>,
+    pub opening: bool,
+    pub speech: BTreeSet<String>,
+    pub plan_pending: bool,
+    pub final_action: Option<String>,
+    pub actions: BTreeMap<String, EventId>,
+    /// Non-tool speech actions (opening/progress/final), tracked so a speech-only
+    /// receipt can wake the turn to continue instead of stalling.
+    pub speech_actions: BTreeSet<String>,
+    pub settled: BTreeSet<String>,
+    pub jobs: BTreeMap<String, String>,
+    pub completed_jobs: BTreeSet<String>,
+    pub evidence: Vec<EventId>,
+    pub stalled: usize,
+    pub recoveries: usize,
+    /// Restarts since the turn last got something done.
+    pub restarts: usize,
+    /// The process stopped at least once during this turn.
+    pub restarted: bool,
+    /// Door refusals in this turn as `(capability|rule, explanation)`.
+    pub refusals: Vec<(String, String)>,
+}
+
+/// Where a logical turn starts in the log, whether it is open, and its folded progress.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnEntry {
     /// The marker that started the turn.
     pub started: EventId,
+    /// The percept that initiated the turn.
+    pub root: EventId,
+    pub place: PlaceId,
+    pub audience: Audience,
+    pub origin_actor: OriginActor,
     pub open: bool,
+    pub progress: TurnProgress,
 }
 
 /// Complete deterministic projection state rebuilt from snapshot + event tail.

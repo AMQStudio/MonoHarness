@@ -81,8 +81,6 @@ pub(crate) const CONCIERGE_PLACE: &str = "system:gateway";
 /// gateway's default model timeout; the axum keep-alive comment stream
 /// (15s) holds the connection open meanwhile.
 const CHAT_FLUSH_TIMEOUT: Duration = Duration::from_secs(120);
-/// Poll cadence while waiting for the turn's reply to be recorded.
-const CHAT_FLUSH_POLL: Duration = Duration::from_millis(100);
 /// Watchdog for a turn submission that never returns an admission result.
 const CHAT_TURN_WATCHDOG: Duration = Duration::from_secs(180);
 

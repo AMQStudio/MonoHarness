@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::context::{
     ContextSections, DroppedContextItem, ValveSelfSnapshot, compute_static_prefix_digest,
 };
-use crate::event::{EventFormatError, EventRecord, LogSeq};
+use crate::event::{EventFormatError, EventKind, EventRecord, LogSeq};
 
 /// Errors returned by a [`Store`] implementation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +128,40 @@ pub trait Store {
         after: Option<LogSeq>,
         limit: usize,
     ) -> Result<Vec<EventRecord>, StoreError>;
+
+    /// Reads up to `limit` events recorded at `place` with `kind` in `kinds` and
+    /// `seq < before` (or from the end if `None`), returned in ascending [`LogSeq`] order.
+    fn read_place_tail(
+        &self,
+        place: &PlaceId,
+        kinds: &[EventKind],
+        before: Option<LogSeq>,
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, StoreError> {
+        if limit == 0 || kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut matches: Vec<EventRecord> = self
+            .read_after_seq(None, usize::MAX)?
+            .into_iter()
+            .filter(|rec| {
+                &rec.place == place
+                    && kinds.contains(&rec.kind)
+                    && before.is_none_or(|b| rec.seq < b)
+            })
+            .collect();
+        let start = matches.len().saturating_sub(limit);
+        matches.drain(0..start);
+        Ok(matches)
+    }
+
+    /// Returns the last assigned [`LogSeq`] in the store, or [`LogSeq::ZERO`] if empty.
+    fn last_seq(&self) -> Result<LogSeq, StoreError> {
+        Ok(self
+            .read_after_seq(None, usize::MAX)?
+            .last()
+            .map_or(LogSeq::ZERO, |r| r.seq))
+    }
 
     /// Fetches a single event record by id (upcasting older supported formats in memory).
     fn get(&self, id: EventId) -> Result<Option<EventRecord>, StoreError>;

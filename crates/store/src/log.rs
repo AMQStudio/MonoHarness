@@ -250,6 +250,85 @@ pub fn read_hot_after_seq(
     Ok(out)
 }
 
+/// Reads up to `limit` events at `place` with `kind` in `kinds` and `seq < before` from `hot.db`,
+/// returning them in ascending `LogSeq` order.
+pub fn read_hot_place_tail(
+    conn: &Connection,
+    place: &PlaceId,
+    kinds: &[EventKind],
+    before: Option<LogSeq>,
+    limit: usize,
+) -> Result<Vec<EventRecord>, StoreError> {
+    read_table_place_tail(conn, place, kinds, before, limit)
+}
+
+/// Shared place-tail query for `hot.db` and read-only sealed shards.
+pub(crate) fn read_table_place_tail(
+    conn: &Connection,
+    place: &PlaceId,
+    kinds: &[EventKind],
+    before: Option<LogSeq>,
+    limit: usize,
+) -> Result<Vec<EventRecord>, StoreError> {
+    if limit == 0 || kinds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = std::iter::repeat_n("?", kinds.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = if before.is_some() {
+        format!(
+            "SELECT seq, raw_bytes FROM events
+             WHERE place = ? AND kind_code IN ({placeholders}) AND seq < ?
+             ORDER BY seq DESC LIMIT ?"
+        )
+    } else {
+        format!(
+            "SELECT seq, raw_bytes FROM events
+             WHERE place = ? AND kind_code IN ({placeholders})
+             ORDER BY seq DESC LIMIT ?"
+        )
+    };
+    let mut values: Vec<rusqlite::types::Value> = Vec::with_capacity(kinds.len() + 3);
+    values.push(place.as_str().to_owned().into());
+    for kind in kinds {
+        values.push(i64::from(kind.code()).into());
+    }
+    if let Some(cursor) = before {
+        values.push((cursor.as_u64() as i64).into());
+    }
+    values.push((limit as i64).into());
+
+    let mut stmt = conn.prepare(&sql).map_err(map_sqlite_err)?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(values), |row| {
+            let seq: i64 = row.get(0)?;
+            let raw: Vec<u8> = row.get(1)?;
+            Ok((LogSeq::new(seq as u64), raw))
+        })
+        .map_err(map_sqlite_err)?;
+
+    let mut out = Vec::new();
+    for item in rows {
+        let (seq, raw) = item.map_err(map_sqlite_err)?;
+        let mut rec = EventRecord::decode_and_upcast(&raw)?;
+        if rec.seq == LogSeq::ZERO {
+            rec.seq = seq;
+        }
+        out.push(rec);
+    }
+    out.reverse();
+    Ok(out)
+}
+
+/// Returns the maximum assigned `LogSeq` in `hot.db`, or `LogSeq::ZERO` when empty.
+pub fn hot_last_seq(conn: &Connection) -> Result<LogSeq, StoreError> {
+    let val: Option<i64> = conn
+        .query_row("SELECT MAX(seq) FROM events", [], |row| row.get(0))
+        .map_err(map_sqlite_err)?;
+    Ok(val.map_or(LogSeq::ZERO, |v| LogSeq::new(v.max(0) as u64)))
+}
+
 /// Fetches a single event from `hot.db` by `EventId`, upcasting older formats in memory.
 pub fn get_hot_event(conn: &Connection, id: EventId) -> Result<Option<EventRecord>, StoreError> {
     let row: Option<(i64, Vec<u8>)> = conn

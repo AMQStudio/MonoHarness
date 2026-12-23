@@ -39,44 +39,66 @@ impl GatewayOwner {
         &self,
         soul_id: &str,
     ) -> Result<Vec<RestartedTurn>, crate::GatewayError> {
-        let before = self.handle.read_events_for_soul(Some(soul_id)).await?;
+        let unfinished = match self.handle.has_unfinished_work_live(Some(soul_id)).await? {
+            Some(live) => live,
+            None => {
+                let before = self.handle.read_events_for_soul(Some(soul_id)).await?;
+                monoharness_core::has_unfinished_work(&before)
+            }
+        };
         // Opening a soul starts its plugins, so one with nothing to continue stays closed.
-        if !monoharness_core::has_unfinished_work(&before) {
+        if !unfinished {
             return Ok(Vec::new());
         }
+        let before_seq = self.handle.last_seq_for_soul(Some(soul_id)).await?;
         let input = Input::ResumeTurns {
             approved: Vec::new(),
         };
         self.handle.submit_and_wait_to_soul(soul_id, input).await?;
-        let events = self.handle.read_events_for_soul(Some(soul_id)).await?;
-        let restarted = events[before.len().min(events.len())..]
-            .iter()
-            .filter_map(|marker| {
-                let Some(EventDetail::Verdict { label, .. }) = &marker.detail else {
-                    return None;
-                };
-                let data: Value = serde_json::from_slice(marker.payload.as_bytes()).ok()?;
-                if !matches!(
-                    (label.as_str(), data["reason"].as_str()),
-                    ("turn.started", _)
-                        | ("turn.recovery", Some("restart"))
-                        | ("turn.failed", Some("restart_loop"))
-                ) {
-                    return None;
-                }
-                let root = data["root_event_id"].as_u64()?;
-                let first_event = events.iter().position(|e| e.id.as_u64() == root)?;
-                let message = &events[first_event];
-                Some(RestartedTurn {
-                    soul_id: soul_id.to_owned(),
-                    turn_id: data["turn_id"].as_str()?.to_owned(),
-                    place: message.place.as_str().to_owned(),
-                    prompt: String::from_utf8_lossy(message.payload.as_bytes()).into_owned(),
-                    started_at_ms: message.timestamp_ms.as_millis(),
-                    first_event,
-                })
+        let cursor = (before_seq > 0).then(|| monoharness_core::LogSeq::new(before_seq));
+        let (_, new_events) = self
+            .handle
+            .read_events_after_seq(Some(soul_id), cursor, usize::MAX)
+            .await?;
+        let mut restarted = Vec::new();
+        for marker in &new_events {
+            let Some(EventDetail::Verdict { label, .. }) = &marker.detail else {
+                continue;
+            };
+            let Ok(data) = serde_json::from_slice::<Value>(marker.payload.as_bytes()) else {
+                continue;
+            };
+            if !matches!(
+                (label.as_str(), data["reason"].as_str()),
+                ("turn.started", _)
+                    | ("turn.recovery", Some("restart"))
+                    | ("turn.failed", Some("restart_loop"))
+            ) {
+                continue;
+            }
+            let Some(root) = data["root_event_id"].as_u64() else {
+                continue;
+            };
+            let Some(turn_id) = data["turn_id"].as_str() else {
+                continue;
+            };
+            let Some(message) = self
+                .handle
+                .get_event_for_soul(Some(soul_id), monoharness_protocol::EventId::new(root))
+                .await?
+            else {
+                continue;
+            };
+            restarted.push(RestartedTurn {
+                soul_id: soul_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+                place: message.place.as_str().to_owned(),
+                prompt: String::from_utf8_lossy(message.payload.as_bytes()).into_owned(),
+                started_at_ms: message.timestamp_ms.as_millis(),
+                first_event: message.seq.as_u64().saturating_sub(1) as usize,
             });
-        Ok(restarted.collect())
+        }
+        Ok(restarted)
     }
 
     /// Runs the attachment custody seam over a locally built turn percept before

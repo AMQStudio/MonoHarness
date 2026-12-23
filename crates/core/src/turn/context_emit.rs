@@ -1,6 +1,6 @@
 //! Sans-IO cognitive loop turn execution, record-first enforcement, and crash recovery.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use monoharness_protocol::{
     Action, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags,
@@ -42,6 +42,7 @@ pub(in crate::turn) use self::tasks::*;
 const ANCHOR_CHECK_INTERVAL_WAKES: u64 = 32;
 const AUTO_RECALL_MIN_SCORE: f64 = 0.05;
 const WORKING_SET_FULL_OBS_LIMIT: usize = 12;
+const WORKING_SET_ACTIVE_CHAIN_LIMIT: usize = 32;
 const PLACE_TAIL_LIMIT: usize = 16;
 const DEFAULT_PATIENCE_MS: u64 = 2_000;
 
@@ -303,27 +304,76 @@ fn assemble_full_context_plan<S: Store>(
         .collect();
     commitments.sort_by_key(|c| (c.due_ms.as_millis(), c.expectation_id.as_u64()));
 
-    // 5. Working set & Place tail from visible non-erased log records.
-    let all_records = core.store().read_after_seq(None, usize::MAX)?;
+    // 5. Working set & Place tail from bounded store lookups.
     let recalled_set: BTreeSet<EventId> = recalled_items.iter().map(|r| r.event_id).collect();
     let trigger_causes: BTreeSet<EventId> = trigger.caused_by.iter().copied().collect();
 
-    let mut chain_thoughts_actions: Vec<ContextSegment> = Vec::new();
-    let mut obs_candidates: Vec<&EventRecord> = Vec::new();
-    let mut place_tail_candidates: Vec<&EventRecord> = Vec::new();
-
-    for rec in &all_records {
+    let mut exclude_tail = recalled_set;
+    exclude_tail.insert(trigger.id);
+    exclude_tail.insert(trigger_event_id);
+    let tail_limit = PLACE_TAIL_LIMIT;
+    let trigger_thread = trigger_thread_for(core, trigger.id, &trigger.caused_by);
+    let recent_place_records = collect_place_tail_and_soul_steps(
+        core,
+        place,
+        &scope,
+        &exclude_tail,
+        trigger_thread,
+        tail_limit,
+        now,
+    )?;
+    let mut working_candidates: BTreeMap<LogSeq, EventRecord> = BTreeMap::new();
+    let mut candidate_ids: BTreeSet<EventId> = BTreeSet::new();
+    candidate_ids.extend(extra_items.iter().copied());
+    if logical_turn.is_none() {
+        candidate_ids.extend(trigger_causes.iter().copied());
+        candidate_ids.extend(
+            core.state()
+                .active_chains
+                .iter()
+                .rev()
+                .take(WORKING_SET_ACTIVE_CHAIN_LIMIT)
+                .copied(),
+        );
+    }
+    candidate_ids.remove(&trigger.id);
+    candidate_ids.remove(&trigger_event_id);
+    let mut recent_ids: BTreeSet<EventId> = BTreeSet::new();
+    for rec in &recent_place_records {
+        recent_ids.insert(rec.id);
         if rec.id == trigger.id || rec.id == trigger_event_id {
             continue;
         }
-        let erased = core
-            .state()
-            .memory_entries
-            .get(&rec.id)
-            .is_some_and(|m| m.erased);
-        if erased || !scope.allows_in(Some(&rec.place), &rec.audience, Some(rec.id), now) {
+        if (rec.actor == soul_id && matches!(rec.kind, EventKind::Thought | EventKind::Action))
+            || candidate_ids.contains(&rec.id)
+        {
+            working_candidates
+                .entry(rec.seq)
+                .or_insert_with(|| rec.clone());
+        }
+    }
+    for eid in candidate_ids {
+        if recent_ids.contains(&eid) {
             continue;
         }
+        if let Some(rec) = core.store().get(eid)?
+            && is_visible_live(core, &rec, &scope, now)
+        {
+            working_candidates.insert(rec.seq, rec);
+        }
+    }
+    let place_tail_records: Vec<&EventRecord> = recent_place_records
+        .iter()
+        .filter(|rec| {
+            !exclude_tail.contains(&rec.id)
+                && matches!(rec.kind, EventKind::Percept | EventKind::Action)
+                && !rec.payload.is_empty()
+        })
+        .collect();
+
+    let mut chain_thoughts_actions: Vec<ContextSegment> = Vec::new();
+    let mut obs_candidates: Vec<EventRecord> = Vec::new();
+    for rec in working_candidates.into_values() {
         let in_chain = core.state().active_chains.contains(&rec.id)
             || trigger_causes.contains(&rec.id)
             || extra_items.contains(&rec.id);
@@ -335,7 +385,7 @@ fn assemble_full_context_plan<S: Store>(
         {
             chain_thoughts_actions.push(segment_from_event(
                 ContextSlotKind::WorkingSet,
-                rec,
+                &rec,
                 &soul_id,
                 Some(MemoryBasis::Observed),
                 false,
@@ -348,7 +398,7 @@ fn assemble_full_context_plan<S: Store>(
         {
             chain_thoughts_actions.push(segment_from_event(
                 ContextSlotKind::WorkingSet,
-                rec,
+                &rec,
                 &soul_id,
                 Some(MemoryBasis::SelfCaused),
                 false,
@@ -359,18 +409,9 @@ fn assemble_full_context_plan<S: Store>(
         {
             obs_candidates.push(rec);
         }
-
-        // The place tail is what was said and done at the place: percepts and the soul's own
-        // actions. Core bookkeeping (decisions, withholds, expectation records, model calls,
-        // receipts) is never conversation and must not displace it or leak gate internals.
-        if &rec.place == place
-            && !recalled_set.contains(&rec.id)
-            && matches!(rec.kind, EventKind::Percept | EventKind::Action)
-            && !rec.payload.is_empty()
-        {
-            place_tail_candidates.push(rec);
-        }
     }
+
+    let place_tail_candidates = place_tail_records;
 
     let full_obs_limit = WORKING_SET_FULL_OBS_LIMIT;
     let total_obs = obs_candidates.len();
@@ -379,7 +420,7 @@ fn assemble_full_context_plan<S: Store>(
         let is_recent = total_obs.saturating_sub(idx) <= full_obs_limit;
         working_set.push(segment_from_event(
             ContextSlotKind::WorkingSet,
-            rec,
+            &rec,
             &soul_id,
             Some(MemoryBasis::Observed),
             !is_recent,
@@ -391,17 +432,6 @@ fn assemble_full_context_plan<S: Store>(
         ));
     }
 
-    let tail_limit = PLACE_TAIL_LIMIT;
-    let trigger_thread = core
-        .state()
-        .episode_book
-        .thread_for_event(trigger.id)
-        .or_else(|| {
-            trigger
-                .caused_by
-                .iter()
-                .find_map(|cid| core.state().episode_book.thread_for_event(*cid))
-        });
     let selected_tail = select_thread_aware_place_tail(
         &place_tail_candidates,
         trigger_thread,
@@ -1714,6 +1744,279 @@ pub(super) fn record_act_refused_with_reason<S: Store>(
     );
     append_and_apply(core, refused)?;
     Ok(())
+}
+
+fn is_visible_live<S: Store>(
+    core: &Core<S>,
+    rec: &EventRecord,
+    scope: &VisibleScope,
+    now: Time,
+) -> bool {
+    let erased = core
+        .state()
+        .memory_entries
+        .get(&rec.id)
+        .is_some_and(|m| m.erased);
+    !erased && scope.allows_in(Some(&rec.place), &rec.audience, Some(rec.id), now)
+}
+
+fn trigger_thread_for<S: Store>(
+    core: &Core<S>,
+    trigger_id: EventId,
+    caused_by: &[EventId],
+) -> Option<EventId> {
+    core.state()
+        .episode_book
+        .thread_for_event(trigger_id)
+        .or_else(|| {
+            caused_by
+                .iter()
+                .find_map(|cid| core.state().episode_book.thread_for_event(*cid))
+        })
+}
+
+fn collect_place_tail_candidates<S: Store>(
+    core: &Core<S>,
+    place: &PlaceId,
+    scope: &VisibleScope,
+    exclude_ids: &BTreeSet<EventId>,
+    trigger_thread: Option<EventId>,
+    limit: usize,
+    now: Time,
+) -> Result<Vec<EventRecord>, CoreError> {
+    collect_place_tail_with_kinds(
+        core,
+        place,
+        &[EventKind::Percept, EventKind::Action],
+        scope,
+        exclude_ids,
+        trigger_thread,
+        limit,
+        now,
+    )
+}
+
+fn collect_place_tail_and_soul_steps<S: Store>(
+    core: &Core<S>,
+    place: &PlaceId,
+    scope: &VisibleScope,
+    exclude_ids: &BTreeSet<EventId>,
+    trigger_thread: Option<EventId>,
+    limit: usize,
+    now: Time,
+) -> Result<Vec<EventRecord>, CoreError> {
+    collect_place_tail_with_kinds(
+        core,
+        place,
+        &[EventKind::Percept, EventKind::Thought, EventKind::Action],
+        scope,
+        exclude_ids,
+        trigger_thread,
+        limit,
+        now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_place_tail_with_kinds<S: Store>(
+    core: &Core<S>,
+    place: &PlaceId,
+    kinds: &[EventKind],
+    scope: &VisibleScope,
+    exclude_ids: &BTreeSet<EventId>,
+    trigger_thread: Option<EventId>,
+    limit: usize,
+    now: Time,
+) -> Result<Vec<EventRecord>, CoreError> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    const MAX_TAIL_PAGES: usize = 3;
+    let fetch_limit = (limit * 2).max(32);
+    let mut before: Option<LogSeq> = None;
+    let mut kept: BTreeMap<LogSeq, EventRecord> = BTreeMap::new();
+    let mut tail_count = 0usize;
+    let mut same_thread_count = 0usize;
+    let mut pages = 0usize;
+
+    while pages < MAX_TAIL_PAGES {
+        pages += 1;
+        let batch = core
+            .store()
+            .read_place_tail(place, kinds, before, fetch_limit)?;
+        if batch.is_empty() {
+            break;
+        }
+        let exhausted = batch.len() < fetch_limit;
+        let oldest = batch[0].seq;
+        for rec in batch.into_iter().rev() {
+            if !is_visible_live(core, &rec, scope, now) {
+                continue;
+            }
+            let counts_for_tail = !exclude_ids.contains(&rec.id)
+                && matches!(rec.kind, EventKind::Percept | EventKind::Action)
+                && !rec.payload.is_empty();
+            if counts_for_tail {
+                tail_count += 1;
+                if trigger_thread.is_some()
+                    && core.state().episode_book.thread_for_event(rec.id) == trigger_thread
+                {
+                    same_thread_count += 1;
+                }
+            }
+            kept.insert(rec.seq, rec);
+        }
+        let enough = tail_count >= limit;
+        if exhausted || enough || before == Some(oldest) {
+            break;
+        }
+        before = Some(oldest);
+    }
+
+    if let Some(tid) = trigger_thread
+        && same_thread_count < limit
+        && let Some(ep) = core.state().episode_book.episodes.get(&tid)
+    {
+        let kept_ids: BTreeSet<EventId> = kept.values().map(|r| r.id).collect();
+        for &eid in ep.event_ids.iter().rev().take(limit) {
+            if exclude_ids.contains(&eid) || kept_ids.contains(&eid) {
+                continue;
+            }
+            if let Some(rec) = core.store().get(eid)?
+                && &rec.place == place
+                && matches!(rec.kind, EventKind::Percept | EventKind::Action)
+                && !rec.payload.is_empty()
+                && !kept.contains_key(&rec.seq)
+                && is_visible_live(core, &rec, scope, now)
+            {
+                kept.insert(rec.seq, rec);
+            }
+        }
+    }
+
+    Ok(kept.into_values().collect())
+}
+
+/// Rebuilds `plan.sections.place_tail` using bounded `read_place_tail` queries, reapplies
+/// the context budget, and returns the audiences of all events remaining in `plan`.
+pub fn refresh_place_tail<S: Store>(
+    core: &Core<S>,
+    plan: &mut ContextPlan,
+    now: Time,
+) -> Result<Vec<(EventId, Audience)>, CoreError> {
+    let Some(place) = plan
+        .place
+        .as_ref()
+        .or_else(|| {
+            plan.visible_scope
+                .as_ref()
+                .and_then(|s| s.target_place.as_ref())
+        })
+        .cloned()
+    else {
+        return Ok(Vec::new());
+    };
+    let Some(scope) = plan.visible_scope.clone() else {
+        return Ok(Vec::new());
+    };
+    let Some(trigger_id) = plan.trigger_event_id else {
+        return Ok(Vec::new());
+    };
+
+    let soul_id = core.state().soul_actor_id.clone();
+    let mut trigger_ids: BTreeSet<EventId> = plan
+        .sections
+        .coalesced_triggers
+        .iter()
+        .chain(plan.sections.trigger.iter())
+        .filter_map(|s| s.event_id)
+        .collect();
+    trigger_ids.insert(trigger_id);
+
+    plan.sections
+        .recalled
+        .retain(|s| s.event_id.is_none_or(|id| !trigger_ids.contains(&id)));
+
+    let mut exclude_ids: BTreeSet<EventId> = plan
+        .sections
+        .recalled
+        .iter()
+        .filter_map(|s| s.event_id)
+        .collect();
+    exclude_ids.extend(trigger_ids.iter().copied());
+
+    let trigger_caused_by = core
+        .store()
+        .get(trigger_id)?
+        .map_or_else(Vec::new, |t| t.caused_by);
+    let trigger_thread = trigger_thread_for(core, trigger_id, &trigger_caused_by);
+    let candidates = collect_place_tail_candidates(
+        core,
+        &place,
+        &scope,
+        &exclude_ids,
+        trigger_thread,
+        PLACE_TAIL_LIMIT,
+        now,
+    )?;
+    let refs: Vec<&EventRecord> = candidates.iter().collect();
+    let selected = select_thread_aware_place_tail(
+        &refs,
+        trigger_thread,
+        &core.state().episode_book,
+        PLACE_TAIL_LIMIT,
+    );
+    let mut audiences_by_id: BTreeMap<EventId, Audience> = BTreeMap::new();
+    for rec in &candidates {
+        audiences_by_id.insert(rec.id, rec.audience.clone());
+    }
+
+    plan.sections.place_tail = selected
+        .into_iter()
+        .map(|rec| {
+            let basis = core.state().memory_entries.get(&rec.id).map(|m| m.basis);
+            let is_same_thread = trigger_thread.is_some()
+                && core.state().episode_book.thread_for_event(rec.id) == trigger_thread;
+            segment_from_event(
+                ContextSlotKind::PlaceTail,
+                rec,
+                &soul_id,
+                basis,
+                false,
+                if is_same_thread {
+                    "place_tail_thread"
+                } else {
+                    "place_tail"
+                },
+            )
+        })
+        .collect();
+    plan.sections.now_ms = now;
+    plan.dropped_items = enforce_context_budget(&mut plan.sections);
+
+    let mut item_ids: BTreeSet<EventId> = plan.items.iter().copied().collect();
+    for seg in plan
+        .sections
+        .recalled
+        .iter()
+        .chain(plan.sections.working_set.iter())
+        .chain(plan.sections.place_tail.iter())
+        .chain(plan.sections.coalesced_triggers.iter())
+        .chain(plan.sections.trigger.iter())
+    {
+        if let Some(eid) = seg.event_id {
+            item_ids.insert(eid);
+        }
+    }
+    let mut item_audiences = Vec::with_capacity(item_ids.len());
+    for id in item_ids {
+        if let Some(aud) = audiences_by_id.get(&id) {
+            item_audiences.push((id, aud.clone()));
+        } else if let Some(rec) = core.store().get(id)? {
+            item_audiences.push((id, rec.audience));
+        }
+    }
+    Ok(item_audiences)
 }
 
 /// Prioritizes `[PLACE_TAIL]` records sharing `trigger_thread` ahead of interleaved off-thread
