@@ -13,6 +13,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { useCopyToClipboard } from "../../lib/useCopyToClipboard";
 import { InlineDiagram } from "../InlineDiagram";
+import { useT } from "../useT";
 
 /** Error boundary preventing malformed markdown or streaming syntax from crashing chat/previews. */
 export class MarkdownErrorBoundary extends Component<
@@ -95,6 +96,7 @@ export const sharedMarkdownElements = {
  */
 
 const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
+  const t = useT();
   const { isCopied, copyToClipboard } = useCopyToClipboard();
   return (
     <div className="mt-3 flex items-center justify-between rounded-t-xl border-b border-border bg-surface2 py-1 pr-1.5 pl-4 text-2xs text-mutedfg">
@@ -103,10 +105,10 @@ const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
         type="button"
         onClick={() => copyToClipboard(code)}
         className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-mutedfg transition-colors hover:bg-hover hover:text-fg"
-        aria-label="Copy code"
+        aria-label={t.copyCode}
       >
         {isCopied ? <Check className="mono-swap size-3.5" /> : <Copy className="size-3.5" />}
-        {isCopied ? "Copied" : "Copy"}
+        {isCopied ? t.copied : t.copy}
       </button>
     </div>
   );

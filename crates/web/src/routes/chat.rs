@@ -444,7 +444,10 @@ pub async fn chat_handler(
         }
         let cur = meta.title_for(&place).map(str::trim);
         let needs_auto = !is_concierge
-            && matches!(cur, None | Some("") | Some("Chat baru") | Some("New chat"))
+            && matches!(
+                cur,
+                None | Some("") | Some("Obrolan baru") | Some("New chat")
+            )
             || cur == Some(place.as_str());
         if needs_auto {
             if let Some(derived) = derive_session_title(&raw_text) {

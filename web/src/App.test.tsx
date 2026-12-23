@@ -128,11 +128,11 @@ describe("chat streaming + attachments", () => {
     renderApp();
     await within(screen.getByTestId("sidebar")).findByText("Welcome");
     fireEvent.click(within(screen.getByTestId("sidebar")).getByRole("button", { name: "New chat" }));
-    fireEvent.click(await screen.findByText("Create an interactive architecture diagram in Workspace"));
+    fireEvent.click(await screen.findByText("Explain how AI works with a simple diagram"));
     const input = screen.getByRole("textbox");
-    expect((input as HTMLTextAreaElement).value).toBe("Create an interactive architecture diagram in Workspace");
+    expect((input as HTMLTextAreaElement).value).toBe("Explain how AI works with a simple diagram");
     fireEvent.click(screen.getByRole("button", { name: /Send message/i }));
-    expect(await screen.findByText(/You said: Create an interactive architecture diagram/i, undefined, { timeout: 5000 })).toBeInTheDocument();
+    expect(await screen.findByText(/You said: Explain how AI works/i, undefined, { timeout: 5000 })).toBeInTheDocument();
     const thinking = await screen.findByTestId("turn-steps", undefined, { timeout: 5000 });
     expect(thinking).toBeInTheDocument();
     fireEvent.click(thinking.querySelector("summary") as HTMLElement);

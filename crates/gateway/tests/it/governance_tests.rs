@@ -313,11 +313,11 @@ async fn approvals_list_surfaces_human_prompt_and_soul_name() {
         json!("May I write the summary to notes.md?")
     );
     assert_eq!(prompted["soul_id"], json!("soul"));
-    assert_eq!(prompted["soul_name"], json!("MonoHarness"));
+    assert_eq!(prompted["soul_name"], json!("Mono"));
     let plain = by_id("act-wa-2");
     assert_eq!(plain["human_prompt"], Value::Null);
     assert_eq!(plain["soul_id"], json!("soul"));
-    assert_eq!(plain["soul_name"], json!("MonoHarness"));
+    assert_eq!(plain["soul_name"], json!("Mono"));
     env.rt.shutdown().await;
 }
 

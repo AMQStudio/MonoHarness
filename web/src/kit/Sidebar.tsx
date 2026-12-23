@@ -1,4 +1,4 @@
-import { CalendarClock, Check, ChevronDown, LogOut, MoreHorizontal, PanelLeft, Pencil, Plug, Plus, Search, Settings, SquarePen, X } from "lucide-react";
+import { CalendarClock, Check, ChevronDown, LogOut, MoreHorizontal, PanelLeft, Pencil, Plug, Plus, Puzzle, Search, Settings, SquarePen, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { PluginContribution, Session } from "../api/types";
 import { groupChats } from "../lib/chatGroups";
@@ -42,7 +42,7 @@ export function Sidebar({ headerActionsSlot, footerSlot, canShare = false, brand
   const setLayerOpen = useStore((s) => s.setMobileSidebarOpen);
   const setQuickSearchOpen = useStore((s) => s.setQuickSearchOpen);
   const startDraftSession = useStore((s) => s.startDraftSession);
-  const manyAssistants = useStore((s) => s.souls.length > 1);
+  const setSettings = useStore((s) => s.setSettings);
   const [soulFilter, setSoulFilter] = useState<string | null>(null);
   const filter = useStore((s) => (s.souls.length > 1 && s.souls.some((x) => x.id === soulFilter) ? soulFilter : null));
   const visible = phone ? layerOpen : !collapsed;
@@ -87,7 +87,8 @@ export function Sidebar({ headerActionsSlot, footerSlot, canShare = false, brand
           <Row icon={<Search />} trailing={<Shortcut>{modHintCombo()}</Shortcut>} onClick={() => setQuickSearchOpen(true)}>{t.searchShort}</Row>
           <ScheduledEntry />
           <PluginViews />
-          {manyAssistants ? <AssistantFilter value={filter} onChange={setSoulFilter} /> : null}
+          <Row icon={<Puzzle />} onClick={() => { setSettings(true, "plugins"); setLayerOpen(false); }}>{t.plugins}</Row>
+          <AssistantFilter value={filter} onChange={setSoulFilter} />
           <ChatList filter={filter} canShare={canShare} />
           <div className="-mx-2 border-t border-border px-2 pt-2">
             {footerSlot}
@@ -136,26 +137,29 @@ function PluginViews() {
   );
 }
 
-/** Which assistant's chats are listed; also the place to add or edit one. */
+/** Which assistant's chats are listed; also the place to add or edit one. With a single assistant there is nothing to filter. */
 function AssistantFilter({ value, onChange }: { value: string | null; onChange: (soulId: string | null) => void }) {
   const t = useT();
   const souls = useStore((s) => s.souls);
   const setAssistantForm = useStore((s) => s.setAssistantForm);
   const [open, setOpen] = useState(false);
-  const current = souls.find((x) => x.id === value);
+  const single = souls.length === 1;
+  const current = single ? souls[0] : souls.find((x) => x.id === value);
   const choose = (run: () => void) => () => { run(); setOpen(false); };
+  if (souls.length === 0) return null;
+  const label = single ? t.assistant : t.filterAssistant;
   return (
     <div className="pt-3">
       <Popover
         open={open}
         onOpenChange={setOpen}
         align="start"
-        aria-label={t.filterAssistant}
+        aria-label={label}
         className="thin-scroll max-h-[60vh] w-60 overflow-y-auto"
         trigger={(
           <Row
             aria-haspopup="menu"
-            aria-label={`${t.filterAssistant}: ${current?.name ?? t.scopeGlobal}`}
+            aria-label={`${label}: ${current?.name ?? t.scopeGlobal}`}
             icon={current ? <BotAvatar soul={current} size={16} /> : undefined}
             trailing={<ChevronDown />}
             className="font-medium"
@@ -164,13 +168,17 @@ function AssistantFilter({ value, onChange }: { value: string | null; onChange: 
           </Row>
         )}
       >
-        <MenuItem role="menuitemradio" aria-checked={!current} trailing={current ? null : <Check />} onClick={choose(() => onChange(null))}>{t.scopeGlobal}</MenuItem>
-        {souls.map((soul) => (
-          <MenuItem key={soul.id} role="menuitemradio" aria-checked={soul.id === value} icon={<BotAvatar soul={soul} size={16} />} trailing={soul.id === value ? <Check /> : null} onClick={choose(() => onChange(soul.id))}>
-            {soul.name}
-          </MenuItem>
-        ))}
-        <div role="separator" className="my-1.5 border-t border-border" />
+        {single ? null : (
+          <>
+            <MenuItem role="menuitemradio" aria-checked={!current} trailing={current ? null : <Check />} onClick={choose(() => onChange(null))}>{t.scopeGlobal}</MenuItem>
+            {souls.map((soul) => (
+              <MenuItem key={soul.id} role="menuitemradio" aria-checked={soul.id === value} icon={<BotAvatar soul={soul} size={16} />} trailing={soul.id === value ? <Check /> : null} onClick={choose(() => onChange(soul.id))}>
+                {soul.name}
+              </MenuItem>
+            ))}
+            <div role="separator" className="my-1.5 border-t border-border" />
+          </>
+        )}
         {current ? <MenuItem icon={<Pencil />} onClick={choose(() => setAssistantForm(current.id))}>{`${t.editBot}: ${current.name}`}</MenuItem> : null}
         <MenuItem icon={<Plus />} onClick={choose(() => setAssistantForm("new"))}>{t.newBot}</MenuItem>
       </Popover>

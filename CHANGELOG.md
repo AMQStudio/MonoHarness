@@ -440,6 +440,8 @@
 
 ### Breaking changes
 
+- The default assistant is called "Mono" (`soul.name`); a home that names it keeps its name.
+
 Plugin catalog from URL (`plugin-catalog-url`):
 
 - Removed the embedded `official-catalog.json`, `gateway::plugin_presets`, built-in binary

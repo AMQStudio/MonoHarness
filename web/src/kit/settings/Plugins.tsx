@@ -1,6 +1,7 @@
 import { Search, Server } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { MarketplaceEntry, McpServerInfo, PluginInfo } from "../../api/types";
+import { cn, focusRing } from "../../lib/utils";
 import { useStore } from "../../store";
 import { useMonoApi } from "../MonoClientProvider";
 import { PluginIcon, getPluginDisplayName } from "../PluginIcon";
@@ -72,6 +73,7 @@ function FromRepository({ onInstall }: { onInstall: (repo: string) => Promise<vo
           <Button type="submit" variant="outline" disabled={busy || !repo.trim()}>{busy ? t.setInstalling : t.install}</Button>
         </span>
       </Field>
+      <a href={t.pluginDocsUrl} target="_blank" rel="noreferrer" className={cn(focusRing, "mt-3 inline-flex items-center gap-1 rounded-sm text-sm text-fg underline underline-offset-4")}>{t.setFindPlugins}</a>
     </form>
   );
 }

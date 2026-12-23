@@ -49,7 +49,7 @@ function EmptyStarterPrompts() {
       data-testid="empty-starter-prompts"
       aria-label={t.starterUsePrompt}
     >
-      {[t.starterWorkspace, t.starterSchedule, t.suggestionPlan, t.suggestionCode].map((prompt) => (
+      {[t.suggestionPlan, t.starterSchedule, t.starterExplain, t.suggestionCode].map((prompt) => (
         <button
           key={prompt}
           type="button"
@@ -128,6 +128,8 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
   const viewportDragDepthRef = useRef(0);
 
   const activeSoul = souls.find((s) => s.id === activeSoulId) ?? null;
+  // Nobody has written here yet, so an everyday greeting would not make sense.
+  const newcomer = sessionsBySoul[activeSoulId ?? ""] !== undefined && Object.values(sessionsBySoul).flat().every((chat) => !displaySessionTitle(chat, ""));
   const greeting = useMemo(
     () => greetingForDate(resolvedLocale, bucketForHour(new Date().getHours()), new Date()),
     [resolvedLocale],
@@ -345,8 +347,8 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
                 ) : messages.length === 0 ? (
                   <div className="mx-auto flex max-w-xl flex-col items-center px-4 pt-[55px] text-center sm:pt-[89px]">
                     <BrandSymbol size={56} className="mono-rise" />
-                    <h2 className="mono-rise mt-5 text-balance text-2xl font-medium tracking-[-0.015em] text-fg">{greeting}</h2>
-                    <p className="mono-rise mt-1.5 text-pretty text-sm text-mutedfg">{activeSoul ? `${activeSoul.name} · ` : ""}{t.emptySubtitle}</p>
+                    <h2 className="mono-rise mt-5 text-balance text-2xl font-medium tracking-[-0.015em] text-fg">{newcomer ? t.firstGreeting : greeting}</h2>
+                    <p className="mono-rise mt-1.5 text-pretty text-sm text-mutedfg">{activeSoul && souls.length > 1 ? `${activeSoul.name} · ` : ""}{t.emptySubtitle}</p>
                     {needsModel ? null : <EmptyStarterPrompts />}
                   </div>
                 ) : (

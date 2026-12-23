@@ -114,7 +114,7 @@ describe("T30 store question sync", () => {
 describe("UI pass 1 chrome (U13/U14)", () => {
   it("treats server placeholder titles as Untitled", () => {
     expect(displaySessionTitle({ place: "web:1", title: "New chat" }, "Untitled")).toBe("Untitled");
-    expect(displaySessionTitle({ place: "web:1", title: "Chat baru" }, "Untitled")).toBe("Untitled");
+    expect(displaySessionTitle({ place: "web:1", title: "Obrolan baru" }, "Untitled")).toBe("Untitled");
     expect(displaySessionTitle({ place: "web:1", title: "Rapat" }, "Untitled")).toBe("Rapat");
   });
 

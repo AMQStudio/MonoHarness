@@ -126,7 +126,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
             <Button
               variant="ghost"
               size="icon"
-              className="absolute top-1 right-1"
+              className="absolute! top-1 right-1"
               aria-label={visible ? t.hidePassword : t.showPassword}
               title={visible ? t.hidePassword : t.showPassword}
               onClick={() => setVisible((v) => !v)}

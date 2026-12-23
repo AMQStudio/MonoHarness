@@ -26,6 +26,9 @@ export function sectionLabel(id: SettingsSection, t: Dictionary): string {
   return labels[id];
 }
 
+/** On a phone the sections are a strip that scrolls sideways; the open one stays in view. */
+const showInStrip = (item: HTMLLIElement | null) => item?.scrollIntoView?.({ block: "nearest", inline: "center" });
+
 /** Settings as a page: sections beside it, or above it on phones. */
 export function Settings({ visibleSections, headerSlot, deploymentMode }: {
   visibleSections?: SettingsSection[];
@@ -72,7 +75,7 @@ export function Settings({ visibleSections, headerSlot, deploymentMode }: {
           {sections.map((id) => {
             const Icon = ICONS[id];
             return (
-              <li key={id} className="shrink-0">
+              <li key={id} ref={id === current ? showInStrip : undefined} className="shrink-0">
                 <Row icon={<Icon aria-hidden="true" />} active={id === current} aria-current={id === current ? "page" : undefined} data-testid={`settings-${id}`} onClick={() => setSettings(true, id)}>
                   {sectionLabel(id, t)}
                 </Row>

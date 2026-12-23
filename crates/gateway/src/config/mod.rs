@@ -330,7 +330,7 @@ pub struct SoulConfig {
 impl Default for SoulConfig {
     fn default() -> Self {
         Self {
-            name: "MonoHarness".to_owned(),
+            name: "Mono".to_owned(),
             language: crate::notices::DEFAULT_SOUL_LANGUAGE.to_owned(),
             timezone: "UTC".to_owned(),
             seed: 1,

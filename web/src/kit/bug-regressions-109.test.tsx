@@ -483,13 +483,25 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       const starters = screen.getByTestId("empty-starter-prompts");
       const buttons = within(starters).getAllByRole("button");
       expect(buttons).toHaveLength(4);
-      expect(buttons[0]).toHaveTextContent(/Create an interactive architecture diagram/i);
+      expect(buttons[0]).toHaveTextContent(/Help me plan my day/i);
       expect(buttons[1]).toHaveTextContent(/Remind me every weekday at 9am/i);
 
       fireEvent.click(buttons[0]);
       const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
-      await waitFor(() => expect(composer.value).toBe("Create an interactive architecture diagram in Workspace"));
+      await waitFor(() => expect(composer.value).toBe("Help me plan my day"));
       expect(sendSpy).not.toHaveBeenCalled();
+    });
+
+    it("greets a newcomer as one, and later by the time of day", () => {
+      const soul = { id: "s", name: "Mono", instructions: "" };
+      const at = { souls: [soul], activeSoulId: "s", activePlace: null, messages: [], resolvedLocale: "en" as const };
+      useStore.setState({ ...at, sessionsBySoul: { s: [{ place: "web:s:1", soul_id: "s", title: "New chat" }] } } as never);
+      const first = renderWithStore(<Chat />);
+      expect(screen.getByRole("heading", { name: "Hi! Where shall we start?" })).toBeInTheDocument();
+      first.unmount();
+      useStore.setState({ ...at, sessionsBySoul: { s: [{ place: "web:s:1", soul_id: "s", title: "Trip" }] } } as never);
+      renderWithStore(<Chat />);
+      expect(screen.queryByRole("heading", { name: "Hi! Where shall we start?" })).toBeNull();
     });
 
     it("the list puts pinned chats before the others, newest first; opening a chat clears its alert; pins persist", async () => {

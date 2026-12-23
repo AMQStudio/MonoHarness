@@ -45,6 +45,19 @@ describe("chat list", () => {
     expect(screen.getByTestId("session-row-web:recent").querySelector("img, svg:not(.lucide)")).toBeNull();
   });
 
+  it("one assistant: its menu offers a second one, and Plugins is always one click away", () => {
+    renderWithStore(<Sidebar />, { ...chatStoreState([]), sidebarCollapsed: false, settingsOpen: false });
+    const name = useStore.getState().souls[0].name;
+    fireEvent.click(screen.getByRole("button", { name: `Assistant: ${name}` }));
+    expect(screen.queryByRole("menuitemradio")).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "New assistant" }));
+    expect(useStore.getState().assistantForm).toBe("new");
+    act(() => useStore.setState({ assistantForm: null }));
+    fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
+    expect(useStore.getState()).toMatchObject({ settingsOpen: true, settingsSection: "plugins" });
+    act(() => useStore.setState({ settingsOpen: false }));
+  });
+
   it("at most four plugin views show; the rest are under More", async () => {
     const views = Array.from({ length: 6 }, (_, i) => ({ id: `v${i}`, plugin_id: "demo", title: `View ${i}`, entry: "v.html" }));
     renderWithStore(<Sidebar />, {
