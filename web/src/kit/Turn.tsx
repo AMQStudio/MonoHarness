@@ -79,12 +79,16 @@ function StepRow({ step, alone }: { step: Step; alone: boolean }) {
   // A diff or a terminal already says what was asked for.
   const input = shown?.some((x) => x.type !== "file") ? "" : rawText(step.input);
   const output = shown ? "" : rawText(typeof step.output === "string" && thought ? normalizeReasoningSpacing(step.output) : step.output);
+  const opens = Boolean(input || output || shown);
   const head = (
     <>
       <Icon className={cn("size-4 shrink-0", step.outcome === "failed" ? "text-err" : "text-mutedfg")} aria-hidden="true" />
       <span className="min-w-0 flex-1 break-words text-fg2">
-        <SentenceText sentence={step.sentence} />
-        {outcome ? <span className={step.outcome === "failed" ? "text-err" : "text-mutedfg"}> {outcome}</span> : null}
+        {/* One line while closed, however long the command is; the outcome stays in view. */}
+        <span className={cn(opens && "flex gap-1 group-open/step:block")}>
+          <span className={cn(opens && "truncate group-open/step:whitespace-normal")}><SentenceText sentence={step.sentence} /></span>
+          {outcome ? <span className={cn("shrink-0", step.outcome === "failed" ? "text-err" : "text-mutedfg")}> {outcome}</span> : null}
+        </span>
         {step.reason ? <span className="block text-mutedfg">{t.youSaid.replace("{text}", step.reason)}</span> : null}
       </span>
       {step.ms >= 1000 && !thought ? <span className="shrink-0 text-xs text-mutedfg tabular-nums">{formatElapsedShort(step.ms / 1000)}</span> : null}
@@ -104,9 +108,9 @@ function StepRow({ step, alone }: { step: Step; alone: boolean }) {
     </>
   );
   const row = "flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm";
-  if (!input && !output && !shown) return <div data-testid="turn-step" {...partAttrs(step.part)} className={row}>{head}</div>;
+  if (!opens) return <div data-testid="turn-step" {...partAttrs(step.part)} className={row}>{head}</div>;
   return (
-    <details data-testid="turn-step" open={alone} {...partAttrs(step.part)}>
+    <details data-testid="turn-step" className="group/step" open={alone} {...partAttrs(step.part)}>
       <summary className={cn(focusRing, row, "cursor-pointer list-none hover:bg-hover [&::-webkit-details-marker]:hidden")}>{head}</summary>
       <div className="divide-y divide-border border-t border-border">
         {input ? <Raw title={t.toolInput} text={input} /> : null}

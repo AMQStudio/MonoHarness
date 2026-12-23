@@ -178,8 +178,8 @@ test.describe("chat turn tapes", () => {
     await expect(groups.last().getByTestId("turn-step")).toHaveCount(3);
     await expect(page.locator("[data-testid=turn-steps][open]")).toHaveCount(0);
     const changes = page.getByTestId("turn-changes");
-    await expect(changes, "one changes card listing the created folder and file, not the command").toHaveCount(1);
-    await expect(changes.getByRole("listitem")).toHaveText(["audit6r3/skills", "audit6r3/skills/kalkulator.html"]);
+    await expect(changes, "one changes card listing the file, neither its folder nor the command").toHaveCount(1);
+    await expect(changes.getByRole("listitem")).toHaveText(["audit6r3/skills/kalkulator.html"]);
 
     await expectScreenshot(page, "html-artifact");
     await checkA11y(page, testInfo);
