@@ -139,6 +139,8 @@ pub(crate) fn cmd_web(
         if with_plugins {
             supervisor.start_enabled().await;
             owner.start_assistant_plugins();
+        } else {
+            supervisor.start_builtins().await;
         }
         let auth = Arc::new(AuthState::generate(web_port));
         let state = AppState::new(

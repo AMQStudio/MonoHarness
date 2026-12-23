@@ -463,6 +463,7 @@ pub struct GatewayHandle {
         Arc<Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<u64>>>>,
     pub(super) souls_changed: tokio::sync::watch::Sender<u64>,
     pub(super) channels: Arc<Mutex<crate::channels::ChannelStore>>,
+    pub(super) soul_health: crate::provider::SoulHealthTracker,
 }
 
 impl GatewayHandle {
@@ -1193,6 +1194,12 @@ impl GatewayHandle {
     #[must_use]
     pub fn budget(&self) -> &DailyBudgetTracker {
         &self.budget
+    }
+
+    /// Returns the shared per-soul health and USD usage tracker.
+    #[must_use]
+    pub fn soul_health(&self) -> &crate::provider::SoulHealthTracker {
+        &self.soul_health
     }
 
     /// Returns single-owner execution statistics (`max_concurrent_calls` MUST be `<= 1`).

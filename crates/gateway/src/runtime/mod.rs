@@ -892,18 +892,50 @@ fn process_one(
                         person_id: e.actor.as_str().to_owned(),
                         category: category.to_owned(),
                         key: None,
-                        text,
+                        text: text.clone(),
                         origin_soul_id: soul_str.clone(),
                         source_event_id: Some(e.seq.0),
                         created_ms: now.as_millis(),
                     };
-                    if let Err(err) = um.record(&fact) {
-                        ctx.diagnostics.log(
-                            now,
-                            LogLevel::Warn,
-                            "gateway.user_memory",
-                            &format!("user fact promotion failed: {err}"),
-                        );
+                    match um.record_with_id(&fact) {
+                        Ok(fact_id) => {
+                            let target_msg_id = new_events
+                                .iter()
+                                .rev()
+                                .find(|ev| {
+                                    ev.kind == EventKind::Action
+                                        && matches!(
+                                            &ev.detail,
+                                            Some(monoharness_core::EventDetail::Action {
+                                                capability_id,
+                                                ..
+                                            }) if capability_id.as_str() == "chat.speak"
+                                        )
+                                })
+                                .or_else(|| {
+                                    new_events
+                                        .iter()
+                                        .rev()
+                                        .find(|ev| ev.kind == EventKind::Percept)
+                                })
+                                .map_or_else(|| e.id.as_u64().to_string(), |ev| ev.id.as_u64().to_string());
+                            let kept = crate::channels::KeptItem {
+                                id: fact_id.to_string(),
+                                text,
+                            };
+                            let _ = ctx
+                                .channels
+                                .lock_unpoisoned("channels store lock")
+                                .set_kept(&target_msg_id, kept);
+                        }
+                        Err(err) => {
+                            ctx.diagnostics.log(
+                                now,
+                                LogLevel::Warn,
+                                "gateway.user_memory",
+                                &format!("user fact promotion failed: {err}"),
+                            );
+                        }
                     }
                 }
             }

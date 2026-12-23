@@ -135,6 +135,7 @@ pub(super) fn persist_door_approval_events(
                     && val.get("restorable") == Some(&serde_json::Value::Bool(false))
                     && let Some(reason) = val.get("reason").and_then(serde_json::Value::as_str)
                 {
+                    router.record_approval_warning(&req.action_id, reason.to_owned());
                     req.warning = Some(reason.to_owned());
                 }
                 if let Err(err) = router

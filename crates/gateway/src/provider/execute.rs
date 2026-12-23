@@ -283,6 +283,23 @@ impl GatewayModelExecutor {
         let request_id = req.request_id;
         let purpose = req.purpose;
         let model = req.model.clone();
+        if purpose == ModelPurpose::Reason {
+            let sid = soul_id
+                .as_deref()
+                .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+            let limit = self.soul_daily_limit_for(sid);
+            let now_ms = self.clock.now().as_millis();
+            if self.soul_health.daily_limit_reached(sid, now_ms, limit) {
+                let (_, today, _) = self.soul_health.snapshot(sid, now_ms);
+                let lim = limit.unwrap_or(0.0);
+                return Some(Input::ModelFailure {
+                    request_id,
+                    reason: format!(
+                        "daily_limit_reached: today ${today:.4} reached daily limit ${lim:.4}; raise this assistant's daily_limit to continue"
+                    ),
+                });
+            }
+        }
         let (route, fallback_policy) = match self.route_call(purpose, soul_id.as_deref()) {
             Ok(pair) => pair,
             Err(reason) => return Some(Input::ModelFailure { request_id, reason }),
@@ -693,6 +710,13 @@ impl GatewayModelExecutor {
             Ok(success) => {
                 let now = self.clock.now();
                 let tokens = success.record.usage.map_or(0, |u| u.total_tokens);
+                let sid = soul_id.unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+                let cost_usd = success.record.usage.and_then(|u| {
+                    self.live
+                        .call_cost_usd(&used.alias, u.input_tokens, u.output_tokens)
+                });
+                self.soul_health
+                    .record_success(sid, now.as_millis(), cost_usd);
                 let (_used, _limit) =
                     self.budget
                         .record_call(now, purpose, &used, success.record.usage);
@@ -753,6 +777,9 @@ impl GatewayModelExecutor {
                 publish_model_call(call_hub, &used, effort.as_deref(), &record, false);
                 self.diagnostics.record_model_call(record);
                 let redacted_reason = self.diagnostics.redact(&failure.to_string());
+                let sid = soul_id.unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+                self.soul_health
+                    .record_failure(sid, &used.provider, failure.class, &redacted_reason);
                 self.diagnostics
                     .log(now, LogLevel::Warn, "gateway.model", &redacted_reason);
                 Input::ModelFailure {

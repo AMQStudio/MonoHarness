@@ -1097,6 +1097,14 @@ async fn stage4_5_6_proposals_secrets_kept_quiet_and_delegation_fields() {
             rows: vec![json!({ "name": "demo_key", "from": null, "to": "(set)" })],
             secret: Some(json!({ "name": "demo_provider", "hint": "Enter API key" })),
             state: "applied".to_owned(),
+            pending_changes: vec![monoharness_gateway::PendingChange {
+                id: "provider.secret".to_owned(),
+                input: json!({ "provider_id": "demo_provider" }),
+                from: json!("***"),
+                to: json!("***"),
+            }],
+            undo_records: Vec::new(),
+            error: None,
         })
         .unwrap();
     assert_eq!(stored.state, "open", "risky proposal must always wait");

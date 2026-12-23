@@ -139,6 +139,8 @@ impl GatewayRuntime {
                 None => crate::channels::ChannelStore::in_memory(),
             }));
         model_exec.attach_channels(Arc::clone(&channels));
+        let soul_health = crate::provider::SoulHealthTracker::open(config.data_dir.as_deref());
+        model_exec.attach_soul_health(soul_health.clone());
 
         let (control_tx, control_rx) = mpsc::channel(DEFAULT_BOUNDED_QUEUE_CAP);
         router.set_control_tx(control_tx.clone());
@@ -251,6 +253,7 @@ impl GatewayRuntime {
             event_seqs,
             souls_changed,
             channels,
+            soul_health,
         };
 
         Ok(Self {

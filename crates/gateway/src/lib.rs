@@ -50,7 +50,10 @@ pub mod sync_util;
 pub mod user_memory;
 pub mod waist2;
 
-pub use action_registry::{ActionEntry, ActionRisk, action_registry, find_action};
+pub use action_registry::{
+    ActionApplied, ActionEntry, ActionRisk, PendingChange, UndoRecord, action_registry,
+    apply_action, apply_changes_atomic, find_action, read_action_value, undo_changes_checked,
+};
 pub use admin::{
     ADMIN_SOCKET_FILENAME, AdminClient, AdminServer, admin_socket_path, admin_socket_path_in,
 };
@@ -80,11 +83,11 @@ pub use clock::{Clock, ClockTimeout, SystemClock, VirtualClock, run_with_clock_t
 pub use commands::{CommandOutcome, CommandRegistry, CommandSpec};
 pub use concierge::{
     CAP_ASSISTANT_ASK, CAP_ASSISTANT_HAND_OVER, CAP_CONFIG_INSPECT, CAP_CONFIG_SET,
-    CAP_INTERACTION_REQUEST, CAP_PEOPLE_MANAGE, CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG,
-    CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_SCHEDULE_MANAGE, CAP_SKILL_READ, CAP_SOUL_MANAGE,
-    CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID,
-    ConciergeBody, change_schedule, concierge_capabilities, execute_concierge_action,
-    fired_schedule, list_schedules,
+    CAP_HARNESS_CHANGE, CAP_HARNESS_STATE, CAP_INTERACTION_REQUEST, CAP_PEOPLE_MANAGE,
+    CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE,
+    CAP_SCHEDULE_MANAGE, CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE,
+    CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, ConciergeBody, change_schedule,
+    concierge_capabilities, execute_concierge_action, fired_schedule, list_schedules,
 };
 pub use config::{
     BodyPluginConfig, BodyTransportConfig, CONFIG_FILENAME, CURRENT_CONFIG_VERSION, ConfigError,
@@ -166,9 +169,9 @@ pub use preview::{
 pub use provider::{
     CANCELLED_BY_OWNER, CircuitBreakerRegistry, CircuitCheck, CircuitState, DailyBudgetTracker,
     GatewayModelExecutor, LastWakeContextStats, LiveModel, ModelRoutes, ProviderInitError,
-    TurnRegistry, UsageCounts, UsageRow, build_model_routes, build_model_routes_async,
-    build_provider_from_config, build_provider_from_config_async, conversation_id_for,
-    purpose_from_name, purpose_name,
+    SOUL_USAGE_FILENAME, SoulHealthTracker, SoulTrouble, TurnRegistry, UsageCounts, UsageRow,
+    build_model_routes, build_model_routes_async, build_provider_from_config,
+    build_provider_from_config_async, conversation_id_for, purpose_from_name, purpose_name,
 };
 pub use readiness::{
     PluginSetupStep, Readiness, check_readiness, describe_needs, env_names_from_args,

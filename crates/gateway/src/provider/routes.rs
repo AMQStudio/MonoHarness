@@ -555,6 +555,25 @@ impl LiveModel {
         *guard = Arc::new(next);
     }
 
+    /// USD cost of one model call using the live `[model.prices]` table (never estimated).
+    pub(super) fn call_cost_usd(
+        &self,
+        alias: &str,
+        input_tokens: u64,
+        output_tokens: u64,
+    ) -> Option<f64> {
+        let snap = self.snapshot();
+        let clean = parse_route_model_name(alias).0;
+        let price = snap
+            .prices
+            .get(clean)
+            .or_else(|| snap.prices.get(alias))?;
+        Some(
+            input_tokens as f64 / 1e6 * price.input_per_mtok
+                + output_tokens as f64 / 1e6 * price.output_per_mtok,
+        )
+    }
+
     pub(super) fn route_for_soul(&self, soul_id: &str, purpose: ModelPurpose) -> Option<Route> {
         let snap = Arc::clone(&self.routes.lock_unpoisoned("live routes lock"));
         if soul_id == crate::souls::DEFAULT_SOUL_ID {

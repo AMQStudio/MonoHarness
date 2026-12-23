@@ -182,7 +182,23 @@ impl GatewayModelExecutor {
             pending_compactions: Arc::new(Mutex::new(HashMap::new())),
             attachment_store: Arc::new(RwLock::new(None)),
             channels: Arc::new(RwLock::new(None)),
+            soul_health: SoulHealthTracker::default(),
         }
+    }
+
+    /// Attaches the shared per-soul health and USD usage tracker.
+    pub(crate) fn attach_soul_health(&mut self, tracker: SoulHealthTracker) {
+        self.soul_health = tracker;
+    }
+
+    /// Effective per-soul USD daily limit from the soul registry (`config_redacted.daily_limit`).
+    pub(super) fn soul_daily_limit_for(&self, soul_id: &str) -> Option<f64> {
+        let root = self.user_memory_root.as_ref()?;
+        let reg = crate::souls::SoulRegistry::load_readonly(root);
+        reg.soul_record(soul_id)?
+            .config_redacted
+            .get("daily_limit")
+            .and_then(serde_json::Value::as_f64)
     }
 
     /// Attaches the shared user-memory store + registry root for wake injection.
@@ -921,6 +937,84 @@ impl GatewayModelExecutor {
                     describe(soul_id),
                 ));
             }
+        }
+        // Compact volatile state line (<= 120 tokens, strictly outside static_prefix):
+        // who exists, where we are, what runs, and who has a problem.
+        if purpose == ModelPurpose::Reason {
+            let now_ms = self.clock.now().as_millis();
+            let place_label = plan
+                .place
+                .as_ref()
+                .or_else(|| {
+                    plan.visible_scope
+                        .as_ref()
+                        .and_then(|s| s.target_place.as_ref())
+                })
+                .map_or("unknown", PlaceId::as_str);
+            let mut soul_ids: Vec<String> = self
+                .user_memory_root
+                .as_ref()
+                .and_then(|root| {
+                    let reg = crate::souls::SoulRegistry::load_readonly(root);
+                    reg.list_value_unchecked()
+                        .get("souls")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|s| s.get("soul_id").and_then(serde_json::Value::as_str))
+                                .map(ToOwned::to_owned)
+                                .collect()
+                        })
+                })
+                .unwrap_or_default();
+            if soul_ids.is_empty() {
+                soul_ids.push(soul_id.to_owned());
+            }
+            let running_plugins: Vec<String> = self
+                .plugin_supervisor
+                .read_unpoisoned("plugin supervisor lock")
+                .as_ref()
+                .map(|sup| {
+                    sup.list()
+                        .into_iter()
+                        .filter(|p| p.state == crate::supervisor::PluginState::Running)
+                        .map(|p| p.id)
+                        .take(6)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let problems: Vec<String> = soul_ids
+                .iter()
+                .filter_map(|sid| {
+                    let (tr, _, _) = self.soul_health.snapshot(sid, now_ms);
+                    tr.map(|t| format!("{sid}:{}", t.code))
+                })
+                .take(4)
+                .collect();
+            let mut state_line = format!(
+                "state: here={place_label}; souls={}; runs={}",
+                soul_ids.iter().take(6).cloned().collect::<Vec<_>>().join(","),
+                if running_plugins.is_empty() {
+                    "none".to_owned()
+                } else {
+                    running_plugins.join(",")
+                }
+            );
+            if !problems.is_empty() {
+                state_line.push_str(&format!("; trouble={}", problems.join(",")));
+            }
+            // Hard cap <= 360 bytes (~90-100 tokens max).
+            if state_line.len() > 360 {
+                let mut end = 360;
+                while !state_line.is_char_boundary(end) {
+                    end -= 1;
+                }
+                state_line.truncate(end);
+            }
+            extras.channel_context = match extras.channel_context.take() {
+                Some(prev) => Some(format!("{prev}\n{state_line}")),
+                None => Some(state_line),
+            };
         }
 
         if purpose == ModelPurpose::Reason {

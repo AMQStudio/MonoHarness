@@ -327,6 +327,7 @@ pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<Strin
                 "rows": p.rows,
                 "secret": p.secret,
                 "state": p.state,
+                "error": p.error,
             },
             "timestamp_ms": now_ms(&s.owner),
         }));
@@ -342,41 +343,112 @@ pub async fn proposal_action_handler(
     let Some(action) = body.get("action").and_then(Value::as_str) else {
         return err_json(StatusCode::BAD_REQUEST, "missing_action");
     };
-    let next_state = match action {
-        "apply" => "applied",
-        "cancel" => "cancelled",
-        "undo" => "undone",
-        _ => return err_json(StatusCode::BAD_REQUEST, "invalid_action"),
-    };
-    // Any supplied secret goes directly to the secret store — NEVER into logs, prompts, or messages.
-    if action == "apply"
-        && let Some(secret_val) = body
-            .get("secret")
-            .and_then(Value::as_str)
-            .filter(|v| !v.is_empty())
-    {
-        let secret_name = {
-            s.owner
-                .handle()
-                .channels()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_proposal(&proposal_id)
-                .and_then(|p| p.secret)
-                .and_then(|sv| sv.get("name").and_then(Value::as_str).map(ToOwned::to_owned))
-        };
-        if let Some(key_name) = secret_name {
-            let secrets_path = s.owner.secrets_path().to_path_buf();
-            let _ = monoharness_gateway::write_provider_key(&secrets_path, &key_name, secret_val);
-        }
-    }
-    let updated = s
+    let existing = s
         .owner
         .handle()
         .channels()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .set_proposal_state(&proposal_id, next_state);
+        .get_proposal(&proposal_id);
+    let Some(proposal) = existing else {
+        return err_json(StatusCode::NOT_FOUND, "proposal_not_found");
+    };
+    let secret = body
+        .get("secret")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty());
+
+    let updated = match action {
+        "apply" => {
+            if proposal.state != "open" {
+                return err_json(StatusCode::CONFLICT, "proposal_not_open");
+            }
+            if proposal.pending_changes.is_empty() {
+                return err_json(StatusCode::BAD_REQUEST, "proposal_has_no_changes");
+            }
+            match monoharness_gateway::apply_changes_atomic(
+                &s.owner,
+                &proposal.pending_changes,
+                secret,
+            )
+            .await
+            {
+                Ok(undos) => s
+                    .owner
+                    .handle()
+                    .channels()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .update_proposal(&proposal_id, |p| {
+                        p.state = "applied".to_owned();
+                        p.undo_records = undos;
+                        p.error = None;
+                    }),
+                Err(err) => {
+                    let msg = err.to_string();
+                    let _ = s
+                        .owner
+                        .handle()
+                        .channels()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .update_proposal(&proposal_id, |p| {
+                            p.state = "failed".to_owned();
+                            p.error = Some(msg.clone());
+                        });
+                    let refreshed = s
+                        .owner
+                        .handle()
+                        .channels()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_proposal(&proposal_id);
+                    s.owner
+                        .notify_message_changed(&proposal.place, &format!("prop-{proposal_id}"));
+                    return (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(json!({ "ok": false, "error": msg, "proposal": refreshed })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+        "undo" => {
+            if proposal.state != "applied" {
+                return err_json(StatusCode::CONFLICT, "proposal_not_applied");
+            }
+            if let Err(reason) =
+                monoharness_gateway::undo_changes_checked(&s.owner, &proposal.undo_records).await
+            {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "ok": false, "error": reason })),
+                )
+                    .into_response();
+            }
+            s.owner
+                .handle()
+                .channels()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .update_proposal(&proposal_id, |p| {
+                    p.state = "undone".to_owned();
+                    p.error = None;
+                })
+        }
+        "cancel" => {
+            if proposal.state != "open" {
+                return err_json(StatusCode::CONFLICT, "proposal_not_open");
+            }
+            s.owner
+                .handle()
+                .channels()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_proposal_state(&proposal_id, "cancelled")
+        }
+        _ => return err_json(StatusCode::BAD_REQUEST, "invalid_action"),
+    };
     match updated {
         Ok(p) => {
             s.owner
@@ -401,10 +473,16 @@ pub async fn message_kept_delete_handler(
         .remove_kept(&message_id);
     match removed {
         Ok(Some(item)) => {
+            let memory_deleted = s.owner.forget_kept_memory(&item.id).unwrap_or(false);
             if let Some(place) = q.get("place").and_then(Value::as_str) {
                 s.owner.notify_message_changed(place, &message_id);
             }
-            ok_json(json!({ "ok": true, "message_id": message_id, "removed": item }))
+            ok_json(json!({
+                "ok": true,
+                "message_id": message_id,
+                "removed": item,
+                "memory_deleted": memory_deleted,
+            }))
         }
         Ok(None) => err_json(StatusCode::NOT_FOUND, "kept_not_found"),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.code()),

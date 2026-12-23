@@ -528,6 +528,16 @@ pub(crate) struct CommandRuntimeHandles {
     pub promises: Arc<Mutex<Vec<crate::runtime::PromiseListItem>>>,
 }
 
+/// Kernel-verified caller provenance for one dispatched action (never taken from model payload).
+#[derive(Debug, Clone)]
+pub(crate) struct ActionProvenance {
+    pub taint: monoharness_protocol::Taint,
+    pub origin_actor: monoharness_protocol::ActorId,
+    pub soul_id: String,
+    pub place: String,
+    pub from_person_turn: bool,
+}
+
 #[derive(Default)]
 struct RouterState {
     bodies: BTreeMap<BodyId, BodyConnection>,
@@ -537,6 +547,8 @@ struct RouterState {
     body_soul: BTreeMap<BodyId, String>,
     body_display_names: BTreeMap<BodyId, String>,
     body_capability_labels: BTreeMap<BodyId, BTreeMap<String, String>>,
+    approval_warnings: BTreeMap<ActionId, String>,
+    action_provenance: BTreeMap<ActionId, ActionProvenance>,
     /// What the manifest of a connected plugin says about its capabilities.
     manifest_capabilities: BTreeMap<BodyId, BTreeMap<String, crate::plugins::PluginCapabilityMeta>>,
     body_visual_metadata: BTreeMap<BodyId, crate::plugins::PluginVisualMetadata>,
@@ -1592,6 +1604,40 @@ impl BodyRouter {
             }
         }
         bound.or(unbound)
+    }
+
+    /// Records an approval preflight warning (e.g. non-restorable oversized file) for an action.
+    pub fn record_approval_warning(&self, action_id: &ActionId, warning: String) {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .approval_warnings
+            .insert(action_id.clone(), warning);
+    }
+
+    /// Reads any approval preflight warning stored for `action_id`.
+    #[must_use]
+    pub fn approval_warning(&self, action_id: &str) -> Option<String> {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .approval_warnings
+            .get(&ActionId::new(action_id))
+            .cloned()
+    }
+
+    /// Records kernel-verified provenance for a dispatched action (consumed by in-process bodies).
+    pub(crate) fn record_action_provenance(&self, action_id: ActionId, prov: ActionProvenance) {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .action_provenance
+            .insert(action_id, prov);
+    }
+
+    /// Pops kernel-verified provenance for `action_id` inside an in-process body handler.
+    pub(crate) fn take_action_provenance(&self, action_id: &ActionId) -> Option<ActionProvenance> {
+        self.inner
+            .lock_unpoisoned("router lock")
+            .action_provenance
+            .remove(action_id)
     }
 
     /// Returns `true` if any currently connected, alive Waist-2 body advertises `capability_id`

@@ -1,11 +1,21 @@
-//! Single registry of every mutating setting and management action used by both web routes
-//! and assistant proposals. Ensures every settable `config_schema` key has a risk classification.
+//! Single executable registry of every mutating setting and management action used by both
+//! web routes and assistant proposals (`harness.change` / `harness.state`).
+//! Ensures every settable `config_schema` key and every mutating web area has a risk
+//! classification, EN/ID titles, live `read`, real `apply`, and checked `undo`.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 
-use crate::config_schema::{SettingTier, config_schema};
+use crate::channels::{ChannelLevel, ChannelPatch};
+use crate::concierge::{
+    CAP_CONFIG_SET, CAP_PEOPLE_MANAGE, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE,
+    CAP_SCHEDULE_MANAGE, CAP_SOUL_MANAGE, execute_concierge_action,
+};
+use crate::config_schema::{SettingTier, config_schema, json_value_at_key};
+use crate::owner::GatewayOwner;
+use monoharness_protocol::ReceiptOutcome;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionRisk {
     Light,
@@ -14,50 +24,604 @@ pub enum ActionRisk {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretFieldSpec {
+    pub name: String,
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActionEntry {
     pub id: String,
     pub title: String,
+    pub title_id: String,
     pub area: String,
     pub risk: ActionRisk,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consequence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consequence_id: Option<String>,
+    pub input_schema: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_field: Option<SecretFieldSpec>,
 }
 
-/// Canonical domain actions required across channels, assistants, memory, appearance,
-/// and notifications.
-const DOMAIN_ACTIONS: &[(&str, &str, &str, ActionRisk)] = &[
-    ("channel.create", "Create channel", "channels", ActionRisk::Normal),
-    ("channel.rename", "Rename channel", "channels", ActionRisk::Light),
-    ("channel.members", "Change channel members", "channels", ActionRisk::Normal),
-    ("channel.main", "Change main assistant in channel", "channels", ActionRisk::Normal),
-    ("channel.level", "Change channel participation level", "channels", ActionRisk::Light),
-    ("channel.director", "Change channel director", "channels", ActionRisk::Normal),
-    ("channel.delete", "Delete channel", "channels", ActionRisk::Risky),
-    ("soul.create", "Create assistant", "assistants", ActionRisk::Normal),
-    ("soul.rename", "Rename assistant", "assistants", ActionRisk::Light),
-    ("soul.look", "Change assistant icon or color", "assistants", ActionRisk::Light),
-    ("soul.model", "Change assistant model", "assistants", ActionRisk::Normal),
-    ("soul.thinking", "Change assistant thinking level", "assistants", ActionRisk::Light),
-    ("soul.folder", "Move assistant to folder", "assistants", ActionRisk::Light),
-    ("soul.approval_mode", "Change assistant approval mode", "assistants", ActionRisk::Risky),
-    ("soul.daily_limit", "Change assistant daily limit", "assistants", ActionRisk::Normal),
-    ("soul.peers", "Toggle assistant peer communication", "assistants", ActionRisk::Normal),
-    ("soul.delete", "Delete assistant", "assistants", ActionRisk::Risky),
-    ("memory.keep", "Keep memory entry", "memory", ActionRisk::Light),
-    ("memory.forget", "Remove memory entry", "memory", ActionRisk::Normal),
-    ("appearance.theme", "Change theme", "appearance", ActionRisk::Light),
-    ("appearance.language", "Change language", "appearance", ActionRisk::Light),
-    ("notifications.update", "Update notification preferences", "notifications", ActionRisk::Light),
+/// One validated change queued on a proposal card (never holds plaintext secrets).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingChange {
+    pub id: String,
+    pub input: Value,
+    pub from: Value,
+    pub to: Value,
+}
+
+/// Record stored after a change succeeds so undo restores exact prior values and detects edits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UndoRecord {
+    pub id: String,
+    pub read_input: Value,
+    pub applied_to: Value,
+    pub undo_input: Value,
+}
+
+/// Result of applying a single action.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionApplied {
+    pub from: Value,
+    pub to: Value,
+    pub result: Value,
+    pub undo: Option<UndoRecord>,
+}
+
+/// Failure from atomic multi-change apply (prior applied steps have already been rolled back).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtomicApplyError {
+    pub failed_id: String,
+    pub message: String,
+    pub rollback_errors: Vec<String>,
+}
+
+impl std::fmt::Display for AtomicApplyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.rollback_errors.is_empty() {
+            write!(f, "{}: {}", self.failed_id, self.message)
+        } else {
+            write!(
+                f,
+                "{}: {} (rollback warnings: {})",
+                self.failed_id,
+                self.message,
+                self.rollback_errors.join("; ")
+            )
+        }
+    }
+}
+
+struct DomainSpec {
+    id: &'static str,
+    title: &'static str,
+    title_id: &'static str,
+    area: &'static str,
+    risk: ActionRisk,
+    consequence: Option<&'static str>,
+    consequence_id: Option<&'static str>,
+    schema: &'static str,
+    secret: Option<(&'static str, &'static str)>,
+}
+
+const DOMAIN_SPECS: &[DomainSpec] = &[
+    // --- Channels ---
+    DomainSpec {
+        id: "channel.create",
+        title: "Create channel",
+        title_id: "Buat saluran",
+        area: "channels",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"title":"string","members":["soul_id"],"main":"soul_id?","folder":"string?","level":"called|important|active?","director":"string?"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "channel.rename",
+        title: "Rename channel",
+        title_id: "Ubah nama saluran",
+        area: "channels",
+        risk: ActionRisk::Light,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"id":"channel_id_or_place","title":"string"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "channel.members",
+        title: "Change channel members",
+        title_id: "Ubah anggota saluran",
+        area: "channels",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"id":"channel_id_or_place","members":["soul_id"]}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "channel.main",
+        title: "Change main assistant in channel",
+        title_id: "Ubah asisten utama saluran",
+        area: "channels",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"id":"channel_id_or_place","main":"soul_id"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "channel.level",
+        title: "Change channel participation level",
+        title_id: "Ubah tingkat partisipasi saluran",
+        area: "channels",
+        risk: ActionRisk::Light,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"id":"channel_id_or_place","level":"called|important|active"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "channel.director",
+        title: "Change channel director",
+        title_id: "Ubah pengarah saluran",
+        area: "channels",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"id":"channel_id_or_place","director":"auto|off|<model>|null"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "channel.update",
+        title: "Update channel settings",
+        title_id: "Perbarui pengaturan saluran",
+        area: "channels",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"id":"channel_id_or_place","title?":"string","members?":["soul_id"],"main?":"soul_id","folder?":"string|null","level?":"called|important|active","director?":"string|null"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "channel.delete",
+        title: "Delete channel",
+        title_id: "Hapus saluran",
+        area: "channels",
+        risk: ActionRisk::Risky,
+        consequence: Some("Removes this channel and its membership list permanently."),
+        consequence_id: Some("Menghapus saluran ini dan daftar anggotanya secara permanen."),
+        schema: r#"{"id":"channel_id_or_place"}"#,
+        secret: None,
+    },
+    // --- Assistants (souls) ---
+    DomainSpec {
+        id: "soul.create",
+        title: "Create assistant",
+        title_id: "Buat asisten",
+        area: "assistants",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"soul_id?":"string","display_name":"string","instructions?":"string","model?":"string","language?":"en|id","timezone?":"string"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "soul.rename",
+        title: "Rename assistant",
+        title_id: "Ubah nama asisten",
+        area: "assistants",
+        risk: ActionRisk::Light,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"soul_id":"string","display_name":"string"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "soul.look",
+        title: "Change assistant icon or color",
+        title_id: "Ubah ikon atau warna asisten",
+        area: "assistants",
+        risk: ActionRisk::Light,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"soul_id":"string","look":{"icon":"string","color":"string","photo?":"string"}}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "soul.model",
+        title: "Change assistant model",
+        title_id: "Ubah model asisten",
+        area: "assistants",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"soul_id":"string","model":"string"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "soul.thinking",
+        title: "Change assistant thinking level",
+        title_id: "Ubah tingkat berpikir asisten",
+        area: "assistants",
+        risk: ActionRisk::Light,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"soul_id":"string","reasoning_effort":"auto|none|minimal|low|medium|high|max|xhigh"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "soul.folder",
+        title: "Move assistant to folder",
+        title_id: "Pindahkan asisten ke folder",
+        area: "assistants",
+        risk: ActionRisk::Light,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"soul_id":"string","folder":"string|null"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "soul.approval_mode",
+        title: "Change assistant approval mode",
+        title_id: "Ubah mode persetujuan asisten",
+        area: "assistants",
+        risk: ActionRisk::Risky,
+        consequence: Some("Changes when this assistant asks before running sensitive actions."),
+        consequence_id: Some("Mengubah kapan asisten ini meminta izin sebelum menjalankan tindakan sensitif."),
+        schema: r#"{"soul_id":"string","approval_mode":"yolo|auto|default|request|strict"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "soul.daily_limit",
+        title: "Change assistant daily limit",
+        title_id: "Ubah batas harian asisten",
+        area: "assistants",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"soul_id":"string","daily_limit":"number|null"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "soul.peers",
+        title: "Toggle assistant peer communication",
+        title_id: "Atur komunikasi antar asisten",
+        area: "assistants",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"soul_id":"string","peers":"boolean"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "soul.delete",
+        title: "Delete assistant",
+        title_id: "Hapus asisten",
+        area: "assistants",
+        risk: ActionRisk::Risky,
+        consequence: Some("Removes this assistant from the roster. The default assistant cannot be deleted."),
+        consequence_id: Some("Menghapus asisten ini dari daftar. Asisten bawaan tidak dapat dihapus."),
+        schema: r#"{"soul_id":"string"}"#,
+        secret: None,
+    },
+    // --- Memory ---
+    DomainSpec {
+        id: "memory.keep",
+        title: "Keep memory entry",
+        title_id: "Simpan catatan memori",
+        area: "memory",
+        risk: ActionRisk::Light,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"person_id":"string","category":"profile|preference|fact|context","text":"string","origin_soul_id?":"string"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "memory.forget",
+        title: "Remove memory entry",
+        title_id: "Hapus catatan memori",
+        area: "memory",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"id":"string"}"#,
+        secret: None,
+    },
+    // --- Appearance & Notifications ---
+    DomainSpec {
+        id: "appearance.theme",
+        title: "Change theme",
+        title_id: "Ubah tema",
+        area: "appearance",
+        risk: ActionRisk::Light,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"theme":"light|dark|system"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "appearance.language",
+        title: "Change language",
+        title_id: "Ubah bahasa",
+        area: "appearance",
+        risk: ActionRisk::Light,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"language":"en|id"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "notifications.update",
+        title: "Update notification preferences",
+        title_id: "Perbarui preferensi notifikasi",
+        area: "notifications",
+        risk: ActionRisk::Light,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"enabled?":"bool","quiet_hours?":"bool","quiet_hours_start?":"HH:MM","quiet_hours_end?":"HH:MM"}"#,
+        secret: None,
+    },
+    // --- Schedules ---
+    DomainSpec {
+        id: "schedule.create",
+        title: "Create schedule",
+        title_id: "Buat jadwal",
+        area: "schedules",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"soul_id?":"string","place?":"string","cron?":"string","delay_secs?":"number","run_at?":"ISO","timezone?":"string","prompt":"string"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "schedule.update",
+        title: "Update schedule",
+        title_id: "Perbarui jadwal",
+        area: "schedules",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"schedule_id":"string","action":"pause|resume"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "schedule.delete",
+        title: "Delete schedule",
+        title_id: "Hapus jadwal",
+        area: "schedules",
+        risk: ActionRisk::Risky,
+        consequence: Some("Deletes this scheduled task so it will no longer run."),
+        consequence_id: Some("Menghapus tugas terjadwal ini sehingga tidak akan berjalan lagi."),
+        schema: r#"{"schedule_id":"string"}"#,
+        secret: None,
+    },
+    // --- Plugins ---
+    DomainSpec {
+        id: "plugin.enable",
+        title: "Enable plugin",
+        title_id: "Aktifkan plugin",
+        area: "plugins",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"plugin_id":"string"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "plugin.disable",
+        title: "Disable plugin",
+        title_id: "Nonaktifkan plugin",
+        area: "plugins",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"plugin_id":"string"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "plugin.for_assistant",
+        title: "Toggle plugin for one assistant",
+        title_id: "Atur plugin untuk satu asisten",
+        area: "plugins",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"plugin_id":"string","soul_id":"string","enabled":"boolean"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "plugin.config",
+        title: "Change plugin settings",
+        title_id: "Ubah pengaturan plugin",
+        area: "plugins",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"plugin_id":"string","soul_id?":"string","patch":{}}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "plugin.install",
+        title: "Install plugin",
+        title_id: "Pasang plugin",
+        area: "plugins",
+        risk: ActionRisk::Risky,
+        consequence: Some("Downloads and runs a plugin process on this machine."),
+        consequence_id: Some("Mengunduh dan menjalankan proses plugin di mesin ini."),
+        schema: r#"{"plugin_id":"string","command?":"string","args?":["string"],"kind?":"adapter|capability"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "plugin.update",
+        title: "Update or restart plugin",
+        title_id: "Perbarui atau mulai ulang plugin",
+        area: "plugins",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"plugin_id":"string","action?":"restart|setup"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "plugin.remove",
+        title: "Remove plugin",
+        title_id: "Hapus plugin",
+        area: "plugins",
+        risk: ActionRisk::Risky,
+        consequence: Some("Stops and removes this plugin from the configuration."),
+        consequence_id: Some("Menghentikan dan menghapus plugin ini dari konfigurasi."),
+        schema: r#"{"plugin_id":"string"}"#,
+        secret: None,
+    },
+    // --- Providers & Models ---
+    DomainSpec {
+        id: "provider.add",
+        title: "Add model provider",
+        title_id: "Tambah penyedia model",
+        area: "providers",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"preset_id?":"string","id?":"string","name?":"string","base_url?":"string","dialect?":"string"}"#,
+        secret: Some(("api_key", "API key for this provider")),
+    },
+    DomainSpec {
+        id: "provider.toggle",
+        title: "Enable or disable provider",
+        title_id: "Aktifkan atau nonaktifkan penyedia",
+        area: "providers",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"provider_id":"string","enabled":"boolean"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "provider.secret",
+        title: "Set provider API key",
+        title_id: "Simpan kunci API penyedia",
+        area: "providers",
+        risk: ActionRisk::Risky,
+        consequence: Some("Replaces the stored API key for this provider in secrets.toml."),
+        consequence_id: Some("Mengganti kunci API yang tersimpan untuk penyedia ini di secrets.toml."),
+        schema: r#"{"provider_id":"string","key_name?":"string"}"#,
+        secret: Some(("secret", "New API key (stored securely, never echoed)")),
+    },
+    DomainSpec {
+        id: "provider.model_toggle",
+        title: "Enable or disable model",
+        title_id: "Aktifkan atau nonaktifkan model",
+        area: "providers",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"provider_id":"string","model_id":"string","enabled":"boolean"}"#,
+        secret: None,
+    },
+    // --- People & Permissions ---
+    DomainSpec {
+        id: "rbac.update",
+        title: "Update role or permission rules",
+        title_id: "Perbarui peran atau aturan izin",
+        area: "people",
+        risk: ActionRisk::Risky,
+        consequence: Some("Changes who is allowed to invoke actions or access places."),
+        consequence_id: Some("Mengubah siapa yang boleh menjalankan tindakan atau mengakses tempat."),
+        schema: r#"{"action":"upsert_role|delete_role|set_fallback_role|assign_roles|set_place_rule|delete_place_rule|set_permission_base",...}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "people.link",
+        title: "Manage person or account link",
+        title_id: "Kelola orang atau tautan akun",
+        area: "people",
+        risk: ActionRisk::Risky,
+        consequence: Some("Links accounts or changes person permissions across channels."),
+        consequence_id: Some("Menautkan akun atau mengubah izin orang di seluruh saluran."),
+        schema: r#"{"action":"upsert_person|delete_person|add_account|remove_account|link_initiate|link_verify",...}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "people.unlink",
+        title: "Unlink person account",
+        title_id: "Putus tautan akun",
+        area: "people",
+        risk: ActionRisk::Risky,
+        consequence: Some("Disconnects this linked account from the person record."),
+        consequence_id: Some("Memutus tautan akun ini dari catatan orang."),
+        schema: r#"{"link_id":"string"}"#,
+        secret: None,
+    },
+    // --- Skills ---
+    DomainSpec {
+        id: "skill.create",
+        title: "Create skill",
+        title_id: "Buat keahlian",
+        area: "skills",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"slug":"string","name":"string","content":"string"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "skill.update",
+        title: "Update skill",
+        title_id: "Perbarui keahlian",
+        area: "skills",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"slug":"string","content":"string"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "skill.delete",
+        title: "Delete skill",
+        title_id: "Hapus keahlian",
+        area: "skills",
+        risk: ActionRisk::Risky,
+        consequence: Some("Deletes this skill permanently."),
+        consequence_id: Some("Menghapus keahlian ini secara permanen."),
+        schema: r#"{"slug":"string"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "skill.promote",
+        title: "Promote learned skill",
+        title_id: "Jadikan keahlian tetap",
+        area: "skills",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"id":"string","soul_id?":"string"}"#,
+        secret: None,
+    },
 ];
 
 /// Returns the complete registry: all domain actions plus every settable `config_schema` key.
 #[must_use]
 pub fn action_registry() -> Vec<ActionEntry> {
-    let mut entries: Vec<ActionEntry> = DOMAIN_ACTIONS
+    let mut entries: Vec<ActionEntry> = DOMAIN_SPECS
         .iter()
-        .map(|(id, title, area, risk)| ActionEntry {
-            id: (*id).to_owned(),
-            title: (*title).to_owned(),
-            area: (*area).to_owned(),
-            risk: *risk,
+        .map(|s| ActionEntry {
+            id: s.id.to_owned(),
+            title: s.title.to_owned(),
+            title_id: s.title_id.to_owned(),
+            area: s.area.to_owned(),
+            risk: s.risk,
+            consequence: s.consequence.map(ToOwned::to_owned),
+            consequence_id: s.consequence_id.map(ToOwned::to_owned),
+            input_schema: serde_json::from_str(s.schema).unwrap_or_else(|_| json!(s.schema)),
+            secret_field: s.secret.map(|(n, h)| SecretFieldSpec {
+                name: n.to_owned(),
+                hint: h.to_owned(),
+            }),
         })
         .collect();
     for s in config_schema().settings {
@@ -65,11 +629,30 @@ pub fn action_registry() -> Vec<ActionEntry> {
             SettingTier::Primary => ActionRisk::Normal,
             SettingTier::Advanced => ActionRisk::Risky,
         };
+        let (consequence, consequence_id) = if risk == ActionRisk::Risky {
+            (
+                Some(format!("Changes advanced setting '{}'.", s.label)),
+                Some(format!("Mengubah pengaturan lanjutan '{}'.", s.label)),
+            )
+        } else {
+            (None, None)
+        };
         entries.push(ActionEntry {
             id: format!("config.{}", s.key),
-            title: s.label,
+            title: s.label.clone(),
+            title_id: s.label,
             area: "config".to_owned(),
             risk,
+            consequence,
+            consequence_id,
+            input_schema: json!({ "value": s.kind }),
+            secret_field: match s.kind {
+                crate::config_schema::SettingKind::Secret { .. } => Some(SecretFieldSpec {
+                    name: s.key,
+                    hint: "Stored in secrets.toml only".to_owned(),
+                }),
+                _ => None,
+            },
         });
     }
     entries
@@ -79,6 +662,938 @@ pub fn action_registry() -> Vec<ActionEntry> {
 #[must_use]
 pub fn find_action(id: &str) -> Option<ActionEntry> {
     action_registry().into_iter().find(|e| e.id == id)
+}
+
+fn s_field<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
+    input.get(key).and_then(Value::as_str).map(str::trim)
+}
+
+fn req_str<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
+    s_field(input, key)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("missing required field '{key}'"))
+}
+
+fn current_soul_obj(owner: &GatewayOwner, soul_id: &str) -> Option<Value> {
+    owner.souls_get(&json!({ "soul_id": soul_id })).ok()
+}
+
+fn soul_update_patch(owner: &GatewayOwner, soul_id: &str, config_patch: Value) -> Result<Value, String> {
+    let cur = owner
+        .souls_get(&json!({ "soul_id": soul_id }))
+        .map_err(|e| e.message)?;
+    let epoch = cur.get("epoch").and_then(Value::as_u64).unwrap_or(0);
+    owner
+        .souls_update(&json!({
+            "soul_id": soul_id,
+            "expected_epoch": epoch,
+            "idempotency_key": format!("reg-{}-{}", soul_id, owner.handle().clock().now().as_millis()),
+            "config_patch": config_patch,
+        }))
+        .map_err(|e| e.message)
+}
+
+fn concierge_ok(outcome: ReceiptOutcome, detail: Value) -> Result<Value, String> {
+    if outcome == ReceiptOutcome::Done {
+        Ok(detail)
+    } else {
+        Err(detail
+            .get("message")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| detail.to_string()))
+    }
+}
+
+/// Reads the live current value for an action (used for `from` on proposal cards and undo checks).
+pub fn read_action_value(owner: &GatewayOwner, id: &str, input: &Value) -> Result<Value, String> {
+    if let Some(key) = id.strip_prefix("config.") {
+        let cfg_val = owner.config_get().map_err(|e| e.message)?;
+        let values = cfg_val.get("values").cloned().unwrap_or(Value::Null);
+        return Ok(json_value_at_key(&values, key).cloned().unwrap_or(Value::Null));
+    }
+    match id {
+        "channel.rename" | "channel.members" | "channel.main" | "channel.level"
+        | "channel.director" | "channel.update" | "channel.delete" => {
+            let cid = req_str(input, "id")?;
+            let Some(ch) = owner.channel_by_place(cid).or_else(|| {
+                let place = crate::channels::channel_place(cid);
+                owner.channel_by_place(&place)
+            }) else {
+                return Ok(Value::Null);
+            };
+            Ok(match id {
+                "channel.rename" => json!(ch.title),
+                "channel.members" => json!(ch.members),
+                "channel.main" => json!(ch.main),
+                "channel.level" => json!(ch.level.as_str()),
+                "channel.director" => json!(ch.director),
+                _ => serde_json::to_value(ch).unwrap_or(Value::Null),
+            })
+        }
+        "channel.create" | "soul.create" | "schedule.create" | "memory.keep" | "skill.create"
+        | "plugin.install" | "provider.add" => Ok(Value::Null),
+        "soul.rename" => {
+            let sid = req_str(input, "soul_id")?;
+            Ok(current_soul_obj(owner, sid)
+                .and_then(|v| v.get("display_name").cloned())
+                .unwrap_or(Value::Null))
+        }
+        "soul.look" => {
+            let sid = req_str(input, "soul_id")?;
+            Ok(current_soul_obj(owner, sid)
+                .and_then(|v| v.pointer("/config/look").cloned())
+                .unwrap_or(Value::Null))
+        }
+        "soul.model" => {
+            let sid = req_str(input, "soul_id")?;
+            Ok(current_soul_obj(owner, sid)
+                .and_then(|v| v.pointer("/config/model/alias").cloned())
+                .unwrap_or(Value::Null))
+        }
+        "soul.thinking" => {
+            let sid = req_str(input, "soul_id")?;
+            Ok(current_soul_obj(owner, sid)
+                .and_then(|v| v.pointer("/config/model/reasoning_effort").cloned())
+                .unwrap_or(Value::Null))
+        }
+        "soul.folder" => {
+            let sid = req_str(input, "soul_id")?;
+            Ok(current_soul_obj(owner, sid)
+                .and_then(|v| v.pointer("/config/folder").cloned())
+                .unwrap_or(Value::Null))
+        }
+        "soul.approval_mode" => {
+            let sid = req_str(input, "soul_id")?;
+            Ok(current_soul_obj(owner, sid)
+                .and_then(|v| v.pointer("/config/valve/mode").cloned())
+                .unwrap_or(Value::Null))
+        }
+        "soul.daily_limit" => {
+            let sid = req_str(input, "soul_id")?;
+            Ok(current_soul_obj(owner, sid)
+                .and_then(|v| v.pointer("/config/daily_limit").cloned())
+                .unwrap_or(Value::Null))
+        }
+        "soul.peers" => {
+            let sid = req_str(input, "soul_id")?;
+            Ok(current_soul_obj(owner, sid)
+                .and_then(|v| v.pointer("/config/peers").cloned())
+                .unwrap_or_else(|| json!(true)))
+        }
+        "soul.delete" => {
+            let sid = req_str(input, "soul_id")?;
+            Ok(current_soul_obj(owner, sid).unwrap_or(Value::Null))
+        }
+        "appearance.language" => Ok(json!(owner.config_snapshot().soul.language)),
+        "appearance.theme" => Ok(json!(
+            owner
+                .handle()
+                .channels()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_pref("appearance.theme")
+                .unwrap_or_else(|| json!("system"))
+        )),
+        "notifications.update" => {
+            let cfg = owner.config_snapshot();
+            Ok(json!({
+                "quiet_hours": cfg.valve.quiet_hours,
+                "quiet_hours_start": cfg.valve.quiet_hours_start,
+                "quiet_hours_end": cfg.valve.quiet_hours_end,
+            }))
+        }
+        "plugin.enable" | "plugin.disable" => {
+            let pid = req_str(input, "plugin_id")?;
+            let cfg = owner.config_snapshot();
+            let en = cfg.plugins.iter().find(|p| p.id == pid).map(|p| p.enabled);
+            Ok(json!(en))
+        }
+        "plugin.for_assistant" => {
+            let pid = req_str(input, "plugin_id")?;
+            let sid = req_str(input, "soul_id")?;
+            Ok(json!(owner.plugin_on(sid, pid)))
+        }
+        "plugin.config" => {
+            let pid = req_str(input, "plugin_id")?;
+            let sid = s_field(input, "soul_id");
+            owner.plugin_config_get(pid, sid).map_err(|e| e.message)
+        }
+        "provider.toggle" => {
+            let pid = req_str(input, "provider_id")?;
+            let reg = owner.providers_list().ok();
+            let en = reg
+                .and_then(|v| v.get("providers").and_then(Value::as_array).cloned())
+                .and_then(|arr| {
+                    arr.into_iter()
+                        .find(|p| p.get("id").and_then(Value::as_str) == Some(pid))
+                })
+                .and_then(|p| p.get("enabled").cloned())
+                .unwrap_or(Value::Null);
+            Ok(en)
+        }
+        "provider.secret" => Ok(json!("***")),
+        "memory.forget" => Ok(s_field(input, "id").map_or(Value::Null, |id| json!(id))),
+        "schedule.update" | "schedule.delete" => Ok(s_field(input, "schedule_id")
+            .map_or(Value::Null, |id| json!(id))),
+        _ => Ok(Value::Null),
+    }
+}
+
+/// Applies one registry action using the canonical owner/concierge implementation.
+/// Secrets are passed separately and written ONLY to `secrets.toml`.
+pub async fn apply_action(
+    owner: &GatewayOwner,
+    id: &str,
+    input: &Value,
+    secret: Option<&str>,
+) -> Result<ActionApplied, String> {
+    let from = read_action_value(owner, id, input)?;
+
+    if let Some(key) = id.strip_prefix("config.") {
+        let val = input
+            .get("value")
+            .cloned()
+            .ok_or_else(|| "missing required field 'value'".to_owned())?;
+        let payload = serde_json::to_vec(&json!({ key: val })).map_err(|e| e.to_string())?;
+        let (outcome, _, detail) = execute_concierge_action(owner, CAP_CONFIG_SET, &payload).await;
+        let res = concierge_ok(outcome, detail)?;
+        let undo = Some(UndoRecord {
+            id: id.to_owned(),
+            read_input: json!({}),
+            applied_to: val.clone(),
+            undo_input: json!({ "value": from }),
+        });
+        return Ok(ActionApplied {
+            from,
+            to: val,
+            result: res,
+            undo,
+        });
+    }
+
+    match id {
+        "channel.create" => {
+            let title = s_field(input, "title").unwrap_or("Channel");
+            let members: Vec<String> = input
+                .get("members")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if members.is_empty() {
+                return Err("no_members".to_owned());
+            }
+            for m in &members {
+                if !owner.soul_routable_known(m) {
+                    return Err(format!("unknown_assistant:{m}"));
+                }
+            }
+            let main = s_field(input, "main").filter(|m| !m.is_empty());
+            if let Some(m) = main
+                && !owner.soul_routable_known(m)
+            {
+                return Err(format!("unknown_assistant:{m}"));
+            }
+            let folder = s_field(input, "folder").map(ToOwned::to_owned);
+            let level = s_field(input, "level")
+                .and_then(ChannelLevel::parse)
+                .unwrap_or_default();
+            let director = s_field(input, "director").map(ToOwned::to_owned);
+            let rec = owner
+                .channel_create(title, &members, main, folder, level, director)
+                .map_err(|e| e.code().to_owned())?;
+            let to = serde_json::to_value(&rec).unwrap_or(Value::Null);
+            let undo = Some(UndoRecord {
+                id: "channel.delete".to_owned(),
+                read_input: json!({ "id": rec.id }),
+                applied_to: to.clone(),
+                undo_input: json!({ "id": rec.id }),
+            });
+            Ok(ActionApplied {
+                from,
+                to,
+                result: serde_json::to_value(rec).unwrap_or(Value::Null),
+                undo,
+            })
+        }
+        "channel.rename" | "channel.members" | "channel.main" | "channel.level"
+        | "channel.director" | "channel.update" => {
+            let cid = req_str(input, "id")?;
+            let mut patch = ChannelPatch::default();
+            if let Some(t) = input.get("title").and_then(Value::as_str) {
+                patch.title = Some(t.to_owned());
+            }
+            if let Some(arr) = input.get("members").and_then(Value::as_array) {
+                let members: Vec<String> = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect();
+                if members.is_empty() {
+                    return Err("no_members".to_owned());
+                }
+                for m in &members {
+                    if !owner.soul_routable_known(m) {
+                        return Err(format!("unknown_assistant:{m}"));
+                    }
+                }
+                patch.members = Some(members);
+            }
+            if let Some(m) = input.get("main").and_then(Value::as_str) {
+                if !owner.soul_routable_known(m) {
+                    return Err(format!("unknown_assistant:{m}"));
+                }
+                patch.main = Some(m.to_owned());
+            }
+            if let Some(fv) = input.get("folder") {
+                patch.folder = Some(fv.as_str().map(ToOwned::to_owned));
+            }
+            if let Some(lv) = input
+                .get("level")
+                .and_then(Value::as_str)
+                .and_then(ChannelLevel::parse)
+            {
+                patch.level = Some(lv);
+            }
+            if let Some(dv) = input.get("director") {
+                patch.director = Some(dv.as_str().map(ToOwned::to_owned));
+            }
+            let rec = owner
+                .channel_update(cid, patch)
+                .map_err(|e| e.code().to_owned())?;
+            let (to, undo_input) = match id {
+                "channel.rename" => (json!(rec.title), json!({ "id": cid, "title": from })),
+                "channel.members" => (json!(rec.members), json!({ "id": cid, "members": from })),
+                "channel.main" => (json!(rec.main), json!({ "id": cid, "main": from })),
+                "channel.level" => (json!(rec.level.as_str()), json!({ "id": cid, "level": from })),
+                "channel.director" => {
+                    (json!(rec.director), json!({ "id": cid, "director": from }))
+                }
+                _ => {
+                    let mut u = from.as_object().cloned().unwrap_or_default();
+                    u.insert("id".to_owned(), json!(cid));
+                    (
+                        serde_json::to_value(&rec).unwrap_or(Value::Null),
+                        Value::Object(u),
+                    )
+                }
+            };
+            let undo = Some(UndoRecord {
+                id: id.to_owned(),
+                read_input: json!({ "id": cid }),
+                applied_to: to.clone(),
+                undo_input,
+            });
+            Ok(ActionApplied {
+                from,
+                to,
+                result: serde_json::to_value(rec).unwrap_or(Value::Null),
+                undo,
+            })
+        }
+        "channel.delete" => {
+            let cid = req_str(input, "id")?;
+            let rec = owner.channel_delete(cid).map_err(|e| e.code().to_owned())?;
+            Ok(ActionApplied {
+                from,
+                to: Value::Null,
+                result: serde_json::to_value(rec).unwrap_or(Value::Null),
+                undo: None,
+            })
+        }
+        "soul.create" | "soul.delete" => {
+            let mut m = input.as_object().cloned().unwrap_or_default();
+            m.insert(
+                "action".to_owned(),
+                json!(if id == "soul.create" { "create" } else { "delete" }),
+            );
+            let payload = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
+            let (outcome, _, detail) = execute_concierge_action(owner, CAP_SOUL_MANAGE, &payload).await;
+            let res = concierge_ok(outcome, detail)?;
+            let to = res.get("soul").cloned().unwrap_or(Value::Null);
+            Ok(ActionApplied {
+                from,
+                to,
+                result: res,
+                undo: None,
+            })
+        }
+        "soul.rename" => {
+            let sid = req_str(input, "soul_id")?;
+            let name = req_str(input, "display_name")?;
+            let cur = owner
+                .souls_get(&json!({ "soul_id": sid }))
+                .map_err(|e| e.message)?;
+            let epoch = cur.get("epoch").and_then(Value::as_u64).unwrap_or(0);
+            let res = owner
+                .souls_update(&json!({
+                    "soul_id": sid,
+                    "expected_epoch": epoch,
+                    "display_name": name,
+                    "idempotency_key": format!("reg-{sid}-{}", owner.handle().clock().now().as_millis()),
+                }))
+                .map_err(|e| e.message)?;
+            let to = json!(name);
+            Ok(ActionApplied {
+                from: from.clone(),
+                to: to.clone(),
+                result: res,
+                undo: Some(UndoRecord {
+                    id: id.to_owned(),
+                    read_input: json!({ "soul_id": sid }),
+                    applied_to: to,
+                    undo_input: json!({ "soul_id": sid, "display_name": from }),
+                }),
+            })
+        }
+        "soul.look" => {
+            let sid = req_str(input, "soul_id")?;
+            let look = input
+                .get("look")
+                .filter(|v| v.is_object())
+                .cloned()
+                .ok_or_else(|| "missing object field 'look'".to_owned())?;
+            let res = soul_update_patch(owner, sid, json!({ "look": look }))?;
+            Ok(ActionApplied {
+                from: from.clone(),
+                to: look.clone(),
+                result: res,
+                undo: Some(UndoRecord {
+                    id: id.to_owned(),
+                    read_input: json!({ "soul_id": sid }),
+                    applied_to: look,
+                    undo_input: json!({ "soul_id": sid, "look": from }),
+                }),
+            })
+        }
+        "soul.model" => {
+            let sid = req_str(input, "soul_id")?;
+            let model = req_str(input, "model")?;
+            let res = soul_update_patch(owner, sid, json!({ "model": { "alias": model } }))?;
+            let to = json!(model);
+            Ok(ActionApplied {
+                from: from.clone(),
+                to: to.clone(),
+                result: res,
+                undo: Some(UndoRecord {
+                    id: id.to_owned(),
+                    read_input: json!({ "soul_id": sid }),
+                    applied_to: to,
+                    undo_input: json!({ "soul_id": sid, "model": from }),
+                }),
+            })
+        }
+        "soul.thinking" => {
+            let sid = req_str(input, "soul_id")?;
+            let effort = req_str(input, "reasoning_effort")?;
+            let res =
+                soul_update_patch(owner, sid, json!({ "model": { "reasoning_effort": effort } }))?;
+            let to = json!(effort);
+            Ok(ActionApplied {
+                from: from.clone(),
+                to: to.clone(),
+                result: res,
+                undo: Some(UndoRecord {
+                    id: id.to_owned(),
+                    read_input: json!({ "soul_id": sid }),
+                    applied_to: to,
+                    undo_input: json!({ "soul_id": sid, "reasoning_effort": from }),
+                }),
+            })
+        }
+        "soul.folder" => {
+            let sid = req_str(input, "soul_id")?;
+            let folder = input.get("folder").cloned().unwrap_or(Value::Null);
+            let res = soul_update_patch(owner, sid, json!({ "folder": folder }))?;
+            Ok(ActionApplied {
+                from: from.clone(),
+                to: folder.clone(),
+                result: res,
+                undo: Some(UndoRecord {
+                    id: id.to_owned(),
+                    read_input: json!({ "soul_id": sid }),
+                    applied_to: folder,
+                    undo_input: json!({ "soul_id": sid, "folder": from }),
+                }),
+            })
+        }
+        "soul.approval_mode" => {
+            let sid = req_str(input, "soul_id")?;
+            let mode = req_str(input, "approval_mode")?;
+            let res = soul_update_patch(owner, sid, json!({ "valve": { "mode": mode } }))?;
+            let to = json!(mode);
+            Ok(ActionApplied {
+                from: from.clone(),
+                to: to.clone(),
+                result: res,
+                undo: Some(UndoRecord {
+                    id: id.to_owned(),
+                    read_input: json!({ "soul_id": sid }),
+                    applied_to: to,
+                    undo_input: json!({ "soul_id": sid, "approval_mode": from }),
+                }),
+            })
+        }
+        "soul.daily_limit" => {
+            let sid = req_str(input, "soul_id")?;
+            let limit = input.get("daily_limit").cloned().unwrap_or(Value::Null);
+            let res = soul_update_patch(owner, sid, json!({ "daily_limit": limit }))?;
+            Ok(ActionApplied {
+                from: from.clone(),
+                to: limit.clone(),
+                result: res,
+                undo: Some(UndoRecord {
+                    id: id.to_owned(),
+                    read_input: json!({ "soul_id": sid }),
+                    applied_to: limit,
+                    undo_input: json!({ "soul_id": sid, "daily_limit": from }),
+                }),
+            })
+        }
+        "soul.peers" => {
+            let sid = req_str(input, "soul_id")?;
+            let peers = input
+                .get("peers")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| "missing boolean field 'peers'".to_owned())?;
+            let res = soul_update_patch(owner, sid, json!({ "peers": peers }))?;
+            let to = json!(peers);
+            Ok(ActionApplied {
+                from: from.clone(),
+                to: to.clone(),
+                result: res,
+                undo: Some(UndoRecord {
+                    id: id.to_owned(),
+                    read_input: json!({ "soul_id": sid }),
+                    applied_to: to,
+                    undo_input: json!({ "soul_id": sid, "peers": from }),
+                }),
+            })
+        }
+        "memory.keep" => {
+            let res = owner.user_memory_record(input).map_err(|e| e.message)?;
+            Ok(ActionApplied {
+                from,
+                to: input.get("text").cloned().unwrap_or(Value::Null),
+                result: res,
+                undo: None,
+            })
+        }
+        "memory.forget" => {
+            let mem_id = req_str(input, "id")?;
+            let removed = owner.forget_kept_memory(mem_id)?;
+            Ok(ActionApplied {
+                from,
+                to: Value::Null,
+                result: json!({ "ok": removed }),
+                undo: None,
+            })
+        }
+        "appearance.language" => {
+            let lang = req_str(input, "language")?;
+            let payload =
+                serde_json::to_vec(&json!({ "soul.language": lang })).map_err(|e| e.to_string())?;
+            let (outcome, _, detail) =
+                execute_concierge_action(owner, CAP_CONFIG_SET, &payload).await;
+            let res = concierge_ok(outcome, detail)?;
+            let to = json!(lang);
+            Ok(ActionApplied {
+                from: from.clone(),
+                to: to.clone(),
+                result: res,
+                undo: Some(UndoRecord {
+                    id: id.to_owned(),
+                    read_input: json!({}),
+                    applied_to: to,
+                    undo_input: json!({ "language": from }),
+                }),
+            })
+        }
+        "appearance.theme" => {
+            let theme = req_str(input, "theme")?;
+            let to = json!(theme);
+            owner
+                .handle()
+                .channels()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_pref("appearance.theme", to.clone())
+                .map_err(|e| e.to_string())?;
+            Ok(ActionApplied {
+                from: from.clone(),
+                to: to.clone(),
+                result: json!({ "ok": true, "theme": theme }),
+                undo: Some(UndoRecord {
+                    id: id.to_owned(),
+                    read_input: json!({}),
+                    applied_to: to,
+                    undo_input: json!({ "theme": from }),
+                }),
+            })
+        }
+        "notifications.update" => {
+            let mut patch = Map::new();
+            for (k, target) in [
+                ("quiet_hours", "valve.quiet_hours"),
+                ("quiet_hours_start", "valve.quiet_hours_start"),
+                ("quiet_hours_end", "valve.quiet_hours_end"),
+            ] {
+                if let Some(v) = input.get(k) {
+                    patch.insert(target.to_owned(), v.clone());
+                }
+            }
+            if patch.is_empty() {
+                return Err("no notification fields provided".to_owned());
+            }
+            let payload = serde_json::to_vec(&patch).map_err(|e| e.to_string())?;
+            let (outcome, _, detail) =
+                execute_concierge_action(owner, CAP_CONFIG_SET, &payload).await;
+            let res = concierge_ok(outcome, detail)?;
+            let to = read_action_value(owner, id, input)?;
+            Ok(ActionApplied {
+                from: from.clone(),
+                to: to.clone(),
+                result: res,
+                undo: Some(UndoRecord {
+                    id: id.to_owned(),
+                    read_input: json!({}),
+                    applied_to: to,
+                    undo_input: from,
+                }),
+            })
+        }
+        "schedule.create" | "schedule.update" | "schedule.delete" => {
+            let mut m = input.as_object().cloned().unwrap_or_default();
+            if id == "schedule.create" {
+                m.insert("action".to_owned(), json!("create"));
+            } else if id == "schedule.delete" {
+                m.insert("action".to_owned(), json!("delete"));
+            }
+            let payload = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
+            let (outcome, _, detail) =
+                execute_concierge_action(owner, CAP_SCHEDULE_MANAGE, &payload).await;
+            let res = concierge_ok(outcome, detail)?;
+            Ok(ActionApplied {
+                from,
+                to: res.clone(),
+                result: res,
+                undo: None,
+            })
+        }
+        "plugin.enable" | "plugin.disable" | "plugin.install" | "plugin.update"
+        | "plugin.remove" => {
+            let mut m = input.as_object().cloned().unwrap_or_default();
+            let action = match id {
+                "plugin.enable" => "enable",
+                "plugin.disable" => "disable",
+                "plugin.install" => "install",
+                "plugin.update" => s_field(input, "action").unwrap_or("restart"),
+                _ => "remove",
+            };
+            m.insert("action".to_owned(), json!(action));
+            let payload = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
+            let (outcome, _, detail) =
+                execute_concierge_action(owner, CAP_PLUGIN_MANAGE, &payload).await;
+            let res = concierge_ok(outcome, detail)?;
+            let pid = s_field(input, "plugin_id").unwrap_or("").to_owned();
+            let undo = if matches!(id, "plugin.enable" | "plugin.disable") && !pid.is_empty() {
+                let to = json!(id == "plugin.enable");
+                Some(UndoRecord {
+                    id: if from == json!(true) {
+                        "plugin.enable".to_owned()
+                    } else {
+                        "plugin.disable".to_owned()
+                    },
+                    read_input: json!({ "plugin_id": pid }),
+                    applied_to: to,
+                    undo_input: json!({ "plugin_id": pid }),
+                })
+            } else {
+                None
+            };
+            Ok(ActionApplied {
+                from,
+                to: json!(action),
+                result: res,
+                undo,
+            })
+        }
+        "plugin.for_assistant" => {
+            let pid = req_str(input, "plugin_id")?;
+            let sid = req_str(input, "soul_id")?;
+            let en = input
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| "missing boolean field 'enabled'".to_owned())?;
+            owner
+                .plugin_set_enabled_soul(pid, en, Some(sid))
+                .await
+                .map_err(|e| e.message)?;
+            let to = json!(en);
+            Ok(ActionApplied {
+                from: from.clone(),
+                to: to.clone(),
+                result: json!({ "ok": true, "plugin_id": pid, "soul_id": sid, "enabled": en }),
+                undo: Some(UndoRecord {
+                    id: id.to_owned(),
+                    read_input: json!({ "plugin_id": pid, "soul_id": sid }),
+                    applied_to: to,
+                    undo_input: json!({ "plugin_id": pid, "soul_id": sid, "enabled": from }),
+                }),
+            })
+        }
+        "plugin.config" => {
+            let mut m = input.as_object().cloned().unwrap_or_default();
+            m.insert("action".to_owned(), json!("set"));
+            let payload = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
+            let (outcome, _, detail) =
+                execute_concierge_action(owner, CAP_PLUGIN_CONFIG, &payload).await;
+            let res = concierge_ok(outcome, detail)?;
+            Ok(ActionApplied {
+                from,
+                to: input.get("patch").cloned().unwrap_or(Value::Null),
+                result: res,
+                undo: None,
+            })
+        }
+        "provider.add" => {
+            let res = if let Some(preset_id) = s_field(input, "preset_id") {
+                let api_key = secret.filter(|s| !s.is_empty());
+                owner
+                    .provider_add_from_preset(preset_id, api_key)
+                    .await
+                    .map_err(|e| e.message)?
+            } else {
+                let pid = req_str(input, "id")?;
+                let name = s_field(input, "name").unwrap_or(pid);
+                let base_url = req_str(input, "base_url")?;
+                let dialect = s_field(input, "dialect").unwrap_or("openai_responses");
+                let spec = crate::provider_presets::CustomProvider {
+                    id: pid.to_owned(),
+                    display_name: Some(name.to_owned()),
+                    dialect: dialect.to_owned(),
+                    base_url: base_url.to_owned(),
+                    api_key_env: None,
+                    api_key: secret.filter(|s| !s.is_empty()).map(ToOwned::to_owned),
+                    nested_reasoning: false,
+                    response_format: false,
+                    named_tool_choice: false,
+                    parallel_tool_calls: false,
+                    output_limit_param: None,
+                    omit_output_limit_for_reasoning: false,
+                };
+                owner
+                    .provider_add_custom(&spec)
+                    .await
+                    .map_err(|e| e.message)?
+            };
+            Ok(ActionApplied {
+                from,
+                to: res.clone(),
+                result: res,
+                undo: None,
+            })
+        }
+        "provider.toggle" => {
+            let pid = req_str(input, "provider_id")?;
+            let en = input
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| "missing boolean field 'enabled'".to_owned())?;
+            let res = owner
+                .provider_set_enabled(pid, en)
+                .await
+                .map_err(|e| e.message)?;
+            let to = json!(en);
+            Ok(ActionApplied {
+                from: from.clone(),
+                to: to.clone(),
+                result: res,
+                undo: Some(UndoRecord {
+                    id: id.to_owned(),
+                    read_input: json!({ "provider_id": pid }),
+                    applied_to: to,
+                    undo_input: json!({ "provider_id": pid, "enabled": from }),
+                }),
+            })
+        }
+        "provider.secret" => {
+            let pid = s_field(input, "key_name")
+                .or_else(|| s_field(input, "provider_id"))
+                .ok_or_else(|| "missing 'provider_id' or 'key_name'".to_owned())?;
+            let sec = secret
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "missing secret value".to_owned())?;
+            crate::write_provider_key(owner.secrets_path(), pid, sec)
+                .map_err(|e| e.to_string())?;
+            Ok(ActionApplied {
+                from: json!("***"),
+                to: json!("***"),
+                result: json!({ "ok": true, "provider_id": pid }),
+                undo: None,
+            })
+        }
+        "provider.model_toggle" => {
+            let pid = req_str(input, "provider_id")?;
+            let mid = req_str(input, "model_id")?;
+            let en = input
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| "missing boolean field 'enabled'".to_owned())?;
+            let res = owner
+                .provider_set_model_enabled(pid, mid, en)
+                .await
+                .map_err(|e| e.message)?;
+            Ok(ActionApplied {
+                from,
+                to: json!(en),
+                result: res,
+                undo: None,
+            })
+        }
+        "rbac.update" => {
+            let payload = serde_json::to_vec(input).map_err(|e| e.to_string())?;
+            let (outcome, _, detail) =
+                execute_concierge_action(owner, CAP_RBAC_MANAGE, &payload).await;
+            let res = concierge_ok(outcome, detail)?;
+            Ok(ActionApplied {
+                from,
+                to: input.clone(),
+                result: res,
+                undo: None,
+            })
+        }
+        "people.link" | "people.unlink" => {
+            let mut m = input.as_object().cloned().unwrap_or_default();
+            if id == "people.unlink" {
+                m.insert("action".to_owned(), json!("link_unlink"));
+            }
+            let payload = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
+            let (outcome, _, detail) =
+                execute_concierge_action(owner, CAP_PEOPLE_MANAGE, &payload).await;
+            let res = concierge_ok(outcome, detail)?;
+            Ok(ActionApplied {
+                from,
+                to: input.clone(),
+                result: res,
+                undo: None,
+            })
+        }
+        "skill.create" => {
+            let res = owner.skills_create(input).map_err(|e| e.message)?;
+            Ok(ActionApplied {
+                from,
+                to: res.clone(),
+                result: res,
+                undo: None,
+            })
+        }
+        "skill.update" => {
+            let slug = req_str(input, "slug")?;
+            let res = owner.skills_update(slug, input).map_err(|e| e.message)?;
+            Ok(ActionApplied {
+                from,
+                to: res.clone(),
+                result: res,
+                undo: None,
+            })
+        }
+        "skill.delete" => {
+            let slug = req_str(input, "slug")?;
+            let scope = s_field(input, "scope");
+            let sid = s_field(input, "soul_id");
+            let res = owner.skills_delete(slug, scope, sid).map_err(|e| e.message)?;
+            Ok(ActionApplied {
+                from,
+                to: Value::Null,
+                result: res,
+                undo: None,
+            })
+        }
+        "skill.promote" => {
+            let mem_id = req_str(input, "id")?;
+            let sid = s_field(input, "soul_id");
+            let scope = s_field(input, "scope");
+            let res = owner
+                .skills_promote_learned(mem_id, sid, scope)
+                .await
+                .map_err(|e| e.message)?;
+            Ok(ActionApplied {
+                from,
+                to: res.clone(),
+                result: res,
+                undo: None,
+            })
+        }
+        other => Err(format!("unknown action '{other}'")),
+    }
+}
+
+/// Applies all changes atomically: if step `k` fails, rolls back `k-1..=0` in reverse order.
+pub async fn apply_changes_atomic(
+    owner: &GatewayOwner,
+    changes: &[PendingChange],
+    secret: Option<&str>,
+) -> Result<Vec<UndoRecord>, AtomicApplyError> {
+    let mut applied_undos: Vec<UndoRecord> = Vec::with_capacity(changes.len());
+    for change in changes {
+        let entry_secret = find_action(&change.id)
+            .and_then(|e| e.secret_field)
+            .and(secret);
+        match apply_action(owner, &change.id, &change.input, entry_secret).await {
+            Ok(done) => {
+                if let Some(u) = done.undo {
+                    applied_undos.push(u);
+                }
+            }
+            Err(message) => {
+                let mut rollback_errors = Vec::new();
+                for rec in applied_undos.iter().rev() {
+                    if let Err(re) = apply_action(owner, &rec.id, &rec.undo_input, None).await {
+                        rollback_errors.push(format!("{}: {re}", rec.id));
+                    }
+                }
+                return Err(AtomicApplyError {
+                    failed_id: change.id.clone(),
+                    message,
+                    rollback_errors,
+                });
+            }
+        }
+    }
+    Ok(applied_undos)
+}
+
+/// Restores exact prior values from `records`, refusing if any value was changed since apply.
+pub async fn undo_changes_checked(
+    owner: &GatewayOwner,
+    records: &[UndoRecord],
+) -> Result<(), String> {
+    if records.is_empty() {
+        return Err("this change cannot be undone automatically".to_owned());
+    }
+    for rec in records {
+        let current = read_action_value(owner, &rec.id, &rec.read_input)?;
+        if current != rec.applied_to {
+            return Err(format!(
+                "cannot undo '{}': value changed since this proposal was applied",
+                rec.id
+            ));
+        }
+    }
+    for rec in records.iter().rev() {
+        apply_action(owner, &rec.id, &rec.undo_input, None).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -95,15 +1610,85 @@ mod tests {
                 "missing action registry entry for config key '{expected}'"
             );
         }
-        for (id, _, _, _) in DOMAIN_ACTIONS {
+        for spec in DOMAIN_SPECS {
             assert!(
-                reg.iter().any(|e| e.id == *id),
-                "missing domain action '{id}'"
+                reg.iter().any(|e| e.id == spec.id),
+                "missing domain action '{}'",
+                spec.id
+            );
+            assert!(!spec.title.is_empty() && !spec.title_id.is_empty());
+            if spec.risk == ActionRisk::Risky {
+                assert!(
+                    spec.consequence.is_some() && spec.consequence_id.is_some(),
+                    "risky action '{}' must declare a plain consequence in EN and ID",
+                    spec.id
+                );
+            }
+        }
+        // Every mutating web route group in routes.rs must map to an area in the registry.
+        let required_areas = [
+            "channels",
+            "assistants",
+            "memory",
+            "appearance",
+            "notifications",
+            "schedules",
+            "plugins",
+            "providers",
+            "people",
+            "skills",
+            "config",
+        ];
+        for area in required_areas {
+            assert!(
+                reg.iter().any(|e| e.area == area),
+                "missing registry area '{area}'"
             );
         }
         // Risky approval-mode changes can never be marked Light.
         assert_eq!(find_action("soul.approval_mode").unwrap().risk, ActionRisk::Risky);
         assert_eq!(find_action("soul.delete").unwrap().risk, ActionRisk::Risky);
         assert_eq!(find_action("channel.delete").unwrap().risk, ActionRisk::Risky);
+        assert_eq!(find_action("plugin.remove").unwrap().risk, ActionRisk::Risky);
+        assert_eq!(find_action("rbac.update").unwrap().risk, ActionRisk::Risky);
+    }
+
+    #[test]
+    fn covers_mutating_web_routes_file() {
+        let routes_src = include_str!("../../web/src/routes.rs");
+        let must_exist: &[(&str, &str)] = &[
+            ("/channels", "channel.create"),
+            ("/channels/{id}", "channel.update"),
+            ("/souls", "soul.create"),
+            ("/souls/{id}", "soul.rename"),
+            ("/messages/{id}/kept", "memory.forget"),
+            ("/config", "config.soul.name"),
+            ("/providers", "provider.add"),
+            ("/providers/{id}", "provider.toggle"),
+            ("/providers/{id}/models", "provider.model_toggle"),
+            ("/providers/{id}/secret", "provider.secret"),
+            ("/plugins/install", "plugin.install"),
+            ("/plugins/{id}/enable", "plugin.enable"),
+            ("/plugins/{id}/disable", "plugin.disable"),
+            ("/plugins/{id}/config", "plugin.config"),
+            ("/plugins/{id}", "plugin.remove"),
+            ("/people/links", "people.link"),
+            ("/people/links/{id}", "people.unlink"),
+            ("/schedules/{id}", "schedule.update"),
+            ("/rbac", "rbac.update"),
+            ("/skills", "skill.create"),
+            ("/skills/{slug}", "skill.update"),
+            ("/skills/learned/{id}/promote", "skill.promote"),
+        ];
+        for (route, action_id) in must_exist {
+            assert!(
+                routes_src.contains(route),
+                "expected route '{route}' not found in routes.rs"
+            );
+            assert!(
+                find_action(action_id).is_some(),
+                "route '{route}' has no action registry entry '{action_id}'"
+            );
+        }
     }
 }

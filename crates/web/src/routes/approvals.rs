@@ -194,6 +194,7 @@ pub async fn approvals_list_handler(State(s): State<AppState>) -> Response {
                         "expires_at_ms": e.expires_at_ms,
                         "soul_id": soul_id, "soul_name": soul_name,
                         "human_prompt": approval_human_prompt(&e.canonical_payload_utf8),
+                        "warning": s.owner.handle().router().approval_warning(&e.action_id),
                         "displayable": request.is_some(),
                         "chat": s.turns.chat_waiting_for(&e.action_id),
                     });

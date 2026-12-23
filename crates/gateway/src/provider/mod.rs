@@ -38,6 +38,8 @@ mod native_tools;
 use self::native_tools::*;
 mod failover;
 use self::failover::*;
+mod soul_health;
+pub use self::soul_health::{SOUL_USAGE_FILENAME, SoulHealthTracker, SoulTrouble};
 
 mod execute;
 mod prepare;
@@ -97,6 +99,7 @@ pub struct GatewayModelExecutor {
     circuit_breakers: CircuitBreakerRegistry,
     attachment_store: Arc<RwLock<Option<Arc<Mutex<crate::attachments::AttachmentStore>>>>>,
     channels: Arc<RwLock<Option<Arc<Mutex<crate::channels::ChannelStore>>>>>,
+    soul_health: SoulHealthTracker,
 }
 
 #[cfg(test)]

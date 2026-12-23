@@ -357,6 +357,31 @@ pub(super) fn dispatch_step_effects(
                     action.h_act.as_ref().map(|h| h.as_str().to_owned()),
                 );
                 let origin_soul = soul.core.state().soul_actor_id.as_str().to_owned();
+                let from_person_turn = !soul
+                    .core
+                    .state()
+                    .is_automated_actor(action.origin_actor.actor_id())
+                    && finished_wake
+                        .and_then(|id| soul.core.turn_cause_and_place_for_request(id))
+                        .map_or(
+                            action.taint == Taint::Trusted,
+                            |(cause, _)| cause == monoharness_core::TurnCause::Person,
+                        );
+                let place = action
+                    .places
+                    .first()
+                    .map(|p| p.as_str().to_owned())
+                    .unwrap_or_default();
+                ctx.router.record_action_provenance(
+                    action.action_id.clone(),
+                    crate::waist2::ActionProvenance {
+                        taint: action.taint,
+                        origin_actor: action.origin_actor.actor_id().clone(),
+                        soul_id: origin_soul.clone(),
+                        place,
+                        from_person_turn,
+                    },
+                );
                 ctx.router.spawn_dispatch_action(action, Some(origin_soul));
             }
             Effect::Cancel { action_id } => {
