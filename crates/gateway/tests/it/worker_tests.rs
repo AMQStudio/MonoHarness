@@ -1,6 +1,6 @@
 //! Side workers through the real guardrails, plugins, and daily budget tracker.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use monoharness_core::{EventDetail, EventKind, EventRecord, Input};
 use monoharness_protocol::{
@@ -121,6 +121,7 @@ async fn worker_permissions_guest_outside_rights_refused_and_may_report() {
     // Guest may talk, read files, and start tasks — NOT task.* and NOT shell.run.
     let rbac = guest_rbac(&[PERMISSION_AGENT_CONVERSE, "files.read", "task.start"]);
     let worker_step = AtomicUsize::new(0);
+    let started = AtomicBool::new(false);
     let (base, _seen) = serve_with(move |line, body| {
         if !line.contains("/chat/completions") {
             return (404, "{}");
@@ -138,7 +139,7 @@ async fn worker_permissions_guest_outside_rights_refused_and_may_report() {
                 _ => task_report_call("readme checked"),
             };
             (200, reply)
-        } else if tools.iter().any(|t| t == "task_start") {
+        } else if tools.iter().any(|t| t == "task_start") && !started.swap(true, Ordering::SeqCst) {
             (
                 200,
                 task_start_call(
