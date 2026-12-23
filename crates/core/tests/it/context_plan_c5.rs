@@ -1419,19 +1419,23 @@ fn place_tail_holds_only_conversation_never_core_bookkeeping() {
         plan.sections.task.is_none(),
         "reasoning wakes carry no task"
     );
-    // Earlier turns reach the prompt (recalled or in the tail); bookkeeping never does.
-    assert!(!plan.sections.place_tail.is_empty() || !plan.sections.recalled.is_empty());
+    // Earlier turns reach the prompt (recalled or in the transcript); bookkeeping never does.
+    assert!(!plan.sections.transcript.is_empty() || !plan.sections.recalled.is_empty());
     for seg in plan
         .sections
-        .place_tail
+        .transcript
         .iter()
         .chain(plan.sections.recalled.iter())
     {
-        let id = seg.event_id.expect("tail segment has an event");
-        let rec = core.store().get(id).unwrap().expect("tail event stored");
+        let id = seg.event_id.expect("transcript segment has an event");
+        let rec = core
+            .store()
+            .get(id)
+            .unwrap()
+            .expect("transcript event stored");
         assert!(
             matches!(rec.kind, EventKind::Percept | EventKind::Action),
-            "place tail must not contain {:?}",
+            "transcript must not contain {:?}",
             rec.kind
         );
         assert!(!rec.payload.is_empty());
@@ -1672,10 +1676,9 @@ impl Doors for StrictScopeDoors {
         let mut ids: BTreeSet<EventId> = plan.items.iter().copied().collect();
         for seg in plan
             .sections
-            .recalled
+            .transcript
             .iter()
-            .chain(plan.sections.working_set.iter())
-            .chain(plan.sections.place_tail.iter())
+            .chain(plan.sections.recalled.iter())
         {
             if let Some(id) = seg.event_id {
                 ids.insert(id);

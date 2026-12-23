@@ -152,23 +152,8 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
             estimated_bytes: 96,
         }],
         working_memory: None,
-        working_set: vec![ContextSegment {
-            slot: ContextSlotKind::WorkingSet,
-            segment_kind: TrustSegmentKind::Trusted,
-            event_id: Some(EventId::new(20)),
-            place: None,
-            origin_actor: OriginActor::new(ActorId::new("soul")),
-            taint: Taint::Trusted,
-            timestamp_ms: Some(t(1_700_000_100_000)),
-            basis: Some(MemoryBasis::SelfCaused),
-            recollection: None,
-            is_gist: false,
-            superseded_by: None,
-            attachments: Vec::new(),
-            estimated_bytes: 128,
-            is_reference_only: false,
-            label: "checking calendar now".to_owned(),
-        }],
+        transcript: Vec::new(),
+        notes: Vec::new(),
         working_set_cues: Vec::new(),
         recalled: vec![ContextSegment {
             slot: ContextSlotKind::Recalled,
@@ -190,23 +175,6 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
             estimated_bytes: 160,
             is_reference_only: false,
             label: "standup moved to 10am".to_owned(),
-        }],
-        place_tail: vec![ContextSegment {
-            slot: ContextSlotKind::PlaceTail,
-            segment_kind: TrustSegmentKind::UntrustedQuoted,
-            event_id: Some(EventId::new(25)),
-            place: None,
-            origin_actor: OriginActor::new(ActorId::new("alice")),
-            taint: Taint::Untrusted,
-            timestamp_ms: Some(t(1_700_000_200_000)),
-            basis: Some(MemoryBasis::Observed),
-            recollection: None,
-            is_gist: false,
-            superseded_by: None,
-            attachments: Vec::new(),
-            estimated_bytes: 128,
-            is_reference_only: false,
-            label: "earlier greeting".to_owned(),
         }],
         now_ms: t(1_700_000_600_000),
         knowledge_cutoff: Some("2025-10".to_owned()),
@@ -272,8 +240,6 @@ fn identical_plan_renders_byte_identical_and_preserves_structural_slot_order() {
         "[SELF_CARD]",
         "[SOURCE_CARDS]",
         "[COMMITMENTS]",
-        "[WORKING_SET]",
-        "[PLACE_TAIL]",
         "[TEMPORAL]",
         "[TRIGGER]",
         "[RECALLED]",
@@ -620,7 +586,7 @@ fn spotlighting_maps_all_segment_kinds_and_prevents_anchor_delimiter_escape() {
 
     // Also render a standalone System and Trusted segment to verify their distinct delimiters.
     let sys_seg = ContextSegment {
-        slot: ContextSlotKind::WorkingSet,
+        slot: ContextSlotKind::Transcript,
         segment_kind: TrustSegmentKind::System,
         event_id: Some(EventId::new(101)),
         place: None,
@@ -1584,8 +1550,8 @@ fn recalled_renders_chronologically_and_skips_place_tail_duplicates() {
     };
 
     let mut plan = sample_plan(false, None);
-    plan.sections.place_tail = vec![make_seg(
-        ContextSlotKind::PlaceTail,
+    plan.sections.transcript = vec![make_seg(
+        ContextSlotKind::Transcript,
         25,
         1_700_000_200_000,
         "tail item 25",
@@ -1633,7 +1599,12 @@ fn recalled_renders_chronologically_and_skips_place_tail_duplicates() {
         pos_10 < pos_12 && pos_12 < pos_30,
         "[RECALLED] must render ascending by (timestamp_ms, event_id): {recalled_block}"
     );
-    assert!(rendered.dynamic_context.contains("tail item 25"));
+    assert!(
+        rendered
+            .transcript
+            .iter()
+            .any(|m| m.content.contains("tail item 25"))
+    );
 
     // When all recalled items are duplicated in place_tail, [RECALLED] renders `- none`.
     plan.sections.recalled = vec![make_seg(
@@ -1727,7 +1698,7 @@ fn render_unwraps_whatsapp_and_telegram_text_envelopes_while_preserving_media_js
         .expect("media");
 
     let mk_seg = |eid: EventId| ContextSegment {
-        slot: ContextSlotKind::PlaceTail,
+        slot: ContextSlotKind::Transcript,
         segment_kind: TrustSegmentKind::UntrustedQuoted,
         event_id: Some(eid),
         place: None,
@@ -1745,7 +1716,7 @@ fn render_unwraps_whatsapp_and_telegram_text_envelopes_while_preserving_media_js
     };
 
     let mut plan = sample_plan(false, None);
-    plan.sections.place_tail = vec![
+    plan.sections.transcript = vec![
         mk_seg(wa_id),
         mk_seg(wa_quote_id),
         mk_seg(tg_id),
@@ -2235,7 +2206,8 @@ fn working_memory_renders_pinned_ahead_of_rolling_history_and_omits_when_empty()
             .contains(&ContextSlotKind::WorkingMemory)
     );
 
-    // 2. When populated, [WORKING_MEMORY] renders ahead of [WORKING_SET], [RECALLED], and [PLACE_TAIL].
+    // 2. When populated, [WORKING_MEMORY] renders ahead of [TRIGGER] and [RECALLED], and
+    //    removed [WORKING_SET] / [PLACE_TAIL] headers do not appear.
     let mut populated_plan = sample_plan(false, None);
     populated_plan.sections.working_memory = Some(WorkingMemoryState {
         active_goal: Some("Implement Track 2 working memory".to_owned()),
@@ -2308,30 +2280,24 @@ fn working_memory_renders_pinned_ahead_of_rolling_history_and_omits_when_empty()
         .iter()
         .position(|s| *s == ContextSlotKind::WorkingMemory)
         .expect("WorkingMemory slot");
-    let ws_slot_idx = rendered
+    let trig_slot_idx = rendered
         .slots_in_order
         .iter()
-        .position(|s| *s == ContextSlotKind::WorkingSet)
-        .expect("WorkingSet slot");
+        .position(|s| *s == ContextSlotKind::Trigger)
+        .expect("Trigger slot");
     let rec_slot_idx = rendered
         .slots_in_order
         .iter()
         .position(|s| *s == ContextSlotKind::Recalled)
         .expect("Recalled slot");
-    let tail_slot_idx = rendered
-        .slots_in_order
-        .iter()
-        .position(|s| *s == ContextSlotKind::PlaceTail)
-        .expect("PlaceTail slot");
-    assert!(
-        wm_slot_idx < ws_slot_idx && ws_slot_idx < tail_slot_idx && tail_slot_idx < rec_slot_idx
-    );
+    assert!(wm_slot_idx < trig_slot_idx && trig_slot_idx < rec_slot_idx);
 
+    assert!(!rendered.full_prompt.contains("[WORKING_SET]"));
+    assert!(!rendered.full_prompt.contains("[PLACE_TAIL]"));
     let wm_pos = rendered.full_prompt.find("[WORKING_MEMORY]").unwrap();
-    let ws_pos = rendered.full_prompt.find("[WORKING_SET]").unwrap();
-    let tail_pos = rendered.full_prompt.find("[PLACE_TAIL]").unwrap();
+    let trig_pos = rendered.full_prompt.find("[TRIGGER]").unwrap();
     let rec_pos = rendered.full_prompt.find("[RECALLED]").unwrap();
-    assert!(wm_pos < ws_pos && ws_pos < tail_pos && tail_pos < rec_pos);
+    assert!(wm_pos < trig_pos && trig_pos < rec_pos);
 }
 
 #[test]
@@ -2548,10 +2514,10 @@ fn restart_note_names_the_receipt_whose_outcome_is_unknown() {
     let mut plan = sample_plan(true, None);
     plan.sections.turn_restarted = true;
     let mut receipt = plan.sections.trigger.clone().expect("trigger");
-    receipt.slot = ContextSlotKind::WorkingSet;
+    receipt.slot = ContextSlotKind::Transcript;
     receipt.event_id = Some(EventId::new(29));
     receipt.label = "turn_result".to_owned();
-    plan.sections.working_set.push(receipt);
+    plan.sections.transcript.push(receipt);
     let code = monoharness_core::OUTCOME_LOST_IN_RESTART;
     let extras = RenderExtras {
         event_payloads: [(EventId::new(29), format!("{code}: nobody can tell"))].into(),

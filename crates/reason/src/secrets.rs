@@ -618,7 +618,10 @@ mod tests {
         let dbg = format!("{secrets:?}");
         assert!(!dbg.contains("sk-super-secret-value-123"), "{dbg}");
         assert!(dbg.contains("openai"));
-        let scrubbed = redact_secrets("error with sk-super-secret-value-123 inside", &secrets.all_secrets());
+        let scrubbed = redact_secrets(
+            "error with sk-super-secret-value-123 inside",
+            &secrets.all_secrets(),
+        );
         assert!(
             !scrubbed.contains("sk-super-secret-value-123"),
             "{scrubbed}"

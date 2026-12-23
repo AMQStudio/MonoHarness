@@ -36,8 +36,10 @@ async fn sync_soul_subscriptions(st: &mut EventsStream, initialize_cursor: bool)
     let listed = known_soul_ids(&st.owner);
     let listed_set: std::collections::BTreeSet<&str> = listed.iter().map(String::as_str).collect();
     // Drop subscriptions and cursors for assistants that were removed so the stream stays idle.
-    st.seq_rxs.retain(|sid, _| listed_set.contains(sid.as_str()));
-    st.cursors.retain(|sid, _| listed_set.contains(sid.as_str()));
+    st.seq_rxs
+        .retain(|sid, _| listed_set.contains(sid.as_str()));
+    st.cursors
+        .retain(|sid, _| listed_set.contains(sid.as_str()));
 
     for sid in listed {
         if !st.seq_rxs.contains_key(&sid) {
@@ -172,7 +174,8 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
                         for ev in events {
                             let place = event_place(ev);
                             let kind = event_kind(ev).to_ascii_lowercase();
-                            if kind == "percept" && !place.is_empty() && !place.starts_with("web:") {
+                            if kind == "percept" && !place.is_empty() && !place.starts_with("web:")
+                            {
                                 derived_events.push(sse_event(
                                     "turn.started",
                                     &json!({

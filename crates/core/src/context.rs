@@ -123,9 +123,8 @@ pub enum ContextSlotKind {
     SourceCards,
     Commitments,
     WorkingMemory,
-    WorkingSet,
     Recalled,
-    PlaceTail,
+    Transcript,
     Task,
     Temporal,
     Trigger,
@@ -686,6 +685,100 @@ impl ModelTask {
     }
 }
 
+/// Event label on `EventKind::Verdict` marking a recorded place-transcript summary.
+pub const CONTEXT_COMPACTED_LABEL: &str = "context.compacted";
+/// Prompt usage ratio (`80%`) above which compaction runs before the next request.
+pub const COMPACTION_THRESHOLD_NUM: u64 = 4;
+pub const COMPACTION_THRESHOLD_DEN: u64 = 5;
+/// Recent user message token budget kept verbatim across compaction (matches Codex).
+pub const COMPACTION_KEEP_RECENT_TOKENS: usize = 20_000;
+/// Fixed transcript byte budget used when the active model's context window is unknown
+/// and `CoreConfig.max_context_bytes` is unbounded (`usize::MAX`): ~128k tokens.
+pub const DEFAULT_TRANSCRIPT_MAX_BYTES: usize = 512_000;
+/// Runtime note added when older turns were omitted to stay inside the transcript budget.
+pub const NOTE_TRANSCRIPT_TRUNCATED: &str = "transcript_truncated: older turns were omitted because the conversation exceeded the model context window.";
+
+/// Returns the transcript byte budget for a wake given optional model `context_window`
+/// (in tokens) and `config_max_bytes`.
+///
+/// With a known window this uses the full window (`window * 4` bytes) so the 80% summary
+/// trigger always runs before the emergency cut.
+#[must_use]
+pub fn transcript_budget_bytes(context_window: Option<u64>, config_max_bytes: usize) -> usize {
+    let from_window = context_window.filter(|&w| w > 0).map(|w| {
+        let bytes = u128::from(w) * 4;
+        usize::try_from(bytes).unwrap_or(usize::MAX)
+    });
+    match (from_window, config_max_bytes) {
+        (Some(w), usize::MAX) => w,
+        (Some(w), cfg) => w.min(cfg),
+        (None, usize::MAX) => DEFAULT_TRANSCRIPT_MAX_BYTES,
+        (None, cfg) => cfg,
+    }
+}
+
+/// Returns `true` when `prompt_tokens` exceeds 80% of the model's known `context_window`.
+#[must_use]
+pub fn should_compact(prompt_tokens: usize, context_window: Option<u64>) -> bool {
+    let Some(window) = context_window.filter(|&w| w > 0) else {
+        return false;
+    };
+    u128::from(prompt_tokens as u64) * u128::from(COMPACTION_THRESHOLD_DEN)
+        > u128::from(window) * u128::from(COMPACTION_THRESHOLD_NUM)
+}
+
+/// Returns `true` when a typed provider failure indicates the request exceeded context length.
+///
+/// Requires both an invalid-request classification (or HTTP `400`/`413`) and a specific
+/// context-length error code/phrase so rate limits and `max_tokens` misconfigurations never match.
+#[must_use]
+pub fn is_context_too_long_error(
+    status_code: Option<u16>,
+    is_invalid_request: bool,
+    reason: &str,
+) -> bool {
+    if !(is_invalid_request || matches!(status_code, Some(400 | 413))) {
+        return false;
+    }
+    let lower = reason.to_ascii_lowercase();
+    [
+        "context_length_exceeded",
+        "context length exceeded",
+        "maximum context length",
+        "prompt is too long",
+        "prompt_too_long",
+        "input is too long",
+        "exceeds the context window",
+        "token count exceeds",
+        "request_too_large",
+        "too_many_tokens",
+        "string_above_max_length",
+        "reduce the length of the messages",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Computes the audience allowed to read a compacted summary: the exact intersection
+/// of all summarised sources' audiences (empty when any source is missing or disjoint).
+#[must_use]
+pub fn compaction_summary_audience<'a>(
+    sources: impl IntoIterator<Item = &'a Audience>,
+) -> Audience {
+    let mut iter = sources.into_iter();
+    let Some(first) = iter.next() else {
+        return Audience::default();
+    };
+    let mut common: std::collections::BTreeSet<ActorId> = first.members.iter().cloned().collect();
+    for aud in iter {
+        common.retain(|actor| aud.contains(actor));
+        if common.is_empty() {
+            break;
+        }
+    }
+    Audience::new(common)
+}
+
 /// Ordered, budgeted sections of [`crate::ports::ContextPlan`].
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ContextSections {
@@ -704,14 +797,19 @@ pub struct ContextSections {
     pub self_card: CoreSelfCard,
     pub source_cards: Vec<SourceLedgerCard>,
 
-    // --- Commitments, working memory, working set, recall, place tail, temporal, trigger ---
+    // --- Commitments, working memory, append-only transcript, recall, temporal, trigger ---
     pub commitments: Vec<CommitmentSlotItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_memory: Option<WorkingMemoryState>,
-    pub working_set: Vec<ContextSegment>,
+    /// Append-only visible transcript of the active place: optional summary followed by
+    /// messages, tool calls, and tool results in ascending `LogSeq` order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transcript: Vec<ContextSegment>,
     pub working_set_cues: Vec<String>,
     pub recalled: Vec<ContextSegment>,
-    pub place_tail: Vec<ContextSegment>,
+    /// Short runtime notes placed in the "now" block (truncation notice, progress note, etc.).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     pub now_ms: Time,
     pub knowledge_cutoff: Option<String>,
     pub anchor_check_due: bool,
@@ -926,10 +1024,9 @@ pub fn segment_from_recalled(item: &RecalledItem, soul_id: &ActorId) -> ContextS
 }
 
 /// Enforces `budget_bytes` over volatile sections of `sections`.
-///
-/// Drops lowest-ranked `recalled` items first, then oldest `place_tail` events, then compacts
-/// older non-soul `working_set` observations to references. Never drops Slot 0 (`IdentityAnchor`,
-/// `PrincipleDescriptor`s), `trigger`, or fired/overdue `commitments`.
+/// Drops lowest-ranked `recalled` items first, then oldest `transcript` items, then passive
+/// `commitments`, then `sim_lessons`. Never drops Slot 0 (`IdentityAnchor`, `PrincipleDescriptor`s),
+/// `trigger`, or fired/overdue `commitments`.
 pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedContextItem> {
     let mut dropped = Vec::new();
     let compute_total = |s: &ContextSections| -> usize {
@@ -937,9 +1034,8 @@ pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedCont
             .working_memory
             .as_ref()
             .map_or(0, WorkingMemoryState::estimated_bytes);
-        let ws: usize = s.working_set.iter().map(|x| x.estimated_bytes).sum();
+        let tr: usize = s.transcript.iter().map(|x| x.estimated_bytes).sum();
         let rec: usize = s.recalled.iter().map(|x| x.estimated_bytes).sum();
-        let tail: usize = s.place_tail.iter().map(|x| x.estimated_bytes).sum();
         let comm: usize = s.commitments.iter().map(|x| x.estimated_bytes).sum();
         let trig: usize = s.trigger.as_ref().map_or(0, |t| t.estimated_bytes)
             + s.coalesced_triggers
@@ -948,7 +1044,7 @@ pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedCont
                 .sum::<usize>();
         let cards: usize = s.source_cards.len() * 64 + 128;
         let sim: usize = s.sim_lessons.iter().map(|x| x.estimated_bytes).sum();
-        wm + ws + rec + tail + comm + trig + cards + sim
+        wm + tr + rec + comm + trig + cards + sim
     };
 
     let mut total = compute_total(sections);
@@ -965,57 +1061,24 @@ pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedCont
         }
     }
 
-    // 2. Evict oldest place_tail items from head, evicting off-thread items before
-    //    trigger-thread siblings (`place_tail_thread`) to preserve thread continuity.
-    while total > sections.budget_bytes && !sections.place_tail.is_empty() {
+    // 2. Evict oldest non-summary transcript items when an explicit byte budget is exceeded.
+    while total > sections.budget_bytes && !sections.transcript.is_empty() {
         let evict_idx = sections
-            .place_tail
+            .transcript
             .iter()
-            .position(|seg| seg.label != "place_tail_thread")
+            .position(|seg| seg.label != "transcript_summary")
             .unwrap_or(0);
-        let evicted = sections.place_tail.remove(evict_idx);
+        let evicted = sections.transcript.remove(evict_idx);
         total = total.saturating_sub(evicted.estimated_bytes);
         dropped.push(DroppedContextItem {
-            slot: ContextSlotKind::PlaceTail,
+            slot: ContextSlotKind::Transcript,
             event_id: evicted.event_id,
             estimated_bytes: evicted.estimated_bytes,
             reason: "budget_exceeded".to_owned(),
         });
     }
 
-    // 3. Compact older non-soul working_set observations into references, then drop if needed.
-    if total > sections.budget_bytes {
-        for seg in &mut sections.working_set {
-            if seg.segment_kind == TrustSegmentKind::UntrustedQuoted && !seg.is_reference_only {
-                let saved = seg.estimated_bytes.saturating_sub(64);
-                seg.is_reference_only = true;
-                seg.estimated_bytes = 64;
-                total = total.saturating_sub(saved);
-                if total <= sections.budget_bytes {
-                    break;
-                }
-            }
-        }
-    }
-    while total > sections.budget_bytes {
-        let idx = sections
-            .working_set
-            .iter()
-            .position(|s| s.segment_kind == TrustSegmentKind::UntrustedQuoted);
-        let Some(pos) = idx else {
-            break;
-        };
-        let evicted = sections.working_set.remove(pos);
-        total = total.saturating_sub(evicted.estimated_bytes);
-        dropped.push(DroppedContextItem {
-            slot: ContextSlotKind::WorkingSet,
-            event_id: evicted.event_id,
-            estimated_bytes: evicted.estimated_bytes,
-            reason: "budget_exceeded".to_owned(),
-        });
-    }
-
-    // 4. Evict only non-fired/non-overdue passive commitments if still over budget.
+    // 3. Evict only non-fired/non-overdue passive commitments if still over budget.
     while total > sections.budget_bytes {
         let idx = sections
             .commitments
@@ -1034,7 +1097,7 @@ pub fn enforce_context_budget(sections: &mut ContextSections) -> Vec<DroppedCont
         });
     }
 
-    // 5. Evict lowest-ranked SIM lessons from tail if still over budget.
+    // 4. Evict lowest-ranked SIM lessons from tail if still over budget.
     while total > sections.budget_bytes && !sections.sim_lessons.is_empty() {
         if let Some(evicted) = sections.sim_lessons.pop() {
             total = total.saturating_sub(evicted.estimated_bytes);

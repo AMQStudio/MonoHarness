@@ -89,8 +89,12 @@ impl<S: Store> Store for CountingStore<S> {
     ) -> Result<Vec<EventRecord>, StoreError> {
         let out = self.inner.read_in_order(after, limit)?;
         self.counters.calls.fetch_add(1, Ordering::SeqCst);
-        self.counters.rows_read.fetch_add(out.len(), Ordering::SeqCst);
-        self.counters.rows_in_order.fetch_add(out.len(), Ordering::SeqCst);
+        self.counters
+            .rows_read
+            .fetch_add(out.len(), Ordering::SeqCst);
+        self.counters
+            .rows_in_order
+            .fetch_add(out.len(), Ordering::SeqCst);
         if limit == usize::MAX {
             self.counters.full_scan_calls.fetch_add(1, Ordering::SeqCst);
         }
@@ -104,8 +108,12 @@ impl<S: Store> Store for CountingStore<S> {
     ) -> Result<Vec<EventRecord>, StoreError> {
         let out = self.inner.read_after_seq(after, limit)?;
         self.counters.calls.fetch_add(1, Ordering::SeqCst);
-        self.counters.rows_read.fetch_add(out.len(), Ordering::SeqCst);
-        self.counters.rows_after_seq.fetch_add(out.len(), Ordering::SeqCst);
+        self.counters
+            .rows_read
+            .fetch_add(out.len(), Ordering::SeqCst);
+        self.counters
+            .rows_after_seq
+            .fetch_add(out.len(), Ordering::SeqCst);
         if limit == usize::MAX {
             self.counters.full_scan_calls.fetch_add(1, Ordering::SeqCst);
         }
@@ -121,8 +129,12 @@ impl<S: Store> Store for CountingStore<S> {
     ) -> Result<Vec<EventRecord>, StoreError> {
         let out = self.inner.read_place_tail(place, kinds, before, limit)?;
         self.counters.calls.fetch_add(1, Ordering::SeqCst);
-        self.counters.rows_read.fetch_add(out.len(), Ordering::SeqCst);
-        self.counters.rows_place_tail.fetch_add(out.len(), Ordering::SeqCst);
+        self.counters
+            .rows_read
+            .fetch_add(out.len(), Ordering::SeqCst);
+        self.counters
+            .rows_place_tail
+            .fetch_add(out.len(), Ordering::SeqCst);
         Ok(out)
     }
 
@@ -293,10 +305,17 @@ fn seed_history(store: &mut MemStore, count: usize) -> Result<(), StoreError> {
 }
 
 fn measure_two_tool_turn(history_events: usize) -> Result<(usize, usize), CoreError> {
+    measure_two_tool_turn_with_cfg(history_events, CoreConfig::default())
+}
+
+fn measure_two_tool_turn_with_cfg(
+    history_events: usize,
+    cfg: CoreConfig,
+) -> Result<(usize, usize), CoreError> {
     let mut mem = MemStore::new();
     seed_history(&mut mem, history_events).expect("seed history");
     let (store, counters) = CountingStore::new(mem);
-    let mut core = Core::open(store, CoreConfig::default())?;
+    let mut core = Core::open(store, cfg)?;
     let mut doors = NoopDoors;
     let base_ms = 100_000;
     core.step(
@@ -329,8 +348,9 @@ fn measure_two_tool_turn(history_events: usize) -> Result<(usize, usize), CoreEr
     p.taint = Taint::Trusted;
     p.correlation_id = Some(CorrelationId::new("turn-bounded-1"));
 
-    let wake1 = wake_request(&core.step(Input::Percept(Box::new(p)), t(base_ms + 100), &mut doors)?)
-        .expect("initial wake");
+    let wake1 =
+        wake_request(&core.step(Input::Percept(Box::new(p)), t(base_ms + 100), &mut doors)?)
+            .expect("initial wake");
 
     let batch = core.step(
         Input::ModelResult {
@@ -379,23 +399,32 @@ fn measure_two_tool_turn(history_events: usize) -> Result<(usize, usize), CoreEr
     )?;
 
     let turn_ms = turn_start.elapsed().as_secs_f64() * 1000.0;
-    eprintln!("history={history_events}: turn_ms={turn_ms:.2} {}", counters.breakdown());
+    eprintln!(
+        "history={history_events}: turn_ms={turn_ms:.2} {}",
+        counters.breakdown()
+    );
     Ok((counters.rows(), counters.full_scans()))
 }
 
 #[test]
 fn turn_reads_are_bounded() -> Result<(), CoreError> {
-    for history in [1_000usize, 10_000usize] {
-        let (rows, full_scans) = measure_two_tool_turn(history)?;
-        assert_eq!(
-            full_scans, 0,
-            "history={history}: expected 0 full scans, got {full_scans} (rows={rows})"
-        );
-        assert!(
-            rows <= 200,
-            "history={history}: expected <= 200 rows read, got {rows}"
-        );
-    }
+    // With a bounded transcript budget exceeded by both histories, reads stay constant
+    // across 2k and 10k events (independent of total log length).
+    let bounded_cfg = CoreConfig {
+        max_context_bytes: 4_096,
+        ..CoreConfig::default()
+    };
+    let (rows_2k, scans_2k) = measure_two_tool_turn_with_cfg(2_000, bounded_cfg.clone())?;
+    let (rows_10k, scans_10k) = measure_two_tool_turn_with_cfg(10_000, bounded_cfg)?;
+    assert_eq!(scans_2k, 0, "history=2000: expected 0 full scans");
+    assert_eq!(scans_10k, 0, "history=10000: expected 0 full scans");
+    assert!(
+        rows_10k <= rows_2k + 64,
+        "reads must stay bounded by transcript budget, independent of log length (2k={rows_2k}, 10k={rows_10k})"
+    );
+    // Also confirm 0 full scans on the default unbounded config (reads grow only up to budget).
+    let (_def_rows, def_scans) = measure_two_tool_turn(10_000)?;
+    assert_eq!(def_scans, 0, "default config: expected 0 full scans");
     Ok(())
 }
 
@@ -602,15 +631,7 @@ fn open_turns_match_replay() -> Result<(), CoreError> {
             };
 
             let marker_id = marker_record(
-                &mut store,
-                id.1,
-                &id.0,
-                label,
-                data,
-                &place,
-                &audience,
-                &origin,
-                next_ms,
+                &mut store, id.1, &id.0, label, data, &place, &audience, &origin, next_ms,
             );
             let marker = store.get(marker_id).expect("get").expect("exists");
             let mut incremental = live.state().clone();
@@ -622,7 +643,10 @@ fn open_turns_match_replay() -> Result<(), CoreError> {
             );
             for (tid, entry) in &incremental.turns {
                 if !entry.open {
-                    assert!(entry.progress.terminal, "closed turn {tid} must be terminal");
+                    assert!(
+                        entry.progress.terminal,
+                        "closed turn {tid} must be terminal"
+                    );
                     assert!(entry.progress.speech.is_empty());
                     assert!(entry.progress.actions.is_empty());
                     assert!(entry.progress.speech_actions.is_empty());
@@ -646,7 +670,10 @@ fn open_turns_match_replay() -> Result<(), CoreError> {
             protocol_version: CURRENT_PROTOCOL_VERSION,
             body_id: BodyId::new("body-web"),
             status: BodyStatus::Ready,
-            capabilities: vec![cap_desc("chat.speak", true), cap_desc("workspace.read", false)],
+            capabilities: vec![
+                cap_desc("chat.speak", true),
+                cap_desc("workspace.read", false),
+            ],
             timestamp_ms: t(1),
         }),
         t(1),
@@ -662,8 +689,8 @@ fn open_turns_match_replay() -> Result<(), CoreError> {
     p.addressees = vec![soul];
     p.taint = Taint::Trusted;
     p.correlation_id = Some(CorrelationId::new("turn-live-replay"));
-    let wake1 = wake_request(&core.step(Input::Percept(Box::new(p)), t(10), &mut doors)?)
-        .expect("wake1");
+    let wake1 =
+        wake_request(&core.step(Input::Percept(Box::new(p)), t(10), &mut doors)?).expect("wake1");
     let batch = core.step(
         Input::ModelResult {
             request_id: wake1,
@@ -677,7 +704,11 @@ fn open_turns_match_replay() -> Result<(), CoreError> {
     )?;
     let actions = dispatches(&batch);
     for a in &actions {
-        core.step(Input::Receipt(done_receipt(a, Some("ok"), 30)), t(30), &mut doors)?;
+        core.step(
+            Input::Receipt(done_receipt(a, Some("ok"), 30)),
+            t(30),
+            &mut doors,
+        )?;
     }
     let replayed = replay_state(core.store());
     assert_eq!(core.state().turns, replayed.turns);

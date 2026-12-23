@@ -243,6 +243,7 @@ pub enum CoreError {
     Config(ConfigError),
     QueueOverflow(QueueOverflow),
     DuplicateReceipt(ActionId),
+    MissingSourceEvent(EventId),
     SnapshotChecksumMismatch {
         snapshot_id: String,
         expected: String,
@@ -261,6 +262,9 @@ impl fmt::Display for CoreError {
             Self::QueueOverflow(err) => write!(f, "{err}"),
             Self::DuplicateReceipt(action_id) => {
                 write!(f, "duplicate terminal receipt for action '{action_id}'")
+            }
+            Self::MissingSourceEvent(event_id) => {
+                write!(f, "missing source event '{event_id}'")
             }
             Self::SnapshotChecksumMismatch {
                 snapshot_id,
@@ -315,6 +319,7 @@ pub struct Core<S: Store> {
     state: CoreState,
     queue: ThreeClassQueue<Input>,
     recovery_report: RecoveryReport,
+    model_context_window: Option<u64>,
 }
 
 impl<S: Store> Core<S> {
@@ -335,7 +340,20 @@ impl<S: Store> Core<S> {
             state,
             queue: ThreeClassQueue::new(),
             recovery_report,
+            model_context_window: None,
         }
+    }
+
+    /// Updates the active reasoning model's context window (in tokens) used for recall scaling
+    /// and the emergency transcript cut budget.
+    pub fn set_model_context_window(&mut self, window: Option<u64>) {
+        self.model_context_window = window.filter(|&w| w > 0);
+    }
+
+    /// Returns the active reasoning model's context window (in tokens), when known.
+    #[must_use]
+    pub fn model_context_window(&self) -> Option<u64> {
+        self.model_context_window
     }
 
     /// Enqueues an [`Input`] into its default bounded priority class (`A > B > C`).
@@ -568,14 +586,125 @@ impl<S: Store> Core<S> {
         !self.recovery_report.interrupted.is_empty()
     }
 
-    /// Rebuilds `plan.sections.place_tail` using bounded store lookups, reapplies the context
-    /// budget, and returns item audiences for the context door.
-    pub fn refresh_place_tail(
-        &self,
+    /// Rebuilds `plan.sections.transcript` from events after the latest visible compaction
+    /// marker, records a cut-only marker when over budget without a summary, reapplies the
+    /// context budget, and returns item audiences for the context door.
+    pub fn refresh_transcript(
+        &mut self,
         plan: &mut ContextPlan,
         now: Time,
     ) -> Result<Vec<(EventId, Audience)>, CoreError> {
-        turn::refresh_place_tail(self, plan, now)
+        turn::refresh_transcript(self, plan, now)
+    }
+
+    /// Appends a `context.compacted` marker covering `source_event_ids` with the exact
+    /// intersection audience and lowest (`Taint::join_min`) taint of its sources.
+    ///
+    /// Derives `through_seq` from the maximum effective sequence across `source_event_ids`
+    /// (for a source that is itself a `context.compacted` marker, uses that marker's
+    /// `through_seq` rather than its own append sequence so newer kept turns are never hidden).
+    /// `kept_event_ids` lists events with `seq <= through_seq` that stay visible directly after
+    /// the marker (e.g. a running turn's request). Returns an error if any source event is missing.
+    pub fn record_context_compaction(
+        &mut self,
+        place: PlaceId,
+        source_event_ids: Vec<EventId>,
+        kept_event_ids: Vec<EventId>,
+        summary: Option<&str>,
+        now: Time,
+    ) -> Result<Option<EventId>, CoreError> {
+        if source_event_ids.is_empty() {
+            return Ok(None);
+        }
+        let mut audiences = Vec::with_capacity(source_event_ids.len());
+        let mut taints = Vec::with_capacity(source_event_ids.len());
+        let mut max_seq = LogSeq::ZERO;
+        let mut target_id = None;
+        for &eid in &source_event_ids {
+            let Some(ev) = self.store().get(eid)? else {
+                return Err(CoreError::MissingSourceEvent(eid));
+            };
+            target_id = Some(ev.id);
+            let effective_seq = if let Some(marker) = self.state().compacted_summaries.get(&eid) {
+                marker.through_seq
+            } else if matches!(
+                &ev.detail,
+                Some(EventDetail::Verdict { label, .. })
+                    if label == context::CONTEXT_COMPACTED_LABEL
+            ) {
+                crate::mini_json::parse(&String::from_utf8_lossy(ev.payload.as_bytes()))
+                    .and_then(|v| {
+                        v.get("through_seq")
+                            .and_then(crate::mini_json::Value::as_u64)
+                            .map(LogSeq::new)
+                    })
+                    .unwrap_or(ev.seq)
+            } else {
+                ev.seq
+            };
+            if effective_seq > max_seq {
+                max_seq = effective_seq;
+            }
+            taints.push(ev.taint);
+            audiences.push(ev.audience);
+        }
+        let Some(target_event_id) = target_id else {
+            return Ok(None);
+        };
+        let audience = context::compaction_summary_audience(&audiences);
+        if audience.is_empty() {
+            return Ok(None);
+        }
+        let taint = Taint::join_min(taints);
+        let mut fields = vec![
+            ("through_seq".into(), crate::mini_json::u(max_seq.as_u64())),
+            (
+                "source_event_ids".into(),
+                crate::mini_json::Value::Arr(
+                    source_event_ids
+                        .iter()
+                        .map(|id| crate::mini_json::u(id.as_u64()))
+                        .collect(),
+                ),
+            ),
+        ];
+        if !kept_event_ids.is_empty() {
+            fields.push((
+                "kept_event_ids".into(),
+                crate::mini_json::Value::Arr(
+                    kept_event_ids
+                        .iter()
+                        .map(|id| crate::mini_json::u(id.as_u64()))
+                        .collect(),
+                ),
+            ));
+        }
+        match summary {
+            Some(text) => fields.push(("summary".into(), crate::mini_json::s(text))),
+            None => fields.push(("truncated".into(), crate::mini_json::Value::Bool(true))),
+        }
+        let payload = crate::mini_json::obj(fields);
+        let rec = EventRecord::new_root(
+            EventKind::Verdict,
+            now,
+            self.state().soul_actor_id.clone(),
+            place,
+            audience,
+            OriginActor::new(self.state().soul_actor_id.clone()),
+            taint,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(payload.to_string().as_bytes()),
+            Vec::new(),
+            Some(EventDetail::Verdict {
+                target_event_id,
+                label: context::CONTEXT_COMPACTED_LABEL.to_owned(),
+            }),
+        );
+        let id = self.store.append(rec)?;
+        if let Some(stored) = self.store.get(id)? {
+            self.state.apply_event(&stored);
+        }
+        Ok(Some(id))
     }
 
     /// Configures the opaque [`ActorId`] representing the soul itself (default `"soul"`).

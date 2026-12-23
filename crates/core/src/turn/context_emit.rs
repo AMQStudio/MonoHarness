@@ -10,7 +10,7 @@ use monoharness_protocol::{
 };
 
 use crate::activation::{DEFAULT_PETROV_D, closeness_from_trace};
-use crate::consolidation::{DEFAULT_PROC_UCB_C, EpisodeBook};
+use crate::consolidation::DEFAULT_PROC_UCB_C;
 use crate::context::{
     CapabilityCatalogEntry, CommitmentSlotItem, ContextSections, ContextSegment, ContextSlotKind,
     CoreSelfSnapshot, ModelTask, ProcedureEntry, SelectedToolSet, SimLessonContextItem,
@@ -41,9 +41,7 @@ pub(in crate::turn) use self::tasks::*;
 
 const ANCHOR_CHECK_INTERVAL_WAKES: u64 = 32;
 const AUTO_RECALL_MIN_SCORE: f64 = 0.05;
-const WORKING_SET_FULL_OBS_LIMIT: usize = 12;
-const WORKING_SET_ACTIVE_CHAIN_LIMIT: usize = 32;
-const PLACE_TAIL_LIMIT: usize = 16;
+const TRANSCRIPT_READ_CHUNK: usize = 64;
 const DEFAULT_PATIENCE_MS: u64 = 2_000;
 
 /// Scales the auto-recall item limit monotonically with the active model's context window.
@@ -144,7 +142,10 @@ fn wake_reasoning_for_event_inner<S: Store>(
             wake_people.push(m.clone());
         }
     }
-    let effective_recall_limit = adaptive_recall_limit(None, core.config().max_recalled_memories);
+    let effective_recall_limit = adaptive_recall_limit(
+        core.model_context_window(),
+        core.config().max_recalled_memories,
+    );
 
     let recall =
         if !run_auto_recall || !core.config().auto_recall_enabled || effective_recall_limit == 0 {
@@ -169,7 +170,7 @@ fn wake_reasoning_for_event_inner<S: Store>(
         .filter(|item| item.total_score >= AUTO_RECALL_MIN_SCORE)
         .collect();
 
-    let mut plan = assemble_full_context_plan(
+    let (mut plan, known_audiences) = assemble_full_context_plan(
         core,
         trigger,
         trigger.id,
@@ -181,7 +182,7 @@ fn wake_reasoning_for_event_inner<S: Store>(
         now,
     )?;
 
-    run_context_door_and_emit(core, trigger, &mut plan, now, doors)
+    run_context_door_and_emit(core, trigger, &mut plan, &known_audiences, now, doors)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -195,7 +196,7 @@ fn assemble_full_context_plan<S: Store>(
     recalled_items: &[RecalledItem],
     extra_items: &[EventId],
     now: Time,
-) -> Result<ContextPlan, CoreError> {
+) -> Result<(ContextPlan, BTreeMap<EventId, Audience>), CoreError> {
     let soul_id = core.state().soul_actor_id.clone();
     let logical_turn = super::logical::for_event(core, trigger)?;
     let turn_restarted = match &logical_turn {
@@ -304,167 +305,31 @@ fn assemble_full_context_plan<S: Store>(
         .collect();
     commitments.sort_by_key(|c| (c.due_ms.as_millis(), c.expectation_id.as_u64()));
 
-    // 5. Working set & Place tail from bounded store lookups.
-    let recalled_set: BTreeSet<EventId> = recalled_items.iter().map(|r| r.event_id).collect();
-    let trigger_causes: BTreeSet<EventId> = trigger.caused_by.iter().copied().collect();
-
-    let mut exclude_tail = recalled_set;
-    exclude_tail.insert(trigger.id);
-    exclude_tail.insert(trigger_event_id);
-    let tail_limit = PLACE_TAIL_LIMIT;
-    let trigger_thread = trigger_thread_for(core, trigger.id, &trigger.caused_by);
-    let recent_place_records = collect_place_tail_and_soul_steps(
+    // 5. Append-only visible transcript for this place (optional summary + messages, tool calls,
+    //    and tool results strictly in ascending LogSeq order).
+    let mut exclude_transcript: BTreeSet<EventId> = BTreeSet::new();
+    exclude_transcript.insert(trigger.id);
+    exclude_transcript.insert(trigger_event_id);
+    let (transcript, mut known_audiences, mut notes) = collect_transcript(
         core,
         place,
         &scope,
-        &exclude_tail,
-        trigger_thread,
-        tail_limit,
+        &exclude_transcript,
+        extra_items,
+        &soul_id,
         now,
     )?;
-    let mut working_candidates: BTreeMap<LogSeq, EventRecord> = BTreeMap::new();
-    let mut candidate_ids: BTreeSet<EventId> = BTreeSet::new();
-    candidate_ids.extend(extra_items.iter().copied());
-    if logical_turn.is_none() {
-        candidate_ids.extend(trigger_causes.iter().copied());
-        candidate_ids.extend(
-            core.state()
-                .active_chains
-                .iter()
-                .rev()
-                .take(WORKING_SET_ACTIVE_CHAIN_LIMIT)
-                .copied(),
-        );
-    }
-    candidate_ids.remove(&trigger.id);
-    candidate_ids.remove(&trigger_event_id);
-    let mut recent_ids: BTreeSet<EventId> = BTreeSet::new();
-    for rec in &recent_place_records {
-        recent_ids.insert(rec.id);
-        if rec.id == trigger.id || rec.id == trigger_event_id {
-            continue;
-        }
-        if (rec.actor == soul_id && matches!(rec.kind, EventKind::Thought | EventKind::Action))
-            || candidate_ids.contains(&rec.id)
-        {
-            working_candidates
-                .entry(rec.seq)
-                .or_insert_with(|| rec.clone());
-        }
-    }
-    for eid in candidate_ids {
-        if recent_ids.contains(&eid) {
-            continue;
-        }
-        if let Some(rec) = core.store().get(eid)?
-            && is_visible_live(core, &rec, &scope, now)
-        {
-            working_candidates.insert(rec.seq, rec);
-        }
-    }
-    let place_tail_records: Vec<&EventRecord> = recent_place_records
-        .iter()
-        .filter(|rec| {
-            !exclude_tail.contains(&rec.id)
-                && matches!(rec.kind, EventKind::Percept | EventKind::Action)
-                && !rec.payload.is_empty()
-        })
-        .collect();
+    known_audiences
+        .entry(trigger.id)
+        .or_insert_with(|| trigger.audience.clone());
+    notes.dedup();
 
-    let mut chain_thoughts_actions: Vec<ContextSegment> = Vec::new();
-    let mut obs_candidates: Vec<EventRecord> = Vec::new();
-    for rec in working_candidates.into_values() {
-        let in_chain = core.state().active_chains.contains(&rec.id)
-            || trigger_causes.contains(&rec.id)
-            || extra_items.contains(&rec.id);
-        let is_soul_step =
-            rec.actor == soul_id && matches!(rec.kind, EventKind::Thought | EventKind::Action);
-        let is_continuation_item = logical_turn.is_some() && extra_items.contains(&rec.id);
-        if is_continuation_item
-            && matches!(rec.kind, EventKind::Receipt | EventKind::ActionFeedback)
-        {
-            chain_thoughts_actions.push(segment_from_event(
-                ContextSlotKind::WorkingSet,
-                &rec,
-                &soul_id,
-                Some(MemoryBasis::Observed),
-                false,
-                "turn_result",
-            ));
-        } else if ((logical_turn.is_none() && in_chain)
-            || is_continuation_item
-            || (is_soul_step && &rec.place == place))
-            && matches!(rec.kind, EventKind::Thought | EventKind::Action)
-        {
-            chain_thoughts_actions.push(segment_from_event(
-                ContextSlotKind::WorkingSet,
-                &rec,
-                &soul_id,
-                Some(MemoryBasis::SelfCaused),
-                false,
-                "working_set_soul",
-            ));
-        } else if (is_continuation_item || (logical_turn.is_none() && in_chain))
-            && rec.kind == EventKind::Percept
-        {
-            obs_candidates.push(rec);
-        }
-    }
-
-    let place_tail_candidates = place_tail_records;
-
-    let full_obs_limit = WORKING_SET_FULL_OBS_LIMIT;
-    let total_obs = obs_candidates.len();
-    let mut working_set = chain_thoughts_actions;
-    for (idx, rec) in obs_candidates.into_iter().enumerate() {
-        let is_recent = total_obs.saturating_sub(idx) <= full_obs_limit;
-        working_set.push(segment_from_event(
-            ContextSlotKind::WorkingSet,
-            &rec,
-            &soul_id,
-            Some(MemoryBasis::Observed),
-            !is_recent,
-            if is_recent {
-                "working_set_obs_full"
-            } else {
-                "working_set_obs_ref"
-            },
-        ));
-    }
-
-    let selected_tail = select_thread_aware_place_tail(
-        &place_tail_candidates,
-        trigger_thread,
-        &core.state().episode_book,
-        tail_limit,
-    );
-    let place_tail: Vec<ContextSegment> = selected_tail
-        .into_iter()
-        .map(|rec| {
-            let basis = core.state().memory_entries.get(&rec.id).map(|m| m.basis);
-            let is_same_thread = trigger_thread.is_some()
-                && core.state().episode_book.thread_for_event(rec.id) == trigger_thread;
-            segment_from_event(
-                ContextSlotKind::PlaceTail,
-                rec,
-                &soul_id,
-                basis,
-                false,
-                if is_same_thread {
-                    "place_tail_thread"
-                } else {
-                    "place_tail"
-                },
-            )
-        })
-        .collect();
-
-    // 6. Recalled & Trigger segments (deduplicate against items already in active context).
+    // 6. Recalled & Trigger segments (deduplicate against items already in transcript).
     let mut already_in_context: BTreeSet<EventId> = BTreeSet::new();
     already_in_context.insert(trigger.id);
     already_in_context.insert(trigger_event_id);
     already_in_context.extend(extra_items.iter().copied());
-    for seg in working_set.iter().chain(place_tail.iter()) {
+    for seg in &transcript {
         if let Some(eid) = seg.event_id {
             already_in_context.insert(eid);
         }
@@ -516,10 +381,10 @@ fn assemble_full_context_plan<S: Store>(
         source_cards,
         commitments,
         working_memory,
-        working_set,
+        transcript,
         working_set_cues: receipt_cues,
         recalled,
-        place_tail,
+        notes,
         now_ms: now,
         knowledge_cutoff: core.state().knowledge_cutoff.clone(),
         anchor_check_due,
@@ -558,12 +423,7 @@ fn assemble_full_context_plan<S: Store>(
     for &cid in &trigger.caused_by {
         visible_ids.insert(cid);
     }
-    for seg in sections
-        .working_set
-        .iter()
-        .chain(sections.recalled.iter())
-        .chain(sections.place_tail.iter())
-    {
+    for seg in sections.transcript.iter().chain(sections.recalled.iter()) {
         if let Some(eid) = seg.event_id {
             visible_ids.insert(eid);
         }
@@ -606,7 +466,7 @@ fn assemble_full_context_plan<S: Store>(
         turn_allocated,
     };
     plan.refresh_static_prefix_digest();
-    Ok(plan)
+    Ok((plan, known_audiences))
 }
 
 fn visible_working_memory(
@@ -799,6 +659,7 @@ fn run_context_door_and_emit<S: Store>(
     core: &mut Core<S>,
     cause: &EventRecord,
     plan: &mut ContextPlan,
+    known_audiences: &BTreeMap<EventId, Audience>,
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
@@ -810,8 +671,7 @@ fn run_context_door_and_emit<S: Store>(
         .sections
         .recalled
         .iter()
-        .chain(plan.sections.working_set.iter())
-        .chain(plan.sections.place_tail.iter())
+        .chain(plan.sections.transcript.iter())
     {
         if let Some(id) = seg.event_id {
             item_ids.insert(id);
@@ -819,7 +679,9 @@ fn run_context_door_and_emit<S: Store>(
     }
     let mut item_audiences = Vec::with_capacity(item_ids.len());
     for id in item_ids {
-        if let Some(ev) = core.store().get(id)? {
+        if let Some(aud) = known_audiences.get(&id) {
+            item_audiences.push((id, aud.clone()));
+        } else if let Some(ev) = core.store().get(id)? {
             item_audiences.push((id, ev.audience));
         }
     }
@@ -856,7 +718,7 @@ fn run_context_door_and_emit<S: Store>(
                 .recalled
                 .retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
             plan.sections
-                .working_set
+                .transcript
                 .retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
             if let Some(tid) = plan.trigger_event_id
                 && let Some(snap) = core.state_mut().active_wake_snapshots.get_mut(&tid)
@@ -1573,7 +1435,7 @@ pub(super) fn wake_reasoning_for_expectation<S: Store>(
         Vec::new(),
         None,
     );
-    let mut plan = assemble_full_context_plan(
+    let (mut plan, known_audiences) = assemble_full_context_plan(
         core,
         &synth,
         exp.expectation_id,
@@ -1584,7 +1446,7 @@ pub(super) fn wake_reasoning_for_expectation<S: Store>(
         &[exp.expectation_id],
         now,
     )?;
-    run_context_door_and_emit(core, &synth, &mut plan, now, doors)
+    run_context_door_and_emit(core, &synth, &mut plan, &known_audiences, now, doors)
 }
 
 const fn taint_rank(t: Taint) -> u8 {
@@ -1752,155 +1614,397 @@ fn is_visible_live<S: Store>(
     scope: &VisibleScope,
     now: Time,
 ) -> bool {
-    let erased = core
-        .state()
-        .memory_entries
-        .get(&rec.id)
-        .is_some_and(|m| m.erased);
+    let state = core.state();
+    if state.erased_event_ids.contains(&rec.id) {
+        return false;
+    }
+    let erased = state.memory_entries.get(&rec.id).is_some_and(|m| m.erased);
     !erased && scope.allows_in(Some(&rec.place), &rec.audience, Some(rec.id), now)
 }
 
-fn trigger_thread_for<S: Store>(
-    core: &Core<S>,
-    trigger_id: EventId,
-    caused_by: &[EventId],
-) -> Option<EventId> {
-    core.state()
-        .episode_book
-        .thread_for_event(trigger_id)
-        .or_else(|| {
-            caused_by
-                .iter()
-                .find_map(|cid| core.state().episode_book.thread_for_event(*cid))
-        })
+fn is_bookkeeping_capability(state: &CoreState, capability_id: &CapabilityId) -> bool {
+    capability_id.as_str() == "working_memory.update"
+        || state
+            .capability_catalog
+            .get(capability_id)
+            .is_some_and(|entry| entry.descriptor.flags.gateway_internal)
 }
 
-fn collect_place_tail_candidates<S: Store>(
-    core: &Core<S>,
-    place: &PlaceId,
-    scope: &VisibleScope,
-    exclude_ids: &BTreeSet<EventId>,
-    trigger_thread: Option<EventId>,
-    limit: usize,
-    now: Time,
-) -> Result<Vec<EventRecord>, CoreError> {
-    collect_place_tail_with_kinds(
-        core,
-        place,
-        &[EventKind::Percept, EventKind::Action],
-        scope,
-        exclude_ids,
-        trigger_thread,
-        limit,
-        now,
-    )
+fn transcript_event_label(
+    state: &CoreState,
+    rec: &EventRecord,
+) -> Option<(&'static str, Option<MemoryBasis>)> {
+    match rec.kind {
+        EventKind::Percept => Some((
+            "transcript_user",
+            state.memory_entries.get(&rec.id).map(|m| m.basis),
+        )),
+        EventKind::Action => {
+            if let Some(EventDetail::Action { capability_id, .. }) = &rec.detail {
+                if super::actions::is_communicative_capability(state, capability_id) {
+                    return Some(("transcript_assistant", Some(MemoryBasis::SelfCaused)));
+                }
+                if is_bookkeeping_capability(state, capability_id) {
+                    return None;
+                }
+                return Some(("transcript_tool_call", Some(MemoryBasis::SelfCaused)));
+            }
+            Some(("transcript_assistant", Some(MemoryBasis::SelfCaused)))
+        }
+        EventKind::Receipt => {
+            if let Some(EventDetail::Receipt {
+                capability_id,
+                outcome,
+                ..
+            }) = &rec.detail
+            {
+                let failed = *outcome != ReceiptOutcome::Done;
+                if !failed
+                    && (super::actions::is_communicative_capability(state, capability_id)
+                        || is_bookkeeping_capability(state, capability_id))
+                {
+                    return None;
+                }
+                return Some(("transcript_tool_result", Some(MemoryBasis::Observed)));
+            }
+            Some(("transcript_tool_result", Some(MemoryBasis::Observed)))
+        }
+        _ => None,
+    }
 }
 
-fn collect_place_tail_and_soul_steps<S: Store>(
-    core: &Core<S>,
-    place: &PlaceId,
-    scope: &VisibleScope,
-    exclude_ids: &BTreeSet<EventId>,
-    trigger_thread: Option<EventId>,
-    limit: usize,
-    now: Time,
-) -> Result<Vec<EventRecord>, CoreError> {
-    collect_place_tail_with_kinds(
-        core,
-        place,
-        &[EventKind::Percept, EventKind::Thought, EventKind::Action],
-        scope,
-        exclude_ids,
-        trigger_thread,
-        limit,
-        now,
-    )
+/// Computes `safe[i] == true` iff no non-communicative, non-bookkeeping tool call is open
+/// immediately before `ordered[i]`.
+fn safe_cut_positions(state: &CoreState, ordered: &[EventRecord]) -> Vec<bool> {
+    let mut open_actions: BTreeSet<String> = BTreeSet::new();
+    let mut safe = Vec::with_capacity(ordered.len());
+    for rec in ordered {
+        safe.push(open_actions.is_empty());
+        match &rec.detail {
+            Some(EventDetail::Action {
+                action_id,
+                capability_id,
+                ..
+            }) if !super::actions::is_communicative_capability(state, capability_id)
+                && !is_bookkeeping_capability(state, capability_id) =>
+            {
+                open_actions.insert(action_id.as_str().to_owned());
+            }
+            Some(EventDetail::Receipt { action_id, .. }) => {
+                open_actions.remove(action_id.as_str());
+            }
+            _ => {}
+        }
+    }
+    safe
 }
+
+/// Estimates one event's contribution to the transcript byte budget.
+fn estimate_record_bytes(rec: &EventRecord) -> usize {
+    rec.payload.as_bytes().len().saturating_add(96)
+}
+
+type CollectedTranscript = (
+    Vec<ContextSegment>,
+    BTreeMap<EventId, Audience>,
+    Vec<String>,
+);
 
 #[allow(clippy::too_many_arguments)]
-fn collect_place_tail_with_kinds<S: Store>(
-    core: &Core<S>,
+fn collect_transcript<S: Store>(
+    core: &mut Core<S>,
     place: &PlaceId,
-    kinds: &[EventKind],
     scope: &VisibleScope,
     exclude_ids: &BTreeSet<EventId>,
-    trigger_thread: Option<EventId>,
-    limit: usize,
+    extra_items: &[EventId],
+    soul_id: &ActorId,
     now: Time,
-) -> Result<Vec<EventRecord>, CoreError> {
-    if limit == 0 {
-        return Ok(Vec::new());
-    }
-    const MAX_TAIL_PAGES: usize = 3;
-    let fetch_limit = (limit * 2).max(32);
-    let mut before: Option<LogSeq> = None;
-    let mut kept: BTreeMap<LogSeq, EventRecord> = BTreeMap::new();
-    let mut tail_count = 0usize;
-    let mut same_thread_count = 0usize;
-    let mut pages = 0usize;
+) -> Result<CollectedTranscript, CoreError> {
+    let budget_bytes = crate::context::transcript_budget_bytes(
+        core.model_context_window(),
+        core.config().max_context_bytes,
+    );
 
-    while pages < MAX_TAIL_PAGES {
-        pages += 1;
+    // 1. Pick the latest visible, non-erased compacted summary or cut marker for this place.
+    //    A marker is visible only if every reader in `scope` may read both the marker itself
+    //    and all source events it was derived from (no pre-link leak).
+    let mut best_summary: Option<(LogSeq, bool, Vec<EventId>, EventRecord)> = None;
+    let summary_candidates: Vec<_> = core
+        .state()
+        .compacted_summaries
+        .values()
+        .filter(|e| !e.erased && &e.place == place)
+        .cloned()
+        .collect();
+    for entry in summary_candidates {
+        let pre_link_source = entry
+            .source_event_ids
+            .iter()
+            .any(|src| scope.predates_link(*src, None));
+        if pre_link_source {
+            continue;
+        }
+        if !scope.allows_in(
+            Some(&entry.place),
+            &entry.audience,
+            Some(entry.event_id),
+            now,
+        ) {
+            continue;
+        }
+        let Some(rec) = core.store().get(entry.event_id)? else {
+            continue;
+        };
+        if !is_visible_live(core, &rec, scope, now) {
+            continue;
+        }
+        let replace = best_summary
+            .as_ref()
+            .is_none_or(|(prev_through, _, _, _)| entry.through_seq > *prev_through);
+        if replace {
+            best_summary = Some((
+                entry.through_seq,
+                entry.truncated,
+                entry.kept_event_ids,
+                rec,
+            ));
+        }
+    }
+    let summary_through = best_summary.as_ref().map(|(seq, _, _, _)| *seq);
+    let summary_truncated = best_summary.as_ref().is_some_and(|(_, t, _, _)| *t);
+
+    // 2. Read ALL conversation events strictly after `summary_through` in chunks backwards
+    //    using the `(place, seq)` index, stopping as soon as we reach `summary_through`.
+    const KINDS: [EventKind; 3] = [EventKind::Percept, EventKind::Action, EventKind::Receipt];
+    let mut records: BTreeMap<LogSeq, EventRecord> = BTreeMap::new();
+    let mut seen_ids: BTreeSet<EventId> = BTreeSet::new();
+    let mut before: Option<LogSeq> = None;
+    let mut running_bytes: usize = 0;
+    let mut seen_turn_start = false;
+    loop {
         let batch = core
             .store()
-            .read_place_tail(place, kinds, before, fetch_limit)?;
+            .read_place_tail(place, &KINDS, before, TRANSCRIPT_READ_CHUNK)?;
         if batch.is_empty() {
             break;
         }
-        let exhausted = batch.len() < fetch_limit;
-        let oldest = batch[0].seq;
-        for rec in batch.into_iter().rev() {
+        let batch_len = batch.len();
+        let Some(batch_min_seq) = batch.iter().map(|r| r.seq).min() else {
+            break;
+        };
+        let mut hit_summary_floor = false;
+        let mut hit_budget_ceiling = false;
+        for rec in batch {
+            seen_ids.insert(rec.id);
+            if summary_through.is_some_and(|t| rec.seq <= t) {
+                hit_summary_floor = true;
+                continue;
+            }
+            if exclude_ids.contains(&rec.id) {
+                continue;
+            }
+            if matches!(rec.kind, EventKind::Percept | EventKind::Action) && rec.payload.is_empty()
+            {
+                continue;
+            }
             if !is_visible_live(core, &rec, scope, now) {
                 continue;
             }
-            let counts_for_tail = !exclude_ids.contains(&rec.id)
-                && matches!(rec.kind, EventKind::Percept | EventKind::Action)
-                && !rec.payload.is_empty();
-            if counts_for_tail {
-                tail_count += 1;
-                if trigger_thread.is_some()
-                    && core.state().episode_book.thread_for_event(rec.id) == trigger_thread
-                {
-                    same_thread_count += 1;
-                }
-            }
-            kept.insert(rec.seq, rec);
-        }
-        let enough = tail_count >= limit;
-        if exhausted || enough || before == Some(oldest) {
-            break;
-        }
-        before = Some(oldest);
-    }
-
-    if let Some(tid) = trigger_thread
-        && same_thread_count < limit
-        && let Some(ep) = core.state().episode_book.episodes.get(&tid)
-    {
-        let kept_ids: BTreeSet<EventId> = kept.values().map(|r| r.id).collect();
-        for &eid in ep.event_ids.iter().rev().take(limit) {
-            if exclude_ids.contains(&eid) || kept_ids.contains(&eid) {
+            if transcript_event_label(core.state(), &rec).is_none() {
                 continue;
             }
-            if let Some(rec) = core.store().get(eid)?
-                && &rec.place == place
-                && matches!(rec.kind, EventKind::Percept | EventKind::Action)
-                && !rec.payload.is_empty()
-                && !kept.contains_key(&rec.seq)
-                && is_visible_live(core, &rec, scope, now)
-            {
-                kept.insert(rec.seq, rec);
+            if rec.kind == EventKind::Percept {
+                seen_turn_start = true;
+            }
+            running_bytes = running_bytes.saturating_add(estimate_record_bytes(&rec));
+            records.insert(rec.seq, rec);
+            // Stop scanning backwards once we have exceeded the transcript byte budget and
+            // seen at least one turn start so the read count never scales with total log length.
+            if best_summary.is_none() && seen_turn_start && running_bytes > budget_bytes {
+                hit_budget_ceiling = true;
+            }
+        }
+        if hit_summary_floor
+            || hit_budget_ceiling
+            || batch_len < TRANSCRIPT_READ_CHUNK
+            || batch_min_seq == LogSeq::ZERO
+        {
+            break;
+        }
+        before = Some(batch_min_seq);
+    }
+
+    // 3. Ensure the current turn's own events (receipts/root) are present.
+    for &eid in extra_items {
+        if exclude_ids.contains(&eid) || seen_ids.contains(&eid) {
+            continue;
+        }
+        let Some(rec) = core.store().get(eid)? else {
+            continue;
+        };
+        if !matches!(
+            rec.kind,
+            EventKind::Percept | EventKind::Action | EventKind::Receipt
+        ) {
+            continue;
+        }
+        if summary_through.is_some_and(|t| rec.seq <= t) {
+            continue;
+        }
+        if !is_visible_live(core, &rec, scope, now) {
+            continue;
+        }
+        if transcript_event_label(core.state(), &rec).is_none() {
+            continue;
+        }
+        records.insert(rec.seq, rec);
+    }
+
+    let mut notes: Vec<String> = Vec::new();
+    let mut ordered: Vec<EventRecord> = records.into_values().collect();
+    let mut total_bytes: usize = ordered.iter().map(estimate_record_bytes).sum();
+    if let Some((_, false, _, ref sum_rec)) = best_summary {
+        total_bytes = total_bytes.saturating_add(estimate_record_bytes(sum_rec));
+    }
+    if summary_truncated {
+        notes.push(crate::context::NOTE_TRANSCRIPT_TRUNCATED.to_owned());
+    }
+
+    // Load any events explicitly kept visible despite lying at or before `summary_through`
+    // (for example, the running turn's request during in-turn compaction).
+    let mut kept_records: Vec<EventRecord> = Vec::new();
+    if let Some((through, _, ref kept_ids, _)) = best_summary {
+        let mut by_seq: BTreeMap<LogSeq, EventRecord> = BTreeMap::new();
+        for &eid in kept_ids {
+            if exclude_ids.contains(&eid) {
+                continue;
+            }
+            let Some(rec) = core.store().get(eid)? else {
+                continue;
+            };
+            if rec.seq > through {
+                continue;
+            }
+            if !is_visible_live(core, &rec, scope, now) {
+                continue;
+            }
+            if transcript_event_label(core.state(), &rec).is_none() {
+                continue;
+            }
+            by_seq.insert(rec.seq, rec);
+        }
+        kept_records = by_seq.into_values().collect();
+    }
+
+    // 4. When there is no summary and the transcript exceeds the byte budget, pick ONE safe
+    //    cut (never separating a tool call from its result and never dropping the running turn's
+    //    request) and persist a cut-only `context.compacted` marker.
+    if best_summary.is_none() && total_bytes > budget_bytes && ordered.len() > 1 {
+        let safe = safe_cut_positions(core.state(), &ordered);
+        let safe_turn_starts: Vec<usize> = ordered
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| (r.kind == EventKind::Percept && safe[i]).then_some(i))
+            .collect();
+        let last_safe_turn_start = safe_turn_starts.last().copied().unwrap_or(0);
+        if last_safe_turn_start > 0 {
+            let mut cut_idx = 0usize;
+            for &ts_idx in &safe_turn_starts {
+                if ts_idx == 0 {
+                    continue;
+                }
+                let remaining_bytes: usize =
+                    ordered[ts_idx..].iter().map(estimate_record_bytes).sum();
+                cut_idx = ts_idx;
+                if remaining_bytes <= budget_bytes || ts_idx == last_safe_turn_start {
+                    break;
+                }
+            }
+            if cut_idx > 0 {
+                let cut_ids: Vec<EventId> = ordered[..cut_idx].iter().map(|r| r.id).collect();
+                if let Ok(Some(_)) =
+                    core.record_context_compaction(place.clone(), cut_ids, Vec::new(), None, now)
+                {
+                    ordered.drain(..cut_idx);
+                    notes.push(crate::context::NOTE_TRANSCRIPT_TRUNCATED.to_owned());
+                }
+            }
+        } else if ordered.len() > 2 && ordered[0].kind == EventKind::Percept {
+            // Single long running turn: keep the request verbatim via `kept_event_ids` and cut
+            // older finished steps up to the earliest safe position (no open tool call).
+            let mut cut_idx = 0usize;
+            let req_bytes = estimate_record_bytes(&ordered[0]);
+            for i in 2..ordered.len() {
+                if !safe[i] {
+                    continue;
+                }
+                let remaining_bytes = req_bytes
+                    + ordered[i..]
+                        .iter()
+                        .map(estimate_record_bytes)
+                        .sum::<usize>();
+                cut_idx = i;
+                if remaining_bytes <= budget_bytes {
+                    break;
+                }
+            }
+            if cut_idx > 1 {
+                let req_rec = ordered[0].clone();
+                let cut_ids: Vec<EventId> = ordered[1..cut_idx].iter().map(|r| r.id).collect();
+                if let Ok(Some(_)) = core.record_context_compaction(
+                    place.clone(),
+                    cut_ids,
+                    vec![req_rec.id],
+                    None,
+                    now,
+                ) {
+                    ordered.drain(..cut_idx);
+                    kept_records.push(req_rec);
+                    notes.push(crate::context::NOTE_TRANSCRIPT_TRUNCATED.to_owned());
+                }
             }
         }
     }
 
-    Ok(kept.into_values().collect())
+    let mut audiences: BTreeMap<EventId, Audience> = BTreeMap::new();
+    let mut transcript: Vec<ContextSegment> = Vec::with_capacity(
+        ordered.len()
+            + kept_records.len()
+            + usize::from(best_summary.is_some() && !summary_truncated),
+    );
+    if let Some((_, false, _, sum_rec)) = best_summary {
+        audiences.insert(sum_rec.id, sum_rec.audience.clone());
+        transcript.push(segment_from_event(
+            ContextSlotKind::Transcript,
+            &sum_rec,
+            soul_id,
+            Some(MemoryBasis::Inferred),
+            false,
+            "transcript_summary",
+        ));
+    }
+    for rec in kept_records.into_iter().chain(ordered) {
+        let Some((label, basis)) = transcript_event_label(core.state(), &rec) else {
+            continue;
+        };
+        audiences.insert(rec.id, rec.audience.clone());
+        transcript.push(segment_from_event(
+            ContextSlotKind::Transcript,
+            &rec,
+            soul_id,
+            basis,
+            false,
+            label,
+        ));
+    }
+    Ok((transcript, audiences, notes))
 }
 
-/// Rebuilds `plan.sections.place_tail` using bounded `read_place_tail` queries, reapplies
-/// the context budget, and returns the audiences of all events remaining in `plan`.
-pub fn refresh_place_tail<S: Store>(
-    core: &Core<S>,
+/// Rebuilds `plan.sections.transcript` from events after the latest visible compaction marker,
+/// records a cut-only marker when over budget without a summary, reapplies the context budget,
+/// and returns the audiences of all events remaining in `plan`.
+pub fn refresh_transcript<S: Store>(
+    core: &mut Core<S>,
     plan: &mut ContextPlan,
     now: Time,
 ) -> Result<Vec<(EventId, Audience)>, CoreError> {
@@ -1937,60 +2041,23 @@ pub fn refresh_place_tail<S: Store>(
         .recalled
         .retain(|s| s.event_id.is_none_or(|id| !trigger_ids.contains(&id)));
 
-    let mut exclude_ids: BTreeSet<EventId> = plan
+    let (transcript, known_audiences, notes) =
+        collect_transcript(core, &place, &scope, &trigger_ids, &[], &soul_id, now)?;
+    plan.sections.transcript = transcript;
+    for note in notes {
+        if !plan.sections.notes.contains(&note) {
+            plan.sections.notes.push(note);
+        }
+    }
+    let transcript_ids: BTreeSet<EventId> = plan
         .sections
-        .recalled
+        .transcript
         .iter()
         .filter_map(|s| s.event_id)
         .collect();
-    exclude_ids.extend(trigger_ids.iter().copied());
-
-    let trigger_caused_by = core
-        .store()
-        .get(trigger_id)?
-        .map_or_else(Vec::new, |t| t.caused_by);
-    let trigger_thread = trigger_thread_for(core, trigger_id, &trigger_caused_by);
-    let candidates = collect_place_tail_candidates(
-        core,
-        &place,
-        &scope,
-        &exclude_ids,
-        trigger_thread,
-        PLACE_TAIL_LIMIT,
-        now,
-    )?;
-    let refs: Vec<&EventRecord> = candidates.iter().collect();
-    let selected = select_thread_aware_place_tail(
-        &refs,
-        trigger_thread,
-        &core.state().episode_book,
-        PLACE_TAIL_LIMIT,
-    );
-    let mut audiences_by_id: BTreeMap<EventId, Audience> = BTreeMap::new();
-    for rec in &candidates {
-        audiences_by_id.insert(rec.id, rec.audience.clone());
-    }
-
-    plan.sections.place_tail = selected
-        .into_iter()
-        .map(|rec| {
-            let basis = core.state().memory_entries.get(&rec.id).map(|m| m.basis);
-            let is_same_thread = trigger_thread.is_some()
-                && core.state().episode_book.thread_for_event(rec.id) == trigger_thread;
-            segment_from_event(
-                ContextSlotKind::PlaceTail,
-                rec,
-                &soul_id,
-                basis,
-                false,
-                if is_same_thread {
-                    "place_tail_thread"
-                } else {
-                    "place_tail"
-                },
-            )
-        })
-        .collect();
+    plan.sections
+        .recalled
+        .retain(|s| s.event_id.is_none_or(|id| !transcript_ids.contains(&id)));
     plan.sections.now_ms = now;
     plan.dropped_items = enforce_context_budget(&mut plan.sections);
 
@@ -1999,8 +2066,7 @@ pub fn refresh_place_tail<S: Store>(
         .sections
         .recalled
         .iter()
-        .chain(plan.sections.working_set.iter())
-        .chain(plan.sections.place_tail.iter())
+        .chain(plan.sections.transcript.iter())
         .chain(plan.sections.coalesced_triggers.iter())
         .chain(plan.sections.trigger.iter())
     {
@@ -2010,7 +2076,7 @@ pub fn refresh_place_tail<S: Store>(
     }
     let mut item_audiences = Vec::with_capacity(item_ids.len());
     for id in item_ids {
-        if let Some(aud) = audiences_by_id.get(&id) {
+        if let Some(aud) = known_audiences.get(&id) {
             item_audiences.push((id, aud.clone()));
         } else if let Some(rec) = core.store().get(id)? {
             item_audiences.push((id, rec.audience));
@@ -2019,144 +2085,8 @@ pub fn refresh_place_tail<S: Store>(
     Ok(item_audiences)
 }
 
-/// Prioritizes `[PLACE_TAIL]` records sharing `trigger_thread` ahead of interleaved off-thread
-/// chatter while preserving chronological order within the selected `<= limit` slice.
-fn select_thread_aware_place_tail<'a>(
-    candidates: &[&'a EventRecord],
-    trigger_thread: Option<EventId>,
-    episode_book: &EpisodeBook,
-    limit: usize,
-) -> Vec<&'a EventRecord> {
-    if limit == 0 || candidates.is_empty() {
-        return Vec::new();
-    }
-    let Some(tid) = trigger_thread else {
-        let start = candidates.len().saturating_sub(limit);
-        return candidates[start..].to_vec();
-    };
-    if candidates.len() <= limit {
-        return candidates.to_vec();
-    }
-
-    let mut same_thread: Vec<&'a EventRecord> = Vec::new();
-    let mut off_thread: Vec<&'a EventRecord> = Vec::new();
-    for &rec in candidates {
-        if episode_book.thread_for_event(rec.id) == Some(tid) {
-            same_thread.push(rec);
-        } else {
-            off_thread.push(rec);
-        }
-    }
-
-    let same_start = same_thread.len().saturating_sub(limit);
-    let mut selected: Vec<&'a EventRecord> = same_thread[same_start..].to_vec();
-    let remaining = limit.saturating_sub(selected.len());
-    if remaining > 0 {
-        let off_start = off_thread.len().saturating_sub(remaining);
-        selected.extend_from_slice(&off_thread[off_start..]);
-    }
-    selected.sort_by_key(|r| (r.timestamp_ms, r.seq, r.id));
-    selected
-}
-
 /// The act payload as trimmed UTF-8 text, or `None` when it is not UTF-8 or blank.
 fn trimmed_payload(payload: &[u8]) -> Option<&str> {
     let trimmed = std::str::from_utf8(payload).ok()?.trim();
     (!trimmed.is_empty()).then_some(trimmed)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::CoreConfig;
-    use crate::consolidation::EpisodeAdmitParams;
-    use monoharness_protocol::EmbeddingTag;
-
-    fn dummy_rec(id: u64, ts_ms: u64, actor: &str) -> EventRecord {
-        let mut r = EventRecord::new_root(
-            EventKind::Percept,
-            Time::from_millis(ts_ms),
-            ActorId::new(actor),
-            PlaceId::new("room:group"),
-            Audience::new([
-                ActorId::new("alice"),
-                ActorId::new("bob"),
-                ActorId::new("soul"),
-            ]),
-            OriginActor::new(ActorId::new(actor)),
-            Taint::Trusted,
-            NumericFeatures::default(),
-            OpaquePayload::from_bytes(b"hello".as_slice()),
-            Vec::new(),
-            None,
-        );
-        r.id = EventId::new(id);
-        r.seq = LogSeq::new(id);
-        r
-    }
-
-    #[test]
-    fn thread_aware_place_tail_prioritizes_trigger_thread_siblings_in_chronological_order() {
-        let cfg = CoreConfig::default();
-        let mut book = EpisodeBook::new();
-        let place = PlaceId::new("room:group");
-        let aud = Audience::new([
-            ActorId::new("alice"),
-            ActorId::new("bob"),
-            ActorId::new("carol"),
-            ActorId::new("soul"),
-        ]);
-        let tag = EmbeddingTag {
-            embed_model_ver: "egemma2-256".to_owned(),
-            dim_d: 4,
-            prompt_regime_id: "t_d".to_owned(),
-        };
-        let emb_a = TaggedEmbedding {
-            tag: tag.clone(),
-            values: vec![1.0, 0.0, 0.0, 0.0],
-        };
-        let emb_b = TaggedEmbedding {
-            tag,
-            values: vec![0.0, 1.0, 0.0, 0.0],
-        };
-
-        // 2 early Thread A messages (ids 1, 2), followed by 5 interleaved Thread B messages (ids 3..=7).
-        let mut records = Vec::new();
-        for (id, ts, actor, emb) in [
-            (1u64, 1_000u64, "alice", &emb_a),
-            (2, 2_000, "alice", &emb_a),
-            (3, 3_000, "bob", &emb_b),
-            (4, 4_000, "bob", &emb_b),
-            (5, 5_000, "bob", &emb_b),
-            (6, 6_000, "bob", &emb_b),
-            (7, 7_000, "bob", &emb_b),
-        ] {
-            book.admit_event_with_thread(
-                EpisodeAdmitParams {
-                    event_id: EventId::new(id),
-                    place: &place,
-                    timestamp_ms: Time::from_millis(ts),
-                    participants: BTreeSet::from([ActorId::new(actor)]),
-                    taint: Taint::Trusted,
-                    embeddings: std::slice::from_ref(emb),
-                    missed_expectation: false,
-                },
-                Some(&aud),
-                None,
-                &cfg,
-            );
-            records.push(dummy_rec(id, ts, actor));
-        }
-
-        let trigger_thread = book.thread_for_event(EventId::new(1));
-        assert_eq!(trigger_thread, Some(EventId::new(1)));
-        let refs: Vec<&EventRecord> = records.iter().collect();
-
-        // With limit = 3, naive tail would take [5, 6, 7] (losing Thread A completely!).
-        // Thread-aware tail keeps both Thread A siblings [1, 2] plus most recent off-thread [7],
-        // in strictly chronological order [1, 2, 7].
-        let selected = select_thread_aware_place_tail(&refs, trigger_thread, &book, 3);
-        let ids: Vec<u64> = selected.iter().map(|r| r.id.as_u64()).collect();
-        assert_eq!(ids, vec![1, 2, 7]);
-    }
 }

@@ -174,6 +174,10 @@ fn neutralize_control_tags(input: &str) -> String {
         "WORKING_SET",
         "RECALLED",
         "PLACE_TAIL",
+        "TRANSCRIPT_SUMMARY",
+        "TOOL_CALL",
+        "TOOL_RESULT",
+        "NOTES",
         "CAPABILITY_DISCIPLINE",
         "RUNTIME",
         "TEMPORAL",
@@ -338,6 +342,16 @@ pub struct RuntimeRenderSnapshot {
     pub available_catalog_plugins: Vec<String>,
 }
 
+/// Local metadata extracted for transcript rendering and compaction lineage.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EventTranscriptMeta {
+    pub action_id: Option<String>,
+    pub capability_id: Option<String>,
+    pub outcome: Option<String>,
+    pub reason_code: Option<String>,
+    pub prior_source_ids: Vec<EventId>,
+}
+
 /// Optional gateway-supplied enrichments for rendering a [`ContextPlan`].
 ///
 /// All fields default to empty/`None`; calling [`render_context_plan`] without extras still
@@ -346,6 +360,8 @@ pub struct RuntimeRenderSnapshot {
 pub struct RenderExtras {
     /// Decoded UTF-8 payloads for `VisibleScope`-authorized `EventId`s in `plan`.
     pub event_payloads: BTreeMap<EventId, String>,
+    /// Optional structured metadata for `Action`/`Receipt`/`Verdict` events in `plan`.
+    pub event_meta: BTreeMap<EventId, EventTranscriptMeta>,
     /// Optional explicit credence `[0.0, 1.0]` for recalled items.
     pub item_credences: BTreeMap<EventId, f64>,
     /// Optional `Held`/`Refused` receipts carrying canonical Valve/Core `reason_code` tags.
@@ -378,10 +394,9 @@ impl RenderExtras {
         let mut ids = BTreeSet::new();
         for seg in plan
             .sections
-            .working_set
+            .transcript
             .iter()
             .chain(plan.sections.recalled.iter())
-            .chain(plan.sections.place_tail.iter())
             .chain(plan.sections.coalesced_triggers.iter())
             .chain(plan.sections.trigger.iter())
             .chain(
@@ -399,15 +414,91 @@ impl RenderExtras {
         }
         for eid in ids {
             if let Some(rec) = store.get(eid)? {
+                match &rec.detail {
+                    Some(monoharness_core::event::EventDetail::Action {
+                        action_id,
+                        capability_id,
+                        ..
+                    }) => {
+                        self.event_meta.insert(
+                            eid,
+                            EventTranscriptMeta {
+                                action_id: Some(action_id.as_str().to_owned()),
+                                capability_id: Some(capability_id.as_str().to_owned()),
+                                ..EventTranscriptMeta::default()
+                            },
+                        );
+                    }
+                    Some(monoharness_core::event::EventDetail::Receipt {
+                        action_id,
+                        capability_id,
+                        outcome,
+                        reason_code,
+                        detail,
+                        ..
+                    }) => {
+                        self.event_meta.insert(
+                            eid,
+                            EventTranscriptMeta {
+                                action_id: Some(action_id.as_str().to_owned()),
+                                capability_id: Some(capability_id.as_str().to_owned()),
+                                outcome: Some(format!("{outcome:?}").to_ascii_lowercase()),
+                                reason_code: reason_code.clone(),
+                                ..EventTranscriptMeta::default()
+                            },
+                        );
+                        if rec.payload.is_empty()
+                            && let Some(d) = detail.as_deref().filter(|s| !s.is_empty())
+                        {
+                            self.event_payloads.insert(eid, d.to_owned());
+                        }
+                    }
+                    Some(monoharness_core::event::EventDetail::Verdict { label, .. })
+                        if label == monoharness_core::context::CONTEXT_COMPACTED_LABEL =>
+                    {
+                        if let Ok(v) =
+                            serde_json::from_slice::<serde_json::Value>(rec.payload.as_bytes())
+                        {
+                            let prior_source_ids = v
+                                .get("source_event_ids")
+                                .and_then(serde_json::Value::as_array)
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(serde_json::Value::as_u64)
+                                        .map(EventId::new)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            self.event_meta.insert(
+                                eid,
+                                EventTranscriptMeta {
+                                    prior_source_ids,
+                                    ..EventTranscriptMeta::default()
+                                },
+                            );
+                        }
+                    }
+                    _ => {}
+                }
                 if !rec.payload.is_empty() {
                     let raw = String::from_utf8_lossy(rec.payload.as_bytes());
                     let text = if matches!(rec.kind, monoharness_core::EventKind::Percept) {
                         unwrap_chat_text_envelope(&raw).unwrap_or_else(|| raw.into_owned())
+                    } else if matches!(
+                        &rec.detail,
+                        Some(monoharness_core::event::EventDetail::Verdict { label, .. })
+                            if label == monoharness_core::context::CONTEXT_COMPACTED_LABEL
+                    ) {
+                        serde_json::from_str::<serde_json::Value>(&raw)
+                            .ok()
+                            .and_then(|v| v["summary"].as_str().map(ToOwned::to_owned))
+                            .unwrap_or_else(|| raw.into_owned())
                     } else {
                         raw.into_owned()
                     };
                     self.event_payloads.insert(eid, text);
-                } else if let Some(detail) = &rec.detail
+                } else if !self.event_payloads.contains_key(&eid)
+                    && let Some(detail) = &rec.detail
                     && let Ok(text) = serde_json::to_string(detail)
                 {
                     self.event_payloads.insert(eid, text);
@@ -481,14 +572,25 @@ pub fn apply_selected_tools(sections: &mut ContextSections, selected: &SelectedT
     sections.excluded_stale_procedures = selected.excluded_stale_procedures;
 }
 
+/// One rendered append-only transcript message with its natural provider role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedTranscriptMessage {
+    pub role: MessageRole,
+    pub content: String,
+    /// Local compaction metadata (event ids and turn-start marker); never sent on the wire.
+    pub meta: Option<crate::model::TranscriptMessageMeta>,
+}
+
 /// Deterministic rendered prompt output built from a [`ContextPlan`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedContext {
-    /// Cacheable prefix (`[ANCHOR]`, `[STATIC_CORE_CAPABILITIES]`, optional `[SELF_GUIDE]`).
+    /// Cacheable prefix (`[ANCHOR]`, `[STATIC_CORE_CAPABILITIES]` / `[ON_DEMAND_CAPABILITIES]`, optional `[SELF_GUIDE]`).
     pub static_prefix: String,
-    /// Volatile per-wake sections (`[DYNAMIC_CAPABILITIES]` .. `[TRIGGER]`).
+    /// Append-only conversation transcript messages (natural roles, oldest first).
+    pub transcript: Vec<RenderedTranscriptMessage>,
+    /// Volatile per-wake "now" block, always sent as the final message.
     pub dynamic_context: String,
-    /// Complete rendered prompt in exact [`ContextPlan`] slot order.
+    /// Complete rendered prompt in exact three-part order (stable, transcript, now).
     pub full_prompt: String,
     /// Rendered `[SELF_GUIDE]` block when `self_mechanics_guide` is enabled.
     pub self_guide: Option<String>,
@@ -525,14 +627,21 @@ impl RenderedContext {
         } else {
             ModelMessage::with_attachments(MessageRole::User, &self.dynamic_context, attachments)
         };
+        let mut messages = Vec::with_capacity(2 + self.transcript.len());
+        messages.push(ModelMessage::text(MessageRole::System, &self.static_prefix));
+        for msg in &self.transcript {
+            let mm = match &msg.meta {
+                Some(meta) => ModelMessage::with_meta(msg.role, &msg.content, meta.clone()),
+                None => ModelMessage::text(msg.role, &msg.content),
+            };
+            messages.push(mm);
+        }
+        messages.push(user_msg);
         ModelRequest {
             request_id,
             purpose,
             model: model.into(),
-            messages: vec![
-                ModelMessage::text(MessageRole::System, &self.static_prefix),
-                user_msg,
-            ],
+            messages,
             response_schema,
             parse_options: ParseOptions::default(),
             timeout_ms: 120_000,
@@ -624,7 +733,13 @@ pub fn render_context_plan_for_purpose(
         (None, 0)
     };
 
-    // --- 2. Dynamic disclosure, cards, commitments, working set, recall, place tail, temporal, trigger ---
+    // --- 2. Append-only conversation transcript (natural roles, oldest first) ---
+    let transcript = render_transcript_messages(sections, extras);
+    if !transcript.is_empty() {
+        slots_in_order.push(ContextSlotKind::Transcript);
+    }
+
+    // --- 3. Volatile "now" block (ALWAYS last; never persisted into the transcript) ---
     let mut dynamic_context = String::with_capacity(2048);
 
     // Dynamic Capabilities
@@ -638,14 +753,18 @@ pub fn render_context_plan_for_purpose(
         && let Some(discipline) =
             render_capability_discipline(&sections.static_core_caps, &sections.dynamic_caps)
     {
-        dynamic_context.push('\n');
+        if !dynamic_context.is_empty() {
+            dynamic_context.push('\n');
+        }
         dynamic_context.push_str(&discipline);
     }
 
     // Procedures (with defensive schema-hash validation)
     slots_in_order.push(ContextSlotKind::Procedures);
     let (proc_text, extra_stale) = render_procedures(sections, extras);
-    dynamic_context.push('\n');
+    if !dynamic_context.is_empty() {
+        dynamic_context.push('\n');
+    }
     dynamic_context.push_str(&proc_text);
 
     // Retrieved SIM skill lessons (proven fixes and negative carry-over warnings)
@@ -669,23 +788,14 @@ pub fn render_context_plan_for_purpose(
     dynamic_context.push('\n');
     dynamic_context.push_str(&render_commitments(&sections.commitments));
 
-    // Structured Working Memory (pinned ahead of rolling history, immune to tail eviction)
+    // Structured Working Memory (pinned ahead of the rolling trigger, immune to tail eviction)
     if let Some(wm) = sections.working_memory.as_ref().filter(|w| !w.is_empty()) {
         slots_in_order.push(ContextSlotKind::WorkingMemory);
         dynamic_context.push('\n');
         dynamic_context.push_str(&render_working_memory(wm, extras));
     }
 
-    // Working set + just-in-time working-set cues
-    slots_in_order.push(ContextSlotKind::WorkingSet);
-    let (ws_text, working_set_cues) = render_working_set(sections, extras);
-    dynamic_context.push('\n');
-    dynamic_context.push_str(&ws_text);
-
-    // Place tail
-    slots_in_order.push(ContextSlotKind::PlaceTail);
-    dynamic_context.push('\n');
-    dynamic_context.push_str(&render_place_tail(sections, extras));
+    let working_set_cues = collect_receipt_cues(sections, extras);
 
     // Task of a classify / consolidate call (absent on reasoning wakes)
     if let Some(task) = &sections.task {
@@ -705,14 +815,11 @@ pub fn render_context_plan_for_purpose(
     dynamic_context.push('\n');
     dynamic_context.push_str(&render_temporal(sections, extras));
 
-    if sections.turn_restarted {
-        let _ = write!(
-            dynamic_context,
-            "\nrestart: the process restarted during this turn. An action reported as `{}` may or \
-             may not have happened, and background jobs may have stopped: check with a read \
-             before you repeat anything.",
-            monoharness_core::OUTCOME_LOST_IN_RESTART
-        );
+    // Single slot in "now" for short runtime notes (restart notice, truncation notice,
+    // receipt cues, and future progress notes). Omitted entirely when empty.
+    if let Some(notes_block) = render_runtime_notes(sections, &working_set_cues) {
+        dynamic_context.push('\n');
+        dynamic_context.push_str(&notes_block);
     }
 
     // Triggering event
@@ -720,16 +827,31 @@ pub fn render_context_plan_for_purpose(
     dynamic_context.push('\n');
     dynamic_context.push_str(&render_trigger(sections, extras));
 
-    // Recalled items appended at the END of working context so the stable prefix
-    // and conversation tail prefix stay intact for prompt caching.
+    // Recalled items not already present in the transcript.
     slots_in_order.push(ContextSlotKind::Recalled);
     dynamic_context.push('\n');
     dynamic_context.push_str(&render_recalled(sections, extras));
 
-    let full_prompt = format!("{static_prefix}\n{dynamic_context}");
+    let mut full_prompt = String::with_capacity(
+        static_prefix.len()
+            + dynamic_context.len()
+            + transcript
+                .iter()
+                .map(|m| m.content.len() + 1)
+                .sum::<usize>()
+            + 2,
+    );
+    full_prompt.push_str(&static_prefix);
+    for msg in &transcript {
+        full_prompt.push('\n');
+        full_prompt.push_str(&msg.content);
+    }
+    full_prompt.push('\n');
+    full_prompt.push_str(&dynamic_context);
 
     RenderedContext {
         static_prefix,
+        transcript,
         dynamic_context,
         full_prompt,
         self_guide,
@@ -1285,10 +1407,7 @@ fn render_working_memory(wm: &WorkingMemoryState, extras: &RenderExtras) -> Stri
     out
 }
 
-fn render_working_set(sections: &ContextSections, extras: &RenderExtras) -> (String, Vec<String>) {
-    let mut out = String::new();
-    out.push_str("[WORKING_SET]\n");
-
+fn collect_receipt_cues(sections: &ContextSections, extras: &RenderExtras) -> Vec<String> {
     let mut cues: Vec<String> = Vec::new();
     let mut seen_raw_cues: BTreeSet<String> = BTreeSet::new();
     let plan_cues = sections.working_set_cues.iter().chain(
@@ -1324,30 +1443,174 @@ fn render_working_set(sections: &ContextSections, extras: &RenderExtras) -> (Str
             }
         }
     }
+    cues
+}
 
-    for cue in &cues {
-        out.push_str(cue);
-        out.push('\n');
+fn render_runtime_notes(sections: &ContextSections, cues: &[String]) -> Option<String> {
+    let mut notes: Vec<String> = Vec::new();
+    if sections.turn_restarted {
+        notes.push(format!(
+            "restart: the process restarted during this turn. An action reported as `{}` may or \
+             may not have happened, and background jobs may have stopped: check with a read \
+             before you repeat anything.",
+            monoharness_core::OUTCOME_LOST_IN_RESTART
+        ));
     }
-
-    if sections.working_set.is_empty() && cues.is_empty() {
-        out.push_str("- none\n");
-    } else {
-        for seg in &sections.working_set {
-            out.push_str(&render_segment(seg, extras, None));
-            out.push('\n');
+    for note in &sections.notes {
+        let clean = sanitize_single_line(note);
+        if !clean.is_empty() && !notes.contains(&clean) {
+            notes.push(clean);
         }
     }
+    for cue in cues {
+        notes.push(cue.clone());
+    }
+    if notes.is_empty() {
+        return None;
+    }
+    let mut out = String::from("[NOTES]\n");
+    for note in notes {
+        out.push_str(&note);
+        out.push('\n');
+    }
+    out.push_str("[/NOTES]");
+    Some(out)
+}
 
-    out.push_str("[/WORKING_SET]");
-    (out, cues)
+/// Formats a compacted transcript summary block with `UntrustedQuoted` spotlighting so the
+/// rendered summary matches byte-for-byte between immediate compaction retries and replay.
+#[must_use]
+pub fn render_transcript_summary_block(raw: &str) -> String {
+    let escaped = escape_spotlight_payload(TrustSegmentKind::UntrustedQuoted, raw);
+    let mut block = String::from("[TRANSCRIPT_SUMMARY]\n");
+    block.push_str(&escaped);
+    if !escaped.ends_with('\n') {
+        block.push('\n');
+    }
+    block.push_str("[/TRANSCRIPT_SUMMARY]");
+    block
+}
+
+fn render_transcript_messages(
+    sections: &ContextSections,
+    extras: &RenderExtras,
+) -> Vec<RenderedTranscriptMessage> {
+    let mut out = Vec::with_capacity(sections.transcript.len());
+    for seg in &sections.transcript {
+        let eid_meta = seg.event_id.and_then(|eid| extras.event_meta.get(&eid));
+        let event_ids = seg.event_id.into_iter().collect();
+        let prior_source_ids = eid_meta
+            .map(|m| m.prior_source_ids.clone())
+            .unwrap_or_default();
+        let is_turn_start = seg.label == "transcript_user";
+        let is_tool_call = seg.label == "transcript_tool_call";
+        let is_tool_result = seg.label == "transcript_tool_result";
+        let call_ref = if is_tool_call || is_tool_result {
+            eid_meta.and_then(|m| m.action_id.clone())
+        } else {
+            None
+        };
+        let meta = Some(crate::model::TranscriptMessageMeta {
+            event_ids,
+            is_turn_start,
+            is_tool_call,
+            is_tool_result,
+            call_ref,
+            prior_source_ids,
+        });
+        let (role, content) = match seg.label.as_str() {
+            "transcript_summary" => {
+                let raw = seg
+                    .event_id
+                    .and_then(|eid| extras.event_payloads.get(&eid))
+                    .map_or("", String::as_str);
+                (MessageRole::User, render_transcript_summary_block(raw))
+            }
+            "transcript_assistant" => {
+                let raw = seg
+                    .event_id
+                    .and_then(|eid| extras.event_payloads.get(&eid))
+                    .cloned()
+                    .unwrap_or_else(|| seg.label.clone());
+                let plain = unwrap_chat_text_envelope(&raw).unwrap_or(raw);
+                let body = neutralize_control_tags(&plain);
+                (MessageRole::Assistant, body)
+            }
+            "transcript_tool_call" => {
+                let raw = seg
+                    .event_id
+                    .and_then(|eid| extras.event_payloads.get(&eid))
+                    .cloned()
+                    .unwrap_or_default();
+                let body = neutralize_control_tags(&raw);
+                let mut header = String::from("[TOOL_CALL");
+                if let Some(ref_id) = eid_meta.and_then(|m| m.action_id.as_deref()) {
+                    header.push_str(" ref=");
+                    header.push_str(&sanitize_single_line(ref_id));
+                }
+                if let Some(cap_id) = eid_meta.and_then(|m| m.capability_id.as_deref()) {
+                    header.push_str(" capability=");
+                    header.push_str(&sanitize_single_line(cap_id));
+                }
+                header.push_str("]\n");
+                header.push_str(&body);
+                if !body.ends_with('\n') {
+                    header.push('\n');
+                }
+                header.push_str("[/TOOL_CALL]");
+                (MessageRole::User, header)
+            }
+            "transcript_tool_result" => {
+                let raw = seg
+                    .event_id
+                    .and_then(|eid| extras.event_payloads.get(&eid))
+                    .cloned()
+                    .unwrap_or_default();
+                let escaped = escape_spotlight_payload(TrustSegmentKind::UntrustedQuoted, &raw);
+                let mut header = String::from("[TOOL_RESULT");
+                if let Some(ref_id) = eid_meta.and_then(|m| m.action_id.as_deref()) {
+                    header.push_str(" ref=");
+                    header.push_str(&sanitize_single_line(ref_id));
+                }
+                if let Some(cap_id) = eid_meta.and_then(|m| m.capability_id.as_deref()) {
+                    header.push_str(" capability=");
+                    header.push_str(&sanitize_single_line(cap_id));
+                }
+                if let Some(outcome) = eid_meta.and_then(|m| m.outcome.as_deref()) {
+                    header.push_str(" outcome=");
+                    header.push_str(&sanitize_single_line(outcome));
+                }
+                if let Some(code) = eid_meta.and_then(|m| m.reason_code.as_deref()) {
+                    header.push_str(" reason=");
+                    header.push_str(&sanitize_single_line(code));
+                }
+                if seg.taint == monoharness_protocol::Taint::Untrusted {
+                    header.push_str(" taint=untrusted");
+                }
+                header.push_str("]\n");
+                header.push_str(&escaped);
+                if !escaped.ends_with('\n') {
+                    header.push('\n');
+                }
+                header.push_str("[/TOOL_RESULT]");
+                (MessageRole::User, header)
+            }
+            _ => (MessageRole::User, render_segment(seg, extras, None)),
+        };
+        out.push(RenderedTranscriptMessage {
+            role,
+            content,
+            meta,
+        });
+    }
+    out
 }
 
 fn render_recalled(sections: &ContextSections, extras: &RenderExtras) -> String {
     let mut out = String::new();
     out.push_str("[RECALLED]\n");
-    let place_tail_ids: BTreeSet<EventId> = sections
-        .place_tail
+    let already_shown_ids: BTreeSet<EventId> = sections
+        .transcript
         .iter()
         .filter_map(|seg| seg.event_id)
         .collect();
@@ -1356,7 +1619,7 @@ fn render_recalled(sections: &ContextSections, extras: &RenderExtras) -> String 
         .iter()
         .filter(|seg| {
             seg.event_id
-                .is_none_or(|eid| !place_tail_ids.contains(&eid))
+                .is_none_or(|eid| !already_shown_ids.contains(&eid))
         })
         .collect();
     ordered.sort_by_key(|seg| {
@@ -1399,21 +1662,6 @@ fn resolve_recalled_credence(
         }
     }
     None
-}
-
-fn render_place_tail(sections: &ContextSections, extras: &RenderExtras) -> String {
-    let mut out = String::new();
-    out.push_str("[PLACE_TAIL]\n");
-    if sections.place_tail.is_empty() {
-        out.push_str("- none\n");
-    } else {
-        for seg in &sections.place_tail {
-            out.push_str(&render_segment(seg, extras, None));
-            out.push('\n');
-        }
-    }
-    out.push_str("[/PLACE_TAIL]");
-    out
 }
 
 /// Renders the `[TASK]` block of a classify / consolidate call from fixed templates.
@@ -2023,10 +2271,6 @@ pub fn render_segment(
         if let Some(c) = credence {
             let _ = write!(out, " credence={c:.3}");
         }
-    } else if seg.slot == monoharness_core::ContextSlotKind::PlaceTail
-        && seg.label == "place_tail_thread"
-    {
-        out.push_str(" thread=active");
     } else if seg.is_reference_only {
         out.push_str(" ref_only=true");
     }

@@ -1508,12 +1508,7 @@ impl Valve {
                 candidate_ids.insert(id);
             }
         }
-        for seg in &plan.sections.working_set {
-            if let Some(id) = seg.event_id {
-                candidate_ids.insert(id);
-            }
-        }
-        for seg in &plan.sections.place_tail {
+        for seg in &plan.sections.transcript {
             if let Some(id) = seg.event_id {
                 candidate_ids.insert(id);
             }
@@ -1694,23 +1689,11 @@ fn apply_context_strip(plan: &mut ContextPlan, removed_ids: &[EventId], reason: 
         }
         keep
     });
-    plan.sections.working_set.retain(|seg| {
+    plan.sections.transcript.retain(|seg| {
         let keep = seg.event_id.is_none_or(|id| !removed_set.contains(&id));
-        if !keep && existing_dropped.insert((ContextSlotKind::WorkingSet, seg.event_id)) {
+        if !keep && existing_dropped.insert((ContextSlotKind::Transcript, seg.event_id)) {
             plan.dropped_items.push(DroppedContextItem {
-                slot: ContextSlotKind::WorkingSet,
-                event_id: seg.event_id,
-                estimated_bytes: seg.estimated_bytes,
-                reason: reason.to_owned(),
-            });
-        }
-        keep
-    });
-    plan.sections.place_tail.retain(|seg| {
-        let keep = seg.event_id.is_none_or(|id| !removed_set.contains(&id));
-        if !keep && existing_dropped.insert((ContextSlotKind::PlaceTail, seg.event_id)) {
-            plan.dropped_items.push(DroppedContextItem {
-                slot: ContextSlotKind::PlaceTail,
+                slot: ContextSlotKind::Transcript,
                 event_id: seg.event_id,
                 estimated_bytes: seg.estimated_bytes,
                 reason: reason.to_owned(),

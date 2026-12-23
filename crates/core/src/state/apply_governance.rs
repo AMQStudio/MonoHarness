@@ -40,6 +40,7 @@ impl CoreState {
 
             let mut tainted_places = BTreeSet::new();
             for ev in target_event_ids {
+                self.erased_event_ids.insert(*ev);
                 if let Some(mem) = self.memory_entries.get(ev) {
                     tainted_places.insert(mem.place.clone());
                 }
@@ -129,6 +130,14 @@ impl CoreState {
                     .iter()
                     .any(|id| target_event_ids.contains(id))
                     && !target_actor_ids.iter().any(|a| art.audience.contains(a))
+            });
+            self.compacted_summaries.retain(|id, sum| {
+                !target_event_ids.contains(id)
+                    && !sum
+                        .source_event_ids
+                        .iter()
+                        .any(|src| target_event_ids.contains(src))
+                    && !target_actor_ids.iter().any(|a| sum.audience.contains(a))
             });
             for place in &tainted_places {
                 self.recent_tool_fingerprints.remove(place);

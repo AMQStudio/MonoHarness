@@ -664,15 +664,14 @@ fn delegation_inner() -> Result<DelegationReport, String> {
 
 fn context_estimated_bytes(sections: &ContextSections) -> usize {
     let recalled: usize = sections.recalled.iter().map(|s| s.estimated_bytes).sum();
-    let tail: usize = sections.place_tail.iter().map(|s| s.estimated_bytes).sum();
-    let working: usize = sections.working_set.iter().map(|s| s.estimated_bytes).sum();
+    let transcript: usize = sections.transcript.iter().map(|s| s.estimated_bytes).sum();
     let trigger = sections.trigger.as_ref().map_or(0, |s| s.estimated_bytes);
     let coalesced: usize = sections
         .coalesced_triggers
         .iter()
         .map(|s| s.estimated_bytes)
         .sum();
-    recalled + tail + working + trigger + coalesced + sections.source_cards.len() * 64 + 128
+    recalled + transcript + trigger + coalesced + sections.source_cards.len() * 64 + 128
 }
 
 /// Check 4 (one size): append synthetic turns, restart the durable store at
@@ -743,16 +742,16 @@ fn compaction_inner(turns: usize, seed: u64) -> Result<CompactionReport, String>
         );
         seg.estimated_bytes = SEGMENT_ESTIMATED_BYTES;
         sections.recalled.push(seg);
-        let mut tail = segment_from_event(
-            ContextSlotKind::PlaceTail,
+        let mut entry = segment_from_event(
+            ContextSlotKind::Transcript,
             record,
             &ActorId::new(SOUL_ID),
             Some(MemoryBasis::Observed),
             false,
-            "place_tail",
+            "transcript_user",
         );
-        tail.estimated_bytes = SEGMENT_ESTIMATED_BYTES;
-        sections.place_tail.push(tail);
+        entry.estimated_bytes = SEGMENT_ESTIMATED_BYTES;
+        sections.transcript.push(entry);
     }
     let dropped = enforce_context_budget(&mut sections);
     let context_bytes_after = context_estimated_bytes(&sections);

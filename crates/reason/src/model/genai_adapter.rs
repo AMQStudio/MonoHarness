@@ -2235,4 +2235,31 @@ mod tests {
         );
         assert_eq!(isolated[1].content.first_text(), Some("Visible reply."));
     }
+
+    #[test]
+    fn dialect_openai_chat_preserves_transcript_roles_and_now_last() {
+        let mut req = ModelRequest::text(
+            monoharness_protocol::EventId::new(10),
+            monoharness_core::ModelPurpose::Reason,
+            "m",
+            "stable system",
+            "now trigger",
+        );
+        req.messages = vec![
+            crate::model::ModelMessage::text(MessageRole::System, "stable system"),
+            crate::model::ModelMessage::text(MessageRole::User, "earlier user"),
+            crate::model::ModelMessage::text(MessageRole::Assistant, "earlier reply"),
+            crate::model::ModelMessage::text(MessageRole::User, "now trigger"),
+        ];
+        let chat = build_genai_chat_request(&req, AdapterKind::OpenAI, false, false);
+        assert_eq!(chat.system.as_deref(), Some("stable system"));
+        let roles: Vec<&ChatRole> = chat.messages.iter().map(|m| &m.role).collect();
+        assert_eq!(
+            roles,
+            vec![&ChatRole::User, &ChatRole::Assistant, &ChatRole::User]
+        );
+        assert_eq!(chat.messages[0].content.first_text(), Some("earlier user"));
+        assert_eq!(chat.messages[1].content.first_text(), Some("earlier reply"));
+        assert_eq!(chat.messages[2].content.first_text(), Some("now trigger"));
+    }
 }

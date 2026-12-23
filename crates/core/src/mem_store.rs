@@ -71,7 +71,8 @@ impl MemStore {
         }
         self.raw_logs.insert(seq, raw_bytes);
         self.id_to_seq.insert(id, seq);
-        if let Ok(rec) = EventRecord::decode_and_upcast(self.raw_logs.get(&seq).expect("inserted")) {
+        if let Ok(rec) = EventRecord::decode_and_upcast(self.raw_logs.get(&seq).expect("inserted"))
+        {
             self.place_seqs.entry(rec.place).or_default().insert(seq);
         }
         seq
@@ -276,7 +277,10 @@ impl Store for MemStore {
     }
 
     fn last_seq(&self) -> Result<LogSeq, StoreError> {
-        Ok(self.raw_logs.last_key_value().map_or(LogSeq::ZERO, |(k, _)| *k))
+        Ok(self
+            .raw_logs
+            .last_key_value()
+            .map_or(LogSeq::ZERO, |(k, _)| *k))
     }
 
     fn get(&self, id: EventId) -> Result<Option<EventRecord>, StoreError> {

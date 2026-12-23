@@ -9,8 +9,7 @@ use std::fs;
 use std::sync::{Mutex, RwLock};
 
 use monoharness_core::{
-    EventKind, EventRecord, HardForgetReport, LogSeq,
-    SnapshotCheckpoint, Store, StoreError,
+    EventKind, EventRecord, HardForgetReport, LogSeq, SnapshotCheckpoint, Store, StoreError,
 };
 use monoharness_protocol::{
     ActorId, Audience, EmbeddingTag, EventId, OriginActor, PlaceId, TaggedEmbedding, Taint, Time,
@@ -41,9 +40,7 @@ pub use vectors::{
     select_faded_events,
 };
 
-use crate::schema::{
-    configure_hot_connection, init_hot_schema, map_io_err, map_sqlite_err,
-};
+use crate::schema::{configure_hot_connection, init_hot_schema, map_io_err, map_sqlite_err};
 
 /// Durable segmented storage implementing [`monoharness_core::Store`] over WAL-mode `hot.db`,
 /// read-only sealed temporal shards, per-shard FTS5, pluggable [`VectorIndex`], and
@@ -381,14 +378,8 @@ impl Store for SegmentedStore {
             if before.is_some_and(|b| shard.min_seq >= b) {
                 continue;
             }
-            let rows = shards::read_shard_place_tail(
-                shard,
-                &shards_dir,
-                place,
-                kinds,
-                before,
-                remaining,
-            )?;
+            let rows =
+                shards::read_shard_place_tail(shard, &shards_dir, place, kinds, before, remaining)?;
             remaining = remaining.saturating_sub(rows.len());
             if !rows.is_empty() {
                 shard_chunks.push(rows);
@@ -414,9 +405,7 @@ impl Store for SegmentedStore {
             return Ok(hot);
         }
         let existing_shards = shards::list_shards(&conn)?;
-        Ok(existing_shards
-            .last()
-            .map_or(LogSeq::ZERO, |s| s.max_seq))
+        Ok(existing_shards.last().map_or(LogSeq::ZERO, |s| s.max_seq))
     }
 
     fn get(&self, id: EventId) -> Result<Option<EventRecord>, StoreError> {

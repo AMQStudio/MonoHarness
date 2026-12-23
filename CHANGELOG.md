@@ -48,6 +48,24 @@
   `ScopedSettings`, `PluginsDirectoryPage`, `RuntimeHub`, `RbacMatrix`, `LightbulbGuide`,
   `ResetModal`, `GLOBAL_SETTINGS_TABS` and `BOT_SETTINGS_TABS`; `SchemaForm` takes only `query`, and
   `visibleSettingsTabs` is `visibleSettingsSections`.
+### Append-only conversation transcript (`conversation-transcript`)
+
+- Each reasoning request now has three fixed parts in order: stable instructions and tools
+  (`system`), the place's visible append-only transcript (`user` / `assistant` messages in
+  ascending log sequence order, never rewritten or converted to references), and one volatile
+  "now" block (`user`, always last) with time, runtime, a single `[NOTES]` slot for short
+  runtime notes (restart notice, truncation notice, receipt cues), the current trigger, and
+  `[RECALLED]` items not already in the transcript.
+- Every transcript entry and `context.compacted` summary passes `VisibleScope` and hard-forget
+  checks: new members do not see earlier narrower-audience items, linked accounts do not see
+  pre-link cross-place items (or summaries citing them), summaries carry the intersection of
+  their sources' audiences, and hard-forgetting any source event removes the derived summary.
+- Compaction runs when the last measured prompt exceeds 80% of the route's `context_window` or
+  when the provider rejects a request as too long, keeping the newest user messages (up to
+  20,000 tokens) word for word and retrying without surfacing an error. If summarizing fails,
+  the oldest slice is omitted and `[NOTES]` reports `transcript_truncated`.
+- **Breaking:** `[WORKING_SET]` and `[PLACE_TAIL]` are replaced by the append-only transcript
+  messages and `[NOTES]`. Golden prompts updated.
 
 ### Cheaper short messages (`prompt-cost`)
 

@@ -33,6 +33,7 @@ mod usage;
 pub use self::usage::*;
 mod circuit;
 pub use self::circuit::*;
+mod compaction;
 mod native_tools;
 use self::native_tools::*;
 mod speak_only;
@@ -511,6 +512,14 @@ impl LiveModel {
     #[must_use]
     pub fn context_window_for(&self, purpose: ModelPurpose) -> Option<u64> {
         self.snapshot().route(purpose).context_window
+    }
+
+    /// Registry context window of the route currently used for `soul_id` and `purpose`.
+    #[must_use]
+    pub fn context_window_for_soul(&self, soul_id: &str, purpose: ModelPurpose) -> Option<u64> {
+        let snap = self.snapshot();
+        let routes = snap.soul_routes.get(soul_id).unwrap_or(&snap);
+        routes.route(purpose).context_window
     }
 
     /// Provider label (registry provider id) currently used for `purpose`.
@@ -1158,6 +1167,8 @@ pub struct GatewayModelExecutor {
     plugin_supervisor: Arc<RwLock<Option<crate::supervisor::PluginSupervisor>>>,
     discovery_cache: Arc<RwLock<Option<Arc<monoharness_reason::DiscoveryCache>>>>,
     last_wake_stats: Arc<Mutex<Option<LastWakeContextStats>>>,
+    last_prompt_tokens: Arc<Mutex<HashMap<(String, String), u64>>>,
+    pending_compactions: Arc<Mutex<HashMap<(String, EventId), compaction::CompactedTranscript>>>,
     circuit_breakers: CircuitBreakerRegistry,
     attachment_store: Arc<RwLock<Option<Arc<Mutex<crate::attachments::AttachmentStore>>>>>,
 }
@@ -1198,6 +1209,8 @@ impl GatewayModelExecutor {
             plugin_supervisor: Arc::new(RwLock::new(None)),
             discovery_cache: Arc::new(RwLock::new(None)),
             last_wake_stats: Arc::new(Mutex::new(None)),
+            last_prompt_tokens: Arc::new(Mutex::new(HashMap::new())),
+            pending_compactions: Arc::new(Mutex::new(HashMap::new())),
             attachment_store: Arc::new(RwLock::new(None)),
         }
     }
@@ -2037,7 +2050,7 @@ impl GatewayModelExecutor {
         &self,
         req: monoharness_reason::ModelRequest,
     ) -> Option<Input> {
-        self.execute_prepared_inner(req, None).await
+        self.execute_prepared_inner(req, None, None).await
     }
 
     /// Soul-scoped variant: usage is attributed to `soul_id` and the soul's own
@@ -2047,15 +2060,29 @@ impl GatewayModelExecutor {
         &self,
         req: monoharness_reason::ModelRequest,
         soul_id: &str,
+        place: Option<PlaceId>,
     ) -> Option<Input> {
-        self.execute_prepared_inner(req, Some(soul_id.to_owned()))
+        self.execute_prepared_inner(req, Some(soul_id.to_owned()), place)
             .await
+    }
+
+    /// Pops any transcript compaction recorded for `(soul_id, request_id)` so the owner loop
+    /// appends `context.compacted` before stepping the model result.
+    pub(crate) fn take_compaction(
+        &self,
+        soul_id: &str,
+        request_id: EventId,
+    ) -> Option<compaction::CompactedTranscript> {
+        self.pending_compactions
+            .lock_unpoisoned("pending compactions lock")
+            .remove(&(soul_id.to_owned(), request_id))
     }
 
     async fn execute_prepared_inner(
         &self,
         req: monoharness_reason::ModelRequest,
         soul_id: Option<String>,
+        plan_place: Option<PlaceId>,
     ) -> Option<Input> {
         let request_id = req.request_id;
         let purpose = req.purpose;
@@ -2177,6 +2204,16 @@ impl GatewayModelExecutor {
             });
         }
         let soul_id_for_worker = soul_id.clone();
+        let last_prompt_tokens_for_worker = Arc::clone(&self.last_prompt_tokens);
+        let compaction_key = req.conversation_id.as_ref().map(|cid| {
+            (
+                soul_id
+                    .as_deref()
+                    .unwrap_or(crate::souls::DEFAULT_SOUL_ID)
+                    .to_owned(),
+                cid.clone(),
+            )
+        });
         let stream_activity = Arc::new(tokio::sync::Notify::new());
         let preview_streaming = preview.is_some();
         let stream_activity_worker = preview_streaming.then(|| Arc::clone(&stream_activity));
@@ -2198,45 +2235,93 @@ impl GatewayModelExecutor {
                 diagnostics: &diagnostics,
             };
 
-            let worker_outcome = if fallback_targets.is_empty() {
-                let provider = Arc::clone(
-                    route
-                        .provider
-                        .0
-                        .0
-                        .as_ref()
-                        .expect("provider present before drop"),
-                );
-                let (repair_reason, outcome) = invoke_target_with_repair(
-                    &provider,
-                    &req,
-                    preview.as_ref(),
-                    phase_hub.as_ref(),
-                    stream_activity_worker.as_ref(),
-                    preview_place.as_deref().unwrap_or(""),
-                    &call_for_worker,
-                    wall_start,
-                    timeout_ms,
-                    &meter,
-                    &route.used(),
-                );
-                circuit_breakers.record_call(&route.label, account_problem(&outcome));
-                WorkerOutcome {
-                    used: route.used(),
-                    first_failure_reason: repair_reason,
-                    result: outcome,
-                }
-            } else {
+            let worker_outcome = {
                 let mut candidates = Vec::with_capacity(1 + fallback_targets.len());
                 candidates.push((route.clone(), true));
                 for fb in fallback_targets {
                     candidates.push((fb, false));
                 }
-                execute_with_failover(
+                let mut summarize = |summary_req: &monoharness_reason::ModelRequest| {
+                    let summary_meter = AttemptMeterCtx {
+                        purpose: ModelPurpose::Consolidate,
+                        clock: meter.clock,
+                        budget: meter.budget,
+                        usage_tx: meter.usage_tx,
+                        soul_id: meter.soul_id,
+                        diagnostics: meter.diagnostics,
+                    };
+                    let sum_outcome = execute_with_failover(
+                        &candidates,
+                        &fallback_policy,
+                        &circuit_breakers,
+                        summary_req,
+                        None,
+                        phase_hub.as_ref(),
+                        stream_activity_worker.as_ref(),
+                        preview_place.as_deref().unwrap_or(""),
+                        &call_for_worker,
+                        wall_start,
+                        timeout_ms,
+                        &summary_meter,
+                    );
+                    let sum_now = clock.now();
+                    let (rec, ok) = match &sum_outcome.result {
+                        Ok(s) => (&s.record, true),
+                        Err(f) => (&*f.record, false),
+                    };
+                    let _ = summary_meter.budget.record_call(
+                        sum_now,
+                        ModelPurpose::Consolidate,
+                        &sum_outcome.used,
+                        rec.usage,
+                    );
+                    emit_persisted_usage(
+                        summary_meter.usage_tx,
+                        summary_meter.soul_id,
+                        sum_now,
+                        ModelPurpose::Consolidate,
+                        &sum_outcome.used,
+                        &CallSummary::from_record(rec),
+                    );
+                    summary_meter.diagnostics.record_model_call(rec.clone());
+                    publish_model_call(phase_hub.as_ref(), &sum_outcome.used, None, rec, ok);
+                    match sum_outcome.result {
+                        Ok(s) => {
+                            let trimmed = s.raw_text.trim();
+                            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                        }
+                        Err(_) => None,
+                    }
+                };
+                let mut compaction_record: Option<PendingCompaction> = None;
+                let active_req = if purpose == ModelPurpose::Reason
+                    && req.messages.len() > 2
+                    && let Some(ref key) = compaction_key
+                    && let Some(last_tok) = last_prompt_tokens_for_worker
+                        .lock_unpoisoned("last prompt tokens lock")
+                        .get(key)
+                        .copied()
+                    && compaction::needs_proactive_compaction(Some(last_tok), route.context_window)
+                    && let Some(comp) = compaction::compact_request(
+                        &req,
+                        compaction::DEFAULT_KEEP_RECENT_TOKENS,
+                        route.context_window,
+                        &mut summarize,
+                    ) {
+                    compaction_record = Some(PendingCompaction {
+                        source_event_ids: comp.source_event_ids,
+                        kept_event_ids: comp.kept_event_ids,
+                        summary: comp.summary,
+                    });
+                    comp.request
+                } else {
+                    req.clone()
+                };
+                let mut outcome = execute_with_failover(
                     &candidates,
                     &fallback_policy,
                     &circuit_breakers,
-                    &req,
+                    &active_req,
                     preview.as_ref(),
                     phase_hub.as_ref(),
                     stream_activity_worker.as_ref(),
@@ -2245,7 +2330,62 @@ impl GatewayModelExecutor {
                     wall_start,
                     timeout_ms,
                     &meter,
-                )
+                );
+                if purpose == ModelPurpose::Reason
+                    && active_req.messages.len() > 2
+                    && let Err(ref failure) = outcome.result
+                    && compaction::is_length_rejection(failure)
+                    && let Some(comp) = compaction::compact_request(
+                        &active_req,
+                        compaction::DEFAULT_KEEP_RECENT_TOKENS,
+                        route.context_window,
+                        &mut summarize,
+                    )
+                    && (comp.request.messages.len() < active_req.messages.len()
+                        || comp.summary.is_some())
+                {
+                    let (mut merged_ids, mut merged_kept) = compaction_record
+                        .take()
+                        .map(|p| (p.source_event_ids, p.kept_event_ids))
+                        .unwrap_or_default();
+                    merged_ids.extend(comp.source_event_ids);
+                    merged_ids.sort_unstable();
+                    merged_ids.dedup();
+                    merged_kept.extend(comp.kept_event_ids);
+                    merged_kept.sort_unstable();
+                    merged_kept.dedup();
+                    merged_ids.retain(|id| !merged_kept.contains(id));
+                    compaction_record = Some(PendingCompaction {
+                        source_event_ids: merged_ids,
+                        kept_event_ids: merged_kept,
+                        summary: comp.summary,
+                    });
+                    outcome = execute_with_failover(
+                        &candidates,
+                        &fallback_policy,
+                        &circuit_breakers,
+                        &comp.request,
+                        preview.as_ref(),
+                        phase_hub.as_ref(),
+                        stream_activity_worker.as_ref(),
+                        preview_place.as_deref().unwrap_or(""),
+                        &call_for_worker,
+                        wall_start,
+                        timeout_ms,
+                        &meter,
+                    );
+                }
+                if purpose == ModelPurpose::Reason
+                    && let Some(ref key) = compaction_key
+                    && let Ok(ref ok) = outcome.result
+                    && let Some(usage) = ok.record.usage
+                {
+                    last_prompt_tokens_for_worker
+                        .lock_unpoisoned("last prompt tokens lock")
+                        .insert(key.clone(), usage.input_tokens);
+                }
+                outcome.compaction = compaction_record;
+                outcome
             };
 
             let won = call_for_worker.try_claim();
@@ -2431,6 +2571,25 @@ impl GatewayModelExecutor {
                 })
             }
             Ok(worker_outcome) => {
+                if let (Some(place), Some(pending)) = (plan_place, worker_outcome.compaction)
+                    && !pending.source_event_ids.is_empty()
+                {
+                    let sid = soul_id
+                        .as_deref()
+                        .unwrap_or(crate::souls::DEFAULT_SOUL_ID)
+                        .to_owned();
+                    self.pending_compactions
+                        .lock_unpoisoned("pending compactions lock")
+                        .insert(
+                            (sid, request_id),
+                            compaction::CompactedTranscript {
+                                place,
+                                source_event_ids: pending.source_event_ids,
+                                kept_event_ids: pending.kept_event_ids,
+                                summary: pending.summary,
+                            },
+                        );
+                }
                 let used = worker_outcome.used;
                 if let Some(redacted_reason) = worker_outcome.first_failure_reason {
                     self.diagnostics.log(
@@ -2613,14 +2772,13 @@ impl GatewayModelExecutor {
     }
 }
 
-/// Every segment the plan shows the model: working set, recalled events, place tail,
+/// Every segment the plan shows the model: transcript, recalled events,
 /// coalesced triggers, the trigger and the task's own segments.
 fn plan_segments(plan: &ContextPlan) -> impl Iterator<Item = &monoharness_core::ContextSegment> {
     let s = &plan.sections;
-    s.working_set
+    s.transcript
         .iter()
         .chain(s.recalled.iter())
-        .chain(s.place_tail.iter())
         .chain(s.coalesced_triggers.iter())
         .chain(s.trigger.iter())
         .chain(
@@ -2630,10 +2788,17 @@ fn plan_segments(plan: &ContextPlan) -> impl Iterator<Item = &monoharness_core::
         )
 }
 
+struct PendingCompaction {
+    source_event_ids: Vec<EventId>,
+    kept_event_ids: Vec<EventId>,
+    summary: Option<String>,
+}
+
 struct WorkerOutcome {
     used: UsedRoute,
     first_failure_reason: Option<String>,
     result: Result<ModelCallSuccess, ModelCallFailure>,
+    compaction: Option<PendingCompaction>,
 }
 
 struct AttemptMeterCtx<'a> {
@@ -3306,7 +3471,7 @@ mod tests {
         store.append(rec).expect("append history event");
 
         let segment = monoharness_core::ContextSegment {
-            slot: monoharness_core::ContextSlotKind::PlaceTail,
+            slot: monoharness_core::ContextSlotKind::Transcript,
             segment_kind: monoharness_core::TrustSegmentKind::Trusted,
             event_id: Some(EventId::new(41)),
             place: Some(PlaceId::new("web:soul")),
@@ -3326,7 +3491,7 @@ mod tests {
             visible_scope: Some(VisibleScope::new(audience, Some(PlaceId::new("web:soul")))),
             ..ContextPlan::default()
         };
-        plan.sections.place_tail = vec![segment];
+        plan.sections.transcript = vec![segment];
         let mut req = monoharness_reason::ModelRequest::text(
             EventId::new(42),
             ModelPurpose::Reason,
@@ -4036,5 +4201,296 @@ max_retries = 3
             &req,
             &["Halo! Ada yang bisa saya bantu hari ini?".to_owned()]
         ));
+    }
+
+    #[tokio::test]
+    async fn compaction_persists_once_reuses_prefix_and_survives_reopen() {
+        use monoharness_core::{Core, CoreConfig, Input, MemStore, NoopDoors};
+        use monoharness_protocol::{Audience, ClassificationVerdict, Percept, Taint};
+        use monoharness_reason::{RenderExtras, render_context_plan_for_purpose};
+
+        struct SummaryCountingProvider {
+            summary_calls: std::sync::atomic::AtomicUsize,
+            reason_calls: std::sync::atomic::AtomicUsize,
+            sent_prefixes: Mutex<Vec<String>>,
+        }
+
+        impl ModelProvider for SummaryCountingProvider {
+            fn provider_name(&self) -> &str {
+                "summary-counter"
+            }
+
+            fn invoke(
+                &self,
+                req: &monoharness_reason::ModelRequest,
+            ) -> Result<ModelCallSuccess, ModelCallFailure> {
+                if req.purpose == ModelPurpose::Consolidate {
+                    self.summary_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let sum = "## Goal\nPersist compaction\n## Decisions\n-\n## Facts (with event ids)\n-\n## Files and artifacts\n-\n## Open work\n-".to_owned();
+                    return Ok(ModelCallSuccess {
+                        record: ModelCallRecord {
+                            request_id: req.request_id,
+                            purpose: req.purpose,
+                            provider: "summary-counter".to_owned(),
+                            model: req.model.clone(),
+                            usage: Some(monoharness_reason::TokenUsage {
+                                input_tokens: 50,
+                                output_tokens: 20,
+                                total_tokens: 70,
+                                cached_tokens: None,
+                                reasoning_tokens: None,
+                            }),
+                            latency_ms: 1,
+                            outcome: CallOutcome::Success,
+                            strict_schema: false,
+                        },
+                        output: ModelOutput::Verdict(ClassificationVerdict {
+                            protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+                            label: "summary".to_owned(),
+                            score: None,
+                            rationale: Some(sum.clone()),
+                        }),
+                        raw_text: sum,
+                    });
+                }
+                let n = self
+                    .reason_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let has_summary = req.messages.iter().any(|m| {
+                    m.parts.iter().any(|p| match p {
+                        MessagePart::Text(t) => t.contains("[TRANSCRIPT_SUMMARY]"),
+                        _ => false,
+                    })
+                });
+                if has_summary {
+                    let prefix = req.messages[..2]
+                        .iter()
+                        .map(|m| {
+                            m.parts
+                                .iter()
+                                .filter_map(|p| match p {
+                                    MessagePart::Text(t) => Some(t.as_str()),
+                                    _ => None,
+                                })
+                                .collect::<String>()
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n---\n");
+                    self.sent_prefixes.lock().expect("lock").push(prefix);
+                }
+                let input_tokens = if has_summary {
+                    200
+                } else if n >= 1 {
+                    900
+                } else {
+                    200
+                };
+                Ok(ModelCallSuccess {
+                    record: ModelCallRecord {
+                        request_id: req.request_id,
+                        purpose: req.purpose,
+                        provider: "summary-counter".to_owned(),
+                        model: req.model.clone(),
+                        usage: Some(monoharness_reason::TokenUsage {
+                            input_tokens,
+                            output_tokens: 10,
+                            total_tokens: input_tokens + 10,
+                            cached_tokens: None,
+                            reasoning_tokens: None,
+                        }),
+                        latency_ms: 1,
+                        outcome: CallOutcome::Success,
+                        strict_schema: false,
+                    },
+                    output: ModelOutput::Verdict(ClassificationVerdict {
+                        protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+                        label: "ok".to_owned(),
+                        score: None,
+                        rationale: None,
+                    }),
+                    raw_text: "{}".to_owned(),
+                })
+            }
+        }
+
+        let provider = Arc::new(SummaryCountingProvider {
+            summary_calls: std::sync::atomic::AtomicUsize::new(0),
+            reason_calls: std::sync::atomic::AtomicUsize::new(0),
+            sent_prefixes: Mutex::new(Vec::new()),
+        });
+        let cfg = GatewayConfig::default();
+        let spec = RouteSpec {
+            provider: Arc::clone(&provider) as Arc<dyn ModelProvider>,
+            upstream_model: "m".to_owned(),
+            context_window: Some(1_000),
+            model: "m".to_owned(),
+            label: "summary-counter".to_owned(),
+            fallbacks: Vec::new(),
+        };
+        let routes = ModelRoutes {
+            main: spec,
+            ..ModelRoutes::single(Arc::clone(&provider) as Arc<dyn ModelProvider>, &cfg)
+        };
+        let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(10_000)));
+        let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
+        let budget = DailyBudgetTracker::new(clock.now(), 100_000);
+        let exec = GatewayModelExecutor::with_routes(
+            routes,
+            &cfg,
+            budget,
+            diagnostics,
+            CueRecorder::new(),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        );
+
+        let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("core");
+        let mut doors = NoopDoors;
+        let place = PlaceId::new("web:soul");
+        let mk_percept = |text: &str, ms: u64| {
+            let mut p = Percept::minimal(
+                ActorId::new("owner"),
+                place.clone(),
+                Audience::new([ActorId::new("owner"), ActorId::new("soul")]),
+                Time::from_millis(ms),
+                monoharness_protocol::OpaquePayload::from_bytes(text.as_bytes()),
+            );
+            p.addressees = vec![ActorId::new("soul")];
+            p.taint = Taint::Trusted;
+            p
+        };
+        let reason_plan = |eff: &[monoharness_core::Effect]| {
+            eff.iter()
+                .find_map(|e| match e {
+                    monoharness_core::Effect::Model {
+                        purpose: ModelPurpose::Reason,
+                        plan,
+                    } => Some(plan.clone()),
+                    _ => None,
+                })
+                .expect("reason plan")
+        };
+
+        let mut extras = RenderExtras::default();
+        let mut run_turn = |core: &mut Core<MemStore>, text: &str, ms: u64| {
+            let eff = core
+                .step(
+                    Input::Percept(Box::new(mk_percept(text, ms))),
+                    Time::from_millis(ms),
+                    &mut doors,
+                )
+                .expect("step");
+            let plan = reason_plan(&eff);
+            extras
+                .populate_payloads_from_store(&plan, core.store())
+                .expect("payloads");
+            let req = render_context_plan_for_purpose(&plan, &extras, ModelPurpose::Reason)
+                .into_model_request(
+                    plan.trigger_event_id.expect("tid"),
+                    ModelPurpose::Reason,
+                    "m",
+                    Vec::new(),
+                );
+            (plan, req)
+        };
+
+        // Turn 1: seeds transcript and records usage 900/1000 (> 80%).
+        let (_p1, mut r1) = run_turn(&mut core, "turn one", 1_000);
+        r1.conversation_id = Some(place.as_str().to_owned());
+        let _ = exec
+            .execute_prepared_cancellable_for_soul(r1, "soul", Some(place.clone()))
+            .await
+            .expect("turn1 ok");
+        assert_eq!(
+            provider
+                .summary_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+
+        // Turn 2: exceeds DEFAULT_KEEP_RECENT_TOKENS (20k tokens) while staying under
+        // DEFAULT_TRANSCRIPT_MAX_BYTES (200 KB), so turn 1 compacts on turn 3 while turn 2
+        // stays verbatim as the newest complete turn.
+        let big_turn = format!("turn two {}", "detail ".repeat(14_000));
+        let (_p2, mut r2) = run_turn(&mut core, &big_turn, 2_000);
+        r2.conversation_id = Some(place.as_str().to_owned());
+        let _ = exec
+            .execute_prepared_cancellable_for_soul(r2, "soul", Some(place.clone()))
+            .await
+            .expect("turn2 ok");
+
+        // Turn 3: proactive compaction runs ONCE (turn 1 summarized, turn 2 kept verbatim).
+        let (_p3, mut r3) = run_turn(&mut core, "turn three", 3_000);
+        r3.conversation_id = Some(place.as_str().to_owned());
+        let r3_id = r3.request_id;
+        let _ = exec
+            .execute_prepared_cancellable_for_soul(r3, "soul", Some(place.clone()))
+            .await
+            .expect("turn3 ok");
+        assert_eq!(
+            provider
+                .summary_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        let comp = exec
+            .take_compaction("soul", r3_id)
+            .expect("pending compaction returned");
+        assert!(comp.summary.is_some());
+        core.record_context_compaction(
+            comp.place,
+            comp.source_event_ids,
+            comp.kept_event_ids,
+            comp.summary.as_deref(),
+            Time::from_millis(3_500),
+        )
+        .expect("persist compaction")
+        .expect("summary event id");
+
+        // Turns 4 & 5: 0 extra summary calls; summary reused.
+        for (i, text) in [(4u64, "turn four"), (5, "turn five")] {
+            let (p, mut r) = run_turn(&mut core, text, i * 1_000);
+            assert!(
+                p.sections
+                    .transcript
+                    .iter()
+                    .any(|s| s.label == "transcript_summary"),
+                "turn {i} must reuse persisted summary"
+            );
+            r.conversation_id = Some(place.as_str().to_owned());
+            let _ = exec
+                .execute_prepared_cancellable_for_soul(r, "soul", Some(place.clone()))
+                .await
+                .expect("turn ok");
+        }
+
+        // Turn 6 after reopen: summary is still loaded and reused with 0 new summary calls.
+        let mut reopened = Core::open(core.store().clone(), CoreConfig::default()).expect("reopen");
+        let (p6, mut r6) = run_turn(&mut reopened, "turn six", 6_000);
+        assert!(
+            p6.sections
+                .transcript
+                .iter()
+                .any(|s| s.label == "transcript_summary"),
+            "reopened core must still use persisted summary"
+        );
+        r6.conversation_id = Some(place.as_str().to_owned());
+        let _ = exec
+            .execute_prepared_cancellable_for_soul(r6, "soul", Some(place.clone()))
+            .await
+            .expect("turn6 ok");
+
+        assert_eq!(
+            provider
+                .summary_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "summary MUST be generated only once across all follow-up turns and reopen"
+        );
+        let prefixes = provider.sent_prefixes.lock().expect("lock");
+        assert!(prefixes.len() >= 3);
+        for w in prefixes.windows(2) {
+            assert_eq!(w[0], w[1], "system + summary prefix must be byte-identical");
+        }
     }
 }

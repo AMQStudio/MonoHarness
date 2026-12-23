@@ -611,7 +611,10 @@ fn registry_provider_resolves_key_and_endpoint_from_secrets_and_the_registry() {
         CueRecorder::new(),
         Arc::new(SystemClock::new()),
     );
-    assert_eq!(exec_check.live_model().route_for(ModelPurpose::Reason).1, "alpha");
+    assert_eq!(
+        exec_check.live_model().route_for(ModelPurpose::Reason).1,
+        "alpha"
+    );
     let req = monoharness_reason::ModelRequest::text(
         monoharness_protocol::EventId::new(1),
         ModelPurpose::Reason,

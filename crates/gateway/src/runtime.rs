@@ -3548,6 +3548,11 @@ fn process_one<S2: Store, D: DoorController>(
     ctx.doors
         .sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
     ctx.doors.sync_state_epoch(core.state().epoch);
+    core.set_model_context_window(
+        ctx.model_exec
+            .live_model()
+            .context_window_for_soul(core.state().soul_actor_id.as_str(), ModelPurpose::Reason),
+    );
     if let Input::ResumeTurns { approved } = &mut env.input {
         *approved = ctx.doors.approved_action_ids();
     }
@@ -3561,6 +3566,25 @@ fn process_one<S2: Store, D: DoorController>(
         }
         _ => None,
     };
+    if let Some((request_id, _)) = finished_wake
+        && let Some(comp) = ctx
+            .model_exec
+            .take_compaction(core.state().soul_actor_id.as_str(), request_id)
+        && let Err(err) = core.record_context_compaction(
+            comp.place,
+            comp.source_event_ids,
+            comp.kept_event_ids,
+            comp.summary.as_deref(),
+            now,
+        )
+    {
+        ctx.diagnostics.log(
+            now,
+            LogLevel::Warn,
+            "gateway.compaction",
+            &format!("failed to persist context.compacted marker: {err}"),
+        );
+    }
     ctx.stats.enter_step();
     let step_res = core.step(env.input, now, &mut ctx.doors);
     ctx.stats.exit_step();
@@ -4712,6 +4736,11 @@ fn handle_resolve_approval_extra<S: Store, D: DoorController>(
     ctx.doors
         .sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
     ctx.doors.sync_state_epoch(core.state().epoch);
+    core.set_model_context_window(
+        ctx.model_exec
+            .live_model()
+            .context_window_for_soul(core.state().soul_actor_id.as_str(), ModelPurpose::Reason),
+    );
 
     let res: Result<ApprovalResolveResult, Waist2Error> = 'resolve: {
         if let Some(bad_body) = from_in_band_body {
@@ -5718,7 +5747,7 @@ fn refresh_coalesced_plan<S: Store, D: DoorController>(
     plan: &mut ContextPlan,
     now: Time,
 ) -> bool {
-    let Ok(item_audiences) = core.refresh_place_tail(plan, now) else {
+    let Ok(item_audiences) = core.refresh_transcript(plan, now) else {
         return true;
     };
     ctx.doors.observe_item_audiences(&item_audiences);
@@ -5732,10 +5761,7 @@ fn refresh_coalesced_plan<S: Store, D: DoorController>(
                 .recalled
                 .retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
             plan.sections
-                .working_set
-                .retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
-            plan.sections
-                .place_tail
+                .transcript
                 .retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
             plan.sections
                 .coalesced_triggers
@@ -5784,17 +5810,15 @@ fn spawn_model_effect<S: Store, D: DoorController>(
     };
     let exec = ctx.model_exec.clone();
     let result_soul_id = core.state().soul_actor_id.clone();
+    let plan_place = plan.place.clone();
     let ingress = ctx.ingress.clone();
     let diagnostics = ctx.diagnostics.clone();
     let clock = Arc::clone(&ctx.clock);
     tokio::spawn(async move {
         // `None`: the owner cancelled; the cancel path already submitted the failure.
-        let input_opt = if result_soul_id.as_str() == crate::souls::DEFAULT_SOUL_ID {
-            exec.execute_prepared_cancellable(req).await
-        } else {
-            exec.execute_prepared_cancellable_for_soul(req, result_soul_id.as_str())
-                .await
-        };
+        let input_opt = exec
+            .execute_prepared_cancellable_for_soul(req, result_soul_id.as_str(), plan_place)
+            .await;
         if let Some(input) = input_opt
             && let Err(err) =
                 ingress.try_submit_for_soul(Some(result_soul_id.as_str().to_owned()), input, None)

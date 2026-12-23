@@ -290,10 +290,8 @@
       }
     ],
     "commitments": [],
-    "working_set": [],
     "working_set_cues": [],
     "recalled": [],
-    "place_tail": [],
     "now_ms": 2000,
     "knowledge_cutoff": null,
     "anchor_check_due": false,
@@ -354,7 +352,7 @@
   "turn_allocated": true
 }
 ----- slots
-[Slot0Anchor, StaticCoreCaps, SelfGuide, Procedures, SelfCard, SourceCards, Commitments, WorkingSet, PlaceTail, Temporal, Trigger, Recalled]
+[Slot0Anchor, StaticCoreCaps, SelfGuide, Procedures, SelfCard, SourceCards, Commitments, Temporal, Trigger, Recalled]
 ----- cues
 []
 ----- excluded_stale_procedures: 0
@@ -386,7 +384,6 @@ protocol: v1.0
 - subscription_readonly: explain plan/usage/quota read-only via system.subscription_info and direct users to Account/Usage in App Mono; never mutate billing or subscriptions
 [/SELF_GUIDE]
 ----- dynamic_context
-
 [PROCEDURES]
 - none
 [/PROCEDURES]
@@ -402,12 +399,6 @@ pillar_4_principles: alpha=1.000 beta=1.000 contradiction_flags=0
 [COMMITMENTS]
 - none
 [/COMMITMENTS]
-[WORKING_SET]
-- none
-[/WORKING_SET]
-[PLACE_TAIL]
-- none
-[/PLACE_TAIL]
 [RUNTIME]
 scope: audience=2 place=room:main [Living room]
 surface_style: channel=messaging depth=concise; keep replies crisp, scannable, and mobile-friendly without oversized HTML blocks.

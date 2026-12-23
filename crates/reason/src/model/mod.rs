@@ -77,11 +77,30 @@ pub enum MessagePart {
     Attachment(ResolvedAttachment),
 }
 
+/// Non-wire metadata carried alongside a rendered transcript [`ModelMessage`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TranscriptMessageMeta {
+    /// Event ids represented by this message (for compaction lineage and audience intersection).
+    pub event_ids: Vec<EventId>,
+    /// True when this message starts a user turn (compaction cuts only at safe turn starts).
+    pub is_turn_start: bool,
+    /// True when this message is a non-communicative tool call record.
+    pub is_tool_call: bool,
+    /// True when this message is a tool result record.
+    pub is_tool_result: bool,
+    /// Action/call reference pairing a tool call with its result so cuts never separate them.
+    pub call_ref: Option<String>,
+    /// When this message is a prior compacted summary, the source ids it covered.
+    pub prior_source_ids: Vec<EventId>,
+}
+
 /// One ordered message in a stateless [`ModelRequest`].
 #[derive(Debug, Clone)]
 pub struct ModelMessage {
     pub role: MessageRole,
     pub parts: Vec<MessagePart>,
+    /// Local-only metadata used by compaction; never serialized to providers.
+    pub meta: Option<TranscriptMessageMeta>,
 }
 
 impl ModelMessage {
@@ -91,6 +110,21 @@ impl ModelMessage {
         Self {
             role,
             parts: vec![MessagePart::Text(content.into())],
+            meta: None,
+        }
+    }
+
+    /// Builds a text-only message carrying local compaction metadata.
+    #[must_use]
+    pub fn with_meta(
+        role: MessageRole,
+        content: impl Into<String>,
+        meta: TranscriptMessageMeta,
+    ) -> Self {
+        Self {
+            role,
+            parts: vec![MessagePart::Text(content.into())],
+            meta: Some(meta),
         }
     }
 
@@ -106,7 +140,11 @@ impl ModelMessage {
         for att in attachments {
             parts.push(MessagePart::Attachment(att));
         }
-        Self { role, parts }
+        Self {
+            role,
+            parts,
+            meta: None,
+        }
     }
 }
 

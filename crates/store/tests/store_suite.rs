@@ -1567,7 +1567,10 @@ fn sealed_file_checked() {
     #[allow(clippy::permissions_set_readonly_false)] // a private temporary file
     perms.set_readonly(false);
     fs::set_permissions(&shard_path, perms).unwrap();
-    let mut f = fs::OpenOptions::new().append(true).open(&shard_path).unwrap();
+    let mut f = fs::OpenOptions::new()
+        .append(true)
+        .open(&shard_path)
+        .unwrap();
     f.write_all(b"X").unwrap();
     drop(f);
 
@@ -1631,7 +1634,11 @@ fn place_tail_uses_index_filters_kinds_and_crosses_shards() {
         .read_place_tail(&place_a, &kinds, None, 4)
         .expect("read tail");
     let seqs: Vec<u64> = tail.iter().map(|r| r.seq.as_u64()).collect();
-    assert_eq!(seqs, vec![18, 21, 24, 27], "ascending order, Decision 30 excluded");
+    assert_eq!(
+        seqs,
+        vec![18, 21, 24, 27],
+        "ascending order, Decision 30 excluded"
+    );
 
     let before_21 = store
         .read_place_tail(&place_a, &kinds, Some(LogSeq::new(21)), 5)

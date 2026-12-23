@@ -104,10 +104,9 @@ pub fn render_valve_self_guide_framing(
     let mut untrusted_items = 0usize;
     for seg in plan
         .sections
-        .working_set
+        .transcript
         .iter()
         .chain(plan.sections.recalled.iter())
-        .chain(plan.sections.place_tail.iter())
         .chain(plan.sections.coalesced_triggers.iter())
         .chain(plan.sections.trigger.iter())
     {

@@ -48,12 +48,12 @@ pub use parse::{
     strict_thought_batch_schema,
 };
 pub use render::{
-    ActorRenderMeta, RenderExtras, RenderedContext, RuntimePluginStatus, RuntimeRenderSnapshot,
-    SELF_GUIDE_MAX_TOKENS, apply_selected_tools, build_model_request_from_plan,
-    escape_spotlight_payload, estimate_prompt_tokens, format_absolute_utc, format_local_datetime,
-    infer_purpose_from_plan, render_context_plan, render_context_plan_for_purpose,
-    render_context_plan_with, render_segment, render_self_guide, self_guide_section_line,
-    spotlight_delimiters,
+    ActorRenderMeta, EventTranscriptMeta, RenderExtras, RenderedContext, RuntimePluginStatus,
+    RuntimeRenderSnapshot, SELF_GUIDE_MAX_TOKENS, apply_selected_tools,
+    build_model_request_from_plan, escape_spotlight_payload, estimate_prompt_tokens,
+    format_absolute_utc, format_local_datetime, infer_purpose_from_plan, render_context_plan,
+    render_context_plan_for_purpose, render_context_plan_with, render_segment, render_self_guide,
+    render_transcript_summary_block, self_guide_section_line, spotlight_delimiters,
 };
 pub use secrets::{
     ConfigSourceKind, ENV_EMBED_API_KEY, ENV_EMBED_ENDPOINT, ENV_MODEL_API_KEY, ENV_MODEL_ENDPOINT,

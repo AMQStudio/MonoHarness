@@ -254,9 +254,12 @@ fn admitted_guest_is_default_denied_unlisted_capabilities_while_member_base_and_
         .insert(owner_actor.clone(), vec!["owner_strict".to_owned()]);
     let v3 = valve(true, Some(strict_owner_cfg));
     assert!(matches!(
-        v3.rbac_config()
-            .unwrap()
-            .evaluate(&owner_actor, &owner_actor, Some(&place), "workspace.run"),
+        v3.rbac_config().unwrap().evaluate(
+            &owner_actor,
+            &owner_actor,
+            Some(&place),
+            "workspace.run"
+        ),
         RbacDecision::Hold { .. }
     ));
 }

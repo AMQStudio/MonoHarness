@@ -174,6 +174,23 @@ pub struct TurnProgress {
     pub refusals: Vec<(String, String)>,
 }
 
+/// Recorded `context.compacted` transcript summary or cut marker tracked for visibility and hard-forget.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactedSummaryEntry {
+    pub event_id: EventId,
+    pub place: PlaceId,
+    pub through_seq: LogSeq,
+    pub audience: Audience,
+    pub source_event_ids: Vec<EventId>,
+    /// Events with `seq <= through_seq` kept visible verbatim directly after this marker
+    /// (for example, the running turn's request during in-turn compaction).
+    #[serde(default)]
+    pub kept_event_ids: Vec<EventId>,
+    #[serde(default)]
+    pub truncated: bool,
+    pub erased: bool,
+}
+
 /// Where a logical turn starts in the log, whether it is open, and its folded progress.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnEntry {
@@ -291,6 +308,12 @@ pub struct CoreState {
     /// continue to a visible reply instead of stopping silently).
     #[serde(default)]
     pub working_memory_wake_streak: BTreeMap<PlaceId, u32>,
+    /// Compacted transcript summaries keyed by their `Verdict` event id.
+    #[serde(default)]
+    pub compacted_summaries: BTreeMap<EventId, CompactedSummaryEntry>,
+    /// Event ids explicitly erased by `HardForget` (also hides records still present in `MemStore`).
+    #[serde(default)]
+    pub erased_event_ids: BTreeSet<EventId>,
 }
 
 impl Default for CoreState {
@@ -377,6 +400,8 @@ impl CoreState {
             recent_tool_fingerprints: BTreeMap::new(),
             recent_tool_errors: BTreeMap::new(),
             working_memory_wake_streak: BTreeMap::new(),
+            compacted_summaries: BTreeMap::new(),
+            erased_event_ids: BTreeSet::new(),
         }
     }
 
@@ -844,6 +869,57 @@ impl CoreState {
             if record.kind == EventKind::Verdict && label.starts_with("turn."))
         {
             crate::turn::logical::index_marker(&mut self.turns, record);
+            return;
+        }
+        if matches!(&record.detail, Some(EventDetail::Verdict { label, .. })
+            if record.kind == EventKind::Verdict
+                && label == crate::context::CONTEXT_COMPACTED_LABEL)
+        {
+            if let Some(data) =
+                crate::mini_json::parse(&String::from_utf8_lossy(record.payload.as_bytes()))
+            {
+                let through_seq = data
+                    .get("through_seq")
+                    .and_then(crate::mini_json::Value::as_u64)
+                    .map_or(LogSeq::ZERO, LogSeq::new);
+                let source_event_ids = data
+                    .get("source_event_ids")
+                    .and_then(crate::mini_json::Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(crate::mini_json::Value::as_u64)
+                            .map(EventId::new)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let kept_event_ids = data
+                    .get("kept_event_ids")
+                    .and_then(crate::mini_json::Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(crate::mini_json::Value::as_u64)
+                            .map(EventId::new)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let truncated = data
+                    .get("truncated")
+                    .and_then(crate::mini_json::Value::as_bool)
+                    .unwrap_or(false);
+                self.compacted_summaries.insert(
+                    record.id,
+                    CompactedSummaryEntry {
+                        event_id: record.id,
+                        place: record.place.clone(),
+                        through_seq,
+                        audience: record.audience.clone(),
+                        source_event_ids,
+                        kept_event_ids,
+                        truncated,
+                        erased: false,
+                    },
+                );
+            }
             return;
         }
 

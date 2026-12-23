@@ -3,9 +3,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use clap::Parser;
-use monoharness_cli::{
-    Cli, Commands, WebArgs, canonical_h_act_details, execute_cli,
-};
+use monoharness_cli::{Cli, Commands, WebArgs, canonical_h_act_details, execute_cli};
 use monoharness_core::{
     Core, CoreConfig, EventDetail, EventKind, EventRecord, Input, NoopDoors, NumericFeatures, Store,
 };

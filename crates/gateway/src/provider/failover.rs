@@ -365,6 +365,32 @@ pub(super) fn execute_with_failover(
     timeout_ms: u64,
     meter: &AttemptMeterCtx<'_>,
 ) -> WorkerOutcome {
+    // Without a fallback there is nothing to switch to: the provider's own retries apply, and an
+    // open circuit would only lock the user out.
+    if let [(route, _)] = candidates {
+        let provider = route.provider.0.0.as_ref();
+        let (first_failure_reason, result) = invoke_target_with_repair(
+            provider.expect("provider present before drop"),
+            req,
+            preview,
+            phase_hub,
+            stream_activity,
+            preview_place,
+            call_for_worker,
+            wall_start,
+            timeout_ms,
+            meter,
+            &route.used(),
+        );
+        circuit_breakers.record_call(&route.label, account_problem(&result));
+        return WorkerOutcome {
+            used: route.used(),
+            first_failure_reason,
+            result,
+            compaction: None,
+        };
+    }
+
     let mut last_failure: Option<WorkerOutcome> = None;
 
     for (target_idx, (cand_route, is_primary)) in candidates.iter().enumerate() {
@@ -481,6 +507,7 @@ pub(super) fn execute_with_failover(
                         used: cand_route.used(),
                         first_failure_reason: repair_reason,
                         result: Ok(success),
+                        compaction: None,
                     };
                 }
                 Err(failure) => {
@@ -489,6 +516,7 @@ pub(super) fn execute_with_failover(
                             used: cand_route.used(),
                             first_failure_reason: repair_reason,
                             result: Err(failure),
+                            compaction: None,
                         };
                     }
                     let opened = circuit_breakers.record_transient_failure(
@@ -515,6 +543,7 @@ pub(super) fn execute_with_failover(
                         used: cand_route.used(),
                         first_failure_reason: repair_reason,
                         result: Err(failure),
+                        compaction: None,
                     });
                     if opened {
                         break;
@@ -562,6 +591,7 @@ pub(super) fn execute_with_failover(
                 record: Box::new(record),
                 raw_text: None,
             }),
+            compaction: None,
         }
     })
 }

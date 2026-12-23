@@ -29,16 +29,14 @@ pub fn evaluate_context_turn_taint(snapshot_taint: Taint, plan: &ContextPlan) ->
         .iter()
         .chain(plan.sections.trigger.iter())
         .map(|s| s.taint);
-    let working = plan.sections.working_set.iter().map(|s| s.taint);
+    let transcript = plan.sections.transcript.iter().map(|s| s.taint);
     let recalled = plan.sections.recalled.iter().map(|s| s.taint);
-    let tail = plan.sections.place_tail.iter().map(|s| s.taint);
 
     Taint::join_min(
         core::iter::once(snapshot_taint)
             .chain(trigger)
-            .chain(working)
-            .chain(recalled)
-            .chain(tail),
+            .chain(transcript)
+            .chain(recalled),
     )
 }
 
