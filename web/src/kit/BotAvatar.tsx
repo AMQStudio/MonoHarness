@@ -34,7 +34,7 @@ export const BotAvatar = memo(function BotAvatar({ soul, size = 32, className }:
 });
 
 /**
- * Resize an uploaded image to a ≤256×256 data URI (client-side).
+ * The middle square of a picture, at most 256×256, as a data URI.
  * Falls back to the raw file data URI when canvas decoding is unavailable
  * (e.g. jsdom) — the server stores either form.
  */
@@ -49,16 +49,14 @@ export async function resizeAvatar(file: File, maxPx = 256): Promise<string> {
   };
   try {
     const bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, maxPx / Math.max(bitmap.width, bitmap.height));
-    if (scale >= 1 && bitmap.width <= maxPx) return await readRaw();
+    const side = Math.min(bitmap.width, bitmap.height);
     const canvas = document.createElement("canvas");
-    canvas.width = Math.round(bitmap.width * scale);
-    canvas.height = Math.round(bitmap.height * scale);
+    canvas.width = canvas.height = Math.min(side, maxPx);
     const ctx = canvas.getContext("2d");
     if (!ctx) return await readRaw();
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, canvas.width, canvas.height);
     bitmap.close?.();
-    return canvas.toDataURL("image/png");
+    return canvas.toDataURL("image/webp", 0.85);
   } catch {
     return readRaw();
   }

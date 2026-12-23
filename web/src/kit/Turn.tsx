@@ -11,7 +11,6 @@ import { cn, focusRing, formatElapsedShort, normalizeReasoningSpacing } from "..
 import { useStore } from "../store";
 import { MarkdownText } from "./assistant-ui/markdown-text";
 import { AssistantMediaList } from "./AssistantMedia";
-import { BrandSymbol } from "./Brand";
 import { ChangesCard, DisplayItems } from "./DisplayItems";
 import { Plan } from "./Plan";
 import { PluginMessagePartCard } from "./PluginWebviewHost";
@@ -169,7 +168,7 @@ function StatusLine({ message }: { message: UiMessage }) {
     <>
       {status.mark === "you"
         ? <Shield className="size-4 shrink-0 text-warn" aria-hidden="true" />
-        : <span data-testid="working-mark" aria-hidden="true" className="mono-working flex w-6 shrink-0 justify-center"><BrandSymbol size={22} /></span>}
+        : <span data-testid="working-mark" aria-hidden="true" className="mono-dots flex shrink-0 gap-1 pr-1"><i /><i /><i /></span>}
       <span key={sentenceText(status.sentence)} className="mono-swap min-w-0 origin-left truncate"><SentenceText sentence={status.sentence} /></span>
       {status.mark === "work" ? <Elapsed since={status.since} /> : null}
     </>

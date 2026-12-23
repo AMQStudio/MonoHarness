@@ -62,7 +62,7 @@ export function Settings({ visibleSections, headerSlot, deploymentMode }: {
   if (!open || !current) return null;
   const Current = PAGES[current];
   return (
-    <div data-testid="settings-page" className="fixed inset-0 z-40 flex flex-col bg-canvas text-fg md:flex-row">
+    <div data-testid="settings-page" className="fixed inset-0 z-40 flex flex-col bg-sidebar text-fg md:flex-row md:p-2.5 md:pl-0">
       <nav aria-label={t.settings} className="shrink-0 bg-sidebar md:w-66 md:p-2">
         <div className="flex items-center gap-1 px-2 pt-2 md:block md:p-0">
           <Button variant="ghost" className="max-md:size-10 max-md:p-0 md:w-full md:justify-start md:px-2 md:font-normal" aria-label={t.setBack} onClick={() => setSettings(false)}>
@@ -84,7 +84,7 @@ export function Settings({ visibleSections, headerSlot, deploymentMode }: {
           })}
         </ul>
       </nav>
-      <main ref={page} className="thin-scroll min-h-0 min-w-0 flex-1 overflow-y-auto">
+      <main ref={page} className="thin-scroll min-h-0 min-w-0 flex-1 overflow-y-auto bg-canvas md:rounded-2xl">
         <div className="mx-auto max-w-[688px] px-4 pt-6 pb-16 md:pt-12"><Current /></div>
       </main>
     </div>

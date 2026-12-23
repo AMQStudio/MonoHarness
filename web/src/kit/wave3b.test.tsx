@@ -9,6 +9,7 @@ import { PluginWebviewHost } from "./PluginWebviewHost";
 import { ProviderLogo, formatModelName, formatProviderName } from "./ProviderBrand";
 import { QuickSearch } from "./QuickSearch";
 import { displaySessionTitle } from "../lib/utils";
+import { defaultApiClient } from "./client";
 import { useStore } from "../store";
 import { chat, renderWithStore } from "../test-utils/render";
 
@@ -127,7 +128,7 @@ describe("portal Modal + EditBot avatar", () => {
     expect(document.body.contains(dialog)).toBe(true);
   });
 
-  it("assistant form: photo upload shows Remove photo and the new avatar preview", async () => {
+  it("assistant form: a photo replaces the icon, and taking it away is saved", async () => {
     const { container } = renderWithStore(<aside><AssistantForm /></aside>, {
       souls: [{ id: "sushi", name: "Sushi", instructions: "food", is_default: false }],
       assistantForm: "sushi",
@@ -139,7 +140,14 @@ describe("portal Modal + EditBot avatar", () => {
     expect(input).not.toBeNull();
     const file = new File(["fake-png-bytes"], "avatar.png", { type: "image/png" });
     fireEvent.change(input as HTMLInputElement, { target: { files: [file] } });
-    expect(await screen.findByRole("button", { name: /Remove photo/i })).toBeInTheDocument();
+    const update = vi.fn(async () => undefined);
+    act(() => useStore.setState({ updateSoul: update }));
+    fireEvent.click(await screen.findByRole("button", { name: "Use an icon" }));
+    fireEvent.click(screen.getByRole("button", { name: "Change icon" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Icon 3" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Colour 2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith("sushi", expect.objectContaining({ avatar_url: null, bio: null, look: { icon: "book", color: "#0a6fc2" } })));
   });
 });
 
@@ -217,10 +225,21 @@ describe("PluginWebviewHost", () => {
 });
 
 describe("Ctrl+K palette", () => {
+  it("finds what was said and opens the conversation at that message", async () => {
+    vi.spyOn(defaultApiClient, "searchMessages").mockResolvedValue([{ place: "cli:terminal", message_id: "7", soul_id: "sushi", text: "Soup on Saturday", timestamp_ms: 1 }]);
+    const open = vi.fn(async () => undefined);
+    useStore.setState({ quickSearchOpen: true, selectSession: open });
+    renderWithStore(<QuickSearch />);
+    fireEvent.change(await screen.findByRole("combobox"), { target: { value: "soup" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Soup on Saturday/ }));
+    expect(open).toHaveBeenCalledWith("cli:terminal");
+    expect(useStore.getState().quickSearchOpen).toBe(false);
+  });
+
   it("fuzzy-searches settings rows and opens the key under Advanced", async () => {
     useStore.setState({ quickSearchOpen: true });
     renderWithStore(<QuickSearch />);
-    const input = await screen.findByPlaceholderText(/Search chats, settings/i);
+    const input = await screen.findByPlaceholderText(/Search assistants, messages/i);
     fireEvent.change(input, { target: { value: "quiet" } });
     const row = await screen.findByText("valve.quiet_hours");
     fireEvent.click(row.closest("button") as HTMLElement);

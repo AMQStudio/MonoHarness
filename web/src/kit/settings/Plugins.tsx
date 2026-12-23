@@ -11,7 +11,7 @@ import { Tabs } from "../ui/tabs";
 import { useT } from "../useT";
 import { PluginPage, pluginState, switchPlugin } from "./PluginPage";
 import { Skills } from "./Skills";
-import { Empty, Page, Section, SettingRow, SwitchRow, errorText, useChange, useManaged } from "./parts";
+import { Empty, Page, Section, SettingRow, SwitchRow, byKind, errorText, useChange, useManaged } from "./parts";
 
 type Tab = "plugins" | "servers" | "skills";
 
@@ -32,9 +32,10 @@ function Installed({ plugins, reload, query }: { plugins: PluginInfo[]; reload: 
   const locale = useStore((s) => s.resolvedLocale);
   const setSettings = useStore((s) => s.setSettings);
   const rows = plugins.filter((p) => `${getPluginDisplayName(p)} ${p.description ?? ""}`.toLowerCase().includes(query));
-  return (
-    <Section title={t.installed} testId="installed-plugins">
-      {rows.length === 0 ? <Empty>{query ? t.noResults : t.setNoPlugins}</Empty> : rows.map((p) => {
+  if (rows.length === 0) return <Section title={t.installed} testId="installed-plugins"><Empty>{query ? t.noResults : t.setNoPlugins}</Empty></Section>;
+  return byKind(rows, t).map(({ title, hint: about, plugins: group }) => (
+    <Section key={title} title={title} hint={about} testId="installed-plugins">
+      {group.map((p) => {
         const name = getPluginDisplayName(p);
         const state = pluginState(p, locale, t);
         const icon = <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={24} />;
@@ -47,7 +48,7 @@ function Installed({ plugins, reload, query }: { plugins: PluginInfo[]; reload: 
         );
       })}
     </Section>
-  );
+  ));
 }
 
 function AvailableRow({ entry, onInstall }: { entry: MarketplaceEntry; onInstall: () => Promise<void> }) {

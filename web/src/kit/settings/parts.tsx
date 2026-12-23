@@ -1,5 +1,7 @@
 import { ArrowLeft } from "lucide-react";
 import { useCallback, useState, type ReactNode } from "react";
+import type { PluginInfo } from "../../api/types";
+import type { Dictionary } from "../../i18n";
 import { cn } from "../../lib/utils";
 import { useStore } from "../../store";
 import { Button } from "../ui/button";
@@ -8,6 +10,15 @@ import { useT } from "../useT";
 
 export function errorText(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
+}
+
+/** Plugins that give abilities, and those that link one account to one assistant. */
+export function byKind(plugins: PluginInfo[], t: Dictionary) {
+  const links = plugins.filter((p) => p.assistant_scope === "per_assistant");
+  return [
+    { title: t.abilities, hint: t.abilitiesHint, plugins: plugins.filter((p) => !links.includes(p)) },
+    { title: t.links, hint: t.linksHint, plugins: links },
+  ].filter((group) => group.plugins.length > 0);
 }
 
 /** Title and lead of a settings page. `back` leads from the page of one thing to its list. */
@@ -19,7 +30,7 @@ export function Page({ title, lead, icon, back, children }: {
   children: ReactNode;
 }) {
   return (
-    <div className="space-y-10">
+    <div className="space-y-5">
       <header>
         {back ? (
           <Button variant="ghost" size="sm" className="mb-3 -ml-2.5" onClick={back.onClick}>
@@ -36,13 +47,13 @@ export function Page({ title, lead, icon, back, children }: {
 
 export function Section({ title, hint, action, children, testId }: { title: string; hint?: string; action?: ReactNode; children: ReactNode; testId?: string }) {
   return (
-    <section data-testid={testId}>
-      <div className="mb-1 flex min-h-8 items-center justify-between gap-3">
-        <h2 className="text-[15px] font-semibold text-fg">{title}</h2>
+    <section data-testid={testId} className="pt-4 first:pt-0">
+      <div className="flex min-h-8 items-center justify-between gap-3 px-3 pb-1">
+        <h2 className="text-sm font-medium text-mutedfg">{title}</h2>
         {action}
       </div>
-      {hint ? <p className="mb-2 text-xs leading-[18px] text-mutedfg">{hint}</p> : null}
-      <div className="divide-y divide-border">{children}</div>
+      {hint ? <p className="mb-2 px-3 text-xs leading-[18px] text-mutedfg">{hint}</p> : null}
+      <div className="rounded-2xl bg-surface2 px-4 empty:hidden">{children}</div>
     </section>
   );
 }
@@ -58,7 +69,7 @@ export function SettingRow({ icon, label, hint, error, stack, children, testId }
   testId?: string;
 }) {
   return (
-    <div data-testid={testId} className={cn("flex min-h-16 gap-x-4 gap-y-2.5 py-3", stack ? "flex-col md:flex-row md:items-center" : "items-center")}>
+    <div data-testid={testId} className={cn("flex min-h-13 gap-x-4 gap-y-2.5 py-2.5", stack ? "flex-col md:flex-row md:items-center" : "items-center")}>
       {icon ? <span className="flex size-7 shrink-0 items-center justify-center">{icon}</span> : null}
       <div className="min-w-0 flex-1">
         <div className="break-words text-fg">{label}</div>

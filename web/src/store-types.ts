@@ -1,7 +1,7 @@
 // Settings sections and the shapes the app store holds: pending attachments, toasts and State.
 import type {
   AliasModel, Approval, AttachmentInfo, AuthState, ChannelBody, Conversation, LocaleSetting, MarketplaceEntry,
-  PluginContext, PluginContextLabel, PluginContributions, PluginInfo, ProviderInfo, Schedule, Soul, StatusResponse,
+  PluginContext, PluginContextLabel, PluginContributions, PluginInfo, ProviderInfo, Schedule, Soul, SoulBody, StatusResponse,
   ThemeSetting, UiMessage,
 } from "./api/types";
 
@@ -139,7 +139,7 @@ export interface State {
   loadConversations: () => Promise<void>;
   /** `keepPage`: the page that takes the place of the chat stays open. */
   selectSession: (place: string, keepPage?: boolean) => Promise<void>;
-  createSoul: (body: { name: string; instructions?: string; bio?: string; avatar_url?: string; model?: string; effort?: string; timezone?: string }) => Promise<Soul | null>;
+  createSoul: (body: SoulBody & { name: string }) => Promise<Soul | null>;
   login: (username: string, password: string) => Promise<boolean>;
   register: (username: string, password: string) => Promise<boolean>;
   logout: () => Promise<void>;
@@ -154,7 +154,7 @@ export interface State {
   loadContexts: () => Promise<void>;
   setContext: (pluginId: string, context: PluginContext | null) => Promise<boolean>;
   setPaneWidth: (pane: keyof PaneWidths, width: number | null) => void;
-  updateSoul: (id: string, body: Partial<Soul>) => Promise<void>;
+  updateSoul: (id: string, body: SoulBody) => Promise<void>;
   deleteSoul: (id: string) => Promise<void>;
   renameSession: (place: string, title: string) => Promise<void>;
   /** Changes a channel; without a place it makes one and opens it. */

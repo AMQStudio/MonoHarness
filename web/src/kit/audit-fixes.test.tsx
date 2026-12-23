@@ -158,7 +158,7 @@ describe("command palette (audit #12)", () => {
   it("hides settings schema rows until a query is typed", async () => {
     useStore.setState({ quickSearchOpen: true });
     renderWithStore(<QuickSearch />);
-    const input = await screen.findByPlaceholderText(/Search chats, settings/i);
+    const input = await screen.findByPlaceholderText(/Search assistants, messages/i);
     expect(screen.queryByText(/Max output tokens/i)).not.toBeInTheDocument();
     fireEvent.change(input, { target: { value: "tokens" } });
     expect(await screen.findByText(/Max output tokens/i)).toBeInTheDocument();

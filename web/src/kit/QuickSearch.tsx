@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { User } from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { DICTS } from "../i18n";
 import { SETTINGS_SECTIONS, useStore } from "../store";
 import { sectionLabel as settingsLabel } from "./settings/Settings";
-import type { SettingDescriptor } from "../api/types";
+import type { FoundMessage, SettingDescriptor } from "../api/types";
 import { fuzzyScore } from "./settings/SchemaForm";
+import { BotAvatar } from "./BotAvatar";
+import { ChatFace } from "./ChatRow";
 import { Dialog } from "./ui/dialog";
 import { useMonoApi } from "./MonoClientProvider";
 import { panelKey } from "./SidePanel";
@@ -12,17 +15,26 @@ import { chatName, sortChats } from "../lib/chats";
 import { cn, modShiftHintCombo } from "../lib/utils";
 
 interface PaletteEntry {
-  section: "chats" | "assistants" | "settings" | "commands" | "plugins";
+  section: "chats" | "assistants" | "messages" | "settings" | "commands" | "plugins";
+  icon?: ReactNode;
   label: string;
   sub: string;
   run: () => void;
 }
 
-/**
- * Ctrl+K command palette (mirrors crates/tui/src/palette.rs): fuzzy
- * search across chats/bots, settings (jump straight to the section or key),
- * built-in commands, and plugin-contributed commands.
- */
+const ORDER = ["assistants", "chats", "messages", "commands", "settings", "plugins"] as const;
+
+/** Opens the conversation of a message and shows the message. */
+async function showMessage(place: string, id: string) {
+  await useStore.getState().selectSession(place);
+  requestAnimationFrame(() => {
+    const at = document.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`);
+    at?.scrollIntoView({ block: "center" });
+    at?.focus({ preventScroll: true });
+  });
+}
+
+/** Finds assistants, conversations, what was said in them, settings and commands. */
 export function QuickSearch() {
   const t = DICTS[useStore((s) => s.resolvedLocale)];
   const api = useMonoApi();
@@ -45,6 +57,7 @@ export function QuickSearch() {
   const [query, setQuery] = useState("");
   const [schemaRows, setSchemaRows] = useState<SettingDescriptor[]>([]);
   const [active, setActive] = useState(0);
+  const [found, setFound] = useState<FoundMessage[]>([]);
 
   useEffect(() => {
     if (!open) return;
@@ -53,6 +66,13 @@ export function QuickSearch() {
     void api.getConfigSchema().then((s) => { if (alive) setSchemaRows(s.settings); }).catch(() => undefined);
     return () => { alive = false; };
   }, [open, api]);
+
+  useEffect(() => {
+    if (!open || query.trim().length < 2) { setFound([]); return; }
+    let alive = true;
+    const wait = setTimeout(() => { void api.searchMessages(query.trim()).then((list) => { if (alive) setFound(list); }).catch(() => undefined); }, 200);
+    return () => { alive = false; clearTimeout(wait); };
+  }, [open, query, api]);
 
   const entries = useMemo<PaletteEntry[]>(() => {
     const close = () => { setOpen(false); setQuery(""); };
@@ -65,7 +85,14 @@ export function QuickSearch() {
     };
 
     for (const chat of sortChats(conversations, [])) {
-      push({ section: chat.kind === "contact" ? "assistants" : "chats", label: chatName(chat, souls, t), sub: chat.last_message?.text ?? "", run: () => { void selectSession(chat.place); close(); } });
+      push({ section: chat.kind === "contact" ? "assistants" : "chats", label: chatName(chat, souls, t), sub: chat.last_message?.text ?? "", icon: <ChatFace chat={chat} souls={souls} size={24} />, run: () => { void selectSession(chat.place); close(); } });
+    }
+
+    // The server has already found these.
+    for (const m of query.trim().length > 1 ? found : []) {
+      const chat = conversations.find((c) => c.place === m.place);
+      const by = souls.find((x) => x.id === m.soul_id);
+      if (chat) out.push({ section: "messages", label: m.text, sub: chatName(chat, souls, t), icon: by ? <BotAvatar soul={by} size={24} /> : <User aria-hidden="true" className="mx-1 size-4 shrink-0 text-mutedfg" />, run: () => { void showMessage(m.place, m.message_id); close(); } });
     }
 
     const settingsSections = SETTINGS_SECTIONS.filter((id) => id !== "advanced" || !isManagedMode);
@@ -101,11 +128,11 @@ export function QuickSearch() {
       });
     }
 
-    const order = { commands: 0, assistants: 1, chats: 2, settings: 3, plugins: 4 } as const;
+    const order = Object.fromEntries(ORDER.map((id, i) => [id, i])) as Record<PaletteEntry["section"], number>;
     return out
       .sort((a, b) => order[a.section] - order[b.section] || (((b as PaletteEntry & { score?: number }).score ?? 0) - ((a as PaletteEntry & { score?: number }).score ?? 0)))
       .slice(0, 40);
-  }, [query, souls, conversations, schemaRows, contributions, t, theme,
+  }, [query, souls, conversations, schemaRows, found, contributions, t, theme,
     setAssistantForm, selectSession, setSettings, setChannelForm,
     setTheme, setConnectModelOpen, isManagedMode, logout, openPanel, setOpen, api, toast]);
 
@@ -113,6 +140,7 @@ export function QuickSearch() {
     commands: t.paletteCommands,
     assistants: t.paletteAssistants,
     chats: t.paletteRecentChats,
+    messages: t.paletteMessages,
     settings: t.paletteSettings,
     plugins: t.palettePlugins,
   };
@@ -141,7 +169,7 @@ export function QuickSearch() {
           {entries.length === 0 ? (
             <p className="px-2 py-3 text-sm text-mutedfg">{t.noResults}</p>
           ) : (
-            (["commands", "assistants", "chats", "settings", "plugins"] as const).map((section) => {
+            ORDER.map((section) => {
               const items = entries.filter((e) => e.section === section);
               if (items.length === 0) return null;
               return (
@@ -158,12 +186,13 @@ export function QuickSearch() {
                           type="button"
                           role="option"
                           aria-selected={idx === active}
-                          className={cn("flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-hover", idx === active && "bg-hover")}
+                          className={cn("flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-hover", idx === active && "bg-hover")}
                           onMouseEnter={() => setActive(idx)}
                           onClick={() => r.run()}
                         >
+                          {r.icon}
                           <span className="min-w-0 flex-1 truncate text-sm text-fg">{r.label}</span>
-                          <span className="shrink-0 truncate text-xs text-mutedfg">{r.sub}</span>
+                          <span className="max-w-2/5 shrink-0 truncate text-xs text-mutedfg">{r.sub}</span>
                         </button>
                       );
                     })}

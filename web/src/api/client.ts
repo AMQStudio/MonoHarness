@@ -10,7 +10,7 @@ import type {
   ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContext, PluginContextLabel, PluginContributions, PluginInfo,
   AliasModel, ConnectModelRequest, DetectedAccess, ProviderInfo, ProviderModelInfo, ProviderPreset, PersonAbilities, ResetMode, Schedule, ScheduleChange, ChannelBody, Conversation, Job, SetupStatus, SkillsState,
-  ParkReason, Soul, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
+  ParkReason, FoundMessage, Soul, SoulBody, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
 import {
@@ -186,9 +186,9 @@ export const api = {
     // The server keeps deleted assistants as tombstones.
     return arr<Raw>(Array.isArray(r) ? r : r.souls).filter((x) => x.state !== "tombstoned").map(normSoul);
   },
-  async createSoul(body: { name: string; instructions?: string; bio?: string; avatar_url?: string; model?: string; effort?: string; timezone?: string }): Promise<Soul> {
+  async createSoul(body: SoulBody & { name: string }): Promise<Soul> {
     if (isMockApi()) {
-      const s: Soul = { id: body.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "soul-x", name: body.name, instructions: body.instructions ?? "", bio: body.bio, avatar_url: body.avatar_url, is_default: false, model: body.model, effort: body.effort, timezone: body.timezone, epoch: 1 };
+      const s: Soul = { id: body.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "soul-x", name: body.name, instructions: body.instructions ?? "", bio: body.bio ?? undefined, avatar_url: body.avatar_url ?? undefined, look: body.look, is_default: false, timezone: body.timezone, epoch: 1 };
       mockSouls.push(s); return s;
     }
     // Canonical gateway shape: display_name at top level, profile fields in
@@ -207,7 +207,7 @@ export const api = {
     if (Object.keys(modelPatch).length) patchBody.config_patch = { ...(rec(patchBody.config_patch)), model: modelPatch };
     return normSoul(rec(await request("/api/souls", post(patchBody))));
   },
-  async updateSoul(id: string, body: Partial<Soul>): Promise<Soul> {
+  async updateSoul(id: string, body: SoulBody): Promise<Soul> {
     if (isMockApi()) {
       const s = mockSouls.find((x) => x.id === id);
       if (s) Object.assign(s, body, { epoch: (s.epoch ?? 1) + 1 });
@@ -245,6 +245,14 @@ export const api = {
     const r = rec(await request<Raw>("/api/conversations"));
     return [r.contacts, r.channels, r.pairs, r.other].flatMap((list) => arr<Raw>(list).map(normConversation));
   },
+  async searchMessages(q: string): Promise<FoundMessage[]> {
+    if (isMockApi()) {
+      const all = Object.entries(mockMessages).flatMap(([place, list]) => list.map((m) => ({ place, message_id: m.id, soul_id: m.role === "user" ? "person" : m.soul_id ?? "soul", text: m.text, timestamp_ms: Date.now() })));
+      return all.filter((m) => m.text.toLowerCase().includes(q.toLowerCase()));
+    }
+    const r = rec(await request<Raw>(`/api/search?limit=20&q=${encodeURIComponent(q)}`));
+    return arr<Raw>(r.results).map((m) => ({ place: str(m.place), message_id: str(m.message_id), soul_id: str(m.soul_id), text: str(m.text), timestamp_ms: Number(m.timestamp_ms) }));
+  },
   async createChannel(body: ChannelBody): Promise<{ place: string }> {
     if (isMockApi()) {
       const place = `web:ch-${Date.now()}`;
@@ -267,7 +275,11 @@ export const api = {
   },
   /** A new channel that begins with one message of another conversation. */
   async channelFromMessage(place: string, message_id: string): Promise<{ place: string }> {
-    return { place: str(rec(await request<Raw>("/api/channels/from-message", post({ place, message_id }))).place) };
+    if (isMockApi()) {
+      const made = await api.createChannel({ title: (mockMessages[place] ?? []).find((m) => m.id === message_id)?.text.slice(0, 40), members: [mockConversations.find((c) => c.place === place)?.main ?? "soul"] });
+      return made;
+    }
+    return { place: str(rec(rec(await request<Raw>("/api/channels/from-message", post({ place, message_id }))).channel).place) };
   },
   async renameSession(place: string, title: string): Promise<void> {
     if (isMockApi()) {

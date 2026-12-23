@@ -13,6 +13,11 @@ export interface SetupStatus {
   registry_error?: string;
 }
 
+export interface FoundMessage { place: string; message_id: string; soul_id: string; text: string; timestamp_ms: number }
+
+/** What a person writes about an assistant; `null` takes a value away. */
+export type SoulBody = Partial<Omit<Soul, "bio" | "avatar_url">> & { bio?: string | null; avatar_url?: string | null };
+
 export interface Soul {
   id: string;
   name: string;
@@ -318,6 +323,8 @@ export interface UiMessage {
   sent_at?: number;
   /** Name of the schedule that started this message instead of the person. */
   schedule?: string;
+  /** The other conversation, when this line says that a message went on there. */
+  linked?: { place: string; title: string };
   /** The assistant that said it. */
   soul_id?: string;
   id: string;

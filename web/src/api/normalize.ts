@@ -104,6 +104,7 @@ export function normMessage(r: Raw): UiMessage {
     role: r.role === "assistant" ? "assistant" : "user",
     text: str(r.text ?? r.content ?? r.body),
     ...(r.schedule ? { schedule: str(r.schedule) } : {}),
+    ...(r.linked_place ? { linked: { place: str(r.linked_place), title: str(r.linked_title) } } : {}),
     ...(r.soul_id ? { soul_id: str(r.soul_id) } : {}),
     ...(r.turn_id ? { turn_id: str(r.turn_id) } : {}),
     ...(events?.length ? { events } : {}),

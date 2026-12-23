@@ -136,7 +136,7 @@ function Defaults() {
   const wanted = effort.wanted?.value ?? saved;
   const level = levels.includes(wanted) ? wanted : nearestSupportedEffort(wanted, levels);
   return (
-    <Section title={t.setNewChat}>
+    <Section title={t.setDefaults} hint={t.setDefaultsHint}>
       <SettingRow label={t.model} error={model.error}>
         <Select aria-label={t.model} value={alias} disabled={model.busy || models.length === 0} className="w-auto max-w-56" data-testid="default-model"
           onChange={(e) => { const next = e.target.value; void model.run(next, async () => { await save({ model: { alias: next } }); await loadModels(); }); }}>
@@ -176,10 +176,9 @@ export function Models() {
     <Page title={t.setModels}>
       <Defaults />
       {managed ? null : (
-        <Section title={t.setAccounts} testId="accounts">
+        <Section title={t.setAccounts} testId="accounts" action={<Button size="sm" variant="outline" onClick={() => connect(true)}><Plus aria-hidden="true" />{t.setConnectAccount}</Button>}>
           <ModelFileProblem />
           {providers.length === 0 ? <Empty>{t.setNoAccounts}</Empty> : providers.map((p) => <AccountRow key={p.id} provider={p} />)}
-          <div className="pt-4"><Button variant="outline" onClick={() => connect(true)}><Plus aria-hidden="true" />{t.setConnectAccount}</Button></div>
         </Section>
       )}
     </Page>

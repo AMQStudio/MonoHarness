@@ -1,5 +1,5 @@
 import { MessagePrimitive, useAuiState } from "@assistant-ui/react";
-import { CalendarClock, FolderOpen } from "lucide-react";
+import { CalendarClock, FolderOpen, Hash } from "lucide-react";
 import { createContext, memo, useContext, useMemo, useState, type FC, type ReactNode } from "react";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { hasChanges } from "../lib/steps";
@@ -64,13 +64,24 @@ function ScheduleLine({ name }: { name: string }) {
   );
 }
 
+/** Says that a message went on in another conversation, and leads there. */
+function LinkedLine({ text, linked }: { text: string; linked: { place: string; title: string } }) {
+  const t = useT();
+  const selectSession = useStore((s) => s.selectSession);
+  return (
+    <div className="mono-msg outline-none flex w-full justify-center px-4 py-2" data-testid="linked-line">
+      <Button variant="ghost" size="xs" className="text-mutedfg" title={text} onClick={() => void selectSession(linked.place)}><Hash aria-hidden="true" />{t.movedToChannel.replace("{name}", linked.title)}</Button>
+    </div>
+  );
+}
+
 /** What an assistant said. Where several can speak, its face and name say who it was. */
-function Spoken({ by, children }: { by?: string; children: ReactNode }) {
+function Spoken({ id, by, children }: { id: string; by?: string; children: ReactNode }) {
   const chat = useStore((s) => chatAt(s, s.activePlace));
   const soul = useStore((s) => s.souls.find((x) => x.id === (by ?? chat?.main)));
-  if (!soul || !chat || chat.kind === "contact" || chat.kind === "other") return <div tabIndex={-1} className="mono-msg outline-none w-full px-4 py-1.5"><div className="relative">{children}</div></div>;
+  if (!soul || !chat || chat.kind === "contact" || chat.kind === "other") return <div tabIndex={-1} data-message-id={id} className="mono-msg outline-none w-full px-4 py-1.5"><div className="relative">{children}</div></div>;
   return (
-    <div tabIndex={-1} className="mono-msg outline-none flex w-full items-start gap-2.5 px-4 py-1.5" style={tint(soul)}>
+    <div tabIndex={-1} data-message-id={id} className="mono-msg outline-none flex w-full items-start gap-2.5 px-4 py-1.5" style={tint(soul)}>
       <BotAvatar soul={soul} size={30} className="mt-5.5" />
       <div className="relative min-w-0 flex-1">
         <p className="pb-1 pl-4 text-sm leading-none font-semibold text-whotext">{soul.name}</p>
@@ -87,6 +98,8 @@ export const MessageItem: FC = memo(function MessageItem() {
   const isUser = message.role === "user";
   const [editing, setEditing] = useState(false);
   const raw = actions.messageById[String(message.id)];
+  const contact = useStore((s) => { const chat = chatAt(s, s.activePlace); return chat?.kind === "contact" ? chat.place : null; });
+  const onMove = contact ? () => void useStore.getState().channelFrom(contact, raw?.id ?? String(message.id)) : undefined;
   // Only what was sent just now comes up from the composer, not a chat that is opened again.
   const [justSent] = useState(() => Date.now() - (raw?.sent_at ?? 0) < 1000);
   const text = raw?.parts ? raw.text : getText(message);
@@ -103,9 +116,10 @@ export const MessageItem: FC = memo(function MessageItem() {
   if (isUser) {
     const rawUser = actions.messageById[String(message.id)];
     if (rawUser?.schedule) return <ScheduleLine name={rawUser.schedule} />;
+    if (rawUser?.linked) return <LinkedLine text={text} linked={rawUser.linked} />;
     const artifactIds = rawUser?.artifact_ids ?? [];
     return (
-      <div tabIndex={-1} className={cn("mono-msg outline-none flex w-full justify-end px-4 py-1.5", justSent && "mono-sent")}>
+      <div tabIndex={-1} data-message-id={message.id} className={cn("mono-msg outline-none flex w-full justify-end px-4 py-1.5", justSent && "mono-sent")}>
         <div className="relative max-w-[85%] sm:max-w-[76%]">
           {atts.length > 0 ? (
             <div className="mb-1.5 flex flex-wrap justify-end gap-1.5" data-testid="user-attachments">
@@ -134,6 +148,7 @@ export const MessageItem: FC = memo(function MessageItem() {
               onEdit={() => setEditing(true)}
               onShare={actions.onShareMessage ? () => actions.onShareMessage?.(rawUser?.id || String(message.id)) : undefined}
               onFork={actions.onForkMessage ? () => actions.onForkMessage?.(rawUser?.id || String(message.id)) : undefined}
+              onMove={onMove}
             />
           )}
           {artifactIds.length > 0 ? (
@@ -153,7 +168,7 @@ export const MessageItem: FC = memo(function MessageItem() {
 
   const isLast = actions.isLastAssistant(String(message.id));
   return (
-    <Spoken by={raw?.soul_id}>
+    <Spoken id={String(message.id)} by={raw?.soul_id}>
       {raw?.parts || raw?.pending ? (
         <Turn
           message={raw}
@@ -191,6 +206,7 @@ export const MessageItem: FC = memo(function MessageItem() {
           feedbackFor={raw.id}
           onShare={actions.onShareMessage ? () => actions.onShareMessage?.(raw.id) : undefined}
           onFork={actions.onForkMessage ? () => actions.onForkMessage?.(raw.id) : undefined}
+          onMove={onMove}
           onRegenerate={isLast ? () => actions.onRegenerate() : undefined}
           revealOnHover={!isLast}
         />
