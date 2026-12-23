@@ -6136,6 +6136,7 @@ fn derive_wake_hint<S: Store>(
         Input::Receipt(_)
         | Input::CancelAction { .. }
         | Input::CancelTurn { .. }
+        | Input::AskForReport { .. }
         | Input::RecordTurnView { .. }
         | Input::ResumeTurns { .. }
         | Input::Tick

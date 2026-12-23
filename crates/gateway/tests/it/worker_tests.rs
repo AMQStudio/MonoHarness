@@ -724,14 +724,14 @@ async fn worker_budget_share_asks_for_report_when_used() {
 fn worker_budget_without_daily_limit_has_no_share() {
     let now = Time::from_millis(1_000_000);
     let task = monoharness_protocol::ActionId::new("act-1");
-    let unlimited = monoharness_gateway::DailyBudgetTracker::new(now, u64::MAX);
+    let unlimited = monoharness_gateway::DailyBudgetTracker::new(now, None);
     unlimited.record_tokens(now, 10_000_000);
     assert!(
         !unlimited.charge_task(now, &task, 10_000_000),
         "without a daily limit a task must never run out of share"
     );
 
-    let limited = monoharness_gateway::DailyBudgetTracker::new(now, 400);
+    let limited = monoharness_gateway::DailyBudgetTracker::new(now, Some(400));
     limited.record_tokens(now, 100);
     limited.record_tokens(now, 50);
     assert!(

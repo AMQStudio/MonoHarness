@@ -1490,7 +1490,7 @@ fn e2e_working_memory_persists_across_segmented_store_snapshot_and_reopen() {
     // Reopen SegmentedStore + Core and verify structured working memory survives intact.
     let reopened_store = SegmentedStore::open(store_cfg).unwrap();
     let mut reopened = Core::open(reopened_store, core_cfg).unwrap();
-    let wm = &reopened.state().working_memory;
+    let wm = &reopened.state().working_memory[&PlaceId::new("cli:terminal")];
     assert_eq!(
         wm.active_goal.as_deref(),
         Some("Refactor parser and verify tests")

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::{EventDetail, EventRecord, ExpectationLifecycleState};
 use crate::gate::{ExpectationCue, PromiseSummary, cosine_similarity};
+use crate::state::TurnCause;
 
 /// Fixed cosine similarity threshold for free-text condition classification wake-ups.
 pub const DEFAULT_WAKE_GATE_LO: f64 = 0.35;
@@ -118,6 +119,19 @@ impl ExpectationRecord {
     #[must_use]
     pub const fn is_active(&self) -> bool {
         !self.is_terminal()
+    }
+
+    /// Why a turn starts when this entry comes due. A time that somebody chose counts as asked
+    /// for, also when it lies in the quiet hours; what runs all the time does not.
+    #[must_use]
+    pub(crate) fn turn_cause(&self) -> TurnCause {
+        if self.condition.starts_with(DIGEST_CONDITION_PREFIX) {
+            return TurnCause::Digest;
+        }
+        match &self.recurrence {
+            Some(recurrence) if !is_at_set_hours(&recurrence.schedule) => TurnCause::Proactive,
+            _ => TurnCause::Requested,
+        }
     }
 
     /// Returns the next timer wake timestamp (`due`, retry, or `expiry`), if any.
@@ -939,7 +953,7 @@ const fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
 /// Whether `schedule` names the hours it runs at (`0 7,23 * * *`). One that runs all the time
 /// (`*/15 * * * *`, every hour, every 10 minutes) names none.
 #[must_use]
-pub(crate) fn is_at_set_hours(schedule: &RecurrenceSchedule) -> bool {
+fn is_at_set_hours(schedule: &RecurrenceSchedule) -> bool {
     let RecurrenceSchedule::Cron(expression) = schedule else {
         return false;
     };
@@ -951,8 +965,26 @@ pub(crate) fn is_at_set_hours(schedule: &RecurrenceSchedule) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::advance_recurrence_schedule;
+    use super::{advance_recurrence_schedule, is_at_set_hours};
     use monoharness_protocol::{RecurrenceSchedule, Time};
+
+    #[test]
+    fn a_schedule_with_named_hours_is_told_apart_from_one_that_runs_all_the_time() {
+        let cron = |text: &str| RecurrenceSchedule::Cron(text.to_owned());
+        for named in ["0 23 * * *", "35 7,23 * * 1-5", "0 0 23 * * *"] {
+            assert!(is_at_set_hours(&cron(named)), "{named}");
+        }
+        for always in [
+            "*/15 * * * *",
+            "0 */2 * * *",
+            "0 * * * *",
+            "0 9-17 * * *",
+            "",
+        ] {
+            assert!(!is_at_set_hours(&cron(always)), "{always}");
+        }
+        assert!(!is_at_set_hours(&RecurrenceSchedule::IntervalMs(60_000)));
+    }
 
     #[test]
     fn interval_and_cron_recurrence_advance_without_storms() {

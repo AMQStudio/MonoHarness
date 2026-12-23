@@ -1516,21 +1516,7 @@ pub(super) fn wake_reasoning_for_expectations<S: Store>(
             append_and_apply(core, about)?
         }
     };
-    let cause = if exp
-        .condition
-        .starts_with(crate::expectations::DIGEST_CONDITION_PREFIX)
-    {
-        crate::state::TurnCause::Digest
-    } else if exp
-        .recurrence
-        .as_ref()
-        .is_some_and(|r| !crate::expectations::is_at_set_hours(&r.schedule))
-    {
-        crate::state::TurnCause::Proactive
-    } else {
-        // Somebody chose this time, also when it lies in the quiet hours.
-        crate::state::TurnCause::Requested
-    };
+    let cause = exp.turn_cause();
     let digest_ids = if cause == crate::state::TurnCause::Digest {
         related
     } else {

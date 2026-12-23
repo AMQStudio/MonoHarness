@@ -16,7 +16,7 @@ use crate::context::{RunningTask, TaskActivity};
 use crate::event::{EventDetail, EventKind, EventRecord, NumericFeatures};
 use crate::mini_json::{Value, get_key, obj, parse, s};
 use crate::ports::{Doors, Store};
-use crate::state::{CoreState, TurnEntry, TurnProgress};
+use crate::state::{CoreState, TurnCause, TurnEntry, TurnProgress};
 use crate::{Core, CoreError, Effect};
 
 use super::actions::is_communicative_capability;
@@ -476,6 +476,15 @@ fn deliver<S: Store>(
         Some(turn) => !turn.read(core)?.terminal,
         None => false,
     };
+    // A late report counts as asked for, unless Mono had started the parent turn by itself.
+    let cause = match parent
+        .as_ref()
+        .and_then(|turn| core.state().turns.get(&turn.id))
+        .map(|entry| entry.cause)
+    {
+        Some(TurnCause::Proactive | TurnCause::Digest) => TurnCause::Proactive,
+        _ => TurnCause::Requested,
+    };
     let Some(report) = turn_report(core, &turn_name(action))? else {
         return Ok(Vec::new());
     };
@@ -501,7 +510,15 @@ fn deliver<S: Store>(
     if !parent_runs {
         let events = core.store().read_after_seq(Some(before), 8)?;
         if let Some(event) = events.iter().find(|e| e.kind == EventKind::Receipt) {
-            effects.extend(logical::start_proactive(core, event, &[], now, doors)?);
+            effects.extend(logical::start_proactive(
+                core,
+                event,
+                cause,
+                &[],
+                &[],
+                now,
+                doors,
+            )?);
         }
     }
     Ok(effects)

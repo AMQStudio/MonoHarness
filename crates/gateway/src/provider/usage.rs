@@ -254,15 +254,15 @@ impl DailyBudgetTracker {
 
     /// Counts `tokens`, already part of today's use, against the share of `task`: a quarter of
     /// what was left of the day when the task made its first call. Returns whether it is used up.
-    /// When no daily limit is set (`0` or `u64::MAX`), a task has no share and never runs out.
+    /// Without a daily limit a task has no share and never runs out.
     pub fn charge_task(&self, now: Time, task: &ActionId, tokens: u64) -> bool {
         let mut st = self.state.lock_unpoisoned("daily budget lock");
         st.roll_over(now);
-        if st.daily_limit == 0 || st.daily_limit == u64::MAX {
+        let Some(daily_limit) = st.daily_limit else {
             return false;
-        }
+        };
         let before = st.used_tokens.saturating_sub(tokens);
-        let share = st.daily_limit.saturating_sub(before) / TASK_SHARE;
+        let share = daily_limit.saturating_sub(before) / TASK_SHARE;
         let left = st.tasks.entry(task.clone()).or_insert(share);
         *left = left.saturating_sub(tokens);
         *left == 0
