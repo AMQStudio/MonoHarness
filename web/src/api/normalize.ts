@@ -245,6 +245,8 @@ export function normProvider(r: Raw): ProviderInfo {
     configured: Boolean(r.key_set),
     key_source: r.key_source === "secrets" || r.key_source === "env" ? r.key_source : undefined,
     current: Boolean(r.current),
+    address: r.address ? str(r.address) : undefined,
+    last_call: r.last_call ? { ok: Boolean(rec(r.last_call).ok), reason: rec(r.last_call).reason ? str(rec(r.last_call).reason) : undefined } : undefined,
   };
 }
 function normLocalizedMap(v: unknown): Record<string, string> | string | undefined {
@@ -303,6 +305,7 @@ export function normPlugin(r: Raw): PluginInfo {
     status: str(r.status ?? r.state ?? "stopped"),
     enabled: r.enabled == null ? true : Boolean(r.enabled),
     config_toml: r.config_toml ? str(r.config_toml) : undefined,
+    assistants: arr<string>(r.assistants),
     needs: arr<string>(r.needs),
     needs_pairing: r.needs_pairing == null ? arr<string>(r.needs).includes("pairing") : Boolean(r.needs_pairing),
   };

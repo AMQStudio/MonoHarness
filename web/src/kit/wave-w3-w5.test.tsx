@@ -4,9 +4,7 @@ import { Chat } from "./ChatCanvas";
 import { InlineDiagram, stripCodeFences } from "./InlineDiagram";
 import { AssistantForm } from "./AssistantForm";
 import { Sidebar } from "./Sidebar";
-import { sanitizeSvgToDataUri } from "./PluginIcon";
-import { ScopedSettings } from "./ScopedSettings";
-import type { ProviderInfo } from "../api/types";
+import { } from "./PluginIcon";
 import { completedTurn, ev } from "../test-utils/turnFrames";
 import { TimezonePicker } from "./TimezonePicker";
 import { MarkdownErrorBoundary, sharedMarkdownElements } from "./assistant-ui/markdown-text";
@@ -43,8 +41,6 @@ beforeEach(() => {
     pendingAttachments: [],
     isStreaming: false,
     settingsOpen: false,
-    settingsScope: "global",
-    settingsTab: "appearance",
     resolvedLocale: "en",
     localeSetting: "en",
     composerModel: "",
@@ -59,143 +55,6 @@ afterEach(() => {
 });
 
 describe("Wave 3-5 WebUI features", () => {
-  it("#9, #10, #16: PluginsTab supports icon_svg sanitization, managed locks, runtime lifecycle, per_assistant scope, and schema form", async () => {
-    expect(sanitizeSvgToDataUri('<svg viewBox="0 0 24 24"><path d="M0 0"/></svg>')).toContain("data:image/svg+xml");
-    expect(sanitizeSvgToDataUri('<svg><script>alert(1)</script></svg>')).toBeNull();
-    expect(sanitizeSvgToDataUri('<svg onload="alert(1)"></svg>')).toBeNull();
-
-    const pluginsFixture = [
-      {
-        id: "workspace",
-        name: "Workspace",
-        status: "running",
-        enabled: true,
-        managed: true,
-        runtime_managed_lifecycle: true,
-        assistant_scope: "all_assistants" as const,
-        icon_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="20" height="20"/></svg>',
-        config_schema: [
-          { key: "run_enabled", type: "boolean", label: { en: "Run enabled" }, default: false },
-          { key: "api_token", type: "secret", label: { en: "API Token" }, secret: true },
-          { key: "mode", type: "select", label: { en: "Mode" }, options: ["sandbox", "readonly"] },
-          { key: "allowed_dirs", type: "string_list", label: { en: "Allowed dirs" } },
-        ],
-      },
-      {
-        id: "whatsapp",
-        name: "WhatsApp",
-        status: "stopped",
-        enabled: false,
-        managed: false,
-        runtime_managed_lifecycle: true,
-        assistant_scope: "per_assistant" as const,
-        needs: ["pairing"],
-        needs_pairing: true,
-      },
-    ];
-    const listSpy = mockApi({ listPlugins: pluginsFixture }).listPlugins;
-    const getCfgSpy = mockApi({
-      getPluginConfig: {
-        config: { run_enabled: true, api_token: "[REDACTED]", mode: "sandbox", allowed_dirs: ["src"] },
-        config_schema: pluginsFixture[0].config_schema,
-      },
-    }).getPluginConfig;
-    const saveCfgSpy = vi.spyOn(defaultApiClient, "savePluginConfig").mockResolvedValue();
-
-    useStore.setState({ plugins: pluginsFixture, settingsOpen: true, settingsScope: "global", settingsTab: "plugins" });
-    renderWithStore(<ScopedSettings />);
-
-    // Managed plugin: ONLY Settings button
-    const wsCard = await screen.findByTestId("plugin-card-workspace");
-    expect(within(wsCard).getByRole("button", { name: /^Settings$/i })).toBeInTheDocument();
-    expect(within(wsCard).queryByRole("button", { name: /Remove|Disable|Stop|Restart/i })).not.toBeInTheDocument();
-    const wsIcon = within(wsCard).getByTestId("plugin-icon-img");
-    expect(wsIcon.getAttribute("data-icon-src")).toContain("data:image/svg+xml");
-    expect(wsIcon.className).toContain("bg-current");
-    expect(wsIcon.className).toContain("text-fg");
-
-    // Per-assistant plugin in global scope: badged and global Enable disabled
-    const waCard = screen.getByTestId("plugin-card-whatsapp");
-    expect(within(waCard).getByText("Configure per assistant")).toBeInTheDocument();
-    expect(within(waCard).getByRole("button", { name: /^Enable$/i })).toBeDisabled();
-    // runtime_managed_lifecycle: hides Start/Stop/Restart
-    expect(within(waCard).queryByRole("button", { name: /Restart|Stop|Start/i })).not.toBeInTheDocument();
-    expect(within(waCard).getByRole("button", { name: /^Remove$/i })).toBeInTheDocument();
-
-    // Open schema-driven settings on Workspace
-    fireEvent.click(within(wsCard).getByRole("button", { name: /^Settings$/i }));
-    await waitFor(() => expect(getCfgSpy).toHaveBeenCalledWith("workspace", undefined));
-    const schemaForm = await screen.findByTestId("plugin-schema-form-workspace");
-    expect(within(schemaForm).getByRole("switch", { name: "Run enabled" })).toHaveAttribute("aria-checked", "true");
-    fireEvent.click(within(schemaForm).getByRole("switch", { name: "Run enabled" }));
-    fireEvent.click(within(wsCard).getByRole("button", { name: /^Save$/i }));
-    await waitFor(() =>
-      expect(saveCfgSpy).toHaveBeenCalledWith(
-        "workspace",
-        expect.objectContaining({ run_enabled: false, mode: "sandbox", allowed_dirs: ["src"] }),
-        undefined,
-      ),
-    );
-
-    // Switch to per-assistant scope ("Sushi") -> listPlugins called with soulId="sushi"
-    fireEvent.click(screen.getByRole("tab", { name: "Sushi" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Plugins" }));
-    await waitFor(() => expect(listSpy).toHaveBeenCalledWith("sushi"));
-  });
-
-  it("ProvidersTab is a read-only registry view; ModelTab and the chat picker select aliases only", async () => {
-    const providersFixture: ProviderInfo[] = [
-      { id: "openrouter", name: "openrouter", dialect: "openai", keyless: false, configured: true, key_source: "env", current: true },
-      { id: "deepseek", name: "deepseek", dialect: "openai", keyless: false, configured: false, current: false },
-      { id: "ollama", name: "ollama", dialect: "openai", keyless: true, configured: false, current: false },
-    ];
-    mockApi({
-      listProviders: providersFixture,
-      listModels: useStore.getState().models,
-    });
-    const secretSpy = vi.spyOn(defaultApiClient, "setProviderSecret").mockResolvedValue();
-    const patchSpy = mockApi({ patchConfig: {} }).patchConfig;
-    useStore.setState({ providers: providersFixture, settingsOpen: true, settingsScope: "global", settingsTab: "providers" });
-
-    const { unmount } = renderWithStore(<ScopedSettings />);
-    const openrouter = await screen.findByTestId("provider-card-openrouter");
-    expect(openrouter).toHaveTextContent("Key saved");
-    expect(openrouter).toHaveTextContent("Key from environment");
-    expect(openrouter).toHaveTextContent("Current");
-    expect(screen.getByTestId("provider-card-deepseek")).toHaveTextContent("No key yet");
-    const ollama = screen.getByTestId("provider-card-ollama");
-    expect(ollama).toHaveTextContent("No key needed");
-    expect(within(ollama).queryByLabelText(/Enter API key/i)).not.toBeInTheDocument();
-    // No custom providers, connection tests or model discovery; each provider has an on/off switch.
-    expect(screen.getAllByRole("switch")).toHaveLength(3);
-    expect(screen.queryByRole("button", { name: /custom provider|Test connection|Refresh models|Delete/i })).not.toBeInTheDocument();
-    const deepseek = screen.getByTestId("provider-card-deepseek");
-    fireEvent.change(within(deepseek).getByLabelText(/Enter API key/i), { target: { value: "sk-x" } });
-    fireEvent.click(within(deepseek).getByRole("button", { name: /Update key/i }));
-    await waitFor(() => expect(secretSpy).toHaveBeenCalledWith("deepseek", "sk-x"));
-
-    fireEvent.click(screen.getByRole("tab", { name: "AI Model" }));
-    fireEvent.click(await screen.findByTestId("model-alias-gpt-4o-2024"));
-    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith({ model: { alias: "gpt-4o-2024" } }, undefined));
-    unmount();
-
-    const updateSpy = vi.spyOn(defaultApiClient, "updateSoul").mockImplementation(async (id, body) => ({ id, name: "Mono", instructions: "", is_default: true, ...body }));
-    useStore.setState({
-      composerModel: "",
-      models: [
-        ...useStore.getState().models,
-        { alias: "old-model", display_name: "Old Model", floating: false, retired: true, retired_message: "use gpt-4o-2024", current: false },
-      ],
-    });
-    renderWithStore(<Chat />);
-    fireEvent.click(screen.getByRole("button", { name: /^Model/i }));
-    const listbox = await screen.findByTestId("model-popover");
-    expect(within(listbox).queryByText("Old Model")).not.toBeInTheDocument();
-    fireEvent.click(within(listbox).getByText("GPT-4o"));
-    expect(useStore.getState().composerModel).toBe("gpt-4o-2024");
-    await waitFor(() => expect(updateSpy).toHaveBeenCalledWith("soul", { model: "gpt-4o-2024" }));
-  });
-
   it("#12, #22, #31, #32: TimezonePicker searches, shows live time, auto-detects, and cleans branding", async () => {
     const onChange = vi.fn();
     const realResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
@@ -224,8 +83,6 @@ describe("Wave 3-5 WebUI features", () => {
     useStore.setState({ assistantForm: null });
 
     // Branding cleanup check
-    expect(DICTS.en.workspaceArtifacts).toBe("Workspace");
-    expect(DICTS.id.workspaceArtifacts).toBe("Workspace");
     for (const dict of [DICTS.en, DICTS.id]) {
       const joined = Object.values(dict).join("\n");
       expect(joined).not.toMatch(/MonoSaaS|WebUI|\bSaaS\b/i);

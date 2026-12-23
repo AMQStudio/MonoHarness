@@ -1,16 +1,15 @@
-// Settings tabs and the shapes the app store holds: pending attachments, toasts and State.
+// Settings sections and the shapes the app store holds: pending attachments, toasts and State.
 import type {
   AliasModel, Approval, AttachmentInfo, AuthState, LocaleSetting, MarketplaceEntry,
   PluginContributions, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul, StatusResponse,
   ThemeSetting, UiMessage,
 } from "./api/types";
 
-export type SettingsTab =
-  | "appearance" | "soul" | "model" | "valve" | "rbac" | "providers" | "plugins" | "runtime";
+export const SETTINGS_SECTIONS = ["general", "models", "assistants", "permissions", "plugins", "advanced"] as const;
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
-/** Exact TUI scope tabs (crates/tui/src/settings.rs `tabs_for_scope`). */
-export const GLOBAL_SETTINGS_TABS: SettingsTab[] = ["appearance", "model", "providers", "plugins", "runtime"];
-export const BOT_SETTINGS_TABS: SettingsTab[] = ["soul", "model", "valve", "rbac", "plugins"];
+/** What this browser may show a notification for. */
+export type NotificationKind = "answer" | "done" | "scheduled";
 
 /** A message written while the assistant works. */
 export interface QueuedMessage {
@@ -71,7 +70,6 @@ export interface State {
   /** Open tab of the side panel: `"<plugin>:<id>"` of a plugin view, `PREVIEW_TAB`, or null when closed. */
   panel: string | null;
   pluginPreview: FilePreview | null;
-  settingsQuery: string;
   souls: Soul[];
   sessionsBySoul: Record<string, Session[]>;
   activeSoulId: string | null;
@@ -97,11 +95,11 @@ export interface State {
   plugins: PluginInfo[];
   marketplace: MarketplaceEntry[];
   settingsOpen: boolean;
-  settingsScope: string; // "global" | soul id
-  settingsTab: SettingsTab;
-  pluginsDirectoryOpen: boolean;
+  settingsSection: SettingsSection;
+  /** The one thing whose page is open in the section: an account, assistant, person or plugin. */
+  settingsItem: string | null;
   pinnedPlaces: Record<string, string[]>;
-  notificationsEnabled: boolean;
+  notifications: Record<NotificationKind, boolean>;
   shareTarget: { messageId?: string; place?: string } | null;
   quickSearchOpen: boolean;
   /** Assistant being edited: its id, `"new"`, or null when the form is closed. */
@@ -138,7 +136,6 @@ export interface State {
   openPanel: (panel: string | null) => void;
   /** Shows a file in the side panel; null closes it. */
   setPluginPreview: (p: FilePreview | null) => void;
-  setSettingsQuery: (q: string) => void;
   updateSoul: (id: string, body: Partial<Soul>) => Promise<void>;
   deleteSoul: (id: string) => Promise<void>;
   startDraftSession: (soulId?: string) => void;
@@ -168,9 +165,9 @@ export interface State {
   loadProviders: () => Promise<void>;
   loadModels: () => Promise<void>;
   loadPlugins: (soulId?: string) => Promise<void>;
-  setSettings: (open: boolean, scope?: string, tab?: SettingsTab) => void;
-  setPluginsDirectoryOpen: (open: boolean) => void;
-  setNotificationsEnabled: (enabled: boolean) => void;
+  /** Without a section the last one opens again. */
+  setSettings: (open: boolean, section?: SettingsSection, item?: string) => void;
+  setNotification: (kind: NotificationKind, on: boolean) => void;
   setShareTarget: (target: { messageId?: string; place?: string } | null) => void;
   setQuickSearchOpen: (open: boolean) => void;
   setAssistantForm: (target: string | null) => void;

@@ -1,7 +1,7 @@
 import type {
   Approval, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   AliasModel, LearnedSkill, MarketplaceEntry, PluginInfo,
-  ProviderInfo, RbacState, ScheduleJob, Session, Soul, StatusResponse, TurnPart, UiMessage,
+  ProviderInfo, PersonAbilities, ScheduleJob, Session, Soul, StatusResponse, TurnPart, UiMessage,
 } from "./types";
 
 /* -- local owner auth (mock) -------------------------------------------
@@ -88,22 +88,11 @@ export const mockConfigSchema: ConfigSchema = {
   exclusions: [{ key: "gateway.bind", reason: "Managed by the gateway service, not user settings." }],
 };
 
-export const mockRbac: RbacState = {
-  roles: ["owner", "member", "guest"],
-  domains: ["chat.converse", "memory.read", "memory.write", "files.read", "files.write", "plugin-files", "plugin-channel"],
-  custom_patterns: ["notes.*"],
-  matrix: {
-    "chat.converse": { owner: "allow", member: "allow", guest: "fallback" },
-    "memory.write": { owner: "allow", member: "deny", guest: "deny" },
-    "files.write": { owner: "allow", member: "fallback", guest: "deny" },
-  },
-  actors: [
-    { id: "owner", kind: "user", roles: ["owner"] },
-    { id: "family", kind: "group", roles: ["member"] },
-  ],
-  places: [
-    { id: "web:home", roles: ["owner"] },
-    { id: "demo:family", roles: ["member"] },
+export const mockAbilities: PersonAbilities = {
+  owner: false,
+  groups: [
+    { id: "core", label: "Core", abilities: [{ id: "agent.converse", label: "Chat with the assistant", allowed: true, fixed: false }] },
+    { id: "demo", label: "Demo", abilities: [{ id: "demo.read", label: "Read files", allowed: false, fixed: false }] },
   ],
 };
 

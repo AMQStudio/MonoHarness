@@ -10,49 +10,36 @@ impl GatewayOwner {
         plugin_id: &str,
         extra_dirs: &[PathBuf],
     ) -> crate::plugins::PluginVisualMetadata {
-        let mut candidate_dirs = crate::plugins::default_plugin_candidate_dirs(plugin_id);
+        let mut candidate_dirs =
+            crate::plugins::default_plugin_candidate_dirs(&self.data_dir, plugin_id);
         for d in extra_dirs {
             if !candidate_dirs.contains(d) {
                 candidate_dirs.push(d.clone());
             }
         }
-        let manifest = crate::plugins::load_plugin_manifest_from_dirs(&candidate_dirs);
-        let body_meta_map = self.handle.router().body_visual_metadata();
-        let sup_body_id = self.supervisor.info(plugin_id).and_then(|i| i.body_id);
-        let prefix = format!("{plugin_id}@");
-        let live_meta = sup_body_id
-            .as_deref()
-            .and_then(|bid| body_meta_map.get(&BodyId::new(bid)))
-            .or_else(|| body_meta_map.get(&BodyId::new(plugin_id)))
-            .or_else(|| {
-                body_meta_map
-                    .iter()
-                    .find(|(bid, _)| bid.as_str().starts_with(&prefix))
-                    .map(|(_, m)| m)
-            });
+        let body = self.supervisor.info(plugin_id).and_then(|i| i.body_id);
+        crate::plugins::plugin_visual_metadata(
+            self.handle.router(),
+            body.as_deref(),
+            plugin_id,
+            &candidate_dirs,
+        )
+    }
 
-        let mut merged = manifest
-            .map(|m| crate::plugins::PluginVisualMetadata {
-                icon_svg: m.icon_svg,
-                assistant_scope: m.assistant_scope,
-                config_schema: m.config_schema,
-            })
-            .unwrap_or_default();
-        if let Some(live) = live_meta {
-            if live.icon_svg.is_some() {
-                merged.icon_svg = live.icon_svg.clone();
-            }
-            if live.assistant_scope != crate::plugins::AssistantScope::AllAssistants {
-                merged.assistant_scope = live.assistant_scope;
-            }
-            if !live.config_schema.is_empty() {
-                merged.config_schema = live.config_schema.clone();
-            }
-        }
-        if merged.icon_svg.is_none() {
-            // Uninstalled or icon-less plugins use their own manifest or catalog icon_svg.
-        }
-        merged
+    /// Whether plugin `id` is on for the assistant `soul_id`.
+    #[must_use]
+    pub fn plugin_on(&self, soul_id: &str, id: &str) -> bool {
+        let own = self
+            .souls
+            .lock_unpoisoned("souls registry lock")
+            .soul_record(soul_id)
+            .and_then(|r| r.config_redacted.get("plugins").cloned());
+        let general = self
+            .effective_plugins()
+            .iter()
+            .any(|p| p.id == id && p.enabled);
+        let scope = self.plugin_assistant_scope(id, &[]);
+        crate::plugins::plugin_on_for(soul_id, own.as_ref(), id, scope, general)
     }
 
     /// True when `[plugins.<id>].managed = true` is configured for `id`.
@@ -75,7 +62,6 @@ impl GatewayOwner {
 
     fn enrich_plugin_list(&self, plugins: Vec<PluginInfo>) -> Vec<Value> {
         let body_display_names = self.handle.router().body_display_names();
-        let body_visual_map = self.handle.router().body_visual_metadata();
         let cfg_plugins = self.effective_plugins();
         let env_ctx = self.plugin_env_context();
         let cfg_dir = env_ctx
@@ -94,44 +80,20 @@ impl GatewayOwner {
             let configured_name = cfg_entry.and_then(|p| p.display_name.as_deref());
             let managed = cfg_entry.is_some_and(|p| p.managed);
             let runtime_managed_lifecycle = cfg_entry.is_some_and(|p| p.runtime_managed_lifecycle);
-            let candidate_dirs = crate::plugins::default_plugin_candidate_dirs(&info.id);
-            let manifest = crate::plugins::load_plugin_manifest_from_dirs(&candidate_dirs);
+            let candidate_dirs =
+                crate::plugins::default_plugin_candidate_dirs(&self.data_dir, &info.id);
             let display_name = crate::plugins::resolve_plugin_display_name(
                 &info.id,
                 declared_body_name,
                 configured_name,
                 &candidate_dirs,
             );
-            let prefix = format!("{}@", info.id);
-            let live_visual = info
-                .body_id
-                .as_deref()
-                .and_then(|bid| body_visual_map.get(&BodyId::new(bid)))
-                .or_else(|| body_visual_map.get(&BodyId::new(&info.id)))
-                .or_else(|| {
-                    body_visual_map
-                        .iter()
-                        .find(|(bid, _)| bid.as_str().starts_with(&prefix))
-                        .map(|(_, m)| m)
-                });
-            let mut visual = manifest
-                .map(|m| crate::plugins::PluginVisualMetadata {
-                    icon_svg: m.icon_svg,
-                    assistant_scope: m.assistant_scope,
-                    config_schema: m.config_schema,
-                })
-                .unwrap_or_default();
-            if let Some(live) = live_visual {
-                if live.icon_svg.is_some() {
-                    visual.icon_svg = live.icon_svg.clone();
-                }
-                if live.assistant_scope != crate::plugins::AssistantScope::AllAssistants {
-                    visual.assistant_scope = live.assistant_scope;
-                }
-                if !live.config_schema.is_empty() {
-                    visual.config_schema = live.config_schema.clone();
-                }
-            }
+            let visual = crate::plugins::plugin_visual_metadata(
+                self.handle.router(),
+                info.body_id.as_deref(),
+                &info.id,
+                &candidate_dirs,
+            );
             let icon_path = match crate::plugins::resolve_plugin_icon_from_dirs(&candidate_dirs) {
                 crate::plugins::PluginIconResolution::Valid(p) => Some(p),
                 _ => None,
@@ -171,10 +133,17 @@ impl GatewayOwner {
         out
     }
 
-    /// `plugins.list`.
+    /// `plugins.list`: every plugin with its general switch, and `assistants`, the ones it is on for.
     #[must_use]
     pub fn plugins_list(&self) -> Value {
-        json!({ "plugins": self.enrich_plugin_list(self.supervisor.list()) })
+        let mut plugins = self.enrich_plugin_list(self.supervisor.list());
+        let souls = self.souls.lock_unpoisoned("souls registry lock").soul_ids();
+        for item in &mut plugins {
+            let id = item["id"].as_str().unwrap_or_default().to_owned();
+            let on: Vec<&String> = souls.iter().filter(|s| self.plugin_on(s, &id)).collect();
+            item["assistants"] = json!(on);
+        }
+        json!({ "plugins": plugins })
     }
 
     /// Resolves the supervisor serving `soul_id`: the gateway supervisor for the default soul,
@@ -197,10 +166,9 @@ impl GatewayOwner {
     /// `plugins.list` with additive `soul_id` (per-soul supervisor plugins + config for extra souls).
     pub fn plugins_list_soul(&self, soul_id: Option<&str>) -> Result<Value, AdminError> {
         let sup = self.supervisor_for_soul(soul_id)?;
-        if Self::is_default_soul(soul_id) {
+        let Some(sid) = soul_id else {
             return Ok(self.plugins_list());
-        }
-        let sid = soul_id.unwrap_or_default();
+        };
         let rec_opt = self
             .souls
             .lock_unpoisoned("souls registry lock")
@@ -214,35 +182,20 @@ impl GatewayOwner {
         for g in &global_list {
             seen.insert(g.id.clone());
             let mut info = g.clone();
-            let scope = self.plugin_assistant_scope(&g.id, &[]);
+            let main = Self::is_default_soul(soul_id);
             if let Some(s_info) = sup_list.iter().find(|s| s.id == g.id) {
                 info = s_info.clone();
-            } else if scope == crate::plugins::AssistantScope::PerAssistant {
-                info.enabled = false;
+            } else if !main
+                && self.plugin_assistant_scope(&g.id, &[])
+                    == crate::plugins::AssistantScope::PerAssistant
+            {
                 info.state = crate::supervisor::PluginState::Stopped;
                 info.pid = None;
                 info.body_id = None;
                 info.reason = None;
+                info.needs = Vec::new();
             }
-            if let Some(rec) = rec_opt.as_ref()
-                && let Some(plugins_val) = rec.config_redacted.get("plugins")
-            {
-                match plugins_val {
-                    Value::Array(arr) => {
-                        info.enabled = arr.iter().any(|v| v.as_str() == Some(g.id.as_str()));
-                    }
-                    Value::Object(map) => {
-                        if let Some(en) = map
-                            .get(&g.id)
-                            .and_then(|v| v.get("enabled"))
-                            .and_then(Value::as_bool)
-                        {
-                            info.enabled = en;
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            info.enabled = self.plugin_on(sid, &g.id);
             merged_infos.push(info);
         }
         for s_info in sup_list {
@@ -252,7 +205,7 @@ impl GatewayOwner {
         }
 
         let mut enriched = self.enrich_plugin_list(merged_infos);
-        if let Some(rec) = rec_opt.as_ref() {
+        if let Some(rec) = rec_opt.as_ref().filter(|_| !Self::is_default_soul(soul_id)) {
             for item in &mut enriched {
                 let Some(obj) = item.as_object_mut() else {
                     continue;
@@ -272,8 +225,9 @@ impl GatewayOwner {
         Ok(json!({ "plugins": enriched, "soul_id": soul_id }))
     }
 
-    /// Updates `enabled` for `id` either globally/default-soul (`[plugins.<id>]`) or
-    /// per-soul (`souls.update` `plugins.<id>.enabled`).
+    /// Switches a plugin on or off: without `soul_id` for all assistants (`[plugins.<id>]`), with
+    /// it for that assistant only. A `per_assistant` plugin of the main assistant has no other
+    /// switch than `[plugins.<id>]`.
     pub async fn plugin_set_enabled_soul(
         &self,
         id: &str,
@@ -281,7 +235,9 @@ impl GatewayOwner {
         soul_id: Option<&str>,
     ) -> Result<(), AdminError> {
         self.require_soul_known(soul_id)?;
-        if Self::is_default_soul(soul_id) {
+        let per_assistant =
+            self.plugin_assistant_scope(id, &[]) == crate::plugins::AssistantScope::PerAssistant;
+        if soul_id.is_none() || (Self::is_default_soul(soul_id) && per_assistant) {
             let declared = self.declared_plugins();
             let existing = declared.iter().find(|p| p.id == id);
             let missing_command = existing.is_none_or(|p| {
@@ -307,6 +263,15 @@ impl GatewayOwner {
             return Ok(());
         }
         let sid = soul_id.unwrap_or_default();
+        let general = self
+            .effective_plugins()
+            .iter()
+            .any(|p| p.id == id && p.enabled);
+        if enabled && !general && !per_assistant {
+            return Err(AdminError::invalid_params(format!(
+                "plugin '{id}' is off for all assistants; switch it on for all first"
+            )));
+        }
         let (epoch, existing_plugins) = {
             let reg = self.souls.lock_unpoisoned("souls registry lock");
             let rec = reg
@@ -341,13 +306,134 @@ impl GatewayOwner {
                 let _ = sup.stop(id).await;
             }
         }
+        self.wake_assistant(sid);
         Ok(())
+    }
+
+    /// What the plugins of an assistant get: its own state directory and only its secrets.
+    fn plugin_env_context_for(
+        &self,
+        soul_id: Option<&str>,
+    ) -> Result<crate::plugins::PluginEnvContext, AdminError> {
+        let mut ctx = self.plugin_env_context();
+        if let Some(sid) = soul_id.filter(|_| !Self::is_default_soul(soul_id)) {
+            let plugins = self.effective_plugins();
+            let reg = self.souls.lock_unpoisoned("souls registry lock");
+            let rec = reg
+                .soul_record(sid)
+                .ok_or_else(|| AdminError::invalid_params(format!("soul not found: {sid}")))?;
+            ctx.data_dir = Some(self.data_dir.join("souls").join(sid));
+            ctx.plugin_env = crate::runtime::soul_plugin_env(
+                self.handle.router(),
+                &self.data_dir,
+                Some(&self.secrets_path),
+                &reg,
+                &rec,
+                plugins.iter().map(|p| p.id.as_str()),
+            )
+            .map_err(|e| AdminError::server(e.to_string()))?;
+        }
+        Ok(ctx)
+    }
+
+    /// Hands changed secrets to the plugins of every assistant.
+    pub(super) fn refresh_plugin_env(&self) {
+        let env = self.plugin_env_context().plugin_env;
+        self.supervisor.set_plugin_env(env);
+        let ids = self.souls.lock_unpoisoned("souls registry lock").soul_ids();
+        for id in ids {
+            if let Some(own) = self.handle.soul_supervisor(&id)
+                && let Ok(ctx) = self.plugin_env_context_for(Some(&id))
+            {
+                own.set_plugin_env(ctx.plugin_env);
+            }
+        }
+    }
+
+    /// Loads an assistant now, which starts its plugins, instead of at its next message.
+    fn wake_assistant(&self, soul_id: &str) {
+        let ingress = self.handle.ingress();
+        if ingress
+            .try_submit_for_soul(Some(soul_id.to_owned()), Input::Tick, None)
+            .is_err()
+        {
+            self.runlog
+                .warn("gateway", "an assistant was not woken: the queue is full");
+        }
+    }
+
+    /// Starts the plugins that assistants switched on for themselves, such as a chat app that is
+    /// connected to one of them. Plugins they only inherit start with their first message.
+    pub fn start_assistant_plugins(&self) {
+        let with_own: Vec<String> = {
+            let reg = self.souls.lock_unpoisoned("souls registry lock");
+            let mut ids = reg.soul_ids();
+            ids.retain(|id| {
+                let own = reg
+                    .soul_record(id)
+                    .map(|r| r.config_redacted["plugins"].clone());
+                !Self::is_default_soul(Some(id))
+                    && match own {
+                        Some(Value::Array(on)) => !on.is_empty(),
+                        Some(Value::Object(own)) => own.values().any(|p| p["enabled"] == true),
+                        _ => false,
+                    }
+            });
+            ids
+        };
+        for id in &with_own {
+            self.wake_assistant(id);
+        }
+    }
+
+    /// Runs the pairing command of plugin `id` for one assistant (the main one without
+    /// `soul_id`). The interaction shows the code to scan or type, and how it ended.
+    pub fn plugin_pair(
+        &self,
+        id: &str,
+        soul_id: Option<&str>,
+    ) -> Result<crate::interactions::InteractionSession, AdminError> {
+        self.require_soul_known(soul_id)?;
+        let plugins = self.effective_plugins();
+        let command = plugins.iter().find(|p| p.id == id).map(|p| &p.transport);
+        let Some(crate::config::BodyTransportConfig::Stdio { command, .. }) = command else {
+            return Err(AdminError::invalid_params(format!(
+                "plugin '{id}' has no pairing command"
+            )));
+        };
+        let env_ctx = self.plugin_env_context_for(soul_id)?;
+        if let Some(dir) = &env_ctx.data_dir {
+            std::fs::create_dir_all(dir.join("plugins").join(id))
+                .map_err(|e| AdminError::server(format!("plugin state directory: {e}")))?;
+        }
+        let interactions = self.interactions();
+        let session = interactions.create(
+            format!("Link device for {id}"),
+            String::new(),
+            Some(id.to_owned()),
+            crate::interactions::InteractionKind::LiveStatus {
+                message: String::new(),
+                progress_pct: None,
+                can_confirm: false,
+            },
+            None,
+            self.handle.clock().now().as_millis(),
+        );
+        crate::interactions::spawn_setup_subprocess(
+            interactions.clone(),
+            session.id.clone(),
+            command.clone(),
+            vec!["pair".to_owned(), "--json".to_owned()],
+            crate::plugins::build_plugin_env(id, &env_ctx),
+            || async {},
+        );
+        Ok(session)
     }
 
     /// Reads redacted configuration and schema for `id` (global or per-soul).
     pub fn plugin_config_get(&self, id: &str, soul_id: Option<&str>) -> Result<Value, AdminError> {
         self.require_soul_known(soul_id)?;
-        let env_ctx = self.plugin_env_context();
+        let env_ctx = self.plugin_env_context_for(soul_id)?;
         let visual = self.plugin_visual_metadata(id, &[]);
         if !Self::is_default_soul(soul_id) {
             let sid = soul_id.unwrap_or_default();
@@ -413,6 +499,14 @@ impl GatewayOwner {
     ) -> Result<Value, AdminError> {
         self.require_soul_known(soul_id)?;
         let visual = self.plugin_visual_metadata(id, &[]);
+        let secrets_path = match soul_id.filter(|_| !Self::is_default_soul(soul_id)) {
+            Some(sid) => crate::runtime::soul_secrets_path(&self.data_dir, sid),
+            None => self.secrets_path.clone(),
+        };
+        if let Some(dir) = secrets_path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| AdminError::server(format!("secrets directory: {e}")))?;
+        }
         let mut non_secret_patch = serde_json::Map::new();
         let mut updated_keys = Vec::new();
         for (k, v) in patch {
@@ -423,14 +517,14 @@ impl GatewayOwner {
             if is_schema_secret || crate::plugins::is_secret_like_plugin_key(k) {
                 match v {
                     Value::Null => {
-                        self.secrets_set_named("env", k, None)?;
+                        self.write_secret(&secrets_path, "env", k, None)?;
                         updated_keys.push(k.clone());
                     }
                     Value::String(s) => {
                         let trimmed = s.trim();
                         if trimmed != "[REDACTED]" {
                             let val_opt = (!trimmed.is_empty()).then_some(trimmed);
-                            self.secrets_set_named("env", k, val_opt)?;
+                            self.write_secret(&secrets_path, "env", k, val_opt)?;
                             updated_keys.push(k.clone());
                         }
                     }

@@ -1,5 +1,6 @@
 //! Per-route circuit breakers for model providers.
 use super::*;
+use crate::owner::ConnectReason;
 
 /// Circuit-breaker state for one `(provider_id, model_id)` endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,7 @@ struct CircuitEntry {
 /// Thread-safe circuit-breaker registry keyed by `(provider_id, model_id)`.
 #[derive(Debug, Clone, Default)]
 pub struct CircuitBreakerRegistry {
+    last_calls: Arc<Mutex<BTreeMap<String, Option<ConnectReason>>>>,
     entries: Arc<Mutex<BTreeMap<(String, String), CircuitEntry>>>,
 }
 
@@ -34,6 +36,29 @@ impl CircuitBreakerRegistry {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Keeps how the most recent call to an account ended; `None` is an answer.
+    pub fn record_call(&self, provider_id: &str, problem: Option<ConnectReason>) {
+        self.last_calls
+            .lock_unpoisoned("last calls lock")
+            .insert(provider_id.to_owned(), problem);
+    }
+
+    /// How the most recent call to an account ended, or `None` when it had none since the start.
+    #[must_use]
+    pub fn last_call(&self, provider_id: &str) -> Option<Option<ConnectReason>> {
+        self.last_calls
+            .lock_unpoisoned("last calls lock")
+            .get(provider_id)
+            .copied()
+    }
+
+    /// Forgets the last call, because the account changed since.
+    pub fn forget_call(&self, provider_id: &str) {
+        self.last_calls
+            .lock_unpoisoned("last calls lock")
+            .remove(provider_id);
     }
 
     /// Returns `true` when `class` is a transient provider/transport failure eligible for

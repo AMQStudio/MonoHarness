@@ -409,7 +409,7 @@ pub(super) async fn handle_status_diagnose(
             "message": if model_configured {
                 Value::Null
             } else {
-                json!("No model configured yet. Add a provider and model in Settings -> AI Providers or models.toml.")
+                json!("No model configured yet. Add a provider and model in Settings -> Models or models.toml.")
             },
         },
     }))

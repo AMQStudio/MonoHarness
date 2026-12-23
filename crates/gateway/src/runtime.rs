@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use monoharness_core::{
-    ContextPlan, ContextSegment, Core, CoreConfig, CoreError, DoorDecision, Doors,
-    Effect, EventKind, EventRecord, ExpectationBook, Input, ModelPurpose, NumericFeatures,
-    QueueClass, QueueOverflow, Store, StoreError, ThreeClassQueue,
+    ContextPlan, ContextSegment, Core, CoreConfig, CoreError, DoorDecision, Doors, Effect,
+    EventKind, EventRecord, ExpectationBook, Input, ModelPurpose, NumericFeatures, QueueClass,
+    QueueOverflow, Store, StoreError, ThreeClassQueue,
 };
 use monoharness_protocol::{
     ActionId, ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BodyId, EventId,
@@ -3164,33 +3164,54 @@ pub fn apply_soul_config_overlay(
     Ok((cfg, model_differs))
 }
 
-fn soul_plugin_configs_filtered(
+/// Plugins an assistant runs as its own instances.
+fn soul_plugin_configs(
     args: &SoulBundleArgs,
     rec: &crate::souls::SoulRecord,
     eff_cfg: &GatewayConfig,
 ) -> Vec<crate::config::PluginConfig> {
-    let enabled_arr: Option<Vec<String>> = rec
-        .config_redacted
-        .get("plugins")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-                .collect()
-        });
-    let plugins_src = if rec
-        .config_redacted
-        .get("plugins")
-        .is_some_and(|v| v.is_object())
-    {
+    let own = rec.config_redacted.get("plugins");
+    let configs = if own.is_some_and(serde_json::Value::is_object) {
         eff_cfg.effective_plugins()
     } else {
         args.plugin_configs.clone()
     };
-    plugins_src
+    let is_on = plugin_is_on(
+        &args.model_exec,
+        &args.router,
+        &args.data_root,
+        &rec.soul_id,
+        own,
+    );
+    configs
         .into_iter()
-        .filter(|c| c.enabled && enabled_arr.as_ref().is_none_or(|e| e.contains(&c.id)))
+        .filter(|c| {
+            let general = args.plugin_configs.iter().find(|p| p.id == c.id);
+            is_on(&c.id, general.map_or(c.enabled, |p| p.enabled))
+        })
+        .map(|c| crate::config::PluginConfig { enabled: true, ..c })
         .collect()
+}
+
+/// Answers "is this plugin on for `soul_id`", given the plugin and its general switch.
+fn plugin_is_on<'a>(
+    model_exec: &GatewayModelExecutor,
+    router: &'a BodyRouter,
+    data_root: &'a std::path::Path,
+    soul_id: &'a str,
+    own: Option<&'a serde_json::Value>,
+) -> impl Fn(&str, bool) -> bool + 'a {
+    let supervisor = model_exec.plugin_supervisor_handle();
+    move |id, general| {
+        use crate::sync_util::UnpoisonedRwLockExt;
+        let body = supervisor
+            .read_unpoisoned("plugin supervisor lock")
+            .as_ref()
+            .and_then(|s| s.info(id))
+            .and_then(|i| i.body_id);
+        let scope = crate::plugins::plugin_scope(router, data_root, body.as_deref(), id);
+        crate::plugins::plugin_on_for(soul_id, own, id, scope, general)
+    }
 }
 
 fn soul_plugin_secret_names(
@@ -3219,33 +3240,64 @@ fn soul_plugin_secret_names(
 
 fn soul_plugin_env_ctx(
     args: &SoulBundleArgs,
-    target: &str,
-    secret_names: &[String],
+    reg: &crate::souls::SoulRegistry,
+    rec: &crate::souls::SoulRecord,
     rbac_enabled: bool,
 ) -> crate::plugins::PluginEnvContext {
-    let mut plugin_env: std::collections::BTreeMap<String, monoharness_reason::SecretString> =
-        std::collections::BTreeMap::new();
-    if let Some(path) = &args.plugin_secrets_path {
-        match crate::secrets::load_plugin_env_secrets(path) {
-            Ok(all) => {
-                plugin_env = filter_plugin_secrets(&all, secret_names);
-            }
-            Err(e) => {
-                args.diagnostics.log(
-                    args.now,
-                    LogLevel::Warn,
-                    "gateway.soul_plugins",
-                    &format!("soul '{target}' plugin secrets unavailable: {e}"),
-                );
-            }
-        }
-    }
+    let shared = args.plugin_secrets_path.as_deref();
+    let ids = args.plugin_configs.iter().map(|p| p.id.as_str());
+    let plugin_env = soul_plugin_env(&args.router, &args.data_root, shared, reg, rec, ids)
+        .unwrap_or_else(|e| {
+            args.diagnostics.log(
+                args.now,
+                LogLevel::Warn,
+                "gateway.soul_plugins",
+                &format!("soul '{}' plugin secrets unavailable: {e}", rec.soul_id),
+            );
+            std::collections::BTreeMap::new()
+        });
     crate::plugins::PluginEnvContext {
         config_dir: args.plugin_config_dir.clone(),
-        data_dir: Some(args.data_root.join("souls").join(target)),
+        data_dir: Some(args.data_root.join("souls").join(&rec.soul_id)),
         rbac_enabled: args.plugin_rbac_enabled || rbac_enabled,
         plugin_env,
     }
+}
+
+/// Secrets entered for one assistant only.
+pub(crate) fn soul_secrets_path(data_root: &std::path::Path, soul_id: &str) -> std::path::PathBuf {
+    data_root.join("souls").join(soul_id).join("secrets.toml")
+}
+
+/// Secrets for the plugins of one assistant: from the shared ones those on its allowlist and
+/// those that plugins for all assistants declare, then the ones entered for it.
+pub(crate) fn soul_plugin_env<'a>(
+    router: &BodyRouter,
+    data_root: &std::path::Path,
+    shared: Option<&std::path::Path>,
+    reg: &crate::souls::SoulRegistry,
+    rec: &crate::souls::SoulRecord,
+    plugin_ids: impl Iterator<Item = &'a str>,
+) -> Result<
+    std::collections::BTreeMap<String, monoharness_reason::SecretString>,
+    crate::secrets::SecretsLoadError,
+> {
+    let mut names = soul_plugin_secret_names(reg, rec, &rec.soul_id);
+    for id in plugin_ids {
+        let dirs = crate::plugins::default_plugin_candidate_dirs(data_root, id);
+        let about = crate::plugins::plugin_visual_metadata(router, None, id, &dirs);
+        if about.assistant_scope == crate::plugins::AssistantScope::AllAssistants {
+            let secrets = about.config_schema.into_iter().filter(|f| f.secret);
+            names.extend(secrets.map(|f| f.key));
+        }
+    }
+    let mut env = std::collections::BTreeMap::new();
+    if let Some(path) = shared {
+        env = filter_plugin_secrets(&crate::secrets::load_plugin_env_secrets(path)?, &names);
+    }
+    let own = soul_secrets_path(data_root, &rec.soul_id);
+    env.extend(crate::secrets::load_plugin_env_secrets(&own)?);
+    Ok(env)
 }
 
 /// Keeps only allowlisted secret names (per-soul `plugin_secrets` config).
@@ -3281,6 +3333,49 @@ mod soul_plugin_env_tests {
         assert!(!filtered.contains_key("DENIED"));
         assert!(filter_plugin_secrets(&all, &[]).is_empty());
     }
+}
+
+/// Runs the plugins of one assistant: child processes bound to it only (registered
+/// "{plugin}@{soul}"), with their own state directories and with the secrets of its
+/// `plugin_secrets` allowlist. When they run already, only what changed is restarted.
+async fn start_soul_plugins(
+    args: &SoulBundleArgs,
+    reg: &crate::souls::SoulRegistry,
+    rec: &crate::souls::SoulRecord,
+    eff_cfg: &GatewayConfig,
+) {
+    let target = rec.soul_id.as_str();
+    let configs = soul_plugin_configs(args, rec, eff_cfg);
+    let running = args
+        .supervisors
+        .lock_unpoisoned("soul supervisors lock")
+        .get(target)
+        .cloned();
+    if let Some(running) = running {
+        running.reload(configs).await;
+        return;
+    }
+    if configs.is_empty() {
+        return;
+    }
+    let env_ctx = soul_plugin_env_ctx(args, reg, rec, eff_cfg.rbac.is_some());
+    let runlog =
+        crate::runlog::RunLog::new(Arc::clone(&args.clock), args.diagnostics.clone(), None);
+    let sup = Arc::new(
+        crate::supervisor::PluginSupervisor::new_for_soul_with_router(
+            args.router.clone(),
+            env_ctx,
+            Arc::clone(&args.clock),
+            runlog,
+            crate::supervisor::RestartPolicy::default(),
+            configs,
+            target.to_owned(),
+        ),
+    );
+    args.supervisors
+        .lock_unpoisoned("soul supervisors lock")
+        .insert(target.to_owned(), Arc::clone(&sup));
+    sup.start_enabled().await;
 }
 
 async fn ensure_soul_bundle<S: Store>(
@@ -3330,41 +3425,8 @@ async fn ensure_soul_bundle<S: Store>(
         &eff_cfg.soul.timezone,
         Some(monoharness_core::LocalCronMapper(jiff_cron_mapper)),
     );
-    // Per-soul plugin instances: separate child processes bound to this soul
-    // only (registered "{plugin}@{soul}"), with soul-scoped state dirs and
-    // env secrets filtered to this soul's `plugin_secrets` allowlist.
-    {
-        let configs = soul_plugin_configs_filtered(args, &rec, &eff_cfg);
-        if !configs.is_empty() {
-            let names = soul_plugin_secret_names(&reg, &rec, target);
-            let env_ctx = soul_plugin_env_ctx(args, target, &names, eff_cfg.rbac.is_some());
-            let sup = Arc::new(
-                crate::supervisor::PluginSupervisor::new_for_soul_with_router(
-                    args.router.clone(),
-                    env_ctx,
-                    Arc::clone(&args.clock),
-                    crate::runlog::RunLog::new(
-                        Arc::clone(&args.clock),
-                        args.diagnostics.clone(),
-                        None,
-                    ),
-                    crate::supervisor::RestartPolicy::default(),
-                    configs,
-                    target.to_owned(),
-                ),
-            );
-            {
-                let mut map = args.supervisors.lock_unpoisoned("soul supervisors lock");
-                if let Some(old) = map.insert(target.to_owned(), Arc::clone(&sup)) {
-                    drop(map);
-                    tokio::spawn(async move {
-                        old.shutdown().await;
-                    });
-                }
-            }
-            sup.start_enabled().await;
-        }
-    }
+    stop_soul_supervisor(&args.supervisors, target);
+    start_soul_plugins(args, &reg, &rec, &eff_cfg).await;
     // Policy-bundle verification block_on()s a solver runtime internally, so
     // construction must run on a blocking thread (same pattern as cli/common.rs).
     let owner_actor = crate::governance::owner_actor_from_cfg(Some(eff_cfg.policy_sections()));
@@ -3481,7 +3543,8 @@ fn process_one<S2: Store, D: DoorController>(
     let now = ctx.clock.now();
     let (used, limit) = ctx.budget.snapshot(now);
     core.set_daily_budget(used as f64, limit as f64);
-    let soul_caps = soul_capability_view(ctx, core.state().soul_actor_id.as_str());
+    let (soul_caps, settled) = soul_capability_view(ctx, core.state().soul_actor_id.as_str());
+    offer_capabilities(core, ctx, &soul_caps, settled);
     ctx.doors
         .sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
     ctx.doors.sync_state_epoch(core.state().epoch);
@@ -3891,6 +3954,7 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             false
         }
         ControlCommand::ReloadValve { config, reply } => {
+            let plugins_changed = ctx.plugin_configs != config.plugins;
             let mut applied = ctx.doors.reload_valve(config.policy_sections());
             ctx.soul_language = config.soul.language.clone();
             ctx.model_exec.reload_render_config(&config);
@@ -3921,6 +3985,10 @@ async fn handle_control_routed<S: Store, D: DoorController>(
                         ctx.model_exec.set_soul_render_config(sid, &eff_cfg);
                         ctx.soul_languages
                             .insert(sid.clone(), eff_cfg.soul.language.clone());
+                        if plugins_changed {
+                            let args = SoulBundleArgs::from_ctx(ctx, template);
+                            start_soul_plugins(&args, &reg, &rec, &eff_cfg).await;
+                        }
                     }
                 }
             }
@@ -4300,7 +4368,9 @@ fn last_seq_for_soul_inner<S: Store, D: DoorController>(
     if let Some(bundle) = bundles.get(soul_id) {
         return Ok(match bundle {
             SoulBundle::Default(c) => c.store().last_seq().map_err(GatewayError::from)?.as_u64(),
-            SoulBundle::Extra(c, _, _) => c.store().last_seq().map_err(GatewayError::from)?.as_u64(),
+            SoulBundle::Extra(c, _, _) => {
+                c.store().last_seq().map_err(GatewayError::from)?.as_u64()
+            }
         });
     }
     if soul_id == crate::souls::DEFAULT_SOUL_ID || ctx.soul_data_root.as_os_str().is_empty() {
@@ -4638,7 +4708,7 @@ fn handle_resolve_approval_extra<S: Store, D: DoorController>(
     let saved_budget = std::mem::replace(&mut ctx.budget, soul_budget);
     let saved_doors = std::mem::replace(&mut ctx.doors, DoorsSlot::Extra(Box::new(extra_doors)));
     let (used, _limit) = ctx.budget.snapshot(now);
-    let soul_caps = soul_capability_view(ctx, soul_id);
+    let (soul_caps, _) = soul_capability_view(ctx, soul_id);
     ctx.doors
         .sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
     ctx.doors.sync_state_epoch(core.state().epoch);
@@ -5234,70 +5304,110 @@ pub(crate) fn capabilities_for_soul_view(
     out
 }
 
+/// Makes the model of this assistant see the tools in `view` and no others. While a plugin is
+/// still starting (not `settled`), the tools of disconnected bodies stay, so that a restart does
+/// not take them away for a moment. Ways to speak stay: replies need them.
+fn offer_capabilities<S: Store, D: DoorController>(
+    core: &mut Core<S>,
+    ctx: &OwnerTaskContext<D>,
+    view: &[monoharness_protocol::CapabilityDescriptor],
+    settled: bool,
+) {
+    let is_active = |id: &monoharness_protocol::CapabilityId| {
+        core.state().capability_catalog.get(id).map(|e| e.active)
+    };
+    let wanted = |id: &monoharness_protocol::CapabilityId| view.iter().any(|c| &c.id == id);
+    let mut changed: Vec<_> = view
+        .iter()
+        .filter(|c| is_active(&c.id) != Some(true))
+        .map(|c| (c.clone(), true))
+        .collect();
+    let connected = ctx.router.all_capabilities();
+    let is_connected = |id| connected.iter().any(|c| &c.id == id);
+    changed.extend(
+        core.state()
+            .capability_catalog
+            .values()
+            .filter(|e| e.active && !e.descriptor.flags.communicative)
+            .map(|e| &e.descriptor)
+            .filter(|c| !wanted(&c.id) && (settled || is_connected(&c.id)))
+            .map(|c| (c.clone(), false)),
+    );
+    if changed.is_empty() {
+        return;
+    }
+    let indexed = ctx
+        .pre_queue_service
+        .as_ref()
+        .map(|pq| pq.core_capability_catalog())
+        .unwrap_or_default();
+    for (descriptor, active) in changed {
+        let pinned = descriptor.flags.pin_static_core;
+        let found = indexed.iter().find(|e| e.descriptor.id == descriptor.id);
+        core.register_capability_item(monoharness_core::CapabilityCatalogEntry {
+            embedding: found.and_then(|e| e.embedding.clone()),
+            descriptor,
+            is_static_core: pinned,
+            owner_signed: pinned,
+            active,
+            audience: Audience::default(),
+        });
+    }
+}
+
+/// Capabilities offered to an assistant: those of the plugins that are on for it. The flag says
+/// whether all these plugins have started or cannot start.
 fn soul_capability_view<D: DoorController>(
     ctx: &OwnerTaskContext<D>,
     soul_id: &str,
-) -> Vec<monoharness_protocol::CapabilityDescriptor> {
-    if soul_id == crate::souls::DEFAULT_SOUL_ID {
-        return capabilities_for_soul_view(&ctx.router, soul_id);
-    }
+) -> (Vec<monoharness_protocol::CapabilityDescriptor>, bool) {
+    use crate::sync_util::UnpoisonedRwLockExt;
     if ctx.soul_data_root.as_os_str().is_empty() {
-        return capabilities_for_soul_view(&ctx.router, soul_id);
+        return (capabilities_for_soul_view(&ctx.router, soul_id), false);
     }
     let reg = crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root);
-    let Some(rec) = reg.soul_record(soul_id) else {
-        return Vec::new();
-    };
-    let Some(plugins_val) = rec.config_redacted.get("plugins") else {
-        return capabilities_for_soul_view(&ctx.router, soul_id);
-    };
-    let enabled: Vec<String> = match plugins_val {
-        serde_json::Value::Array(vals) => vals
-            .iter()
-            .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-            .collect(),
-        serde_json::Value::Object(map) => map
-            .iter()
-            .filter(|(_, v)| {
-                v.as_object()
-                    .and_then(|o| o.get("enabled"))
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(true)
-            })
-            .map(|(k, _)| k.clone())
-            .collect(),
-        _ => return capabilities_for_soul_view(&ctx.router, soul_id),
-    };
-    filter_capabilities_by_plugins(ctx, soul_id, &enabled)
-}
-
-fn filter_capabilities_by_plugins<D: DoorController>(
-    ctx: &OwnerTaskContext<D>,
-    soul_id: &str,
-    enabled: &[String],
-) -> Vec<monoharness_protocol::CapabilityDescriptor> {
-    use crate::sync_util::UnpoisonedRwLockExt;
-    let sup_handle = ctx.model_exec.plugin_supervisor_handle();
-    let mut plugins = {
-        let guard = sup_handle.read_unpoisoned("plugin supervisor lock");
-        guard.as_ref().map(|s| s.list()).unwrap_or_default()
-    };
-    if let Some(soul_sup) = ctx
+    let record = reg.soul_record(soul_id);
+    if record.is_none() && soul_id != crate::souls::DEFAULT_SOUL_ID {
+        return (Vec::new(), false);
+    }
+    let own = record
+        .as_ref()
+        .and_then(|r| r.config_redacted.get("plugins"));
+    let is_on = plugin_is_on(
+        &ctx.model_exec,
+        &ctx.router,
+        &ctx.soul_data_root,
+        soul_id,
+        own,
+    );
+    let shared = ctx
+        .model_exec
+        .plugin_supervisor_handle()
+        .read_unpoisoned("plugin supervisor lock")
+        .as_ref()
+        .map(|s| s.list())
+        .unwrap_or_default();
+    let own_instances = ctx
         .soul_supervisors
         .lock_unpoisoned("soul supervisors lock")
         .get(soul_id)
-        .cloned()
-    {
-        plugins.extend(soul_sup.list());
+        .map(|s| s.list())
+        .unwrap_or_default();
+    let mut plugin_body_to_id = std::collections::BTreeMap::new();
+    let mut enabled = Vec::new();
+    let mut settled = true;
+    for (plugins, general) in [(shared, true), (own_instances, false)] {
+        for p in plugins {
+            if is_on(&p.id, general && p.enabled) {
+                use crate::supervisor::PluginState::{Starting, Stopped};
+                settled &= !matches!(p.state, Starting | Stopped);
+                enabled.push(p.id.clone());
+            }
+            if let Some(body) = p.body_id {
+                plugin_body_to_id.insert(BodyId::new(body), p.id);
+            }
+        }
     }
-    let plugin_body_to_id: std::collections::BTreeMap<BodyId, String> = plugins
-        .iter()
-        .filter_map(|p| {
-            p.body_id
-                .as_ref()
-                .map(|b| (BodyId::new(b.clone()), p.id.clone()))
-        })
-        .collect();
     let by_body = ctx.router.capabilities_by_body();
     let mut by_id: std::collections::BTreeMap<
         monoharness_protocol::CapabilityId,
@@ -5336,7 +5446,7 @@ fn filter_capabilities_by_plugins<D: DoorController>(
     }
     let mut out: Vec<monoharness_protocol::CapabilityDescriptor> = by_id.into_values().collect();
     monoharness_protocol::sort_capabilities(&mut out);
-    out
+    (out, settled)
 }
 
 /// Per-dispatch revalidation for non-default souls: the registry record must

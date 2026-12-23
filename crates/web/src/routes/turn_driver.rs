@@ -257,12 +257,15 @@ impl TurnDriver {
         }));
     }
 
-    /// Applies model-call events already queued by the gateway so a turn's final call is
-    /// attributed before its terminal status.
+    /// Applies the model calls and reasoning already queued by the gateway, so that a turn's
+    /// final call is shown before its terminal status.
     async fn drain_model_calls(&mut self) {
         while let Some(preview) = self.preview.as_mut() {
             match tokio::time::timeout(Duration::from_millis(2), preview.recv()).await {
                 Ok(Some(call @ PreviewEvent::ModelCall { .. })) => self.record_model_call(&call),
+                Ok(Some(PreviewEvent::Reasoning { text, .. })) if !text.is_empty() => {
+                    self.publish(TurnEvent::Thinking { text });
+                }
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => break,
             }
@@ -728,6 +731,7 @@ impl TurnDriver {
         }
     }
 
+    /// Reads what is new in the log. `true` when there is nothing left to follow.
     async fn poll_flush_step(&mut self) -> bool {
         let mut error = None;
         loop {
@@ -736,7 +740,8 @@ impl TurnDriver {
                 .events_since_seq(self.cursor_seq, 256, Some(&self.soul_id))
                 .await
             else {
-                return false;
+                // The gateway has stopped. The next process goes on with this turn.
+                return true;
             };
             let Some(events) = batch["events"].as_array() else {
                 return false;
@@ -749,7 +754,9 @@ impl TurnDriver {
             }
             let batch_len = events.len();
             self.seen_window_events += batch_len;
-            if let Some(last_seq) = events.last().and_then(|ev| ev.get("seq").and_then(Value::as_u64))
+            if let Some(last_seq) = events
+                .last()
+                .and_then(|ev| ev.get("seq").and_then(Value::as_u64))
             {
                 self.cursor_seq = self.cursor_seq.max(last_seq);
             }
@@ -994,9 +1001,11 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
 
         // 2. Drain new events whenever the watch sequence moved ahead of our cursor
         //    (catches any event appended between reading and waiting).
+        //    Previews come first: they tell of what happened before the log entry.
         let seq_ahead = *drv.seq_rx.borrow_and_update() > drv.cursor_seq;
+        let preview_first = drv.preview.as_ref().is_some_and(|p| p.has_next());
         if let Some(flush_start) = drv.flushing_started_at {
-            if needs_flush_read || seq_ahead {
+            if (needs_flush_read || seq_ahead) && !preview_first {
                 needs_flush_read = false;
                 let prev_seen = drv.seen_window_events;
                 if drv.poll_flush_step().await {
@@ -1109,6 +1118,7 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
             let seq_rx = &mut drv.seq_rx;
             let ended_rx = &mut drv.ended_rx;
             tokio::select! {
+                biased;
                 ev = async {
                     match preview_opt.as_mut() {
                         Some(p) => p.recv().await,
@@ -1135,8 +1145,7 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
         match wake {
             Wake::Preview(Some(PreviewEvent::Draft { text, .. })) => {
                 let is_fresh_step_draft = drv.current_draft.is_empty();
-                let suppress_repeat =
-                    is_fresh_step_draft && text.trim() == drv.emitted_text.trim();
+                let suppress_repeat = is_fresh_step_draft && text.trim() == drv.emitted_text.trim();
                 if suppress_repeat {
                     drv.touch();
                     continue;

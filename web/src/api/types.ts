@@ -338,14 +338,11 @@ export interface ConfigSchema {
 }
 
 /** RBAC matrix (`GET/PATCH /api/rbac`). Values: "allow" | "deny" | "fallback". */
-export interface RbacState {
-  roles: string[];
-  domains: string[];
-  custom_patterns: string[];
-  /** capability -> role -> decision */
-  matrix: Record<string, Record<string, string>>;
-  actors: { id: string; kind?: string; roles?: string[] }[];
-  places: { id: string; roles?: string[] }[];
+/** What one person may use, by the names of the abilities. */
+export interface PersonAbilities {
+  /** The owner may use everything. */
+  owner: boolean;
+  groups: { id: string; label: string; abilities: { id: string; label: string; allowed: boolean; /** Decided by an exact rule; a switch cannot change it. */ fixed: boolean }[] }[];
 }
 
 /** VS Code-style plugin UI contributions (`GET /api/plugins/contributions`). */
@@ -478,6 +475,10 @@ export interface ProviderInfo {
   key_source?: "secrets" | "env";
   /** First route of the current alias goes to this provider. */
   current: boolean;
+  /** The address its calls go to, as written by the owner. */
+  address?: string;
+  /** How the last real call ended; absent before the first one. */
+  last_call?: { ok: boolean; reason?: string };
   /** `false` when the provider is switched off (`enabled = false` in the registry). */
   enabled?: boolean;
 }
@@ -508,23 +509,6 @@ export interface ConnectModelRequest {
   base_url?: string;
   api_key?: string;
   model_id?: string;
-}
-
-/** A user-supplied custom provider (`POST /api/providers` `{custom}`). */
-export interface CustomProviderSpec {
-  id: string;
-  display_name?: string;
-  dialect: string;
-  base_url: string;
-  /** Env var name holding the key; omit for a keyless provider. */
-  api_key_env?: string;
-  api_key?: string;
-  nested_reasoning?: boolean;
-  response_format?: boolean;
-  named_tool_choice?: boolean;
-  parallel_tool_calls?: boolean;
-  output_limit_param?: string;
-  omit_output_limit_for_reasoning?: boolean;
 }
 
 /** A model alias of the registry (`GET /api/models`); upstream ids are never exposed. */
@@ -577,7 +561,6 @@ export interface McpServerInfo {
   url?: string | null;
   env_keys: string[];
   header_keys: string[];
-  assistant_scope?: string | null;
 }
 
 export interface PluginInfo {
@@ -596,6 +579,8 @@ export interface PluginInfo {
   status: string; // running | stopped | error | ...
   enabled: boolean;
   config_toml?: string;
+  /** The assistants it is on for. */
+  assistants?: string[];
   /** Supervisor readiness needs (e.g. `"pairing"`, `"secret:<NAME>"`). */
   needs?: string[];
   /** True when the plugin declares a pairing need — drives the generic pairing UI. */

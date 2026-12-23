@@ -1,259 +1,168 @@
-import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
-import { DICTS } from "../../i18n";
-import { useStore } from "../../store";
 import type { SettingDescriptor } from "../../api/types";
+import { useStore, type SettingsSection } from "../../store";
 import { useMonoApi } from "../MonoClientProvider";
+import { useConfig } from "../useConfig";
 import { Button } from "../ui/button";
 import { Input, Select, Textarea } from "../ui/field";
 import { Switch } from "../ui/switch";
+import { useT } from "../useT";
+import { Empty, useChange } from "./parts";
 
-function useT() {
-  return DICTS[useStore((s) => s.resolvedLocale)];
-}
-
-
-function kindType(kind: SettingDescriptor["kind"]): string {
-  return typeof kind === "string" ? kind : kind.type;
-}
-
-/** Subsequence fuzzy score (mirrors crates/tui/src/palette.rs). */
+/** Subsequence score; null when `query` is not contained in order. */
 export function fuzzyScore(query: string, text: string): number | null {
   const q = query.toLowerCase().replace(/\s+/g, "");
   if (!q) return 0;
   const hay = text.toLowerCase();
-  let score = 0;
-  let ti = 0;
+  let score = hay.startsWith(q) ? 30 : 0;
+  let from = 0;
   let prev: number | null = null;
-  for (const qc of q) {
-    const pos = hay.indexOf(qc, ti);
+  for (const c of q) {
+    const pos = hay.indexOf(c, from);
     if (pos < 0) return null;
-    score += 10;
+    score += 10 - Math.min(8, pos - from);
     if (prev === pos - 1) score += 15;
     if (pos === 0 || !/[a-z0-9]/.test(hay[pos - 1])) score += 12;
-    score -= Math.min(8, pos - ti);
     prev = pos;
-    ti = pos + 1;
+    from = pos + 1;
   }
-  if (hay.startsWith(q)) score += 30;
   return score;
 }
 
-function valueAt(config: Record<string, unknown>, key: string): unknown {
-  let cur: unknown = config;
-  for (const seg of key.split(".")) {
-    if (cur && typeof cur === "object" && seg in (cur as Record<string, unknown>)) {
-      cur = (cur as Record<string, unknown>)[seg];
-    } else return undefined;
-  }
-  return cur;
+type Tree = Record<string, unknown>;
+const tree = (v: unknown): Tree => (v && typeof v === "object" && !Array.isArray(v) ? (v as Tree) : {});
+const at = (config: Tree, path: string[]) => path.reduce<unknown>((node, key) => tree(node)[key], config);
+const typeOf = (d: SettingDescriptor) => (typeof d.kind === "string" ? d.kind : d.kind.type);
+const isPlaceholder = (key: string) => key.startsWith("<");
+
+export interface SchemaRow { d: SettingDescriptor; path: string[]; /** False for a key of entries that do not exist yet. */ editable: boolean }
+
+/** One row per key, and for a key like `places.<place>.allow` one per existing entry. */
+export function schemaRows(settings: SettingDescriptor[], config: Tree): SchemaRow[] {
+  const expand = (d: SettingDescriptor, done: string[], rest: string[]): SchemaRow[] => {
+    if (rest.length === 0) return [{ d, path: done, editable: typeOf(d) !== "secret" }];
+    const [key, ...next] = rest;
+    if (!isPlaceholder(key)) return expand(d, [...done, key], next);
+    const node = tree(at(config, done));
+    const entries = Object.keys(node).filter((k) => next.length === 0 || typeof node[k] === "object");
+    return entries.length > 0 ? entries.flatMap((k) => expand(d, [...done, k], next)) : [{ d, path: [...done, ...rest], editable: false }];
+  };
+  return settings.flatMap((d) => expand(d, [], d.key.split(".")));
 }
 
-function toDraft(v: unknown): string {
+function toText(v: unknown): string {
   if (v == null) return "";
-  if (Array.isArray(v)) return v.join("\n");
-  if (typeof v === "object") return JSON.stringify(v);
-  return String(v);
+  if (Array.isArray(v) && v.every((x) => typeof x !== "object")) return v.join("\n");
+  return typeof v === "object" ? JSON.stringify(v) : String(v);
 }
 
-function fromDraft(d: SettingDescriptor, raw: string): unknown {
-  const type = kindType(d.kind);
-  if (type === "bool") return raw === "true";
-  if (type === "number") { const n = Number(raw); return Number.isFinite(n) ? n : undefined; }
-  if (type === "list") return raw.split("\n").map((x) => x.trim()).filter(Boolean);
-  if (type === "map") { try { return JSON.parse(raw || "{}"); } catch { return raw; } }
-  return raw;
+/** Throws when the text cannot be a value of this setting. */
+function fromText(d: SettingDescriptor, text: string): unknown {
+  const type = typeOf(d);
+  if (type === "bool") return text === "true";
+  if (type === "number") {
+    if (text.trim() === "") return null;
+    if (!Number.isFinite(Number(text))) throw new Error(`${d.label}: ${text}`);
+    return Number(text);
+  }
+  if (type === "list") return text.split("\n").map((x) => x.trim()).filter(Boolean);
+  if (type === "map") return JSON.parse(text || "{}");
+  return text === "" && d.optional ? null : text;
 }
 
-/**
- * Renders every descriptor from GET /api/config/schema for the given
- * sections — booleans, numbers, enums, strings, lists, maps, paths,
- * secrets — with descriptions, tier/apply/default/inherited badges, and
- * a dirty-state Save/Discard bar. `excludeKeys` hides rows a bespoke tab
- * control already owns (no duplicated fields).
- */
-export function SchemaForm({
-  sections,
-  soulId,
-  config,
-  onSaved,
-  excludeKeys,
-}: {
-  sections: string[];
-  soulId?: string;
-  config: Record<string, unknown>;
-  onSaved?: () => void;
-  excludeKeys?: string[];
-}) {
+function nested(entries: [string[], unknown][]): Tree {
+  const out: Tree = {};
+  for (const [path, value] of entries) {
+    let node = out;
+    for (const key of path.slice(0, -1)) node = (node[key] ??= {}) as Tree;
+    node[path[path.length - 1]] = value;
+  }
+  return out;
+}
+
+const OWNER: Partial<Record<string, SettingsSection>> = { providers: "models", env: "plugins" };
+
+function Control({ row, value, onChange }: { row: SchemaRow; value: string; onChange: (value: string) => void }) {
+  const { d, path } = row;
+  const name = path.join(".");
+  const id = `schema-${name}`;
+  const type = typeOf(d);
+  if (type === "bool") return <Switch id={id} checked={value === "true"} label={name} onChange={() => onChange(value === "true" ? "false" : "true")} />;
+  if (typeof d.kind === "object" && d.kind.type === "enum") {
+    return (
+      <Select id={id} aria-label={name} value={value} onChange={(e) => onChange(e.target.value)}>
+        {d.kind.options.some((o) => o.value === value) ? null : <option value={value}>{value}</option>}
+        {d.kind.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </Select>
+    );
+  }
+  if (typeof d.kind === "object" && d.kind.type === "number") {
+    return <Input id={id} aria-label={name} type="number" min={d.kind.min} max={d.kind.max} step={d.kind.is_float ? "any" : 1} value={value} onChange={(e) => onChange(e.target.value)} />;
+  }
+  if (type === "list" || type === "map") return <Textarea id={id} aria-label={name} rows={3} className="font-mono text-xs" value={value} onChange={(e) => onChange(e.target.value)} />;
+  return <Input id={id} aria-label={name} autoComplete="off" spellCheck={false} value={value} onChange={(e) => onChange(e.target.value)} />;
+}
+
+/** Every key of the configuration, as the server describes it. */
+export function SchemaForm({ query }: { query: string }) {
   const t = useT();
   const api = useMonoApi();
-  const toast = useStore((s) => s.toast);
-  const query = useStore((s) => s.settingsQuery);
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [schema, setSchema] = useState<SettingDescriptor[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const setSettings = useStore((s) => s.setSettings);
+  const { config, loaded, save } = useConfig();
+  const [settings, setSettingsList] = useState<SettingDescriptor[] | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-
+  const { error, busy, run } = useChange<true>();
   useEffect(() => {
-    let alive = true;
-    void api.getConfigSchema()
-      .then((s) => { if (alive) setSchema(s.settings); })
-      .catch(() => undefined)
-      .finally(() => { if (alive) setLoaded(true); });
-    return () => { alive = false; };
+    let current = true;
+    api.getConfigSchema().then((s) => { if (current) setSettingsList(s.settings); }).catch(() => { if (current) setSettingsList([]); });
+    return () => { current = false; };
   }, [api]);
 
-  useEffect(() => {
-    // (Re)seed drafts when the underlying config changes and nothing is dirty.
-    setDrafts((prev) => {
-      if (Object.keys(prev).length > 0) return prev;
-      return {};
-    });
-  }, [config]);
+  const rows = useMemo(() => schemaRows(settings ?? [], config), [settings, config]);
+  const shown = useMemo(() => {
+    const scored = rows.map((row) => ({ row, score: fuzzyScore(query, `${row.path.join(".")} ${row.d.label} ${row.d.subsection}`) })).filter((x) => x.score !== null);
+    return (query ? scored.sort((a, b) => (b.score ?? 0) - (a.score ?? 0)) : scored).map((x) => x.row);
+  }, [rows, query]);
+  if (settings === null || !loaded) return <Empty>{t.loading}</Empty>;
 
-  const excluded = useMemo(() => new Set(excludeKeys ?? []), [excludeKeys]);
-  const searching = query.trim().length > 0;
-  const revealed = showAdvanced || searching;
-  const rows = useMemo(() => {
-    if (!revealed) return [];
-    const scored = schema
-      .filter((d) => sections.includes(d.section) && !excluded.has(d.key))
-      .map((d) => ({ d, score: fuzzyScore(query, `${d.label} ${d.key} ${d.description} ${d.subsection}`) }))
-      .filter((x) => x.score != null)
-      .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
-    return scored.map((x) => x.d);
-  }, [schema, sections, excluded, revealed, query]);
-
-  const totalRows = useMemo(
-    () => schema.filter((d) => sections.includes(d.section) && !excluded.has(d.key)).length,
-    [schema, sections, excluded],
-  );
-
-  const dirtyKeys = Object.keys(drafts).filter((k) => {
-    const d = schema.find((x) => x.key === k);
-    return d ? toDraft(valueAt(config, k)) !== drafts[k] : true;
+  const keyOf = (row: SchemaRow) => JSON.stringify(row.path);
+  const saved = (row: SchemaRow) => toText(at(config, row.path) ?? row.d.default_value);
+  const changed = rows.filter((row) => keyOf(row) in drafts && drafts[keyOf(row)] !== saved(row));
+  const submit = () => run(true, async () => {
+    await save(nested(changed.map((row) => [row.path, fromText(row.d, drafts[keyOf(row)])])));
+    setDrafts({});
   });
 
-  async function save() {
-    setBusy(true);
-    try {
-      const patch: Record<string, unknown> = {};
-      for (const k of dirtyKeys) {
-        const d = schema.find((x) => x.key === k);
-        if (!d) continue;
-        const v = fromDraft(d, drafts[k] ?? "");
-        if (v !== undefined) patch[k] = v;
-      }
-      await api.patchConfig(patch, soulId);
-      setDrafts({});
-      toast("ok", t.saved);
-      onSaved?.();
-    } catch (e) {
-      toast("err", e instanceof Error ? e.message : t.errorGeneric);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  if (loaded && totalRows === 0 && !searching) return null;
-
-  return (
-    <div className="space-y-3 border-t border-border pt-4" data-testid="schema-form">
-      <div className="flex items-center justify-between gap-2">
-        <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-fg2 hover:text-fg">
-          <input
-            type="checkbox"
-            checked={showAdvanced}
-            onChange={(e) => setShowAdvanced(e.target.checked)}
-            className="size-4 accent-accent"
-            aria-label={t.showAdvanced}
-          />
-          {t.showAdvanced}
-        </label>
-        {revealed && rows.length > 0 ? (
-          <span className="text-xs text-mutedfg">{rows.length}</span>
-        ) : null}
+  const item = (row: SchemaRow) => {
+    const owner = typeOf(row.d) === "secret" ? OWNER[row.path[0]] : undefined;
+    return (
+      <div key={keyOf(row)} data-testid="schema-row" className="space-y-1.5 py-3">
+        <label htmlFor={row.editable ? `schema-${row.path.join(".")}` : undefined} className="block font-mono text-xs break-all text-fg">{row.path.join(".")}</label>
+        <p className="text-xs leading-[18px] text-mutedfg">
+          {row.d.label}{row.d.description ? `. ${row.d.description}` : ""}{row.d.apply_mode === "restart_required" ? ` ${t.setNeedsRestart}` : ""}
+        </p>
+        {row.editable ? <Control row={row} value={drafts[keyOf(row)] ?? saved(row)} onChange={(v) => setDrafts((prev) => ({ ...prev, [keyOf(row)]: v }))} />
+          : owner ? <Button size="sm" variant="outline" onClick={() => setSettings(true, owner)}>{t.setSecretElsewhere}</Button>
+            : <p className="text-xs text-mutedfg">{typeOf(row.d) === "secret" ? t.setSecretFile : t.setNoEntry}</p>}
       </div>
-      <AnimatePresence initial={false}>
-        {revealed ? (
-          <motion.div
-            key="schema-rows"
-            initial={{ opacity: 0, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.16 }}
-            className="space-y-3"
-          >
-            {rows.length === 0 && schema.length > 0 ? (
-              <p className="rounded-xl border border-border bg-surface2/60 px-3 py-2.5 text-sm text-mutedfg">{t.noResults}</p>
-            ) : (
-              rows.map((d) => {
-        const type = kindType(d.kind);
-        const current = valueAt(config, d.key);
-        const draft = drafts[d.key] ?? toDraft(current ?? d.default_value);
-        const isDefault = d.default_value !== undefined && toDraft(current) === toDraft(d.default_value);
-        const inherited = current === undefined && d.default_value !== undefined;
-        const setDraft = (v: string) => setDrafts((prev) => ({ ...prev, [d.key]: v }));
-        return (
-          <div key={d.key} className="rounded-xl border border-border px-3 py-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <label htmlFor={`schema-${d.key}`} className="text-sm font-medium text-fg">{d.label}</label>
-              <span className="font-mono text-2xs text-mutedfg">{d.key}</span>
-              {d.apply_mode === "restart_required" ? (
-                <span className="rounded-md border border-warn/40 bg-warn/10 px-1.5 py-px text-2xs font-medium text-warn">{t.restartBadge}</span>
-              ) : (
-                <span className="rounded-md border border-border bg-surface2 px-1.5 py-px text-2xs text-mutedfg">{t.liveBadge}</span>
-              )}
-              {isDefault ? (
-                <span className="rounded-md border border-border bg-surface2 px-1.5 py-px text-2xs text-mutedfg">{t.defaultBadge}</span>
-              ) : null}
-              {inherited ? (
-                <span className="rounded-md border border-border bg-surface2 px-1.5 py-px text-2xs text-mutedfg">{t.inherited}</span>
-              ) : null}
-            </div>
-            {d.description ? <p className="mt-0.5 text-xs leading-relaxed text-mutedfg">{d.description}</p> : null}
-            <div className="mt-1.5">
-              {type === "bool" ? (
-                <Switch checked={draft === "true"} label={d.label} onChange={() => setDraft(draft === "true" ? "false" : "true")} id={`schema-${d.key}`} />
-              ) : type === "enum" && typeof d.kind === "object" && "options" in d.kind ? (
-                <Select id={`schema-${d.key}`} value={draft} onChange={(e) => setDraft(e.target.value)} aria-label={d.label}>
-                  {d.kind.options.map((o: { value: string; label: string }) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                </Select>
-              ) : type === "number" ? (
-                <Input
-                  id={`schema-${d.key}`}
-                  type="number"
-                  value={draft}
-                  min={typeof d.kind === "object" && "min" in d.kind ? d.kind.min : undefined}
-                  max={typeof d.kind === "object" && "max" in d.kind ? d.kind.max : undefined}
-                  step={typeof d.kind === "object" && "is_float" in d.kind && d.kind.is_float ? "any" : "1"}
-                  onChange={(e) => setDraft(e.target.value)}
-                  className="font-mono text-xs"
-                  aria-label={d.label}
-                />
-              ) : type === "list" || type === "map" ? (
-                <Textarea id={`schema-${d.key}`} value={draft} rows={3} onChange={(e) => setDraft(e.target.value)} className="font-mono text-xs" aria-label={d.label} />
-              ) : type === "secret" ? (
-                <Input id={`schema-${d.key}`} type="password" autoComplete="off" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={t.enterApiKey} aria-label={d.label} />
-              ) : (
-                <Input id={`schema-${d.key}`} value={draft} onChange={(e) => setDraft(e.target.value)} className="font-mono text-xs" aria-label={d.label} />
-              )}
-            </div>
-          </div>
-        );
-      })
-            )}
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
-      {dirtyKeys.length > 0 ? (
-        <div className="sticky bottom-0 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2.5 shadow-overlay" role="region" aria-label={t.unsavedChanges}>
-          <span className="text-xs font-medium text-fg">{t.unsavedChanges} ({dirtyKeys.length})</span>
-          <span className="ml-auto flex gap-2">
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => setDrafts({})}>{t.discard}</Button>
-            <Button size="sm" disabled={busy} onClick={() => void save()}>{t.saveChanges}</Button>
-          </span>
+    );
+  };
+  const groups = [...Map.groupBy(shown, (row) => row.d.subsection || row.d.section)];
+  return (
+    <div data-testid="schema-form">
+      {shown.length === 0 ? <Empty>{t.noResults}</Empty> : query ? <div className="divide-y divide-border">{shown.map(item)}</div> : groups.map(([name, list]) => (
+        <details key={name} className="border-b border-border">
+          <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md hover:bg-hover">
+            <span>{name}</span><span className="text-xs text-mutedfg">{list.length}</span>
+          </summary>
+          <div className="divide-y divide-border pl-3">{list.map(item)}</div>
+        </details>
+      ))}
+      {changed.length > 0 ? (
+        <div role="region" aria-label={t.unsavedChanges} className="sticky bottom-4 mt-4 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-popover px-3.5 py-2.5 shadow-overlay">
+          <span className="min-w-0 flex-1 text-sm">{error ? <span role="alert" className="text-err">{error}</span> : `${t.unsavedChanges} (${changed.length})`}</span>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDrafts({})}>{t.discard}</Button>
+          <Button size="sm" disabled={busy} onClick={() => void submit()}>{t.saveChanges}</Button>
         </div>
       ) : null}
     </div>

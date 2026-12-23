@@ -8,8 +8,7 @@ import { DICTS } from "./i18n";
 import { applyTheme, useStore } from "./store";
 
 // Heavy overlays are code-split so the initial entry chunk stays lean.
-const ScopedSettings = lazy(() => import("./kit/ScopedSettings").then((m) => ({ default: m.ScopedSettings })));
-const PluginsDirectoryPage = lazy(() => import("./kit/PluginsDirectoryPage").then((m) => ({ default: m.PluginsDirectoryPage })));
+const Settings = lazy(() => import("./kit/settings/Settings").then((m) => ({ default: m.Settings })));
 const ConnectModel = lazy(() => import("./kit/ConnectModel").then((m) => ({ default: m.ConnectModel })));
 const QuickSearch = lazy(() => import("./kit/QuickSearch").then((m) => ({ default: m.QuickSearch })));
 
@@ -23,7 +22,7 @@ const ConnectDialog = lazy(() => import("./kit/ConnectModel").then((m) => ({ def
 export default function App({
   hideSetup = false,
   hideAuthGate = false,
-  visibleSettingsTabs,
+  visibleSettingsSections,
   deploymentMode = "local",
   brandVariant,
   sidebarHeaderActionsSlot,
@@ -68,7 +67,7 @@ export default function App({
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === "Comma" || e.key === "," || e.key === "<")) {
         e.preventDefault();
         const s = useStore.getState();
-        s.setSettings(true, s.settingsScope === "global" ? "global" : s.settingsScope, s.settingsTab);
+        s.setSettings(true);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -77,7 +76,7 @@ export default function App({
 
   useEffect(() => syncUrlState(), []);
   // Settings and plugins cover the whole window; nothing behind them may take focus.
-  const covered = useStore((s) => s.settingsOpen || s.pluginsDirectoryOpen);
+  const covered = useStore((s) => s.settingsOpen);
 
   if (!bootReady) {
     return (
@@ -121,8 +120,7 @@ export default function App({
         <Chat onShare={onShare} />
       </div>
       <Suspense fallback={null}>
-        <ScopedSettings visibleTabs={visibleSettingsTabs} headerSlot={settingsHeaderSlot} deploymentMode={deploymentMode} />
-        <PluginsDirectoryPage deploymentMode={deploymentMode} />
+        <Settings visibleSections={visibleSettingsSections} headerSlot={settingsHeaderSlot} deploymentMode={deploymentMode} />
         <QuickSearch />
       </Suspense>
       {connectModelOpen ? (

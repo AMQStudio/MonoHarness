@@ -230,6 +230,8 @@ pub enum Dialect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderDef {
     pub id: String,
+    /// Name the owner gave this account.
+    pub display_name: Option<String>,
     pub dialect: Dialect,
     pub base_url: String,
     /// Env var name holding the key; `None` for keyless providers.
@@ -327,6 +329,7 @@ struct RawRetry {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawProvider {
+    display_name: Option<String>,
     dialect: Option<Dialect>,
     base_url: Option<String>,
     api_key_env: Option<String>,
@@ -540,6 +543,7 @@ fn build_provider(
     };
     Ok(ProviderDef {
         id: id.to_owned(),
+        display_name: raw.display_name.filter(|n| !n.trim().is_empty()),
         dialect,
         base_url,
         api_key_env,

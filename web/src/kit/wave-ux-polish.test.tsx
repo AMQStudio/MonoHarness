@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "./ChatCanvas";
 import { InlineDiagram, buildSandboxedHtmlDoc } from "./InlineDiagram";
 import { Sidebar } from "./Sidebar";
-import { ScopedSettings } from "./ScopedSettings";
 import { useStore } from "../store";
 import { renderWithStore, phoneMatchMedia } from "../test-utils/render";
 import { mockApi } from "../test-utils/mockApi";
@@ -48,8 +47,6 @@ beforeEach(() => {
     sidebarCollapsed: false,
     mobileSidebarOpen: false,
     settingsOpen: false,
-    settingsScope: "global",
-    settingsTab: "appearance",
     resolvedLocale: "en",
     localeSetting: "en",
     composerModel: "",
@@ -86,19 +83,12 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     expect(spy).toHaveBeenCalledWith("web:old");
   });
 
-  it("Item #2: model picker and ModelTab list registry aliases with their display names", async () => {
-    const { unmount } = renderWithStore(<Chat />);
+  it("Item #2: the model picker lists registry aliases with their display names", async () => {
+    renderWithStore(<Chat />);
     fireEvent.click(screen.getByRole("button", { name: /^Model/i }));
     const listbox = await screen.findByTestId("model-popover");
     expect(within(listbox).getByRole("menuitemradio", { name: "Mono Fast" })).toHaveAttribute("aria-checked", "true");
     expect(listbox.querySelector(".lucide-folder")).toBeNull();
-    unmount();
-
-    useStore.setState({ settingsOpen: true, settingsScope: "global", settingsTab: "model" });
-    renderWithStore(<ScopedSettings />);
-    const row = await screen.findByTestId("model-alias-mono-fast");
-    expect(row).toHaveAttribute("aria-checked", "true");
-    expect(row.querySelector(".lucide-folder")).toBeNull();
   });
 
   it("on phones the closed chat list is not on the page, also when the desktop list was hidden; choosing a chat closes it", async () => {
@@ -174,52 +164,6 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     expect(frame.style.height).toBe("560px");
   });
 
-  it("Item #11: ScopedSettings in managed mode uses Connectors/Active/Inactive, hides providers/runtime/daemon/Raw TOML/Git repo controls", async () => {
-    useStore.setState({
-      deploymentMode: "managed",
-      settingsOpen: true,
-      settingsScope: "global",
-      settingsTab: "plugins",
-    });
-    mockApi({
-      getPluginConfig: {
-        config: { enabled: true },
-        config_schema: [{ key: "enabled", type: "boolean", label: { en: "Enabled" }, default: true }],
-      },
-    });
-
-    const { unmount } = renderWithStore(<ScopedSettings />);
-    const tablist = screen.getAllByRole("tablist")[1];
-    expect(within(tablist).getByRole("tab", { name: /^Connectors$/i })).toBeInTheDocument();
-    expect(within(tablist).queryByRole("tab", { name: /AI Providers/i })).not.toBeInTheDocument();
-    expect(within(tablist).queryByRole("tab", { name: /System & Status/i })).not.toBeInTheDocument();
-
-    const wsCard = await screen.findByTestId("plugin-card-plugin-workspace");
-    expect(within(wsCard).getByText("Active")).toBeInTheDocument();
-    expect(within(wsCard).queryByText("Running")).not.toBeInTheDocument();
-    expect(within(wsCard).queryByText("plugin-workspace")).not.toBeInTheDocument();
-    expect(within(wsCard).queryByText("v0.1.0")).not.toBeInTheDocument();
-    expect(within(wsCard).queryByRole("button", { name: /Stop|Restart|Remove/i })).not.toBeInTheDocument();
-
-    const waCard = screen.getByTestId("plugin-card-plugin-whatsapp");
-    expect(within(waCard).getByText("Inactive")).toBeInTheDocument();
-    expect(within(waCard).queryByRole("button", { name: /Start|Restart|Remove/i })).not.toBeInTheDocument();
-
-    fireEvent.click(within(wsCard).getByRole("button", { name: /^Settings$/i }));
-    await screen.findByTestId("plugin-schema-form-plugin-workspace");
-    expect(within(wsCard).queryByText(/Advanced raw config/i)).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/Install from Git repository/i)).not.toBeInTheDocument();
-
-    // Indonesian labels in managed mode
-    act(() => {
-      useStore.setState({ resolvedLocale: "id", localeSetting: "id" });
-    });
-    expect(await within(tablist).findByRole("tab", { name: /^Konektor$/i })).toBeInTheDocument();
-    expect(within(wsCard).getByText("Aktif")).toBeInTheDocument();
-    expect(within(waCard).getByText("Nonaktif")).toBeInTheDocument();
-    unmount();
-  });
-
   it("Item #11: ChatCanvas in managed mode renders friendly error card with Switch Model and Connectors in the + menu", async () => {
     const actionSpy = mockApi({ pluginAction: undefined }).pluginAction;
     useStore.setState({
@@ -258,35 +202,6 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     await waitFor(() => expect(actionSpy).toHaveBeenCalledWith("plugin-whatsapp", "enable"));
   });
 
-
-  it("ScopedSettings hides Approval mode preset cards in per-bot Valve settings when managed and shows them in local mode", () => {
-    useStore.setState({
-      deploymentMode: "managed",
-      settingsOpen: true,
-      settingsScope: "mono",
-      settingsTab: "valve",
-    });
-    const managedRender = renderWithStore(<ScopedSettings />);
-    expect(screen.getByText("Quiet hours")).toBeInTheDocument();
-    expect(screen.queryByTestId("approval-mode-never_ask")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("approval-mode-auto")).not.toBeInTheDocument();
-    expect(screen.queryByText("When Mono wants to do something")).not.toBeInTheDocument();
-    managedRender.unmount();
-
-    useStore.setState({
-      deploymentMode: "local",
-      settingsOpen: true,
-      settingsScope: "mono",
-      settingsTab: "valve",
-    });
-    const localRender = renderWithStore(<ScopedSettings />);
-    expect(screen.getByText("When Mono wants to do something")).toBeInTheDocument();
-    expect(screen.getByTestId("approval-mode-never_ask")).toBeInTheDocument();
-    expect(screen.getByTestId("approval-mode-auto")).toBeInTheDocument();
-    expect(screen.getByTestId("approval-mode-request")).toBeInTheDocument();
-    expect(screen.getByTestId("approval-mode-strict")).toBeInTheDocument();
-    localRender.unmount();
-  });
 
   it("ChatCanvas strips raw [attachment:...] markers from user bubbles, renders images, opens a lightbox, and falls back to a file pill on error", async () => {
     useStore.setState({

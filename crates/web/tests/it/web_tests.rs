@@ -3071,7 +3071,10 @@ async fn idle_tab_reads_nothing() {
         .expect("ready stream ended")
         .expect("ready frame ok");
     let ready_text = String::from_utf8_lossy(&ready_bytes).into_owned();
-    assert!(ready_text.contains("ready"), "expected ready event, got {ready_text}");
+    assert!(
+        ready_text.contains("ready"),
+        "expected ready event, got {ready_text}"
+    );
 
     let idle_res = tokio::time::timeout(std::time::Duration::from_millis(650), stream.next()).await;
     assert!(
@@ -3264,7 +3267,9 @@ async fn new_soul_event_wakes_open_stream_and_deleted_soul_goes_idle() {
     {
         let text = String::from_utf8_lossy(&bytes);
         assert!(
-            text.contains("turn.started") || text.contains("reply") || text.contains("turn.completed"),
+            text.contains("turn.started")
+                || text.contains("reply")
+                || text.contains("turn.completed"),
             "unexpected frame after delete: {text}"
         );
     }
@@ -3355,4 +3360,98 @@ async fn stop_during_model_or_parked_releases_place_immediately() {
     assert_eq!(terminal_status(&body).as_deref(), Some("completed"));
 
     drop(env.rt);
+}
+
+/// An account shows how its last real call ended, and the name the owner gave it or its address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_account_shows_how_its_last_call_ended() {
+    let refuse = axum::Router::new().fallback(|| async {
+        (
+            StatusCode::UNAUTHORIZED,
+            r#"{"error":{"message":"bad key"}}"#,
+        )
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let server = tokio::spawn(async move { axum::serve(listener, refuse).await });
+    let env = boot_from_toml(ollama_config(&base, ""), "web-last-call-", None).await;
+
+    let account = async || {
+        let (_, _, body) = call(
+            &env.app,
+            json_req("GET", "/api/providers", &json!({}), &env, false),
+        )
+        .await;
+        let v: Value = serde_json::from_str(&body).expect("providers json");
+        let rows = v["providers"].as_array().expect("rows");
+        let used = rows.iter().find(|p| p["current"] == json!(true));
+        used.expect("the account in use").clone()
+    };
+    assert_eq!(account().await["last_call"], Value::Null, "no call yet");
+    let ask = json_req(
+        "POST",
+        "/api/sessions/web:soul/chat",
+        &json!({ "text": "hi" }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, ask).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        account().await["last_call"],
+        json!({ "ok": false, "reason": "key_rejected" }),
+        "{body}"
+    );
+    server.abort();
+}
+
+/// Changing an ability of one person is kept, and changes nobody else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_ability_changes_for_one_person_only() {
+    let people = "[[person]]\nactor_id = \"per_owner\"\nowner = true\n[[person]]\nactor_id = \"per_sari\"\nname = \"Sari\"\n[[person]]\nactor_id = \"per_budi\"\nname = \"Budi\"\n";
+    let env = boot_with_config(people).await;
+    let abilities = async |who: &str| {
+        let path = format!("/api/people/{who}/abilities");
+        let (status, _, body) =
+            call(&env.app, json_req("GET", &path, &json!({}), &env, false)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: Value = serde_json::from_str(&body).expect("abilities json");
+        v["groups"][0]["abilities"][0].clone()
+    };
+    let chat = json!("agent.converse");
+    let before = abilities("per_sari").await;
+    assert_eq!(
+        (&before["id"], &before["allowed"], &before["fixed"]),
+        (&chat, &json!(true), &json!(false))
+    );
+    assert!(
+        before["label"].as_str().is_some_and(|l| !l.contains('.')),
+        "{before}"
+    );
+    assert_eq!(abilities("per_owner").await["fixed"], json!(true));
+
+    for allowed in [false, true, false] {
+        let change = json!({ "id": "agent.converse", "allowed": allowed });
+        let req = json_req(
+            "PATCH",
+            "/api/people/per_sari/abilities",
+            &change,
+            &env,
+            true,
+        );
+        let (status, _, body) = call(&env.app, req).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(abilities("per_sari").await["allowed"], json!(allowed));
+        assert_eq!(abilities("per_budi").await["allowed"], json!(true));
+    }
+    let snapshot = env.state.owner.config_snapshot();
+    let rbac = snapshot.rbac.expect("rules");
+    let stranger = monoharness_protocol::ActorId::new("per_stranger");
+    let owner = env.state.owner.owner_actor();
+    assert!(
+        !rbac.is_permitted(&stranger, owner, None, "agent.converse"),
+        "strangers gained nothing"
+    );
 }

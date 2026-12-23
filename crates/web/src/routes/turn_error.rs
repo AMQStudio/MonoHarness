@@ -28,7 +28,7 @@ impl TurnError {
     pub(super) fn empty_reply(place: String) -> Self {
         Self::new(
             "empty_reply",
-            "The assistant did not produce a reply. Check Settings \u{2192} AI Providers or System & Status for details.",
+            "The assistant did not produce a reply. Check Settings \u{2192} Models for details.",
             format!(
                 "no chat.speak action, failure, refusal, or withheld event was recorded for this turn at {place}"
             ),
@@ -131,7 +131,7 @@ pub(super) fn classify_turn_error(detail: &str) -> TurnError {
     {
         TurnError::new(
             "provider_auth_failed",
-            "The AI provider rejected the configured credentials. Check the API key in Settings \u{2192} AI Providers.",
+            "The AI provider rejected the configured credentials. Check the API key in Settings \u{2192} Models.",
             detail,
             status.or(Some(401)),
         )
@@ -149,7 +149,7 @@ pub(super) fn classify_turn_error(detail: &str) -> TurnError {
     {
         TurnError::new(
             "model_not_found",
-            "The configured model was not found at the provider. Pick another model in Settings \u{2192} AI Providers.",
+            "The configured model was not found at the provider. Pick another model in Settings \u{2192} Models.",
             detail,
             status.or(Some(404)),
         )

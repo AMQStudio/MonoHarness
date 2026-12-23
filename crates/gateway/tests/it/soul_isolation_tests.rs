@@ -195,7 +195,7 @@ async fn start_owner_with_doors<
         clock,
         log.clone(),
         RestartPolicy::default(),
-        vec![],
+        cfg.plugins.clone(),
     );
     let owner = Arc::new(GatewayOwner::new(OwnerParams {
         handle,
@@ -989,6 +989,182 @@ impl ModelProvider for ActOnMarkerProvider {
         }])
         .invoke(request)
     }
+}
+
+/// Keeps every request it gets, and answers like an empty scripted model.
+#[derive(Default)]
+struct RecordingProvider(std::sync::Mutex<Vec<String>>);
+
+impl ModelProvider for RecordingProvider {
+    fn provider_name(&self) -> &str {
+        "recording"
+    }
+
+    fn supports_native_tools(&self) -> bool {
+        true
+    }
+
+    fn invoke(
+        &self,
+        request: &monoharness_reason::ModelRequest,
+    ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure> {
+        self.0
+            .lock()
+            .expect("requests")
+            .push(format!("{request:?}"));
+        ScriptedModelProvider::new().invoke(request)
+    }
+}
+
+fn scoped_plugin(id: &str, scope: &str) -> PluginConfig {
+    let ability = format!("{id}.look");
+    let args = [
+        "--body-id",
+        id,
+        "--capability",
+        &ability,
+        "--assistant-scope",
+        scope,
+    ];
+    PluginConfig {
+        id: id.to_owned(),
+        display_name: None,
+        enabled: true,
+        kind: PluginKind::Adapter,
+        transport: BodyTransportConfig::Stdio {
+            command: fake_plugin_bin().display().to_string(),
+            args: args.iter().map(ToString::to_string).collect(),
+        },
+        dependencies: Vec::new(),
+        optional_dependencies: Vec::new(),
+        sandbox: false,
+        managed: false,
+        runtime_managed_lifecycle: false,
+    }
+}
+
+/// A `per_assistant` plugin works only for the assistants that switched it on; an
+/// `all_assistants` plugin works for each one that did not switch it off, the main one included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_plugin_works_for_the_assistants_it_is_on_for() {
+    let dir = test_dir();
+    let provider = Arc::new(RecordingProvider::default());
+    let plugins = vec![
+        scoped_plugin("shared", "all_assistants"),
+        scoped_plugin("scoped", "per_assistant"),
+        scoped_plugin("other", "per_assistant"),
+    ];
+    let model: Arc<dyn ModelProvider> = provider.clone();
+    let (rt, owner) = boot_inner_full(dir.path(), model, plugins, None).await;
+    let handle = rt.handle();
+    owner.supervisor().start_enabled().await;
+    for (id, own) in [
+        ("inherits", json!({})),
+        (
+            "adds",
+            json!({ "plugins": { "other": { "enabled": true } } }),
+        ),
+        (
+            "without",
+            json!({ "plugins": { "shared": { "enabled": false } } }),
+        ),
+    ] {
+        owner
+            .souls_create(&json!({ "soul_id": id, "idempotency_key": id, "config_patch": own }))
+            .expect("create assistant");
+    }
+    let connected = |body: &str| handle.router().is_body_connected(&BodyId::new(body));
+    let ids = ["shared", "scoped", "other"];
+    for _ in 0..100 {
+        if ids.iter().all(|b| connected(b)) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(ids.iter().all(|b| connected(b)), "shared instances are up");
+
+    // The request of a second turn, when the assistant's own instances have had time to start.
+    let request_of = async |soul: &str, at: u64| {
+        let mut request = String::new();
+        for n in 0..2 {
+            provider.0.lock().expect("requests").clear();
+            let people = ["per_owner", soul];
+            let sent = at + n * 5_000;
+            let p = chat_percept("cli:chat", "per_owner", &people, soul, "hello", sent);
+            handle
+                .submit_and_wait_to_soul(soul, Input::Percept(Box::new(p)))
+                .await
+                .expect("turn");
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            request = provider.0.lock().expect("requests").join("\n");
+            assert!(!request.is_empty(), "{soul}: the model was not asked");
+        }
+        request
+    };
+    let start = 1_700_000_100_000;
+    let mut wrong = Vec::new();
+    for (n, (soul, on)) in [
+        ("inherits", vec!["shared"]),
+        ("adds", vec!["shared", "other"]),
+        ("without", vec![]),
+        ("soul", vec!["shared", "scoped", "other"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let request = request_of(soul, start + n as u64 * 100_000).await;
+        let listed = owner.plugins_list_soul(Some(soul)).expect("list");
+        for id in ids {
+            let expected = on.contains(&id);
+            let offered = request.contains(&format!("{id}.look"));
+            let runs = soul == "soul" || connected(&format!("{id}@{soul}"));
+            let rows = listed["plugins"].as_array().expect("rows");
+            let shown = rows
+                .iter()
+                .any(|p| p["id"] == id && p["enabled"] == json!(true));
+            if [offered, runs, shown] != [expected; 3] {
+                wrong.push(format!(
+                    "{soul}/{id}: expected {expected}; offered {offered}, runs {runs}, listed {shown}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // Off for the main assistant only.
+    owner
+        .plugin_set_enabled_soul("shared", false, Some("soul"))
+        .await
+        .expect("off for the main assistant");
+    let main = request_of("soul", start + 900_000).await;
+    assert!(!main.contains("shared.look"), "still offered");
+    let row = owner.plugins_list()["plugins"][0].clone();
+    assert_eq!(row["enabled"], json!(true), "the general switch: {row}");
+    assert_eq!(row["assistants"], json!(["adds", "inherits"]));
+
+    // Switched on for one assistant, a plugin starts at once, not at the next message.
+    owner
+        .plugin_set_enabled_soul("scoped", true, Some("without"))
+        .await
+        .expect("on for one assistant");
+    for _ in 0..100 {
+        if connected("scoped@without") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(connected("scoped@without"), "started without a message");
+
+    // A key entered for one assistant is kept for it alone.
+    let key = json!({ "SCOPED_TOKEN": "only-for-without" });
+    owner
+        .plugin_config_set("scoped", key.as_object().expect("patch"), Some("without"))
+        .await
+        .expect("save a key");
+    let kept = std::fs::read_to_string(dir.path().join("souls/without/secrets.toml"));
+    assert!(kept.expect("own secrets").contains("only-for-without"));
+    let shared = std::fs::read_to_string(dir.path().join("secrets.toml")).unwrap_or_default();
+    assert!(!shared.contains("only-for-without"));
 }
 
 /// §13.4: a soul's plugin config spawns its own instance (bound body id,

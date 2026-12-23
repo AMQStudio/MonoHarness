@@ -12,9 +12,8 @@ export function useConfig(soulId?: string) {
     return () => { alive = false; };
   }, [api, soulId]);
   async function save(patch: Record<string, unknown>) {
-    const next = await api.patchConfig(patch, soulId);
-    setConfig((c) => ({ ...c, ...next }));
-    return next;
+    await api.patchConfig(patch, soulId);
+    setConfig(await api.getConfig(soulId));
   }
   return { config, setConfig, loaded, save };
 }

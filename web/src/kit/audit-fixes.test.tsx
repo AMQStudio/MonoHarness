@@ -6,11 +6,9 @@ import { Chat } from "./ChatCanvas";
 import { Dialog } from "./ui/dialog";
 import { downloadPluginBlob } from "./PluginWebviewHost";
 import { QuickSearch } from "./QuickSearch";
-import { ScopedSettings } from "./ScopedSettings";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
 import { renderWithStore } from "../test-utils/render";
-import { mockApi } from "../test-utils/mockApi";
 
 beforeEach(() => {
   localStorage.clear();
@@ -30,9 +28,6 @@ beforeEach(() => {
     contributions: null,
     auth: { registered: true, authenticated: true, username: "owner" },
     settingsOpen: false,
-    settingsScope: "global",
-    settingsTab: "appearance",
-    settingsQuery: "",
     quickSearchOpen: false,
     resolvedLocale: "en",
     localeSetting: "auto",
@@ -133,23 +128,6 @@ describe("composer popovers and mentions (audit #6, #8)", () => {
   });
 });
 
-describe("settings search (audit #11)", () => {
-  it("clears settingsQuery when Settings closes", () => {
-    useStore.setState({ settingsQuery: "quiet", settingsOpen: true });
-    useStore.getState().setSettings(false);
-    expect(useStore.getState().settingsQuery).toBe("");
-  });
-
-  it("shows cross-tab matches with a tab badge and jumps to that tab", async () => {
-    useStore.setState({ settingsOpen: true, settingsScope: "global", settingsTab: "appearance", settingsQuery: "tokens" });
-    renderWithStore(<ScopedSettings />);
-    const results = await screen.findByTestId("settings-search-results");
-    expect(within(results).getByText(/Max output tokens/i)).toBeInTheDocument();
-    expect(within(results).getAllByText(/AI Model/i).length).toBeGreaterThan(0);
-    fireEvent.click(within(results).getByText(/Max output tokens/i).closest("button") as HTMLElement);
-    await waitFor(() => expect(useStore.getState().settingsTab).toBe("model"));
-  });
-});
 
 describe("modal focus (audit #9)", () => {
   it("moves focus into the dialog and restores it on close", async () => {
@@ -176,53 +154,10 @@ describe("modal focus (audit #9)", () => {
   });
 });
 
-describe("plugins tab (audit #15)", () => {
-  it("disables Restart for stopped plugins and pairs inline inside the card", async () => {
-    const pluginList = [
-      { id: "plugin-whatsapp", name: "WhatsApp", status: "stopped" as const, enabled: true, needs: ["pairing"], needs_pairing: true },
-    ];
-    const spy = mockApi({ listPlugins: pluginList }).listPlugins;
-    try {
-      useStore.setState({ plugins: pluginList, settingsOpen: true, settingsScope: "global", settingsTab: "plugins" });
-      renderWithStore(<ScopedSettings />);
-      const nameEl = await screen.findByText("WhatsApp");
-      expect(screen.getByRole("button", { name: /^Restart$/i })).toBeDisabled();
-      // Generic pairing gate: shown because the plugin declares a pairing
-      // need, with a product-neutral label (no hardcoded brand).
-      fireEvent.click(screen.getByRole("button", { name: /Pair plugin/i }));
-      const card = nameEl.closest("div[class*=\"rounded-xl\"]") as HTMLElement;
-      expect(card).not.toBeNull();
-      expect(within(card).getByText(/Plugin is stopped/i)).toBeInTheDocument();
-      expect(within(card).getByRole("button", { name: /Start & Pair/i })).toBeInTheDocument();
-    } finally {
-      spy.mockRestore();
-    }
-  });
-
-  it("marks installed catalog entries as Installed instead of an Install button", async () => {
-    const pluginsSpy = mockApi({ listPlugins: [] }).listPlugins;
-    const marketSpy = mockApi({
-      listMarketplace: [
-        { id: "mono-telegram", name: "Telegram", description: "Telegram bridge", repo: "AMQStudio/mono-telegram", installed: true },
-      ],
-    }).listMarketplace;
-    try {
-      useStore.setState({ plugins: [], marketplace: [], settingsOpen: true, settingsScope: "global", settingsTab: "plugins" });
-      renderWithStore(<ScopedSettings />);
-      expect(await screen.findByText("Telegram")).toBeInTheDocument();
-      expect(screen.getByText(/^Installed$/i)).toBeInTheDocument();
-      const catalogCard = screen.getByText("Telegram").closest("div[class*=\"rounded-xl\"]") as HTMLElement;
-      expect(within(catalogCard).queryByRole("button", { name: /^Install$/i })).not.toBeInTheDocument();
-    } finally {
-      pluginsSpy.mockRestore();
-      marketSpy.mockRestore();
-    }
-  });
-});
 
 describe("command palette (audit #12)", () => {
   it("hides settings schema rows until a query is typed", async () => {
-    useStore.setState({ quickSearchOpen: true, settingsQuery: "" });
+    useStore.setState({ quickSearchOpen: true });
     renderWithStore(<QuickSearch />);
     const input = await screen.findByPlaceholderText(/Search chats, settings/i);
     expect(screen.queryByText(/Max output tokens/i)).not.toBeInTheDocument();

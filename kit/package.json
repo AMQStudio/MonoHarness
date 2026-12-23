@@ -22,13 +22,9 @@
       "types": "./kit/client.ts",
       "default": "./kit/client.ts"
     },
-    "./kit/ScopedSettings": {
-      "types": "./kit/ScopedSettings.tsx",
-      "default": "./kit/ScopedSettings.tsx"
-    },
-    "./kit/PluginsDirectoryPage": {
-      "types": "./kit/PluginsDirectoryPage.tsx",
-      "default": "./kit/PluginsDirectoryPage.tsx"
+    "./kit/Settings": {
+      "types": "./kit/Settings.tsx",
+      "default": "./kit/Settings.tsx"
     },
     "./kit/ConnectModel": {
       "types": "./kit/ConnectModel.tsx",

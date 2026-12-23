@@ -78,8 +78,8 @@ stay preset-only and are not written to the registry.
   fingerprints), or un-retires an existing alias. Disabling retires the alias (`retired = true`)
   so `models.lock` stays valid.
 
-In **Settings → AI Providers**, each provider renders as a collapsible folder with a provider
-on/off toggle and per-model toggles showing normalized effort levels and advertised output limits.
+**Settings → Models** lists the connected accounts. Each row has a switch and says how the last call
+ended; **Manage** opens the account with a switch per model.
 
 ## Discovery and output limits
 

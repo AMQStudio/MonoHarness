@@ -128,6 +128,9 @@ pub fn find_provider_preset(id: &str) -> Option<ProviderPreset> {
 #[must_use]
 pub fn preset_table(preset: &ProviderPreset) -> Table {
     let mut t = Table::new();
+    if preset.display_name != preset.id {
+        t.insert("display_name", value(preset.display_name.as_str()));
+    }
     t.insert("dialect", value(preset.dialect.as_str()));
     t.insert("base_url", value(preset.base_url.as_str()));
     match &preset.api_key_env {

@@ -53,6 +53,31 @@ pub async fn people_handler(State(s): State<AppState>, Query(q): Query<Value>) -
     gov_call(&s, "people.list", soul_params(&q)).await
 }
 
+pub async fn person_abilities_handler(
+    State(s): State<AppState>,
+    Path(actor): Path<String>,
+) -> Response {
+    match s.owner.person_abilities(&actor) {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+/// `PATCH /api/people/{actor}/abilities` `{id, allowed}`.
+pub async fn person_ability_set_handler(
+    State(s): State<AppState>,
+    Path(actor): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let (Some(id), Some(allowed)) = (body["id"].as_str(), body["allowed"].as_bool()) else {
+        return err_json(StatusCode::BAD_REQUEST, "missing_id_or_allowed");
+    };
+    match s.owner.set_person_ability(&actor, id, allowed).await {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
 pub async fn people_link_create_handler(
     State(s): State<AppState>,
     Json(body): Json<Value>,
@@ -402,14 +427,14 @@ fn rbac_config_patch(state: &AppState, rbac: &Value) -> Result<Value, String> {
     if let Some(actor_roles) = rbac.get("actor_roles").and_then(Value::as_object) {
         let known_persons = state.owner.persons();
         // PersonMappingConfig is Deserialize-only; project the fields the
-        // [[persons]] TOML parser reads.
+        // `[[person]]` parser reads.
         let mut persons: Vec<Value> = known_persons
             .iter()
             .map(|p| {
                 json!({
                     "actor_id": p.actor_id.as_str(),
                     "name": p.name,
-                    "is_owner": p.is_owner,
+                    "owner": p.is_owner,
                     "accounts": p
                         .accounts
                         .iter()
@@ -430,7 +455,7 @@ fn rbac_config_patch(state: &AppState, rbac: &Value) -> Result<Value, String> {
                 .expect("person object")
                 .insert("roles".to_owned(), roles.clone());
         }
-        patch.insert("persons".to_owned(), Value::Array(persons));
+        patch.insert("person".to_owned(), Value::Array(persons));
     }
     Ok(Value::Object(patch))
 }

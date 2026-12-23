@@ -10,12 +10,9 @@ import { useStore } from "../store";
 import { asstMsg, completedTurn, ev, frames } from "../test-utils/turnFrames";
 import { Chat } from "./ChatCanvas";
 import { Sidebar } from "./Sidebar";
-import { PluginsDirectoryPage } from "./PluginsDirectoryPage";
 import { SchedulesButton } from "./SchedulesMenu";
-import { ScopedSettings } from "./ScopedSettings";
 import { UniversalFilePreview } from "./UniversalFilePreview";
 import { evaluateFormulaExpression } from "./viewers/SpreadsheetViewer";
-import { RuntimeHub } from "./settings/RuntimeHub";
 import { defaultApiClient } from "./client";
 import { renderWithStore } from "../test-utils/render";
 import { mockApi } from "../test-utils/mockApi";
@@ -353,16 +350,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(menu).toHaveTextContent("0 9 * * *");
       expect(menu).not.toHaveTextContent("1797472800000");
       unmount();
-
-      // RuntimeHub Reminders tab filters out "effect"/"response" fragments and formats numeric epoch ms
-      renderWithStore(<RuntimeHub />);
-      fireEvent.click(screen.getByRole("tab", { name: /Reminders & tasks/i }));
-      const list = await screen.findByTestId("reminders-list");
-      expect(list).toHaveTextContent("Evaluasi Mono");
-      expect(list).toHaveTextContent("Weekly summary");
-      expect(list).not.toHaveTextContent(/\beffect\b/i);
-      expect(list).not.toHaveTextContent(/\bresponse\b/i);
-      expect(list).not.toHaveTextContent("1797472800000");
     });
 
     it("3. deduplicates adjacent reasoning chunks and preserves the trace on Stop", async () => {
@@ -387,27 +374,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(stoppedMsg.pending).toBe(false);
       expect(stoppedMsg.exit_reason).toBe("stopped");
       expect(stoppedMsg.parts?.[0]).toMatchObject({ kind: "reasoning", text: "Partial reasoning trace" });
-    });
-
-    it("4. RuntimeHub Usage & cost binds Requests to calls (10) instead of budget.used tokens (72,445)", async () => {
-      mockApi({
-        getUsage: {
-          calls: 10,
-          total_tokens: 72445,
-          total_cost_usd: 0.0091,
-          budget: { used: 72445, limit: 1000000 },
-          by_model: [{ model: "meta/muse-ember-1.1", tokens: 72445, cost_usd: 0.0091 }],
-        },
-      });
-
-      renderWithStore(<RuntimeHub />);
-      fireEvent.click(screen.getByRole("tab", { name: /Usage & cost/i }));
-      const panel = await screen.findByTestId("usage-panel");
-      const reqCard = within(panel).getByText("Requests").closest("div")!;
-      const tokCard = within(panel).getByText("Total tokens").closest("div")!;
-      expect(reqCard).toHaveTextContent("10");
-      expect(reqCard).not.toHaveTextContent("72,445");
-      expect(tokCard).toHaveTextContent("72,445");
     });
 
     it("5. loadSoulsAndSessions hydrates composerEffort from active soul effort (max) instead of staying medium", async () => {
@@ -552,60 +518,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
   });
 
   describe("Tahap 2 #43 & #44: Full-page Settings, Plugins|Skills directory, Space filters, Chat|Work, Pinned chats, Starter prompts, and Touch attach", () => {
-    it("renders Full-Page Categorized Settings overlay with Back to app, grouped nav rail, and hides Providers/Runtime in managed mode", () => {
-      useStore.setState({ settingsOpen: true, settingsScope: "global", settingsTab: "appearance", deploymentMode: "managed" });
-      renderWithStore(<ScopedSettings deploymentMode="managed" />);
-
-      const page = screen.getByTestId("fullpage-settings");
-      expect(page.className).toContain("fixed inset-0");
-      expect(within(page).getByRole("tab", { name: /^Appearance$/i })).toBeInTheDocument();
-      expect(within(page).getByRole("tab", { name: /^Connectors$/i })).toBeInTheDocument();
-      expect(within(page).queryByRole("tab", { name: /AI Providers/i })).toBeNull();
-      expect(within(page).queryByRole("tab", { name: /System & Status/i })).toBeNull();
-
-      fireEvent.click(within(page).getByRole("button", { name: /Back to app/i }));
-      expect(useStore.getState().settingsOpen).toBe(false);
-    });
-
-    it("renders Full-Page Plugins | Skills directory with search, tabs, Add dropdown, and 2-column grid actions", async () => {
-      const testPlugins = [
-        {
-          id: "plugin-workspace",
-          name: "Workspace",
-          status: "running" as const,
-          enabled: true,
-          capabilities: ["file_management", "artifact_preview"],
-        },
-      ];
-      mockApi({ listPlugins: testPlugins });
-      const installSpy = mockApi({ installPlugin: undefined }).installPlugin;
-      useStore.setState({
-        pluginsDirectoryOpen: true,
-        plugins: testPlugins,
-        marketplace: [
-          { id: "mono-telegram", name: "Telegram", description: "Telegram chat channel", repo: "AMQStudio/mono-telegram", installed: false },
-        ],
-      });
-
-      renderWithStore(<PluginsDirectoryPage />);
-      const dir = screen.getByTestId("plugins-directory-page");
-      expect(within(dir).getByTestId("directory-card-plugin-workspace")).toBeInTheDocument();
-      expect(within(dir).getByTestId("directory-card-mono-telegram")).toBeInTheDocument();
-
-      fireEvent.click(within(dir).getByRole("button", { name: /Install Telegram/i }));
-      await waitFor(() => expect(installSpy).toHaveBeenCalledWith(expect.objectContaining({ id: "mono-telegram" })));
-
-      fireEvent.click(within(dir).getByRole("tab", { name: /^Skills$/i }));
-      expect(within(dir).getByTestId("skill-card-plugin-workspace:file_management")).toBeInTheDocument();
-
-      fireEvent.click(within(dir).getByRole("tab", { name: /^Plugins$/i }));
-      fireEvent.click(within(dir).getByTestId("plugins-add-menu-btn"));
-      expect(within(dir).getByTestId("plugins-add-menu")).toBeInTheDocument();
-
-      fireEvent.click(within(dir).getByRole("button", { name: /Back to app/i }));
-      expect(useStore.getState().pluginsDirectoryOpen).toBe(false);
-    });
-
     it("ChatCanvas hides redundant Chat | Work switcher, shows no panel button without a panel, and starter prompts fill composer draft without auto-sending", async () => {
       const sendSpy = vi.fn().mockResolvedValue(undefined);
       useStore.setState({
@@ -852,21 +764,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(levels[6]).toHaveAttribute("aria-checked", "true");
     });
 
-    it("BUG-04: surfaces visible error toast when plugin enable/install fails with 500", async () => {
-      vi.spyOn(defaultApiClient, "pluginAction").mockRejectedValueOnce(new Error("Plugin error (500)"));
-      useStore.setState({
-        deploymentMode: "managed",
-        toasts: [],
-        plugins: [{ id: "plugin-web", name: "Web Search", status: "stopped", enabled: false }],
-      });
-
-      renderWithStore(<Chat />);
-      fireEvent.click(screen.getByRole("button", { name: /^Add$/i }));
-      const pop = await screen.findByTestId("composer-plus-menu");
-      fireEvent.click(within(pop).getByRole("menuitemcheckbox", { name: /Web Search/i }));
-      await waitFor(() => expect(useStore.getState().toasts.some((x) => x.kind === "err" && x.text.includes("500"))).toBe(true));
-    });
-
     it("BUG-05: inline chat rename is strictly ID-scoped per (soulId, place) and never edits sibling New chat rows", async () => {
       const renameSpy = mockApi({ renameSession: undefined }).renameSession;
       useStore.setState({
@@ -1023,142 +920,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
   });
 
   describe("Wave 3B #64: Unified Skills UI, Fork/Share, Saved/Auto Artifacts + BUG-12, Resizable Panel, Notifications & Polish", () => {
-    it("renders Custom SKILL.md CRUD + On/Off toggle and Learned SkillBook Promote to SKILL.md in Skills tab", async () => {
-      const listSkillsSpy = mockApi({
-        listSkills: {
-          custom_skills: [
-            {
-              slug: "weekly-digest",
-              name: "Weekly Digest",
-              description: "Summarize key weekly metrics",
-              tags: ["report"],
-              content: "# Weekly Digest\n- Step 1",
-              enabled: true,
-              source: "custom",
-            },
-          ],
-          plugin_skills: [
-            {
-              slug: "docx",
-              name: "docx",
-              description: "Build Word documents cleanly",
-              tags: ["office"],
-              content: "# DOCX Skill\nUse pandoc or python-docx.",
-              enabled: true,
-              source: "plugin",
-              plugin_id: "mono-workspace",
-            },
-          ],
-          learned_skills: [
-            {
-              id: "learned-fix-csv",
-              title: "Normalize CSV headers",
-              summary: "Trim whitespace before parsing columns",
-              source: "learned",
-              lifecycle: "Active",
-              success_count: 4,
-              success_rate: 0.9,
-            },
-          ],
-        },
-      }).listSkills;
-      const createSkillSpy = mockApi({
-        createSkill: {
-          slug: "code-audit",
-          name: "Code Audit",
-          description: "Check modularity",
-          tags: ["qa"],
-          content: "# Code Audit",
-          enabled: true,
-        },
-      }).createSkill;
-      const updateSkillSpy = mockApi({
-        updateSkill: {
-          slug: "weekly-digest",
-          name: "Weekly Digest",
-          description: "Summarize key weekly metrics",
-          tags: ["report"],
-          content: "# Weekly Digest\n- Step 1",
-          enabled: false,
-        },
-      }).updateSkill;
-      const deleteSkillSpy = mockApi({ deleteSkill: undefined }).deleteSkill;
-      const promoteSpy = mockApi({
-        promoteLearnedSkill: {
-          slug: "normalize-csv-headers",
-          name: "Normalize CSV headers",
-          description: "Trim whitespace before parsing columns",
-          tags: [],
-          content: "# Normalize CSV headers",
-          enabled: true,
-        },
-      }).promoteLearnedSkill;
-
-      useStore.setState({
-        pluginsDirectoryOpen: true,
-        plugins: [
-          {
-            id: "plugin-workspace",
-            name: "Workspace",
-            status: "running",
-            enabled: true,
-            capabilities: ["file_management"],
-          },
-        ],
-      });
-
-      renderWithStore(<PluginsDirectoryPage />);
-      const dir = screen.getByTestId("plugins-directory-page");
-      fireEvent.click(within(dir).getByRole("tab", { name: /^Skills$/i }));
-
-      await waitFor(() => expect(listSkillsSpy).toHaveBeenCalled());
-      const customCard = await screen.findByTestId("custom-skill-weekly-digest");
-      expect(customCard).toBeInTheDocument();
-      const learnedCard = screen.getByTestId("learned-skill-learned-fix-csv");
-      expect(learnedCard).toBeInTheDocument();
-      expect(within(learnedCard).getByText("Active")).toBeInTheDocument();
-
-      // Verify Bundled / Plugin Skills source: plugin_id badge, View SKILL.md, toggle, and Duplicate & customize
-      const pluginCard = await screen.findByTestId("plugin-skill-docx");
-      expect(within(pluginCard).getByTestId("plugin-skill-badge")).toHaveTextContent("mono-workspace");
-      fireEvent.click(within(pluginCard).getByRole("button", { name: /View SKILL\.md: docx/i }));
-      const viewModal = await screen.findByTestId("skill-view-modal");
-      expect(viewModal).toHaveTextContent(/Use pandoc or python-docx/i);
-      fireEvent.click(within(viewModal).getByRole("button", { name: /Duplicate & customize/i }));
-      expect(screen.getByTestId("skill-editor-modal")).toBeInTheDocument();
-      expect((within(screen.getByTestId("skill-editor-modal")).getByLabelText(/Skill name/i) as HTMLInputElement).value).toBe("docx (Custom)");
-      fireEvent.click(within(screen.getByTestId("skill-editor-modal")).getByRole("button", { name: /^Cancel$/i }));
-      fireEvent.click(within(pluginCard).getByRole("switch", { name: "docx" }));
-      await waitFor(() => expect(updateSkillSpy).toHaveBeenCalledWith("docx", { enabled: false }));
-
-      // Toggle On/Off switch on Custom SKILL.md
-      fireEvent.click(within(customCard).getByRole("switch", { name: "Weekly Digest" }));
-      await waitFor(() => expect(updateSkillSpy).toHaveBeenCalledWith("weekly-digest", { enabled: false }));
-
-      // Create new SKILL.md via modal
-      fireEvent.click(screen.getByTestId("new-skill-btn"));
-      const modal = screen.getByTestId("skill-editor-modal");
-      fireEvent.change(within(modal).getByLabelText(/Skill name/i), { target: { value: "Code Audit" } });
-      fireEvent.change(within(modal).getByLabelText(/Description/i), { target: { value: "Check modularity" } });
-      fireEvent.change(within(modal).getByLabelText(/Tags/i), { target: { value: "qa" } });
-      fireEvent.change(within(modal).getByLabelText(/SOP \/ Instructions/i), { target: { value: "# Code Audit" } });
-      fireEvent.click(within(modal).getByRole("button", { name: /^Save$/i }));
-      await waitFor(() =>
-        expect(createSkillSpy).toHaveBeenCalledWith(
-          expect.objectContaining({ name: "Code Audit", description: "Check modularity", tags: ["qa"] }),
-        ),
-      );
-
-      // Promote Learned Skill to SKILL.md
-      fireEvent.click(within(learnedCard).getByRole("button", { name: /Promote to SKILL\.md/i }));
-      await waitFor(() => expect(promoteSpy).toHaveBeenCalledWith("learned-fix-csv"));
-      expect(await screen.findByTestId("custom-skill-normalize-csv-headers")).toBeInTheDocument();
-
-      // Delete custom skill
-      fireEvent.click(within(customCard).getByRole("button", { name: "Remove: Weekly Digest" }));
-      await waitFor(() => expect(deleteSkillSpy).toHaveBeenCalledWith("weekly-digest"));
-    });
-
     it("supports Fork chat & SaaS-gated Share chat in Sidebar, and Share/Fork actions on user & assistant messages with <640px overflow", async () => {
       const forkSpy = mockApi({
         forkSession: {
@@ -1282,7 +1043,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       return () => emitGlobalEvent;
     }
 
-    it("triggers deduplicated native Browser Notifications on promise/hidden SSE events, and renders subtle opt-in toggles", async () => {
+    it("triggers deduplicated native Browser Notifications on promise/hidden SSE events, and offers to turn them on in the schedules menu", async () => {
       const notifInstances: Array<{ title: string; body?: string; onclick: null | (() => void); close: ReturnType<typeof vi.fn> }> = [];
       class MockNotification {
         static permission: NotificationPermission = "granted";
@@ -1309,7 +1070,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       ]);
 
       try {
-        useStore.getState().setNotificationsEnabled(true);
+        useStore.getState().setNotification("scheduled", true);
         useStore.setState({ activePlace: "web:soul-1", activeSoulId: "soul" });
         await useStore.getState().init();
         const emit = getEmitter();
@@ -1340,17 +1101,12 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
         // SchedulesMenu shows Enable desktop alerts when permission is default & enabled is false
         MockNotification.permission = "default";
-        useStore.getState().setNotificationsEnabled(false);
+        useStore.getState().setNotification("scheduled", false);
         const schedMount = renderWithStore(<SchedulesButton place="web:soul-2" soulId="soul" scheduleCount={1} />);
         fireEvent.click(screen.getByTestId("session-schedules-trigger"));
         fireEvent.click(await screen.findByTestId("schedules-enable-notifications"));
         await waitFor(() => expect(MockNotification.requestPermission).toHaveBeenCalled());
         schedMount.unmount();
-
-        // ScopedSettings Appearance tab exposes settings-notifications-toggle
-        useStore.setState({ settingsOpen: true, settingsScope: "global", settingsTab: "appearance" });
-        renderWithStore(<ScopedSettings deploymentMode="local" />);
-        expect(screen.getByTestId("settings-notifications-toggle")).toBeInTheDocument();
       } finally {
         focusSpy.mockRestore();
         if (origNotification) {

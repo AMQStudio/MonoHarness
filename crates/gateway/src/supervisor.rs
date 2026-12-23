@@ -226,7 +226,7 @@ struct Table {
 
 struct SupInner {
     router: BodyRouter,
-    env_ctx: PluginEnvContext,
+    env_ctx: Mutex<PluginEnvContext>,
     clock: Arc<dyn Clock>,
     runlog: RunLog,
     policy: RestartPolicy,
@@ -310,7 +310,7 @@ impl PluginSupervisor {
         Self {
             inner: Arc::new(SupInner {
                 router,
-                env_ctx,
+                env_ctx: Mutex::new(env_ctx),
                 clock,
                 runlog,
                 policy,
@@ -338,7 +338,19 @@ impl PluginSupervisor {
             .collect()
     }
 
-    /// Runs the readiness check of plugin `id` (used to refuse enabling an unready adapter).
+    /// Replaces the secrets that plugins get. A running plugin reads them at its next start.
+    pub fn set_plugin_env(
+        &self,
+        env: std::collections::BTreeMap<String, monoharness_reason::SecretString>,
+    ) {
+        let values = env.values().map(|s| s.expose());
+        self.inner.runlog.register_secret_values(values);
+        let mut ctx = self.inner.env_ctx.lock_unpoisoned("plugin env lock");
+        ctx.plugin_env = env;
+    }
+
+    /// Runs the readiness check of plugin `id` (used to refuse enabling an unready adapter). What
+    /// is missing is kept, so that [`Self::info`] tells it also while the plugin is off.
     pub async fn readiness(&self, id: &str) -> Option<crate::readiness::Readiness> {
         let config = self
             .inner
@@ -347,7 +359,14 @@ impl PluginSupervisor {
             .slots
             .get(id)
             .map(|s| s.config.clone())?;
-        Some(crate::readiness::check_readiness(&config, &self.inner.env_ctx).await)
+        let ready = crate::readiness::check_readiness(&config, &self.inner.env_ctx()).await;
+        let mut table = self.inner.table.lock_unpoisoned("supervisor table lock");
+        if let Some(slot) = table.slots.get_mut(id)
+            && slot.state != PluginState::Running
+        {
+            slot.needs.clone_from(&ready.needs);
+        }
+        Some(ready)
     }
 
     /// Snapshot of one plugin.
@@ -385,7 +404,7 @@ impl PluginSupervisor {
                     .filter_map(|id| t.slots.get(id))
                     .map(|s| s.config.clone())
                     .collect::<Vec<_>>(),
-                self.inner.env_ctx.rbac_enabled,
+                self.inner.env_ctx().rbac_enabled,
             )
         };
         let builtin: &[&str] = if rbac { &["rbac"] } else { &[] };
@@ -699,6 +718,10 @@ impl PluginSupervisor {
 }
 
 impl SupInner {
+    fn env_ctx(&self) -> PluginEnvContext {
+        self.env_ctx.lock_unpoisoned("plugin env lock").clone()
+    }
+
     fn instance(&self, id: &str) -> crate::waist2::hooks::PluginInstance {
         (id.to_owned(), self.soul_id.clone())
     }
@@ -831,7 +854,7 @@ async fn supervise(
         // spawned. It waits in `needs_setup` and starts by itself once the check passes.
         let mut announced = false;
         loop {
-            let ready = crate::readiness::check_readiness(&config, &inner.env_ctx).await;
+            let ready = crate::readiness::check_readiness(&config, &inner.env_ctx()).await;
             if ready.ready {
                 break;
             }
@@ -859,7 +882,7 @@ async fn supervise(
         }
 
         // Second guard: a plugin started outside the gateway keeps its own lock.
-        let _plugin_lock: Option<FileLock> = match inner.env_ctx.data_dir.as_deref() {
+        let _plugin_lock: Option<FileLock> = match inner.env_ctx().data_dir.as_deref() {
             Some(data_dir) => match acquire_plugin_lock(data_dir, &id) {
                 Ok(lock) => Some(lock),
                 Err(LockError::Held(_)) => {
@@ -1070,7 +1093,7 @@ async fn run_once(
     let mut stderr_task: Option<JoinHandle<()>> = None;
     let mut stdio = None;
     if let BodyTransportConfig::Stdio { command, args } = &config.transport {
-        let envs = build_plugin_env(id, &inner.env_ctx);
+        let envs = build_plugin_env(id, &inner.env_ctx());
         let mut cmd = Command::new(command);
         cmd.args(args)
             .envs(envs)
@@ -1080,7 +1103,7 @@ async fn run_once(
             .kill_on_drop(true);
         if config.sandbox {
             let write_root = inner
-                .env_ctx
+                .env_ctx()
                 .data_dir
                 .as_ref()
                 .map(|d| d.join("plugins").join(id));

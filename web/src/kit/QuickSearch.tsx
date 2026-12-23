@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { DICTS } from "../i18n";
-import { useStore, type SettingsTab } from "../store";
+import { SETTINGS_SECTIONS, useStore } from "../store";
+import { sectionLabel as settingsLabel } from "./settings/Settings";
 import type { SettingDescriptor } from "../api/types";
 import { fuzzyScore } from "./settings/SchemaForm";
 import { Dialog } from "./ui/dialog";
@@ -16,22 +17,9 @@ interface PaletteEntry {
   run: () => void;
 }
 
-function tabForSection(section: string): { scope: "global" | "bot"; tab: SettingsTab } {
-  switch (section) {
-    case "appearance": return { scope: "global", tab: "appearance" };
-    case "soul": case "embeddings": return { scope: "bot", tab: "soul" };
-    case "model": return { scope: "global", tab: "model" };
-    case "valve": return { scope: "bot", tab: "valve" };
-    case "rbac": case "people": return { scope: "bot", tab: "rbac" };
-    case "providers": case "secrets": return { scope: "global", tab: "providers" };
-    case "plugins": return { scope: "global", tab: "plugins" };
-    default: return { scope: "global", tab: "runtime" };
-  }
-}
-
 /**
  * Ctrl+K command palette (mirrors crates/tui/src/palette.rs): fuzzy
- * search across chats/bots, settings rows (jump straight to the tab),
+ * search across chats/bots, settings (jump straight to the section or key),
  * built-in commands, and plugin-contributed commands.
  */
 export function QuickSearch() {
@@ -43,9 +31,7 @@ export function QuickSearch() {
   const sessionsBySoul = useStore((s) => s.sessionsBySoul);
   const selectSession = useStore((s) => s.selectSession);
   const setAssistantForm = useStore((s) => s.setAssistantForm);
-  const setPluginsDirectoryOpen = useStore((s) => s.setPluginsDirectoryOpen);
   const setSettings = useStore((s) => s.setSettings);
-  const setSettingsQuery = useStore((s) => s.setSettingsQuery);
   const startDraftSession = useStore((s) => s.startDraftSession);
   const activeSoulId = useStore((s) => s.activeSoulId);
   const contributions = useStore((s) => s.contributions);
@@ -85,32 +71,19 @@ export function QuickSearch() {
       }
     }
 
-    const labelCounts = new Map<string, number>();
-    for (const d of schemaRows) labelCounts.set(d.label, (labelCounts.get(d.label) ?? 0) + 1);
-    for (const d of schemaRows) {
-      if (!query.trim()) continue;
-      const target = tabForSection(d.section);
-      const purposeMatch = d.key.match(/purposes\.([a-z0-9_-]+)/i);
-      const prefix = purposeMatch ? purposeMatch[1] : (labelCounts.get(d.label) ?? 0) > 1 ? d.subsection : "";
-      const label = prefix ? `${prefix.charAt(0).toUpperCase()}${prefix.slice(1)} · ${d.label}` : d.label;
-      push({
-        section: "settings",
-        label,
-        sub: `${t.settings} · ${d.subsection}`,
-        run: () => {
-          setSettingsQuery(d.label);
-          setSettings(true, target.scope === "bot" ? (activeSoulId ?? "global") : "global", target.tab);
-          close();
-        },
-      });
+    const settingsSections = SETTINGS_SECTIONS.filter((id) => id !== "advanced" || !isManagedMode);
+    for (const id of settingsSections) push({ section: "settings", label: settingsLabel(id, t), sub: t.settings, run: () => { setSettings(true, id); close(); } });
+    // Exact keys are found by looking for them, and open under Advanced.
+    if (query.trim() && !isManagedMode) {
+      for (const d of schemaRows) push({ section: "settings", label: d.label, sub: d.key, run: () => { setSettings(true, "advanced", d.key); close(); } });
     }
 
     const cycleTheme = () => setTheme(theme === "light" ? "dark" : theme === "dark" ? "system" : "light");
     const builtins: PaletteEntry[] = [
       { section: "commands", label: t.newChat, sub: "", run: () => { startDraftSession(activeSoulId ?? undefined); close(); } },
-      { section: "commands", label: t.settings, sub: modShiftHintCombo(), run: () => { setSettings(true, "global", "appearance"); close(); } },
+      { section: "commands", label: t.settings, sub: modShiftHintCombo(), run: () => { setSettings(true); close(); } },
       { section: "commands", label: t.newBot, sub: "", run: () => { setAssistantForm("new"); close(); } },
-      { section: "commands", label: isManagedMode ? t.connectors : t.plugins, sub: "", run: () => { setPluginsDirectoryOpen(true); close(); } },
+      { section: "commands", label: isManagedMode ? t.connectors : t.plugins, sub: "", run: () => { setSettings(true, "plugins"); close(); } },
       { section: "commands", label: t.theme, sub: "", run: () => { cycleTheme(); close(); } },
       ...(isManagedMode ? [] : [{ section: "commands" as const, label: t.connectTitle, sub: "", run: () => { setConnectModelOpen(true); close(); } }]),
       { section: "commands", label: t.logOut, sub: "", run: () => { void logout(); close(); } },
@@ -136,7 +109,7 @@ export function QuickSearch() {
       .sort((a, b) => order[a.section] - order[b.section] || (((b as PaletteEntry & { score?: number }).score ?? 0) - ((a as PaletteEntry & { score?: number }).score ?? 0)))
       .slice(0, 40);
   }, [query, souls, sessionsBySoul, schemaRows, contributions, t, activeSoulId, theme,
-    setAssistantForm, setPluginsDirectoryOpen, selectSession, setSettings, setSettingsQuery, startDraftSession,
+    setAssistantForm, selectSession, setSettings, startDraftSession,
     setTheme, setConnectModelOpen, isManagedMode, logout, openPanel, setOpen, api, toast]);
 
   const sectionLabel: Record<PaletteEntry["section"], string> = {

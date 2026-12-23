@@ -138,6 +138,7 @@ pub(crate) fn cmd_web(
             .map_err(|e| format!("failed to serve the admin socket: {e}"))?;
         if with_plugins {
             supervisor.start_enabled().await;
+            owner.start_assistant_plugins();
         }
         let auth = Arc::new(AuthState::generate(web_port));
         let state = AppState::new(

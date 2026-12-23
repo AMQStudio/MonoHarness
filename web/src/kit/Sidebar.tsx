@@ -221,7 +221,7 @@ function AccountRow() {
   const logout = useStore((s) => s.logout);
   const [open, setOpen] = useState(false);
   const choose = (run: () => void) => () => { setOpen(false); run(); };
-  const openSettings = () => setSettings(true, "global", "appearance");
+  const openSettings = () => setSettings(true);
   return (
     <div className="flex items-center gap-0.5">
       <Popover

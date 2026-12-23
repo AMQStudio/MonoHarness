@@ -43,7 +43,6 @@ esac
         url: None,
         env: BTreeMap::new(),
         headers: BTreeMap::new(),
-        assistant_scope: None,
     }
 }
 
@@ -57,7 +56,6 @@ fn dead_server() -> McpServerConfig {
         url: None,
         env: BTreeMap::new(),
         headers: BTreeMap::new(),
-        assistant_scope: None,
     }
 }
 

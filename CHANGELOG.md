@@ -2,6 +2,53 @@
 
 ## v0.1.0-rc.2 (unreleased)
 
+### Settings and plugins (`ui-settings-and-plugins`)
+
+- Settings is one page with six sections: General, Models, Assistants, Permissions, Plugins and
+  Advanced. Everyday settings use plain words; exact keys, usage, health, activity and rules are
+  under Advanced, where every key of the configuration can be found by search. A switch saves at
+  once; when saving fails it goes back and says why.
+- An account shows how its last real call ended, and a rejected key can be replaced from its row
+  (`last_call` and `address` in `GET /api/providers`). A server without a name shows its address as
+  it was written.
+- One person's abilities can be changed by name: `GET` and `PATCH /api/people/{actor}/abilities`.
+- Notifications have one switch each for "Mono needs your answer", "long work finished" and
+  "scheduled message", and say when the browser blocks them.
+- A plugin can be switched off for one assistant, the main one included. `GET /api/plugins` lists in
+  `assistants` for whom each plugin is on.
+- `GET /api/config` returns the parsed file in `values`.
+- Fixed: a `per_assistant` plugin was started for every assistant. It now works only for those that
+  switched it on.
+- Fixed: one plugin setting of an assistant hid all other plugins from it.
+- **Breaking:** an `all_assistants` plugin that is off in general is off for every assistant. An
+  assistant can only switch it off for itself. An assistant other than the main one can only use
+  tools that a connected plugin or app offers, as the main one always did.
+- Fixed: assistants other than the main one were offered no tools at all.
+- Fixed: the model was still offered the tools of a plugin that was switched off or removed.
+- Fixed: a plugin switched on for one assistant started only with that assistant's next message, also
+  after a restart. It starts at once now, and follows changes of the general switch.
+- Fixed: a plugin saw a saved key only after a restart of the server.
+- **Breaking:** a key entered for one assistant is kept in `souls/<id>/secrets.toml` and given only to
+  its plugins. It used to replace the shared one. Plugins for all assistants get the secrets that
+  they declare in `config_schema` in every assistant.
+- `POST /api/plugins/{id}/pair` runs the plugin's `pair --json` and streams `qr`, `code` and
+  `message`, then `paired` or `failed`; `soul_id` names the assistant. It used to report only whether
+  the plugin runs.
+- Fixed: clearing memory from the WebUI was always refused. The text now says that all assistants
+  forget.
+- Fixed: people sent with `PATCH /api/rbac` were written under a key nothing reads.
+- Fixed: Advanced showed defaults instead of the values in force.
+- Fixed: a chat was named after the reply when the model answered instead of writing a title. It now
+  keeps the first message.
+- Fixed: the last thoughts of a turn could be missing from the live view and after a reload.
+- **Breaking:** `mcp_servers.<id>.assistant_scope` is removed; it never had an effect.
+- **Breaking:** settings ids in the store and the address are `general`, `models`, `assistants`,
+  `permissions`, `plugins` and `advanced`, with an optional `item`.
+- **Breaking:** `@monoharness/kit` exports `Settings` and `SETTINGS_SECTIONS` instead of
+  `ScopedSettings`, `PluginsDirectoryPage`, `RuntimeHub`, `RbacMatrix`, `LightbulbGuide`,
+  `ResetModal`, `GLOBAL_SETTINGS_TABS` and `BOT_SETTINGS_TABS`; `SchemaForm` takes only `query`, and
+  `visibleSettingsTabs` is `visibleSettingsSections`.
+
 ### Cheaper short messages (`prompt-cost`)
 
 - The model gets the same tool list and system text for every message of a conversation, so a

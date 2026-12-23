@@ -180,7 +180,7 @@ MonoHarness menyelesaikan keenam masalah itu dengan **48 mekanisme terstruktur**
 | :-: | :--- | :--- | :--- | :---: | :---: | :--- |
 | 45 | **Localhost Auth, CSRF, SSE, Sessions & Embedded SPA** | `auth`, `routes`, `sse`, `web_body` | Memberi antarmuka web modern langsung dari 1 binary (`mono`) tanpa install Node/Docker, aman di localhost dengan password owner + CSRF + cookie HttpOnly, dan reusable untuk MonoSaaS (`web/src/kit/`). | ✅ 86/86 | 🔴 3 Bug HIGH; ✅ W6 (Playwright 0 errors + 17,080 req load PASS) | Esensial |
 | 46 | **Plugin Webview Host & UI Contributions** | `plugin_ui`, `PluginWebviewHost.tsx` | Memungkinkan plugin menambah sidebar, panel samping (diagram/canvas), status bar, dan menu sendiri secara aman di dalam `iframe` sandbox (ala ekstensi VS Code) + kontrol hide/show menu. | ✅ Mock | ✅ Fixed Stage 2 (flattened + persisted hide/show menu toggler) | Esensial (host) |
-| 47 | **Artifacts Split Pane & WhatsApp Pairing UI** | `artifacts`, `ArtifactSplitPane.tsx`, `ScopedSettings.tsx` | Menampilkan dokumen/kode/diagram di panel samping & pairing kanal pesan — **seharusnya milik plugin masing-masing** agar core WebUI tetap ramping & bersih (*ALL IS PLUGIN*). | ✅ Pass | ✅ Fixed Stage 2 (generic `needs_pairing` + Workspace-gated artifacts) | 🔌 **PINDAH KE PLUGIN** (`mono-workspace` & `mono-whatsapp`) |
+| 47 | **Artifacts Split Pane & WhatsApp Pairing UI** | `artifacts`, `ArtifactSplitPane.tsx`, `Settings.tsx` | Menampilkan dokumen/kode/diagram di panel samping & pairing kanal pesan — **seharusnya milik plugin masing-masing** agar core WebUI tetap ramping & bersih (*ALL IS PLUGIN*). | ✅ Pass | ✅ Fixed Stage 2 (generic `needs_pairing` + Workspace-gated artifacts) | 🔌 **PINDAH KE PLUGIN** (`mono-workspace` & `mono-whatsapp`) |
 
 ---
 

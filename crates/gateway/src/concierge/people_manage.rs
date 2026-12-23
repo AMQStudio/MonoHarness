@@ -412,7 +412,7 @@ async fn apply_people_patch(
     apply_config_patch_result(owner, action, patch, extra, "PEOPLE_APPLY_FAILED").await
 }
 
-pub(super) fn persons_patch_json(persons: &[PersonMappingConfig]) -> Value {
+pub(crate) fn persons_patch_json(persons: &[PersonMappingConfig]) -> Value {
     if persons.is_empty() {
         return json!({ "person": Value::Null });
     }

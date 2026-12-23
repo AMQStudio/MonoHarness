@@ -207,7 +207,6 @@ impl ModelRoutes {
             fallback_policy: config.registry.fallback.clone(),
         }
     }
-
 }
 
 /// Maps a `[model.purposes.<name>]` key to the Core's [`ModelPurpose`].
@@ -447,6 +446,7 @@ impl LiveRoutes {
 #[derive(Clone)]
 pub struct LiveModel {
     routes: Arc<Mutex<Arc<LiveRoutes>>>,
+    circuits: CircuitBreakerRegistry,
 }
 
 impl LiveModel {
@@ -455,7 +455,14 @@ impl LiveModel {
     pub fn new(routes: ModelRoutes) -> Self {
         Self {
             routes: Arc::new(Mutex::new(Arc::new(LiveRoutes::from_routes(routes)))),
+            circuits: CircuitBreakerRegistry::new(),
         }
+    }
+
+    /// State of the accounts behind the routes; it outlives a change of the routes.
+    #[must_use]
+    pub const fn circuits(&self) -> &CircuitBreakerRegistry {
+        &self.circuits
     }
 
     /// Swaps in new default routes and evicts stale per-soul routes; in-flight calls keep
@@ -1166,8 +1173,10 @@ impl GatewayModelExecutor {
         cues: CueRecorder,
         clock: Arc<dyn Clock>,
     ) -> Self {
+        let live = LiveModel::new(routes);
         Self {
-            live: LiveModel::new(routes),
+            circuit_breakers: live.circuits().clone(),
+            live,
             timeout_ms: effective_model_timeout_ms(config.runtime.model_timeout_ms),
             max_output_tokens: config.model.max_output_tokens,
             temperature: config.model.temperature,
@@ -1189,7 +1198,6 @@ impl GatewayModelExecutor {
             plugin_supervisor: Arc::new(RwLock::new(None)),
             discovery_cache: Arc::new(RwLock::new(None)),
             last_wake_stats: Arc::new(Mutex::new(None)),
-            circuit_breakers: CircuitBreakerRegistry::new(),
             attachment_store: Arc::new(RwLock::new(None)),
         }
     }
@@ -2212,6 +2220,7 @@ impl GatewayModelExecutor {
                     &meter,
                     &route.used(),
                 );
+                circuit_breakers.record_call(&route.label, account_problem(&outcome));
                 WorkerOutcome {
                     used: route.used(),
                     first_failure_reason: repair_reason,

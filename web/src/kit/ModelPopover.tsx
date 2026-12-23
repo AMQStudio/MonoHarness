@@ -13,7 +13,7 @@ import { useT } from "./useT";
 /** The level most models start with; the button names only another one. */
 const USUAL_EFFORT = "medium";
 
-function effortLabel(level: string, t: Dictionary): string {
+export function effortLabel(level: string, t: Dictionary): string {
   const labels: Record<string, string> = {
     off: t.effortOff, none: t.effortOff, minimal: t.effortMinimal, low: t.effortLow, medium: t.effortMedium,
     high: t.effortHigh, xhigh: t.effortXHigh, max: t.effortMax,

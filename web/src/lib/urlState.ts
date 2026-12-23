@@ -1,20 +1,20 @@
 /**
  * Keeps the address in step with the view: `place` (open chat), `soul` (assistant of a new chat),
- * `settings` + `scope` (open settings section) and `panel` (open side panel tab). Other parameters
+ * `settings` + `item` (open settings section, and the one thing open in it) and `panel` (open side panel tab). Other parameters
  * are left alone. Opening something adds a history entry; closing it goes back when the entry
  * below is the same view without it.
  */
-import { BOT_SETTINGS_TABS, GLOBAL_SETTINGS_TABS, useStore, type SettingsTab } from "../store";
+import { SETTINGS_SECTIONS, useStore } from "../store";
 import type { State } from "../store-types";
 
-const KEYS = ["place", "soul", "settings", "scope", "panel"] as const;
+const KEYS = ["place", "soul", "settings", "item", "panel"] as const;
 type View = Partial<Record<(typeof KEYS)[number], string>>;
 
 function viewOfState(s: State): View {
   const soul = s.souls.find((x) => x.id === s.activeSoulId);
   return {
     ...(s.activePlace ? { place: s.activePlace } : soul && !soul.is_default ? { soul: soul.id } : {}),
-    ...(s.settingsOpen ? { settings: s.settingsTab, ...(s.settingsScope === "global" ? {} : { scope: s.settingsScope }) } : {}),
+    ...(s.settingsOpen ? { settings: s.settingsSection, ...(s.settingsItem ? { item: s.settingsItem } : {}) } : {}),
     ...(s.panel ? { panel: s.panel } : {}),
   };
 }
@@ -36,8 +36,8 @@ function urlOf(view: View): string {
 
 function openOverlays(view: View): void {
   const s = useStore.getState();
-  const tab = [...GLOBAL_SETTINGS_TABS, ...BOT_SETTINGS_TABS].find((x) => x === view.settings) as SettingsTab | undefined;
-  if (tab) s.setSettings(true, view.scope ?? "global", tab);
+  const section = SETTINGS_SECTIONS.find((x) => x === view.settings);
+  if (section) s.setSettings(true, section, view.item);
   else if (s.settingsOpen) s.setSettings(false);
   if ((view.panel ?? null) !== s.panel) s.openPanel(view.panel ?? null);
 }
@@ -74,7 +74,7 @@ export function syncUrlState(): () => void {
       window.history.back();
       return;
     }
-    const opens = (!now.settings && next.settings) || (!now.panel && next.panel) || (now.place && now.place !== next.place);
+    const opens = (next.settings && (now.settings !== next.settings || now.item !== next.item)) || (!now.panel && next.panel) || (now.place && now.place !== next.place);
     if (first || !opens) window.history.replaceState(window.history.state, "", url);
     else window.history.pushState({ ...window.history.state, below: here }, "", url);
   };

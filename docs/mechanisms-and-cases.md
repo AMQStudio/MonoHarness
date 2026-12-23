@@ -156,7 +156,7 @@ Instead of generic claims ("has memory", "has a scheduler"), here are **12 concr
 | :-: | :--- | :--- | :---: | :---: | :--- | :--- |
 | 45 | **Localhost Auth, CSRF, SSE, Sessions & SPA** | `auth`, `routes`, `sse`, `web_body` | ✅ 86/86 | 🔴 3 HIGH bugs (W2); ✅ W6 (Playwright 0 errors + 17,080 req load PASS) Playwright | Essential | 🟢 0% |
 | 46 | **Plugin Webview Host & UI Contributions** | `plugin_ui`, `PluginWebviewHost.tsx` | ✅ Mock | ✅ Fixed Stage 2 (flattened + persisted hide/show menu toggler) | Essential (host) | 🟢 0% |
-| 47 | **Artifacts Split Pane & WhatsApp Pairing UI** | `artifacts`, `ArtifactSplitPane.tsx`, `ScopedSettings.tsx` | ✅ Pass | ✅ Fixed Stage 2 (generic `needs_pairing` + Workspace-gated artifacts) | 🔌 **MOVE TO PLUGIN** (`mono-workspace` & `mono-whatsapp`) | 🟢 0% (WebUI layer) |
+| 47 | **Artifacts Split Pane & WhatsApp Pairing UI** | `artifacts`, `ArtifactSplitPane.tsx`, `Settings.tsx` | ✅ Pass | ✅ Fixed Stage 2 (generic `needs_pairing` + Workspace-gated artifacts) | 🔌 **MOVE TO PLUGIN** (`mono-workspace` & `mono-whatsapp`) | 🟢 0% (WebUI layer) |
 
 ### 8. CLI, Services & Installer (`monoharness-cli` + `scripts/`)
 

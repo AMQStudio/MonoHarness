@@ -2,14 +2,14 @@ import { humanizePluginName } from "../kit/PluginIcon";
 import {
   mockActivity, mockApprovals, mockAuthState, mockConfig, mockConfigSchema,
   mockContributionsGrouped, mockCustomSkills, mockDoctor, mockHiddenPluginUi, mockJobs, mockLearnedSkills, mockLogin, mockLogout, mockMarketplace, mockPluginSkills,
-  mockMessages, mockModels, mockPeople, mockPlugins, mockPolicy, mockPromises, mockProviders, mockRbac, mockUsage,
+  mockMessages, mockModels, mockPeople, mockPlugins, mockPolicy, mockPromises, mockProviders, mockAbilities, mockUsage,
   mockSessions, mockSouls, mockStatus, mockStreamChat, mockUpload,
   mockRegister as mockRegisterAuth,
 } from "./mock";
 import type {
   ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContributions, PluginInfo,
-  AliasModel, ConnectModelRequest, CustomProviderSpec, DetectedAccess, ProviderInfo, ProviderModelInfo, ProviderPreset, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
+  AliasModel, ConnectModelRequest, DetectedAccess, ProviderInfo, ProviderModelInfo, ProviderPreset, PersonAbilities, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
   ParkReason, Soul, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
@@ -428,34 +428,21 @@ export const api = {
     };
   },
 
-  async getRbac(): Promise<RbacState> {
-    if (isMockApi()) return mockRbac;
-    const r = rec(await request<Raw>("/api/rbac"));
-    const rb = rec(r.rbac ?? r);
-    return {
-      roles: arr<string>(rb.roles).length ? arr<string>(rb.roles) : ["owner", "member", "guest"],
-      domains: arr<string>(rb.domains),
-      custom_patterns: arr<string>(rb.custom_patterns),
-      matrix: rec(rb.matrix) as RbacState["matrix"],
-      actors: arr<Raw>(rb.actors).map((a) => ({ id: str(a.id), kind: a.kind ? str(a.kind) : undefined, roles: arr<string>(a.roles) })),
-      places: arr<Raw>(rb.places).map((p) => ({ id: str(p.id), roles: arr<string>(p.roles) })),
-    };
+  async getPersonAbilities(actor: string): Promise<PersonAbilities> {
+    if (isMockApi()) return mockAbilities;
+    return request<PersonAbilities>(`/api/people/${encodeURIComponent(actor)}/abilities`);
   },
-  async patchRbac(patch: Partial<RbacState>): Promise<RbacState> {
+  async setPersonAbility(actor: string, id: string, allowed: boolean): Promise<PersonAbilities> {
     if (isMockApi()) {
-      if (patch.matrix) mockRbac.matrix = { ...mockRbac.matrix, ...patch.matrix };
-      if (patch.custom_patterns) mockRbac.custom_patterns = patch.custom_patterns;
-      if (patch.actors) mockRbac.actors = patch.actors;
-      if (patch.places) mockRbac.places = patch.places;
-      return mockRbac;
+      for (const a of mockAbilities.groups.flatMap((g) => g.abilities)) if (a.id === id) a.allowed = allowed;
+      return structuredClone(mockAbilities);
     }
-    const r = rec(await request<Raw>("/api/rbac", { method: "PATCH", ...json(patch) }));
-    return rec(r.rbac ?? r) as unknown as RbacState;
+    return request<PersonAbilities>(`/api/people/${encodeURIComponent(actor)}/abilities`, { method: "PATCH", ...json({ id, allowed }) });
   },
 
   async resetSoul(id: string, mode: ResetMode): Promise<void> {
     if (isMockApi()) return;
-    await request(`/api/souls/${encodeURIComponent(id)}/reset`, post({ mode }));
+    await request(`/api/souls/${encodeURIComponent(id)}/reset`, post({ mode, confirm: true }));
   },
 
   async removePlugin(id: string): Promise<void> {
@@ -577,9 +564,9 @@ export const api = {
     if (isMockApi()) return { ...mockConfig };
     const q = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
     const r = rec(await request<Raw>(`/api/config${q}`));
-    return (rec(r.config).id ? rec(r.config) : r) as Record<string, unknown>;
+    return { ...rec(r.values), ...r };
   },
-  async patchConfig(patch: Record<string, unknown>, soulId?: string): Promise<Record<string, unknown>> {
+  async patchConfig(patch: Record<string, unknown>, soulId?: string): Promise<void> {
     // Expand flat dotted keys ("valve.mode") to nested sections — the only
     // shape both the global TOML merge and the soul allowlist accept.
     const expanded = expandDottedPatch(patch);
@@ -590,21 +577,16 @@ export const api = {
           ? { ...cur, ...(v as Raw) }
           : v;
       }
-      return { ...mockConfig };
+      return;
     }
     const q = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
-    const r = rec(await request<Raw>(`/api/config${q}`, { method: "PATCH", ...json(expanded) }));
-    return rec(r.config) as Record<string, unknown>;
+    await request(`/api/config${q}`, { method: "PATCH", ...json(expanded) });
   },
 
   async listProviders(): Promise<ProviderInfo[]> {
     if (isMockApi()) return [...mockProviders];
     const r = rec(await request<Raw>("/api/providers"));
     return arr<Raw>(r.providers).map((p) => ({ ...normProvider(p), enabled: p.enabled !== false }));
-  },
-  async setProviderSecret(id: string, apiKey: string): Promise<void> {
-    if (isMockApi()) { const p = mockProviders.find((x) => x.id === id); if (p) p.configured = true; return; }
-    await request(`/api/providers/${encodeURIComponent(id)}/secret`, post({ api_key: apiKey }));
   },
   async listProviderPresets(): Promise<ProviderPreset[]> {
     if (isMockApi()) {
@@ -626,24 +608,6 @@ export const api = {
       added: Boolean(p.added),
       key_url: p.key_url ? str(p.key_url) : undefined,
     }));
-  },
-  async addProviderFromPreset(presetId: string, apiKey?: string): Promise<void> {
-    if (isMockApi()) {
-      if (!mockProviders.some((p) => p.id === presetId)) {
-        mockProviders.push({ id: presetId, name: presetId, dialect: "openai_chat", keyless: false, configured: Boolean(apiKey), current: false, enabled: true });
-      }
-      return;
-    }
-    await request("/api/providers", post(apiKey ? { preset_id: presetId, api_key: apiKey } : { preset_id: presetId }));
-  },
-  async addProviderCustom(spec: CustomProviderSpec): Promise<void> {
-    if (isMockApi()) {
-      if (!mockProviders.some((p) => p.id === spec.id)) {
-        mockProviders.push({ id: spec.id, name: spec.display_name || spec.id, dialect: spec.dialect, keyless: !spec.api_key_env, configured: Boolean(spec.api_key), current: false, enabled: true });
-      }
-      return;
-    }
-    await request("/api/providers", post({ custom: spec }));
   },
   /** Resolves `true` when the current model has no enabled provider left. */
   async setProviderEnabled(id: string, enabled: boolean): Promise<boolean> {
@@ -788,11 +752,10 @@ export const api = {
         url: typeof o.url === "string" ? o.url : null,
         env_keys: arr(o.env_keys).map((k) => str(k)),
         header_keys: arr(o.header_keys).map((k) => str(k)),
-        assistant_scope: typeof o.assistant_scope === "string" ? o.assistant_scope : null,
       };
     });
   },
-  async *streamPairing(id: string, signal?: AbortSignal): AsyncGenerator<GlobalEvent> {
+  async *streamPairing(id: string, soulId?: string, signal?: AbortSignal): AsyncGenerator<GlobalEvent> {
     if (isMockApi()) {
       yield { type: "pairing", qr: "mock-qr-payload", message: "Scan this code (mock)" };
       yield { type: "paired" };
@@ -801,7 +764,7 @@ export const api = {
     const headers = new Headers();
     const csrf = readCsrf();
     if (csrf) headers.set("X-Mono-CSRF", csrf);
-    const res = await fetch(prefixApiUrl(`/api/plugins/${encodeURIComponent(id)}/pair`), { method: "POST", headers, credentials: "same-origin", signal });
+    const res = await fetch(prefixApiUrl(`/api/plugins/${encodeURIComponent(id)}/pair${soulId ? `?soul_id=${encodeURIComponent(soulId)}` : ""}`), { method: "POST", headers, credentials: "same-origin", signal });
     if (!res.ok || !res.body) throw new Error(`Pairing failed (${res.status})`);
     // Reuse SSE reader by collecting through a queue.
     const queue: GlobalEvent[] = [];

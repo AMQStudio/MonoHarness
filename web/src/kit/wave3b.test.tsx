@@ -10,16 +10,9 @@ import { PluginIcon, humanizePluginName } from "./PluginIcon";
 import { PluginWebviewHost } from "./PluginWebviewHost";
 import { ProviderLogo, formatModelName, formatProviderName } from "./ProviderBrand";
 import { QuickSearch } from "./QuickSearch";
-import { ScopedSettings } from "./ScopedSettings";
-import { defaultApiClient } from "./client";
-import { RuntimeHub } from "./settings/RuntimeHub";
-import { RbacMatrix } from "./settings/RbacMatrix";
-import { SchemaForm } from "./settings/SchemaForm";
 import { displaySessionTitle } from "../lib/utils";
-import { mockConfig } from "../api/mock";
 import { useStore } from "../store";
 import { renderWithStore } from "../test-utils/render";
-import { mockApi } from "../test-utils/mockApi";
 
 beforeEach(() => {
   localStorage.clear();
@@ -40,9 +33,6 @@ beforeEach(() => {
     contributions: null,
     auth: { registered: true, authenticated: true, username: "owner" },
     settingsOpen: false,
-    settingsScope: "global",
-    settingsTab: "appearance",
-    settingsQuery: "",
     quickSearchOpen: false,
     assistantForm: null,
     resolvedLocale: "en",
@@ -154,85 +144,6 @@ describe("portal Modal + EditBot avatar", () => {
 });
 
 describe("settings parity pieces", () => {
-  it("SchemaForm gates all raw schema rows behind Show advanced or search query", async () => {
-    renderWithStore(<SchemaForm sections={["model"]} config={{}} />);
-    const checkbox = await screen.findByRole("checkbox", { name: /Show advanced/i });
-    expect(checkbox).not.toBeChecked();
-    expect(screen.queryByLabelText(/Reasoning effort/i)).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/Max output tokens/i)).not.toBeInTheDocument();
-    fireEvent.click(checkbox);
-    expect(await screen.findByLabelText(/Reasoning effort/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/Live/i).length).toBeGreaterThan(0);
-    expect(await screen.findByLabelText(/Max output tokens/i)).toBeInTheDocument();
-  });
-
-  it("SchemaForm reveals matching rows when settingsQuery is non-empty", async () => {
-    useStore.setState({ settingsQuery: "tokens" });
-    renderWithStore(<SchemaForm sections={["model"]} config={{}} />);
-    expect(await screen.findByLabelText(/Max output tokens/i)).toBeInTheDocument();
-  });
-
-  it("RbacMatrix lists core domains and persists Allow/Deny/Fallback per role", async () => {
-    renderWithStore(<RbacMatrix />);
-    expect(await screen.findByText(/chat.converse/)).toBeInTheDocument();
-    const deny = (await screen.findAllByRole("button", { name: /^Deny$/i }))[0] as HTMLElement;
-    fireEvent.click(deny);
-    await waitFor(() => expect(deny).toHaveAttribute("aria-pressed", "true"));
-  });
-
-  it("RuntimeHub shows Doctor checks and switches to Usage & cost", async () => {
-    renderWithStore(<RuntimeHub />);
-    expect(await screen.findByTestId("doctor-summary-banner")).toHaveTextContent(/Attention needed/i);
-    expect(screen.getAllByText(/^healthy$/i).length).toBeGreaterThan(0);
-    expect(screen.queryByText(/hint:/i)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: /Usage & cost/i }));
-    expect((await screen.findAllByText(/128,?400/)).length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole("tab", { name: /Safety rules/i }));
-    expect(await screen.findByText(/pol-owner/)).toBeInTheDocument();
-  });
-
-  it("RuntimeHub Doctor shows Open AI Providers button on provider failure", async () => {
-    const spy = vi.spyOn(defaultApiClient, "getDoctor").mockResolvedValueOnce({
-      ok: false,
-      checks: [
-        { name: "gateway", status: "pass", detail: "gateway online", hint: "" },
-        { name: "providers", status: "fail", detail: "no provider configured", hint: "add an API key" },
-      ],
-    });
-    try {
-      renderWithStore(<RuntimeHub />);
-      expect(await screen.findByTestId("doctor-summary-banner")).toHaveTextContent(/Attention needed \(1 issue\)/i);
-      const btn = screen.getByRole("button", { name: /Open AI Providers/i });
-      fireEvent.click(btn);
-      expect(useStore.getState().settingsOpen).toBe(true);
-      expect(useStore.getState().settingsTab).toBe("providers");
-    } finally {
-      spy.mockRestore();
-    }
-  });
-
-  it("Safety & Permissions Approval mode selector switches between all presets", async () => {
-    useStore.setState({ settingsOpen: true, settingsScope: "soul", settingsTab: "valve" });
-    renderWithStore(<ScopedSettings />);
-    const autoCard = await screen.findByTestId("approval-mode-auto");
-    expect(autoCard).toHaveAttribute("aria-checked", "true");
-    const strictCard = screen.getByTestId("approval-mode-strict");
-    fireEvent.click(strictCard);
-    await waitFor(() => expect(strictCard).toHaveAttribute("aria-checked", "true"));
-    // Presets compile to real nested valve.* keys — no flat fiction keys.
-    expect(mockConfig.valve).toMatchObject({ mode: "enforcing", pending_approval: true, chain_brake: true });
-    expect(mockConfig).not.toHaveProperty("approval_mode");
-    expect(mockConfig).not.toHaveProperty("hitl_r0");
-    const neverCard = screen.getByTestId("approval-mode-never_ask");
-    fireEvent.click(neverCard);
-    await waitFor(() => expect(neverCard).toHaveAttribute("aria-checked", "true"));
-    expect(mockConfig.valve).toMatchObject({ mode: "off", pending_approval: false, chain_brake: false });
-    const requestCard = screen.getByTestId("approval-mode-request");
-    fireEvent.click(requestCard);
-    await waitFor(() => expect(requestCard).toHaveAttribute("aria-checked", "true"));
-    expect(mockConfig.valve).toMatchObject({ mode: "enforcing", pending_approval: true, chain_brake: false });
-  });
-
   it("displaySessionTitle hides raw internal place IDs like web:soul and cli:terminal", () => {
     expect(displaySessionTitle({ place: "web:soul", title: "web:soul" }, "New chat")).toBe("New chat");
     expect(displaySessionTitle({ place: "cli:terminal", title: "cli:terminal" }, "New chat")).toBe("New chat");
@@ -281,54 +192,6 @@ describe("settings parity pieces", () => {
     expect(more).toHaveFocus();
   });
 
-  it("PluginsTab shows Start & Pair when a plugin needing pairing is stopped and visual settings toggles", async () => {
-    const pluginList = [
-      { id: "whatsapp", name: "whatsapp", status: "stopped" as const, enabled: false, needs: ["pairing"], needs_pairing: true, config_toml: "auto_reply = true\nmax_len = 500" },
-    ];
-    const spy = vi.spyOn(defaultApiClient, "listPlugins").mockResolvedValueOnce(pluginList);
-    try {
-      useStore.setState({
-        plugins: pluginList,
-        settingsOpen: true,
-        settingsScope: "global",
-        settingsTab: "plugins",
-      });
-      renderWithStore(<ScopedSettings />);
-      // Slug humanizes generically ("Whatsapp"); brand spellings come from
-      // server/manifest display names, not a client brand map.
-      expect(await screen.findByText("Whatsapp")).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: /Pair plugin/i }));
-      expect(await screen.findByText(/Plugin is stopped/i)).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: /Start & Pair/i })).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: /Visual settings/i }));
-      expect(await screen.findByRole("switch", { name: "auto_reply" })).toHaveAttribute("aria-checked", "true");
-    } finally {
-      spy.mockRestore();
-    }
-  });
-
-  it("PluginsTab menu toggler hides and re-shows a plugin contribution (persisted preference)", async () => {
-    useStore.setState({
-      plugins: [{ id: "plugin-workspace", name: "Workspace", status: "running", enabled: true }],
-      settingsOpen: true, settingsScope: "global", settingsTab: "plugins",
-      hiddenPluginUi: [], allContributions: null, contributions: null,
-    });
-    renderWithStore(<ScopedSettings />);
-    const toggle = await screen.findByTestId("menu-toggle-plugin-workspace:sidebar_views:ws-explorer");
-    expect(toggle).toHaveAttribute("aria-checked", "true");
-    fireEvent.click(toggle);
-    await waitFor(() => {
-      expect(useStore.getState().hiddenPluginUi).toContain("plugin-workspace:sidebar_views:ws-explorer");
-    });
-    expect(useStore.getState().contributions?.sidebar_views).toEqual([]);
-    // Toggle back on: contribution returns, preference cleared.
-    fireEvent.click(screen.getByTestId("menu-toggle-plugin-workspace:sidebar_views:ws-explorer"));
-    await waitFor(() => {
-      expect(useStore.getState().hiddenPluginUi).not.toContain("plugin-workspace:sidebar_views:ws-explorer");
-    });
-    expect(useStore.getState().contributions?.sidebar_views.map((c) => c.id)).toEqual(["ws-explorer"]);
-  });
-
 });
 
 describe("PluginWebviewHost", () => {
@@ -368,18 +231,18 @@ describe("PluginWebviewHost", () => {
 });
 
 describe("Ctrl+K palette", () => {
-  it("fuzzy-searches settings rows and jumps to that tab", async () => {
+  it("fuzzy-searches settings rows and opens the key under Advanced", async () => {
     useStore.setState({ quickSearchOpen: true });
     renderWithStore(<QuickSearch />);
     const input = await screen.findByPlaceholderText(/Search chats, settings/i);
     fireEvent.change(input, { target: { value: "quiet" } });
-    const row = await screen.findByText(/Quiet hours/i);
+    const row = await screen.findByText("valve.quiet_hours");
     fireEvent.click(row.closest("button") as HTMLElement);
     await waitFor(() => {
       const s = useStore.getState();
       expect(s.settingsOpen).toBe(true);
-      expect(s.settingsTab).toBe("valve");
-      expect(s.settingsQuery).toBe("Quiet hours");
+      expect(s.settingsSection).toBe("advanced");
+      expect(s.settingsItem).toBe("valve.quiet_hours");
     });
   });
 });
@@ -403,62 +266,6 @@ describe("PluginIcon and humanization", () => {
     expect(screen.getByTestId("plugin-icon-fallback")).toHaveTextContent("A");
   });
 
-  it("renders PluginIcon + humanized display_name across Composer +, RbacMatrix, and Marketplace", async () => {
-    const customPlugin = {
-      id: "home-guard-prototype",
-      name: "home-guard-prototype",
-      display_name: "Home Guard Prototype",
-      icon_url: "/api/plugins/home-guard-prototype/icon",
-      status: "running",
-      enabled: true,
-    };
-    const spy = mockApi({ listPlugins: [customPlugin] }).listPlugins;
-    const mktSpy = mockApi({
-      listMarketplace: [
-        {
-          id: "alpha-sensor",
-          name: "Alpha Sensor",
-          display_name: "Alpha Sensor",
-          icon_url: "/api/plugins/alpha-sensor/icon",
-        },
-      ],
-    }).listMarketplace;
-    try {
-      useStore.setState({
-        plugins: [customPlugin],
-        marketplace: [
-          {
-            id: "alpha-sensor",
-            name: "Alpha Sensor",
-            display_name: "Alpha Sensor",
-            icon_url: "/api/plugins/alpha-sensor/icon",
-          },
-        ],
-      });
-
-      const { unmount } = renderWithStore(<Chat />);
-      fireEvent.click(await screen.findByRole("button", { name: /^Add$/i }));
-      const plusMenu = await screen.findByTestId("composer-plus-menu");
-      expect(plusMenu).toHaveTextContent("Home Guard Prototype");
-      expect(plusMenu.querySelector('img[src="/api/plugins/home-guard-prototype/icon"]')).toBeTruthy();
-      unmount();
-
-      const { unmount: unmountRbac } = renderWithStore(<RbacMatrix />);
-      const rbac = await screen.findByTestId("rbac-matrix");
-      expect(rbac).toHaveTextContent("Home Guard Prototype");
-      expect(rbac.querySelector('img[src="/api/plugins/home-guard-prototype/icon"]')).toBeTruthy();
-      unmountRbac();
-
-      useStore.setState({ settingsOpen: true, settingsScope: "global", settingsTab: "plugins" });
-      renderWithStore(<ScopedSettings />);
-      expect(await screen.findByText("Home Guard Prototype")).toBeInTheDocument();
-      expect(await screen.findByText("Alpha Sensor")).toBeInTheDocument();
-      expect(document.querySelector('img[src="/api/plugins/alpha-sensor/icon"]')).toBeTruthy();
-    } finally {
-      spy.mockRestore();
-      mktSpy.mockRestore();
-    }
-  });
 });
 
 describe("waiting status, per-bot new chat, inherited model", () => {

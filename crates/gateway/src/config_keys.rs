@@ -96,7 +96,6 @@ pub const CONFIG_KEYS: &[&str] = &[
     "mcp_servers.<id>.command",
     "mcp_servers.<id>.url",
     "mcp_servers.<id>.args",
-    "mcp_servers.<id>.assistant_scope",
     "bodies",
     "person.actor_id",
     "person.name",

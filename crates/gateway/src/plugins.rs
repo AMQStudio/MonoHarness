@@ -1,7 +1,7 @@
 //! Plugin dependency resolution and spawn environment injection (`[plugins.<id>]`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use monoharness_reason::SecretString;
 
@@ -1167,10 +1167,10 @@ pub fn resolve_plugin_icon_in_dir(plugin_dir: &std::path::Path) -> PluginIconRes
     PluginIconResolution::NotFound
 }
 
-/// Default candidate directories for `plugin_id` under `plugin_install_root()`
-/// and `plugin_source_root()`.
+/// Directories that may hold the manifest of `plugin_id`: where plugins are installed, and the
+/// `plugins` folder of the data directory in use.
 #[must_use]
-pub fn default_plugin_candidate_dirs(plugin_id: &str) -> Vec<PathBuf> {
+pub fn default_plugin_candidate_dirs(data_dir: &Path, plugin_id: &str) -> Vec<PathBuf> {
     if plugin_id.is_empty()
         || plugin_id == ".."
         || !plugin_id
@@ -1180,7 +1180,96 @@ pub fn default_plugin_candidate_dirs(plugin_id: &str) -> Vec<PathBuf> {
         return Vec::new();
     }
     let install_root = crate::marketplace::plugin_install_root();
-    vec![install_root.join(plugin_id)]
+    let mut dirs = vec![install_root.join(plugin_id)];
+    let own = data_dir.join("plugins").join(plugin_id);
+    if !data_dir.as_os_str().is_empty() && !dirs.contains(&own) {
+        dirs.push(own);
+    }
+    dirs
+}
+
+/// Whether plugin `id` is on for an assistant. `own` is the assistant's own `plugins` setting: a
+/// list names all its plugins, a table changes single ones. `general` is the switch of the
+/// gateway. An `all_assistants` plugin is on where the general switch is, and an assistant can
+/// only switch it off for itself. A `per_assistant` plugin is on where an assistant switched it
+/// on; the general switch is that of the main one.
+#[must_use]
+pub fn plugin_on_for(
+    soul_id: &str,
+    own: Option<&serde_json::Value>,
+    id: &str,
+    scope: AssistantScope,
+    general: bool,
+) -> bool {
+    use serde_json::Value;
+    let main = soul_id == crate::souls::DEFAULT_SOUL_ID;
+    let chosen = match own {
+        Some(Value::Array(ids)) => Some(ids.iter().any(|v| v.as_str() == Some(id))),
+        Some(Value::Object(map)) => map
+            .get(id)
+            .and_then(|v| v.get("enabled"))
+            .and_then(Value::as_bool),
+        _ => None,
+    };
+    match scope {
+        AssistantScope::AllAssistants => general && chosen != Some(false),
+        AssistantScope::PerAssistant if main => general,
+        AssistantScope::PerAssistant => chosen == Some(true),
+    }
+}
+
+/// What a plugin declares about itself, from its manifest and from the running plugin, which
+/// `body_id` names when the supervisor started it.
+#[must_use]
+pub fn plugin_visual_metadata(
+    router: &crate::waist2::BodyRouter,
+    body_id: Option<&str>,
+    plugin_id: &str,
+    candidate_dirs: &[PathBuf],
+) -> PluginVisualMetadata {
+    use monoharness_protocol::BodyId;
+    let bodies = router.body_visual_metadata();
+    let prefix = format!("{plugin_id}@");
+    let live = body_id
+        .and_then(|bid| bodies.get(&BodyId::new(bid)))
+        .or_else(|| bodies.get(&BodyId::new(plugin_id)))
+        .or_else(|| {
+            bodies
+                .iter()
+                .find(|(bid, _)| bid.as_str().starts_with(&prefix))
+                .map(|(_, m)| m)
+        });
+    let mut merged = load_plugin_manifest_from_dirs(candidate_dirs)
+        .map(|m| PluginVisualMetadata {
+            icon_svg: m.icon_svg,
+            assistant_scope: m.assistant_scope,
+            config_schema: m.config_schema,
+        })
+        .unwrap_or_default();
+    if let Some(live) = live {
+        if live.icon_svg.is_some() {
+            merged.icon_svg = live.icon_svg.clone();
+        }
+        if live.assistant_scope != AssistantScope::AllAssistants {
+            merged.assistant_scope = live.assistant_scope;
+        }
+        if !live.config_schema.is_empty() {
+            merged.config_schema = live.config_schema.clone();
+        }
+    }
+    merged
+}
+
+/// Scope of a plugin as the runtime sees it.
+#[must_use]
+pub fn plugin_scope(
+    router: &crate::waist2::BodyRouter,
+    data_dir: &Path,
+    body_id: Option<&str>,
+    plugin_id: &str,
+) -> AssistantScope {
+    let dirs = default_plugin_candidate_dirs(data_dir, plugin_id);
+    plugin_visual_metadata(router, body_id, plugin_id, &dirs).assistant_scope
 }
 
 /// Resolves the first manifest found across `candidate_dirs`.

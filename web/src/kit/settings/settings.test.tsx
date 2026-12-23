@@ -1,0 +1,275 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../../api/client";
+import { ApiRequestError } from "../../api/http";
+import type { PersonAbilities, PluginInfo, ProviderInfo } from "../../api/types";
+import { DICTS } from "../../i18n";
+import { SETTINGS_SECTIONS, useStore } from "../../store";
+import { mockConfigSchema } from "../../api/mock";
+import { mockApi } from "../../test-utils/mockApi";
+import { chatStoreState, renderWithStore } from "../../test-utils/render";
+import { schemaRows } from "./SchemaForm";
+import { Settings } from "./Settings";
+
+const openai: ProviderInfo = { id: "openai", name: "OpenAI", keyless: false, configured: true, current: true, enabled: true, last_call: { ok: true } };
+const local: ProviderInfo = { id: "127-0-0-1-11434", name: "127.0.0.1:11434", keyless: true, configured: true, current: false, enabled: true, address: "http://127.0.0.1:11434/v1" };
+const shared: PluginInfo = {
+  id: "notes", name: "notes", display_name: "Notes", status: "stopped", enabled: false, assistant_scope: "all_assistants", assistants: [], needs: ["secret:NOTES_KEY"],
+  config_schema: [{ key: "NOTES_KEY", type: "secret", label: { en: "Notes key", id: "Kunci Notes" } }, { key: "limit", type: "number", label: { en: "Limit" } }],
+};
+const own: PluginInfo = { id: "phone", name: "phone", display_name: "Phone", status: "stopped", enabled: false, assistant_scope: "per_assistant", assistants: ["work"], needs_pairing: true };
+
+function open(section: (typeof SETTINGS_SECTIONS)[number], item?: string, managed = false) {
+  const base = chatStoreState([]);
+  const view = renderWithStore(<Settings />, {
+    ...base,
+    souls: [...(base.souls ?? []), { id: "work", name: "Work", instructions: "", is_default: false }],
+    providers: [openai, local], deploymentMode: managed ? "managed" : "local",
+    loadProviders: async () => undefined, loadModels: async () => undefined, loadAllContributions: async () => undefined,
+  });
+  act(() => useStore.getState().setSettings(true, section, item));
+  return view;
+}
+
+beforeEach(() => { mockApi({ getConfig: { valve: { mode: "partial", pending_approval: false, chain_brake: false, quiet_hours: false }, model: { reasoning_effort: "medium" } } }); });
+afterEach(() => { vi.restoreAllMocks(); useStore.setState({ settingsOpen: false, deploymentMode: "local" }); });
+
+describe("sections", () => {
+  it("opens each section, and none of the first five shows an exact key or id", async () => {
+    mockApi({ listPlugins: [shared, own], listMarketplace: [], getPeople: [{ id: "per_x", name: "Sari", places: [] }], listProviderModels: [] });
+    open("general");
+    for (const id of SETTINGS_SECTIONS) {
+      fireEvent.click(screen.getByTestId(`settings-${id}`));
+      expect(await screen.findByRole("heading", { level: 1 })).toBeInTheDocument();
+      if (id === "advanced") continue;
+      await waitFor(() => expect(screen.queryByText(DICTS.en.loading)).not.toBeInTheDocument());
+      expect(screen.getByRole("main")).not.toHaveTextContent(/[a-z]+_[a-z]+|\b(model|valve|agent|secret)[.:][a-z]|\.toml|JSON/);
+    }
+  });
+
+  it("a hosted workspace has no accounts, permission mode, Git install or Advanced", async () => {
+    mockApi({ listPlugins: [{ ...shared, needs: [] }], listMarketplace: [], getPeople: [] });
+    open("advanced", undefined, true);
+    expect(screen.queryByTestId("settings-advanced")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("settings-models"));
+    expect(await screen.findByTestId("default-model")).toBeInTheDocument();
+    expect(screen.queryByTestId("accounts")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("settings-permissions"));
+    expect(await screen.findByTestId("quiet-hours")).toBeInTheDocument();
+    expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("settings-plugins"));
+    fireEvent.click(await screen.findByRole("button", { name: "Manage Notes" }));
+    expect(await screen.findByTestId("plugin-enabled")).toBeInTheDocument();
+    for (const name of ["Start", "Restart", "Remove", "Install"]) expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+  });
+
+  it("Escape leaves settings", () => {
+    open("general");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(useStore.getState().settingsOpen).toBe(false);
+  });
+});
+
+describe("a failed save", () => {
+  it("puts a switch back and says why", async () => {
+    mockApi({ getPeople: [] });
+    vi.spyOn(api, "patchConfig").mockRejectedValue(new ApiRequestError("The disk is full", 500));
+    open("permissions");
+    const quiet = await screen.findByTestId("quiet-hours");
+    fireEvent.click(quiet);
+    expect(quiet).toHaveAttribute("aria-checked", "true");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not saved: The disk is full");
+    expect(quiet).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("puts a choice back and says why", async () => {
+    mockApi({ getPeople: [] });
+    vi.spyOn(api, "patchConfig").mockRejectedValue(new Error("offline"));
+    open("permissions");
+    await waitFor(() => expect(screen.getByTestId("approval-mode-auto")).toHaveAttribute("aria-checked", "true"));
+    fireEvent.click(screen.getByTestId("approval-mode-strict"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not saved: offline");
+    expect(screen.getByTestId("approval-mode-auto")).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("keeps what was typed in a form and says why", async () => {
+    mockApi({ getConfigSchema: mockConfigSchema });
+    vi.spyOn(api, "patchConfig").mockRejectedValue(new Error("out of range"));
+    open("advanced", "model.max_output_tokens");
+    const field = await screen.findByLabelText("model.max_output_tokens", { selector: "input" });
+    fireEvent.change(field, { target: { value: "9000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not saved: out of range");
+    expect(field).toHaveValue(9000);
+  });
+});
+
+describe("Models", () => {
+  it("an account says how its last call ended and leads to a new key", async () => {
+    mockApi({ listProviderModels: [] });
+    open("models");
+    expect(await screen.findByTestId("account-openai-row")).toHaveTextContent("Working");
+    expect(screen.getByTestId("account-127-0-0-1-11434-row")).toHaveTextContent("127.0.0.1:11434");
+    act(() => useStore.setState({ providers: [{ ...openai, last_call: { ok: false, reason: "key_rejected" } }] }));
+    const row = screen.getByTestId("account-openai-row");
+    expect(row).toHaveTextContent("The key is no longer accepted");
+    fireEvent.click(within(row).getByRole("button", { name: "Update key" }));
+    expect(useStore.getState().connectModelOpen).toBe("openai");
+  });
+
+  it("switches one model of an account", async () => {
+    mockApi({ listProviderModels: [{ id: "gpt-6", alias: "gpt-6", display_name: "GPT-6", enabled: false, efforts: [] }] });
+    const set = vi.spyOn(api, "setProviderModelEnabled").mockResolvedValue(undefined as never);
+    open("models", "openai");
+    fireEvent.click(await screen.findByTestId("model-gpt-6"));
+    await waitFor(() => expect(set).toHaveBeenCalledWith("openai", "gpt-6", true));
+  });
+});
+
+describe("Assistants", () => {
+  it("clearing memory names what is lost and confirms it to the server", async () => {
+    const reset = vi.spyOn(api, "resetSoul").mockResolvedValue();
+    open("assistants");
+    fireEvent.click(screen.getByRole("button", { name: "Clear…" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("all your assistants");
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Everything, from everyone/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Clear memory" }));
+    await waitFor(() => expect(reset).toHaveBeenCalledWith("soul", "hard"));
+  });
+
+  it("switches a shared plugin off for one assistant only", async () => {
+    mockApi({ listPlugins: [{ ...shared, needs: [], enabled: true }] });
+    const action = vi.spyOn(api, "pluginAction").mockResolvedValue();
+    open("assistants", "work");
+    fireEvent.click(await screen.findByTestId("assistant-plugin-notes"));
+    await waitFor(() => expect(action).toHaveBeenCalledWith("notes", "disable", "work"));
+  });
+});
+
+describe("Plugins", () => {
+  it("a plugin that cannot start yet stays off and says what it needs", async () => {
+    const list = vi.spyOn(api, "listPlugins").mockResolvedValue([{ ...shared, needs: [], enabled: false }]);
+    vi.spyOn(api, "listMarketplace").mockResolvedValue([]);
+    vi.spyOn(api, "pluginAction").mockRejectedValue(new Error("cannot enable 'notes': needs NOTES_KEY"));
+    open("plugins");
+    const toggle = await screen.findByTestId("plugin-notes");
+    list.mockResolvedValue([{ ...shared, needs: ["secret:NOTES_KEY"], enabled: false }]);
+    fireEvent.click(toggle);
+    const row = screen.getByTestId("plugin-notes-row");
+    await waitFor(() => expect(row).toHaveTextContent("Needs:"));
+    expect(row).not.toHaveTextContent("cannot enable");
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+  });
+});
+
+describe("Permissions", () => {
+  it("shows a person's abilities by name and changes one", async () => {
+    const abilities = (allowed: boolean): PersonAbilities => ({ owner: false, groups: [{ id: "core", label: "Core", abilities: [{ id: "agent.converse", label: "Chat with the assistant", allowed, fixed: false }, { id: "x.y", label: "Send files", allowed: true, fixed: true }] }] });
+    mockApi({ getPeople: [{ id: "per_sari", name: "Sari", places: ["a"] }], getPersonAbilities: abilities(true) });
+    const set = vi.spyOn(api, "setPersonAbility").mockResolvedValue(abilities(false));
+    open("permissions", "per_sari");
+    const chat = await screen.findByRole("switch", { name: "Chat with the assistant" });
+    fireEvent.click(chat);
+    await waitFor(() => expect(set).toHaveBeenCalledWith("per_sari", "agent.converse", false));
+    await waitFor(() => expect(chat).toHaveAttribute("aria-checked", "false"));
+    expect(screen.getByRole("switch", { name: "Send files" })).toBeDisabled();
+    expect(screen.getByRole("main")).not.toHaveTextContent("agent.converse");
+  });
+});
+
+describe("Plugins", () => {
+  it("says what is missing in the plugin's own words and opens that field", async () => {
+    mockApi({ listPlugins: [shared], listMarketplace: [], getPluginConfig: { config: {}, config_schema: shared.config_schema } });
+    const save = vi.spyOn(api, "savePluginConfig").mockResolvedValue();
+    open("plugins");
+    expect(await screen.findByTestId("plugin-notes-row")).toHaveTextContent("Needs: Notes key");
+    fireEvent.click(screen.getByRole("button", { name: "Set up Notes" }));
+    const field = await screen.findByLabelText("Notes key");
+    fireEvent.click(screen.getByRole("button", { name: "Enter it" }));
+    expect(field).toHaveFocus();
+    fireEvent.change(field, { target: { value: "abc" } });
+    fireEvent.change(screen.getByLabelText("Limit"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith("notes", { NOTES_KEY: "abc", limit: 5 }, undefined));
+  });
+
+  it("never sends a saved secret back", async () => {
+    mockApi({ listPlugins: [{ ...shared, needs: [] }], listMarketplace: [], getPluginConfig: { config: { NOTES_KEY: "[REDACTED]", limit: 1 }, config_schema: shared.config_schema } });
+    const save = vi.spyOn(api, "savePluginConfig").mockResolvedValue();
+    open("plugins", "notes");
+    fireEvent.change(await screen.findByLabelText("Limit"), { target: { value: "2" } });
+    expect(screen.getByLabelText("Notes key")).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith("notes", { limit: 2 }, undefined));
+  });
+
+  it("a plugin of single assistants is set up on the assistant", async () => {
+    mockApi({ listPlugins: [own], listMarketplace: [], getPluginConfig: { config: {} } });
+    open("plugins");
+    expect(await screen.findByTestId("plugin-phone-row")).toHaveTextContent("For Work");
+    fireEvent.click(screen.getByRole("button", { name: "Manage Phone" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Set up Phone: Work" }));
+    expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("Phone · Work");
+    expect(await screen.findByTestId("pairing")).toBeInTheDocument();
+  });
+
+  it("a failed install stays on the row", async () => {
+    mockApi({ listPlugins: [], listMarketplace: [{ id: "maps", name: "maps", display_name: "Maps" }] });
+    vi.spyOn(api, "installPlugin").mockRejectedValue(new Error("no release"));
+    open("plugins");
+    fireEvent.click(await screen.findByRole("button", { name: "Install Maps" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not saved: no release");
+  });
+
+  it("writes, changes and deletes a skill, and keeps a learned one", async () => {
+    const skill = { slug: "report", name: "Report", content: "Write it", enabled: true };
+    mockApi({ listPlugins: [], listMarketplace: [], listSkills: { custom_skills: [skill], plugin_skills: [], learned_skills: [{ id: "l1", title: "Sort mail", lifecycle: "Active" }] } });
+    const calls = mockApi({ createSkill: skill, updateSkill: skill, deleteSkill: undefined, promoteLearnedSkill: skill });
+    open("plugins");
+    fireEvent.click(await screen.findByRole("tab", { name: "Skills" }));
+    fireEvent.click(await screen.findByTestId("skill-report"));
+    await waitFor(() => expect(calls.updateSkill).toHaveBeenCalledWith("report", { enabled: false }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep Sort mail" }));
+    await waitFor(() => expect(calls.promoteLearnedSkill).toHaveBeenCalledWith("l1"));
+    fireEvent.click(screen.getByTestId("new-skill"));
+    fireEvent.change(await screen.findByLabelText("Skill name"), { target: { value: "Plan" } });
+    fireEvent.change(screen.getByLabelText(/^Instructions/), { target: { value: "Make a plan" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.createSkill).toHaveBeenCalledWith(expect.objectContaining({ name: "Plan", content: "Make a plan" })));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Report" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(calls.deleteSkill).toHaveBeenCalledWith("report"));
+  });
+});
+
+describe("Advanced", () => {
+  it("finds every key the server describes, also one this page has never seen", async () => {
+    const extra = { key: "future.brand_new", label: "Brand new", description: "", section: "future", subsection: "Future", kind: { type: "text" as const }, tier: "advanced", apply_mode: "live" };
+    const settings = [...mockConfigSchema.settings, extra];
+    mockApi({ getConfigSchema: { ...mockConfigSchema, settings } });
+    open("advanced");
+    const search = await screen.findByLabelText("Search all settings");
+    for (const s of settings) {
+      fireEvent.change(search, { target: { value: s.key } });
+      expect((await screen.findAllByTestId("schema-row"))[0]).toHaveTextContent(s.key);
+    }
+  });
+
+  it("shows the value in force and saves only what changed", async () => {
+    mockApi({ getConfigSchema: mockConfigSchema });
+    const patch = vi.spyOn(api, "patchConfig").mockResolvedValue();
+    open("advanced", "model.reasoning_effort");
+    const field = await screen.findByLabelText("model.reasoning_effort", { selector: "select" });
+    expect(field).toHaveValue("medium");
+    fireEvent.change(field, { target: { value: "high" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledWith({ model: { reasoning_effort: "high" } }, undefined));
+  });
+
+  it("a key of entries becomes one row per entry", () => {
+    const d = { key: "places.<place>.allow", label: "Allow", description: "", section: "rbac", subsection: "Places", kind: { type: "list" as const }, tier: "advanced", apply_mode: "live" };
+    expect(schemaRows([d], { places: { "web:home.x": { allow: ["a"] } } })).toEqual([{ d, path: ["places", "web:home.x", "allow"], editable: true }]);
+    expect(schemaRows([d], {})[0].editable).toBe(false);
+  });
+});

@@ -154,15 +154,30 @@ fn main() {
                         sensed_effect: None,
                     });
                 }
-                (
-                    Some(json!(BodyDiscoverResult {
-                        body_id: BodyId::new(body_id.clone()),
-                        protocol_version: CURRENT_PROTOCOL_VERSION,
-                        capabilities,
-                        places,
-                    })),
-                    false,
-                )
+                if let Some(id) = setting("FAKE_CAPABILITY", "--capability") {
+                    capabilities.push(CapabilityDescriptor {
+                        id: CapabilityId::new(id.clone()),
+                        description: format!("Looks something up with {id}"),
+                        places: vec![PlaceId::new(format!("fake:{body_id}"))],
+                        flags: CapabilityFlags {
+                            pin_static_core: true,
+                            ..CapabilityFlags::default()
+                        },
+                        typical_latency_ms: 0,
+                        capability_schema_hash: CapabilitySchemaHash::new(id),
+                        sensed_effect: None,
+                    });
+                }
+                let mut discovered = json!(BodyDiscoverResult {
+                    body_id: BodyId::new(body_id.clone()),
+                    protocol_version: CURRENT_PROTOCOL_VERSION,
+                    capabilities,
+                    places,
+                });
+                if let Some(scope) = setting("FAKE_ASSISTANT_SCOPE", "--assistant-scope") {
+                    discovered["_meta"] = json!({ "assistant_scope": scope });
+                }
+                (Some(discovered), false)
             }
             "action/execute" => {
                 if let Some(path) = &record_file {

@@ -1125,7 +1125,7 @@ pub fn extract_cli_config_arg<'a>(
 /// Initial empty `models.toml` written on first run when no registry file exists yet.
 pub const DEFAULT_MODELS_TOML: &str = "\
 # MonoHarness model registry (models.toml)
-# Add providers and model aliases here or from Settings -> AI Providers in the WebUI.
+# Add providers and model aliases here or from Settings -> Models in the WebUI.
 # API keys belong in secrets.toml ([providers.<id>] api_key) or environment variables.
 schema = 1
 

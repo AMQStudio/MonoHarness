@@ -318,6 +318,10 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         )
         .route("/usage", get(usage_handler))
         .route("/people", get(people_handler))
+        .route(
+            "/people/{actor}/abilities",
+            get(person_abilities_handler).patch(person_ability_set_handler),
+        )
         .route("/people/links", post(people_link_create_handler))
         .route(
             "/people/links/{id}",

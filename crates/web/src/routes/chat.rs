@@ -166,7 +166,7 @@ async fn chat_sse_response(
     if needs_setup(&state.owner) {
         let err = TurnError::new(
             "no_provider",
-            "No AI provider is configured yet. Open Settings \u{2192} AI Providers to add an API key.",
+            "No AI provider is configured yet. Open Settings \u{2192} Models to add an API key.",
             "current provider is not configured (no API key set and not a keyless logged-in provider)",
             None,
         );
@@ -388,11 +388,7 @@ pub async fn chat_handler(
     }
 
     let now_ms = s.owner.handle().clock().now().as_millis();
-    let max_eid = s
-        .owner
-        .last_seq_for_soul(Some(&soul_id))
-        .await
-        .unwrap_or(0);
+    let max_eid = s.owner.last_seq_for_soul(Some(&soul_id)).await.unwrap_or(0);
     let auto_title = {
         let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
         meta.touch(&place, now_ms);

@@ -20,11 +20,11 @@ import {
   applyTheme, isSetupSkipped, isStoredDraft, persistActiveSelection, persistDrafts, persistPinnedPlaces, storedActivePlace, storedDrafts,
   storedActiveSoulId, storedLocale, storedPinnedPlaces, storedSidebarCollapsed, storedTheme,
 } from "./store-persist";
-import { PREVIEW_TAB, type PendingAttachment, type State } from "./store-types";
+import { PREVIEW_TAB, type NotificationKind, type PendingAttachment, type State } from "./store-types";
 import { filterHiddenContributions } from "./store-surfaces";
 
 export { CONTRIBUTION_SURFACES, filterHiddenContributions } from "./store-surfaces";
-export { BOT_SETTINGS_TABS, GLOBAL_SETTINGS_TABS, PREVIEW_TAB, type DeploymentMode, type FilePreview, type PendingAttachment, type SettingsTab, type Toast } from "./store-types";
+export { PREVIEW_TAB, SETTINGS_SECTIONS, type DeploymentMode, type FilePreview, type NotificationKind, type PendingAttachment, type SettingsSection, type Toast } from "./store-types";
 export { applyTheme } from "./store-persist";
 
 function placeBelongsToSoul(place: string, soulId: string, explicitSoulId?: string): boolean {
@@ -122,15 +122,19 @@ function streamingPatchFor(s: State, place: string, streaming: boolean): Partial
 const recentlyFinishedStreamAt = new Map<string, number>();
 const notifiedEventKeys = new Set<string>();
 
-function storedNotificationsEnabled(): boolean {
+const NOTIFICATIONS_KEY = "mono_notifications";
+
+function storedNotifications(): Record<NotificationKind, boolean> {
+  const all = { answer: true, done: true, scheduled: true };
   try {
-    return localStorage.getItem("mono_notifications_enabled") !== "0";
+    return { ...all, ...JSON.parse(localStorage.getItem(NOTIFICATIONS_KEY) ?? "{}") };
   } catch {
-    return true;
+    return all;
   }
 }
 
 function maybeNotifyBrowser(opts: {
+  kind: NotificationKind;
   title: string;
   body: string;
   place: string;
@@ -140,7 +144,7 @@ function maybeNotifyBrowser(opts: {
   get: () => State;
 }): void {
   if (typeof window === "undefined" || typeof Notification === "undefined") return;
-  if (Notification.permission !== "granted" || !opts.get().notificationsEnabled) return;
+  if (Notification.permission !== "granted" || !opts.get().notifications[opts.kind]) return;
   if (notifiedEventKeys.has(opts.dedupKey)) return;
   notifiedEventKeys.add(opts.dedupKey);
   if (notifiedEventKeys.size > 200) {
@@ -155,6 +159,16 @@ function maybeNotifyBrowser(opts: {
       n.close?.();
     };
   } catch { /* ignore notification errors in restricted contexts */ }
+}
+
+/** A chat waits for the person. One notification for each turn that waits. */
+function notifyWaiting(place: string, id: string, get: () => State): void {
+  const soul = get().souls.find((s) => placeBelongsToSoul(place, s.id));
+  const title = get().sessionsBySoul[soul?.id ?? ""]?.find((x) => x.place === place)?.title;
+  maybeNotifyBrowser({
+    kind: "answer", title: title || soul?.name || "Mono", body: DICTS[get().resolvedLocale].notifyAnswer,
+    place, soulId: soul?.id, tag: `mono-answer-${place}`, dedupKey: `${place}:answer:${id}`, get,
+  });
 }
 
 function getParkedStatus(get: () => State, place: string, assistantId: string): boolean {
@@ -193,7 +207,7 @@ function waitsForUser(turn: { status: TurnStatus; reason?: ParkReason }): boolea
 }
 
 /** Full pages lie over the chat, so what opens beside it closes them. */
-const CLOSE_PAGES = { settingsOpen: false, pluginsDirectoryOpen: false };
+const CLOSE_PAGES = { settingsOpen: false };
 
 /** A file preview belongs to the chat it was opened in. */
 function closePreview(s: State): Partial<State> {
@@ -349,6 +363,7 @@ async function consumeChatStream(
           return { ...streamingPatchFor(s, place, false), processingPlaces: nextProc };
         });
         if (view.reason === "approval") void get().loadApprovals();
+        if (waitsForUser(view) && document.hidden) notifyWaiting(place, turnId ?? assistantId, get);
       } else if (view.status === "running" || view.status === "queued") {
         set((s) => (selectIsPlaceStreaming(s, place) ? {} : { ...streamingPatchFor(s, place, true), processingPlaces: { ...s.processingPlaces, [place]: true } }));
       }
@@ -463,6 +478,7 @@ async function consumeChatStream(
     if (!cancelledByUser && !receivedError && !reconnecting && !parked && msg?.text.trim() && typeof document !== "undefined" && document.hidden) {
       const ownerSoul = get().souls.find((s) => placeBelongsToSoul(place, s.id));
       maybeNotifyBrowser({
+        kind: "done",
         title: ownerSoul?.name ?? "Mono",
         body: msg.text.trim().slice(0, 140),
         place,
@@ -659,7 +675,6 @@ export const useStore = create<State>((set, get) => ({
   hiddenPluginUi: [],
   panel: null,
   pluginPreview: null,
-  settingsQuery: "",
   souls: [],
   sessionsBySoul: {},
   activeSoulId: storedActiveSoulId(),
@@ -680,11 +695,10 @@ export const useStore = create<State>((set, get) => ({
   plugins: [],
   marketplace: [],
   settingsOpen: false,
-  settingsScope: "global",
-  settingsTab: "appearance",
-  pluginsDirectoryOpen: false,
+  settingsSection: "general",
+  settingsItem: null,
   pinnedPlaces: storedPinnedPlaces(),
-  notificationsEnabled: storedNotificationsEnabled(),
+  notifications: storedNotifications(),
   shareTarget: null,
   quickSearchOpen: false,
   assistantForm: null,
@@ -724,7 +738,6 @@ export const useStore = create<State>((set, get) => ({
   setNeedsSetup: (v) => set({ needsSetup: v }),
 
   setConnectModelOpen: (connectModelOpen) => set({ connectModelOpen }),
-  setSettingsQuery: (settingsQuery) => set({ settingsQuery }),
   openPanel: (panel) => set(panel ? { panel, ...CLOSE_PAGES } : { panel: null, pluginPreview: null }),
   setPluginPreview: (pluginPreview) => set(pluginPreview ? { pluginPreview, panel: PREVIEW_TAB, ...CLOSE_PAGES } : { pluginPreview, panel: null }),
   loadContributions: async () => {
@@ -971,6 +984,7 @@ export const useStore = create<State>((set, get) => ({
           const evTs = typeof ev.updated_at_ms === "number" ? ev.updated_at_ms : Math.floor(nowMs / 1000);
           if (isPromise && (hidden || get().activePlace !== evPlace)) {
             maybeNotifyBrowser({
+              kind: "scheduled",
               title: evSess?.title || ownerSoul?.name || "Mono",
               body: (typeof ev.text === "string" && ev.text.trim()) || DICTS[get().resolvedLocale].promiseUpdate,
               place: evPlace,
@@ -981,8 +995,9 @@ export const useStore = create<State>((set, get) => ({
             });
           } else if (isTurnDone && hidden) {
             maybeNotifyBrowser({
+              kind: "done",
               title: evSess?.title || ownerSoul?.name || "Mono",
-              body: (typeof ev.text === "string" && ev.text.trim()) || "Reply finished",
+              body: (typeof ev.text === "string" && ev.text.trim()) || DICTS[get().resolvedLocale].notifyDone,
               place: evPlace,
               soulId: ownerSoul?.id,
               tag: `mono-done-${evPlace}`,
@@ -1642,7 +1657,12 @@ export const useStore = create<State>((set, get) => ({
   },
 
   loadApprovals: async () => {
-    try { const approvals = await api.listApprovals(); set({ approvals }); } catch { /* noop */ }
+    try {
+      const approvals = await api.listApprovals();
+      set({ approvals });
+      if (!document.hidden) return;
+      for (const a of approvals) if (a.chat && a.status === "pending" && a.chat !== get().activePlace) notifyWaiting(a.chat, a.id, get);
+    } catch { /* noop */ }
   },
   resolveApproval: async (id, decision, reason) => {
     const chat = get().approvals.find((a) => a.id === id)?.chat ?? get().activePlace;
@@ -1717,22 +1737,12 @@ export const useStore = create<State>((set, get) => ({
       set({ plugins, marketplace });
     } catch { /* noop */ }
   },
-  setSettings: (open, scope, tab) =>
-    set((s) => ({
-      settingsOpen: open,
-      pluginsDirectoryOpen: open ? false : s.pluginsDirectoryOpen,
-      settingsScope: scope ?? s.settingsScope,
-      settingsTab: tab ?? s.settingsTab,
-      settingsQuery: open ? s.settingsQuery : "",
-    })),
-  setPluginsDirectoryOpen: (open) =>
-    set((s) => ({
-      pluginsDirectoryOpen: open,
-      settingsOpen: open ? false : s.settingsOpen,
-    })),
-  setNotificationsEnabled: (enabled) => {
-    try { localStorage.setItem("mono_notifications_enabled", enabled ? "1" : "0"); } catch { /* noop */ }
-    set({ notificationsEnabled: enabled });
+  setSettings: (open, section, item) =>
+    set((s) => ({ settingsOpen: open, settingsSection: section ?? s.settingsSection, settingsItem: section ? item ?? null : s.settingsItem })),
+  setNotification: (kind, on) => {
+    const notifications = { ...get().notifications, [kind]: on };
+    try { localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(notifications)); } catch { /* noop */ }
+    set({ notifications });
   },
   setShareTarget: (shareTarget) => set({ shareTarget }),
   togglePinSession: (place, soulId) =>

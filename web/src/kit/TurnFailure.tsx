@@ -57,7 +57,7 @@ export function TurnFailure({ message, onSwitchModel }: { message: UiMessage; on
         document.querySelector<HTMLTextAreaElement>("#message")?.focus();
       },
     },
-    settings: { label: t.settings, run: () => { store().setSettings(true, "global", "model"); store().setSettingsQuery("budget"); } },
+    settings: { label: t.settings, run: () => { store().setSettings(true, "advanced", "budget"); } },
   };
   // Hosted accounts have no keys, providers or limits of their own to change.
   const allowed = (action: FailureAction | undefined) => action && !(managed && ["connect", "key", "settings"].includes(action)) ? action : undefined;

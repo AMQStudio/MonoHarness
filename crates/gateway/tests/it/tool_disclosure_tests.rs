@@ -200,6 +200,7 @@ fn approve(action_id: &str, h_act: &str, state_epoch: u64) -> ApprovalResolvePar
         resolved_at_ms,
         out_of_band_channel: true,
         signature: Some(signature),
+        reason: None,
     }
 }
 

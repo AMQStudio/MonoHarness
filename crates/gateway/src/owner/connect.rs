@@ -172,7 +172,7 @@ fn final_reason(status: u16, body: &str) -> Option<ConnectReason> {
 }
 
 /// Reason of a failed completion, and whether it ends the test at once.
-fn completion_reason(failure: &ModelCallFailure) -> (ConnectReason, bool) {
+pub(crate) fn completion_reason(failure: &ModelCallFailure) -> (ConnectReason, bool) {
     match failure.status_code {
         Some(status) => match final_reason(status, &failure.detail) {
             Some(reason) => (reason, true),
@@ -191,7 +191,9 @@ fn completion_reason(failure: &ModelCallFailure) -> (ConnectReason, bool) {
 
 /// `true` when the provider completed the request. The reply text does not matter: a
 /// reasoning model may spend the whole output limit before writing any.
-fn completed(result: &Result<monoharness_reason::ModelCallSuccess, ModelCallFailure>) -> bool {
+pub(crate) fn completed(
+    result: &Result<monoharness_reason::ModelCallSuccess, ModelCallFailure>,
+) -> bool {
     match result {
         Ok(_) => true,
         Err(f) => {
@@ -209,7 +211,7 @@ fn custom_preset(base_url: &str, with_key: bool) -> Result<ProviderPreset, Admin
     let host = url.host_str().unwrap_or_default();
     let raw = url
         .port()
-        .map_or_else(|| host.to_owned(), |port| format!("{host}-{port}"));
+        .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
     let id: String = raw
         .to_ascii_lowercase()
         .chars()
@@ -218,7 +220,7 @@ fn custom_preset(base_url: &str, with_key: bool) -> Result<ProviderPreset, Admin
     let id = id.trim_matches('-').to_owned();
     let env = format!("{}_API_KEY", id.replace('-', "_").to_ascii_uppercase());
     let mut spec =
-        json!({ "id": id, "display_name": host, "dialect": "openai_chat", "base_url": base_url });
+        json!({ "id": id, "display_name": raw, "dialect": "openai_chat", "base_url": base_url });
     if with_key {
         spec["api_key_env"] = json!(env);
     }
@@ -418,6 +420,7 @@ impl GatewayOwner {
             let result = self.test_completion(&candidate, &id, &secrets).await?;
             if completed(&result) {
                 self.save_connection(&path, &id, key, &candidate).await?;
+                self.handle.live_model().circuits().record_call(&id, None);
                 return Ok(json!({
                     "ok": true,
                     "provider": id,

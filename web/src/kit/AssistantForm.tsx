@@ -125,7 +125,7 @@ function Form({ editing, onClose }: { editing?: Soul; onClose: () => void }) {
         <TimezonePicker value={form.timezone} onChange={(timezone) => setForm((f) => ({ ...f, timezone }))} ariaLabel={t.timezone} />
       </div>
       {editing ? (
-        <Button variant="outline" size="sm" onClick={() => { onClose(); setSettings(true, editing.id, "valve"); }}>{t.advancedSettings}</Button>
+        <Button variant="outline" size="sm" onClick={() => { onClose(); setSettings(true, "assistants", editing.id); }}>{t.plugins}</Button>
       ) : null}
       {confirmDelete && editing ? (
         <div role="alertdialog" aria-label={t.deleteBot} className="space-y-3 rounded-xl border border-err/40 p-4">

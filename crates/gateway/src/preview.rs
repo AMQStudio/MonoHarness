@@ -496,6 +496,12 @@ impl PreviewSubscription {
         self.id
     }
 
+    /// Whether a notification is there already.
+    #[must_use]
+    pub fn has_next(&self) -> bool {
+        !self.rx.is_empty()
+    }
+
     /// Next notification; `None` once unsubscribed.
     pub async fn recv(&mut self) -> Option<PreviewEvent> {
         self.rx.recv().await

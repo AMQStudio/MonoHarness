@@ -1,5 +1,6 @@
 //! One model call end to end: preview streaming, timeouts, structured-output repair and failover across routes.
 use super::*;
+use crate::owner::{ConnectReason, completed, completion_reason};
 
 /// Publishes the per-call usage event to the place-scoped preview hub (no-op without a listener).
 pub(super) fn publish_model_call(
@@ -336,6 +337,19 @@ pub(super) fn invoke_target_with_repair(
     }
 }
 
+/// What a call says about the account. A refused request or a missing model is no account problem.
+pub(super) fn account_problem(
+    outcome: &Result<monoharness_reason::ModelCallSuccess, ModelCallFailure>,
+) -> Option<ConnectReason> {
+    match outcome {
+        Err(failure) if !completed(outcome) => match completion_reason(failure).0 {
+            ConnectReason::NoModels => None,
+            reason => Some(reason),
+        },
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute_with_failover(
     candidates: &[(Route, bool)],
@@ -449,6 +463,7 @@ pub(super) fn execute_with_failover(
                 &cand_route.used(),
             );
 
+            circuit_breakers.record_call(&cand_route.label, account_problem(&outcome));
             match outcome {
                 Ok(success) => {
                     if circuit_breakers.record_success(&cand_route.label, &cand_route.model) {

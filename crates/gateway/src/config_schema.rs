@@ -879,10 +879,6 @@ mod projection {
         /// Command-line arguments passed to stdio MCP servers.
         #[schemars(extend("x-section" = "mcp_servers", "x-subsection" = "MCP Servers", "x-apply" = "live", "x-default" = [], "x-view" = "mcp_servers"))]
         args: Vec<String>,
-        /// # Soul Scope
-        /// Optional soul ID restriction (empty means global).
-        #[schemars(extend("x-section" = "mcp_servers", "x-subsection" = "MCP Servers", "x-apply" = "live", "x-view" = "mcp_servers"))]
-        assistant_scope: Option<String>,
     }
 
     #[derive(JsonSchema)]

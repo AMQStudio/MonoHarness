@@ -4,8 +4,6 @@ import { BotAvatar } from "./BotAvatar";
 import { Chat } from "./ChatCanvas";
 import { InlineDiagram } from "./InlineDiagram";
 import { Sidebar } from "./Sidebar";
-import { ScopedSettings } from "./ScopedSettings";
-import { RuntimeHub } from "./settings/RuntimeHub";
 import { defaultApiClient } from "./client";
 import { MAX_ATTACHMENT_BYTES, sortSessionsRecentFirst } from "../lib/utils";
 import { useStore } from "../store";
@@ -41,8 +39,6 @@ beforeEach(() => {
     isStreaming: false,
     sidebarCollapsed: false,
     settingsOpen: false,
-    settingsScope: "global",
-    settingsTab: "appearance",
     resolvedLocale: "en",
     localeSetting: "en",
     composerModel: "",
@@ -140,36 +136,6 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     expect(screen.getByTestId("consumer-footer")).toBeInTheDocument();
   });
 
-  it("B6 & B7: SoulTab renders real embeddings stats, ModelTab saves nested model section, and v0.1.0 icon uses text-fg", async () => {
-    const saveSpy = mockApi({ patchConfig: {} }).patchConfig;
-    // ModelTab reloads the model list when it mounts. Serve glm-5.3 from that list, so a load
-    // that lands late cannot replace the list and detach the button the test clicks.
-    const glm53 = { alias: "glm-5.3", display_name: "GLM 5.3", floating: true, retired: false, current: false };
-    const listed = await defaultApiClient.listModels();
-    vi.spyOn(defaultApiClient, "listModels").mockResolvedValue([...listed, glm53]);
-    useStore.setState({ settingsOpen: true, settingsScope: "soul", settingsTab: "soul" });
-    const { unmount } = renderWithStore(<ScopedSettings />);
-    const stats = await screen.findByTestId("soul-memory-stats");
-    expect(stats).toHaveTextContent("128 events");
-    expect(stats).toHaveTextContent("42 facts");
-    expect(stats).toHaveTextContent("96 embeddings");
-
-    fireEvent.click(screen.getByRole("tab", { name: /AI Model/i }));
-    await waitFor(() => expect(screen.queryByTestId("soul-memory-stats")).not.toBeInTheDocument());
-    expect(screen.queryByRole("button", { name: /^Provider$/i })).not.toBeInTheDocument();
-    const glm = await screen.findByTestId("model-alias-glm-5.3");
-    expect(glm).toHaveTextContent("Floating");
-    fireEvent.click(glm);
-    await waitFor(() => expect(saveSpy).toHaveBeenCalled());
-    expect(saveSpy.mock.calls[0]?.[0]).toEqual({ model: { alias: "glm-5.3" } });
-    unmount();
-
-    renderWithStore(<RuntimeHub />);
-    fireEvent.click(await screen.findByRole("tab", { name: /Update checker/i }));
-    const ver = await screen.findByText("v0.1.0");
-    expect(ver.querySelector("svg")?.getAttribute("class")).toContain("text-fg");
-  });
-
   it("B9: non-Mono bot without avatar renders deterministic GitHub-style identicon SVG", () => {
     renderWithStore(<BotAvatar soul={{ id: "sushi", name: "Sushi", is_default: false }} size={32} />);
     const svg = screen.getByTestId("bot-identicon");
@@ -222,20 +188,4 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     expect(within(toolbars[1]).getAllByRole("button", { name: /Copy/i })).toHaveLength(1);
   });
 
-  it("RuntimeHub policy tab renders PolicyReport { valve_mode, rules, rbac } shape", async () => {
-    mockApi({
-      getPolicy: {
-        valve_mode: "enforcing",
-        rules: [
-          { id: "default_cedar_rule_01_permit", kind: "permit", source: "permit(principal, action, resource);" },
-        ],
-        rbac: { roles: ["owner", "guest"], fallback_role: "guest" },
-      },
-    });
-    renderWithStore(<RuntimeHub />);
-    fireEvent.click(screen.getByRole("tab", { name: /Safety rules/i }));
-    expect(await screen.findByText(/Cedar · enforcing/i)).toBeInTheDocument();
-    expect(screen.getByText("default_cedar_rule_01_permit")).toBeInTheDocument();
-    expect(screen.getByText(/owner, guest/i)).toBeInTheDocument();
-  });
 });

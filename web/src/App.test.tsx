@@ -41,7 +41,6 @@ beforeEach(() => {
     pluginPreview: null,
     assistantForm: null,
     waitingPlaces: {},
-    settingsQuery: "",
     status: null,
     localeSetting: "auto",
     resolvedLocale: "en",
@@ -113,28 +112,15 @@ describe("i18n EN/ID", () => {
   });
 });
 
-describe("scoped settings", () => {
-  it("opens exact TUI scope tabs: All assistants has System & Status, per-bot has Assistant & Memory / Safety & Permissions / Access Control", async () => {
+describe("settings", () => {
+  it("opens from the account menu over the chat and goes back to it", async () => {
     renderApp();
     await within(await screen.findByTestId("sidebar")).findByText("Welcome");
     fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
     fireEvent.click(screen.getAllByRole("button", { name: "Settings" })[0]);
-    expect(await screen.findByRole("tab", { name: /^Appearance$/i })).toBeInTheDocument();
-    for (const label of ["AI Model", "AI Providers", "Plugins", "System & Status"]) {
-      expect(screen.getByRole("tab", { name: new RegExp(`^${label}$`, "i") })).toBeInTheDocument();
-    }
-    expect(screen.queryByRole("tab", { name: /Assistant & Memory/i })).not.toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /^All assistants$/i })).toBeInTheDocument();
-    // Lightbulb explainer opens the tab.
-    expect(screen.getByTestId("lightbulb-guide")).toBeInTheDocument();
-    // Per-bot scope swaps the tab set (TUI parity).
-    fireEvent.click(screen.getByRole("tab", { name: /^Mono$/i }));
-    for (const label of ["Assistant & Memory", "Safety & Permissions", "Access Control"]) {
-      expect(screen.getByRole("tab", { name: new RegExp(label, "i") })).toBeInTheDocument();
-    }
-    expect(screen.queryByRole("tab", { name: /^System & Status$/i })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: /Assistant & Memory/i }));
-    expect(await screen.findByLabelText(/Display name/i)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+    expect(screen.queryByTestId("settings-page")).not.toBeInTheDocument();
   });
 });
 
@@ -219,10 +205,10 @@ describe("side panel", () => {
     await openChat();
     expect(await screen.findByRole("tab", { name: "Workspace Explorer" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("app-shell")).not.toHaveAttribute("inert");
-    act(() => useStore.getState().setSettings(true, "global", "model"));
+    act(() => useStore.getState().setSettings(true, "models"));
     expect(screen.getByTestId("app-shell")).toHaveAttribute("inert");
     const params = new URLSearchParams(window.location.search);
-    expect(Object.fromEntries(params)).toMatchObject({ keep: "1", settings: "model", panel: "plugin-workspace:ws-explorer" });
+    expect(Object.fromEntries(params)).toMatchObject({ keep: "1", settings: "models", panel: "plugin-workspace:ws-explorer" });
     expect(params.get("place")).toBe(useStore.getState().activePlace);
   });
 

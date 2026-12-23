@@ -20,8 +20,7 @@ export {
   UniversalFilePreview, classifyPreviewKind, parseDelimitedTable,
   type PreviewKind, type UniversalFilePreviewProps,
 } from "./UniversalFilePreview";
-export { ScopedSettings } from "./ScopedSettings";
-export { PluginsDirectoryPage } from "./PluginsDirectoryPage";
+export { Settings } from "./settings/Settings";
 export { ConnectModel } from "./ConnectModel";
 export { QuickSearch } from "./QuickSearch";
 export { AuthGate } from "./AuthGate";
@@ -29,11 +28,7 @@ export { MessageToolbar, relativeTimeLabel } from "./MessageToolbar";
 export { PluginWebviewHost } from "./PluginWebviewHost";
 export { PluginIcon, humanizePluginName, getPluginDisplayName, type PluginIconProps } from "./PluginIcon";
 export { BotAvatar, resizeAvatar } from "./BotAvatar";
-export { LightbulbGuide } from "./settings/Lightbulb";
 export { SchemaForm, fuzzyScore } from "./settings/SchemaForm";
-export { RbacMatrix } from "./settings/RbacMatrix";
-export { RuntimeHub } from "./settings/RuntimeHub";
-export { ResetModal } from "./settings/ResetModal";
 export { Toasts } from "./Toasts";
 export { Dialog } from "./ui/dialog";
 export { BrandLockup, BrandSymbol, useIsDark } from "./Brand";
@@ -60,21 +55,21 @@ export {
 } from "../lib/greetings";
 
 export type {
-  Approval,
+  PersonAbilities, Approval,
   AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, GlobalEvent, LocaleSetting,
   AliasModel, MarketplaceEntry, PluginConfigField, PluginContribution,
-  PluginContributions, PluginInfo, ProviderInfo, RbacState, ResetMode, ResolvedLocale,
+  PluginContributions, PluginInfo, ProviderInfo, ResetMode, ResolvedLocale,
   Session, SettingDescriptor, SetupStatus, Soul, StatusResponse, ThemeSetting, UiMessage,
 } from "../api/types";
 export { syncUrlState } from "../lib/urlState";
-export { GLOBAL_SETTINGS_TABS, BOT_SETTINGS_TABS, type DeploymentMode } from "../store";
+export { SETTINGS_SECTIONS, type DeploymentMode } from "../store";
 
-import type { DeploymentMode, SettingsTab } from "../store";
+import type { DeploymentMode, SettingsSection } from "../store";
 import type { ReactNode } from "react";
 
 /** Lightweight composition surface for consumers rendering a subset. */
 export interface MonoKitComposition {
-  visibleSettingsTabs?: SettingsTab[];
+  visibleSettingsSections?: SettingsSection[];
   /** "local" (default developer/daemon controls) or "managed" (consumer-friendly hosted UX). */
   deploymentMode?: DeploymentMode;
   /** Sidebar wordmark lockup variant ("mono" by default). */
@@ -90,4 +85,4 @@ export interface MonoKitComposition {
   hideAuthGate?: boolean;
 }
 
-export type { SettingsTab };
+export type { SettingsSection };

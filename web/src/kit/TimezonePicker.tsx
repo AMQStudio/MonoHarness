@@ -55,7 +55,8 @@ function getAllTimezones(): string[] {
 export function detectBrowserTimezone(): string | null {
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return tz && tz.trim() ? tz.trim() : null;
+    // A browser that does not know its zone reports a name that it cannot use itself.
+    return formatTimezoneTime(tz, 0).offset ? tz : null;
   } catch {
     return null;
   }
@@ -172,7 +173,6 @@ export function TimezonePicker({
         disabled={disabled}
         aria-haspopup="listbox"
         aria-controls={listboxId}
-        aria-label={ariaLabel ?? t.timezone}
         data-testid="timezone-picker-trigger"
         className={cn(
           "flex h-9 w-full items-center gap-2 rounded-md border border-control bg-surface px-3 text-left text-sm text-fg transition-colors hover:border-fg2 disabled:cursor-not-allowed disabled:opacity-60",
@@ -180,6 +180,7 @@ export function TimezonePicker({
         )}
       >
         <Clock className="size-4 shrink-0 text-mutedfg" aria-hidden="true" />
+        <span className="sr-only">{ariaLabel ?? t.timezone}</span>
         <span className="min-w-0 flex-1 truncate">{value || activeTz}</span>
         {autoDetectedTz && autoDetectedTz === value ? (
           <span className="shrink-0 rounded-md border border-border bg-surface2 px-1.5 py-px text-2xs text-mutedfg">

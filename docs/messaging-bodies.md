@@ -112,6 +112,12 @@ cargo build --release --manifest-path ../mono-whatsapp/Cargo.toml
   --db "$HOME/.local/share/monoharness/plugins/body-whatsapp/session.db"
 ```
 
+In the WebUI, open Settings → Plugins, choose the plugin and press **Pair**. The page shows the QR code
+or the code to type. It runs `<plugin> pair --json`, which prints one JSON object per line:
+`{"event":"qr_or_code","qr_data":"…","code":"…"}`, `{"event":"live_status","message":"…"}`, then
+`{"event":"completed"}` or `{"event":"failed","error":"…"}`. A plugin of another assistant is paired from
+that assistant's page and keeps its session and its keys apart, in `<data_dir>/souls/<assistant>/`.
+
 ### Unified `[plugins.<id>]`, RBAC & Self-Managed Plugin Config (`monoharness.toml`)
 
 MonoHarness keeps `monoharness.toml` lean and internationalized:

@@ -49,14 +49,13 @@ export function useSuggestions({ text, setText, input, chooseFiles, openModels }
   const token = tokenAt(text, caret);
   const all = useMemo<Record<Token["mark"], Suggestion[]>>(() => {
     const store = useStore.getState;
-    const scope = () => store().activeSoulId ?? "global";
     return {
       "/": [
         { id: "model", label: "/model", hint: t.model, icon: <Cpu />, run: openModels },
         { id: "new", label: "/new", hint: t.newChat, icon: <Plus />, run: () => store().startDraftSession(store().activeSoulId ?? undefined) },
-        { id: "settings", label: "/settings", hint: t.settings, icon: <Settings />, run: () => store().setSettings(true, scope(), "appearance") },
-        { id: "plugins", label: managed ? "/connectors" : "/plugins", hint: managed ? t.connectors : t.plugins, icon: <Puzzle />, run: () => store().setSettings(true, "global", "plugins") },
-        { id: "reset", label: "/reset", hint: t.resetSoulButton, icon: <RotateCcw />, run: () => store().setSettings(true, scope(), "soul") },
+        { id: "settings", label: "/settings", hint: t.settings, icon: <Settings />, run: () => store().setSettings(true) },
+        { id: "plugins", label: managed ? "/connectors" : "/plugins", hint: managed ? t.connectors : t.plugins, icon: <Puzzle />, run: () => store().setSettings(true, "plugins") },
+        { id: "reset", label: "/reset", hint: t.resetSoulButton, icon: <RotateCcw />, run: () => store().setSettings(true, "assistants") },
         ...(managed ? [] : [{ id: "connect", label: "/connect", hint: t.connectTitle, icon: <Plug />, run: () => store().setConnectModelOpen(true) }]),
         ...(commands ?? []).map((c): Suggestion => {
           const slug = (c.entry || c.id).replace(/^\/+/, "");

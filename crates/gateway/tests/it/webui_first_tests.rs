@@ -310,6 +310,41 @@ async fn webui_first_full_config_roundtrip_and_secret_rejection() {
     );
 }
 
+/// Connects a body that can speak: an assistant may only use what a body offers.
+async fn connect_speaking_body(owner: &GatewayOwner) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let flags = monoharness_protocol::CapabilityFlags {
+        communicative: true,
+        ..Default::default()
+    };
+    let (gateway, body) = tokio::io::duplex(64 * 1024);
+    let (reader, writer) = tokio::io::split(gateway);
+    let (body_read, mut body_write) = tokio::io::split(body);
+    tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(body_read).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let request: serde_json::Value = serde_json::from_str(&line).expect("request");
+            if request["method"] == "body/discover" {
+                let found = json!({
+                    "body_id": "speaker", "protocol_version": {"major": 1, "minor": 0}, "places": [],
+                    "capabilities": [{
+                        "id": "chat.speak", "description": "Speak", "places": [],
+                        "flags": flags, "typical_latency_ms": 1,
+                        "capability_schema_hash": "speak",
+                    }],
+                });
+                let reply = json!({"jsonrpc": "2.0", "id": request["id"], "result": found});
+                let _ = body_write.write_all(format!("{reply}\n").as_bytes()).await;
+            }
+        }
+    });
+    let connected = owner
+        .handle()
+        .connect_ndjson_body(reader, writer, None)
+        .await;
+    connected.expect("connect speaking body");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delegation_completes_with_deterministic_result_summary() {
     let dir = test_dir();
@@ -319,6 +354,7 @@ async fn delegation_completes_with_deterministic_result_summary() {
         ScriptedReply::text(speak_reply_json("hello from bot-a")),
     ]);
     let (_rt, owner) = boot(dir.path(), Arc::new(provider)).await;
+    connect_speaking_body(&owner).await;
     owner
         .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "d1"}))
         .expect("create bot-a");

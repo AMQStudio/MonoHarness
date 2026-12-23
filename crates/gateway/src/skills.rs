@@ -452,9 +452,12 @@ fn plugin_skill_candidate_dirs(
     let mut dirs = Vec::new();
     // 1. Live plugin state dir (`<data_dir>/plugins/<id>/skills`, written on boot by standalone plugins).
     dirs.push(data_dir.join("plugins").join(plugin_id).join("skills"));
-    // 2. Installed / source roots (`default_plugin_candidate_dirs`).
-    for base in default_plugin_candidate_dirs(plugin_id) {
-        dirs.push(base.join("skills"));
+    // 2. Where the plugin is installed.
+    for base in default_plugin_candidate_dirs(data_dir, plugin_id) {
+        let skills = base.join("skills");
+        if !dirs.contains(&skills) {
+            dirs.push(skills);
+        }
     }
     // 3. Configured command ancestors (e.g. `<repo>/target/debug/body-workspace` -> `<repo>/skills`).
     if let Some(cmd) = command.map(str::trim).filter(|s| !s.is_empty()) {

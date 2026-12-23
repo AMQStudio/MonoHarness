@@ -236,7 +236,7 @@ function AddMenu({ open, onOpenChange, chooseFiles, input }: { open: boolean; on
               }}
             >{getPluginDisplayName(p)}</MenuItem>
           ))}
-          <MenuItem icon={<Settings />} data-testid="composer-manage-plugins" onClick={() => { change(false); setSettings(true, useStore.getState().activeSoulId ?? "global", "plugins"); }}>{managed ? t.manageConnectors : t.managePlugins}</MenuItem>
+          <MenuItem icon={<Settings />} data-testid="composer-manage-plugins" onClick={() => { change(false); setSettings(true, "plugins"); }}>{managed ? t.manageConnectors : t.managePlugins}</MenuItem>
         </>
       )}
     </Popover>

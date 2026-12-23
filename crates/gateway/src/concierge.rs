@@ -39,6 +39,7 @@ mod config_inspect;
 mod config_set;
 mod interaction_request;
 mod people_manage;
+pub(crate) use people_manage::persons_patch_json;
 mod plugin_catalog;
 mod plugin_config;
 mod plugin_manage;

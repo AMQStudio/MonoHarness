@@ -570,7 +570,6 @@ mod tests {
             url: None,
             env: BTreeMap::new(),
             headers: BTreeMap::new(),
-            assistant_scope: None,
         }
     }
 

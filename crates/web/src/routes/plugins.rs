@@ -68,29 +68,26 @@ fn enrich_web_plugin_entry(s: &AppState, obj: &mut serde_json::Map<String, Value
         .or_insert(Value::Bool(managed));
     obj.entry("runtime_managed_lifecycle".to_owned())
         .or_insert(Value::Bool(false));
-    let info = s.owner.supervisor().info(&id);
-    let state = obj
-        .get("state")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .or_else(|| info.as_ref().map(|i| i.state.as_str().to_owned()))
-        .unwrap_or_default();
-    let body_connected = info.as_ref().is_some_and(|i| {
-        i.body_id.as_ref().is_some_and(|bid| {
-            s.owner
-                .handle()
-                .router()
-                .is_body_connected(&monoharness_protocol::BodyId::new(bid))
-        })
+    // The entry describes the instance of the assistant that was asked for.
+    let state = trimmed_str(obj, "state").unwrap_or_default();
+    let body_connected = trimmed_str(obj, "body_id").is_some_and(|bid| {
+        let router = s.owner.handle().router();
+        router.is_body_connected(&monoharness_protocol::BodyId::new(bid))
     });
-    let pid = info.as_ref().and_then(|i| i.pid);
+    let pid = obj
+        .get("pid")
+        .and_then(Value::as_u64)
+        .and_then(|p| u32::try_from(p).ok());
     obj.insert(
         "status".to_owned(),
         Value::String(plugin_status(&state, pid, body_connected).to_owned()),
     );
     // Generic pairing capability signal (no product hardcoding): any plugin
-    // whose supervisor `needs` includes `pairing` gets the pairing UI.
-    let needs: Vec<String> = info.as_ref().map_or_else(Vec::new, |i| i.needs.clone());
+    // whose `needs` includes `pairing` gets the pairing UI.
+    let needs: Vec<String> = obj
+        .get("needs")
+        .and_then(|n| serde_json::from_value(n.clone()).ok())
+        .unwrap_or_default();
     obj.insert("needs".to_owned(), json!(needs));
     obj.insert(
         "needs_pairing".to_owned(),
@@ -367,100 +364,98 @@ pub async fn plugin_config_put_handler(
         .plugin_config_set(&id, &patch, opt_soul_id(&q))
         .await
     {
-        Ok(v) => ok_json(v),
+        Ok(v) => {
+            // What was missing may be there now.
+            let supervisor = s.owner.supervisor();
+            if supervisor.info(&id).is_some_and(|i| !i.needs.is_empty()) {
+                supervisor.readiness(&id).await;
+            }
+            ok_json(v)
+        }
         Err(e) => admin_err(&e),
     }
 }
 
+/// Follows one pairing; it is cancelled when nobody follows it any more.
 struct PairStream {
     owner: Arc<GatewayOwner>,
-    plugin_id: String,
-    ticks: u32,
-    last_state: String,
+    interaction: String,
+    seen_ms: u64,
+    ended: bool,
 }
 
-pub async fn plugin_pair_handler(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    let stream = futures_util::stream::unfold(
-        PairStream {
-            owner: Arc::clone(&s.owner),
-            plugin_id: id,
-            ticks: 0,
-            last_state: String::new(),
-        },
-        |mut st| async move {
-            if st.ticks == u32::MAX {
-                return None;
-            }
-            if st.ticks >= 120 {
-                st.ticks = u32::MAX;
-                let ev = sse_event(
-                    "done",
-                    &json!({ "ok": false, "error": "pairing_timed_out", "plugin_id": st.plugin_id }),
-                );
-                return Some((Ok::<Event, Infallible>(ev), st));
-            }
-            st.ticks += 1;
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let info = st.owner.supervisor().info(&st.plugin_id);
-            let state = info
-                .as_ref()
-                .map(|i| {
-                    serde_json::to_value(i.state)
-                        .ok()
-                        .and_then(|v| v.as_str().map(ToOwned::to_owned))
-                        .unwrap_or_else(|| format!("{:?}", i.state))
-                })
-                .unwrap_or_else(|| "unknown".to_owned());
-            // Generic pairing surface for ANY plugin that declares a pairing
-            // need (supervisor `needs` carries `pairing`): the stream emits
-            // readiness state only; a plugin that wants an interactive
-            // QR/code exchange renders it in its own UI section fed by
-            // `system.interaction_request`. No product name appears here.
-            let needs: Vec<String> = info.as_ref().map(|i| i.needs.clone()).unwrap_or_default();
-            let needs_pairing = needs.iter().any(|n| n == "pairing");
-            if state == "running" {
-                let ev = sse_event(
-                    "done",
-                    &json!({
-                        "ok": true, "plugin_id": st.plugin_id, "state": state,
-                        "phase": "ready", "action": "pair", "needs": needs,
-                    }),
-                );
-                st.last_state = state;
-                return Some((Ok::<Event, Infallible>(ev), st));
-            }
-            if state == st.last_state && st.ticks > 1 {
-                return Some((
-                    Ok::<Event, Infallible>(sse_event(
-                        "keep-alive",
-                        &json!({
-                            "plugin_id": st.plugin_id, "state": state,
-                            "phase": "pairing", "action": "pair", "needs": needs,
-                        }),
-                    )),
-                    st,
-                ));
-            }
-            st.last_state = state.clone();
-            Some((
-                Ok::<Event, Infallible>(sse_event(
-                    "pairing",
-                    &json!({
-                        "plugin_id": st.plugin_id, "state": state,
-                        "phase": if needs_pairing { "pairing" } else { "waiting" },
-                        "action": "pair", "needs": needs,
-                    }),
-                )),
-                st,
-            ))
-        },
-    );
+impl Drop for PairStream {
+    fn drop(&mut self) {
+        if !self.ended {
+            let now = self.owner.handle().clock().now().as_millis();
+            self.owner.interactions().cancel(&self.interaction, now);
+        }
+    }
+}
+
+/// `POST /api/plugins/{id}/pair`: pairs a plugin with an app or device, for one assistant with
+/// `soul_id`. Streams what to scan or type (`qr`, `code`, `message`), then `paired` or `error`.
+pub async fn plugin_pair_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<Value>,
+) -> Response {
+    let session = match s.owner.plugin_pair(&id, opt_soul_id(&q)) {
+        Ok(session) => session,
+        Err(e) => return admin_err(&e),
+    };
+    let follow = PairStream {
+        owner: Arc::clone(&s.owner),
+        interaction: session.id,
+        seen_ms: 0,
+        ended: false,
+    };
+    let stream = futures_util::stream::unfold(follow, |mut st| async move {
+        use monoharness_gateway::interactions::{InteractionKind, InteractionState};
+        while !st.ended {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let now = st.owner.interactions().get(&st.interaction);
+            let event = match now.as_ref().map(|i| (&i.state, &i.kind)) {
+                Some((InteractionState::Completed { .. }, _)) => {
+                    st.ended = true;
+                    sse_event("paired", &json!({ "state": "paired" }))
+                }
+                Some((InteractionState::Failed { error }, _)) => {
+                    st.ended = true;
+                    let error = st.owner.runlog().mask(error);
+                    sse_event("failed", &json!({ "error": error }))
+                }
+                Some((InteractionState::Cancelled, _)) | None => {
+                    st.ended = true;
+                    sse_event("failed", &json!({ "state": "stopped" }))
+                }
+                Some((InteractionState::Pending | InteractionState::Active, kind)) => {
+                    let shown_ms = now.as_ref().map_or(0, |i| i.updated_at_ms);
+                    if shown_ms == st.seen_ms {
+                        continue;
+                    }
+                    st.seen_ms = shown_ms;
+                    let what = match kind {
+                        InteractionKind::QrOrCode { qr_data, code, .. } => {
+                            json!({ "state": "waiting", "qr": qr_data, "code": code })
+                        }
+                        InteractionKind::OAuthLink { url, code } => {
+                            json!({ "state": "waiting", "message": url, "code": code })
+                        }
+                        InteractionKind::LiveStatus { message, .. } => {
+                            json!({ "state": "waiting", "message": message })
+                        }
+                        _ => continue,
+                    };
+                    sse_event("pairing", &what)
+                }
+            };
+            return Some((Ok::<Event, Infallible>(event), st));
+        }
+        None
+    });
     let mut resp = Sse::new(stream.boxed())
-        .keep_alive(
-            KeepAlive::new()
-                .interval(Duration::from_secs(15))
-                .text("keep-alive"),
-        )
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
         .into_response();
     resp.headers_mut().extend(headers_event_stream());
     resp
@@ -491,7 +486,6 @@ pub async fn mcp_servers_list_handler(State(s): State<AppState>) -> Response {
                 "url": srv.url,
                 "env_keys": env_keys,
                 "header_keys": header_keys,
-                "assistant_scope": srv.assistant_scope,
             })
         })
         .collect();

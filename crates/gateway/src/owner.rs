@@ -32,6 +32,7 @@ use crate::runlog::RunLog;
 use crate::runtime::GatewayHandle;
 use crate::supervisor::{PluginInfo, PluginState, PluginSupervisor, SupervisorError};
 use crate::waist2::CAPABILITY_APPROVAL_PROMPT;
+mod abilities;
 mod chat;
 mod connect;
 mod delegations;
@@ -44,6 +45,7 @@ mod turns;
 pub use turns::RestartedTurn;
 
 pub use connect::{ConnectError, ConnectReason, ConnectRequest};
+pub(crate) use connect::{completed, completion_reason};
 
 /// JSON-RPC style error code: method not found.
 pub const ERR_METHOD_NOT_FOUND: i32 = -32601;
@@ -193,7 +195,8 @@ struct ApprovalsCache {
     entries: Vec<crate::governance::PendingApprovalEntry>,
 }
 
-/// Sanitizes an LLM-generated short chat title to 2–6 clean words (`<= 64` chars).
+/// Sanitizes an LLM-generated short chat title to 2–6 clean words (`<= 64` chars). `None` when
+/// the model answered in sentences instead of naming the topic.
 #[must_use]
 pub fn sanitize_generated_short_title(raw: &str) -> Option<String> {
     let first_line = raw
@@ -205,7 +208,12 @@ pub fn sanitize_generated_short_title(raw: &str) -> Option<String> {
         .trim_matches(['"', '\'', '`'])
         .trim_end_matches(['.', ':', ';', '!', '?'])
         .trim();
-    if first_line.is_empty() {
+    let is_end = |c: char| matches!(c, '.' | '!' | '?' | '。' | '！' | '？');
+    let in_sentences = first_line
+        .chars()
+        .zip(first_line.chars().skip(1))
+        .any(|(c, next)| is_end(c) && (next.is_whitespace() || !c.is_ascii() && !is_end(next)));
+    if first_line.is_empty() || in_sentences {
         return None;
     }
     let words: Vec<&str> = first_line.split_whitespace().take(6).collect();
@@ -1017,13 +1025,16 @@ impl GatewayOwner {
                     })
             })
         });
+        let circuits = self.handle.live_model().circuits();
         let providers: Vec<Value> = registry.iter().flat_map(Registry::providers).map(|p| {
             let (from_secrets, from_env) = key_state(p);
             let key_set = from_secrets || from_env;
             let keyless = p.api_key_env.is_none();
             json!({
                 "id": p.id,
-                "label": p.id,
+                "label": provider_label(p),
+                "address": p.base_url,
+                "last_call": circuits.last_call(&p.id).map(|problem| json!({ "ok": problem.is_none(), "reason": problem })),
                 "dialect": p.dialect,
                 "keyless": keyless,
                 "key_set": key_set,
@@ -1166,6 +1177,7 @@ impl GatewayOwner {
             AdminError::server(format!("key saved but provider rebuild failed: {e}"))
         })?;
         self.discovery_cache.clear().await;
+        self.handle.live_model().circuits().forget_call(provider);
         Ok(json!({ "ok": true, "provider_rebuilt": true }))
     }
 
@@ -1646,6 +1658,16 @@ impl GatewayOwner {
         name: &str,
         val: Option<&str>,
     ) -> Result<Value, AdminError> {
+        self.write_secret(&self.secrets_path, section, name, val)
+    }
+
+    fn write_secret(
+        &self,
+        path: &std::path::Path,
+        section: &str,
+        name: &str,
+        val: Option<&str>,
+    ) -> Result<Value, AdminError> {
         let name = name.trim();
         let name_ok = !name.is_empty()
             && name.len() <= 128
@@ -1672,7 +1694,7 @@ impl GatewayOwner {
                 "value must be a non-empty single line",
             ));
         }
-        write_named_secret(&self.secrets_path, section, name, val)
+        write_named_secret(path, section, name, val)
             .map_err(|e| AdminError::server(format!("failed to write secrets: {e}")))?;
         *self.secrets_digest.lock_unpoisoned("secrets digest lock") =
             secrets_toml_digest(&self.secrets_path);
@@ -1690,6 +1712,9 @@ impl GatewayOwner {
                 if val.is_some() { "saved" } else { "removed" }
             ),
         );
+        if section == "env" {
+            self.refresh_plugin_env();
+        }
         Ok(json!({ "ok": true }))
     }
 
@@ -1704,43 +1729,14 @@ impl GatewayOwner {
         self.capabilities_list_with(by_body, sup_list, cfg_plugins, true)
     }
 
-    /// Plugins enabled for a non-default soul (`None` = soul config has no
-    /// `plugins` key, i.e. inherit every gateway plugin).
-    fn soul_enabled_plugins(&self, sid: &str) -> Option<Vec<String>> {
-        let reg = self.souls.lock_unpoisoned("souls registry lock");
-        let rec = reg.soul_record(sid)?;
-        match rec.config_redacted.get("plugins")? {
-            Value::Array(vals) => Some(
-                vals.iter()
-                    .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-                    .collect(),
-            ),
-            Value::Object(map) => Some(
-                map.iter()
-                    .filter(|(_, v)| {
-                        v.as_object()
-                            .and_then(|o| o.get("enabled"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true)
-                    })
-                    .map(|(k, _)| k.clone())
-                    .collect(),
-            ),
-            _ => None,
-        }
-    }
-
-    /// `capabilities.list` with additive `soul_id`: the default soul (or `None`) keeps the
-    /// gateway-wide view; a registered extra soul sees only bodies that are unbound or bound to
-    /// it, its own per-soul supervisor plugins, and its enabled plugin allowlist.
+    /// `capabilities.list` with additive `soul_id`: without one the gateway-wide view; with one,
+    /// only bodies that are unbound or bound to that assistant, of plugins that are on for it.
     pub fn capabilities_list_soul(&self, soul_id: Option<&str>) -> Result<Value, AdminError> {
         self.require_soul_known(soul_id)?;
-        let sid = match soul_id {
-            None | Some(crate::souls::DEFAULT_SOUL_ID) => return Ok(self.capabilities_list()),
-            Some(s) => s,
+        let Some(sid) = soul_id else {
+            return Ok(self.capabilities_list());
         };
         let router = self.handle.router();
-        let enabled = self.soul_enabled_plugins(sid);
         let mut sup_list = self
             .handle
             .soul_supervisor(sid)
@@ -1751,7 +1747,7 @@ impl GatewayOwner {
             .iter()
             .filter_map(|p| p.body_id.clone().map(|b| (b, p.id.clone())))
             .collect();
-        let is_enabled = |pid: &str| enabled.as_ref().is_none_or(|e| e.iter().any(|x| x == pid));
+        let is_enabled = |pid: &str| self.plugin_on(sid, pid);
         let by_body: BTreeMap<BodyId, Vec<CapabilityDescriptor>> = router
             .capabilities_by_body()
             .into_iter()
@@ -2198,7 +2194,9 @@ impl GatewayOwner {
     pub fn config_get(&self) -> Result<Value, AdminError> {
         let raw = std::fs::read_to_string(&self.config_path)
             .map_err(|e| AdminError::server(format!("failed to read config: {e}")))?;
-        Ok(json!({ "path": self.config_path.display().to_string(), "toml": raw }))
+        // The same content by key, for a form; a file that does not parse still shows its text.
+        let values: Value = toml_edit::de::from_str(&raw).unwrap_or_default();
+        Ok(json!({ "path": self.config_path.display().to_string(), "toml": raw, "values": values }))
     }
 
     /// `config.apply`: merges the JSON `patch` into `monoharness.toml` with `toml_edit` (a `.bak`
@@ -2345,6 +2343,9 @@ impl GatewayOwner {
 
         if old.effective_plugins() != new_cfg.effective_plugins() {
             report.plugins = self.supervisor.reload(new_cfg.effective_plugins()).await;
+            // The other assistants run their own instances.
+            let told = self.handle.reload_valve(&new_cfg).await;
+            told.map_err(|e| AdminError::server(e.to_string()))?;
         }
         if old.mcp_servers != new_cfg.mcp_servers {
             crate::mcp_client::sync_mcp_servers(&self.clone_without_guard(), &new_cfg.mcp_servers)
@@ -2683,6 +2684,19 @@ fn json_to_value(v: &Value, key: &str) -> Result<toml_edit::Value, ConfigError> 
     })
 }
 
+/// The name the owner gave an account, else its brand, else its address as written.
+fn provider_label(provider: &monoharness_reason::model::registry::ProviderDef) -> String {
+    let brand =
+        || crate::provider_presets::find_provider_preset(&provider.id).map(|p| p.display_name);
+    let address = || {
+        let url = provider.base_url.as_str();
+        let host = url.split_once("://").map_or(url, |(_, rest)| rest);
+        host.split('/').next().unwrap_or(host).to_owned()
+    };
+    let named = provider.display_name.clone().or_else(brand);
+    named.unwrap_or_else(address)
+}
+
 fn collect_group_capabilities(
     plugin_id: &str,
     descriptors: &[CapabilityDescriptor],
@@ -2764,6 +2778,15 @@ fn register_provider_secrets(handle: &GatewayHandle, secrets: &ProviderSecrets) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_generated_title_names_the_topic_and_is_not_a_reply() {
+        let title = sanitize_generated_short_title;
+        assert_eq!(title("\"Trip to Bali.\"").as_deref(), Some("Trip to Bali"));
+        assert_eq!(title("Upgrade to v1.2").as_deref(), Some("Upgrade to v1.2"));
+        assert_eq!(title("Hello! I am ready to help."), None);
+        assert_eq!(title("你好！我可以帮忙。"), None);
+    }
 
     #[tokio::test]
     async fn sequential_plugin_installs_merge_without_evicting_existing_plugins() {
