@@ -143,10 +143,14 @@ async fn http_messages_enforces_no_duplicates_and_soul_isolation() {
     let msgs = parsed["messages"].as_array().expect("messages array");
 
     assert_eq!(msgs.iter().filter(|m| m["role"] == "user").count(), 2);
-    assert_eq!(msgs.iter().filter(|m| m["role"] == "assistant").count(), 1);
+    assert_eq!(msgs.iter().filter(|m| m["role"] == "assistant").count(), 2);
     assert_eq!(msgs[0]["text"], "Hello Mono");
     assert_eq!(msgs[1]["text"], "Single reply");
     assert_eq!(msgs[2]["text"], "Fail this turn");
+    // The failed turn answers with its error, and with nothing else.
+    assert_eq!(msgs[3]["role"], "assistant");
+    assert_eq!(msgs[3]["text"], "");
+    assert_eq!(msgs[3]["meta"]["error"]["code"], "provider_timeout");
     assert!(
         !env.dir.path().join("web_turn_traces.json").exists(),
         "server must not persist folded web_turn_traces.json"

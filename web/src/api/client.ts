@@ -299,7 +299,8 @@ export const api = {
 
   async *streamChat(
     place: string,
-    body: { text: string; attachments?: string[]; model?: string; effort?: string },
+    /** `replaces_turn`: the turn whose question this one asks again; the history drops it. */
+    body: { text: string; attachments?: string[]; model?: string; effort?: string; replaces_turn?: string },
     signal?: AbortSignal,
   ): AsyncGenerator<ChatEvent> {
     if (isMockApi()) {

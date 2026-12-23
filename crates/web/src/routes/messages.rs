@@ -2,16 +2,24 @@
 //! The server never folds turn views; the WebUI client folds `events`.
 use super::*;
 
-/// Overlays the active turn's durable envelope stream onto the assistant message
-/// of the turn that is still running, so the client folds live and reloaded turns
-/// through the same single TypeScript fold function.
-fn overlay_active_turn(
+/// Shows the turn that is running, or has ended but is not stored yet, on its assistant message.
+/// The client folds live and reloaded turns through the same single TypeScript fold function.
+fn overlay_latest_turn(
     turns: &ActiveTurnRegistry,
     soul_id: &str,
     place: &str,
     mut messages: Vec<Value>,
 ) -> Vec<Value> {
     let Some(turn_id) = turns.active_turn_id_for_place(soul_id, place) else {
+        if let Some(id) = turns.last_turn_id_for_place(place)
+            && !messages
+                .iter()
+                .any(|m| m["turn_id"] == json!(id) && m["events"].is_array())
+            && let Some(view) = turns.ended_view(&id)
+        {
+            let message_id = json!(format!("turn-{id}"));
+            crate::sse::show_ended_turn(&mut messages, &id, &view, &message_id, place);
+        }
         return messages;
     };
     let Some((events, _status, started_at)) = turns.live_events(&turn_id) else {
@@ -68,6 +76,6 @@ pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<Strin
     let owner_actor = s.owner.owner_actor().as_str().to_owned();
     let mut messages = messages_from_events(&events, &place, &owner_actor);
     enrich_message_attachments(&s, &mut messages);
-    let messages = overlay_active_turn(&s.turns, &soul_id, &place, messages);
+    let messages = overlay_latest_turn(&s.turns, &soul_id, &place, messages);
     ok_json(json!({ "place": place, "messages": messages }))
 }

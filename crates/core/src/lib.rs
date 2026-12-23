@@ -146,6 +146,12 @@ pub enum Input {
     CancelTurn {
         correlation_id: CorrelationId,
     },
+    /// Keeps what a client was shown of an ended turn. Core stores `view` unread, next to the
+    /// turn's other markers, so replay shows it again and a hard forget erases it.
+    RecordTurnView {
+        correlation_id: CorrelationId,
+        view: OpaquePayload,
+    },
     ModelResult {
         request_id: EventId,
         acts: Vec<ThoughtAct>,
@@ -173,6 +179,11 @@ pub enum Effect {
         plan: ContextPlan,
     },
     Dispatch(Action),
+    /// Whoever runs `action_id` has to stop it. Core has already settled the action, or it
+    /// settled earlier and left a background job that the turn was waiting for.
+    Cancel {
+        action_id: ActionId,
+    },
 }
 
 /// Summary of crash recovery performed during [`Core::open`].

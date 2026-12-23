@@ -243,7 +243,7 @@ type PartBody =
   | { kind: "tasks"; tasks: TurnTaskInfo[] }
   | { kind: "job"; job_id: string; state: "running" | "exited" | "lost"; command?: string; exit_code?: number; output_preview?: string }
   | { kind: "question"; question: TurnQuestionItem; state: QuestionState }
-  | { kind: "approval"; action_id: string; decision: ApprovalDecision }
+  | { kind: "approval"; action_id: string; decision: ApprovalDecision; request?: ApprovalRequest }
   | {
       kind: "artifact"; artifact_id: string; title: string; artifact_kind: string; version: number;
       inline?: { mime: string; eligible: boolean; bytes?: number };
@@ -624,6 +624,14 @@ export interface MarketplaceEntry {
   version?: string;
 }
 
+/** What an approval asks for, read by the host from the held action itself. */
+export interface ApprovalRequest {
+  kind?: "read" | "write" | "exec" | "network";
+  label: string;
+  subject?: string;
+  arguments: unknown;
+}
+
 export interface Approval {
   id: string;
   soul_id?: string;
@@ -632,6 +640,7 @@ export interface Approval {
   action?: string;
   summary?: string;
   human_prompt?: string;
+  request?: ApprovalRequest;
   risk_tier?: string; // R0..R3
   h_act?: string;
   payload?: unknown;

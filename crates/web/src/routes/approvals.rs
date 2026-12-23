@@ -48,6 +48,64 @@ fn approval_human_prompt(canonical_payload_utf8: &str) -> Option<String> {
     trimmed_str(value.as_object()?, "human_prompt")
 }
 
+/// The subject and the arguments of a held action as the owner sees them. `None` when the payload
+/// is unknown or cannot be shown exactly; such an action must not be allowed.
+fn shown_payload(payload_utf8: &str) -> Option<(Option<String>, Value)> {
+    if payload_utf8.trim().is_empty() || payload_utf8.contains(char::REPLACEMENT_CHARACTER) {
+        return None;
+    }
+    let mut arguments = serde_json::from_str::<Value>(payload_utf8)
+        .unwrap_or_else(|_| Value::String(payload_utf8.to_owned()));
+    if let Some(fields) = arguments.as_object_mut() {
+        // The model's own sentence is not part of what runs.
+        fields.remove("human_prompt");
+    }
+    let subject = match &arguments {
+        Value::String(text) => Some(text.clone()),
+        Value::Object(fields) => {
+            let mut texts = fields.values().filter_map(Value::as_str);
+            texts
+                .next()
+                .filter(|_| texts.next().is_none())
+                .map(str::to_owned)
+        }
+        _ => None,
+    }
+    .filter(|text| !text.trim().is_empty());
+    Some((subject, arguments))
+}
+
+/// Describes a held action from the payload that will run; `None` as in [`shown_payload`].
+pub(super) fn approval_request(
+    owner: &GatewayOwner,
+    capability_id: &str,
+    payload_utf8: &str,
+) -> Option<ApprovalRequest> {
+    let (subject, arguments) = shown_payload(payload_utf8)?;
+    let router = owner.handle().router();
+    let declared = router
+        .capabilities_by_body()
+        .into_iter()
+        .find_map(|(body, caps)| {
+            let cap = caps.into_iter().find(|c| c.id.as_str() == capability_id)?;
+            let label = router
+                .body_capability_labels()
+                .get(&body)
+                .and_then(|labels| labels.get(capability_id).cloned());
+            Some((cap.flags.kind, label))
+        });
+    let (kind, label) = declared.unwrap_or_default();
+    Some(ApprovalRequest {
+        kind,
+        label: monoharness_gateway::friendly_capability_label_with_declared(
+            capability_id,
+            label.as_deref(),
+        ),
+        subject,
+        arguments,
+    })
+}
+
 pub(super) async fn all_pending_approvals(
     state: &AppState,
 ) -> Result<Vec<monoharness_gateway::governance::PendingApprovalEntry>, AdminError> {
@@ -125,7 +183,9 @@ pub async fn approvals_list_handler(State(s): State<AppState>) -> Response {
                 .iter()
                 .map(|e| {
                     let (soul_id, soul_name) = approval_soul(&s.owner, &e.places, &e.audience);
-                    json!({
+                    let request =
+                        approval_request(&s.owner, &e.capability_id, &e.canonical_payload_utf8);
+                    let mut row = json!({
                         "id": e.action_id, "action_id": e.action_id,
                         "capability_id": e.capability_id, "places": e.places,
                         "audience": e.audience, "taint": e.taint,
@@ -135,7 +195,14 @@ pub async fn approvals_list_handler(State(s): State<AppState>) -> Response {
                         "expires_at_ms": e.expires_at_ms,
                         "soul_id": soul_id, "soul_name": soul_name,
                         "human_prompt": approval_human_prompt(&e.canonical_payload_utf8),
-                    })
+                        "displayable": request.is_some(),
+                    });
+                    if let Ok(Value::Object(fields)) = serde_json::to_value(request) {
+                        for (key, value) in fields {
+                            row[key] = value;
+                        }
+                    }
+                    row
                 })
                 .collect();
             ok_json(json!({ "approvals": list, "pending": list }))
@@ -160,6 +227,16 @@ pub async fn approval_resolve_handler(
     let Some(entry) = entries.iter().find(|e| e.action_id == id) else {
         return err_json(StatusCode::NOT_FOUND, "approval_not_found");
     };
+    if approved
+        && approval_request(
+            &s.owner,
+            &entry.capability_id,
+            &entry.canonical_payload_utf8,
+        )
+        .is_none()
+    {
+        return err_json(StatusCode::CONFLICT, "approval_not_displayable");
+    }
     let h_act = body
         .get("h_act")
         .and_then(Value::as_str)
@@ -283,5 +360,29 @@ pub async fn delegations_handler(State(s): State<AppState>) -> Response {
     match s.owner.delegations_list(&json!({ "limit": 50 })) {
         Ok(v) => ok_json(v),
         Err(e) => admin_err(&e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_shows_what_runs_or_cannot_be_shown_at_all() {
+        let (subject, arguments) =
+            shown_payload(r#"{"command":"rm -rf build","human_prompt":"May I clean up?"}"#)
+                .expect("displayable");
+        assert_eq!(subject.as_deref(), Some("rm -rf build"));
+        assert_eq!(arguments, json!({ "command": "rm -rf build" }));
+
+        // Two texts: neither may stand for the whole action.
+        let (subject, arguments) =
+            shown_payload(r#"{"path":"a.txt","content":"x"}"#).expect("displayable");
+        assert_eq!(subject, None);
+        assert_eq!(arguments, json!({ "path": "a.txt", "content": "x" }));
+
+        for unknown in ["", "  ", "{\"command\":\"rm \u{fffd}\"}"] {
+            assert_eq!(shown_payload(unknown), None, "{unknown:?}");
+        }
     }
 }

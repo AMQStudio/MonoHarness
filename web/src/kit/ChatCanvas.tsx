@@ -2,6 +2,7 @@ import { AssistantRuntimeProvider, ComposerPrimitive, ThreadPrimitive, fromThrea
 import { AnimatePresence, motion } from "motion/react";
 import { ArrowDown, Check, Loader2, Menu, MoreHorizontal, PanelRight, Plus, RotateCcw, Share2, ShieldAlert, Sparkles, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ApprovalSubject } from "./ApprovalSubject";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
 import { cn, displaySessionTitle, effortOptionsForModel, formatBytes, isArtifactPresentation, isKnownEffort, mediaFilePath, nearestSupportedEffort } from "../lib/utils";
 import { selectIsPlaceStreaming, useStore } from "../store";
@@ -700,7 +701,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                         <Button
                           type="button"
                           size="xs"
-                          disabled={resolvingApprovalId === activeApproval.id}
+                          disabled={!activeApproval.request || resolvingApprovalId === activeApproval.id}
                           onClick={() => void handleBannerResolve(activeApproval.id, "approved")}
                         >
                           <Check className="size-3" aria-hidden="true" />
@@ -727,6 +728,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                           </Button>
                         ) : null}
                       </div>
+                      <div className="w-full"><ApprovalSubject approval={activeApproval} /></div>
                     </div>
                   ) : null}
                   {pendingAttachments.length > 0 ? (

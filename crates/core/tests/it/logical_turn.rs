@@ -764,14 +764,14 @@ fn cancel_turn_is_terminal_and_blocks_later_wakes() -> Result<(), CoreError> {
         &mut doors,
     )?;
     assert_eq!(count_label(&core, "turn.cancelled"), 1);
-    let after = core.step(
-        Input::Receipt(done_receipt(&tool, Some("{}"), 300)),
-        t(300),
-        &mut doors,
-    )?;
-    assert!(
-        wake_request(&after).is_none(),
-        "cancelled turn must not wake"
+    // The action settled as cancelled, so its late result is refused and wakes nothing.
+    assert_eq!(
+        core.step(
+            Input::Receipt(done_receipt(&tool, Some("{}"), 300)),
+            t(300),
+            &mut doors,
+        ),
+        Err(CoreError::DuplicateReceipt(tool.action_id.clone()))
     );
     let completion = serde_json::json!({
         "kind": "bg_job_completed",
@@ -786,6 +786,214 @@ fn cancel_turn_is_terminal_and_blocks_later_wakes() -> Result<(), CoreError> {
         &mut doors,
     )?;
     assert!(wake_request(&bg).is_none());
+    Ok(())
+}
+
+fn cancelled_actions(effects: &[Effect]) -> Vec<&str> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Cancel { action_id } => Some(action_id.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Outcome and termination of every final receipt of `action_id`.
+fn final_receipts(
+    core: &Core<MemStore>,
+    action_id: &ActionId,
+) -> Vec<(ReceiptOutcome, Option<TerminationReason>)> {
+    core.store()
+        .read_in_order(None, usize::MAX)
+        .expect("read events")
+        .into_iter()
+        .filter_map(|ev| match ev.detail? {
+            EventDetail::Receipt {
+                action_id: id,
+                outcome,
+                termination_reason,
+                ..
+            } if &id == action_id && outcome != ReceiptOutcome::Held => {
+                Some((outcome, termination_reason))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn cancel_turn_settles_running_and_held_actions_once() -> Result<(), CoreError> {
+    let mut core = boot(&[
+        ("chat.speak", true),
+        ("workspace.run", false),
+        ("workspace.read", false),
+        ("workspace.write", false),
+    ])?;
+    let mut doors = HoldDoors {
+        hold: "workspace.write",
+    };
+    let wake = wake_request(&core.step(
+        Input::Percept(Box::new(user_percept("kerjakan", Some("turn-a"), 100))),
+        t(100),
+        &mut doors,
+    )?)
+    .expect("wake");
+    let dispatched = dispatches(&core.step(
+        Input::ModelResult {
+            request_id: wake,
+            acts: vec![
+                act("workspace.read", br#"{"path":"a"}"#, &[wake]),
+                act("workspace.run", br#"{"command":"sleep 30"}"#, &[wake]),
+                act("workspace.write", br#"{"path":"b"}"#, &[wake]),
+            ],
+        },
+        t(200),
+        &mut doors,
+    )?);
+    let [finished, running] = dispatched.as_slice() else {
+        panic!("two dispatched actions, got {dispatched:?}");
+    };
+    let held = core
+        .state()
+        .pending_approvals
+        .keys()
+        .next()
+        .cloned()
+        .expect("held action");
+    core.step(
+        Input::Receipt(done_receipt(finished, Some("{}"), 220)),
+        t(220),
+        &mut doors,
+    )?;
+
+    let cancel = Input::CancelTurn {
+        correlation_id: CorrelationId::new("turn-a"),
+    };
+    let effects = core.step(cancel.clone(), t(250), &mut doors)?;
+    let mut told = cancelled_actions(&effects);
+    told.sort_unstable();
+    let mut expected = [running.action_id.as_str(), held.as_str()];
+    expected.sort_unstable();
+    assert_eq!(told, expected, "the finished action is left alone");
+    assert!(wake_request(&effects).is_none());
+    assert!(core.step(cancel, t(260), &mut doors)?.is_empty());
+
+    let cancelled = [(
+        ReceiptOutcome::Failed,
+        Some(TerminationReason::CanceledByCore),
+    )];
+    assert_eq!(final_receipts(&core, &running.action_id), cancelled);
+    assert_eq!(final_receipts(&core, &held), cancelled);
+    assert_eq!(
+        final_receipts(&core, &finished.action_id),
+        [(ReceiptOutcome::Done, Some(TerminationReason::Normal))]
+    );
+    assert!(core.state().in_flight_actions.is_empty());
+    assert!(core.state().pending_approvals.is_empty());
+    assert_eq!(count_label(&core, "turn.cancelled"), 1);
+    Ok(())
+}
+
+#[test]
+fn cancel_turn_reaches_the_background_job_the_turn_waits_for() -> Result<(), CoreError> {
+    let mut core = boot(&[("chat.speak", true), ("workspace.run", false)])?;
+    let mut doors = NoopDoors;
+    let wake = wake_request(&core.step(
+        Input::Percept(Box::new(user_percept("bangun", Some("turn-job"), 100))),
+        t(100),
+        &mut doors,
+    )?)
+    .expect("wake");
+    let tool = dispatches(&core.step(
+        Input::ModelResult {
+            request_id: wake,
+            acts: vec![act("workspace.run", br#"{"command":"make"}"#, &[wake])],
+        },
+        t(200),
+        &mut doors,
+    )?)
+    .remove(0);
+    let promoted = serde_json::json!({
+        "origin_action_id": tool.action_id.as_str(),
+        "job_id": "bg-1",
+        "running": true,
+    });
+    core.step(
+        Input::Receipt(done_receipt(&tool, Some(&promoted.to_string()), 220)),
+        t(220),
+        &mut doors,
+    )?;
+    let effects = core.step(
+        Input::CancelTurn {
+            correlation_id: CorrelationId::new("turn-job"),
+        },
+        t(250),
+        &mut doors,
+    )?;
+    assert_eq!(cancelled_actions(&effects), [tool.action_id.as_str()]);
+    assert_eq!(
+        final_receipts(&core, &tool.action_id),
+        [(ReceiptOutcome::Done, Some(TerminationReason::Normal))],
+        "the settled action keeps its receipt"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_stopped_model_call_leaves_the_turn_cancelled_and_its_view_on_record() -> Result<(), CoreError>
+{
+    let mut doors = NoopDoors;
+    for stop_turn_first in [true, false] {
+        let mut core = boot(&[("chat.speak", true)])?;
+        let turn = CorrelationId::new("turn-stop-model");
+        let wake = wake_request(&core.step(
+            Input::Percept(Box::new(user_percept("hi", Some(turn.as_str()), 100))),
+            t(100),
+            &mut doors,
+        )?)
+        .expect("wake");
+        if stop_turn_first {
+            let correlation_id = turn.clone();
+            core.step(Input::CancelTurn { correlation_id }, t(150), &mut doors)?;
+        }
+        let reason = "cancelled_by_owner".to_owned();
+        core.step(
+            Input::ModelFailure {
+                request_id: wake,
+                reason,
+            },
+            t(200),
+            &mut doors,
+        )?;
+        assert_eq!(count_label(&core, "turn.cancelled"), 1);
+        assert_eq!(count_label(&core, "turn.failed"), 0);
+
+        let view = Input::RecordTurnView {
+            correlation_id: turn,
+            view: OpaquePayload::from_bytes(br#"{"events":["shown"]}"#),
+        };
+        assert!(core.step(view, t(300), &mut doors)?.is_empty());
+        let events = core.store().read_in_order(None, usize::MAX)?;
+        let stored = events.last().expect("view event");
+        assert!(matches!(&stored.detail,
+            Some(EventDetail::Verdict { label, .. }) if label == "turn.view"));
+        assert!(String::from_utf8_lossy(stored.payload.as_bytes()).contains("shown"));
+        // Forgetting the person erases every event of their origin, so the view goes with it.
+        let asked = events
+            .iter()
+            .find(|e| e.kind == monoharness_core::EventKind::Percept)
+            .expect("percept");
+        assert_eq!(stored.origin_actor, asked.origin_actor);
+    }
+    let mut core = boot(&[("chat.speak", true)])?;
+    let before = core.store().read_in_order(None, usize::MAX)?.len();
+    let unknown = Input::RecordTurnView {
+        correlation_id: CorrelationId::new("turn-unknown"),
+        view: OpaquePayload::from_bytes(b"{}"),
+    };
+    core.step(unknown, t(400), &mut doors)?;
+    assert_eq!(core.store().read_in_order(None, usize::MAX)?.len(), before);
     Ok(())
 }
 

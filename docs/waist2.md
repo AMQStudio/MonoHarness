@@ -29,7 +29,7 @@ Schema definitions: `Waist2Call` and `Waist2Method`.
 | `body/shutdown` | Gateway -> Body | Graceful shutdown request before stdio close. | `BodyShutdownParams` / `BodyShutdownResult` |
 | `percept/emit` | Body -> Gateway | Emits an inbound sensation for a declared `place` and non-empty `audience` (`-32006` if absent/empty), with actor, payload, and optional `FModal` / `AttachmentHandle`s. | `PerceptEmitParams` / `PerceptEmitResult` |
 | `action/execute` | Gateway -> Body | Dispatches an authorized action (`action_id`, `capability_id`, `places`, non-empty `audience`, `payload`, optional `timeout_ms`, `h_act`). `action_id` is an opaque string, unique across all souls of the process, so a body shared by several souls can deduplicate on it alone. | `ActionExecuteParams` / `ActionExecuteResult` |
-| `action/cancel` | Gateway -> Body | Preempts an in-flight action; returns `{ cancelled, receipt }` (`TerminationReason::CanceledByCore` / `PreemptedExternal`). | `ActionCancelParams` / `ActionCancelResult` |
+| `action/cancel` | Gateway -> Body | Stops an action of a turn that was stopped (see *Stopping a turn*); returns `{ cancelled, receipt }` (`TerminationReason::CanceledByCore` / `PreemptedExternal`). | `ActionCancelParams` / `ActionCancelResult` |
 | `action/receipt` | Body -> Gateway | Delivers asynchronous terminal/held `Receipt` for an accepted action; recorded once. | `ActionReceiptParams` / `ActionReceiptResult` |
 | `approval/resolve` | Gateway -> Body / OOB Control -> Gateway | Settles a `Held` action once (`{ action_id, h_act, state_epoch, approved, resolver, resolved_at_ms }`); returns `{ applied }`. Inbound calls to Gateway (`handle_approval_resolve` in `waist2` in `monoharness-gateway`) reject in-band chat bodies (`from_in_band_body`) and accept only attested out-of-band control bodies registered via `register_out_of_band_control_body`. | `ApprovalResolveParams` / `ApprovalResolveResult` |
 | `question/answer` | Bidirectional | Exchanges clarifying question answers. | `QuestionAnswerParams` / `QuestionAnswerResult` |
@@ -50,6 +50,12 @@ Schema definitions: `Waist2Call` and `Waist2Method`.
 ### Idempotency & `SIGKILL` Crash Recovery
 - Bodies cache `(method, headers.idempotency_key)` responses on disk (`MONOHARNESS_BODY_STATE_DIR`, demonstrated in the `cleanroom-body` example) so replaying `action/execute` returns the identical result and receipt without re-executing side effects.
 - After an abrupt crash (`SIGKILL`), Gateway restarts the body (`body/discover`) and issues `state/query` within the `5000 ms` TCK recovery bound (`B-MUST-03`), receiving `InFlight`, `Terminal { receipt }`, or `Unknown`. Gateway also records `Unknown` once on timeout/crash and rejects late conflicting receipts (`gateway_tests::crash_and_timeout_settle_once_as_unknown_while_sibling_runs_and_late_receipt_rejected`).
+
+### Stopping a turn (`action/cancel`)
+- When the user stops a turn, Core settles each unfinished action of that turn once, as `failed` with `canceled_by_core`, and Gateway sends `action/cancel` to the body that runs it. Actions of other turns and other souls are not touched. A request that still waits for approval is withdrawn.
+- Gateway does not wait for the body. A receipt that arrives after the stop is ignored, and a body that never answers only leaves a warning in the log.
+- A body has to read `action/cancel` while the action runs. A body that handles one request at a time sees it only when the action is over, so read stdin on its own thread and end the work from there. End child processes too.
+- `action/cancel` can also name an action that has already returned but left a background job the turn was waiting for. The body decides: end work that only moved to the background because it was slow, keep a job that was started in the background on purpose, and answer `cancelled: false` without a receipt for a job it keeps.
 
 ### Inline Media Strip (`<= 256 KiB`) & `blob/put` / `blob/get`
 - `MAX_INLINE_ATTACHMENT_BYTES` in `facts` in `monoharness-protocol` bounds inline payloads at `256 KiB` (`262_144` bytes).

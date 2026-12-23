@@ -44,6 +44,8 @@ function nextMsgId(prefix: "user" | "assistant"): string {
 }
 const abortControllersByPlace = new Map<string, AbortController>();
 const cancelledPlaces = new Set<string>();
+/** How long Stop waits for the server to end the turn on its own stream. */
+const STOP_GRACE_MS = 1000;
 /** Latest assistant snapshot per place, so a stream keeps patching its own
  * bubble even while the user is viewing another chat (#7). */
 const placeAssistantCache = new Map<string, UiMessage>();
@@ -197,16 +199,20 @@ async function consumeChatStream(
   // A parked turn (waiting on a card/job) keeps its stream open without locking the composer.
   const startsParked = getParkedStatus(get, place, assistantId);
   set((s) => streamingPatchFor(s, place, !startsParked));
+  let turnId: string | undefined;
+  // A history refresh may have replaced the bubble with the server's copy, which has its own id;
+  // the turn id still tells that it is the same message.
+  const isThisTurn = (m: UiMessage) => m.id === assistantId || (m.role === "assistant" && Boolean(turnId) && m.turn_id === turnId);
   const patchAssistant = (patch: Partial<UiMessage> | ((m: UiMessage) => Partial<UiMessage>)) =>
     set((s) => {
       const placeMsgs = messagesForPlace(s, place);
-      const existingIdx = placeMsgs.findIndex((m) => m.id === assistantId);
+      const existingIdx = placeMsgs.findIndex(isThisTurn);
       const base = existingIdx >= 0 ? placeMsgs[existingIdx] : placeAssistantCache.get(place);
       if (!base) return {};
       const updated: UiMessage = { ...base, ...(typeof patch === "function" ? patch(base) : patch) };
       placeAssistantCache.set(place, updated);
       const nextForPlace = existingIdx >= 0
-        ? placeMsgs.map((m) => (m.id === assistantId ? updated : m))
+        ? placeMsgs.map((m, i) => (i === existingIdx ? updated : m))
         : [...placeMsgs, updated];
       return {
         messagesByPlace: { ...s.messagesByPlace, [place]: nextForPlace },
@@ -214,10 +220,10 @@ async function consumeChatStream(
       };
     });
   const getAssistantMsg = (): UiMessage | undefined =>
-    messagesForPlace(get(), place).find((m) => m.id === assistantId) ?? placeAssistantCache.get(place);
+    messagesForPlace(get(), place).find(isThisTurn) ?? placeAssistantCache.get(place);
 
   const startMsg = getAssistantMsg();
-  let turnId = startMsg?.turn_id;
+  turnId = startMsg?.turn_id;
   if (turnId) openTurnStreams.add(turnId);
   let view: TurnView = (turnId && turnViews.get(turnId))
     || (startMsg?.events && startMsg.events.length > 0 ? foldTurn(startMsg.events) : undefined)
@@ -358,16 +364,10 @@ async function consumeChatStream(
       patchAssistant({ error: fallback, error_code: "empty_reply", error_detail: "No response was received from the provider or tool loop.", pending: false });
       notifyTurnError(get, place, fallback);
     } else if (cancelledByUser && msg) {
-      const lastTasks = msg.parts?.findLast((p) => p.kind === "tasks");
-      const hasAnyProgress = Boolean(msg.text.trim()) || Boolean(lastTasks?.kind === "tasks" && lastTasks.tasks.length)
-        || Boolean(msg.parts?.some((p) => (p.kind === "reasoning" && p.text.trim()) || p.kind === "tool" || p.kind === "job"));
       patchAssistant({
         pending: false,
         status: msg.status && !isTerminalStatus(msg.status) ? "interrupted" : msg.status,
         exit_reason: msg.exit_reason ?? "stopped",
-        ...(!hasAnyProgress && !receivedError && !msg.error
-          ? { error: DICTS[get().resolvedLocale].errorGeneric, error_code: "cancelled", error_detail: "Request was cancelled before a reply arrived." }
-          : {}),
       });
     }
     const finishedMs = Date.now();
@@ -452,7 +452,7 @@ async function consumeChatStream(
 async function streamAssistantTurn(
   place: string,
   assistantId: string,
-  body: { text: string; attachments?: string[]; model?: string; effort?: string },
+  body: { text: string; attachments?: string[]; model?: string; effort?: string; replaces_turn?: string },
   set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
   get: () => State,
 ) {
@@ -1474,15 +1474,24 @@ export const useStore = create<State>((set, get) => ({
   },
 
   cancelStream: async () => {
-    userCancelledStream = true;
     const place = get().activePlace;
     if (place) {
-      cancelledPlaces.add(place);
-      (abortControllersByPlace.get(place) ?? activeAbortController)?.abort();
+      // The server ends the turn on the open stream, with its partial text and steps. Only a
+      // stream that stays open past the grace time is cut here.
+      const controller = abortControllersByPlace.get(place);
+      const deadline = Date.now() + STOP_GRACE_MS;
+      const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+      await Promise.race([api.cancelChat(place).catch(() => undefined), pause(STOP_GRACE_MS)]);
+      while (controller && abortControllersByPlace.get(place) === controller && Date.now() < deadline) await pause(20);
+      if (controller && abortControllersByPlace.get(place) === controller) {
+        userCancelledStream = true;
+        cancelledPlaces.add(place);
+        controller.abort();
+      }
     } else {
+      userCancelledStream = true;
       activeAbortController?.abort();
     }
-    if (place) await api.cancelChat(place).catch(() => undefined);
     set((s) => {
       const nextProc = { ...s.processingPlaces };
       const nextStreaming = { ...s.streamingByPlace };
@@ -1511,6 +1520,7 @@ export const useStore = create<State>((set, get) => ({
     const msgs = messagesForPlace(get(), place);
     const lastUser = [...msgs].reverse().find((m) => m.role === "user");
     if (!lastUser) return;
+    const replacesTurn = msgs.slice(msgs.indexOf(lastUser)).find((m) => m.turn_id)?.turn_id;
     set((s) =>
       patchPlaceMessagesState(s, place, (placeMsgs) => {
         const idx = [...placeMsgs].reverse().findIndex((m) => m.role === "assistant");
@@ -1536,6 +1546,7 @@ export const useStore = create<State>((set, get) => ({
       ...(lastUser.attachments?.length ? { attachments: lastUser.attachments.map((a) => a.handle) } : {}),
       model: get().composerModel || undefined,
       effort: get().composerEffort || undefined,
+      ...(replacesTurn ? { replaces_turn: replacesTurn } : {}),
     }, set, get);
   },
 

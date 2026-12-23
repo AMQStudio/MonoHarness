@@ -495,15 +495,20 @@ pub(super) fn handle_cancel_action_input<S: Store>(
         timestamp_ms: now,
     };
     let logical_turn = super::logical::for_event(core, &stored)?;
-    let effects = handle_receipt_expectations(
+    let mut effects = vec![Effect::Cancel {
+        action_id: synth_receipt.action_id.clone(),
+    }];
+    effects.extend(handle_receipt_expectations(
         core,
         &stored,
         &synth_receipt,
         now,
         doors,
         logical_turn.is_none(),
-    )?;
-    if let Some(turn) = logical_turn {
+    )?);
+    if let Some(turn) = logical_turn
+        && !turn.read(core)?.terminal
+    {
         turn.record(
             core,
             &stored,

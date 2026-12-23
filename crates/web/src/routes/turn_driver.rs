@@ -123,6 +123,8 @@ pub(super) struct TurnDriver {
     final_spoken: bool,
     completed: bool,
     failure: Option<String>,
+    /// The turn was cancelled in Core: it ends as interrupted, whatever the model call said.
+    cancelled: bool,
     /// Media attachment keys (`path`/`handle`/`id`) already emitted this turn, so one
     /// file yields exactly one live card even if its receipt is observed twice.
     emitted_media_keys: std::collections::HashSet<String>,
@@ -314,7 +316,10 @@ impl TurnDriver {
         self.final_spoken = role == "final";
     }
 
+    /// Opens the step of an action. A held action has its step from the moment it is held, so
+    /// it is on the record whether it later runs, is denied or expires.
     fn tool_action(&mut self, ev: &Value, aid: &str, cap: &str) {
+        let held = event_kind(ev) == "receipt";
         self.action_caps_by_id
             .insert(aid.to_owned(), cap.to_owned());
         if cap == "chat.speak" {
@@ -348,17 +353,23 @@ impl TurnDriver {
         let body = PartBody::Tool {
             call_id: aid.to_owned(),
             name: cap.to_owned(),
-            state: ToolState::Running,
+            state: if held {
+                ToolState::AwaitingApproval
+            } else {
+                ToolState::Running
+            },
             args: self.safe_detail(args),
             result: None,
             is_error: false,
             plugin_id: ui.map(|u| u.plugin_id.clone()),
-            approval_id: None,
+            approval_id: (held || self.held_tool_ids.contains(aid)).then(|| aid.to_owned()),
             label_i18n: ui.and_then(|u| u.activity_label_i18n.clone()),
             completed_label_i18n: ui.and_then(|u| u.completed_label_i18n.clone()),
         };
         self.part(format!("tool:{aid}"), PartStatus::Running, body);
-        self.phase("tool_call", Some(cap));
+        if !held {
+            self.phase("tool_call", Some(cap));
+        }
     }
 
     // Project a bounded set of display fields. Never copy whole request bodies,
@@ -404,15 +415,24 @@ impl TurnDriver {
             .and_then(Value::as_str)
             .unwrap_or("ok")
             .to_ascii_lowercase();
+        if outcome == "held"
+            && let Some(cap) = detail_field(ev, "capability_id").and_then(Value::as_str)
+        {
+            // The receipt says that the action is held, not what it would run.
+            let payload = self.held_payload(aid).await;
+            let mut held = ev.clone();
+            held["payload"] = json!(payload);
+            self.tool_action(&held, aid, cap);
+            let request = payload
+                .and_then(|text| super::approvals::approval_request(&self.owner, cap, &text));
+            self.hold(aid, request);
+            self.pending_tool_ids.remove(aid);
+            return;
+        }
         let Some(cap) = self.action_caps_by_id.get(aid).cloned() else {
             return;
         };
         self.pending_tool_ids.remove(aid);
-        if outcome == "held" {
-            self.set_tool_state(aid, ToolState::AwaitingApproval, None);
-            self.hold(aid);
-            return;
-        }
         self.held_tool_ids.remove(aid);
         if cap == "chat.speak" {
             return;
@@ -512,7 +532,25 @@ impl TurnDriver {
             .await;
     }
 
-    fn hold(&mut self, aid: &str) {
+    /// The exact payload the owner is asked to allow. The approval is recorded right after the
+    /// receipt, so it may take a moment to appear.
+    async fn held_payload(&self, aid: &str) -> Option<String> {
+        for _ in 0..20 {
+            let pending = if self.soul_id == DEFAULT_SOUL_ID {
+                self.owner.approvals_pending().await
+            } else {
+                self.owner.approvals_pending_for_soul(&self.soul_id).await
+            };
+            let entry = pending.ok()?.into_iter().find(|e| e.action_id == aid);
+            if let Some(entry) = entry {
+                return Some(entry.canonical_payload_utf8);
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        None
+    }
+
+    fn hold(&mut self, aid: &str, request: Option<ApprovalRequest>) {
         if aid.is_empty() || !self.held_tool_ids.insert(aid.to_owned()) {
             return;
         }
@@ -522,6 +560,7 @@ impl TurnDriver {
             soul_id: self.soul_id.clone(),
             place: self.place.clone(),
             verdict: None,
+            request: request.map(Box::new),
         });
     }
 
@@ -542,7 +581,7 @@ impl TurnDriver {
                     );
                 }
             }
-            "turn.waiting_approval" => self.hold(aid),
+            "turn.waiting_approval" => self.hold(aid, None),
             "turn.waiting_background" => self.phase("waiting_background", None),
             "turn.waiting_question" => {
                 if let (Some(id), Some(prompt)) =
@@ -613,7 +652,8 @@ impl TurnDriver {
                     }),
                 );
             }
-            "turn.failed" | "turn.cancelled" => {
+            "turn.cancelled" => self.cancelled = true,
+            "turn.failed" => {
                 self.failure = Some(data["reason"].as_str().unwrap_or("turn_failed").to_owned())
             }
             _ => {}
@@ -689,6 +729,11 @@ impl TurnDriver {
         }
         if !self.current_draft.is_empty() {
             return false;
+        }
+        if self.cancelled {
+            self.drain_model_calls().await;
+            self.publish(TurnEvent::Cancelled);
+            return true;
         }
         // A structured provider error extracted from the failure event wins
         // over the generic turn.failed marker reason; classify the marker
@@ -1023,6 +1068,17 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    // Before the next turn of this place may start: keep what was shown, so a reload shows it.
+    if let Some(view) = drv.turns.ended_view(&drv.turn_id)
+        && let Err(e) = drv
+            .owner
+            .turn_view_record(&drv.soul_id, &drv.turn_id, &view)
+            .await
+    {
+        drv.owner
+            .runlog()
+            .warn("turn", &format!("turn view was not stored: {}", e.message));
+    }
 }
 
 pub(super) async fn spawn_queued_or_immediate_turn(
@@ -1095,6 +1151,7 @@ pub(super) async fn spawn_queued_or_immediate_turn(
         final_spoken: false,
         completed: false,
         failure: None,
+        cancelled: false,
         emitted_media_keys: std::collections::HashSet::new(),
         media_parts: 0,
         cap_ui_meta,

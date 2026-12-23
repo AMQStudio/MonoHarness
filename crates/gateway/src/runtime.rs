@@ -1255,10 +1255,17 @@ impl GatewayHandle {
             .len()
     }
 
-    /// Cancels in-flight `Reason` model calls for `soul_id` (`None` cancels all).
-    pub fn cancel_turn_for_soul(&self, soul_id: Option<&str>) -> usize {
+    /// Cancels in-flight `Reason` model calls for `soul_id` (`None` cancels all), limited to the
+    /// conversation at `place` when one is given.
+    pub fn cancel_turn_for_soul(&self, soul_id: Option<&str>, place: Option<&str>) -> usize {
         self.turns
-            .cancel_reasoning_for_soul(soul_id, &self.ingress, &self.diagnostics, self.clock.now())
+            .cancel_reasoning_for(
+                soul_id,
+                place,
+                &self.ingress,
+                &self.diagnostics,
+                self.clock.now(),
+            )
             .len()
     }
 
@@ -1945,6 +1952,24 @@ fn index_remove_soul(
     }
 }
 
+/// Drops the owners of actions that `events` settle: a settled action takes no receipt and no
+/// approval any more, so the index holds open actions only.
+fn forget_settled_owners(
+    owners: &mut std::collections::BTreeMap<ActionId, Vec<ActionOwner>>,
+    soul_id: &str,
+    events: &[EventRecord],
+) {
+    for event in events {
+        if let Some(monoharness_core::EventDetail::Receipt {
+            action_id, outcome, ..
+        }) = &event.detail
+            && *outcome != monoharness_protocol::ReceiptOutcome::Held
+        {
+            index_remove_soul(owners, action_id, soul_id);
+        }
+    }
+}
+
 struct IngressCloseGuard(IngressQueue);
 
 impl Drop for IngressCloseGuard {
@@ -2610,6 +2635,12 @@ impl<D: DoorController> DoorController for DoorsSlot<D> {
         match self {
             DoorsSlot::Global(d) => d.take_pending_denial_receipt(action_id),
             DoorsSlot::Extra(d) => d.take_pending_denial_receipt(action_id),
+        }
+    }
+    fn withdraw_approval(&mut self, action_id: &ActionId) {
+        match self {
+            DoorsSlot::Global(d) => d.withdraw_approval(action_id),
+            DoorsSlot::Extra(d) => d.withdraw_approval(action_id),
         }
     }
     fn pending_approvals(&self) -> Vec<(ActionId, String)> {
@@ -3442,6 +3473,11 @@ fn process_one<S2: Store, D: DoorController>(
     };
     if !new_events.is_empty() {
         ctx.doors.sync_item_audiences(&new_events);
+        forget_settled_owners(
+            &mut ctx.action_owners,
+            core.state().soul_actor_id.as_str(),
+            &new_events,
+        );
     }
     // Shared-user-memory promotion: structured belief/fact events about a
     // person are copied (with provenance) into the shared store when this
@@ -4716,6 +4752,11 @@ fn handle_control_command<S: Store, D: DoorController>(
                             if let Ok(effects) = step_res {
                                 dispatch_step_effects(core, ctx, wake_coord, effects, None, now);
                             }
+                            index_remove_soul(
+                                &mut ctx.action_owners,
+                                &params.action_id,
+                                crate::souls::DEFAULT_SOUL_ID,
+                            );
                         }
                         Ok(ok_res)
                     }
@@ -5303,6 +5344,10 @@ fn dispatch_step_effects<S: Store, D: DoorController>(
                 let origin_soul = core.state().soul_actor_id.as_str().to_owned();
                 ctx.router.spawn_dispatch_action(action, Some(origin_soul));
             }
+            Effect::Cancel { action_id } => {
+                ctx.doors.withdraw_approval(&action_id);
+                ctx.router.spawn_cancel_action(action_id);
+            }
         }
     }
 
@@ -5614,6 +5659,46 @@ mod tests {
         );
         index_remove_soul(&mut owners, &aid2, "bot-a");
         assert_eq!(lookup_receipt_soul(&owners, &aid2), None);
+    }
+
+    #[test]
+    fn owner_index_keeps_open_actions_only() {
+        let receipt = |id: &str, outcome| {
+            EventRecord::new_root(
+                monoharness_core::EventKind::Receipt,
+                Time::from_millis(1),
+                ActorId::new("body"),
+                PlaceId::new("room"),
+                Audience::new([ActorId::new("owner")]),
+                monoharness_protocol::OriginActor::new(ActorId::new("owner")),
+                monoharness_protocol::Taint::Trusted,
+                monoharness_core::NumericFeatures::default(),
+                monoharness_protocol::OpaquePayload::default(),
+                Vec::new(),
+                Some(monoharness_core::EventDetail::Receipt {
+                    action_id: ActionId::new(id),
+                    capability_id: monoharness_protocol::CapabilityId::new("tool.work"),
+                    outcome,
+                    reason_code: None,
+                    detail: None,
+                    termination_reason: None,
+                    progress: None,
+                    delivered_units: None,
+                    h_act: None,
+                }),
+            )
+        };
+        let mut owners = std::collections::BTreeMap::new();
+        for id in ["done", "held", "running"] {
+            index_insert(&mut owners, ActionId::new(id), "soul", None);
+        }
+        let events = [
+            receipt("done", monoharness_protocol::ReceiptOutcome::Done),
+            receipt("held", monoharness_protocol::ReceiptOutcome::Held),
+        ];
+        forget_settled_owners(&mut owners, "soul", &events);
+        let open: Vec<&str> = owners.keys().map(ActionId::as_str).collect();
+        assert_eq!(open, ["held", "running"]);
     }
 
     fn promise_record(

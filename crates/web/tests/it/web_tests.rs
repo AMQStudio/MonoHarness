@@ -19,7 +19,7 @@ use common::{
     Env, boot_from_toml, boot_on_dir, call_with_headers as call, finish_boot, json_req,
     keyed_config, ollama_config,
     register_fake_workspace_body as common_register_fake_workspace_body,
-    serve_fake as common_serve_fake, terminal_status,
+    serve_fake as common_serve_fake, sse_envelopes, terminal_status,
 };
 
 const CHAT_REPLY: &str = r#"{"model":"m","choices":[{"message":{"content":"{\"acts\":[{\"act\":\"act\",\"capability_id\":\"chat.speak\",\"places\":[\"cli:terminal\"],\"people\":[],\"motivation\":4,\"confidence_0_20\":10,\"used_ids\":[],\"payload\":\"hello from web\"}]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}"#;
@@ -2215,6 +2215,25 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
         .and_then(Value::as_str)
         .expect("pending approval must appear for system.schedule_manage")
         .to_owned();
+    // The request states what will run, read from the held action, and so does the turn.
+    let shown = &av["approvals"][0];
+    assert_eq!(shown["displayable"], true);
+    assert_eq!(shown["arguments"]["prompt"], "Check status");
+    assert!(shown["label"].as_str().is_some_and(|l| !l.is_empty()));
+    let latest_part = |body: &str, id: &str| {
+        sse_envelopes(body)
+            .into_iter()
+            .rev()
+            .map(|e| e["ev"]["part"].clone())
+            .find(|p| p["id"] == id)
+            .unwrap_or_default()
+    };
+    let (step_id, request_id) = (format!("tool:{aid}"), format!("approval:{aid}"));
+    assert_eq!(latest_part(&body, &step_id)["state"], "awaiting_approval");
+    assert_eq!(
+        latest_part(&live.body(), &request_id)["request"]["arguments"],
+        shown["arguments"]
+    );
 
     // The signed decision resumes the same stream and can also be replayed.
     let (res_st, _, res_body) = call(
@@ -2251,6 +2270,46 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
         sse_body.contains("Schedule created after approval."),
         "expected post-approval follow-up reply: {sse_body}"
     );
+    assert_eq!(latest_part(&sse_body, &step_id)["state"], "completed");
+    // A reload shows the same turn as one message, before and after it is stored.
+    for _ in 0..2 {
+        let (_, _, history) = call(
+            &env.app,
+            json_req(
+                "GET",
+                "/api/sessions/web:soul/messages",
+                &json!({}),
+                &env,
+                false,
+            ),
+        )
+        .await;
+        let history: Value = serde_json::from_str(&history).expect("history json");
+        let answers: Vec<&Value> = history["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .filter(|m| m["role"] == "assistant")
+            .collect();
+        assert_eq!(answers.len(), 1, "{history}");
+        let parts = |events: &[Value]| {
+            let mut ids: Vec<String> = Vec::new();
+            for part in events.iter().map(|e| &e["ev"]["part"]) {
+                if let Some(id) = part["id"]
+                    .as_str()
+                    .filter(|id| !ids.iter().any(|x| x == id))
+                {
+                    ids.push(id.to_owned());
+                }
+            }
+            ids
+        };
+        assert_eq!(
+            parts(answers[0]["events"].as_array().expect("events")),
+            parts(&sse_envelopes(&sse_body))
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
     assert_eq!(
         sse_body.matches("\"status\":\"completed\"").count(),
         1,
@@ -2547,6 +2606,9 @@ async fn turn_failure_trace_persists_across_reload_and_regenerate_recovers() {
             "simulated idle timeout",
         ),
         monoharness_reason::ScriptedReply::text(speak_json),
+        monoharness_reason::ScriptedReply::text(
+            speak_json.replace("recovered reply", "second attempt"),
+        ),
     ]);
 
     let dir = tempfile::Builder::new()
@@ -2626,6 +2688,39 @@ async fn turn_failure_trace_persists_across_reload_and_regenerate_recovers() {
     assert!(
         retry_body.contains("recovered reply") || retry_body.contains(r#""ok":true"#),
         "retry should recover cleanly: {retry_body}"
+    );
+    // 3. The new reply took the place of the failed one: one question, one answer.
+    let history = async || {
+        let path = format!("/api/sessions/{place}/messages");
+        let (_, _, body) = call(&env.app, json_req("GET", &path, &json!({}), &env, false)).await;
+        let history: Value = serde_json::from_str(&body).expect("history json");
+        history["messages"].as_array().expect("messages").clone()
+    };
+    let texts = |messages: &[Value]| -> Vec<String> {
+        messages
+            .iter()
+            .filter_map(|m| m["text"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let shown = history().await;
+    assert_eq!(texts(&shown), ["build a 3d game", "recovered reply"]);
+
+    // 4. The web client asks again through the chat route and names the turn it replaces.
+    let (status, _, body) = call(
+        &env.app,
+        json_req(
+            "POST",
+            &format!("/api/sessions/{place}/chat"),
+            &json!({ "text": "build a 3d game", "replaces_turn": shown[1]["turn_id"] }),
+            &env,
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        texts(&history().await),
+        ["build a 3d game", "second attempt"]
     );
 
     drop(env.rt);

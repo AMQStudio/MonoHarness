@@ -3,6 +3,7 @@ import { ArrowRight, Check, X } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
 import type { Approval } from "../api/types";
 import { DICTS, type Dictionary } from "../i18n";
+import { ApprovalSubject } from "./ApprovalSubject";
 import { useStore } from "../store";
 import { Button } from "./ui/button";
 import { cn } from "../lib/utils";
@@ -149,6 +150,7 @@ export function ApprovalsDrawer() {
                 </div>
                 <p className="text-[15px] font-medium leading-relaxed text-fg">{headline}</p>
                 {a.summary && a.summary !== headline ? <p className="mt-0.5 text-sm text-fg2">{a.summary}</p> : null}
+                <div className="mt-2"><ApprovalSubject approval={a} /></div>
                 <details className="mt-2">
                   <summary className="cursor-pointer text-xs font-medium text-mutedfg transition-colors hover:text-fg">{t.technicalDetails}</summary>
                   <div className="mt-2 space-y-2 rounded-lg border border-border bg-surface p-2.5">
@@ -174,7 +176,7 @@ export function ApprovalsDrawer() {
                 </details>
                 {a.status === "pending" ? (
                   <div className="mt-3 flex gap-2">
-                    <Button size="sm" onClick={() => void resolveApproval(a.id, "approved")}>
+                    <Button size="sm" disabled={!a.request} onClick={() => void resolveApproval(a.id, "approved")}>
                       <Check className="size-3.5" /> {t.approve}
                     </Button>
                     <Button size="sm" variant="destructive" onClick={() => void resolveApproval(a.id, "denied")}>

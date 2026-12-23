@@ -135,12 +135,15 @@ data: {"v":2,"turn_id":"<turn_id:string>","seq":1,"ts":"<ts:number>","ev":{"type
 event: turn.activity
 data: {"v":2,"turn_id":"<turn_id:string>","seq":1,"ts":"<ts:number>","ev":{"type":"turn.activity","activity":{"kind":"model","label_key":"activity.thinking","since_ms":"<since_ms:number>","last_event_ms":"<last_event_ms:number>"}}}
 
+event: part.delta
+data: {"v":2,"turn_id":"<turn_id:string>","seq":1,"ts":"<ts:number>","ev":{"type":"part.delta","part_id":"speech:draft","field":"text","delta":"Hello! How c"}}
+
+event: part.delta
+data: {"v":2,"turn_id":"<turn_id:string>","seq":1,"ts":"<ts:number>","ev":{"type":"part.delta","part_id":"speech:draft","field":"text","delta":"an I help today?"}}
+
 event: part.upsert
 data: {"v":2,"turn_id":"<turn_id:string>","seq":2,"ts":"<ts:number>","ev":{"type":"part.upsert","part":{"id":"turn.metrics","seq":0,"step":1,"status":"running","t0":"<t0:number>","kind":"metrics","metrics":{"input_tokens":32,"cached_input_tokens":16,"output_tokens":70,"reasoning_tokens":null,"usage_unknown_calls":0,"model_calls":1,"retries":0,"tool_calls_ok":0,"tool_calls_failed":0,"wall_ms":"<wall_ms:number>","model_ms":"<model_ms:number>","waiting_user_ms":"<waiting_user_ms:number>","waiting_background_ms":"<waiting_background_ms:number>","cost_usd":null,"cost_source":null,"model_alias":"alpha","provider_route":"scripted","upstream_model":"alpha","effort":null}}}}
 id: 2
-
-event: part.delta
-data: {"v":2,"turn_id":"<turn_id:string>","seq":2,"ts":"<ts:number>","ev":{"type":"part.delta","part_id":"speech:draft","field":"text","delta":"Hello! How can I help today?"}}
 
 event: part.upsert
 data: {"v":2,"turn_id":"<turn_id:string>","seq":3,"ts":"<ts:number>","ev":{"type":"part.upsert","part":{"id":"speech:act-1","seq":0,"step":1,"status":"done","t0":"<t0:number>","t1":"<t1:number>","kind":"speech","role":"final","text":"Hello! How can I help today?"}}}
@@ -177,7 +180,83 @@ id: 5
       "kind": "action",
       "place": "web:soul",
       "timestamp_ms": "<timestamp_ms:number>",
-      "turn_id": "<turn_id:string>"
+      "turn_id": "<turn_id:string>",
+      "events": [
+        {
+          "v": 2,
+          "turn_id": "<turn_id:string>",
+          "seq": 2,
+          "ts": "<ts:number>",
+          "ev": {
+            "type": "part.upsert",
+            "part": {
+              "id": "turn.metrics",
+              "seq": 0,
+              "step": 1,
+              "status": "done",
+              "t0": "<t0:number>",
+              "t1": "<t1:number>",
+              "kind": "metrics",
+              "metrics": {
+                "input_tokens": 32,
+                "cached_input_tokens": 16,
+                "output_tokens": 70,
+                "reasoning_tokens": null,
+                "usage_unknown_calls": 0,
+                "model_calls": 1,
+                "retries": 0,
+                "tool_calls_ok": 0,
+                "tool_calls_failed": 0,
+                "wall_ms": "<wall_ms:number>",
+                "model_ms": "<model_ms:number>",
+                "waiting_user_ms": "<waiting_user_ms:number>",
+                "waiting_background_ms": "<waiting_background_ms:number>",
+                "cost_usd": null,
+                "cost_source": null,
+                "model_alias": "alpha",
+                "provider_route": "scripted",
+                "upstream_model": "alpha",
+                "effort": null
+              }
+            }
+          }
+        },
+        {
+          "v": 2,
+          "turn_id": "<turn_id:string>",
+          "seq": 3,
+          "ts": "<ts:number>",
+          "ev": {
+            "type": "part.upsert",
+            "part": {
+              "id": "speech:act-1",
+              "seq": 0,
+              "step": 1,
+              "status": "done",
+              "t0": "<t0:number>",
+              "t1": "<t1:number>",
+              "kind": "speech",
+              "role": "final",
+              "text": "Hello! How can I help today?"
+            }
+          }
+        },
+        {
+          "v": 2,
+          "turn_id": "<turn_id:string>",
+          "seq": 5,
+          "ts": "<ts:number>",
+          "ev": {
+            "type": "turn.status",
+            "status": "completed"
+          }
+        }
+      ],
+      "meta": {
+        "started_at": "<started_at:string>",
+        "finished_at": "<finished_at:string>",
+        "duration_ms": "<duration_ms:number>"
+      }
     }
   ]
 }

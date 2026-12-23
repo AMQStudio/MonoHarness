@@ -278,6 +278,8 @@ fn drive_turn(
                             next.extend(core.step(Input::Receipt(rcpt), clock.now(), doors)?);
                         }
                     }
+                    // Actions settle in the step that dispatches them.
+                    Effect::Cancel { .. } => {}
                 }
             }
             queue = next;

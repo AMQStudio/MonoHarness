@@ -149,13 +149,18 @@ impl GatewayOwner {
         self.submit_turn_percept(None, percept).await
     }
 
-    /// `turn.cancel` with additive `soul_id`: cancels only that soul's in-flight reasoning.
-    pub fn turn_cancel_soul(&self, soul_id: Option<&str>) -> Result<Value, AdminError> {
+    /// `turn.cancel` with additive `soul_id`: cancels only that soul's in-flight reasoning, and
+    /// only in the conversation at `place` when one is given.
+    pub fn turn_cancel_soul(
+        &self,
+        soul_id: Option<&str>,
+        place: Option<&str>,
+    ) -> Result<Value, AdminError> {
         self.require_soul_known(soul_id)?;
         if soul_id.is_none() {
             return Ok(self.turn_cancel());
         }
-        let n = self.handle.cancel_turn_for_soul(soul_id);
+        let n = self.handle.cancel_turn_for_soul(soul_id, place);
         if n > 0 {
             self.runlog.info("turn", "turn cancelled by owner");
         }
@@ -180,6 +185,29 @@ impl GatewayOwner {
             .await
             .map_err(|e| AdminError::server(e.to_string()))?;
         Ok(json!({ "ok": true, "effects_spawned": outcome.effects_spawned }))
+    }
+
+    /// Stores what the client was shown of the ended turn `turn_id` in the soul's event log.
+    pub async fn turn_view_record(
+        &self,
+        soul_id: &str,
+        turn_id: &str,
+        view: &Value,
+    ) -> Result<(), AdminError> {
+        self.require_soul_known(Some(soul_id))?;
+        self.handle
+            .submit_and_wait_to_soul(
+                soul_id,
+                Input::RecordTurnView {
+                    correlation_id: monoharness_protocol::CorrelationId::new(turn_id),
+                    view: monoharness_protocol::OpaquePayload::from_bytes(
+                        view.to_string().as_bytes(),
+                    ),
+                },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| AdminError::server(e.to_string()))
     }
 
     /// `turn.cancel`: `{"cancelled": true|false}`.

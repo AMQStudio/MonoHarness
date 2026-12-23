@@ -277,6 +277,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
           places: ["web:sushi:1"],
           action: "workspace.write",
           human_prompt: "May Sushi write menu.md?",
+          request: { kind: "write", label: "Write File", subject: "menu.md", arguments: { path: "menu.md" } },
           status: "pending",
         },
       ],

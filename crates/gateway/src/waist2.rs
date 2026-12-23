@@ -130,6 +130,8 @@ pub enum SettlementOutcome {
 #[derive(Debug, Clone, Default)]
 pub struct ActionSettlementTracker {
     pending: Arc<Mutex<BTreeMap<ActionId, PendingActionEntry>>>,
+    /// Actions whose dispatch task has not reached a body yet; `true` once withdrawn.
+    queued: Arc<Mutex<BTreeMap<ActionId, bool>>>,
 }
 
 impl ActionSettlementTracker {
@@ -139,14 +141,53 @@ impl ActionSettlementTracker {
         Self::default()
     }
 
-    /// Registers an outbound action as in-flight and returns a [`Notify`] signalled upon settlement.
+    /// Announces an action before its dispatch task runs, so [`Self::withdraw`] can stop it.
+    fn queue(&self, action_id: &ActionId) {
+        self.queued
+            .lock_unpoisoned("queued actions lock")
+            .insert(action_id.clone(), false);
+    }
+
+    fn unqueue(&self, action_id: &ActionId) {
+        self.queued
+            .lock_unpoisoned("queued actions lock")
+            .remove(action_id);
+    }
+
+    /// Gives up on an action that Core settled itself: one still queued is never sent, and a
+    /// receipt that arrives later finds nothing to settle. Returns the body running it, if any.
+    fn withdraw(&self, action_id: &ActionId) -> Option<BodyId> {
+        // Same order as `register_pending`, so an action cannot slip from queued to in-flight
+        // unseen.
+        let mut queued = self.queued.lock_unpoisoned("queued actions lock");
+        if let Some(withdrawn) = queued.get_mut(action_id) {
+            *withdrawn = true;
+        }
+        let mut entry = self
+            .pending
+            .lock_unpoisoned("settlement lock")
+            .remove(action_id)?;
+        drop(queued);
+        if let Some(guard) = entry.cue_guard.take() {
+            guard.finish();
+        }
+        entry.settled_notify.notify_waiters();
+        Some(entry.body_id)
+    }
+
+    /// Registers an outbound action as in-flight and returns a [`Notify`] signalled upon
+    /// settlement, or `None` when the action was withdrawn before it got here.
     pub fn register_pending(
         &self,
         action: &Action,
         body_id: BodyId,
         soul_id: Option<String>,
         cue_guard: Option<WaitCueGuard>,
-    ) -> Arc<Notify> {
+    ) -> Option<Arc<Notify>> {
+        let mut queued = self.queued.lock_unpoisoned("queued actions lock");
+        if queued.remove(&action.action_id) == Some(true) {
+            return None;
+        }
         let notify = Arc::new(Notify::new());
         self.pending.lock_unpoisoned("settlement lock").insert(
             action.action_id.clone(),
@@ -159,7 +200,7 @@ impl ActionSettlementTracker {
                 settled_notify: Arc::clone(&notify),
             },
         );
-        notify
+        Some(notify)
     }
 
     /// Attempts to settle `action_id` with `receipt`. Only the first settlement succeeds;
@@ -1166,10 +1207,64 @@ impl BodyRouter {
     /// settling in Core AT MOST ONCE under `action_timeout_ms`.
     pub fn spawn_dispatch_action(&self, action: Action, soul_id: Option<String>) {
         let router = self.clone();
+        let action_id = action.action_id.clone();
+        self.settlement.queue(&action_id);
         tokio::spawn(async move {
             router
                 .dispatch_action_for_soul(action, soul_id.as_deref())
                 .await;
+            router.settlement.unqueue(&action_id);
+        });
+    }
+
+    /// Stops an action that Core cancelled: its late receipts are ignored from now on and the
+    /// body that ran it gets `action/cancel`. Returns at once; a body that does not answer only
+    /// costs a log line.
+    pub fn spawn_cancel_action(&self, action_id: ActionId) {
+        let running_on = self.settlement.withdraw(&action_id);
+        let conn = {
+            let st = self.inner.lock_unpoisoned("router lock");
+            running_on
+                .as_ref()
+                .or_else(|| {
+                    // Settled, but it left a background job on this body.
+                    st.background_origins
+                        .iter()
+                        .rev()
+                        .find(|(_, id, _)| id == &action_id)
+                        .map(|(body_id, _, _)| body_id)
+                })
+                .and_then(|body_id| st.bodies.get(body_id))
+                .cloned()
+        };
+        let Some(conn) = conn else {
+            return;
+        };
+        let router = self.clone();
+        tokio::spawn(async move {
+            let result: Result<ActionCancelResult, _> = conn
+                .call(
+                    Waist2Method::ActionCancel,
+                    ActionCancelParams {
+                        headers: Waist2Headers::new(format!("cancel-{action_id}")),
+                        action_id: action_id.clone(),
+                        reason: Some("cancelled".to_owned()),
+                    },
+                    router.hook_timeout_ms,
+                    router.clock.as_ref(),
+                )
+                .await;
+            if let Err(err) = result {
+                router.diagnostics.log(
+                    router.clock.now(),
+                    LogLevel::Warn,
+                    "gateway.action",
+                    &format!(
+                        "body '{}' did not confirm the cancel of action '{action_id}': {err}",
+                        conn.body_id()
+                    ),
+                );
+            }
         });
     }
 
@@ -1604,12 +1699,14 @@ impl BodyRouter {
             self.working_cue_ms,
             self.progress_note_ms,
         );
-        let settled_notify = self.settlement.register_pending(
+        let Some(settled_notify) = self.settlement.register_pending(
             &action,
             body_id.clone(),
             soul_id.map(str::to_owned),
             Some(cue_guard),
-        );
+        ) else {
+            return;
+        };
 
         let params = ActionExecuteParams {
             headers: Waist2Headers::new(format!("exec-{}", action.action_id)),
@@ -1887,36 +1984,6 @@ impl BodyRouter {
             )
             .await?;
         Ok(res.accepted)
-    }
-
-    /// Sends `action/cancel` to the body owning `places.first()` when Core cancels an action.
-    pub async fn cancel_action_on_body(
-        &self,
-        action_id: ActionId,
-        place: Option<&PlaceId>,
-        reason: Option<String>,
-    ) -> Result<ActionCancelResult, BodyRpcError> {
-        let target_conn = {
-            let st = self.inner.lock_unpoisoned("router lock");
-            place
-                .and_then(|p| st.place_to_body.get(p))
-                .and_then(|bid| st.bodies.get(bid))
-                .cloned()
-        };
-        let Some(conn) = target_conn else {
-            return Err(BodyRpcError::Disconnected);
-        };
-        conn.call(
-            Waist2Method::ActionCancel,
-            ActionCancelParams {
-                headers: Waist2Headers::new(format!("cancel-{action_id}")),
-                action_id,
-                reason,
-            },
-            self.hook_timeout_ms,
-            self.clock.as_ref(),
-        )
-        .await
     }
 
     /// Queries crash-recovery state (`state/query`) on a connected body (`<= 5000 ms`).

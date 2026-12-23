@@ -305,6 +305,12 @@ impl Valve {
         res
     }
 
+    /// Drops the pending approval of an action that was cancelled. Replay reaches the same state
+    /// from the action's terminal receipt.
+    pub fn withdraw_approval(&mut self, action_id: &ActionId) {
+        self.snapshot.pending_approvals.remove(action_id);
+    }
+
     /// Reconstructs `ApprovalManager`, `DigestQueue`, and `item_audiences` state deterministically from append-only events.
     pub fn replay_from_events(&mut self, events: &[EventRecord]) -> u64 {
         let mut projected = std::collections::BTreeMap::new();

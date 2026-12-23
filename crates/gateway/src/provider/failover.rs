@@ -134,7 +134,8 @@ fn invoke_once_with_preview(
             } else {
                 preview_place
             };
-            let mut extractor = crate::preview::DraftExtractor::new(draft_place);
+            let mut extractor =
+                crate::preview::DraftExtractor::new(draft_place, !req.native_tools.is_empty());
             let call = Arc::clone(call_for_worker);
             let activity_text = stream_activity.cloned();
             let mut sink = |delta: &str| {

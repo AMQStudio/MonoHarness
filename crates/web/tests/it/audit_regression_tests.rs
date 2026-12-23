@@ -13,12 +13,15 @@ use axum::http::StatusCode;
 use monoharness_core::MemStore;
 use monoharness_gateway::{GatewayConfig, SystemClock, parse_config_str};
 use monoharness_protocol::ActorId;
-use monoharness_reason::{ProviderFailureClass, ScriptedModelProvider, ScriptedReply};
+use monoharness_reason::{
+    ModelProvider, ProviderFailureClass, ScriptedModelProvider, ScriptedReply,
+};
 use serde_json::{Value, json};
 
 use common::{
     Env, LiveSse, boot_from_toml, boot_on_dir_with, call_with_headers, json_req,
-    ollama_config as base_ollama_config, serve_fake as common_serve_fake, terminal_status,
+    ollama_config as base_ollama_config, serve_fake as common_serve_fake, sse_envelopes,
+    terminal_status,
 };
 
 const CHAT_REPLY: &str = r#"{"model":"m","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
@@ -36,7 +39,7 @@ async fn boot() -> Env {
     boot_from_toml(ollama_config(&base), "web-audit-", None).await
 }
 
-async fn boot_scripted(provider: Arc<ScriptedModelProvider>) -> Env {
+async fn boot_scripted(provider: Arc<dyn ModelProvider>) -> Env {
     boot_from_toml(
         ollama_config("http://127.0.0.1:9"),
         "web-audit-scripted-",
@@ -451,6 +454,160 @@ async fn web_chat_speak_with_pending_plan_update_is_not_empty_reply() {
     let final_speeches = body.matches("\"role\":\"final\"").count();
     assert_eq!(final_speeches, 1, "exactly one final speech: {body}");
     drop(env.rt);
+}
+
+/// Streams one reasoning chunk before every scripted reply.
+#[derive(Debug)]
+struct ReasoningProvider(ScriptedModelProvider);
+
+impl ModelProvider for ReasoningProvider {
+    fn provider_name(&self) -> &str {
+        self.0.provider_name()
+    }
+
+    fn invoke(
+        &self,
+        request: &monoharness_reason::ModelRequest,
+    ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure> {
+        self.0.invoke(request)
+    }
+
+    fn invoke_streaming_with_activity(
+        &self,
+        request: &monoharness_reason::ModelRequest,
+        on_text: &mut dyn FnMut(&str),
+        on_reasoning: &mut dyn FnMut(&str),
+        _on_activity: &mut dyn FnMut(),
+    ) -> Result<monoharness_reason::ModelCallSuccess, monoharness_reason::ModelCallFailure> {
+        on_reasoning("weighing the options");
+        self.0.invoke_streaming(request, on_text)
+    }
+}
+
+/// The one assistant message `GET …/messages` returns for `place`.
+async fn reloaded_answer(app: &axum::Router, env: &Env, place: &str) -> Value {
+    let path = format!("/api/sessions/{place}/messages");
+    let (status, body) = call(app, json_req("GET", &path, &json!({}), env, false)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let history: Value = serde_json::from_str(&body).expect("history json");
+    let answers: Vec<&Value> = history["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter(|m| m["role"] == "assistant")
+        .collect();
+    assert_eq!(answers.len(), 1, "{place}: {history}");
+    answers[0].clone()
+}
+
+/// Last version of each part in first-seen order, and the last status.
+fn parts_and_status(envelopes: &[Value]) -> (Vec<Value>, Value) {
+    let mut parts: Vec<Value> = Vec::new();
+    let mut status = Value::Null;
+    for ev in envelopes.iter().map(|e| &e["ev"]) {
+        if ev["type"] == "turn.status" {
+            status = ev.clone();
+        } else if ev["type"] == "part.upsert" {
+            match parts.iter_mut().find(|p| p["id"] == ev["part"]["id"]) {
+                Some(part) => *part = ev["part"].clone(),
+                None => parts.push(ev["part"].clone()),
+            }
+        }
+    }
+    (parts, status)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_ended_turn_reloads_as_it_was_shown_also_after_a_restart() {
+    let speak = |place: &str, text: &str| {
+        ScriptedReply::text(
+            json!({"acts": [{"act": "act", "capability_id": "chat.speak", "places": [place], "people": [],
+                "motivation": 4, "confidence_0_20": 18, "used_ids": [], "payload": text}]})
+            .to_string(),
+        )
+    };
+    for (place, reply, ends) in [
+        (
+            "web:soul:done",
+            speak("web:soul:done", "All good."),
+            "completed",
+        ),
+        (
+            "web:soul:limit",
+            ScriptedReply::failure(ProviderFailureClass::RateLimit, "HTTP 429: quota exceeded"),
+            "failed",
+        ),
+        (
+            "web:soul:stop",
+            speak("web:soul:stop", &"word ".repeat(400)),
+            "interrupted",
+        ),
+    ] {
+        let scripted = ScriptedModelProvider::from_replies([reply]).with_stream_pacing(16, 25);
+        let env = boot_scripted(Arc::new(ReasoningProvider(scripted))).await;
+        let path = format!("/api/sessions/{place}/chat");
+        let ask = json_req("POST", &path, &json!({ "text": "hello" }), &env, true);
+        let live = LiveSse::open(&env.app, ask).await;
+        if ends == "interrupted" {
+            live.wait_for("streamed text", |b| b.contains("speech:draft"))
+                .await;
+            let path = format!("/api/sessions/{place}/cancel");
+            call(&env.app, json_req("POST", &path, &json!({}), &env, true)).await;
+        }
+        let body = live
+            .wait_for("the end of the turn", |b| {
+                terminal_status(b).is_some_and(|s| s == ends)
+            })
+            .await;
+        let shown = parts_and_status(&sse_envelopes(&body));
+        assert!(shown.0.iter().any(|p| p["text"] == "weighing the options"));
+        assert_eq!(shown.1.get("error").is_some(), ends == "failed", "{body}");
+
+        // At once, from the turn that just ended.
+        let now = reloaded_answer(&env.app, &env, place).await;
+        assert_eq!(
+            parts_and_status(now["events"].as_array().expect("events")),
+            shown
+        );
+
+        // From the event log alone: this web state never saw the turn.
+        let restarted = monoharness_web::AppState::new(
+            Arc::clone(&env.state.owner),
+            Arc::clone(&env.state.auth),
+            env.dir.path().to_path_buf(),
+            None,
+        );
+        let app = monoharness_web::build_app(restarted);
+        let mut stored = Value::Null;
+        for _ in 0..100 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let path = format!("/api/sessions/{place}/messages");
+            let (_, body) = call(&app, json_req("GET", &path, &json!({}), &env, false)).await;
+            if body.contains("\"events\"") {
+                stored = reloaded_answer(&app, &env, place).await;
+                break;
+            }
+        }
+        assert_eq!(
+            parts_and_status(stored["events"].as_array().expect("stored events")),
+            shown
+        );
+        for field in ["text", "meta", "events"] {
+            assert_eq!(now[field], stored[field], "{place}: {field}");
+        }
+        assert_eq!(
+            stored["meta"]["error"]["upstream_status"],
+            if ends == "failed" {
+                json!(429)
+            } else {
+                Value::Null
+            }
+        );
+        if ends == "interrupted" {
+            assert!(stored["text"].as_str().expect("text").starts_with("word"));
+        }
+        env.rt.shutdown().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
