@@ -1139,18 +1139,6 @@ impl ActiveTurnRegistry {
         )
     }
 
-    /// Registers a new running turn for `(soul_id, place)`, returning its
-    /// unique `turn_id` and a pre-subscribed live receiver.
-    pub fn start_turn(
-        &self,
-        soul_id: String,
-        place: String,
-        started_at_ms: u64,
-        auto_title: Option<String>,
-    ) -> (String, broadcast::Receiver<TurnEnvelope>) {
-        self.start_turn_with_prompt(soul_id, place, started_at_ms, auto_title, String::new())
-    }
-
     /// Registers a new running turn including the triggering `user_text`.
     pub fn start_turn_with_prompt(
         &self,
@@ -1414,12 +1402,6 @@ impl ActiveTurnRegistry {
                 .then_with(|| a["turn_id"].as_str().cmp(&b["turn_id"].as_str()))
         });
         out
-    }
-
-    /// Returns whether `(soul_id, place)` currently has a non-terminal turn.
-    #[must_use]
-    pub fn is_running(&self, soul_id: &str, place: &str) -> bool {
-        self.active_turn_id_for_place(soul_id, place).is_some()
     }
 
     /// Durable envelope stream and start time of an active or tombstoned turn.

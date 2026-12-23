@@ -36,7 +36,6 @@ fn owner_rbac_config() -> RbacConfig {
             approval: Some(ApprovalMode::Yolo),
             label: Some("Owner".to_owned()),
             context: None,
-            settings: BTreeMap::new(),
         },
     );
     roles.insert(
@@ -49,7 +48,6 @@ fn owner_rbac_config() -> RbacConfig {
             approval: Some(ApprovalMode::Yolo),
             label: Some("Admin".to_owned()),
             context: None,
-            settings: BTreeMap::new(),
         },
     );
     roles.insert(
@@ -62,7 +60,6 @@ fn owner_rbac_config() -> RbacConfig {
             approval: Some(ApprovalMode::Strict),
             label: Some("Guest".to_owned()),
             context: None,
-            settings: BTreeMap::new(),
         },
     );
     let mut actor_roles = BTreeMap::new();

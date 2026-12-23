@@ -593,7 +593,15 @@ fn registry_provider_resolves_key_and_endpoint_from_secrets_and_the_registry() {
     .expect("secrets");
     let provider = build_provider_from_config(&cfg, &secrets).expect("provider");
     let routes = build_model_routes(&cfg, &secrets, None).expect("routes");
-    assert_eq!(routes.main_route_names(), vec!["alpha".to_owned()]);
+    let exec_check = GatewayModelExecutor::with_routes(
+        routes,
+        &cfg,
+        DailyBudgetTracker::new(Time::from_millis(1), 1_000),
+        DiagnosticSink::new(&secrets),
+        CueRecorder::new(),
+        Arc::new(SystemClock::new()),
+    );
+    assert_eq!(exec_check.live_model().route_for(ModelPurpose::Reason).1, "alpha");
     let req = monoharness_reason::ModelRequest::text(
         monoharness_protocol::EventId::new(1),
         ModelPurpose::Reason,
@@ -643,9 +651,15 @@ fn purpose_alias_routes_classify_to_its_alias_and_reason_to_the_main_alias() {
     );
     let store = MemStore::new();
     let plan = ContextPlan::default();
-    let classify = exec.prepare_request(ModelPurpose::Classify, &plan, &store);
-    let reason = exec.prepare_request(ModelPurpose::Reason, &plan, &store);
-    let consolidate = exec.prepare_request(ModelPurpose::Consolidate, &plan, &store);
+    let classify = exec
+        .prepare_request_for_soul("soul", ModelPurpose::Classify, &plan, &store)
+        .expect("classify req");
+    let reason = exec
+        .prepare_request_for_soul("soul", ModelPurpose::Reason, &plan, &store)
+        .expect("reason req");
+    let consolidate = exec
+        .prepare_request_for_soul("soul", ModelPurpose::Consolidate, &plan, &store)
+        .expect("consolidate req");
     assert_eq!(classify.model, "small");
     assert_eq!(reason.model, "big");
     assert_eq!(
@@ -663,8 +677,8 @@ fn purpose_alias_routes_classify_to_its_alias_and_reason_to_the_main_alias() {
         .build()
         .unwrap();
     rt.block_on(async {
-        let _ = exec.execute_prepared(classify).await;
-        let _ = exec.execute_prepared(reason).await;
+        let _ = exec.execute_prepared_cancellable(classify).await;
+        let _ = exec.execute_prepared_cancellable(reason).await;
     });
     let mut m = models_seen(&seen);
     m.sort();
@@ -812,7 +826,19 @@ fn provider_presets_valid() {
         assert!(ids.contains(&required), "missing preset {required}");
     }
     for preset in &presets {
-        let doc = monoharness_gateway::provider_presets::preset_registry_document(preset);
+        let mut doc_mut = toml_edit::DocumentMut::new();
+        doc_mut.insert("schema", toml_edit::value(1));
+        doc_mut.insert(
+            "providers",
+            toml_edit::Item::Table({
+                let mut t = toml_edit::Table::new();
+                t.set_implicit(true);
+                t
+            }),
+        );
+        monoharness_gateway::provider_presets::add_preset_to_document(&mut doc_mut, preset)
+            .unwrap_or_else(|e| panic!("add preset {}: {e}", preset.id));
+        let doc = doc_mut.to_string();
         let registry = monoharness_reason::model::registry::Registry::parse(&doc)
             .unwrap_or_else(|e| panic!("preset {} must parse: {e}", preset.id));
         let def = registry.provider(&preset.id).expect("preset provider");

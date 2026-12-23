@@ -746,7 +746,7 @@ async fn receipt_submission_retries_on_backpressure_and_logs_error_on_shutdown()
         h_act: None,
         timestamp_ms: Time::from_millis(5_000),
     };
-    router.dispatch_action(unknown_action).await;
+    router.dispatch_action_for_soul(unknown_action, None).await;
 
     let errors: Vec<_> = diagnostics
         .records()

@@ -587,12 +587,6 @@ impl PreviewHub {
             .retain(|subscriber| subscriber.id != id);
     }
 
-    /// Marks a model request as allowed to stream at `place` (called when it is prepared
-    /// for the preview hub place or a `web:` place).
-    pub fn mark_eligible(&self, request_id: u64, place: &str) {
-        self.mark_eligible_for(request_id, None, place);
-    }
-
     pub(crate) fn mark_eligible_for(
         &self,
         request_id: u64,
@@ -604,12 +598,6 @@ impl PreviewHub {
             map.clear();
         }
         map.insert((request_id, conversation), place.to_owned());
-    }
-
-    /// Consumes the eligibility of `request_id`, returning its stored place.
-    #[must_use]
-    pub fn take_eligible(&self, request_id: u64) -> Option<String> {
-        self.take_eligible_for(request_id, None)
     }
 
     pub(crate) fn take_eligible_for(
@@ -795,9 +783,9 @@ mod tests {
                 text: "x".into()
             })
         );
-        hub.mark_eligible(5, PLACE);
-        assert_eq!(hub.take_eligible(5).as_deref(), Some(PLACE));
-        assert_eq!(hub.take_eligible(5), None);
+        hub.mark_eligible_for(5, None, PLACE);
+        assert_eq!(hub.take_eligible_for(5, None).as_deref(), Some(PLACE));
+        assert_eq!(hub.take_eligible_for(5, None), None);
         hub.publish(&PreviewEvent::Reasoning {
             request_id: 2,
             text: "deep".into(),

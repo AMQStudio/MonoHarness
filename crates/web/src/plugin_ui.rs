@@ -555,7 +555,17 @@ pub async fn ui_invoke_handler(
     {
         return err_json(StatusCode::NOT_FOUND, "soul_not_found");
     }
-    if let Some(info) = state.owner.supervisor().info(&plugin_id) {
+    if let Some(mut info) = state.owner.supervisor().info(&plugin_id) {
+        if info.enabled && matches!(info.state, monoharness_gateway::PluginState::Stopped) {
+            state
+                .owner
+                .supervisor()
+                .activate_for(&[format!("on_ui:{plugin_id}")])
+                .await;
+            if let Some(updated) = state.owner.supervisor().info(&plugin_id) {
+                info = updated;
+            }
+        }
         if !info.enabled || !matches!(info.state, monoharness_gateway::PluginState::Running) {
             return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
         }
@@ -773,9 +783,19 @@ pub async fn plugin_blob_handler(
     if !validate_blob_handle(&handle) {
         return err_json(StatusCode::BAD_REQUEST, "invalid_blob_handle");
     }
-    let Some(info) = state.owner.supervisor().info(&plugin_id) else {
+    let Some(mut info) = state.owner.supervisor().info(&plugin_id) else {
         return err_json(StatusCode::NOT_FOUND, "plugin_not_found");
     };
+    if info.enabled && matches!(info.state, monoharness_gateway::PluginState::Stopped) {
+        state
+            .owner
+            .supervisor()
+            .activate_for(&[format!("on_ui:{plugin_id}")])
+            .await;
+        if let Some(updated) = state.owner.supervisor().info(&plugin_id) {
+            info = updated;
+        }
+    }
     if !info.enabled || !matches!(info.state, monoharness_gateway::PluginState::Running) {
         return err_json(StatusCode::SERVICE_UNAVAILABLE, "plugin_unavailable");
     }
@@ -861,15 +881,6 @@ pub async fn plugin_blob_handler(
     builder
         .body(axum::body::Body::from(slice.to_vec()))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
-}
-
-/// Canonical plugin UI root for `plugin_id` (diagnostic helper).
-#[must_use]
-pub fn canonical_ui_root(state: &AppState, plugin_id: &str) -> Option<PathBuf> {
-    if !valid_plugin_id(plugin_id) {
-        return None;
-    }
-    resolve_plugin_dir(state, plugin_id).and_then(|dir| dir.join("ui").canonicalize().ok())
 }
 
 #[cfg(test)]

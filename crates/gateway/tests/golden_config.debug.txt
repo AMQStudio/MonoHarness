@@ -248,9 +248,6 @@ GatewayConfig {
                     context: Some(
                         "Close family member.",
                     ),
-                    settings: {
-                        "model.alias": String("beta"),
-                    },
                 },
                 "visitor": RoleDefinition {
                     name: "visitor",
@@ -262,7 +259,6 @@ GatewayConfig {
                     ),
                     label: None,
                     context: None,
-                    settings: {},
                 },
             },
             actor_roles: {

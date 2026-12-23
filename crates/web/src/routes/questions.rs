@@ -492,10 +492,7 @@ pub async fn question_reply_handler(
                 "id": id,
                 "interaction": res.get("interaction").cloned().unwrap_or(Value::Null),
             }));
-            let soul_id = sess
-                .soul_id
-                .clone()
-                .unwrap_or_else(|| DEFAULT_SOUL_ID.to_owned());
+            let soul_id = DEFAULT_SOUL_ID.to_owned();
             let place = body
                 .get("place")
                 .and_then(Value::as_str)
@@ -589,10 +586,7 @@ pub async fn question_dismiss_handler(
         return finish_book_question(&s, exp_id, rec, Vec::new(), true).await;
     }
     if let Some(sess) = s.owner.interactions().get(&id) {
-        let soul_id = sess
-            .soul_id
-            .clone()
-            .unwrap_or_else(|| DEFAULT_SOUL_ID.to_owned());
+        let soul_id = DEFAULT_SOUL_ID.to_owned();
         let origin = s
             .turns
             .pending_origin(&soul_id, "question", &id)

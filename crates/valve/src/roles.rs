@@ -25,24 +25,6 @@ pub struct AttestedRoles {
     pub physically_present: bool,
 }
 
-impl AttestedRoles {
-    /// Returns Cedar `Role::"..."` parent identifiers derived from attested facts only.
-    #[must_use]
-    pub fn cedar_role_ids(self) -> Vec<&'static str> {
-        let mut roles = Vec::with_capacity(3);
-        if self.known_actor {
-            roles.push("known_actor");
-        }
-        if self.room_present {
-            roles.push("room_present");
-        }
-        if self.physically_present {
-            roles.push("physically_present");
-        }
-        roles
-    }
-}
-
 /// Compiles [`AttestedRoles`] strictly from verified presence facts within TTL and radius bounds.
 ///
 /// Never reads message text or payload bytes.

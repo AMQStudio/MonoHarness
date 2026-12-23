@@ -106,7 +106,7 @@ pub(super) fn validate_rbac(
     roles: Option<RawRoles>,
     places: Option<Entries<RawPlace>>,
     permission_bases: Option<Entries<String>>,
-    root: &Table,
+    _root: &Table,
     cfg: &mut GatewayConfig,
 ) -> Result<(), ConfigError> {
     let mut rbac = RbacConfig::default();
@@ -154,18 +154,12 @@ pub(super) fn validate_rbac(
                 })?),
                 None => None,
             };
-            // Converted from the document, which keeps a TOML date-time as its text.
-            let settings_item = role
-                .settings
-                .and(root.get("roles"))
-                .and_then(|roles| roles.get(&role_name)?.get("settings"));
-            let settings = match settings_item
-                .map(|item| toml_item_to_json(item, &format!("{prefix}.settings")))
-                .transpose()?
-            {
-                Some(serde_json::Value::Object(map)) => map.into_iter().collect(),
-                _ => BTreeMap::new(),
-            };
+            if role.settings.is_some() {
+                return Err(ConfigError::RemovedKey {
+                    key: format!("{prefix}.settings"),
+                    replacement: "remove this unused role settings key",
+                });
+            }
             rbac.roles.insert(
                 role_name.clone(),
                 RoleDefinition {
@@ -176,7 +170,6 @@ pub(super) fn validate_rbac(
                     approval,
                     label: role.label,
                     context: role.context,
-                    settings,
                 },
             );
         }

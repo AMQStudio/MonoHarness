@@ -42,25 +42,6 @@ impl SeededRng {
     pub fn draw_unit(seed: u64, event_id: EventId) -> f64 {
         Self::for_event(seed, event_id).next_unit_f64()
     }
-
-    /// Performs a deterministic Bernoulli draw against `probability` for `(seed, event_id)`.
-    #[must_use]
-    pub fn draw_bernoulli(seed: u64, event_id: EventId, probability: f64) -> GateDraw {
-        let draw = Self::draw_unit(seed, event_id);
-        let p = if probability.is_nan() {
-            0.0
-        } else {
-            probability.clamp(0.0, 1.0)
-        };
-        let passed = if p <= 0.0 {
-            false
-        } else if p >= 1.0 {
-            true
-        } else {
-            draw < p
-        };
-        GateDraw { draw, passed }
-    }
 }
 
 const fn splitmix64(mut z: u64) -> u64 {
@@ -85,10 +66,5 @@ mod tests {
         assert!((0.0..1.0).contains(&a));
         assert_ne!(a, c);
         assert_ne!(a, d);
-
-        let g0 = SeededRng::draw_bernoulli(42, EventId::new(10), 0.0);
-        assert!(!g0.passed);
-        let g1 = SeededRng::draw_bernoulli(42, EventId::new(10), 1.0);
-        assert!(g1.passed);
     }
 }

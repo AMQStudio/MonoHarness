@@ -16,21 +16,17 @@ use monoharness_protocol::{
     ActionId, ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BodyId, EventId,
     ExpectKind, OpaquePayload, OriginActor, PlaceId, Taint, Time, Waist2Error,
 };
-use monoharness_reason::{ModelProvider, SecretString, TokenUsage};
+use monoharness_reason::{ModelProvider, TokenUsage};
 use monoharness_store::{ConfigLoadError, SegmentedStore, StoreConfig};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::clock::Clock;
 use crate::commands::CommandRegistry;
-use crate::config::{BodyPluginConfig, BodyTransportConfig, GatewayConfig, PluginConfig};
+use crate::config::{BodyTransportConfig, GatewayConfig, PluginConfig};
 use crate::cues::CueRecorder;
 use crate::identity::IdentityResolver;
 use crate::logging::{DiagnosticSink, LogLevel};
-use crate::plugins::{
-    PluginEnvContext, PluginStartupReport, SkippedPlugin, build_plugin_env,
-    resolve_plugin_boot_order,
-};
 use crate::prequeue::{PreQueueService, build_embedder_from_config_async};
 use crate::provider::{
     DailyBudgetTracker, GatewayModelExecutor, LastWakeContextStats, LiveModel, PersistedModelUsage,
@@ -733,123 +729,10 @@ impl GatewayHandle {
         self.router.connect_unix_socket(path).await
     }
 
-    /// Resolves plugin dependencies, injects plugin-owned config/state env paths, and connects
-    /// enabled plugins in topological boot order with crash isolation.
-    pub async fn connect_configured_plugins(
-        &self,
-        plugins: &[PluginConfig],
-        env_ctx: &PluginEnvContext,
-    ) -> PluginStartupReport {
-        self.diagnostics
-            .register_secret_values(env_ctx.plugin_env.values().map(SecretString::expose));
-        let builtin_features: &[&str] = if env_ctx.rbac_enabled { &["rbac"] } else { &[] };
-        let plan = resolve_plugin_boot_order(plugins, builtin_features);
-        let mut report = PluginStartupReport {
-            connected: Vec::new(),
-            failed: Vec::new(),
-            skipped: plan.skipped,
-        };
-
-        for skip in &report.skipped {
-            self.diagnostics.log(
-                self.clock.now(),
-                LogLevel::Warn,
-                "gateway.plugin",
-                &format!("skipped plugin '{}': {}", skip.id, skip.reason),
-            );
-        }
-
-        let mut failed_ids = std::collections::BTreeSet::new();
-        for plugin in plan.ordered {
-            if let Some(missing_req) = plugin
-                .dependencies
-                .iter()
-                .find(|dep| failed_ids.contains(dep.as_str()))
-            {
-                let reason = format!("required dependency '{missing_req}' failed to connect");
-                self.diagnostics.log(
-                    self.clock.now(),
-                    LogLevel::Warn,
-                    "gateway.plugin",
-                    &format!("skipped plugin '{}': {reason}", plugin.id),
-                );
-                failed_ids.insert(plugin.id.clone());
-                report.skipped.push(SkippedPlugin {
-                    id: plugin.id,
-                    reason,
-                });
-                continue;
-            }
-
-            let result = match &plugin.transport {
-                BodyTransportConfig::Stdio { command, args } => {
-                    let extra_envs = build_plugin_env(&plugin.id, env_ctx);
-                    self.connect_stdio_body_with_env(command, args, &extra_envs)
-                        .await
-                }
-                BodyTransportConfig::UnixSocket { path } => self.connect_unix_body(path).await,
-            };
-
-            match result {
-                Ok(body_id) => {
-                    report.connected.push(BodyConnectOutcome {
-                        config_id: plugin.id,
-                        result: Ok(body_id),
-                    });
-                }
-                Err(err) => {
-                    self.diagnostics.log(
-                        self.clock.now(),
-                        LogLevel::Warn,
-                        "gateway.plugin",
-                        &format!("failed to connect configured plugin '{}': {err}", plugin.id),
-                    );
-                    failed_ids.insert(plugin.id.clone());
-                    report.failed.push(BodyConnectOutcome {
-                        config_id: plugin.id,
-                        result: Err(err),
-                    });
-                }
-            }
-        }
-
-        report
-    }
-
     /// Returns the shared [`CommandRegistry`] on the router.
     #[must_use]
     pub fn command_registry(&self) -> Arc<Mutex<CommandRegistry>> {
         self.router.command_registry()
-    }
-
-    /// Connects all configured external body plugins with crash isolation: one failing
-    /// plugin logs a `Warn` diagnostic and never aborts startup of sibling bodies.
-    pub async fn connect_configured_bodies(
-        &self,
-        bodies: &[BodyPluginConfig],
-    ) -> Vec<BodyConnectOutcome> {
-        let mut outcomes = Vec::with_capacity(bodies.len());
-        for body in bodies {
-            let result = match &body.transport {
-                BodyTransportConfig::Stdio { command, args } => {
-                    self.connect_stdio_body(command, args).await
-                }
-                BodyTransportConfig::UnixSocket { path } => self.connect_unix_body(path).await,
-            };
-            if let Err(ref err) = result {
-                self.diagnostics.log(
-                    self.clock.now(),
-                    LogLevel::Warn,
-                    "gateway.body",
-                    &format!("failed to connect configured body '{}': {err}", body.id),
-                );
-            }
-            outcomes.push(BodyConnectOutcome {
-                config_id: body.id.clone(),
-                result,
-            });
-        }
-        outcomes
     }
 
     /// Reads all events currently persisted in Core's store via the owner task.
@@ -1730,32 +1613,6 @@ impl GatewayRuntime {
             secrets,
             move || SegmentedStore::open(StoreConfig::new(store_dir)),
             core_config,
-            doors,
-            options,
-        )
-        .await
-    }
-
-    /// Starts the Gateway loading `[soul] core_config` at the edge, failing startup on
-    /// invalid config.
-    pub async fn start_with_configured_core<S, F, D>(
-        config: GatewayConfig,
-        secrets: &monoharness_reason::ProviderSecrets,
-        open_store: F,
-        doors: D,
-        options: GatewayOptions,
-    ) -> Result<Self, GatewayError>
-    where
-        S: Store + Send + 'static,
-        F: FnOnce() -> Result<S, StoreError> + Send + 'static,
-        D: DoorController + 'static,
-    {
-        let loaded_cfg = config.load_core_config()?;
-        Self::start(
-            config,
-            secrets,
-            open_store,
-            loaded_cfg.config,
             doors,
             options,
         )
@@ -3119,7 +2976,6 @@ pub fn apply_soul_config_overlay(
                         approval: None,
                         label: None,
                         context: None,
-                        settings: std::collections::BTreeMap::new(),
                     }
                 });
                 if let Some(allow) = perms.get("allow").and_then(|v| v.as_array()) {
@@ -5861,7 +5717,6 @@ mod tests {
                 approval: None,
                 label: None,
                 context: None,
-                settings: std::collections::BTreeMap::new(),
             },
         );
         base.rbac = Some(rbac);

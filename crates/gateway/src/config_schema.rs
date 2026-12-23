@@ -96,12 +96,6 @@ impl ApplyMode {
             Self::RestartRequired => "[Restart required]",
         }
     }
-
-    /// Returns `true` when changes require restarting the gateway process.
-    #[must_use]
-    pub const fn is_restart_required(self) -> bool {
-        matches!(self, Self::RestartRequired)
-    }
 }
 
 /// Declarative descriptor for one configuration or secret key.

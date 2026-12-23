@@ -88,14 +88,6 @@ pub fn build_fts5_match_query_str(text: &str) -> Option<String> {
     }
 }
 
-/// Builds a safe double-quoted FTS5 `OR` query string from alphanumeric tokens in `payload`
-/// (unwrapping generic chat JSON text envelopes first).
-#[must_use]
-pub fn build_fts5_match_query(payload: &[u8]) -> Option<String> {
-    let text = extract_indexable_text(payload);
-    build_fts5_match_query_str(&text)
-}
-
 /// Inserts an event's text (formatted as `[YYYY-MM-DD] {actor}: {text}`) into the named FTS5
 /// virtual table (`hot_fts` or `shard_fts`).
 pub fn index_event_text(
@@ -256,8 +248,9 @@ mod tests {
     #[test]
     fn chat_json_envelopes_unwrap_before_fts5_indexing_and_querying() {
         let wa_json = br#"{"type":"text","message_id":"3EB01","text":"kopi tubruk Bandung"}"#;
-        assert_eq!(extract_indexable_text(wa_json), "kopi tubruk Bandung");
-        let q = build_fts5_match_query(wa_json).expect("query");
+        let extracted = extract_indexable_text(wa_json);
+        assert_eq!(extracted, "kopi tubruk Bandung");
+        let q = build_fts5_match_query_str(&extracted).expect("query");
         assert!(q.contains("\"kopi\""));
         assert!(q.contains("\"tubruk\""));
         assert!(!q.contains("\"type\""));

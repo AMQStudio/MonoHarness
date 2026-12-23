@@ -1,8 +1,9 @@
 //! Read-only sealed temporal SQLite shards with per-shard FTS5 (`'secure-delete'=1`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use monoharness_core::{EventRecord, LogSeq, StoreError};
 use monoharness_protocol::{ActorId, EventId, Time};
@@ -94,7 +95,7 @@ pub fn shards_contain_event_id(
     event_id: EventId,
 ) -> Result<bool, StoreError> {
     for shard in shards {
-        let conn = open_readonly_shard(&shard.path(shards_dir))?;
+        let conn = open_verified_readonly_shard(shard, shards_dir)?;
         let found: Option<i64> = conn
             .query_row(
                 "SELECT 1 FROM events WHERE event_id = ?1 LIMIT 1",
@@ -117,7 +118,7 @@ pub fn get_shard_seq_for_id(
     id: EventId,
 ) -> Result<Option<LogSeq>, StoreError> {
     for shard in shards {
-        let conn = open_readonly_shard(&shard.path(shards_dir))?;
+        let conn = open_verified_readonly_shard(shard, shards_dir)?;
         let found: Option<i64> = conn
             .query_row(
                 "SELECT seq FROM events WHERE event_id = ?1 LIMIT 1",
@@ -140,7 +141,7 @@ pub fn get_from_shards(
     id: EventId,
 ) -> Result<Option<EventRecord>, StoreError> {
     for shard in shards {
-        let conn = open_readonly_shard(&shard.path(shards_dir))?;
+        let conn = open_verified_readonly_shard(shard, shards_dir)?;
         let found: Option<(i64, Vec<u8>)> = conn
             .query_row(
                 "SELECT seq, raw_bytes FROM events WHERE event_id = ?1 LIMIT 1",
@@ -162,14 +163,15 @@ pub fn get_from_shards(
 
 /// Reads up to `limit` events strictly after `after` from a single sealed read-only shard.
 pub fn read_shard_after_seq(
-    shard_path: &Path,
+    shard: &ShardInfo,
+    shards_dir: &Path,
     after: Option<LogSeq>,
     limit: usize,
 ) -> Result<Vec<EventRecord>, StoreError> {
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let conn = open_readonly_shard(shard_path)?;
+    let conn = open_verified_readonly_shard(shard, shards_dir)?;
     let after_val = after.map_or(0_i64, |s| s.as_u64() as i64);
     let mut stmt = conn
         .prepare("SELECT seq, raw_bytes FROM events WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2")
@@ -294,6 +296,26 @@ pub fn seal_through_seq(
     Ok(Some(info))
 }
 
+/// Opens a sealed shard read-only after verifying its recorded `blake3` checksum once per
+/// `(canonical_path, blake3_hex)` per process. A mismatch is always returned as an error naming
+/// the damaged shard and is never cached.
+pub fn open_verified_readonly_shard(
+    shard: &ShardInfo,
+    shards_dir: &Path,
+) -> Result<Connection, StoreError> {
+    static VERIFIED: OnceLock<Mutex<HashSet<(PathBuf, String)>>> = OnceLock::new();
+    let raw_path = shard.path(shards_dir);
+    let key_path = fs::canonicalize(&raw_path).unwrap_or(raw_path);
+    let key = (key_path, shard.blake3_hex.clone());
+    let set = VERIFIED.get_or_init(|| Mutex::new(HashSet::new()));
+    let already_verified = set.lock().unwrap_or_else(|e| e.into_inner()).contains(&key);
+    if !already_verified {
+        verify_shard_checksum(shard, shards_dir)?;
+        set.lock().unwrap_or_else(|e| e.into_inner()).insert(key);
+    }
+    open_readonly_shard(&shard.path(shards_dir))
+}
+
 /// Verifies a sealed shard's on-disk `blake3` checksum.
 pub fn verify_shard_checksum(shard: &ShardInfo, shards_dir: &Path) -> Result<(), StoreError> {
     let bytes = fs::read(shard.path(shards_dir)).map_err(|e| map_io_err("read shard file", e))?;
@@ -323,7 +345,7 @@ pub fn rewrite_shard_without(
     erase_actors: &BTreeSet<ActorId>,
 ) -> Result<ShardRewriteOutcome, StoreError> {
     let shard_path = shard.path(shards_dir);
-    let conn = open_readonly_shard(&shard_path)?;
+    let conn = open_verified_readonly_shard(shard, shards_dir)?;
 
     let mut stmt = conn
         .prepare(

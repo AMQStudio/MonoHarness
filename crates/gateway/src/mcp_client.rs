@@ -157,36 +157,6 @@ impl McpClient {
             .collect())
     }
 
-    pub fn list_resources(&self) -> Result<Vec<McpResourceDescriptor>, McpClientError> {
-        let result = self.rpc("resources/list", json!({}))?;
-        let resources = result
-            .get("resources")
-            .and_then(Value::as_array)
-            .ok_or_else(|| McpClientError::Protocol {
-                server_id: self.config.id.clone(),
-                detail: "resources/list response missing 'resources' array".to_owned(),
-            })?;
-        Ok(resources
-            .iter()
-            .filter_map(|r| {
-                let uri = r.get("uri")?.as_str()?.trim();
-                (!uri.is_empty()).then(|| McpResourceDescriptor {
-                    server_id: self.config.id.clone(),
-                    uri: uri.to_owned(),
-                    name: r.get("name").and_then(Value::as_str).map(ToOwned::to_owned),
-                    mime_type: r
-                        .get("mimeType")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned),
-                })
-            })
-            .collect())
-    }
-
-    pub fn read_resource(&self, uri: &str) -> Result<Value, McpClientError> {
-        self.rpc("resources/read", json!({ "uri": uri }))
-    }
-
     /// Calls `tools/call` on the MCP server (callers must gate through Valve first).
     pub fn call_tool(&self, tool_name: &str, arguments: Value) -> Result<Value, McpClientError> {
         self.rpc(
@@ -618,19 +588,5 @@ mod tests {
                 resource_uri: "ui://notes/viewer".to_owned()
             })
         );
-    }
-
-    #[test]
-    fn list_and_read_resources() {
-        let list_resp = r#"{"jsonrpc":"2.0","id":1,"result":{"resources":[{"uri":"ui://notes/viewer","name":"Viewer","mimeType":"text/html"}]}}"#;
-        let resources = McpClient::new(stdio_echo_server(list_resp))
-            .list_resources()
-            .expect("resources/list");
-        assert_eq!(resources[0].uri, "ui://notes/viewer");
-        let read_resp = r#"{"jsonrpc":"2.0","id":1,"result":{"contents":[{"uri":"ui://notes/viewer","text":"<p>hi</p>"}]}}"#;
-        let body = McpClient::new(stdio_echo_server(read_resp))
-            .read_resource("ui://notes/viewer")
-            .expect("resources/read");
-        assert_eq!(body["contents"][0]["text"], "<p>hi</p>");
     }
 }

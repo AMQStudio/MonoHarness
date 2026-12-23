@@ -845,10 +845,6 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
             .is_none(),
         "empty restart_required must be omitted from wire JSON"
     );
-    let cmd_ctx = booted.handle.router().command_context();
-    assert_eq!(cmd_ctx.soul_name, "Nova");
-    assert_eq!(cmd_ctx.soul_language, "id");
-    assert_eq!(cmd_ctx.soul_timezone, "Asia/Jakarta");
 
     // Restart-only keys are reported explicitly in ReloadReport::restart_required.
     let report = owner

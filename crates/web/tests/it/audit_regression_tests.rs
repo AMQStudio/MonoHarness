@@ -1035,11 +1035,12 @@ async fn plugin_ui_visibility_roundtrip_and_validation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn active_turns_and_reattach_stream_replay_running_and_tombstone() {
     let env = boot().await;
-    let (turn_id, _rx) = env.state.turns.start_turn(
+    let (turn_id, _rx) = env.state.turns.start_turn_with_prompt(
         "soul".to_owned(),
         "web:soul:reload".to_owned(),
         1_700_000_000_000,
         Some("Reload Test".to_owned()),
+        String::new(),
     );
     env.state.turns.publish(
         &turn_id,

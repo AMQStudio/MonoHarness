@@ -859,7 +859,7 @@ fn response_prediction_answered_expired_content_miss_and_slow_place_duration() {
             [Effect::Dispatch(a)] => a.action_id.clone(),
             _ => panic!("expected dispatch"),
         };
-        core.set_response_embeddings(&act_id, vec![emb([1.0, 0.0, 0.0])], vec![]);
+        let _ = act_id;
 
         // Ordinary reply (close in vector space, similarity ~ 0.99 -> dist ~ 0.01).
         t += 100;
@@ -888,6 +888,7 @@ fn response_prediction_answered_expired_content_miss_and_slow_place_duration() {
     // Now dispatch one more act and get a far reply ([0.0, 1.0, 0.0], dist = 1.0) -> ContentMiss!
     let mut p_last = make_percept("per_alice", "room:slow", &["per_alice", "soul"], t);
     p_last.addressees = vec![ActorId::new("soul")];
+    p_last.embeddings = vec![emb([1.0, 0.0, 0.0])];
     let eff = core
         .step(
             Input::Percept(Box::new(p_last)),
@@ -910,7 +911,7 @@ fn response_prediction_answered_expired_content_miss_and_slow_place_duration() {
                     payload: OpaquePayload::from_bytes(b"explain again"),
                     motivation: 4,
                     confidence_0_20: 15,
-                    used_ids: vec![],
+                    used_ids: vec![req],
                     expected: None,
                     domain: None,
                 }],
@@ -919,11 +920,10 @@ fn response_prediction_answered_expired_content_miss_and_slow_place_duration() {
             &mut doors,
         )
         .unwrap();
-    let act_id = match disp.as_slice() {
+    let _act_id = match disp.as_slice() {
         [Effect::Dispatch(a)] => a.action_id.clone(),
         _ => panic!("expected dispatch"),
     };
-    core.set_response_embeddings(&act_id, vec![emb([1.0, 0.0, 0.0])], vec![]);
 
     let mut far_rep = make_percept("per_alice", "room:slow", &["per_alice", "soul"], t + 50);
     far_rep.embeddings = vec![emb([0.0, 1.0, 0.0])];
@@ -1340,6 +1340,7 @@ fn free_text_condition_bands_and_goal_reached_and_expiry() {
     // Open a free-text Monitor condition with embedding [1, 0, 0].
     let mut p_init = make_percept("per_alice", "room:1", &["per_alice", "soul"], 1_000);
     p_init.addressees = vec![ActorId::new("soul")];
+    p_init.embeddings = vec![emb([1.0, 0.0, 0.0])];
     let eff = core
         .step(
             Input::Percept(Box::new(p_init)),
@@ -1378,7 +1379,6 @@ fn free_text_condition_bands_and_goal_reached_and_expiry() {
         .keys()
         .max()
         .unwrap();
-    core.set_expectation_embeddings(cond_id, vec![emb([1.0, 0.0, 0.0])]);
 
     // 1. Below lower band (sim = 0.0 < 0.50) -> ZERO Classify call!
     let mut p_low = make_percept("per_bob", "room:1", &["per_bob", "soul"], 2_000);
@@ -1447,6 +1447,7 @@ fn free_text_condition_bands_and_goal_reached_and_expiry() {
     // 3. Goal lifecycle: Reached accepted cleanly; expired goal no longer attracts events.
     let mut p_g = make_percept("per_alice", "room:2", &["per_alice", "soul"], 4_000);
     p_g.addressees = vec![ActorId::new("soul")];
+    p_g.embeddings = vec![emb([0.0, 0.0, 1.0])];
     let eff_g = core
         .step(
             Input::Percept(Box::new(p_g)),
@@ -1503,7 +1504,6 @@ fn free_text_condition_bands_and_goal_reached_and_expiry() {
         .collect();
     goal_ids.sort();
     let (goal_reach, goal_expire) = (goal_ids[0], goal_ids[1]);
-    core.set_expectation_embeddings(goal_expire, vec![emb([0.0, 0.0, 1.0])]);
 
     // Resolve goal_reach via Reached.
     core.step(
@@ -1597,9 +1597,25 @@ fn classify_plans_carry_trigger_and_condition_across_silence_reask_goal_and_cond
     .unwrap();
 
     // 1. Condition + Goal paths: open a Promise (Condition) and a Goal via a Reason turn.
+    let mut goal_seed_p = make_percept("alice", "room:clf", &["alice", "soul"], 900);
+    goal_seed_p.addressees = vec![ActorId::new("soul")];
+    goal_seed_p.payload = OpaquePayload::from_bytes(b"goal seed turn");
+    goal_seed_p.embeddings = vec![emb([0.0, 1.0, 0.0])];
+    let eff_gseed = core
+        .step(
+            Input::Percept(Box::new(goal_seed_p)),
+            Time::from_millis(900),
+            &mut doors,
+        )
+        .unwrap();
+    let goal_seed_id = match eff_gseed.as_slice() {
+        [Effect::Model { plan, .. }] => plan.trigger_event_id.unwrap(),
+        _ => panic!("expected Reason wake"),
+    };
     let mut seed_p = make_percept("alice", "room:clf", &["alice", "soul"], 1_000);
     seed_p.addressees = vec![ActorId::new("soul")];
     seed_p.payload = OpaquePayload::from_bytes(b"seed turn");
+    seed_p.embeddings = vec![emb([1.0, 0.0, 0.0])];
     let eff = core
         .step(
             Input::Percept(Box::new(seed_p)),
@@ -1625,7 +1641,7 @@ fn classify_plans_carry_trigger_and_condition_across_silence_reask_goal_and_cond
                     recurrence: None,
                     promise_meta: None,
                     domain: None,
-                    about_ids: Vec::new(),
+                    about_ids: vec![req_id],
                 },
                 ThoughtAct::Expect {
                     expect_kind: ExpectKind::Goal,
@@ -1637,7 +1653,7 @@ fn classify_plans_carry_trigger_and_condition_across_silence_reask_goal_and_cond
                     recurrence: None,
                     promise_meta: None,
                     domain: None,
-                    about_ids: Vec::new(),
+                    about_ids: vec![goal_seed_id],
                 },
             ],
         },
@@ -1645,25 +1661,6 @@ fn classify_plans_carry_trigger_and_condition_across_silence_reask_goal_and_cond
         &mut doors,
     )
     .unwrap();
-
-    let cond_exp_id = core
-        .state()
-        .expectation_book
-        .expectations
-        .values()
-        .find(|e| e.kind == ExpectKind::Promise)
-        .unwrap()
-        .expectation_id;
-    let goal_exp_id = core
-        .state()
-        .expectation_book
-        .expectations
-        .values()
-        .find(|e| e.kind == ExpectKind::Goal)
-        .unwrap()
-        .expectation_id;
-    core.set_expectation_embeddings(cond_exp_id, vec![emb([1.0, 0.0, 0.0])]);
-    core.set_expectation_embeddings(goal_exp_id, vec![emb([0.0, 1.0, 0.0])]);
 
     // Trigger Condition path
     let mut p_cond = make_percept("alice", "room:clf", &["alice", "soul"], 2_000);
@@ -1807,6 +1804,7 @@ fn classify_plan_refuses_when_condition_or_trigger_content_is_missing() {
 
     let mut seed_p = make_percept("alice", "room:clf", &["alice", "soul"], 1_000);
     seed_p.addressees = vec![ActorId::new("soul")];
+    seed_p.embeddings = vec![emb([1.0, 0.0, 0.0])];
     let eff = core
         .step(
             Input::Percept(Box::new(seed_p)),
@@ -1831,23 +1829,13 @@ fn classify_plan_refuses_when_condition_or_trigger_content_is_missing() {
                 recurrence: None,
                 promise_meta: None,
                 domain: None,
-                about_ids: Vec::new(),
+                about_ids: vec![req_id],
             }],
         },
         Time::from_millis(1_100),
         &mut doors,
     )
     .unwrap();
-
-    let exp_id = core
-        .state()
-        .expectation_book
-        .expectations
-        .values()
-        .find(|e| e.kind == ExpectKind::Promise)
-        .unwrap()
-        .expectation_id;
-    core.set_expectation_embeddings(exp_id, vec![emb([1.0, 0.0, 0.0])]);
 
     let mut p = make_percept("alice", "room:clf", &["alice", "soul"], 2_000);
     p.payload = OpaquePayload::from_bytes(b"something happened");

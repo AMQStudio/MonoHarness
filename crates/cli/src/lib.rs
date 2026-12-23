@@ -676,16 +676,6 @@ pub struct CliOutcome {
     pub exit_code: u8,
 }
 
-/// Returns `true` when `cli` launches the WebUI: explicit `monoharness web`,
-/// or bare `monoharness` in an interactive TTY without `--json`.
-pub fn is_web_invocation(cli: &Cli) -> bool {
-    matches!(cli.command, Some(Commands::Web(_)))
-        || (cli.command.is_none()
-            && !cli.json
-            && std::io::stdin().is_terminal()
-            && std::io::stdout().is_terminal())
-}
-
 /// Runs the parsed [`Cli`] command, writing stdout to `out` and errors/cues to `err`.
 pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOutcome {
     let config_opt = cli.config.as_deref();

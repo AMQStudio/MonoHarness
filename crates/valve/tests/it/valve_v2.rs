@@ -829,8 +829,10 @@ fn quiet_hours_dst_transitions_c_daily_digests_and_emergency_override() {
     ));
 
     // Toggle quiet_hours off -> quiet-hours message allowed immediately (only quiet_hours changes)
-    valve.set_rule_enabled(ValveRuleToggle::QuietHours, false);
-    valve.set_rule_enabled(ValveRuleToggle::ProactiveCap, false);
+    let mut next_cfg = valve.config().clone();
+    next_cfg.set_rule(ValveRuleToggle::QuietHours, false);
+    next_cfg.set_rule(ValveRuleToggle::ProactiveCap, false);
+    valve.set_config(next_cfg);
     snap.t_now = quiet_time;
     valve.update_snapshot(snap);
     let mut toggled_ok = make_action(

@@ -21,7 +21,7 @@ use monoharness_store::{ConfigLoadError, LoadedCoreConfig, load_core_config_or_d
 use monoharness_valve::{ApprovalMode, PlaceAccessRule, RbacConfig, RoleDefinition, RoleTier};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use toml_edit::{DocumentMut, Item, Table, Value as TomlValue, value};
+use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::cues::{DEFAULT_PROGRESS_NOTE_MS, DEFAULT_WORKING_CUE_MS};
 use crate::secrets::{SecretsLoadError, load_provider_secrets, validate_no_inline_secrets_in_toml};
@@ -1602,64 +1602,6 @@ impl<T> Lazy<T> {
         match self {
             Self::Value(v) => Ok(v),
             Self::Other(_) => Err(ConfigError::InvalidType { key, expected }),
-        }
-    }
-}
-
-fn toml_item_to_json(item: &Item, key: &str) -> Result<serde_json::Value, ConfigError> {
-    match item {
-        Item::Value(v) => toml_value_to_json(v, key),
-        Item::Table(t) => {
-            let mut map = serde_json::Map::new();
-            for (k, v) in t.iter() {
-                map.insert(k.to_owned(), toml_item_to_json(v, &format!("{key}.{k}"))?);
-            }
-            Ok(serde_json::Value::Object(map))
-        }
-        Item::ArrayOfTables(arr) => {
-            let mut out = Vec::with_capacity(arr.len());
-            for (idx, t) in arr.iter().enumerate() {
-                let mut map = serde_json::Map::new();
-                for (k, v) in t.iter() {
-                    map.insert(
-                        k.to_owned(),
-                        toml_item_to_json(v, &format!("{key}[{idx}].{k}"))?,
-                    );
-                }
-                out.push(serde_json::Value::Object(map));
-            }
-            Ok(serde_json::Value::Array(out))
-        }
-        Item::None => Ok(serde_json::Value::Null),
-    }
-}
-
-fn toml_value_to_json(val: &TomlValue, key: &str) -> Result<serde_json::Value, ConfigError> {
-    match val {
-        TomlValue::String(s) => Ok(serde_json::Value::String(s.value().clone())),
-        TomlValue::Integer(i) => Ok(serde_json::Value::Number((*i.value()).into())),
-        TomlValue::Float(f) => serde_json::Number::from_f64(*f.value())
-            .map(serde_json::Value::Number)
-            .ok_or_else(|| ConfigError::InvalidValue {
-                key: key.to_owned(),
-                value: f.value().to_string(),
-                expected: "finite number",
-            }),
-        TomlValue::Boolean(b) => Ok(serde_json::Value::Bool(*b.value())),
-        TomlValue::Datetime(dt) => Ok(serde_json::Value::String(dt.value().to_string())),
-        TomlValue::Array(arr) => {
-            let mut out = Vec::with_capacity(arr.len());
-            for (idx, elem) in arr.iter().enumerate() {
-                out.push(toml_value_to_json(elem, &format!("{key}[{idx}]"))?);
-            }
-            Ok(serde_json::Value::Array(out))
-        }
-        TomlValue::InlineTable(it) => {
-            let mut map = serde_json::Map::new();
-            for (k, v) in it.iter() {
-                map.insert(k.to_owned(), toml_value_to_json(v, &format!("{key}.{k}"))?);
-            }
-            Ok(serde_json::Value::Object(map))
         }
     }
 }

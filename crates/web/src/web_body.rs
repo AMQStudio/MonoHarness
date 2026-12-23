@@ -109,11 +109,6 @@ fn discover_result() -> BodyDiscoverResult {
     }
 }
 
-/// Registers the virtual web body on `owner` (once) without an external attachment store handle.
-pub fn register_web_body(owner: Arc<GatewayOwner>) {
-    register_web_body_with_attachments(owner, None);
-}
-
 /// Registers the virtual web body on `owner` (once) with optional [`AttachmentStore`] access
 /// so `chat.send_media` can verify/promote workspace-exported files and serve them via `/api/attachments`.
 pub fn register_web_body_with_attachments(

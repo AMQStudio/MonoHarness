@@ -16,10 +16,9 @@ pub use context_emit::{core_tool_flags, door_refusal_detail};
 pub use logical::build_fallback_task_report;
 pub(crate) use open::{open_core, run_startup_recovery, take_snapshot};
 pub use restart::has_unfinished_work;
-pub(crate) use sleep_and_beliefs::{
-    apply_gist_verification_verdict, execute_hard_forget_in_core, record_belief_event,
-    record_cited_outcome_events, record_convention_event, run_sleep_if_due,
-};
 pub use sleep_and_beliefs::{ensure_night_sleep_monitor, ingest_task_report_lessons};
+pub(crate) use sleep_and_beliefs::{
+    execute_hard_forget_in_core, record_belief_event, record_cited_outcome_events, run_sleep_if_due,
+};
 pub use step::TurnExitReason;
 pub(crate) use step::execute_turn;

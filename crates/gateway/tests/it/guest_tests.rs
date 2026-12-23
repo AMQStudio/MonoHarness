@@ -52,7 +52,6 @@ fn guest_rbac(guest_allow: &[&str]) -> RbacConfig {
             approval: None,
             label: None,
             context: None,
-            settings: BTreeMap::new(),
         },
     );
     cfg
@@ -1297,7 +1296,7 @@ async fn working_cue_dispatches_chat_typing_and_tool_routes_by_capability() {
         expected_effect: None,
         timestamp_ms: Time::from_millis(1_000_100),
     };
-    handle.router().dispatch_action(act).await;
+    handle.router().dispatch_action_for_soul(act, None).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
 
     rt.shutdown().await;

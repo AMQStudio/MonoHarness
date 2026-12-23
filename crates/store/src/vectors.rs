@@ -95,12 +95,6 @@ impl IdBitmap {
             self.overflow.contains(&raw)
         }
     }
-
-    /// Returns `true` if this bitmap is the `allow_all` wildcard.
-    #[must_use]
-    pub const fn is_allow_all(&self) -> bool {
-        self.allow_all
-    }
 }
 
 /// Pluggable partitioned vector index supporting traversal-time `live ∩ visible` filtering.

@@ -1144,7 +1144,6 @@ fn scripted_and_mock_openai_providers_consume_rendered_context_plan_identically(
         &mut doors,
     )
     .expect("body");
-    core.set_knowledge_cutoff(Some("2025-10".to_owned()));
 
     let mut percept = Percept::minimal(
         ActorId::new("alice"),
@@ -1374,6 +1373,7 @@ fn render_contract_reason_classify_and_consolidate_all_carry_trigger_and_capabil
         OpaquePayload::from_bytes(b"reason trigger hello"),
     );
     p_reason.addressees = vec![ActorId::new("soul")];
+    p_reason.embeddings = vec![emb([1.0, 0.0, 0.0])];
     let eff_reason = core
         .step(Input::Percept(Box::new(p_reason)), t(1_000), &mut doors)
         .unwrap();
@@ -1409,7 +1409,7 @@ fn render_contract_reason_classify_and_consolidate_all_carry_trigger_and_capabil
                         recurrence: None,
                         promise_meta: None,
                         domain: None,
-                        about_ids: Vec::new(),
+                        about_ids: vec![req_id],
                     },
                     ThoughtAct::Consolidate {
                         output: ConsolidateOutput::Gist {
@@ -1444,16 +1444,6 @@ fn render_contract_reason_classify_and_consolidate_all_carry_trigger_and_capabil
     assert!(verify_text.contains("[TASK]\n"));
     assert!(verify_text.contains("sources:\n[UNTRUSTED_QUOTED]"));
     assert!(verify_text.contains("a.speak"));
-
-    let exp_id = core
-        .state()
-        .expectation_book
-        .expectations
-        .values()
-        .find(|e| e.kind == ExpectKind::Promise)
-        .unwrap()
-        .expectation_id;
-    core.set_expectation_embeddings(exp_id, vec![emb([1.0, 0.0, 0.0])]);
 
     let mut p_clf = Percept::minimal(
         ActorId::new("alice"),

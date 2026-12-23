@@ -144,7 +144,6 @@ async fn boot(
     // Bot-to-bot delegation percepts arrive with the sender soul as actor;
     // grant it a member role so the receiver valve permits agent.converse.
     {
-        use std::collections::BTreeMap;
         let mut rbac = monoharness_valve::RbacConfig::default();
         rbac.roles.insert(
             "member".to_owned(),
@@ -156,7 +155,6 @@ async fn boot(
                 approval: None,
                 label: None,
                 context: None,
-                settings: BTreeMap::new(),
             },
         );
         rbac.actor_roles
@@ -391,128 +389,4 @@ async fn instructions_reach_provider_request_for_soul() {
             .any(|req| request_texts(req).contains("Always answer briefly and politely."))
     })
     .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn attachment_staged_via_owner_reaches_provider_request() {
-    let dir = test_dir();
-    let (provider, captured) = CapturingProvider::new(think_reply_json("seen"));
-    let (_rt, owner) = boot(dir.path(), Arc::new(provider)).await;
-
-    let rejected = owner
-        .chat_attachment_stage("soul", b"empty mime", "")
-        .expect_err("empty mime must reject");
-    assert_eq!(rejected.code, -32602);
-
-    let clock: Arc<dyn monoharness_gateway::Clock> = Arc::new(SystemClock::new());
-    let _ = open_attachment_seam(dir.path(), None, clock.clone()).expect("re-register seam");
-    let pptx = owner
-        .chat_attachment_stage(
-            "soul",
-            b"fake pptx bytes",
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        )
-        .expect("non-PDF office upload stages as sensor_blob");
-    assert_eq!(pptx["modality_slot"], "sensor_blob");
-
-    let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-    png.extend_from_slice(&[0u8; 64]);
-    let staged = owner
-        .chat_attachment_stage("soul", &png, "image/png")
-        .expect("stage png");
-    assert_eq!(staged["mime_type"], "image/png");
-    assert_eq!(staged["modality_slot"], "image");
-    let handle_id = staged["handle_id"].as_str().expect("handle id").to_owned();
-    assert!(handle_id.starts_with("att:"));
-
-    let unknown = owner
-        .chat_turn_submit(
-            "soul",
-            "cli:terminal",
-            "look",
-            &["att:soul:nope".to_owned()],
-        )
-        .await
-        .expect_err("unknown handle must refuse");
-    assert_eq!(unknown.code, -32602);
-
-    owner
-        .chat_turn_submit(
-            "soul",
-            "cli:terminal",
-            "look at this",
-            std::slice::from_ref(&handle_id),
-        )
-        .await
-        .expect("chat turn with attachment");
-    wait_for("attachment part in captured request", || {
-        captured.lock().expect("captured").iter().any(|req| {
-            req.messages.iter().flat_map(|m| &m.parts).any(
-                |p| matches!(p, MessagePart::Attachment(att) if att.mime_type() == "image/png"),
-            )
-        })
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn chat_places_lifecycle_and_history() {
-    let dir = test_dir();
-    let (provider, _captured) = CapturingProvider::new(think_reply_json("ok"));
-    let (_rt, owner) = boot(dir.path(), Arc::new(provider)).await;
-
-    let created = owner
-        .chat_places_create("soul", "web:general", Some("General"))
-        .expect("create place");
-    assert_eq!(created["title"], "General");
-    owner
-        .chat_places_rename("soul", "web:general", "Lobby")
-        .expect("rename place");
-    let listed = owner.chat_places_list("soul").await.expect("list places");
-    let places = listed["places"].as_array().expect("places array");
-    let place = places
-        .iter()
-        .find(|p| p["place_id"] == "web:general")
-        .expect("place listed");
-    assert_eq!(place["title"], "Lobby");
-
-    owner
-        .chat_turn_submit("soul", "web:general", "hello web", &[])
-        .await
-        .expect("chat turn");
-    let mut found = false;
-    for _ in 0..200 {
-        let history = owner
-            .chat_history("soul", "web:general", 0, 50)
-            .await
-            .expect("history");
-        let messages = history["messages"].as_array().expect("messages");
-        if messages
-            .iter()
-            .any(|m| m["role"] == "user" && m["text"] == "hello web")
-        {
-            found = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert!(found, "user message must appear in ordered history");
-
-    owner
-        .chat_places_delete("soul", "web:general")
-        .expect("delete place");
-    let listed = owner
-        .chat_places_list("soul")
-        .await
-        .expect("list after delete");
-    let places = listed["places"].as_array().expect("places array");
-    assert!(
-        !places.iter().any(|p| p["place_id"] == "web:general"),
-        "deleted place must leave listings: {places:?}"
-    );
-    let history = owner
-        .chat_history("soul", "web:general", 0, 50)
-        .await
-        .expect("history stays readable after delete");
-    assert!(history["total"].as_u64().expect("total") >= 1);
 }

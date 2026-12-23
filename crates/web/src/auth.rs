@@ -234,30 +234,6 @@ impl AuthState {
         self.try_issue_session_with_ttl(SESSION_TTL_MS)
     }
 
-    /// Issues a fresh authenticated session and returns `(session_id, csrf_token)`.
-    pub fn issue_session(&self) -> (String, String) {
-        match self.try_issue_session() {
-            Ok(pair) => pair,
-            Err(e) => {
-                eprintln!("web auth: failed to persist session: {e}");
-                let session_id = random_hex_32();
-                let csrf_token = random_hex_32();
-                let now = now_epoch_ms_u64();
-                let mut store = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-                store.entries.insert(
-                    hash_session_token(&session_id),
-                    SessionEntry {
-                        csrf_token: csrf_token.clone(),
-                        created_at_ms: now,
-                        expires_at_ms: now.saturating_add(SESSION_TTL_MS),
-                        persisted: false,
-                    },
-                );
-                (session_id, csrf_token)
-            }
-        }
-    }
-
     /// Persists the boot session when still active (e.g. on `/auth/boot`), or
     /// issues and persists a fresh session if the boot session was revoked/expired.
     pub fn persist_boot_session(&self) -> Result<String, AuthError> {
@@ -304,13 +280,6 @@ impl AuthState {
             Self::persist_locked(&mut store)?;
         }
         Ok(())
-    }
-
-    /// Revokes one session (logout); unknown ids are a no-op.
-    pub fn revoke_session(&self, session_id: &str) {
-        if let Err(e) = self.try_revoke_session(session_id) {
-            eprintln!("web auth: failed to revoke persisted session: {e}");
-        }
     }
 
     /// The CSRF token bound to `session_id`, when that session is live and unexpired.
@@ -1034,11 +1003,11 @@ mod tests {
             state.csrf_for_session(state.session_id()).as_deref(),
             Some(state.csrf_token())
         );
-        let (sid, csrf) = state.issue_session();
+        let (sid, csrf) = state.try_issue_session().expect("issue session");
         assert_ne!(sid, state.session_id());
         assert_eq!(state.csrf_for_session(&sid).as_deref(), Some(csrf.as_str()));
         assert!(!state.has_session("nope"));
-        state.revoke_session(&sid);
+        state.try_revoke_session(&sid).expect("revoke session");
         assert!(!state.has_session(&sid));
         assert!(AuthState::clear_cookie_value().contains("Max-Age=0"));
     }

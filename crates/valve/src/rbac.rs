@@ -134,8 +134,6 @@ pub struct RoleDefinition {
     pub label: Option<String>,
     #[serde(default)]
     pub context: Option<String>,
-    #[serde(default)]
-    pub settings: BTreeMap<String, serde_json::Value>,
 }
 
 /// Per-place capability and permission narrowing rule.
@@ -206,30 +204,6 @@ impl RbacConfig {
     #[must_use]
     pub fn effective_tier(&self, actor: &ActorId, owner: &ActorId) -> RoleTier {
         self.effective_tier_opt(actor, Some(owner))
-    }
-
-    /// Returns the effective [`ApprovalMode`] for `actor`.
-    ///
-    /// Multiple roles combine monotonically toward the narrowest mode (`Strict` > `Default` > `Yolo`).
-    /// For `owner`, only explicitly assigned roles (not `fallback_role`) are considered.
-    #[must_use]
-    pub fn effective_approval_mode(&self, actor: &ActorId, owner: &ActorId) -> ApprovalMode {
-        self.effective_approval_mode_opt(actor, Some(owner))
-    }
-
-    /// Merges generic per-role settings for `actor` in ascending [`RoleTier`] order so higher-tier
-    /// roles deterministically override lower-tier roles on key collisions.
-    #[must_use]
-    pub fn effective_settings(&self, actor: &ActorId) -> BTreeMap<String, serde_json::Value> {
-        let mut roles = self.effective_roles(actor);
-        roles.sort_by_key(|role| role.base);
-        let mut merged = BTreeMap::new();
-        for role in roles {
-            for (k, v) in &role.settings {
-                merged.insert(k.clone(), v.clone());
-            }
-        }
-        merged
     }
 
     /// Evaluates RBAC access for `(actor, place, capability_or_permission)` against `owner`.

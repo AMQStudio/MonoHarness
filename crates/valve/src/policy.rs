@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use monoharness_protocol::{ActorId, CapabilityFlags, CapabilityId, PlaceId};
 use serde::{Deserialize, Serialize};
 
-use crate::approvals::RiskTier;
 use crate::roles::AttestedRoles;
 
 /// Policy decision returned by door evaluations (`Allow` or `Deny`).
@@ -131,19 +130,6 @@ impl PolicyBundle {
     #[must_use]
     pub fn with_overrides(tool_overrides: BTreeMap<String, PolicyEffect>) -> Self {
         Self { tool_overrides }
-    }
-
-    /// Evaluates the per-tool `(capability_id, risk_tier)` table effect.
-    /// Defaults: `R0`/`R1` -> `Allow`, `R2`/`R3` -> `Ask`.
-    #[must_use]
-    pub fn eval_tool_risk(&self, capability_id: &str, risk: RiskTier) -> PolicyEffect {
-        if let Some(effect) = self.tool_overrides.get(capability_id) {
-            return *effect;
-        }
-        match risk {
-            RiskTier::R0 | RiskTier::R1 => PolicyEffect::Allow,
-            RiskTier::R2 | RiskTier::R3 => PolicyEffect::Ask,
-        }
     }
 
     /// Evaluates the Inbound door policy (Rule #1).

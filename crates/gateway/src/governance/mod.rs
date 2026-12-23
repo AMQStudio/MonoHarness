@@ -533,13 +533,6 @@ pub fn events_query(
     Ok(json!({ "events": page, "next_cursor": next_cursor, "matching": total }))
 }
 
-/// `activity.list`: `{rows:[ActivityRow], total}` oldest first (the newest `limit`), filtered by
-/// `plugin`, `place` and `outcome`.
-#[must_use]
-pub fn activity_list(events: &[monoharness_core::EventRecord], params: &Value) -> Value {
-    activity_list_with_router(events, params, None, &std::collections::BTreeMap::new())
-}
-
 /// `activity.list` resolved with a live [`crate::waist2::BodyRouter`] and `body_to_plugin` map.
 #[must_use]
 pub fn activity_list_with_router(

@@ -2796,16 +2796,16 @@ mod tests {
         std::fs::write(&wa_bin, "#!/bin/sh\n").expect("wa bin");
 
         let r1 = owner
-            .register_local_plugin_install("telegram", &tg_bin, Some(false))
+            .apply_installed_plugin_registration("telegram", &tg_bin, "capability", Some(false))
             .await
             .expect("install telegram");
-        assert_eq!(r1["enabled"], json!(false));
+        assert!(!r1.0);
 
         let r2 = owner
-            .register_local_plugin_install("whatsapp", &wa_bin, Some(false))
+            .apply_installed_plugin_registration("whatsapp", &wa_bin, "capability", Some(false))
             .await
             .expect("install whatsapp");
-        assert_eq!(r2["enabled"], json!(false));
+        assert!(!r2.0);
 
         let listed = owner.plugins_list();
         let ids: Vec<String> = listed["plugins"]

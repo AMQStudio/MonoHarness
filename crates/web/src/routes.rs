@@ -421,7 +421,6 @@ mod tests {
             updated_at_ms: 1,
             result: None,
             auto_start_plugin: None,
-            soul_id: None,
         };
         let q = interaction_to_turn_question(&sess).expect("question");
         let labels: Vec<&str> = q.options.iter().map(|o| o.label.as_str()).collect();

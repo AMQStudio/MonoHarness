@@ -8,10 +8,9 @@
 
 use core::fmt;
 
-use monoharness_core::Input;
 use monoharness_protocol::schema::generate_json_schema;
 use monoharness_protocol::{
-    CURRENT_PROTOCOL_VERSION, ClassificationVerdict, ConsolidateOutput, EventId, OpaquePayload,
+    CURRENT_PROTOCOL_VERSION, ClassificationVerdict, ConsolidateOutput, OpaquePayload,
     ProtocolVersion, ThoughtAct, ThoughtBatch, check_version,
 };
 use serde::{Deserialize, Serialize};
@@ -105,15 +104,6 @@ impl FailedWake {
         self.act_kind = kind;
         self
     }
-
-    /// Converts this failure into a `Core` [`Input::ModelFailure`] so the cognitive loop stays alive.
-    #[must_use]
-    pub fn to_model_failure_input(&self, request_id: EventId) -> Input {
-        Input::ModelFailure {
-            request_id,
-            reason: self.to_string(),
-        }
-    }
 }
 
 impl fmt::Display for FailedWake {
@@ -131,17 +121,6 @@ pub struct ParseOptions {
     pub require_explicit_nulls: bool,
     /// Protocol version supported by this caller (defaults to `CURRENT_PROTOCOL_VERSION`).
     pub supported_version: Option<ProtocolVersion>,
-}
-
-impl ParseOptions {
-    /// Strict mode requiring explicit `null` for all optional `R | null` keys.
-    #[must_use]
-    pub const fn strict_explicit_nulls() -> Self {
-        Self {
-            require_explicit_nulls: true,
-            supported_version: None,
-        }
-    }
 }
 
 /// Payload key carrying the agent-written natural-language permission question

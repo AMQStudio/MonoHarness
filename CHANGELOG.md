@@ -78,6 +78,23 @@
   `AssistantForm`), `Modal` (use `Dialog`), `DelegationsDrawer` from the barrel, `BotIdenticon`,
   `BrandSymbolForTheme`, the brand constants, the motion presets, `./kit/PluginSurfaces` (`Chat` renders
   the panel) or the `Button` variants `secondary` and `link`.
+### Unused code removal (`remove-unused-code`)
+
+- Removed unused functions across the runtime crates along with their dead helpers, fields, and
+  tests that only exercised them; moved tests asserting user-visible behaviour to production paths.
+- Connected on-demand plugin activation (`PluginSupervisor::should_activate_for` / `activate_for`)
+  for `on_capability`, `on_place`, and `on_ui` events (starts enabled stopped plugins once per
+  concurrent burst, after Guardrails/approval, with a bounded wait; ignores disabled, unmatched, and
+  crashed-out plugins; refuses once on failure or timeout without queueing).
+- Verified sealed shard `blake3` checksums (`verify_shard_checksum`) once per
+  `(canonical_path, blake3_hex)` per process before first read; a mismatch reports the damaged
+  shard by name instead of reading silently.
+- **Breaking:** configuration files containing role `settings` (`[roles.<name>.settings]`) are now
+  refused with `ConfigError::RemovedKey` naming `roles.<name>.settings`.
+- **Breaking:** removed `InteractionSession.soul_id` and `InteractionManager::set_soul` (nothing in
+  production ever set it; interaction handlers use the default soul).
+- Kept `ModelCallFailure::output_format_record` and `ModelCallFailure::to_core_input` (still called
+  by `crates/lab`); `add_secondary_hook` was already absent.
 
 ### CI & Developer Experience (`line-budget-report`)
 

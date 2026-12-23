@@ -355,15 +355,6 @@ impl ProviderSecrets {
         }
     }
 
-    /// Loads secrets and endpoints from a separate dedicated secrets file (JSON object or `KEY=VALUE` lines).
-    pub fn from_secrets_file(path: &Path) -> Result<Self, SecretError> {
-        let raw = std::fs::read_to_string(path).map_err(|err| SecretError::Io {
-            path: path.display().to_string(),
-            detail: err.to_string(),
-        })?;
-        Self::parse_secrets_str(&raw)
-    }
-
     /// Parses a dedicated secrets file body (JSON object or `KEY=VALUE` lines).
     pub fn parse_secrets_str(raw: &str) -> Result<Self, SecretError> {
         let trimmed = raw.trim();
@@ -426,12 +417,6 @@ impl ProviderSecrets {
         }
         out.extend(self.provider_keys.values());
         out
-    }
-
-    /// Scrubs all loaded secret values and common token shapes from `text`.
-    #[must_use]
-    pub fn redact_text(&self, text: &str) -> String {
-        redact_secrets(text, &self.all_secrets())
     }
 }
 
@@ -633,7 +618,7 @@ mod tests {
         let dbg = format!("{secrets:?}");
         assert!(!dbg.contains("sk-super-secret-value-123"), "{dbg}");
         assert!(dbg.contains("openai"));
-        let scrubbed = secrets.redact_text("error with sk-super-secret-value-123 inside");
+        let scrubbed = redact_secrets("error with sk-super-secret-value-123 inside", &secrets.all_secrets());
         assert!(
             !scrubbed.contains("sk-super-secret-value-123"),
             "{scrubbed}"

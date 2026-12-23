@@ -518,7 +518,9 @@ fn toggleability_disables_only_target_rule_and_logs_changes() {
     let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("v");
 
     // Disable ONLY BudgetGuard -> budget exhaustion stops blocking, while Line 2 STILL strips item 77
-    valve.set_rule_enabled(ValveRuleToggle::BudgetGuard, false);
+    let mut next_cfg = valve.config().clone();
+    next_cfg.set_rule(ValveRuleToggle::BudgetGuard, false);
+    valve.set_config(next_cfg);
 
     let mut plan = ContextPlan {
         trigger_event_id: Some(EventId::new(1)),
@@ -549,7 +551,7 @@ fn toggleability_disables_only_target_rule_and_logs_changes() {
             .audit_log()
             .entries()
             .iter()
-            .any(|e| e.outcome == "config_changed" && e.rule == "valve.toggle.budget_guard")
+            .any(|e| e.outcome == "config_changed" && e.rule == "valve.config")
     );
 }
 
@@ -607,7 +609,9 @@ fn valve_self_snapshot_zero_drift_parity_and_exhaustive_reason_guide() {
     );
 
     // Disabling quiet_hours removes the stale tag immediately
-    valve_qh.set_rule_enabled(ValveRuleToggle::QuietHours, false);
+    let mut no_qh_cfg = valve_qh.config().clone();
+    no_qh_cfg.set_rule(ValveRuleToggle::QuietHours, false);
+    valve_qh.set_config(no_qh_cfg);
     let mut plan_no_qh = ContextPlan::default();
     valve_qh.context(&mut plan_no_qh);
     let vs_no_qh = plan_no_qh.valve_self_snapshot.expect("snapshot attached");

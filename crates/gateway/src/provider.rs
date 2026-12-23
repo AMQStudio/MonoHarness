@@ -208,36 +208,6 @@ impl ModelRoutes {
         }
     }
 
-    /// Attaches ordered fallback `(provider_label, model, provider)` routes to the main route.
-    #[must_use]
-    pub fn with_fallback(
-        mut self,
-        targets: Vec<(String, String, Arc<dyn ModelProvider>)>,
-        policy: crate::config::ModelFallbackConfig,
-    ) -> Self {
-        self.main.fallbacks = targets
-            .into_iter()
-            .map(|(label, model, provider)| RouteSpec {
-                provider,
-                upstream_model: model.clone(),
-                context_window: None,
-                model,
-                label,
-                fallbacks: Vec::new(),
-            })
-            .collect();
-        self.fallback_policy = policy;
-        self
-    }
-
-    /// Request model names of the main route in failover order (`alias`, `alias#1`, ...).
-    #[must_use]
-    pub fn main_route_names(&self) -> Vec<String> {
-        std::iter::once(&self.main)
-            .chain(&self.main.fallbacks)
-            .map(|r| r.model.clone())
-            .collect()
-    }
 }
 
 /// Maps a `[model.purposes.<name>]` key to the Core's [`ModelPurpose`].
@@ -1186,27 +1156,6 @@ pub struct GatewayModelExecutor {
 }
 
 impl GatewayModelExecutor {
-    /// Creates a model executor wrapping `provider`.
-    #[must_use]
-    #[allow(clippy::too_many_arguments)]
-    pub fn with_provider(
-        provider: Arc<dyn ModelProvider>,
-        config: &GatewayConfig,
-        budget: DailyBudgetTracker,
-        diagnostics: DiagnosticSink,
-        cues: CueRecorder,
-        clock: Arc<dyn Clock>,
-    ) -> Self {
-        Self::with_routes(
-            ModelRoutes::single(provider, config),
-            config,
-            budget,
-            diagnostics,
-            cues,
-            clock,
-        )
-    }
-
     /// Creates a model executor over explicit per-purpose `routes`.
     #[must_use]
     pub fn with_routes(
@@ -1317,34 +1266,6 @@ impl GatewayModelExecutor {
             .write_unpoisoned("attachment store lock") = Some(store);
     }
 
-    /// Applies `update` to `soul_id`'s render config (the default assistant's own config, or
-    /// the per-soul entry, created from defaults when missing).
-    fn update_render_cfg(&self, soul_id: &str, update: impl FnOnce(&mut RenderRuntimeConfig)) {
-        if soul_id == crate::souls::DEFAULT_SOUL_ID {
-            update(&mut self.render_cfg.write_unpoisoned("render cfg lock"));
-        } else {
-            let mut map = self
-                .soul_render_cfgs
-                .write_unpoisoned("soul render cfg lock");
-            update(
-                map.entry(soul_id.to_owned())
-                    .or_insert_with(|| RenderRuntimeConfig::from_config(&GatewayConfig::default())),
-            );
-        }
-    }
-
-    /// Test-seam override for a soul's free-text instructions (production reads the registry).
-    #[allow(dead_code)] // test seam; production resolves from the registry
-    pub(crate) fn set_soul_instructions(&self, soul_id: &str, instructions: Option<String>) {
-        self.update_render_cfg(soul_id, |cfg| cfg.soul_instructions = instructions);
-    }
-
-    /// Test-seam override for a soul's concurrent-turn cap (production reads the registry).
-    #[allow(dead_code)] // test seam; production resolves from the registry
-    pub(crate) fn set_soul_max_concurrent_turns(&self, soul_id: &str, limit: Option<u32>) {
-        self.update_render_cfg(soul_id, |cfg| cfg.soul_max_concurrent_turns = limit);
-    }
-
     /// Effective soul instructions: explicit override first, then the souls registry
     /// (loaded read-only from the attached data root, mirroring user-memory injection).
     fn soul_instructions_for(&self, soul_id: &str) -> Option<String> {
@@ -1448,29 +1369,7 @@ impl GatewayModelExecutor {
             .reasoning_effort
     }
 
-    /// Renders `plan` synchronously against `store` inside the Core owner task, returning a
-    /// self-contained [`monoharness_reason::ModelRequest`] ready to run asynchronously.
-    pub fn prepare_request(
-        &self,
-        purpose: ModelPurpose,
-        plan: &ContextPlan,
-        store: &dyn Store,
-    ) -> monoharness_reason::ModelRequest {
-        let route = self
-            .live
-            .route_for_soul(crate::souls::DEFAULT_SOUL_ID, purpose)
-            .expect("default soul route always resolves");
-        self.prepare_request_with_route(
-            purpose,
-            plan,
-            store,
-            &route,
-            None,
-            crate::souls::DEFAULT_SOUL_ID,
-        )
-    }
-
-    pub(crate) fn prepare_request_for_soul(
+    pub fn prepare_request_for_soul(
         &self,
         soul_id: &str,
         purpose: ModelPurpose,
@@ -2120,22 +2019,7 @@ impl GatewayModelExecutor {
     /// Executes `req` off the Core owner task under `model_timeout_ms` and returns the
     /// resulting Core [`Input`] (`ModelResult`, `ClassifyResult`, or `ModelFailure`).
     ///
-    /// If the call is cancelled by the owner meanwhile (see [`TurnRegistry::cancel_reasoning`],
-    /// which submits the `ModelFailure` itself) this returns the same cancel failure; callers
-    /// that submit the returned input must use [`Self::execute_prepared_cancellable`] instead
-    /// to avoid submitting it twice.
-    pub async fn execute_prepared(&self, req: monoharness_reason::ModelRequest) -> Input {
-        let request_id = req.request_id;
-        match self.execute_prepared_cancellable(req).await {
-            Some(input) => input,
-            None => Input::ModelFailure {
-                request_id,
-                reason: CANCELLED_BY_OWNER.to_owned(),
-            },
-        }
-    }
-
-    /// Like [`Self::execute_prepared`] but returns `None` when the owner cancelled the call:
+    /// Like [`Self::execute_prepared_cancellable`] but returns `None` when the owner cancelled the call:
     /// the cancel path already submitted `Input::ModelFailure { cancelled_by_owner }`, and a
     /// result that still arrives from the abandoned blocking call is discarded (logged
     /// "late result discarded"). Cancel, completion and timeout race through one atomic
@@ -3484,15 +3368,21 @@ mod tests {
             backoff_base_ms: 0,
             max_retries: 2,
         };
-        let routes = ModelRoutes::single(Arc::clone(&primary) as Arc<dyn ModelProvider>, &cfg)
-            .with_fallback(
-                vec![(
-                    "backup-provider".to_owned(),
-                    "model-backup".to_owned(),
-                    Arc::clone(&fallback) as Arc<dyn ModelProvider>,
-                )],
-                cfg.registry.fallback.clone(),
-            );
+        let routes = ModelRoutes {
+            main: RouteSpec {
+                fallbacks: vec![RouteSpec {
+                    provider: Arc::clone(&fallback) as Arc<dyn ModelProvider>,
+                    upstream_model: "model-backup".to_owned(),
+                    context_window: None,
+                    model: "model-backup".to_owned(),
+                    label: "backup-provider".to_owned(),
+                    fallbacks: Vec::new(),
+                }],
+                ..ModelRoutes::single(Arc::clone(&primary) as Arc<dyn ModelProvider>, &cfg).main
+            },
+            fallback_policy: cfg.registry.fallback.clone(),
+            ..ModelRoutes::single(Arc::clone(&primary) as Arc<dyn ModelProvider>, &cfg)
+        };
         let exec = GatewayModelExecutor::with_routes(
             routes,
             &cfg,
@@ -3594,15 +3484,21 @@ mod tests {
             backoff_base_ms: 0,
             max_retries: 2,
         };
-        let routes = ModelRoutes::single(Arc::clone(&primary) as Arc<dyn ModelProvider>, &cfg)
-            .with_fallback(
-                vec![(
-                    "backup-provider".to_owned(),
-                    "model-backup".to_owned(),
-                    Arc::clone(&fallback) as Arc<dyn ModelProvider>,
-                )],
-                cfg.registry.fallback.clone(),
-            );
+        let routes = ModelRoutes {
+            main: RouteSpec {
+                fallbacks: vec![RouteSpec {
+                    provider: Arc::clone(&fallback) as Arc<dyn ModelProvider>,
+                    upstream_model: "model-backup".to_owned(),
+                    context_window: None,
+                    model: "model-backup".to_owned(),
+                    label: "backup-provider".to_owned(),
+                    fallbacks: Vec::new(),
+                }],
+                ..ModelRoutes::single(Arc::clone(&primary) as Arc<dyn ModelProvider>, &cfg).main
+            },
+            fallback_policy: cfg.registry.fallback.clone(),
+            ..ModelRoutes::single(Arc::clone(&primary) as Arc<dyn ModelProvider>, &cfg)
+        };
         let exec = GatewayModelExecutor::with_routes(
             routes,
             &cfg,
@@ -3750,15 +3646,21 @@ mod tests {
                 backoff_base_ms: 0,
                 max_retries: 2,
             };
-            let routes = ModelRoutes::single(Arc::clone(&primary) as Arc<dyn ModelProvider>, &cfg)
-                .with_fallback(
-                    vec![(
-                        "backup-provider".to_owned(),
-                        "model-backup".to_owned(),
-                        Arc::clone(&fallback) as Arc<dyn ModelProvider>,
-                    )],
-                    cfg.registry.fallback.clone(),
-                );
+            let routes = ModelRoutes {
+                main: RouteSpec {
+                    fallbacks: vec![RouteSpec {
+                        provider: Arc::clone(&fallback) as Arc<dyn ModelProvider>,
+                        upstream_model: "model-backup".to_owned(),
+                        context_window: None,
+                        model: "model-backup".to_owned(),
+                        label: "backup-provider".to_owned(),
+                        fallbacks: Vec::new(),
+                    }],
+                    ..ModelRoutes::single(Arc::clone(&primary) as Arc<dyn ModelProvider>, &cfg).main
+                },
+                fallback_policy: cfg.registry.fallback.clone(),
+                ..ModelRoutes::single(Arc::clone(&primary) as Arc<dyn ModelProvider>, &cfg)
+            };
             let exec = GatewayModelExecutor::with_routes(
                 routes,
                 &cfg,
@@ -3903,15 +3805,17 @@ max_retries = 3
         ));
         let mut cfg = GatewayConfig::default();
         cfg.model.model = "mock-model".to_owned();
-        let exec = GatewayModelExecutor::with_provider(
-            Arc::clone(&provider) as Arc<dyn ModelProvider>,
+        let exec = GatewayModelExecutor::with_routes(
+            ModelRoutes::single(Arc::clone(&provider) as Arc<dyn ModelProvider>, &cfg),
             &cfg,
             budget,
             diagnostics,
             CueRecorder::new(),
             Arc::clone(&clock) as Arc<dyn Clock>,
         );
-        exec.set_soul_max_concurrent_turns(crate::souls::DEFAULT_SOUL_ID, Some(0));
+        exec.render_cfg
+            .write_unpoisoned("render cfg lock")
+            .soul_max_concurrent_turns = Some(0);
         let out = exec
             .execute_prepared_cancellable(sample_request(1, "mock-model"))
             .await
@@ -3928,7 +3832,9 @@ max_retries = 3
         );
 
         // With headroom the same call reaches the provider exactly once.
-        exec.set_soul_max_concurrent_turns(crate::souls::DEFAULT_SOUL_ID, Some(2));
+        exec.render_cfg
+            .write_unpoisoned("render cfg lock")
+            .soul_max_concurrent_turns = Some(2);
         let out2 = exec
             .execute_prepared_cancellable(sample_request(2, "mock-model"))
             .await

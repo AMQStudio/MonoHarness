@@ -2244,13 +2244,6 @@ pub fn run_core_conformance(
     })
 }
 
-/// Backward-compatible seam delegating to [`run_core_conformance`] when given a target binary.
-pub fn run_core_conformance_seam() -> Result<CompatibilityReport, ConformanceError> {
-    Err(ConformanceError::NotImplemented(
-        "pass --target <core-tck-harness> to run Core TCK (C-MUST-01..04)",
-    ))
-}
-
 struct CoreProbeSession {
     child: Child,
     stdin: Option<BufWriter<ChildStdin>>,

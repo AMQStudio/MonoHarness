@@ -466,12 +466,6 @@ impl GitHubRepoSpec {
         format!("{}/{}", self.owner, self.repo)
     }
 
-    /// Canonical HTTPS clone URL.
-    #[must_use]
-    pub fn https_clone_url(&self) -> String {
-        format!("https://github.com/{}/{}.git", self.owner, self.repo)
-    }
-
     /// Default plugin ID derived from repository name (stripping leading `mono-` when non-empty).
     #[must_use]
     pub fn default_plugin_id(&self) -> String {
@@ -684,12 +678,6 @@ pub fn exe_filename(name: &str) -> String {
     } else {
         format!("{name}{suffix}")
     }
-}
-
-/// Expected installed path for `plugin_id`/`bin_name` under `root`.
-#[must_use]
-pub fn installed_plugin_binary_path(root: &Path, plugin_id: &str, bin_name: &str) -> PathBuf {
-    root.join(plugin_id).join(exe_filename(bin_name))
 }
 
 /// Atomically installs a staged executable into `<dest_root>/<plugin_id>/<bin_name>` (mode `0700` on Unix).

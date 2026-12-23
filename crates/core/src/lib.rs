@@ -10,8 +10,8 @@ use core::fmt;
 use monoharness_protocol::{
     Action, ActionId, ActorFacts, ActorId, Audience, BodyState, CapabilityId,
     ClassificationVerdict, CorrelationId, DeclassToken, DomainId, EventId, OpaquePayload,
-    OriginActor, OwnerSigned, Percept, PlaceId, PromiseMeta, ProtocolError, Receipt,
-    TaggedEmbedding, Taint, TerminationReason, ThoughtAct, Time,
+    OriginActor, OwnerSigned, Percept, PlaceId, ProtocolError, Receipt, Taint, TerminationReason,
+    ThoughtAct, Time,
 };
 use serde::{Deserialize, Serialize};
 
@@ -345,25 +345,6 @@ impl<S: Store> Core<S> {
         Ok(class)
     }
 
-    /// Enqueues an [`Input`] into an explicit bounded priority [`QueueClass`].
-    pub fn enqueue_in_class(&mut self, class: QueueClass, input: Input) -> Result<(), CoreError> {
-        self.queue.push(class, input)?;
-        Ok(())
-    }
-
-    /// Pops and processes the highest-priority queued [`Input`] (`A > B > C`), if any.
-    pub fn step_queued(
-        &mut self,
-        now: Time,
-        doors: &mut dyn Doors,
-    ) -> Result<Option<Vec<Effect>>, CoreError> {
-        let Some((_class, input)) = self.queue.pop() else {
-            return Ok(None);
-        };
-        let effects = turn::execute_turn(self, input, now, doors)?;
-        Ok(Some(effects))
-    }
-
     /// Enqueues `input` and executes one turn of the loop (draining the highest-priority queued item).
     pub fn step(
         &mut self,
@@ -423,58 +404,6 @@ impl<S: Store> Core<S> {
         doors: &mut dyn Doors,
     ) -> Result<Vec<Effect>, CoreError> {
         turn::run_startup_recovery(self, now, doors)
-    }
-
-    /// Attaches embedding vectors to an open expectation's free-text condition and syncs its cue.
-    pub fn set_expectation_embeddings(
-        &mut self,
-        expectation_id: EventId,
-        embeddings: Vec<TaggedEmbedding>,
-    ) {
-        if let Some(exp) = self
-            .state
-            .expectation_book
-            .expectations
-            .get_mut(&expectation_id)
-        {
-            exp.condition_embeddings = embeddings;
-            self.state.sync_expectation_entry(expectation_id);
-        }
-    }
-
-    /// Attaches act and/or expected-reply embeddings to an open `Response` prediction for `action_id`.
-    pub fn set_response_embeddings(
-        &mut self,
-        action_id: &ActionId,
-        act_embeddings: Vec<TaggedEmbedding>,
-        expected_reply_embeddings: Vec<TaggedEmbedding>,
-    ) {
-        for exp in self.state.expectation_book.expectations.values_mut() {
-            if exp.kind == monoharness_protocol::ExpectKind::Response
-                && exp.is_active()
-                && let Some(spec) = &mut exp.response_spec
-                && spec.action_id.as_ref() == Some(action_id)
-            {
-                if !act_embeddings.is_empty() {
-                    spec.act_embeddings = act_embeddings.clone();
-                }
-                if !expected_reply_embeddings.is_empty() {
-                    spec.expected_reply_embeddings = expected_reply_embeddings.clone();
-                }
-            }
-        }
-    }
-
-    /// Checks whether a candidate `PromiseMeta` conflicts with active promises in the expectation book.
-    #[must_use]
-    pub fn check_promise_conflict(
-        &self,
-        places: &[PlaceId],
-        meta: Option<&PromiseMeta>,
-    ) -> Option<PromiseConflict> {
-        self.state
-            .expectation_book
-            .check_conflict(places, meta, None)
     }
 
     /// Executes hybrid `VisibleScope`-filtered memory recall against the underlying [`Store`]
@@ -650,11 +579,6 @@ impl<S: Store> Core<S> {
         self.state.local_cron_mapper = mapper;
     }
 
-    /// Configures the frozen `A-14` logistic `dialogue_act_gap` head `(w_gap, b_gap)`.
-    pub fn set_dialogue_act_head(&mut self, head: Option<FrozenDialogueActHead>) {
-        self.state.dialogue_act_head = head;
-    }
-
     /// Sets the daily budget usage and limit (`budget_used_ratio = (used / limit).clamp(0, 1)`).
     pub fn set_daily_budget(&mut self, used: f64, limit: f64) {
         self.state.daily_budget_used = used;
@@ -677,16 +601,6 @@ impl<S: Store> Core<S> {
     /// Registers or updates a distilled procedural skill entry (`Tool RAG` procedure store).
     pub fn register_procedure(&mut self, proc_entry: ProcedureEntry) {
         self.state.register_procedure(proc_entry);
-    }
-
-    /// Configures the model knowledge cutoff metadata surfaced in `ContextPlan` (`7.1`).
-    pub fn set_knowledge_cutoff(&mut self, cutoff: Option<String>) {
-        self.state.knowledge_cutoff = cutoff;
-    }
-
-    /// Configures a per-domain logistic calibration offset used by `calibrate_confidence_0_20`.
-    pub fn set_domain_calibration(&mut self, domain: DomainId, offset: f64) {
-        self.state.domain_calibration_offsets.insert(domain, offset);
     }
 
     /// Runs Trace-Pinned Replay verification over the underlying store from the latest snapshot.
@@ -743,37 +657,6 @@ impl<S: Store> Core<S> {
             domain,
             now,
         )
-    }
-
-    /// Records a discounted `R-32` vicarious peer convention observation (`10.3`).
-    pub fn record_convention_observation(
-        &mut self,
-        place: PlaceId,
-        pattern_id: impl Into<String>,
-        peer_actor: ActorId,
-        domain: Option<DomainId>,
-        observed_score: f64,
-        now: Time,
-    ) -> Result<EventId, CoreError> {
-        turn::record_convention_event(
-            self,
-            place,
-            pattern_id.into(),
-            peer_actor,
-            domain,
-            observed_score,
-            now,
-        )
-    }
-
-    /// Applies a post-sleep `consolidate` verbatim-vs-gist verification verdict (`10.2`).
-    pub fn verify_gist_conflict(
-        &mut self,
-        gist_id: EventId,
-        conflict_detected: bool,
-        now: Time,
-    ) -> Result<EventId, CoreError> {
-        turn::apply_gist_verification_verdict(self, gist_id, conflict_detected, now)
     }
 
     /// Executes an authorized `hard_forget` erasure inside `Core`, releasing vectors,

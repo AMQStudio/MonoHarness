@@ -986,16 +986,6 @@ impl ApprovalManager {
         self.rubber_stamp_count
     }
 
-    /// Fraction of approval resolutions completed in `< 500 ms` (`0.0` when zero resolutions).
-    #[must_use]
-    pub fn rubber_stamp_rate(&self) -> f64 {
-        if self.resolutions_total == 0 {
-            0.0
-        } else {
-            self.rubber_stamp_count as f64 / self.resolutions_total as f64
-        }
-    }
-
     /// Total untrusted hold requests rejected due to hourly flood/quota partitioning.
     #[must_use]
     pub const fn untrusted_flood_rejections_total(&self) -> u64 {

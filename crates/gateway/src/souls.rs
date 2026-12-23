@@ -649,23 +649,6 @@ impl SoulRecord {
             max_concurrent_turns: get("max_concurrent_turns").and_then(|v| u32::try_from(v).ok()),
         }
     }
-    /// Per-soul RBAC narrowing patterns `(allow, deny)`; allow `None` means no allow narrowing.
-    #[must_use]
-    pub fn rbac_narrowing(&self) -> (Option<Vec<String>>, Vec<String>) {
-        let list = |k: &str| {
-            self.config_redacted
-                .pointer("/rbac")
-                .and_then(|r| r.get(k))
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(ToOwned::to_owned)
-                        .collect()
-                })
-        };
-        (list("allow"), list("deny").unwrap_or_default())
-    }
     /// Operator-authored `plugins.<id>.config` object (secret-like keys rejected at patch time).
     #[must_use]
     pub fn plugin_config(&self, plugin_id: &str) -> Option<Value> {
@@ -2776,9 +2759,14 @@ mod tests {
         assert_eq!(limits.daily_token_budget, Some(5000));
         assert_eq!(limits.max_output_tokens, Some(800));
         assert_eq!(limits.max_concurrent_turns, Some(2));
-        let (allow, deny) = rec.rbac_narrowing();
-        assert_eq!(allow, Some(vec!["chat.*".to_owned()]));
-        assert_eq!(deny, vec!["tool.shell".to_owned()]);
+        assert_eq!(
+            rec.config_redacted.pointer("/rbac/allow"),
+            Some(&json!(["chat.*"]))
+        );
+        assert_eq!(
+            rec.config_redacted.pointer("/rbac/deny"),
+            Some(&json!(["tool.shell"]))
+        );
         assert_eq!(
             rec.plugin_config("docs"),
             Some(json!({"locale": "en", "depth": 2}))

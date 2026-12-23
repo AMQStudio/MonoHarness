@@ -1,8 +1,6 @@
 //! Guest access: unregistered senders are admitted with the fallback role, `agent.converse`
 //! decides whether they may wake the agent, and guests are recognised again after replay.
 
-use std::collections::BTreeMap;
-
 use monoharness_core::{DoorDecision, Doors, EventKind, EventRecord, LogSeq, NumericFeatures};
 use monoharness_protocol::{
     ActorId, Audience, OpaquePayload, OriginActor, Percept, PlaceId, Taint, Time,
@@ -41,7 +39,6 @@ fn role(name: &str, base: RoleTier, allow: &[&str]) -> RoleDefinition {
         approval: None,
         label: None,
         context: None,
-        settings: BTreeMap::new(),
     }
 }
 
@@ -183,7 +180,9 @@ fn admitted_guest_is_default_denied_unlisted_capabilities_while_member_base_and_
         PERMISSION_AGENT_CONVERSE,
     ] {
         assert_eq!(
-            v.check_rbac(&guest_actor, Some(&place), cap),
+            v.rbac_config()
+                .unwrap()
+                .evaluate(&guest_actor, &owner_actor, Some(&place), cap),
             RbacDecision::Allow,
             "guest should be allowed '{cap}'"
         );
@@ -196,7 +195,9 @@ fn admitted_guest_is_default_denied_unlisted_capabilities_while_member_base_and_
     ] {
         assert!(
             matches!(
-                v.check_rbac(&guest_actor, Some(&place), cap),
+                v.rbac_config()
+                    .unwrap()
+                    .evaluate(&guest_actor, &owner_actor, Some(&place), cap),
                 RbacDecision::Deny { .. }
             ),
             "guest should be denied '{cap}'"
@@ -204,7 +205,9 @@ fn admitted_guest_is_default_denied_unlisted_capabilities_while_member_base_and_
     }
     for cap in ["workspace.run", "pdf.delete", "identity.change_mode"] {
         assert_eq!(
-            v.check_rbac(&owner_actor, Some(&place), cap),
+            v.rbac_config()
+                .unwrap()
+                .evaluate(&owner_actor, &owner_actor, Some(&place), cap),
             RbacDecision::Allow
         );
     }
@@ -227,17 +230,20 @@ fn admitted_guest_is_default_denied_unlisted_capabilities_while_member_base_and_
             approval: Some(ApprovalMode::Strict),
             label: None,
             context: None,
-            settings: BTreeMap::new(),
         },
     );
 
     let v2 = valve(true, Some(base_cfg.clone()));
     assert_eq!(
-        v2.check_rbac(&member_actor, Some(&place), "web.search"),
+        v2.rbac_config()
+            .unwrap()
+            .evaluate(&member_actor, &owner_actor, Some(&place), "web.search"),
         RbacDecision::Allow
     );
     assert!(matches!(
-        v2.check_rbac(&guest_actor, Some(&place), "web.search"),
+        v2.rbac_config()
+            .unwrap()
+            .evaluate(&guest_actor, &owner_actor, Some(&place), "web.search"),
         RbacDecision::Deny { .. }
     ));
 
@@ -248,7 +254,9 @@ fn admitted_guest_is_default_denied_unlisted_capabilities_while_member_base_and_
         .insert(owner_actor.clone(), vec!["owner_strict".to_owned()]);
     let v3 = valve(true, Some(strict_owner_cfg));
     assert!(matches!(
-        v3.check_rbac(&owner_actor, Some(&place), "workspace.run"),
+        v3.rbac_config()
+            .unwrap()
+            .evaluate(&owner_actor, &owner_actor, Some(&place), "workspace.run"),
         RbacDecision::Hold { .. }
     ));
 }

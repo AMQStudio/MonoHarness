@@ -9,7 +9,7 @@ use monoharness_protocol::{
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use crate::schema::{map_sqlite_err, open_readonly_shard};
+use crate::schema::map_sqlite_err;
 use crate::shards::ShardInfo;
 use crate::text;
 use crate::vectors::{VectorIndex, decode_f32_blob, encode_f32_blob, validate_vector};
@@ -466,7 +466,7 @@ fn collect_prior_released_vector_ids(
         }
     }
     for shard in shards {
-        let shard_conn = open_readonly_shard(&shard.path(shards_dir))?;
+        let shard_conn = crate::shards::open_verified_readonly_shard(shard, shards_dir)?;
         let mut stmt = shard_conn
             .prepare("SELECT raw_bytes FROM events WHERE kind_code = ?1")
             .map_err(map_sqlite_err)?;

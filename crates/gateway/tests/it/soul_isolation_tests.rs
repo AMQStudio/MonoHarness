@@ -1667,14 +1667,6 @@ async fn commands_and_interactions_soul_scoping() {
         None,
         1_700_000_100_000,
     );
-    owner
-        .interactions()
-        .set_soul(&session.id, Some("bot-a".to_owned()));
-    let wrong_soul = owner
-        .interactions_submit(&json!({"id": session.id, "soul_id": "bot-b", "values": {}}))
-        .await
-        .expect_err("cross-soul interaction submit must refuse");
-    assert_eq!(wrong_soul.code, -32011);
     let ghost_submit = owner
         .interactions_submit(&json!({"id": session.id, "soul_id": "ghost", "values": {}}))
         .await

@@ -14,7 +14,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use monoharness_protocol::{ActorId, BodyId, PrincipalLink, PrincipalLinkStatus, Time};
+use monoharness_protocol::{ActorId, BodyId, Time};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{IdentityConfig, PersonMappingConfig};
@@ -267,21 +267,6 @@ pub struct ActiveActorLink {
     pub evidence_digest: String,
 }
 
-impl ActiveActorLink {
-    /// Converts this link into a protocol [`PrincipalLink`] record.
-    #[must_use]
-    pub fn to_protocol_link(&self) -> PrincipalLink {
-        PrincipalLink {
-            body_id: self.body_id.clone(),
-            platform_actor: ActorId::new(&self.account_id),
-            canonical_actor: self.to_actor.clone(),
-            status: PrincipalLinkStatus::Linked,
-            updated_at_ms: self.linked_at_ms,
-            challenge_hash: Some(self.evidence_digest.clone()),
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 struct ChallengeState {
     primary_body_id: BodyId,
@@ -469,43 +454,12 @@ impl IdentityResolver {
         HEURISTIC_MERGE_ENABLED
     }
 
-    /// Returns `+∞` (`T_μ = +∞`).
-    #[must_use]
-    pub const fn heuristic_merge_threshold_mu(&self) -> f64 {
-        HEURISTIC_MERGE_THRESHOLD_MU
-    }
-
     /// Resolves `(body_id, account_id)` in strict precedence order:
     /// `[[person]]` config -> non-revoked `actor_linked` -> `per_<hex32(BLAKE3("monoharness.actor.v1" || κ(b, a)))>`.
     #[must_use]
     pub fn resolve(&self, body_id: &BodyId, account_id: &str) -> ActorId {
         let st = self.inner.read_unpoisoned("identity lock");
         resolve_with_state(&st, body_id, account_id)
-    }
-
-    /// Resolves an ordered stream of `(body_id, account_id)` observations deterministically.
-    #[must_use]
-    pub fn resolve_stream<'a>(
-        &self,
-        stream: impl IntoIterator<Item = (&'a BodyId, &'a str)>,
-    ) -> Vec<ActorId> {
-        let st = self.inner.read_unpoisoned("identity lock");
-        stream
-            .into_iter()
-            .map(|(b, a)| resolve_with_state(&st, b, a))
-            .collect()
-    }
-
-    /// Returns `true` ONLY if `(body_id, account_id)` is directly configured as an owner
-    /// account in `[[person]]`.
-    ///
-    /// Enforces `owner_escalation_guard = true`: a non-owner account linked at runtime can
-    /// never acquire owner-only privileges.
-    #[must_use]
-    pub fn is_owner_account(&self, body_id: &BodyId, account_id: &str) -> bool {
-        let st = self.inner.read_unpoisoned("identity lock");
-        st.owner_accounts
-            .contains(&(body_id.clone(), account_id.to_owned()))
     }
 
     /// Initiates a dual-nonce bilateral challenge to prospectively link `(secondary_body, secondary_account)`

@@ -249,7 +249,6 @@ fn build_rbac_with_guest_and_admin(
             approval: Some(ApprovalMode::Default),
             label: Some("Guest".to_owned()),
             context: None,
-            settings: BTreeMap::new(),
         },
     );
     roles.insert(
@@ -262,7 +261,6 @@ fn build_rbac_with_guest_and_admin(
             approval: Some(ApprovalMode::Default),
             label: Some("Admin".to_owned()),
             context: None,
-            settings: BTreeMap::new(),
         },
     );
     let mut actor_roles = BTreeMap::new();

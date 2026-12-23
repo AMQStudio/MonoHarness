@@ -1629,10 +1629,12 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
         .expect("parse [soul] core_config");
     assert_eq!(parsed_cfg.soul.core_config, Some(valid_cfg_path));
 
-    let rt = GatewayRuntime::start_with_configured_core(
+    let loaded_cfg = parsed_cfg.load_core_config().expect("load core config");
+    let rt = GatewayRuntime::start(
         parsed_cfg,
         &ProviderSecrets::default(),
         || Ok(MemStore::new()),
+        loaded_cfg.config,
         NoopDoors,
         runtime_options(
             &ProviderSecrets::default(),
@@ -1660,22 +1662,9 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
     let mut bad_cfg = default_test_config();
     let missing_path = dir.path().join("missing_core_cfg.json");
     bad_cfg.soul.core_config = Some(missing_path);
-    let err_missing = match GatewayRuntime::start_with_configured_core(
-        bad_cfg,
-        &ProviderSecrets::default(),
-        || Ok(MemStore::new()),
-        NoopDoors,
-        runtime_options(
-            &ProviderSecrets::default(),
-            Arc::new(VirtualClock::new(Time::from_millis(1_000))),
-            Some(Arc::new(ScriptedModelProvider::new())),
-        ),
-    )
-    .await
-    {
-        Ok(_) => panic!("missing core_config path must fail"),
-        Err(e) => e,
-    };
+    let err_missing = bad_cfg
+        .load_core_config()
+        .expect_err("missing core_config path must fail");
     assert!(
         err_missing.to_string().contains("missing_core_cfg.json"),
         "err={err_missing}"
@@ -1690,22 +1679,9 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
     .unwrap();
     let mut unknown_cfg = default_test_config();
     unknown_cfg.soul.core_config = Some(unknown_path);
-    let err_unknown = match GatewayRuntime::start_with_configured_core(
-        unknown_cfg,
-        &ProviderSecrets::default(),
-        || Ok(MemStore::new()),
-        NoopDoors,
-        runtime_options(
-            &ProviderSecrets::default(),
-            Arc::new(VirtualClock::new(Time::from_millis(1_000))),
-            Some(Arc::new(ScriptedModelProvider::new())),
-        ),
-    )
-    .await
-    {
-        Ok(_) => panic!("unknown key must fail"),
-        Err(e) => e,
-    };
+    let err_unknown = unknown_cfg
+        .load_core_config()
+        .expect_err("unknown key must fail");
     assert!(
         err_unknown.to_string().contains("unknown_gw_key"),
         "err={err_unknown}"
@@ -1720,19 +1696,7 @@ async fn soul_core_config_loads_and_rejects_bad_inputs() {
     .unwrap();
     let mut range_cfg = default_test_config();
     range_cfg.soul.core_config = Some(range_path);
-    let err_range = match GatewayRuntime::start_with_configured_core(
-        range_cfg,
-        &ProviderSecrets::default(),
-        || Ok(MemStore::new()),
-        NoopDoors,
-        runtime_options(
-            &ProviderSecrets::default(),
-            Arc::new(VirtualClock::new(Time::from_millis(1_000))),
-            Some(Arc::new(ScriptedModelProvider::new())),
-        ),
-    )
-    .await
-    {
+    let err_range = match range_cfg.load_core_config() {
         Ok(_) => panic!("out of range must fail"),
         Err(e) => e,
     };
@@ -1897,8 +1861,8 @@ x-static-hdr = "secret-gw-hdr-val"
         .await
         .expect("build provider");
     let diagnostics = DiagnosticSink::new(&secrets);
-    let exec = GatewayModelExecutor::with_provider(
-        provider,
+    let exec = GatewayModelExecutor::with_routes(
+        monoharness_gateway::ModelRoutes::single(provider, &cfg),
         &cfg,
         DailyBudgetTracker::new(Time::from_millis(1_000), 100_000),
         diagnostics.clone(),
@@ -1919,15 +1883,23 @@ x-static-hdr = "secret-gw-hdr-val"
     };
 
     // 2 calls on room:alpha (Reason, Consolidate), 1 Classify on room:alpha, 1 Reason on room:beta
-    let req1 = exec.prepare_request(ModelPurpose::Reason, &plan_alpha, &store);
-    let req2 = exec.prepare_request(ModelPurpose::Consolidate, &plan_alpha, &store);
-    let req3 = exec.prepare_request(ModelPurpose::Classify, &plan_alpha, &store);
-    let req4 = exec.prepare_request(ModelPurpose::Reason, &plan_beta, &store);
+    let req1 = exec
+        .prepare_request_for_soul("soul", ModelPurpose::Reason, &plan_alpha, &store)
+        .expect("reason req");
+    let req2 = exec
+        .prepare_request_for_soul("soul", ModelPurpose::Consolidate, &plan_alpha, &store)
+        .expect("consolidate req");
+    let req3 = exec
+        .prepare_request_for_soul("soul", ModelPurpose::Classify, &plan_alpha, &store)
+        .expect("classify req");
+    let req4 = exec
+        .prepare_request_for_soul("soul", ModelPurpose::Reason, &plan_beta, &store)
+        .expect("reason beta req");
 
-    let _ = exec.execute_prepared(req1).await;
-    let _ = exec.execute_prepared(req2).await;
-    let _ = exec.execute_prepared(req3).await;
-    let _ = exec.execute_prepared(req4).await;
+    let _ = exec.execute_prepared_cancellable(req1).await;
+    let _ = exec.execute_prepared_cancellable(req2).await;
+    let _ = exec.execute_prepared_cancellable(req3).await;
+    let _ = exec.execute_prepared_cancellable(req4).await;
     handle.join().expect("server finishes");
 
     let reqs = captured.lock().expect("captured");
@@ -2437,8 +2409,8 @@ fn schema_repair_retry_recovers_wrong_act_kind_once_and_stops_after_two_failures
     rt.block_on(async {
         let clock = Arc::new(VirtualClock::new(Time::from_millis(10_000)));
         let diag = DiagnosticSink::new(&ProviderSecrets::default());
-        let exec = GatewayModelExecutor::with_provider(
-            provider1,
+        let exec = GatewayModelExecutor::with_routes(
+            monoharness_gateway::ModelRoutes::single(provider1, &cfg),
             &cfg,
             DailyBudgetTracker::new(clock.now(), 100_000),
             diag.clone(),
@@ -2496,8 +2468,8 @@ fn schema_repair_retry_recovers_wrong_act_kind_once_and_stops_after_two_failures
     rt.block_on(async {
         let clock = Arc::new(VirtualClock::new(Time::from_millis(10_000)));
         let diag = DiagnosticSink::new(&ProviderSecrets::default());
-        let exec = GatewayModelExecutor::with_provider(
-            provider2,
+        let exec = GatewayModelExecutor::with_routes(
+            monoharness_gateway::ModelRoutes::single(provider2, &cfg),
             &cfg,
             DailyBudgetTracker::new(clock.now(), 100_000),
             diag.clone(),
@@ -2589,8 +2561,8 @@ fn schema_repair_retry_recovers_plain_text_once_and_fails_loudly_after_two_plain
     rt.block_on(async {
         let clock = Arc::new(VirtualClock::new(Time::from_millis(10_000)));
         let diag = DiagnosticSink::new(&ProviderSecrets::default());
-        let exec = GatewayModelExecutor::with_provider(
-            provider1,
+        let exec = GatewayModelExecutor::with_routes(
+            monoharness_gateway::ModelRoutes::single(provider1, &cfg),
             &cfg,
             DailyBudgetTracker::new(clock.now(), 100_000),
             diag.clone(),
@@ -2650,8 +2622,8 @@ fn schema_repair_retry_recovers_plain_text_once_and_fails_loudly_after_two_plain
     rt.block_on(async {
         let clock = Arc::new(VirtualClock::new(Time::from_millis(10_000)));
         let diag = DiagnosticSink::new(&ProviderSecrets::default());
-        let exec = GatewayModelExecutor::with_provider(
-            provider2,
+        let exec = GatewayModelExecutor::with_routes(
+            monoharness_gateway::ModelRoutes::single(provider2, &cfg),
             &cfg,
             DailyBudgetTracker::new(clock.now(), 100_000),
             diag.clone(),
@@ -2685,10 +2657,12 @@ async fn config_loaded_carries_configured_daily_token_budget() {
     )
     .expect("valid config");
 
-    let rt = GatewayRuntime::start_with_configured_core(
+    let loaded_cfg = parsed_cfg.load_core_config().expect("load core config");
+    let rt = GatewayRuntime::start(
         parsed_cfg,
         &ProviderSecrets::default(),
         || Ok(MemStore::new()),
+        loaded_cfg.config,
         NoopDoors,
         runtime_options(
             &ProviderSecrets::default(),

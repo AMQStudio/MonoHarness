@@ -1,14 +1,12 @@
 //! Gateway slash-command registry and RBAC-filtered `/help` execution (zero LLM calls).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
 
 use monoharness_protocol::{ActorId, BodyId, CapabilityDescriptor, CapabilityId, PlaceId};
 use monoharness_valve::{RbacConfig, RoleTier};
 use serde::{Deserialize, Serialize};
 
 use crate::runtime::PromiseListItem;
-use crate::sync_util::UnpoisonedMutexExt;
 
 /// Specification for a built-in or plugin-declared slash command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,9 +67,6 @@ pub struct SlashData {
     pub model_text: String,
 }
 
-/// Pending-action TTL (10 minutes).
-pub const PENDING_ACTION_TTL_MS: u64 = 600_000;
-
 /// Screen-only TUI commands: remotely they get one plain TUI line,
 /// never silence and never "unknown".
 const TUI_ONLY_COMMANDS: &[&str] = &[
@@ -107,21 +102,6 @@ const TUI_ONLY_COMMANDS: &[&str] = &[
     "brain",
 ];
 
-#[derive(Debug, Clone)]
-struct PendingAction {
-    actor: ActorId,
-    command: String,
-    detail: String,
-    created_ms: u64,
-    consumed: bool,
-}
-
-#[derive(Debug, Default)]
-struct PendingActions {
-    map: BTreeMap<String, PendingAction>,
-    next: u64,
-}
-
 /// Deterministic outcome of handling an inbound slash command in Gateway.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandOutcome {
@@ -143,7 +123,6 @@ pub enum CommandOutcome {
 #[derive(Debug, Clone)]
 pub struct CommandRegistry {
     commands: BTreeMap<String, CommandSpec>,
-    pending: Arc<Mutex<PendingActions>>,
 }
 
 impl Default for CommandRegistry {
@@ -158,7 +137,6 @@ impl CommandRegistry {
     pub fn new() -> Self {
         let mut reg = Self {
             commands: BTreeMap::new(),
-            pending: Arc::new(Mutex::new(PendingActions::default())),
         };
         for spec in [
             CommandSpec {
@@ -466,29 +444,6 @@ impl CommandRegistry {
         })
     }
 
-    /// Descriptor-aware variant of [`Self::try_handle_slash_command`] that filters
-    /// `identity_changing` capabilities from non-owner `/help` output.
-    #[must_use]
-    pub fn try_handle_slash_command_with_descriptors(
-        &self,
-        text: &str,
-        actor: &ActorId,
-        owner: &ActorId,
-        place: Option<&PlaceId>,
-        rbac: Option<&RbacConfig>,
-        capabilities: &[CapabilityDescriptor],
-    ) -> Option<CommandOutcome> {
-        self.try_handle_slash_command_descriptors_data(
-            text,
-            actor,
-            owner,
-            place,
-            rbac,
-            capabilities,
-            &SlashData::default(),
-        )
-    }
-
     /// Descriptor-aware data-backed variant.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
@@ -570,89 +525,6 @@ impl CommandRegistry {
         })
     }
 
-    /// Registers a pending structured action (opaque id, TTL-bound).
-    pub fn register_action(
-        &self,
-        actor: &ActorId,
-        command: &str,
-        detail: &str,
-        label: &str,
-        now_ms: u64,
-    ) -> CommandAction {
-        let mut guard = self.pending.lock_unpoisoned("pending actions lock");
-        guard.next += 1;
-        let id = format!("act-{}", guard.next);
-        guard.map.insert(
-            id.clone(),
-            PendingAction {
-                actor: actor.clone(),
-                command: command.to_owned(),
-                detail: detail.to_owned(),
-                created_ms: now_ms,
-                consumed: false,
-            },
-        );
-        CommandAction {
-            id,
-            label: label.to_owned(),
-        }
-    }
-
-    /// Re-validates and executes a pending action callback. Fails closed:
-    /// unknown/expired/consumed/foreign ids and RBAC denials never execute.
-    #[must_use]
-    pub fn handle_action(
-        &self,
-        action_id: &str,
-        actor: &ActorId,
-        owner: &ActorId,
-        place: Option<&PlaceId>,
-        rbac: Option<&RbacConfig>,
-        data: &SlashData,
-    ) -> CommandOutcome {
-        let resolved = {
-            let mut guard = self.pending.lock_unpoisoned("pending actions lock");
-            let Some(entry) = guard.map.get_mut(action_id) else {
-                return CommandOutcome::Denied {
-                    reason: "unknown or expired action".to_owned(),
-                };
-            };
-            if entry.consumed {
-                return CommandOutcome::Denied {
-                    reason: "action already used".to_owned(),
-                };
-            }
-            if data.now_ms.saturating_sub(entry.created_ms) > PENDING_ACTION_TTL_MS {
-                entry.consumed = true;
-                return CommandOutcome::Denied {
-                    reason: "action expired".to_owned(),
-                };
-            }
-            if &entry.actor != actor {
-                entry.consumed = true;
-                return CommandOutcome::Denied {
-                    reason: "action belongs to another actor".to_owned(),
-                };
-            }
-            entry.consumed = true;
-            (entry.command.clone(), entry.detail.clone())
-        };
-        let (command, detail) = resolved;
-        if let Some(spec) = self.commands.get(&command)
-            && !self.is_command_permitted(spec, actor, owner, place, rbac)
-        {
-            return CommandOutcome::Denied {
-                reason: format!("permission denied for '/{command}'"),
-            };
-        }
-        match command.as_str() {
-            "promises" => self.promises_outcome(actor, owner, &detail, data),
-            _ => CommandOutcome::Denied {
-                reason: format!("unsupported action command '{command}'"),
-            },
-        }
-    }
-
     fn promises_outcome(
         &self,
         actor: &ActorId,
@@ -667,30 +539,9 @@ impl CommandRegistry {
             };
         };
         let output = render_promises_page(items, actor, owner, data.now_ms, args);
-        let mut actions = Vec::new();
-        if output.prev_page.is_some() || output.next_page.is_some() {
-            if let Some(prev) = output.prev_page {
-                actions.push(self.register_action(
-                    actor,
-                    "promises",
-                    &prev.to_string(),
-                    "Prev",
-                    data.now_ms,
-                ));
-            }
-            if let Some(next) = output.next_page {
-                actions.push(self.register_action(
-                    actor,
-                    "promises",
-                    &next.to_string(),
-                    "Next",
-                    data.now_ms,
-                ));
-            }
-        }
         CommandOutcome::Handled {
             reply_text: output.text,
-            actions,
+            actions: Vec::new(),
         }
     }
 }
@@ -705,8 +556,6 @@ fn data_text(text: &str, fallback: &str) -> String {
 
 struct PromisesPage {
     text: String,
-    prev_page: Option<usize>,
-    next_page: Option<usize>,
 }
 
 /// Renders one page of scope-filtered promises: owner sees all, other
@@ -768,8 +617,6 @@ fn render_promises_page(
     }
     PromisesPage {
         text: lines.join("\n"),
-        prev_page: (page > 0).then(|| page - 1),
-        next_page: (page + 1 < total_pages).then_some(page + 1),
     }
 }
 
@@ -929,82 +776,6 @@ mod tests {
             !reply_text.contains("not yours"),
             "guest must not leak: {reply_text}"
         );
-    }
-
-    #[test]
-    fn promises_pagination_actions_round_trip_and_consume_once() {
-        let reg = CommandRegistry::new();
-        let owner = ActorId::new("per_owner");
-        let items: Vec<PromiseListItem> = (0..25)
-            .map(|i| {
-                item(
-                    &format!("p{i}"),
-                    NOW + i * 60_000,
-                    false,
-                    &["per_owner"],
-                    &format!("task-{i}"),
-                )
-            })
-            .collect();
-        let d = data(items, NOW);
-        let out = reg
-            .try_handle_slash_command_data("/promises", &owner, &owner, None, None, &[], &d)
-            .expect("handled");
-        let CommandOutcome::Handled {
-            reply_text,
-            actions,
-        } = out
-        else {
-            panic!("expected handled");
-        };
-        assert!(reply_text.contains("task-0"), "{reply_text}");
-        assert!(!reply_text.contains("task-20"), "page 1 only: {reply_text}");
-        assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0].label, "Next");
-
-        let page2 = reg.handle_action(&actions[0].id, &owner, &owner, None, None, &d);
-        let CommandOutcome::Handled {
-            reply_text,
-            actions,
-        } = page2
-        else {
-            panic!("expected handled page 2");
-        };
-        assert!(reply_text.contains("task-24"), "{reply_text}");
-        assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0].label, "Prev");
-
-        // Double-press of the consumed Next action is denied.
-        let again_id = "act-1";
-        let again = reg.handle_action(again_id, &owner, &owner, None, None, &d);
-        assert!(
-            matches!(again, CommandOutcome::Denied { .. }),
-            "second press must be denied: {again:?}"
-        );
-    }
-
-    #[test]
-    fn action_callback_foreign_and_expired_denied() {
-        let reg = CommandRegistry::new();
-        let owner = ActorId::new("per_owner");
-        let guest = ActorId::new("guest-1");
-        let d = data(vec![], NOW);
-        let foreign = reg.register_action(&owner, "promises", "0", "Next", NOW);
-        let denied = reg.handle_action(&foreign.id, &guest, &owner, None, None, &d);
-        assert!(
-            matches!(&denied, CommandOutcome::Denied { reason } if reason.contains("another actor")),
-            "{denied:?}"
-        );
-        let stale = reg.register_action(&owner, "promises", "0", "Next", NOW);
-        let mut later = d.clone();
-        later.now_ms = NOW + PENDING_ACTION_TTL_MS + 1;
-        let denied = reg.handle_action(&stale.id, &owner, &owner, None, None, &later);
-        assert!(
-            matches!(&denied, CommandOutcome::Denied { reason } if reason.contains("expired")),
-            "{denied:?}"
-        );
-        let unknown = reg.handle_action("act-9999", &owner, &owner, None, None, &d);
-        assert!(matches!(unknown, CommandOutcome::Denied { .. }));
     }
 
     #[test]

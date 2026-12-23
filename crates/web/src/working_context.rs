@@ -144,13 +144,6 @@ impl PendingQuestionRegistry {
         }
     }
 
-    pub fn register_waiter(&self, expectation_id: u64) -> oneshot::Receiver<QuestionOutcome> {
-        let (tx, rx) = oneshot::channel();
-        let mut guard = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
-        guard.insert(expectation_id, tx);
-        rx
-    }
-
     /// Fires the live waker for `expectation_id`, returning `true` if a turn was waiting.
     pub fn wake(&self, expectation_id: u64, outcome: QuestionOutcome) -> bool {
         let mut guard = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
@@ -173,21 +166,8 @@ pub struct WorkingContext {
 }
 
 impl WorkingContext {
-    pub fn upsert_task(&mut self, task: WorkingTask) {
-        if let Some(existing) = self.tasks.iter_mut().find(|t| t.id == task.id) {
-            *existing = task;
-        } else {
-            self.tasks.push(task);
-        }
-    }
-
     pub fn upsert_bg_task(&mut self, summary: BgTaskSummary) {
         self.bg_tasks.insert(summary.job_id.clone(), summary);
-    }
-
-    #[must_use]
-    pub fn sorted_bg_tasks(&self) -> Vec<BgTaskSummary> {
-        self.bg_tasks.values().cloned().collect()
     }
 
     /// Bounded single-pass pruning/spillover guard: ensures any individual `action_id` is spilled
@@ -445,15 +425,6 @@ mod tests {
         assert_eq!(decode_question_condition("plain condition"), None);
 
         let reg = PendingQuestionRegistry::new();
-        let mut rx = reg.register_waiter(42);
-        assert!(reg.wake(
-            42,
-            QuestionOutcome::Answered(vec!["Sandbox (Recommended)".to_owned()])
-        ));
-        assert_eq!(
-            rx.try_recv().unwrap(),
-            QuestionOutcome::Answered(vec!["Sandbox (Recommended)".to_owned()])
-        );
         assert!(!reg.wake(42, QuestionOutcome::Dismissed));
     }
 

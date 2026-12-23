@@ -43,15 +43,6 @@ pub struct PluginEnvContext {
     pub plugin_env: BTreeMap<String, SecretString>,
 }
 
-impl PluginEnvContext {
-    /// Attaches `[env]` plugin secrets to this environment context.
-    #[must_use]
-    pub fn with_plugin_env(mut self, plugin_env: BTreeMap<String, SecretString>) -> Self {
-        self.plugin_env = plugin_env;
-        self
-    }
-}
-
 /// Summary of connecting all configured plugins in topological dependency order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PluginStartupReport {

@@ -101,7 +101,6 @@ async fn mcp_servers_register_capabilities_gate_through_valve_and_fail_closed() 
             approval: None,
             label: None,
             context: None,
-            settings: BTreeMap::new(),
         },
     );
     let mut actor_roles = BTreeMap::new();
@@ -239,7 +238,10 @@ async fn mcp_servers_register_capabilities_gate_through_valve_and_fail_closed() 
         valve.action(&mut allow_action),
         DoorDecision::Allow
     ));
-    handle.router().dispatch_action(allow_action).await;
+    handle
+        .router()
+        .dispatch_action_for_soul(allow_action, None)
+        .await;
 
     let mut found = None;
     for _ in 0..50 {

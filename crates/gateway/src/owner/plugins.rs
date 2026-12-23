@@ -179,16 +179,6 @@ impl GatewayOwner {
         out
     }
 
-    /// Resolves the internal canonical icon file path for a plugin (never serialized directly).
-    #[must_use]
-    pub fn plugin_icon_path(&self, plugin_id: &str) -> Option<PathBuf> {
-        let dirs = crate::plugins::default_plugin_candidate_dirs(plugin_id);
-        match crate::plugins::resolve_plugin_icon_from_dirs(&dirs) {
-            crate::plugins::PluginIconResolution::Valid(p) => Some(p),
-            _ => None,
-        }
-    }
-
     /// `plugins.list`.
     #[must_use]
     pub fn plugins_list(&self) -> Value {

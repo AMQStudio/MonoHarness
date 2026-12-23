@@ -36,6 +36,7 @@ pub const STDERR_TAIL_LINES: usize = 20;
 const BODY_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const STOP_GRACE: Duration = Duration::from_secs(2);
 const FIRST_OUTCOME_TIMEOUT: Duration = Duration::from_secs(20);
+const ON_DEMAND_ACTIVATE_TIMEOUT: Duration = Duration::from_secs(5);
 const STDERR_DRAIN: Duration = Duration::from_millis(500);
 /// How often a `needs_setup` plugin is re-checked (auto-start after pairing / secret set).
 const READINESS_POLL: Duration = Duration::from_secs(2);
@@ -183,6 +184,7 @@ struct Slot {
     tail: VecDeque<String>,
     needs: Vec<String>,
     run: Option<RunCtl>,
+    starting: Option<watch::Receiver<Option<FirstOutcome>>>,
 }
 
 impl Slot {
@@ -197,6 +199,7 @@ impl Slot {
             tail: VecDeque::new(),
             needs: Vec::new(),
             run: None,
+            starting: None,
         }
     }
 
@@ -259,29 +262,6 @@ impl PluginSupervisor {
             policy,
             configs,
             None,
-        )
-    }
-
-    /// Creates a supervisor whose plugin instances are bound to one soul:
-    /// each spawned instance registers under body id `"{plugin_id}@{soul_id}"`.
-    #[must_use]
-    pub fn new_for_soul(
-        handle: GatewayHandle,
-        env_ctx: PluginEnvContext,
-        clock: Arc<dyn Clock>,
-        runlog: RunLog,
-        policy: RestartPolicy,
-        configs: Vec<PluginConfig>,
-        soul_id: String,
-    ) -> Self {
-        Self::build(
-            handle.router().clone(),
-            env_ctx,
-            clock,
-            runlog,
-            policy,
-            configs,
-            Some(soul_id),
         )
     }
 
@@ -384,6 +364,19 @@ impl PluginSupervisor {
     /// Starts every `enabled = true` plugin in dependency order. A plugin with a missing or
     /// cyclic hard dependency becomes `Failed` with the reason; the others still start.
     pub async fn start_enabled(&self) {
+        let weak = Arc::downgrade(&self.inner);
+        let activator: crate::waist2::PluginActivator = Arc::new(move |events| {
+            let weak = weak.clone();
+            Box::pin(async move {
+                let Some(inner) = weak.upgrade() else {
+                    return false;
+                };
+                PluginSupervisor { inner }.activate_for(&events).await
+            })
+        });
+        self.inner
+            .router
+            .set_activator(self.inner.soul_id.clone(), activator);
         let (configs, rbac) = {
             let t = self.inner.table.lock_unpoisoned("supervisor table lock");
             (
@@ -443,30 +436,64 @@ impl PluginSupervisor {
     /// Starts a plugin (resetting its failure history) and waits for its first start outcome.
     /// A plugin that is already running is left untouched.
     pub async fn start(&self, id: &str) -> Result<FirstOutcome, SupervisorError> {
-        let rx = {
+        self.start_with_timeout(id, FIRST_OUTCOME_TIMEOUT, false)
+            .await
+    }
+
+    async fn start_with_timeout(
+        &self,
+        id: &str,
+        timeout: Duration,
+        wait_existing: bool,
+    ) -> Result<FirstOutcome, SupervisorError> {
+        let mut rx = {
             let mut t = self.inner.table.lock_unpoisoned("supervisor table lock");
             let slot = t
                 .slots
                 .get_mut(id)
                 .ok_or_else(|| SupervisorError::UnknownPlugin(id.to_owned()))?;
             if slot.run.as_ref().is_some_and(|r| !r.join.is_finished()) {
-                return Ok(FirstOutcome::Pending);
+                if wait_existing {
+                    if let Some(existing) = slot.starting.clone() {
+                        existing
+                    } else if slot.state == PluginState::Running {
+                        return Ok(FirstOutcome::Running);
+                    } else {
+                        return Ok(FirstOutcome::Pending);
+                    }
+                } else {
+                    return Ok(FirstOutcome::Pending);
+                }
+            } else {
+                let (stop_tx, stop_rx) = watch::channel(false);
+                let (first_tx, first_rx) = oneshot::channel();
+                let (start_tx, start_rx) = watch::channel(None);
+                let inner = Arc::clone(&self.inner);
+                let config = slot.config.clone();
+                let join = tokio::spawn(supervise(inner, config, stop_rx, first_tx));
+                let inner_done = Arc::clone(&self.inner);
+                let id_done = id.to_owned();
+                tokio::spawn(async move {
+                    let outcome = first_rx.await.unwrap_or(FirstOutcome::Failed);
+                    let _ = start_tx.send(Some(outcome));
+                    let mut t = inner_done.table.lock_unpoisoned("supervisor table lock");
+                    if let Some(s) = t.slots.get_mut(&id_done) {
+                        s.starting = None;
+                    }
+                });
+                slot.run = Some(RunCtl {
+                    stop: stop_tx,
+                    join,
+                });
+                slot.starting = Some(start_rx.clone());
+                start_rx
             }
-            let (stop_tx, stop_rx) = watch::channel(false);
-            let (first_tx, first_rx) = oneshot::channel();
-            let inner = Arc::clone(&self.inner);
-            let config = slot.config.clone();
-            let join = tokio::spawn(supervise(inner, config, stop_rx, first_tx));
-            slot.run = Some(RunCtl {
-                stop: stop_tx,
-                join,
-            });
-            first_rx
         };
-        Ok(tokio::time::timeout(FIRST_OUTCOME_TIMEOUT, rx)
+        Ok(tokio::time::timeout(timeout, rx.wait_for(Option::is_some))
             .await
             .ok()
             .and_then(Result::ok)
+            .and_then(|v| *v)
             .unwrap_or(FirstOutcome::Pending))
     }
 
@@ -516,6 +543,53 @@ impl PluginSupervisor {
             Some(c) => c.matches_activation(event),
             None => true,
         }
+    }
+
+    /// Starts enabled, stopped plugins whose manifest explicitly declares an `activation_events`
+    /// entry matching any event in `events` (waiting on an already in-flight start so concurrent
+    /// callers start each plugin once). Returns `true` if at least one matching plugin is running.
+    pub async fn activate_for(&self, events: &[String]) -> bool {
+        if events.is_empty() {
+            return false;
+        }
+        let candidates: Vec<(String, PluginConfig)> = {
+            let t = self.inner.table.lock_unpoisoned("supervisor table lock");
+            t.order
+                .iter()
+                .filter_map(|id| {
+                    let slot = t.slots.get(id)?;
+                    if !slot.config.enabled {
+                        return None;
+                    }
+                    let eligible_state =
+                        slot.state == PluginState::Stopped || slot.starting.is_some();
+                    if !eligible_state {
+                        return None;
+                    }
+                    Some((id.clone(), slot.config.clone()))
+                })
+                .collect()
+        };
+        let mut activated = false;
+        for (id, cfg) in candidates {
+            let Ok(Some(contributes)) = plugin_contributes_for_config(&cfg) else {
+                continue;
+            };
+            if contributes.activation_events.is_empty() {
+                continue;
+            }
+            if !events.iter().any(|ev| self.should_activate_for(&id, ev)) {
+                continue;
+            }
+            if matches!(
+                self.start_with_timeout(&id, ON_DEMAND_ACTIVATE_TIMEOUT, true)
+                    .await,
+                Ok(FirstOutcome::Running)
+            ) {
+                activated = true;
+            }
+        }
+        activated
     }
 
     /// Plugin ids subscribed to `event` via `[contributes.events].observe`.

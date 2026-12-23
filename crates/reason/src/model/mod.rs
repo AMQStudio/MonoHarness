@@ -360,20 +360,6 @@ pub struct ModelCallSuccess {
     pub raw_text: String,
 }
 
-impl ModelCallSuccess {
-    /// Converts a reasoning/consolidation result into Core's [`Input::ModelResult`].
-    #[must_use]
-    pub fn into_core_input(self) -> Option<Input> {
-        match self.output {
-            ModelOutput::ThoughtActs(parsed) => Some(Input::ModelResult {
-                request_id: self.record.request_id,
-                acts: parsed.acts,
-            }),
-            ModelOutput::Verdict(_) => None,
-        }
-    }
-}
-
 /// Secret-free recoverable failure returned by a [`ModelProvider`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelCallFailure {

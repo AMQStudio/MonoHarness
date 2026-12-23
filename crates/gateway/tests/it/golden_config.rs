@@ -162,9 +162,6 @@ approval = "request"
 label = "Family"
 context = "Close family member."
 
-[roles.family.settings]
-"model.alias" = "beta"
-
 [roles.visitor]
 base = "guest"
 approval = "strict"
@@ -354,4 +351,19 @@ fn invalid_configs_fail_with_golden_errors() {
         writeln!(out, "## {name}\n{err}\n{err:?}\n").expect("write");
     }
     assert_golden("golden_config.errors.txt", &out);
+}
+
+#[test]
+fn role_settings_refused() {
+    let err = parse_config_str(
+        "version = 1\n[roles.member]\nbase = \"member\"\n[roles.member.settings]\nquota = 10\n",
+        Path::new("monoharness.toml"),
+        Path::new("secrets.toml"),
+    )
+    .expect_err("roles.<name>.settings must be refused");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("roles.member.settings"),
+        "expected error to name roles.member.settings, got: {msg}"
+    );
 }

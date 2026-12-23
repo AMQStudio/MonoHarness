@@ -468,9 +468,14 @@ fn malformed_acts_produce_failed_wake_naming_the_wrong_field_and_rubric_decodes(
     })
     .to_string();
     assert!(parse_thought_output(&omitted_nullable).is_ok());
-    let strict_err =
-        parse_thought_output_with_options(&omitted_nullable, ParseOptions::strict_explicit_nulls())
-            .expect_err("strict_explicit_nulls rejects omitted optional keys");
+    let strict_err = parse_thought_output_with_options(
+        &omitted_nullable,
+        ParseOptions {
+            require_explicit_nulls: true,
+            supported_version: None,
+        },
+    )
+    .expect_err("strict_explicit_nulls rejects omitted optional keys");
     assert!(strict_err.field.contains("note") || strict_err.field.contains("domain"));
 
     // Rubric decoding.
@@ -1138,8 +1143,8 @@ fn secrets_rejected_in_scenario_or_soul_files_and_loaded_from_env_or_secrets_fil
         "MONOHARNESS_MODEL_API_KEY=sk-file-secret-abcdef\nMONOHARNESS_MODEL_ENDPOINT=http://127.0.0.1:8080/v1\n",
     )
     .expect("write secrets file");
-    let loaded_file =
-        ProviderSecrets::from_secrets_file(secrets_file.path()).expect("load secrets file");
+    let raw_secrets = std::fs::read_to_string(secrets_file.path()).expect("read secrets file");
+    let loaded_file = ProviderSecrets::parse_secrets_str(&raw_secrets).expect("load secrets file");
     assert_eq!(
         loaded_file.model_api_key.as_ref().map(SecretString::expose),
         Some("sk-file-secret-abcdef")
@@ -2235,9 +2240,14 @@ fn consolidate_round_trip_tolerates_rubric_fields_and_persists_indexed_gist() {
     assert_eq!(parsed.acts.len(), 1);
     assert_eq!(parsed.rubrics, vec![None]);
 
-    let strict_parsed =
-        parse_thought_output_with_options(&raw_with_rubric, ParseOptions::strict_explicit_nulls())
-            .expect("strict_explicit_nulls also accepts harmless rubric fields on consolidate");
+    let strict_parsed = parse_thought_output_with_options(
+        &raw_with_rubric,
+        ParseOptions {
+            require_explicit_nulls: true,
+            supported_version: None,
+        },
+    )
+    .expect("strict_explicit_nulls also accepts harmless rubric fields on consolidate");
     assert_eq!(strict_parsed.acts, parsed.acts);
 
     // Round-trip through Core: persists the gist event and indexes its centroid vector.

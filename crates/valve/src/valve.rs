@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use crate::policy::{Decision, MemoryWritePolicyAttrs, PolicyBundle};
 use monoharness_core::{
-    ContextPlan, ContextSlotKind, DoorDecision, Doors, DroppedContextItem, EventRecord, LogSeq,
+    ContextPlan, ContextSlotKind, DoorDecision, Doors, DroppedContextItem, EventRecord,
     core_tool_flags,
 };
 use monoharness_protocol::{
@@ -75,17 +75,6 @@ impl Valve {
         Ok(Self::new(bundle, config, snapshot))
     }
 
-    /// Replaces the active policy bundle after verification (fail-closed if caller passes unverified error).
-    pub fn reload_policies(&mut self, bundle: PolicyBundle) {
-        self.bundle = bundle;
-        self.audit_log.record_config_change(
-            self.snapshot.log_seq,
-            self.snapshot.t_now,
-            "valve.policy_reload",
-            "verified policy bundle activated",
-        );
-    }
-
     /// Updates the pure `(log_seq, t_now)` snapshot evaluated by all four doors.
     pub fn update_snapshot(&mut self, snapshot: ValveSnapshot) {
         self.approvals.prune_at(snapshot.t_now);
@@ -123,31 +112,6 @@ impl Valve {
     #[must_use]
     pub fn rbac_config(&self) -> Option<&RbacConfig> {
         self.config.rbac.as_ref()
-    }
-
-    /// Evaluates generic RBAC narrowing for `(actor, place, capability_or_permission)`.
-    ///
-    /// Returns [`RbacDecision::Allow`] when `ValveMode::Off`, `!config.rbac_enabled`, or no
-    /// [`RbacConfig`] is configured.
-    #[must_use]
-    pub fn check_rbac(
-        &self,
-        actor: &ActorId,
-        place: Option<&PlaceId>,
-        capability_or_permission: &str,
-    ) -> RbacDecision {
-        if self.config.mode == ValveMode::Off || !self.config.rbac_enabled {
-            return RbacDecision::Allow;
-        }
-        let Some(rbac) = &self.config.rbac else {
-            return RbacDecision::Allow;
-        };
-        rbac.evaluate_with_optional_owner(
-            actor,
-            self.snapshot.owner_actor_id.as_ref(),
-            place,
-            capability_or_permission,
-        )
     }
 
     /// Returns the effective turn taint `tau_turn` combined from snapshot, inbound, and context.
@@ -477,17 +441,6 @@ impl Valve {
         );
     }
 
-    /// Toggles an individual rule and logs the change in [`ValveAuditLog`].
-    pub fn set_rule_enabled(&mut self, rule: ValveRuleToggle, enabled: bool) {
-        let prev = self.config.set_rule(rule, enabled);
-        self.audit_log.record_config_change(
-            self.snapshot.log_seq,
-            self.snapshot.t_now,
-            format!("valve.toggle.{}", rule.as_str()),
-            format!("{} changed from {prev} to {enabled}", rule.as_str()),
-        );
-    }
-
     /// Replaces the full [`ValveConfig`] and logs the update.
     pub fn set_config(&mut self, config: ValveConfig) {
         self.config = config;
@@ -506,12 +459,6 @@ impl Valve {
     #[must_use]
     pub fn audit_log(&self) -> &ValveAuditLog {
         &self.audit_log
-    }
-
-    /// Returns the active `(log_seq, t_now)` coordinates of the snapshot.
-    #[must_use]
-    pub fn snapshot_coords(&self) -> (LogSeq, Time) {
-        (self.snapshot.log_seq, self.snapshot.t_now)
     }
 
     /// Evaluates the 4th door (`memory-write`).

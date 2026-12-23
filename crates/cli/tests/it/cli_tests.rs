@@ -4,7 +4,7 @@ use std::process::Command;
 
 use clap::Parser;
 use monoharness_cli::{
-    Cli, Commands, WebArgs, canonical_h_act_details, execute_cli, is_web_invocation,
+    Cli, Commands, WebArgs, canonical_h_act_details, execute_cli,
 };
 use monoharness_core::{
     Core, CoreConfig, EventDetail, EventKind, EventRecord, Input, NoopDoors, NumericFeatures, Store,
@@ -1322,7 +1322,6 @@ fn web_subcommand_parses_flags_accurately() {
         "http://127.0.0.1:5173",
     ])
     .expect("monoharness web flags must parse");
-    assert!(is_web_invocation(&cli));
     match cli.command {
         Some(Commands::Web(WebArgs {
             port,

@@ -122,7 +122,6 @@ accounts = [
     assert!(HEURISTIC_MERGE_THRESHOLD_MU.is_infinite());
     const { assert!(OWNER_ESCALATION_GUARD) };
     assert!(!resolver.heuristic_merge_enabled());
-    assert!(resolver.heuristic_merge_threshold_mu().is_infinite());
 
     assert_eq!(
         resolver.resolve(&BodyId::new("body-cli"), "local"),
@@ -132,8 +131,6 @@ accounts = [
         resolver.resolve(&BodyId::new("body-matrix"), "@owner:matrix.org"),
         ActorId::new("per_owner")
     );
-    assert!(resolver.is_owner_account(&BodyId::new("body-cli"), "local"));
-    assert!(!resolver.is_owner_account(&BodyId::new("body-matrix"), "@stranger:matrix.org"));
 }
 
 #[test]
@@ -247,13 +244,19 @@ fn bilateral_challenge_ttl_attempts_no_raw_secrets_retroactive_isolation_and_rep
         (body_b.clone(), acct_b),
         (BodyId::new("body-discord"), "bob#1234"),
     ];
-    let resolved_before = resolver.resolve_stream(raw_stream.iter().map(|(b, a)| (b, *a)));
+    let resolved_before: Vec<_> = raw_stream
+        .iter()
+        .map(|(b, a)| resolver.resolve(b, a))
+        .collect();
 
     // Restart from disk log:
     let restarted =
         IdentityResolver::new(cfg.identity.clone(), &cfg.persons, Some(log_path.clone()))
             .expect("reload from disk");
-    let resolved_after_restart = restarted.resolve_stream(raw_stream.iter().map(|(b, a)| (b, *a)));
+    let resolved_after_restart: Vec<_> = raw_stream
+        .iter()
+        .map(|(b, a)| restarted.resolve(b, a))
+        .collect();
     assert_eq!(resolved_before, resolved_after_restart);
 
     // Pure replay from event list:
@@ -263,10 +266,11 @@ fn bilateral_challenge_ttl_attempts_no_raw_secrets_retroactive_isolation_and_rep
         &resolver.events(),
     )
     .expect("replay");
-    assert_eq!(
-        resolved_before,
-        replayed.resolve_stream(raw_stream.iter().map(|(b, a)| (b, *a)))
-    );
+    let resolved_replayed: Vec<_> = raw_stream
+        .iter()
+        .map(|(b, a)| replayed.resolve(b, a))
+        .collect();
+    assert_eq!(resolved_before, resolved_replayed);
 
     // 7. Unlink reverts (body_b, acct_b) back to its canonical κ(b, a) actor ID.
     resolver
@@ -314,14 +318,13 @@ fn owner_escalation_guard_refuses_unconfirmed_link_and_never_elevates_linked_acc
         denied,
         IdentityError::OwnerEscalationDenied { .. }
     ));
-    assert!(!resolver.is_owner_account(&ext_body, ext_acct));
     assert_ne!(
         resolver.resolve(&ext_body, ext_acct),
         ActorId::new("per_owner")
     );
 
     // Even if explicitly owner-confirmed for routing, the external Tier-2 account STILL
-    // never gains owner-only powers (`is_owner_account` remains false).
+    // links cleanly while only configured owner accounts retain owner identity.
     let ch2 = resolver
         .initiate_bilateral_challenge(&cli_body, "local-owner", &ext_body, ext_acct, t0)
         .expect("initiate 2");
@@ -329,8 +332,6 @@ fn owner_escalation_guard_refuses_unconfirmed_link_and_never_elevates_linked_acc
         .verify_bilateral_challenge(&ch2.challenge_id, &ch2.nonce_1, &ch2.nonce_2, true, t0)
         .expect("owner-confirmed link");
     assert_eq!(linked, ActorId::new("per_owner"));
-    assert!(resolver.is_owner_account(&cli_body, "local-owner"));
-    assert!(!resolver.is_owner_account(&ext_body, ext_acct));
 }
 
 #[tokio::test]
@@ -975,7 +976,6 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
             approval: None,
             label: Some("System Owner".to_owned()),
             context: Some("Primary operator".to_owned()),
-            settings: BTreeMap::new(),
         },
     );
     rbac.actor_roles

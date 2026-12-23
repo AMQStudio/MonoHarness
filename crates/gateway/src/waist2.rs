@@ -476,10 +476,18 @@ impl BodyConnection {
     }
 }
 
+pub(crate) type PluginActivator = Arc<
+    dyn Fn(Vec<String>) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Gateway registry routing `PlaceId -> BodyConnection` and dispatching bounded actions.
 #[derive(Clone)]
 pub struct BodyRouter {
     inner: Arc<Mutex<RouterState>>,
+    /// Starts stopped plugins on demand: one per assistant, and one (`None`) for shared plugins.
+    activators: Arc<RwLock<BTreeMap<Option<String>, PluginActivator>>>,
     settlement: ActionSettlementTracker,
     commands: Arc<Mutex<CommandRegistry>>,
     command_ctx: Arc<RwLock<CommandContext>>,
@@ -638,6 +646,7 @@ impl BodyRouter {
     ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(RouterState::default())),
+            activators: Arc::default(),
             settlement: ActionSettlementTracker::new(),
             commands: Arc::new(Mutex::new(CommandRegistry::new())),
             command_ctx: Arc::new(RwLock::new(CommandContext::default())),
@@ -658,6 +667,14 @@ impl BodyRouter {
             working_cue_ms,
             progress_note_ms,
         }
+    }
+
+    /// Installs what starts the stopped plugins of `soul_id` (`None`: the shared ones) when an
+    /// action needs one.
+    pub(crate) fn set_activator(&self, soul_id: Option<String>, activator: PluginActivator) {
+        self.activators
+            .write_unpoisoned("router activators lock")
+            .insert(soul_id, activator);
     }
 
     /// Enables persistence of background-origin correlation records at `path` and
@@ -689,12 +706,6 @@ impl BodyRouter {
     /// Replaces the facts adapter slash commands are answered from.
     pub fn set_command_context(&self, ctx: CommandContext) {
         *self.command_ctx.write_unpoisoned("command ctx lock") = ctx;
-    }
-
-    /// Returns a snapshot of the live adapter slash-command context.
-    #[must_use]
-    pub fn command_context(&self) -> CommandContext {
-        self.command_ctx.read_unpoisoned("command ctx lock").clone()
     }
 
     /// Attaches live runtime handles so zero-LLM `/status` and `/context` commands report
@@ -928,14 +939,6 @@ impl BodyRouter {
             .insert(body_id);
     }
 
-    /// Revokes out-of-band control status for `body_id`.
-    pub fn unregister_out_of_band_control_body(&self, body_id: &BodyId) {
-        self.inner
-            .lock_unpoisoned("router lock")
-            .attested_oob_bodies
-            .remove(body_id);
-    }
-
     /// Returns the shared [`ActionSettlementTracker`].
     #[must_use]
     pub fn settlement(&self) -> &ActionSettlementTracker {
@@ -1141,37 +1144,6 @@ impl BodyRouter {
                 &format!("failed to submit BodyState::Stopped for '{body_id}'"),
             )
             .await;
-        }
-    }
-
-    /// Removes a crashed/disconnected body from routing, logs the failure for the owner,
-    /// settles all its pending actions ONCE as `unknown`, and notifies Core (`BodyStatus::Stopped`).
-    pub fn handle_body_disconnect(&self, body_id: &BodyId, reason: &str) {
-        if let Some((unknown_receipts, stopped)) = self.prepare_body_disconnect(body_id, reason) {
-            for (receipt, soul_id) in unknown_receipts {
-                let action_id = receipt.action_id.clone();
-                if let Err(err) =
-                    self.ingress
-                        .try_submit_for_soul(soul_id, Input::Receipt(receipt), None)
-                {
-                    self.diagnostics.log(
-                        self.clock.now(),
-                        LogLevel::Error,
-                        "gateway.receipt",
-                        &format!(
-                            "failed to submit crash unknown receipt for action '{action_id}': {err}"
-                        ),
-                    );
-                }
-            }
-            if let Err(err) = self.ingress.try_submit(Input::BodyState(stopped)) {
-                self.diagnostics.log(
-                    self.clock.now(),
-                    LogLevel::Error,
-                    "gateway.body",
-                    &format!("failed to submit BodyState::Stopped for '{body_id}': {err}"),
-                );
-            }
         }
     }
 
@@ -1598,15 +1570,6 @@ impl BodyRouter {
 
     /// Dispatches `action` to its target body under `action_timeout_ms` and settles once.
     ///
-    /// Routing prefers a connected body owning `action.places.first()` that declares
-    /// `action.capability_id`, then any other place in `action.places` whose owning body declares
-    /// `action.capability_id`, and finally a unique connected body declaring `action.capability_id`
-    /// (rewriting `params.places` to that body's declared places for the capability so tool plugins
-    /// like `web.search` work even when invoked from a chat place like `cli:terminal`).
-    pub async fn dispatch_action(&self, action: Action) {
-        self.dispatch_action_for_soul(action, None).await;
-    }
-
     async fn auto_resolve_send_media_paths(&self, action: &mut Action, _soul_id: Option<&str>) {
         let Ok(mut payload_val) = serde_json::from_slice::<Value>(action.payload.as_bytes()) else {
             return;
@@ -1657,7 +1620,7 @@ impl BodyRouter {
         }
         let primary_place = action.places.first().cloned();
         let mut effective_places = action.places.clone();
-        let (target_conn, refusal_reason) = {
+        let find_target = |effective_places: &mut Vec<PlaceId>| {
             let st = self.inner.lock_unpoisoned("router lock");
             let body_supports = |conn: &BodyConnection| {
                 conn.is_alive()
@@ -1749,7 +1712,7 @@ impl BodyRouter {
                         .find(|c| c.id == action.capability_id)
                         && !cap.places.is_empty()
                     {
-                        effective_places = cap.places.clone();
+                        *effective_places = cap.places.clone();
                     }
                     (Some(conn), None)
                 } else if providers.is_empty() {
@@ -1800,6 +1763,28 @@ impl BodyRouter {
                 }
             }
         };
+        let (mut target_conn, mut refusal_reason) = find_target(&mut effective_places);
+        if target_conn.is_none() {
+            let activators: Vec<PluginActivator> = {
+                let all = self.activators.read_unpoisoned("router activators lock");
+                let own = soul_id.and_then(|id| all.get(&Some(id.to_owned())));
+                own.into_iter().chain(all.get(&None)).cloned().collect()
+            };
+            if !activators.is_empty() {
+                let mut events = vec![format!("on_capability:{}", action.capability_id.as_str())];
+                for p in &action.places {
+                    events.push(format!("on_place:{}", p.as_str()));
+                }
+                for activate in activators {
+                    if activate(events.clone()).await {
+                        (target_conn, refusal_reason) = find_target(&mut effective_places);
+                    }
+                    if target_conn.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
 
         let Some(conn) = target_conn else {
             let (code, detail) = refusal_reason.unwrap_or_else(|| {

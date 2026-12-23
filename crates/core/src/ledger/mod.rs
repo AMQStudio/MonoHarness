@@ -82,16 +82,6 @@ impl ActorCard {
         }
     }
 
-    #[must_use]
-    pub fn reliability_mean(&self) -> f64 {
-        let denom = self.reliability_alpha + self.reliability_beta;
-        if denom > 0.0 && denom.is_finite() {
-            (self.reliability_alpha / denom).clamp(0.0, 1.0)
-        } else {
-            0.5
-        }
-    }
-
     fn trim(&mut self, max_items: usize) {
         let cap = max_items.max(1);
         if self.witnessed.len() > cap {
@@ -311,16 +301,6 @@ pub struct RecalibrationTrigger {
     pub budget_critical: bool,
     pub calibration_shifted: bool,
     pub contradiction_delta: u64,
-}
-
-impl RecalibrationTrigger {
-    #[must_use]
-    pub fn should_recalibrate(&self) -> bool {
-        !self.capability_status_changed.is_empty()
-            || self.budget_critical
-            || self.calibration_shifted
-            || self.contradiction_delta > 0
-    }
 }
 
 /// Complete Perception Ledger & Four-Pillar Self-Card projection rebuilt from events (`15.1`..`15.3`).

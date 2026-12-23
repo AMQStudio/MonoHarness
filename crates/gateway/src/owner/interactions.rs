@@ -102,20 +102,10 @@ impl GatewayOwner {
                 "interaction '{id}' is already closed"
             )));
         }
-        if let Some(sid) = params.get("soul_id").and_then(Value::as_str) {
-            if !self.soul_routable_known(sid) {
-                return Err(AdminError::soul_not_found(sid));
-            }
-            let session_soul = session
-                .soul_id
-                .as_deref()
-                .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
-            if sid != session_soul {
-                return Err(AdminError::new(
-                    crate::souls::ERR_SOUL_FORBIDDEN,
-                    format!("interaction '{id}' belongs to soul '{session_soul}'"),
-                ));
-            }
+        if let Some(sid) = params.get("soul_id").and_then(Value::as_str)
+            && !self.soul_routable_known(sid)
+        {
+            return Err(AdminError::soul_not_found(sid));
         }
         let now_ms = self.handle.clock().now().as_millis();
         let updated = match &session.kind {

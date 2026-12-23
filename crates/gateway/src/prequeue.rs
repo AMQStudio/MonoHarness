@@ -628,25 +628,6 @@ impl PreQueueService {
         }
     }
 
-    /// Queries the hybrid BM25 + `256d` `Tool RAG` capability index.
-    #[must_use]
-    pub fn query_tools(&self, query_text: &str, top_k: usize) -> ToolRagQueryResult {
-        self.tool_rag
-            .read_unpoisoned("tool_rag lock")
-            .query(query_text, top_k)
-    }
-
-    /// Embeds `text` as a document with the configured embedder (blocking). `None` when
-    /// embeddings are disabled or the embedder fails; used by the TUI's chat-title topic shift.
-    #[must_use]
-    pub fn embed_text_blocking(&self, text: &str) -> Option<Vec<f32>> {
-        let emb = self.embedder.0.as_ref()?;
-        match emb.embed(&EmbedInput::document(text)) {
-            Ok(Some(te)) => Some(te.values),
-            Ok(None) | Err(_) => None,
-        }
-    }
-
     /// Exports Core-compatible [`CapabilityCatalogEntry`] records stamped with
     /// `capability_schema_hash` and `t_d` embeddings.
     #[must_use]
@@ -668,22 +649,6 @@ impl PreQueueService {
         self.tool_rag
             .write_unpoisoned("tool_rag lock")
             .remove_body_capabilities(body_id);
-    }
-
-    /// Synchronously enriches `percept` (used by [`PreQueueIndexSeam`] and sync callers).
-    ///
-    /// On embedder outage/error, logs a diagnostic and leaves `percept.embeddings` empty
-    /// (vector-less percepts enter Core cleanly).
-    pub fn enrich_percept_sync(&self, percept: &mut Percept) -> PreQueueEnrichReport {
-        let emb_ref = self.embedder.0.as_ref().expect("embedder present");
-        let now = self.clock.now();
-        enrich_percept_with_embedder(
-            emb_ref.as_ref(),
-            self.attachments.as_ref(),
-            &self.diagnostics,
-            now,
-            percept,
-        )
     }
 
     /// Asynchronously enriches `percept` on `spawn_blocking` bounded strictly by `timeout_ms`

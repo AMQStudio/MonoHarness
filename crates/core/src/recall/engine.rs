@@ -108,14 +108,6 @@ impl RecallQuery {
             time_range_filter: None,
         }
     }
-
-    /// Creates a [`RecallQuery`] scoped to `visible_scope` that excludes superseded memories (`RD-Forget`).
-    #[must_use]
-    pub fn current_only(visible_scope: VisibleScope) -> Self {
-        let mut q = Self::new(visible_scope);
-        q.time_mode = RecallTimeMode::CurrentOnly;
-        q
-    }
 }
 
 /// One visible recalled item carrying full provenance, dual-process `F`/`R`, and blind handles (`R-37`).
@@ -155,19 +147,6 @@ pub struct RecallResult {
     /// Subset of `recalled_event_ids` explicitly cited in reasoning/acts.
     #[serde(default)]
     pub cited_event_ids: Vec<EventId>,
-}
-
-impl RecallResult {
-    /// Records downstream cited event IDs, strictly restricting to recalled items and preserving order.
-    pub fn mark_cited(&mut self, cited: &[EventId]) {
-        let (_, cited_from_recalled) =
-            partition_recalled_and_cited(&self.recalled_event_ids, cited);
-        for id in cited_from_recalled {
-            if !self.cited_event_ids.contains(&id) {
-                self.cited_event_ids.push(id);
-            }
-        }
-    }
 }
 
 /// Separates surfaced `recalled_ids` into `(recalled_only, cited_from_recalled)` preserving order.
@@ -837,11 +816,12 @@ mod tests {
         let cfg = CoreConfig::default();
 
         // CurrentOnly excludes superseded entry 10.
-        let mut q_curr = RecallQuery::current_only(scope.clone());
+        let mut q_curr = RecallQuery::new(scope.clone());
+        q_curr.time_mode = RecallTimeMode::CurrentOnly;
         assert_eq!(q_curr.time_mode, RecallTimeMode::CurrentOnly);
         assert_eq!(RecallTimeMode::default(), RecallTimeMode::CurrentOnly);
         q_curr.query_embeddings = emb.clone();
-        let mut res_curr = run_recall(&store, &state, &q_curr, now, &cfg).unwrap();
+        let res_curr = run_recall(&store, &state, &q_curr, now, &cfg).unwrap();
         assert_eq!(res_curr.recalled_event_ids, vec![EventId::new(11)]);
         assert!(res_curr.cited_event_ids.is_empty());
         assert_eq!(res_curr.items.len(), 1);
@@ -851,7 +831,7 @@ mod tests {
         let mut q_all = RecallQuery::new(scope);
         q_all.time_mode = RecallTimeMode::IncludeSuperseded;
         q_all.query_embeddings = emb;
-        let mut res_all = run_recall(&store, &state, &q_all, now, &cfg).unwrap();
+        let res_all = run_recall(&store, &state, &q_all, now, &cfg).unwrap();
         assert_eq!(
             res_all.recalled_event_ids,
             vec![EventId::new(11), EventId::new(10)]
@@ -862,14 +842,15 @@ mod tests {
         assert!(res_all.items.iter().all(|i| i.event_id != EventId::new(99)));
 
         // Recalled vs cited tracking filters strictly to recalled_event_ids.
-        res_all.mark_cited(&[EventId::new(11), EventId::new(999)]);
-        assert_eq!(res_all.cited_event_ids, vec![EventId::new(11)]);
-        assert_eq!(
-            res_all.recalled_event_ids,
-            vec![EventId::new(11), EventId::new(10)]
+        let (recalled_only, cited_from_recalled) = partition_recalled_and_cited(
+            &res_all.recalled_event_ids,
+            &[EventId::new(11), EventId::new(999)],
         );
-        res_curr.mark_cited(&[EventId::new(10)]);
-        assert!(res_curr.cited_event_ids.is_empty());
+        assert_eq!(cited_from_recalled, vec![EventId::new(11)]);
+        assert_eq!(recalled_only, vec![EventId::new(10)]);
+        let (_, cited_curr) =
+            partition_recalled_and_cited(&res_curr.recalled_event_ids, &[EventId::new(10)]);
+        assert!(cited_curr.is_empty());
     }
 
     #[test]

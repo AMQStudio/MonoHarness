@@ -297,19 +297,6 @@ pub fn answer(
     format_outcome(ctx, percept, text, outcome, None)
 }
 
-/// Descriptor-aware variant of [`answer`] that filters `identity_changing` capabilities from
-/// non-owner `/help` replies.
-#[must_use]
-pub fn answer_with_descriptors(
-    registry: &CommandRegistry,
-    ctx: &CommandContext,
-    percept: &Percept,
-    text: &str,
-    capabilities: &[CapabilityDescriptor],
-) -> Option<String> {
-    answer_with_runtime(registry, ctx, percept, text, capabilities, None)
-}
-
 /// Runtime-telemetry-aware variant powering zero-LLM `/status` and owner-only `/context`.
 #[must_use]
 pub fn answer_with_runtime(

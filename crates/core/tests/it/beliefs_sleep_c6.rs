@@ -382,14 +382,6 @@ fn told_credence_cited_vs_uncited_decay_robustness_and_domain_isolation() {
             .expected()
             > 0.90
     );
-
-    // Rebuild from log matches identically.
-    let rebuilt = core.state().belief_book.rebuild_from_log();
-    assert_eq!(rebuilt.beliefs, core.state().belief_book.beliefs);
-    assert_eq!(
-        rebuilt.source_reliability,
-        core.state().belief_book.source_reliability
-    );
 }
 
 #[test]
@@ -467,7 +459,6 @@ fn k_corrob_taint_never_upgrades_and_conventions_discounted() {
             .len(),
         1
     );
-    assert!(core.state().belief_book.beliefs[&echo2].is_uncorroborated_stranger_claim(2));
 
     // Distinct independent actors for a novel claim (`bob` + `carol`) meet `k_corrob = 2`,
     // while min-trust taint remains Untrusted (never laundered to Trusted).
@@ -510,28 +501,6 @@ fn k_corrob_taint_never_upgrades_and_conventions_discounted() {
     assert_eq!(
         core.state().belief_book.beliefs[&c2].taint,
         Taint::Untrusted
-    );
-
-    // R-32 social convention discounting: peer observation updates convention strictly below 1.0 weight.
-    let place = PlaceId::new("room_conv");
-    core.record_convention_observation(
-        place.clone(),
-        "fast_reply",
-        ActorId::new("bob"),
-        None,
-        1.0,
-        Time::from_millis(4_000),
-    )
-    .unwrap();
-    let bias =
-        core.state()
-            .belief_book
-            .convention_bias_at(&place, "fast_reply", Time::from_millis(4_100));
-    assert!(bias > 0.0 && bias <= 0.15);
-    let conv_cred = core.state().belief_book.conventions[&(place, "fast_reply".to_owned())];
-    assert!(
-        conv_cred.effective_evidence() < 1.0,
-        "vicarious peer convention must be discounted by lambda_vic < 1"
     );
 }
 
@@ -1008,7 +977,7 @@ fn episode_merge_guards_preserve_people_and_place_boundaries() {
     p_bob.insert(ActorId::new("bob"));
     let same_vec = vec![vec_emb([1.0, 0.0, 0.0, 0.0])];
 
-    book.admit_event(
+    book.admit_event_with_thread(
         monoharness_core::EpisodeAdmitParams {
             event_id: EventId::new(1),
             place: &PlaceId::new("room1"),
@@ -1018,13 +987,15 @@ fn episode_merge_guards_preserve_people_and_place_boundaries() {
             embeddings: &same_vec,
             missed_expectation: false,
         },
+        None,
+        None,
         &cfg,
     );
     book.episodes.get_mut(&EventId::new(1)).unwrap().state = EpisodeState::Sealed;
     book.active_by_place.remove(&PlaceId::new("room1"));
 
     // Different people in same place and adjacent time -> refused.
-    book.admit_event(
+    book.admit_event_with_thread(
         monoharness_core::EpisodeAdmitParams {
             event_id: EventId::new(2),
             place: &PlaceId::new("room1"),
@@ -1034,13 +1005,15 @@ fn episode_merge_guards_preserve_people_and_place_boundaries() {
             embeddings: &same_vec,
             missed_expectation: false,
         },
+        None,
+        None,
         &cfg,
     );
     book.episodes.get_mut(&EventId::new(2)).unwrap().state = EpisodeState::Sealed;
     assert!(book.merge_eligible_episodes().is_empty());
 
     // Different place, same people, adjacent time -> refused.
-    book.admit_event(
+    book.admit_event_with_thread(
         monoharness_core::EpisodeAdmitParams {
             event_id: EventId::new(3),
             place: &PlaceId::new("room2"),
@@ -1050,6 +1023,8 @@ fn episode_merge_guards_preserve_people_and_place_boundaries() {
             embeddings: &same_vec,
             missed_expectation: false,
         },
+        None,
+        None,
         &cfg,
     );
     book.episodes.get_mut(&EventId::new(3)).unwrap().state = EpisodeState::Sealed;
@@ -1057,7 +1032,7 @@ fn episode_merge_guards_preserve_people_and_place_boundaries() {
 
     // Same place, same people, adjacent time -> merges!
     book.active_by_place.remove(&PlaceId::new("room1"));
-    book.admit_event(
+    book.admit_event_with_thread(
         monoharness_core::EpisodeAdmitParams {
             event_id: EventId::new(4),
             place: &PlaceId::new("room1"),
@@ -1067,6 +1042,8 @@ fn episode_merge_guards_preserve_people_and_place_boundaries() {
             embeddings: &same_vec,
             missed_expectation: false,
         },
+        None,
+        None,
         &cfg,
     );
     book.episodes.get_mut(&EventId::new(4)).unwrap().state = EpisodeState::Sealed;

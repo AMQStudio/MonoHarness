@@ -597,25 +597,34 @@ fn vector_fade_releases_vectors_below_petrov_threshold_while_keeping_events() {
         .unwrap();
 
     let d = decay_exponent(0.5);
+    let mut t_old = ActivationTrace::default();
+    t_old.record(Time::from_millis(0));
+    assert!(t_old.base_level(now_31d, d) < DEFAULT_FADE_THRESHOLD);
+    let mut t_fresh = ActivationTrace::default();
+    t_fresh.record(Time::from_millis(now_31d.as_millis() - 60_000));
+    let candidates = vec![
+        FadeCandidate {
+            event_id: ev_old,
+            trace: t_old,
+        },
+        FadeCandidate {
+            event_id: ev_fresh,
+            trace: t_fresh,
+        },
+    ];
     // Neutral threshold (-inf) releases nothing.
     let neutral_rep = store
-        .fade_stale_vectors_by_log_age(now_31d, d, f64::NEG_INFINITY)
+        .fade_vectors(&candidates, now_31d, d, f64::NEG_INFINITY)
         .unwrap();
     assert!(neutral_rep.released_event_ids.is_empty());
 
     // Petrov threshold B < -3.29 releases ev_old (31 days, 1 use => B ~ -3.307 < -3.29) and keeps ev_fresh.
-    let mut t_old = ActivationTrace::default();
-    t_old.record(Time::from_millis(0));
-    assert!(t_old.base_level(now_31d, d) < DEFAULT_FADE_THRESHOLD);
-
     let fade_rep = store
-        .fade_stale_vectors_by_log_age(now_31d, d, DEFAULT_FADE_THRESHOLD)
+        .fade_vectors(&candidates, now_31d, d, DEFAULT_FADE_THRESHOLD)
         .unwrap();
     assert_eq!(fade_rep.released_event_ids, vec![ev_old]);
 
     // Also test explicit fade_vectors with FadeCandidate on ev_fresh when advanced 31 more days.
-    let mut t_fresh = ActivationTrace::default();
-    t_fresh.record(Time::from_millis(now_31d.as_millis() - 60_000));
     let far_future = Time::from_millis(now_31d.as_millis() + 31 * 24 * 3_600_000);
     let explicit_rep = store
         .fade_vectors(
@@ -957,10 +966,11 @@ fn e2e_core_step_auto_indexes_vectors_paraphrase_recall_and_backfill_on_reopen()
         .unwrap();
     assert_eq!(direct_hits[0].0, allergy_id);
 
-    let mut q_para = RecallQuery::current_only(VisibleScope::new(
+    let mut q_para = RecallQuery::new(VisibleScope::new(
         Audience::new([ActorId::new("alice"), ActorId::new("soul")]),
         Some(PlaceId::new("room:kitchen")),
     ));
+    q_para.time_mode = monoharness_core::recall::RecallTimeMode::CurrentOnly;
     q_para.query_embeddings = vec![paraphrase_emb.clone()];
     q_para.record_uses = true;
     q_para.limit = 5;
@@ -1015,10 +1025,11 @@ fn e2e_core_step_auto_indexes_vectors_paraphrase_recall_and_backfill_on_reopen()
         .unwrap()
         .id;
 
-    let mut q_bob = RecallQuery::current_only(VisibleScope::new(
+    let mut q_bob = RecallQuery::new(VisibleScope::new(
         Audience::new([ActorId::new("bob"), ActorId::new("soul")]),
         Some(PlaceId::new("room:public")),
     ));
+    q_bob.time_mode = monoharness_core::recall::RecallTimeMode::CurrentOnly;
     q_bob.query_embeddings = vec![make_256(1.0, 0.0, 0.0)];
     let bob_res = monoharness_core::run_recall(
         core.store(),
@@ -1189,7 +1200,8 @@ fn e2e_segmented_store_recall_respects_vector_top_k_at_1000_memories() {
 
     let mut q_vals = vec![0.0_f32; 16];
     q_vals[0] = 1.0;
-    let mut q = RecallQuery::current_only(VisibleScope::new(aud, Some(place)));
+    let mut q = RecallQuery::new(VisibleScope::new(aud, Some(place)));
+    q.time_mode = monoharness_core::recall::RecallTimeMode::CurrentOnly;
     q.query_embeddings = vec![TaggedEmbedding {
         tag: emb_tag,
         values: q_vals,
@@ -1526,4 +1538,47 @@ fn e2e_working_memory_persists_across_segmented_store_snapshot_and_reopen() {
         .candidates_by_query_text("E0425 parse.rs", None, 10)
         .unwrap();
     assert!(!fts_hits.is_empty());
+}
+
+#[test]
+fn sealed_file_checked() {
+    let dir = TempDir::new().unwrap();
+    let cfg = StoreConfig::new(dir.path().join("store_data"));
+    let mut store = SegmentedStore::open(cfg.clone()).unwrap();
+    for i in 1..=4_u64 {
+        let rec = make_percept_record(
+            "alice",
+            "room:seal",
+            i * 1_000,
+            format!("sealed message {i}").as_bytes(),
+        );
+        store.append(rec).unwrap();
+    }
+    let shard = store
+        .seal_through_seq(LogSeq::new(3), Time::from_millis(5_000))
+        .unwrap()
+        .expect("shard created");
+    drop(store);
+
+    // Append a trailing byte to the sealed shard file so SQLite stays readable
+    // unless the recorded blake3 checksum is verified before reading.
+    let shard_path = shard.path(&cfg.shards_dir());
+    let mut perms = fs::metadata(&shard_path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)] // a private temporary file
+    perms.set_readonly(false);
+    fs::set_permissions(&shard_path, perms).unwrap();
+    let mut f = fs::OpenOptions::new().append(true).open(&shard_path).unwrap();
+    f.write_all(b"X").unwrap();
+    drop(f);
+
+    let reopened = SegmentedStore::open(cfg).unwrap();
+    let err = reopened
+        .read_in_order(None, 100)
+        .expect_err("damaged sealed shard must fail verification on first read");
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&shard.shard_id) || msg.contains(&shard.file_name),
+        "expected error to name damaged shard '{}', got: {msg}",
+        shard.shard_id
+    );
 }

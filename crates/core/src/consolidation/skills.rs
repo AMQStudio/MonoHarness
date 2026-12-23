@@ -869,24 +869,6 @@ impl SkillBook {
             .collect()
     }
 
-    /// Exports active and retired procedures into `ContextPlan` tool-selection entries (`R-38`, `R-40`).
-    #[must_use]
-    pub fn context_entries(&self) -> Vec<ProcedureEntry> {
-        self.procedures
-            .values()
-            .map(TrackedProcedure::to_context_entry)
-            .collect()
-    }
-
-    /// Returns active lessons strictly permitted by `scope` at `now_ms` (`C-3`).
-    #[must_use]
-    pub fn visible_lessons(&self, scope: &VisibleScope, now_ms: Time) -> Vec<&LessonEntry> {
-        self.lessons
-            .values()
-            .filter(|l| l.active && scope.allows(&l.audience, Some(l.lesson_id), now_ms))
-            .collect()
-    }
-
     /// Removes erased events and actors from episodes, lessons, procedures, and SIM entries for `hard_forget` (`C-3`).
     pub fn forget(&mut self, erased_events: &[EventId], erased_actors: &[ActorId]) {
         let ev_set: BTreeSet<EventId> = erased_events.iter().copied().collect();
@@ -1337,7 +1319,14 @@ mod tests {
             Audience::new([ActorId::new("bob"), ActorId::new("soul")]),
             Some(PlaceId::new("room:public")),
         );
-        let visible_to_bob = book.visible_lessons(&bob_scope, Time::from_millis(2_000));
+        let visible_to_bob: Vec<_> = book
+            .lessons
+            .values()
+            .filter(|l| {
+                l.active
+                    && bob_scope.allows(&l.audience, Some(l.lesson_id), Time::from_millis(2_000))
+            })
+            .collect();
         assert_eq!(visible_to_bob.len(), 1);
         assert_eq!(visible_to_bob[0].lesson_id, EventId::new(200));
 

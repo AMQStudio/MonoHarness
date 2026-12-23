@@ -163,19 +163,6 @@ pub fn preset_table(preset: &ProviderPreset) -> Table {
     t
 }
 
-/// A registry document holding only `preset` as `[providers.<id>]`, for
-/// validation through `Registry::parse`.
-#[must_use]
-pub fn preset_registry_document(preset: &ProviderPreset) -> String {
-    let mut doc = DocumentMut::new();
-    doc.insert("schema", value(1));
-    let mut providers = Table::new();
-    providers.set_implicit(true);
-    providers.insert(preset.id.as_str(), Item::Table(preset_table(preset)));
-    doc.insert("providers", Item::Table(providers));
-    doc.to_string()
-}
-
 /// Inserts `[providers.<id>]` for `preset` into `doc`, keeping everything else.
 /// Errs when the provider already exists in `doc`.
 pub fn add_preset_to_document(

@@ -298,15 +298,6 @@ impl EventKind {
         let _ = self;
         super::EVENT_FORMAT_VERSION
     }
-
-    /// Returns the current [`EventFormat`] descriptor for this kind.
-    #[must_use]
-    pub const fn current_format(self) -> EventFormat {
-        EventFormat {
-            kind: self,
-            version: self.current_version(),
-        }
-    }
 }
 
 impl fmt::Display for EventKind {

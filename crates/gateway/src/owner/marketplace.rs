@@ -76,38 +76,7 @@ impl GatewayOwner {
         }))
     }
 
-    /// Registers an on-disk plugin binary into `[plugins.<id>]` without overwriting other plugins.
-    pub async fn register_local_plugin_install(
-        &self,
-        target: &str,
-        command_path: &std::path::Path,
-        explicit_enabled: Option<bool>,
-    ) -> Result<Value, AdminError> {
-        let trimmed = target.trim();
-        if trimmed.is_empty() {
-            return Err(AdminError::invalid_params("missing string param 'id'"));
-        }
-        let (enabled, report) = self
-            .apply_installed_plugin_registration(
-                trimmed,
-                command_path,
-                "capability",
-                explicit_enabled,
-            )
-            .await?;
-        Ok(json!({
-            "ok": true,
-            "id": trimmed,
-            "plugin_id": trimmed,
-            "installed": true,
-            "preinstalled": true,
-            "command": command_path.display().to_string(),
-            "enabled": enabled,
-            "reloaded": report,
-        }))
-    }
-
-    async fn apply_installed_plugin_registration(
+    pub(super) async fn apply_installed_plugin_registration(
         &self,
         plugin_id: &str,
         command_path: &std::path::Path,

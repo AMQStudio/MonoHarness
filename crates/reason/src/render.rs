@@ -416,32 +416,6 @@ impl RenderExtras {
     }
 }
 
-/// Extracts a string value from a JSON envelope using a dot-separated `text_path`
-/// declared in a channel plugin's `[contributes.channel]` manifest table.
-#[must_use]
-pub fn unwrap_json_text_path(raw: &str, text_path: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
-        return None;
-    }
-    let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
-    let mut cur = &val;
-    for seg in text_path.split('.').filter(|s| !s.is_empty()) {
-        cur = cur.get(seg)?;
-    }
-    let text = cur.as_str()?;
-    let obj = val.as_object()?;
-    if let Some(quoted) = obj
-        .get("quoted_text")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(format!("[replying to: \"{quoted}\"]\n{text}"));
-    }
-    Some(text.to_owned())
-}
-
 /// Unwraps plain JSON text envelopes containing a top-level `text` string (with no
 /// `media`, `attachments`, or `sticker` payload) so the model sees natural message text
 /// instead of raw adapter envelope keys. Channel adapters can supply a custom `text_path`
