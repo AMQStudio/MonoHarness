@@ -2,6 +2,12 @@
 
 ## v0.1.0-rc.2 (unreleased)
 
+### First visit
+
+- The Web UI also works through a forwarded port (SSH, an editor): a request that changes something must come from
+  the address it asks, and that address must be loopback.
+- An error on the sign-in page names its reason and no longer moves the button.
+
 ### Short-lived workers (`ephemeral-workers`)
 
 - Added `task.start {title, goal, context, tools?}` and `task.report` so an assistant can hand a

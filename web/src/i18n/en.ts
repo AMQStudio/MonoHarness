@@ -133,7 +133,7 @@ export const en = {
   authAlreadyRegistered: "An owner account already exists. Please sign in instead.",
   authInvalidUsername: "Please enter a valid username.",
   authHostedMode: "Sign-in is managed by the control plane in hosted mode.",
-  authFailed: "Authentication failed. Please try again.",
+  authFailed: "That did not work ({reason}). Try again.",
   logOut: "Log out",
   usage: "Usage",
   tokens: "Tokens",

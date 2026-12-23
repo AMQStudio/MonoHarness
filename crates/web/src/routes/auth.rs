@@ -80,12 +80,7 @@ pub async fn require_api_auth(State(state): State<AppState>, req: Request, next:
         if !csrf_ok {
             return err_json(StatusCode::FORBIDDEN, "invalid_csrf");
         }
-        if let Some(origin) = req
-            .headers()
-            .get(header::ORIGIN)
-            .and_then(|v| v.to_str().ok())
-            && !is_allowed_origin(origin, state.auth.port())
-        {
+        if !is_own_origin(req.headers(), state.auth.port()) {
             return err_json(StatusCode::FORBIDDEN, "bad_origin");
         }
     }
@@ -303,13 +298,7 @@ pub async fn require_loopback_host(
     if !host_ok {
         return err_json(StatusCode::FORBIDDEN, "bad_host");
     }
-    if matches!(req.method(), &Method::POST)
-        && let Some(origin) = req
-            .headers()
-            .get(header::ORIGIN)
-            .and_then(|v| v.to_str().ok())
-        && !is_allowed_origin(origin, state.auth.port())
-    {
+    if matches!(req.method(), &Method::POST) && !is_own_origin(req.headers(), state.auth.port()) {
         return err_json(StatusCode::FORBIDDEN, "bad_origin");
     }
     next.run(req).await

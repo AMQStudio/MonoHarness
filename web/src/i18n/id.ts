@@ -135,7 +135,7 @@ export const id: Dictionary = {
   authAlreadyRegistered: "Akun pemilik sudah ada. Silakan masuk.",
   authInvalidUsername: "Masukkan nama pengguna yang valid.",
   authHostedMode: "Proses masuk dikelola oleh control plane pada mode hosted.",
-  authFailed: "Autentikasi gagal. Silakan coba lagi.",
+  authFailed: "Belum berhasil ({reason}). Coba lagi.",
   logOut: "Keluar",
   usage: "Penggunaan",
   tokens: "Token",

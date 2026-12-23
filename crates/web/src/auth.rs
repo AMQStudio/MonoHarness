@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use axum::http::{HeaderMap, HeaderValue, header};
 use sha2::Digest as _;
 use sha2::Sha256;
 
@@ -481,26 +482,30 @@ fn cookie_value<'a>(cookie_header: Option<&'a str>, name: &str) -> Option<&'a st
     None
 }
 
-/// Origin check: loopback scheme+host, and (once bound) our exact port.
+/// Whether a request that changes something comes from this server's own page. The browser sets
+/// both headers: `Origin` names the page, `Host` the address it asked. They agree also when the
+/// port is forwarded (SSH, an editor), and differ for any other page, also one on this computer.
 #[must_use]
-pub fn is_allowed_origin(origin: &str, bound_port: u16) -> bool {
-    let Some(rest) = origin
+pub fn is_own_origin(headers: &HeaderMap, bound_port: u16) -> bool {
+    let text = |name| {
+        headers
+            .get(name)
+            .and_then(|v: &HeaderValue| v.to_str().ok())
+    };
+    let Some(origin) = text(header::ORIGIN) else {
+        return true;
+    };
+    let Some(page) = origin
         .strip_prefix("http://")
         .or_else(|| origin.strip_prefix("https://"))
+        .filter(|page| is_loopback_host(page))
     else {
         return false;
     };
-    let authority = rest.split('/').next().unwrap_or("");
-    if !is_loopback_host(authority) {
-        return false;
-    }
-    if bound_port == 0 {
-        return true;
-    }
-    let Some((_, port)) = authority.rsplit_once(':') else {
-        return false;
-    };
-    port.parse::<u16>().ok() == Some(bound_port)
+    let port = page
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse().ok());
+    text(header::HOST) == Some(page) || port == Some(bound_port)
 }
 
 // ------------------------------------------------------- owner credentials
@@ -864,12 +869,25 @@ mod tests {
     }
 
     #[test]
-    fn origin_check_pins_bound_port() {
-        assert!(is_allowed_origin("http://127.0.0.1:3847", 3847));
-        assert!(is_allowed_origin("http://localhost:3847/app", 3847));
-        assert!(!is_allowed_origin("http://127.0.0.1:9999", 3847));
-        assert!(!is_allowed_origin("http://evil.example:3847", 3847));
-        assert!(is_allowed_origin("http://127.0.0.1:3847", 0));
+    fn only_this_servers_own_page_may_change_something() {
+        let from = |origin: Option<&str>, host: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, host.parse().expect("host"));
+            if let Some(origin) = origin {
+                headers.insert(header::ORIGIN, origin.parse().expect("origin"));
+            }
+            is_own_origin(&headers, 3847)
+        };
+        assert!(from(Some("http://127.0.0.1:3847"), "127.0.0.1:3847"));
+        assert!(from(Some("http://localhost:3847"), "127.0.0.1:3847"));
+        assert!(from(None, "127.0.0.1:3847"));
+        // A forwarded port: the page and the address agree.
+        assert!(from(Some("http://127.0.0.1:52011"), "127.0.0.1:52011"));
+        // Another page on this computer, another site, and a site that asks under its own name.
+        assert!(!from(Some("http://127.0.0.1:9999"), "127.0.0.1:3847"));
+        assert!(!from(Some("http://evil.example:3847"), "127.0.0.1:3847"));
+        assert!(!from(Some("http://evil.example"), "evil.example"));
+        assert!(!from(Some("null"), "127.0.0.1:3847"));
     }
 
     #[test]

@@ -52,6 +52,8 @@ describe("AuthGate register → login flow", () => {
     fireEvent.change(screen.getByTestId("auth-password"), { target: { value: "short" } });
     fireEvent.click(screen.getByTestId("auth-submit"));
     expect(await screen.findByRole("alert")).toHaveTextContent(/at least 8/i);
+    // A message above the button would push it away from the pointer.
+    expect(screen.getByTestId("auth-submit").compareDocumentPosition(screen.getByRole("alert"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     fireEvent.change(screen.getByTestId("auth-password"), { target: { value: "correct horse battery" } });
     fireEvent.click(screen.getByTestId("auth-submit"));
     await waitFor(() => expect(onAuthenticated).toHaveBeenCalled());

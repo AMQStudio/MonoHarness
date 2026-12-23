@@ -1988,7 +1988,9 @@ fn collect_transcript<S: Store>(
         .values()
         .filter(|t| &t.place == place)
         .map(|t| t.root)
-        .filter(|root| ordered.iter().chain(&kept_records).any(|r| r.id == *root))
+        .filter(|root| {
+            exclude_ids.contains(root) || ordered.iter().chain(&kept_records).any(|r| r.id == *root)
+        })
         .collect();
     let mut running_turn_message_ids: BTreeSet<EventId> = BTreeSet::new();
     if let Some(entry) = core

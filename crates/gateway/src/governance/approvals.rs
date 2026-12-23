@@ -274,7 +274,7 @@ pub fn pending_approvals_with_router(
         crate::souls::DEFAULT_SOUL_ID,
         // GatewayConfig's default soul name; owner paths resolve the registry
         // display name instead, this only serves direct (CLI) callers.
-        "MonoHarness",
+        "Mono",
     )
 }
 

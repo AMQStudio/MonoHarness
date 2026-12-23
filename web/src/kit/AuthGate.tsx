@@ -14,7 +14,6 @@ function useT() {
 export function authErrorMessage(
   code: string | null,
   t: (typeof DICTS)[keyof typeof DICTS],
-  isRegister: boolean,
 ): string {
   switch (code) {
     case "boot_link_required":
@@ -34,7 +33,7 @@ export function authErrorMessage(
     case "hosted_mode":
       return t.authHostedMode;
     default:
-      return isRegister ? t.authFailed : t.invalidCredentials;
+      return t.authFailed.replace("{reason}", code ?? "?");
   }
 }
 
@@ -61,15 +60,15 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
-    setError(null);
     if (isRegister && password.length < 8) return setError(t.passwordMin);
     setBusy(true);
     try {
       const ok = isRegister ? await register(username.trim(), password) : await login(username.trim(), password);
       if (!ok) {
         const errCode = useStore.getState().authError;
-        setError(authErrorMessage(errCode, t, isRegister));
+        setError(authErrorMessage(errCode, t));
       } else {
+        setError(null);
         onAuthenticated?.();
       }
     } finally {
@@ -138,7 +137,6 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
             <span id="auth-password-hint" className="block text-xs leading-[18px] text-mutedfg">{t.passwordMin}</span>
           ) : null}
         </div>
-        {error ? <p role="alert" className="text-xs leading-[18px] text-err">{error}</p> : null}
         <Button
           type="submit"
           className="px-4"
@@ -148,6 +146,8 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
           {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
           {isRegister ? t.createOwnerAccount : t.signIn}
         </Button>
+        {/* Below the button, so that it stays under the pointer when a message comes or goes. */}
+        {error ? <p role="alert" className="text-xs leading-[18px] text-err">{error}</p> : null}
       </form>
     </SetupPage>
   );

@@ -1286,8 +1286,6 @@ id=16 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PE
     "working_set_cues": [],
     "recalled": [],
     "turn_root_ids": [
-      8,
-      16,
       20
     ],
     "running_turn_message_ids": [
@@ -1784,8 +1782,7 @@ id=20 by=visitor place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_
     "turn_root_ids": [
       8,
       12,
-      16,
-      20
+      16
     ],
     "running_turn_message_ids": [
       12

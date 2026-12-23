@@ -30,9 +30,7 @@ use serde_json::{Map, Value, json};
 
 use crate::AppState;
 use crate::artifacts::derive_session_title;
-use crate::auth::{
-    AuthError, CSRF_HEADER, ct_eq, is_allowed_origin, is_loopback_host, session_cookie,
-};
+use crate::auth::{AuthError, CSRF_HEADER, ct_eq, is_loopback_host, is_own_origin, session_cookie};
 use crate::sse::{
     decode_payload_value, detail_field, event_audience, event_caused_by, event_id_value,
     event_kind, event_place, messages_from_events, sse_event, value_text,
