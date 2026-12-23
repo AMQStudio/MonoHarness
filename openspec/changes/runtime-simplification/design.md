@@ -68,3 +68,33 @@ Audited before unifying `SoulBundle::Default` / `SoulBundle::Extra`, `DoorsSlot`
 | `LivePendingApprovalIds` | checked `has_live_approval_manager()`, ensured all souls, merged ids (`handle_control_command` copy checked default only) | contributed `pending_approval_pairs()` | One arm checks default `has_live_approval_manager()`, ensures all souls, merges ids from every `Soul` |
 | Other doubled arms (`ReadEventsForSoul`, `ReadEventsAfterSeq`, `LastSeqForSoul`, `GetEventForSoul`, `HasUnfinishedWork`, `OpenTurns`, `TurnReport`, `ListPromisesForSoul`, `Commitment`, `ListLearnedSkillsForSoul`, `MemoryInventory`, `AllSoulsMemoryStats`, `ListStoreActors`) | identical behaviour | identical behaviour | One arm per command looking up `souls.get(soul_id)` |
 
+## Line counts after the module split
+
+Measured with `wc -l` against base commit `6f4e53bd` (`runtime.rs`: 5,854 lines; `provider.rs`: 4,388 lines; existing `provider/*.rs` untouched):
+
+| File | Lines | Role |
+|---|---:|---|
+| `crates/gateway/src/runtime/mod.rs` | 1,264 | owner loop, `process_envelope`, `process_one`, `handle_control_command`, owner index, `OwnershipStats` |
+| `crates/gateway/src/runtime/handle.rs` | 1,337 | `GatewayHandle`, `IngressQueue`, `ControlCommand`, `CommitmentOp`, error/outcome types |
+| `crates/gateway/src/runtime/soul.rs` | 1,022 | `Soul`, `SoulBundleArgs`, bundle open/revalidate, RBAC/config overlay, plugins, capability view |
+| `crates/gateway/src/runtime/memory_admin.rs` | 767 | event reads, session seeding, promises, commitments, memory stats, hard forget |
+| `crates/gateway/src/runtime/dispatch.rs` | 565 | effect dispatch, model spawn, usage persistence, fallback notices, wake hints |
+| `crates/gateway/src/runtime/start.rs` | 340 | `GatewayOptions`, `GatewayRuntime`, startup and shutdown |
+| `crates/gateway/src/runtime/tests.rs` | 268 | runtime unit tests |
+| `crates/gateway/src/runtime/approvals.rs` | 235 | `persist_door_approval_events` and single `handle_resolve_approval` |
+| `crates/gateway/src/runtime/wake.rs` | 141 | `WakeCoordinator`, `WakeSlot`, burst debouncing |
+| `crates/gateway/src/provider/mod.rs` | 102 | module declarations, `WaitPlaces`, `GatewayModelExecutor` struct |
+| `crates/gateway/src/provider/execute.rs` | 1,132 | `TurnRegistry`, `InFlightCall`, `execute_prepared_inner` and its four stage helpers |
+| `crates/gateway/src/provider/prepare.rs` | 1,034 | `RenderRuntimeConfig`, attachment resolution, `prepare_request_with_route`, executor config |
+| `crates/gateway/src/provider/routes.rs` | 747 | `ModelRoutes`, `LiveModel`, `MeteredModelProvider`, provider construction |
+| `crates/gateway/src/provider/tests/mod.rs` | 1,519 | provider unit tests (`include_str!` path updated to `../../../tests/...`) |
+
+Total for the split files: `runtime/` = 5,939 lines (was 5,854, +85 module headers/imports), `provider/` split files = 4,534 lines (was 4,388, +146 module headers/imports and stage signatures). Existing `provider/{circuit,compaction,failover,native_tools,usage}.rs` (2,175 lines total) were not modified.
+
+## Cuts in `execute_prepared_inner` (`provider/execute.rs`)
+
+1. `route_call`: enforces the per-soul `Reason` concurrency limit and resolves `(Route, ModelFallbackConfig)` from `self.live.snapshot()`, refusing silent fallback when a non-default soul has no registered route.
+2. `call_with_compaction`: builds the failover candidate list, defines the `summarize` closure, applies proactive compaction when `last_prompt_tokens` warrants it, runs `execute_with_failover`, calls `retry_on_length`, and updates `last_prompt_tokens` on success.
+3. `retry_on_length`: when a reasoning call fails with a length rejection, compacts more aggressively, merges and deduplicates `source_event_ids`/`kept_event_ids` (removing kept ids from source), and runs `execute_with_failover` once more.
+4. `settle_call`: records `pending_compactions` when non-empty, logs any schema-repair retry warning, updates budget/usage/diagnostics/preview on both `Ok` and `Err`, and maps the outcome to `Input::ModelResult`, `Input::ClassifyResult`, or `Input::ModelFailure`.
+

@@ -1,0 +1,235 @@
+//! Single approval persistence and resolution path for every assistant and caller.
+
+use super::*;
+
+pub(super) fn persist_door_approval_events(
+    core: &mut SoulCore,
+    doors: &mut dyn DoorController,
+    ctx: &mut OwnerTaskContext,
+) {
+    let events = doors.take_pending_approval_events();
+    for ev in events {
+        let held_prompt =
+            serde_json::from_slice::<monoharness_valve::ApprovalLogRecord>(ev.payload.as_bytes())
+                .ok()
+                .and_then(|rec| match rec {
+                    monoharness_valve::ApprovalLogRecord::Held { pending, .. } => {
+                        let prompt_place = ctx
+                            .model_exec
+                            .last_wake_context_stats()
+                            .and_then(|s| s.place)
+                            .or_else(|| pending.places.first().cloned())
+                            .unwrap_or_else(|| ev.place.clone());
+                        let summary = pending
+                            .reason
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|r| {
+                                !r.is_empty()
+                                    && *r
+                                        != monoharness_valve::ValveReasonTag::PendingApproval
+                                            .as_str()
+                                    && *r
+                                        != monoharness_valve::ValveReasonTag::TaintBlocked.as_str()
+                            })
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| {
+                                format!(
+                                    "Approve {} ({})",
+                                    pending.capability_id.as_str(),
+                                    pending.action_id.as_str()
+                                )
+                            });
+                        let req = crate::waist2::ApprovalPromptRequest {
+                            action_id: pending.action_id.clone(),
+                            h_act: pending.h_act.clone(),
+                            state_epoch: pending.state_epoch,
+                            capability_id: pending.capability_id.clone(),
+                            target_places: pending.places.clone(),
+                            summary,
+                            expires_at_ms: pending.expires_at_ms,
+                        };
+                        Some((prompt_place, ev.audience.clone(), req))
+                    }
+                    _ => None,
+                });
+
+        if let Err(err) = core.store_mut().append(ev) {
+            ctx.diagnostics.log(
+                ctx.clock.now(),
+                LogLevel::Error,
+                "gateway.approval",
+                &format!("failed to persist approval event: {err}"),
+            );
+            continue;
+        }
+        let latest_seq = core
+            .store()
+            .last_seq()
+            .unwrap_or(core.state().last_seq)
+            .as_u64();
+        publish_soul_seq(
+            &ctx.event_seqs,
+            &ctx.souls_changed,
+            core.state().soul_actor_id.as_str(),
+            latest_seq,
+        );
+
+        if let Some((prompt_place, audience, req)) = held_prompt {
+            index_insert(
+                &mut ctx.action_owners,
+                req.action_id.clone(),
+                core.state().soul_actor_id.as_str(),
+                Some(req.h_act.as_str().to_owned()),
+            );
+            let router = ctx.router.clone();
+            let diagnostics = ctx.diagnostics.clone();
+            let clock = Arc::clone(&ctx.clock);
+            tokio::spawn(async move {
+                if let Err(err) = router
+                    .dispatch_approval_prompt(&prompt_place, audience, &req)
+                    .await
+                {
+                    diagnostics.log(
+                        clock.now(),
+                        LogLevel::Warn,
+                        "gateway.approval",
+                        &format!(
+                            "failed to dispatch approval.prompt for {}: {err}",
+                            req.action_id
+                        ),
+                    );
+                }
+            });
+        }
+    }
+}
+
+
+/// Single approval resolution path for every assistant and every caller (web, chat body, CLI,
+/// out of band).
+pub(super) fn handle_resolve_approval(
+    souls: &mut std::collections::BTreeMap<String, Soul>,
+    ctx: &mut OwnerTaskContext,
+    wake_by_soul: &mut std::collections::BTreeMap<String, WakeCoordinator>,
+    params: ApprovalResolveParams,
+    from_in_band_body: Option<BodyId>,
+    reply: oneshot::Sender<Result<ApprovalResolveResult, Waist2Error>>,
+    soul_id: &str,
+) -> bool {
+    if let Err(reason) =
+        revalidate_soul_bundle(souls, &ctx.soul_data_root, soul_id, &ctx.soul_supervisors)
+    {
+        let _ = reply.send(Err(Waist2Error::invalid_receipt_transition(reason)));
+        return false;
+    }
+    let Some(soul) = souls.get_mut(soul_id) else {
+        let _ = reply.send(Err(Waist2Error::invalid_receipt_transition(
+            "approval soul bundle unavailable",
+        )));
+        return false;
+    };
+    let now = ctx.clock.now();
+    let (used, _limit) = soul.budget.snapshot(now);
+    let (soul_caps, _) = soul_capability_view(ctx, soul_id);
+    soul.doors
+        .sync_runtime_state(soul.core.state().last_seq, now, used, &soul_caps);
+    soul.doors.sync_state_epoch(soul.core.state().epoch);
+    let automated_actors = soul
+        .core
+        .state()
+        .actor_facts
+        .iter()
+        .filter_map(|(actor, facts)| facts.automated_peer.then_some(actor.clone()))
+        .collect();
+    soul.doors.sync_peer_loop_state(
+        automated_actors,
+        soul.core
+            .state()
+            .consecutive_automated_turns_by_place
+            .clone(),
+    );
+    soul.core
+        .set_model_context_window(ctx.model_exec.live_model().context_window_for_soul(
+            soul.core.state().soul_actor_id.as_str(),
+            ModelPurpose::Reason,
+        ));
+
+    let res: Result<ApprovalResolveResult, Waist2Error> = 'resolve: {
+        if let Some(bad_body) = from_in_band_body {
+            soul.doors.record_in_band_rejection_audit(
+                &params,
+                &format!(
+                    "approval/resolve rejected from untrusted or in-band body '{}'",
+                    bad_body.as_str()
+                ),
+            );
+            persist_door_approval_events(&mut soul.core, &mut *soul.doors, ctx);
+            break 'resolve Err(Waist2Error::invalid_receipt_transition(
+                "approval/resolve rejected from untrusted or in-band chat body",
+            ));
+        }
+        let Some(resolve_res) = soul.doors.resolve_approval(&params) else {
+            break 'resolve Err(Waist2Error {
+                code: -32601,
+                message: "approval/resolve capability is not wired in this Gateway".to_owned(),
+                data: None,
+            });
+        };
+        // Record-first: persist resolution / rejection audit events before any dispatch.
+        persist_door_approval_events(&mut soul.core, &mut *soul.doors, ctx);
+        match resolve_res {
+            Err(werr) => Err(werr),
+            Ok(ok_res) => {
+                if params.approved {
+                    if let Some(mut action) = soul.doors.take_approved_action(&params.action_id) {
+                        let door_dec = soul.doors.action(&mut action);
+                        persist_door_approval_events(&mut soul.core, &mut *soul.doors, ctx);
+                        match door_dec {
+                            DoorDecision::Allow | DoorDecision::Strip { .. } => {
+                                ctx.router
+                                    .spawn_dispatch_action(action, Some(soul_id.to_owned()));
+                                Ok(ok_res)
+                            }
+                            DoorDecision::Refuse { reason, .. }
+                            | DoorDecision::Hold { reason, .. } => {
+                                Err(Waist2Error::invalid_receipt_transition(reason))
+                            }
+                        }
+                    } else {
+                        Ok(ok_res)
+                    }
+                } else {
+                    if let Some(receipt) = soul.doors.take_pending_denial_receipt(&params.action_id)
+                    {
+                        ctx.stats.enter_step();
+                        let step_res =
+                            soul.core
+                                .step(Input::Receipt(receipt), now, &mut *soul.doors);
+                        ctx.stats.exit_step();
+                        persist_door_approval_events(&mut soul.core, &mut *soul.doors, ctx);
+                        if let Ok(effects) = step_res {
+                            dispatch_step_effects(
+                                soul,
+                                ctx,
+                                wake_by_soul.entry(soul_id.to_owned()).or_default(),
+                                effects,
+                                None,
+                                now,
+                            );
+                        }
+                    }
+                    Ok(ok_res)
+                }
+            }
+        }
+    };
+
+    if res.is_ok() {
+        index_remove_soul(&mut ctx.action_owners, &params.action_id, soul_id);
+    }
+    trace_await("control-resolve-reply", params.action_id.as_str());
+    let _ = reply.send(res);
+    false
+}
+

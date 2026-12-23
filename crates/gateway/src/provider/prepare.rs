@@ -1,0 +1,1034 @@
+//! Request rendering, attachment resolution, and executor configuration.
+
+use super::*;
+
+/// Snapshot of the most recent reasoning wake's context budget & cache telemetry (for `/context`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastWakeContextStats {
+    pub timestamp_ms: u64,
+    pub place: Option<PlaceId>,
+    pub bytes_used: usize,
+    pub bytes_budget: usize,
+    pub recalled_count: usize,
+    pub dropped_count: usize,
+    pub static_prefix_digest_hex: String,
+    pub model_id: String,
+    pub provider_id: String,
+}
+
+/// Live configuration subset needed to populate [`RenderExtras`] and `/status`.
+#[derive(Debug, Clone)]
+pub(crate) struct RenderRuntimeConfig {
+    pub soul_name: String,
+    pub soul_language: String,
+    pub soul_timezone: String,
+    pub persons: Vec<PersonMappingConfig>,
+    pub rbac: Option<monoharness_valve::RbacConfig>,
+    pub plugin_display_names: BTreeMap<String, String>,
+    pub plugin_kinds: BTreeMap<String, String>,
+    pub plugins: Vec<crate::config::PluginConfig>,
+    pub valve_mode: String,
+    pub valve_guest_access: bool,
+    pub valve_toggles: BTreeMap<String, bool>,
+    pub data_dir: Option<PathBuf>,
+    pub reasoning_effort: Option<monoharness_reason::ReasoningEffort>,
+    pub temperature: Option<f32>,
+    pub max_output_tokens: Option<u32>,
+    pub output_limits: monoharness_reason::OutputLimitProfile,
+    /// Test-seam override: free-text soul instructions injected on Reason wakes.
+    pub soul_instructions: Option<String>,
+    /// Test-seam override: per-soul concurrent reasoning cap.
+    pub soul_max_concurrent_turns: Option<u32>,
+}
+
+impl RenderRuntimeConfig {
+    pub(crate) fn from_config(config: &GatewayConfig) -> Self {
+        let mut plugin_display_names = BTreeMap::new();
+        let mut plugin_kinds = BTreeMap::new();
+        for p in &config.plugins {
+            if let Some(name) = p
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                plugin_display_names.insert(p.id.clone(), name.to_owned());
+            }
+            plugin_kinds.insert(p.id.clone(), p.kind.as_str().to_owned());
+        }
+        let mut valve_toggles = BTreeMap::new();
+        valve_toggles.insert("budget_guard".to_owned(), config.valve.budget_guard);
+        valve_toggles.insert("cedar_abac".to_owned(), config.valve.cedar_abac);
+        valve_toggles.insert("chain_brake".to_owned(), config.valve.chain_brake);
+        valve_toggles.insert("line2_scope".to_owned(), config.valve.line2_scope);
+        valve_toggles.insert("pending_approval".to_owned(), config.valve.pending_approval);
+        valve_toggles.insert("proactive_cap".to_owned(), config.valve.proactive_cap);
+        valve_toggles.insert("quiet_hours".to_owned(), config.valve.quiet_hours);
+        valve_toggles.insert("taint_blocking".to_owned(), config.valve.taint_blocking);
+        Self {
+            soul_name: config.soul.name.clone(),
+            soul_language: config.soul.language.clone(),
+            soul_timezone: config.soul.timezone.clone(),
+            persons: config.persons.clone(),
+            rbac: config.rbac.clone(),
+            plugin_display_names,
+            plugin_kinds,
+            plugins: config.plugins.clone(),
+            valve_mode: config.valve.mode.clone(),
+            valve_guest_access: config.valve.guest_access,
+            valve_toggles,
+            data_dir: config.data_dir.clone(),
+            reasoning_effort: config.model.reasoning_effort,
+            temperature: config.model.temperature,
+            max_output_tokens: config.model.max_output_tokens,
+            output_limits: config.model.output_limits.clone(),
+            soul_instructions: config.soul.instructions.clone(),
+            soul_max_concurrent_turns: None,
+        }
+    }
+
+    pub(crate) fn owner_actor_id(&self) -> ActorId {
+        self.persons
+            .iter()
+            .find(|p| p.is_owner)
+            .map_or_else(|| ActorId::new("per_owner"), |p| p.actor_id.clone())
+    }
+}
+
+/// Per-blob cap for multimodal provider pass-through.
+pub(super) const MAX_PASSTHROUGH_ATTACHMENT_BYTES: u64 = 5 * 1024 * 1024;
+/// Per-request attachment count cap for multimodal pass-through.
+pub(super) const MAX_PASSTHROUGH_ATTACHMENTS: usize = 8;
+/// Per-request total attachment byte cap for multimodal pass-through.
+pub(super) const MAX_PASSTHROUGH_TOTAL_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Resolves a data-driven display label for `body_id` strictly from plugin-declared
+/// `_meta.display_name`, `[plugins.<id>].display_name`, or generic `friendly_plugin_label`
+/// (zero hardcoded platform tables).
+pub(crate) fn resolve_body_display_label(
+    body_id: &BodyId,
+    body_display_names: &BTreeMap<BodyId, String>,
+    plugin_display_names: &BTreeMap<String, String>,
+) -> String {
+    if let Some(declared) = body_display_names
+        .get(body_id)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return declared.to_owned();
+    }
+    let raw = body_id.as_str();
+    let stripped = raw.strip_prefix("body-").unwrap_or(raw);
+    if let Some(cfg_name) = plugin_display_names
+        .get(raw)
+        .or_else(|| plugin_display_names.get(stripped))
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return cfg_name.to_owned();
+    }
+    crate::capabilities::friendly_plugin_label(stripped, None)
+}
+
+pub(super) fn encode_hex_bytes(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+
+impl GatewayModelExecutor {
+    /// Creates a model executor over explicit per-purpose `routes`.
+    #[must_use]
+    pub fn with_routes(
+        routes: ModelRoutes,
+        config: &GatewayConfig,
+        budget: DailyBudgetTracker,
+        diagnostics: DiagnosticSink,
+        cues: CueRecorder,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        let live = LiveModel::new(routes);
+        Self {
+            circuit_breakers: live.circuits().clone(),
+            live,
+            timeout_ms: effective_model_timeout_ms(config.runtime.model_timeout_ms),
+            max_output_tokens: config.model.max_output_tokens,
+            temperature: config.model.temperature,
+            working_cue_ms: config.runtime.working_cue_ms,
+            progress_note_ms: config.runtime.progress_note_ms,
+            budget,
+            usage_tx: None,
+            diagnostics,
+            cues,
+            clock,
+            turns: TurnRegistry::default(),
+            preview: crate::preview::PreviewHub::default(),
+            wait_places: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            render_cfg: Arc::new(RwLock::new(RenderRuntimeConfig::from_config(config))),
+            soul_render_cfgs: Arc::new(RwLock::new(BTreeMap::new())),
+            router: None,
+            user_memory: None,
+            user_memory_root: None,
+            plugin_supervisor: Arc::new(RwLock::new(None)),
+            discovery_cache: Arc::new(RwLock::new(None)),
+            last_wake_stats: Arc::new(Mutex::new(None)),
+            last_prompt_tokens: Arc::new(Mutex::new(HashMap::new())),
+            pending_compactions: Arc::new(Mutex::new(HashMap::new())),
+            attachment_store: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    /// Attaches the shared user-memory store + registry root for wake injection.
+    pub(crate) fn attach_user_memory(
+        &mut self,
+        store: Arc<crate::user_memory::UserMemoryStore>,
+        data_root: std::path::PathBuf,
+    ) {
+        self.user_memory = Some(store);
+        self.user_memory_root = Some(data_root);
+    }
+
+    /// Attaches the live [`crate::waist2::BodyRouter`] so prompt rendering resolves data-driven
+    /// place labels and connected bodies without hardcoded platform tables.
+    pub(crate) fn attach_router(&mut self, router: crate::waist2::BodyRouter) {
+        self.router = Some(router);
+    }
+
+    /// Shared handle to the optional live [`crate::supervisor::PluginSupervisor`] (wired by
+    /// [`crate::GatewayOwner::new`] so owner-scoped `[RUNTIME]` reflects live plugin states).
+    pub(crate) fn plugin_supervisor_handle(
+        &self,
+    ) -> Arc<RwLock<Option<crate::supervisor::PluginSupervisor>>> {
+        Arc::clone(&self.plugin_supervisor)
+    }
+
+    /// Shared handle to the optional live [`monoharness_reason::DiscoveryCache`] so
+    /// outgoing requests use provider-reported output limits when cached.
+    pub(crate) fn discovery_cache_handle(
+        &self,
+    ) -> Arc<RwLock<Option<Arc<monoharness_reason::DiscoveryCache>>>> {
+        Arc::clone(&self.discovery_cache)
+    }
+
+    /// Hot-reloads non-secret prompt-rendering metadata (timezone, person names, roles, plugin labels).
+    pub(crate) fn reload_render_config(&self, config: &GatewayConfig) {
+        let mut next = RenderRuntimeConfig::from_config(config);
+        let mut guard = self.render_cfg.write_unpoisoned("render cfg lock");
+        if next.data_dir.is_none() {
+            next.data_dir = guard.data_dir.clone();
+        }
+        *guard = next;
+    }
+
+    /// Registers or updates a non-default soul's prompt-rendering metadata.
+    pub(crate) fn set_soul_render_config(&self, soul_id: &str, config: &GatewayConfig) {
+        let mut next = RenderRuntimeConfig::from_config(config);
+        let base_guard = self.render_cfg.read_unpoisoned("render cfg lock");
+        if next.data_dir.is_none() {
+            next.data_dir = base_guard.data_dir.clone();
+        }
+        drop(base_guard);
+        self.soul_render_cfgs
+            .write_unpoisoned("soul render cfg lock")
+            .insert(soul_id.to_owned(), next);
+    }
+
+    /// Evicts a non-default soul's cached prompt-rendering metadata.
+    pub(crate) fn remove_soul_render_config(&self, soul_id: &str) {
+        self.soul_render_cfgs
+            .write_unpoisoned("soul render cfg lock")
+            .remove(soul_id);
+    }
+
+    /// Attaches the custody store used for multimodal attachment pass-through.
+    pub(crate) fn attach_attachment_store(
+        &self,
+        store: Arc<Mutex<crate::attachments::AttachmentStore>>,
+    ) {
+        *self
+            .attachment_store
+            .write_unpoisoned("attachment store lock") = Some(store);
+    }
+
+    /// Effective soul instructions: explicit override first, then the souls registry
+    /// (loaded read-only from the attached data root, mirroring user-memory injection).
+    fn soul_instructions_for(&self, soul_id: &str) -> Option<String> {
+        let overridden = if soul_id == crate::souls::DEFAULT_SOUL_ID {
+            self.render_cfg
+                .read_unpoisoned("render cfg lock")
+                .soul_instructions
+                .clone()
+        } else {
+            self.soul_render_cfgs
+                .read_unpoisoned("soul render cfg lock")
+                .get(soul_id)
+                .and_then(|c| c.soul_instructions.clone())
+        };
+        if overridden.is_some() {
+            return overridden;
+        }
+        let root = self.user_memory_root.as_ref()?;
+        let reg = crate::souls::SoulRegistry::load_readonly(root);
+        reg.soul_record(soul_id)?
+            .instructions()
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Effective per-soul concurrent-turn cap: override first, then registry `limits`.
+    pub(super) fn soul_max_concurrent_turns_for(&self, soul_id: &str) -> Option<u32> {
+        let overridden = if soul_id == crate::souls::DEFAULT_SOUL_ID {
+            self.render_cfg
+                .read_unpoisoned("render cfg lock")
+                .soul_max_concurrent_turns
+        } else {
+            self.soul_render_cfgs
+                .read_unpoisoned("soul render cfg lock")
+                .get(soul_id)
+                .and_then(|c| c.soul_max_concurrent_turns)
+        };
+        if overridden.is_some() {
+            return overridden;
+        }
+        let root = self.user_memory_root.as_ref()?;
+        let reg = crate::souls::SoulRegistry::load_readonly(root);
+        reg.soul_record(soul_id)?.soul_limits().max_concurrent_turns
+    }
+
+    /// Shared handle to live render config (also consumed by `/status`).
+    pub(crate) fn render_cfg_handle(&self) -> Arc<RwLock<RenderRuntimeConfig>> {
+        Arc::clone(&self.render_cfg)
+    }
+
+    /// Returns the most recent reasoning wake's context stats (for `/context`).
+    #[must_use]
+    pub fn last_wake_context_stats(&self) -> Option<LastWakeContextStats> {
+        self.last_wake_stats
+            .lock_unpoisoned("last wake stats lock")
+            .clone()
+    }
+
+    /// Shared handle to last-wake context stats (exposed on [`crate::GatewayHandle`] and `/context`).
+    pub(crate) fn last_wake_stats_handle(&self) -> Arc<Mutex<Option<LastWakeContextStats>>> {
+        Arc::clone(&self.last_wake_stats)
+    }
+
+    /// Attaches a usage persistence channel so completed/failed calls emit [`PersistedModelUsage`].
+    #[must_use]
+    pub(crate) fn with_usage_sink(mut self, usage_tx: UsageSink) -> Self {
+        self.usage_tx = Some(usage_tx);
+        self
+    }
+
+    /// The owner-only draft preview hub (see [`crate::preview`]).
+    #[must_use]
+    pub fn preview(&self) -> &crate::preview::PreviewHub {
+        &self.preview
+    }
+
+    /// Returns the swappable provider routes (shared with the gateway handle).
+    #[must_use]
+    pub fn live_model(&self) -> &LiveModel {
+        &self.live
+    }
+
+    /// Returns the shared [`CircuitBreakerRegistry`] tracking per-`(provider, model)` circuits.
+    #[must_use]
+    pub fn circuit_breakers(&self) -> &CircuitBreakerRegistry {
+        &self.circuit_breakers
+    }
+
+    /// Returns the registry of in-flight model calls (used by `turn.cancel`).
+    #[must_use]
+    pub fn turns(&self) -> &TurnRegistry {
+        &self.turns
+    }
+
+    /// Returns the owner-configured `[model].reasoning_effort` override (`None` = `auto`).
+    #[must_use]
+    pub(crate) fn configured_reasoning_effort(
+        &self,
+    ) -> Option<monoharness_reason::ReasoningEffort> {
+        self.render_cfg
+            .read_unpoisoned("render cfg lock")
+            .reasoning_effort
+    }
+
+    pub fn prepare_request_for_soul(
+        &self,
+        soul_id: &str,
+        purpose: ModelPurpose,
+        plan: &ContextPlan,
+        store: &dyn Store,
+    ) -> Option<monoharness_reason::ModelRequest> {
+        let route = self.live.route_for_soul(soul_id, purpose)?;
+        let soul_rcfg = if soul_id == crate::souls::DEFAULT_SOUL_ID {
+            None
+        } else {
+            self.soul_render_cfgs
+                .read_unpoisoned("soul render cfg lock")
+                .get(soul_id)
+                .cloned()
+        };
+        let mut req = self.prepare_request_with_route(
+            purpose,
+            plan,
+            store,
+            &route,
+            soul_rcfg.as_ref(),
+            soul_id,
+        );
+        // Shared user memory injection (Reason wakes only): facts for the
+        // persons visible in this plan, filtered by the soul's registry
+        // read categories. Private soul memory is never injected here.
+        if purpose == ModelPurpose::Reason
+            && let (Some(um), Some(root)) = (&self.user_memory, &self.user_memory_root)
+        {
+            let mut persons: Vec<String> = Vec::new();
+            if let Some(scope) = &plan.visible_scope {
+                for m in &scope.audience.members {
+                    persons.push(m.as_str().to_owned());
+                }
+            }
+            for card in &plan.sections.source_cards {
+                persons.push(card.actor_id.as_str().to_owned());
+            }
+            persons.sort();
+            persons.dedup();
+            let reg = crate::souls::SoulRegistry::load_readonly(root);
+            let (categories, _) = reg.user_memory_access(soul_id);
+            if !categories.is_empty() && !persons.is_empty() {
+                let mut facts = um.facts_for(&persons, &categories);
+                if let Some(start) = plan.visible_scope.as_ref().and_then(|s| s.history_start) {
+                    facts.retain(|fact| fact.created_ms >= start.at_ms.as_millis());
+                }
+                if !facts.is_empty() {
+                    let msg = monoharness_reason::ModelMessage::text(
+                        monoharness_reason::MessageRole::System,
+                        crate::user_memory::UserMemoryStore::format_block(&facts),
+                    );
+                    let at = if req.messages.len() > 1 {
+                        1
+                    } else {
+                        req.messages.len()
+                    };
+                    req.messages.insert(at, msg);
+                }
+            }
+        }
+        Some(req)
+    }
+
+    /// Resolves plan-visible attachment handles into provider parts (Reason wakes only).
+    /// Runs after the context door gated the plan in the owner task, so the door
+    /// decision on surviving segments is Allow; expiry and VisibleScope are still
+    /// re-verified by `resolve_authorized_attachment` before any part is attached.
+    /// Every failure degrades to a text metadata part; the turn never fails here.
+    pub(super) fn attach_resolved_attachments(
+        &self,
+        req: &mut monoharness_reason::ModelRequest,
+        plan: &ContextPlan,
+        store: &dyn Store,
+        soul_id: &str,
+    ) {
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut pending: Vec<(AttachmentHandle, String, Option<EventId>)> = Vec::new();
+        for seg in plan_segments(plan) {
+            for handle in &seg.attachments {
+                if seen.insert(handle.handle_id.clone()) {
+                    pending.push((
+                        handle.clone(),
+                        seg.origin_actor.actor_id().as_str().to_owned(),
+                        seg.event_id,
+                    ));
+                }
+            }
+        }
+        if pending.is_empty() {
+            return;
+        }
+        // Every attach failure below logs its reason: the text note alone
+        // was invisible in production logs.
+        let Some(custody) = self
+            .attachment_store
+            .read_unpoisoned("attachment store lock")
+            .clone()
+        else {
+            for (handle, _, _) in &pending {
+                self.diagnostics.log(
+                    self.clock.now(),
+                    LogLevel::Warn,
+                    "gateway.attachments",
+                    &format!(
+                        "attachment {} unavailable: attachment custody store unavailable",
+                        handle.handle_id
+                    ),
+                );
+            }
+            return;
+        };
+        let Some(scope) = plan.visible_scope.as_ref() else {
+            for (handle, _, _) in &pending {
+                self.diagnostics.log(
+                    self.clock.now(),
+                    LogLevel::Warn,
+                    "gateway.attachments",
+                    &format!(
+                        "attachment {} unavailable: no visible scope in plan",
+                        handle.handle_id
+                    ),
+                );
+            }
+            return;
+        };
+        let Some(user_idx) = req
+            .messages
+            .iter()
+            .rposition(|m| m.role == MessageRole::User)
+        else {
+            for (handle, _, _) in &pending {
+                self.diagnostics.log(
+                    self.clock.now(),
+                    LogLevel::Warn,
+                    "gateway.attachments",
+                    &format!(
+                        "attachment {} unavailable: no user message in request",
+                        handle.handle_id
+                    ),
+                );
+            }
+            return;
+        };
+        let now = self.clock.now();
+        let door = monoharness_core::DoorDecision::Allow;
+        let mut attached = 0usize;
+        let mut total: u64 = 0;
+        for (handle, origin_actor, event_id) in pending {
+            let mut reason: Option<&'static str> = None;
+            let mut part: Option<monoharness_reason::ResolvedAttachment> = None;
+            let (place, audience) = event_id
+                .and_then(|eid| store.get(eid).ok().flatten())
+                .map(|rec| (rec.place, rec.audience))
+                .unzip();
+            if attached >= MAX_PASSTHROUGH_ATTACHMENTS
+                || total >= MAX_PASSTHROUGH_TOTAL_BYTES
+                || handle.byte_len > MAX_PASSTHROUGH_ATTACHMENT_BYTES
+            {
+                reason = Some("size limit");
+            } else if now > handle.expires_at_ms {
+                reason = Some("expired");
+            } else {
+                match audience.as_ref() {
+                    None => reason = Some("unknown audience"),
+                    Some(aud) if !scope.allows_in(place.as_ref(), aud, event_id, now) => {
+                        reason = Some("scope denied");
+                    }
+                    Some(_) => {}
+                }
+            }
+            if reason.is_none()
+                && let Some(audience) = audience.as_ref()
+            {
+                let mut scopes = vec![soul_id.to_owned()];
+                if origin_actor != soul_id {
+                    scopes.push(origin_actor);
+                }
+                // Web uploads live in the `web` custody
+                // scope until promotion rewrites the handle; trying that scope last keeps
+                // images visible on later turns of the same session even when the promoted
+                // actor scope differs from both soul and origin ids.
+                if !scopes.iter().any(|s| s == "web") {
+                    scopes.push("web".to_owned());
+                }
+                for sc in &scopes {
+                    let reader = crate::attachments::ScopedAttachmentBlobReader::new(
+                        Arc::clone(&custody),
+                        sc.clone(),
+                        now,
+                    );
+                    let Ok(bytes) = reader.fetch_bytes(&handle) else {
+                        continue;
+                    };
+                    if bytes.len() as u64 > MAX_PASSTHROUGH_ATTACHMENT_BYTES {
+                        reason = Some("size limit");
+                        break;
+                    }
+                    let Some(mime) = crate::attachments::sniff_attachment_mime(&bytes) else {
+                        if handle.modality_slot == monoharness_protocol::ModalitySlot::SensorBlob {
+                            reason = Some(
+                                "non_pdf_file; inspect via staged workspace file or workspace tools",
+                            );
+                        } else {
+                            reason = Some("unsupported type");
+                        }
+                        break;
+                    };
+                    let Some(slot) = crate::attachments::modality_slot_for_mime(mime) else {
+                        reason = Some("unsupported type");
+                        break;
+                    };
+                    let mut normalized = handle.clone();
+                    normalized.modality_slot = slot;
+                    let access = AttachmentAccessContext {
+                        visible_scope: scope,
+                        door_decision: &door,
+                        item_place: place.as_ref(),
+                        item_audience: audience,
+                        item_event_id: event_id,
+                        now,
+                    };
+                    if let Ok(resolved) = monoharness_reason::resolve_authorized_attachment(
+                        &normalized,
+                        access,
+                        &reader,
+                        Some(mime),
+                    ) {
+                        total = total.saturating_add(bytes.len() as u64);
+                        part = Some(resolved);
+                        break;
+                    }
+                }
+                if part.is_none() && reason.is_none() {
+                    reason = Some("not in custody for this scope");
+                }
+            }
+            match part {
+                Some(resolved) => {
+                    req.messages[user_idx]
+                        .parts
+                        .push(MessagePart::Attachment(resolved));
+                    attached += 1;
+                }
+                None => {
+                    let why = reason.unwrap_or("unavailable");
+                    self.diagnostics.log(
+                        self.clock.now(),
+                        LogLevel::Warn,
+                        "gateway.attachments",
+                        &format!("attachment {} unavailable: {why}", handle.handle_id),
+                    );
+                    let note = if why.starts_with("non_pdf_file") {
+                        format!("[attachment:{} {}]", handle.handle_id, why)
+                    } else {
+                        format!("[attachment:{} unavailable: {}]", handle.handle_id, why)
+                    };
+                    req.messages[user_idx].parts.push(MessagePart::Text(note));
+                }
+            }
+        }
+    }
+
+    fn prepare_request_with_route(
+        &self,
+        purpose: ModelPurpose,
+        plan: &ContextPlan,
+        store: &dyn Store,
+        route: &Route,
+        rcfg_override: Option<&RenderRuntimeConfig>,
+        soul_id: &str,
+    ) -> monoharness_reason::ModelRequest {
+        let request_id = plan.trigger_event_id.unwrap_or(EventId::new(0));
+        let mut extras = RenderExtras::default();
+        if let Err(err) = extras.populate_payloads_from_store(plan, store) {
+            self.diagnostics.log(
+                self.clock.now(),
+                LogLevel::Warn,
+                "gateway.render",
+                &format!("failed to populate ContextPlan payloads for {request_id}: {err}"),
+            );
+        }
+        let model_name = route.model.clone();
+        let provider_label = route.label.clone();
+
+        // Populate data-driven RenderExtras strictly within VisibleScope (Δ_NI = 0).
+        let rcfg = rcfg_override
+            .cloned()
+            .unwrap_or_else(|| self.render_cfg.read_unpoisoned("render cfg lock").clone());
+        if !rcfg.soul_timezone.trim().is_empty() {
+            extras.timezone = Some(rcfg.soul_timezone.clone());
+        }
+
+        // 1. Place labels strictly for PlaceIds already present in `plan`.
+        if let Some(router) = &self.router {
+            let mut plan_places: BTreeSet<PlaceId> = BTreeSet::new();
+            if let Some(p) = &plan.place {
+                plan_places.insert(p.clone());
+            }
+            if let Some(p) = plan
+                .visible_scope
+                .as_ref()
+                .and_then(|s| s.target_place.as_ref())
+            {
+                plan_places.insert(p.clone());
+            }
+            if let Some(p) = plan
+                .sections
+                .self_guide_snapshot
+                .as_ref()
+                .and_then(|g| g.visible_scope_summary.target_place.as_ref())
+            {
+                plan_places.insert(p.clone());
+            }
+            for seg in plan_segments(plan) {
+                if let Some(p) = &seg.place {
+                    plan_places.insert(p.clone());
+                }
+            }
+            let body_display_names = router.body_display_names();
+            for place in plan_places {
+                if let Some(bid) = router.body_of_place_or_prefix(&place) {
+                    let label = resolve_body_display_label(
+                        &bid,
+                        &body_display_names,
+                        &rcfg.plugin_display_names,
+                    );
+                    if !label.is_empty() {
+                        extras.place_labels.insert(place, label);
+                    }
+                }
+            }
+        }
+
+        // 2. Actor display names & RoleDefinition.{label, context} strictly within `plan` (Δ_NI = 0).
+        let mut visible_actors: BTreeSet<ActorId> = BTreeSet::new();
+        if let Some(scope) = &plan.visible_scope {
+            for member in &scope.audience.members {
+                visible_actors.insert(member.clone());
+            }
+        }
+        for card in &plan.sections.source_cards {
+            visible_actors.insert(card.actor_id.clone());
+        }
+        for seg in plan_segments(plan) {
+            visible_actors.insert(seg.origin_actor.actor_id().clone());
+        }
+
+        let owner_actor = rcfg.owner_actor_id();
+        for actor_id in &visible_actors {
+            let person = rcfg.persons.iter().find(|p| &p.actor_id == actor_id);
+            let is_owner = actor_id == &owner_actor || person.is_some_and(|p| p.is_owner);
+            let display_name = person.and_then(|p| p.name.clone());
+
+            let (role_label, role_context) = if let Some(rbac) = &rcfg.rbac {
+                let defs = rbac.effective_roles(actor_id);
+                let label = defs
+                    .first()
+                    .map(|d| d.label.clone().unwrap_or_else(|| d.name.clone()))
+                    .or_else(|| is_owner.then(|| "owner".to_owned()));
+                let contexts: Vec<String> = defs
+                    .iter()
+                    .filter_map(|d| d.context.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                let ctx_str = (!contexts.is_empty()).then(|| contexts.join("; "));
+                (label, ctx_str)
+            } else if is_owner {
+                (Some("owner".to_owned()), None)
+            } else if let Some(p) = person
+                && !p.roles.is_empty()
+            {
+                (Some(p.roles.join(", ")), None)
+            } else {
+                (None, None)
+            };
+
+            if display_name.is_some() || role_label.is_some() || role_context.is_some() || is_owner
+            {
+                extras.actor_labels.insert(
+                    actor_id.clone(),
+                    ActorRenderMeta {
+                        display_name,
+                        role_label,
+                        role_context,
+                        is_owner,
+                    },
+                );
+            }
+        }
+
+        // 3. RBAC-scoped RuntimeRenderSnapshot (owner-only topology & budget omitted for non-owners).
+        let caller_actor = plan
+            .sections
+            .trigger
+            .as_ref()
+            .map(|s| s.origin_actor.actor_id())
+            .or_else(|| {
+                plan.sections
+                    .coalesced_triggers
+                    .last()
+                    .map(|s| s.origin_actor.actor_id())
+            });
+        let caller_is_owner = caller_actor.is_some_and(|a| a == &owner_actor);
+        let caller_role = if caller_is_owner {
+            "owner".to_owned()
+        } else if let Some(caller) = caller_actor {
+            let registered = rcfg.persons.iter().any(|p| &p.actor_id == caller);
+            rcfg.rbac
+                .as_ref()
+                .and_then(|r| r.effective_roles(caller).first().map(|d| d.name.clone()))
+                .unwrap_or_else(|| {
+                    if registered {
+                        "member".to_owned()
+                    } else {
+                        "guest".to_owned()
+                    }
+                })
+        } else {
+            "system".to_owned()
+        };
+
+        let mut rt_snap = RuntimeRenderSnapshot {
+            soul_name: Some(rcfg.soul_name.clone()),
+            soul_language: Some(rcfg.soul_language.clone()),
+            caller_role: Some(caller_role),
+            caller_is_owner,
+            ..RuntimeRenderSnapshot::default()
+        };
+
+        if caller_is_owner {
+            if !rcfg.soul_timezone.trim().is_empty() {
+                rt_snap.soul_timezone = Some(rcfg.soul_timezone.clone());
+            }
+            rt_snap.provider_id = Some(provider_label.clone());
+            rt_snap.model_id = Some(model_name.clone());
+            rt_snap.model_context_window = route.context_window;
+            rt_snap.reasoning_effort = rcfg.reasoning_effort.map(|e| e.as_str().to_owned());
+            let (used, limit) = self.budget.snapshot(self.clock.now());
+            rt_snap.daily_tokens_used = Some(used);
+            rt_snap.daily_token_limit = limit;
+            if let Some(router) = &self.router {
+                let body_display_names = router.body_display_names();
+                let mut labels: BTreeSet<String> = BTreeSet::new();
+                for bid in router.connected_bodies() {
+                    let label = resolve_body_display_label(
+                        &bid,
+                        &body_display_names,
+                        &rcfg.plugin_display_names,
+                    );
+                    if !label.is_empty() {
+                        labels.insert(label);
+                    }
+                }
+                rt_snap.connected_bodies = labels.into_iter().collect();
+            }
+            if let Some(sup) = self
+                .plugin_supervisor
+                .read_unpoisoned("plugin supervisor lock")
+                .as_ref()
+            {
+                rt_snap.plugins = sup
+                    .list()
+                    .into_iter()
+                    .map(|info| {
+                        let error_summary = match info.state {
+                            crate::supervisor::PluginState::Failed => info.reason.clone(),
+                            crate::supervisor::PluginState::NeedsSetup if info.needs.is_empty() => {
+                                info.reason.clone()
+                            }
+                            _ => None,
+                        };
+                        RuntimePluginStatus {
+                            kind: rcfg.plugin_kinds.get(&info.id).cloned(),
+                            id: info.id,
+                            state: info.state.as_str().to_owned(),
+                            needs: info.needs,
+                            error_summary,
+                        }
+                    })
+                    .collect();
+            }
+            rt_snap.valve_mode = Some(rcfg.valve_mode.clone());
+            rt_snap.guest_access = Some(rcfg.valve_guest_access);
+            rt_snap.valve_toggles = Some(rcfg.valve_toggles.clone());
+            rt_snap.rbac_fallback_role = rcfg.rbac.as_ref().and_then(|r| r.fallback_role.clone());
+            let synthetic_guest = ActorId::new("__guest_probe__");
+            rt_snap.rbac_guest_can_converse = Some(monoharness_valve::agent_converse_permitted(
+                rcfg.rbac.as_ref(),
+                Some(&owner_actor),
+                &synthetic_guest,
+                None,
+                false,
+                rcfg.valve_guest_access,
+            ));
+            rt_snap.available_catalog_plugins = Vec::new();
+        }
+        extras.runtime = Some(rt_snap);
+
+        if purpose == ModelPurpose::Reason {
+            let stats = LastWakeContextStats {
+                timestamp_ms: self.clock.now().as_millis(),
+                place: plan.place.clone().or_else(|| {
+                    plan.visible_scope
+                        .as_ref()
+                        .and_then(|s| s.target_place.clone())
+                }),
+                bytes_used: plan.sections.total_estimated_bytes,
+                bytes_budget: plan.sections.budget_bytes,
+                recalled_count: plan.sections.recalled.len(),
+                dropped_count: plan.dropped_items.len(),
+                static_prefix_digest_hex: encode_hex_bytes(&plan.static_prefix_digest),
+                model_id: model_name.clone(),
+                provider_id: provider_label,
+            };
+            *self.last_wake_stats.lock_unpoisoned("last wake stats lock") = Some(stats);
+        }
+
+        let native_tools = if purpose == ModelPurpose::Reason {
+            let provider_supports_native_tools = route
+                .provider
+                .0
+                .0
+                .as_ref()
+                .is_some_and(|p| p.supports_native_tools());
+            if provider_supports_native_tools {
+                build_native_tool_defs(plan)
+            } else {
+                NativeToolSet::default()
+            }
+        } else {
+            NativeToolSet::default()
+        };
+        extras.native_tool_calling = !native_tools.direct.is_empty();
+
+        let mut req =
+            build_model_request_from_plan(plan, &extras, request_id, purpose, &model_name);
+        if purpose == ModelPurpose::Reason {
+            let mut insert_at = if req.messages.len() > 1 {
+                1
+            } else {
+                req.messages.len()
+            };
+            if let Some(instructions) = self.soul_instructions_for(soul_id)
+                && !instructions.trim().is_empty()
+            {
+                req.messages.insert(
+                    insert_at,
+                    monoharness_reason::ModelMessage::text(MessageRole::System, instructions),
+                );
+                insert_at += 1;
+            }
+            if let Some(data_dir) = rcfg.data_dir.as_deref()
+                && let Some(skills_prompt) =
+                    crate::skills::load_active_skills_index_prompt(data_dir, &rcfg.plugins, soul_id)
+            {
+                req.messages.insert(
+                    insert_at,
+                    monoharness_reason::ModelMessage::text(MessageRole::System, skills_prompt),
+                );
+            }
+        }
+        if purpose == ModelPurpose::Reason {
+            self.attach_resolved_attachments(&mut req, plan, store, soul_id);
+            req.native_tools = native_tools.direct;
+            req.on_demand_tools = native_tools.on_demand;
+        }
+        req.timeout_ms = self.timeout_ms;
+        let place_str = plan
+            .place
+            .as_ref()
+            .or_else(|| {
+                plan.visible_scope
+                    .as_ref()
+                    .and_then(|s| s.target_place.as_ref())
+            })
+            .map(PlaceId::as_str);
+        let is_messaging_channel =
+            place_str.is_some_and(|p| p != "web" && !p.starts_with("web:") && p.contains(':'));
+        // Cap messaging replies to 4k tokens only when reasoning is explicitly off;
+        // with reasoning active that cap would be consumed entirely by reasoning.
+        let reasoning_off = rcfg.reasoning_effort == Some(monoharness_reason::ReasoningEffort::Off);
+        let (route_provider, route_model) = self.live.route_identity_for(soul_id, purpose);
+        let discovered_limit = self
+            .discovery_cache
+            .read_unpoisoned("discovery cache lock")
+            .as_ref()
+            .and_then(|cache| cache.get_cached(&route_provider, &route_model))
+            .and_then(|m| m.effective_max_output_tokens());
+        let base_limit =
+            discovered_limit.unwrap_or_else(|| rcfg.output_limits.for_purpose(purpose));
+        let default_limit =
+            if purpose == ModelPurpose::Reason && is_messaging_channel && reasoning_off {
+                base_limit.min(4_096)
+            } else {
+                base_limit
+            };
+        req.max_output_tokens = Some(
+            rcfg.max_output_tokens
+                .or(self.max_output_tokens)
+                .unwrap_or(default_limit),
+        );
+        req.conversation_id = plan
+            .place
+            .as_ref()
+            .or_else(|| {
+                plan.visible_scope
+                    .as_ref()
+                    .and_then(|s| s.target_place.as_ref())
+            })
+            .map(|p| conversation_id_for(p.as_str()));
+        req.temperature = rcfg.temperature.or(self.temperature);
+        if let Some(place) = plan.place.as_ref().or_else(|| {
+            plan.visible_scope
+                .as_ref()
+                .and_then(|s| s.target_place.as_ref())
+        }) && let Ok(mut map) = self.wait_places.lock()
+        {
+            if map.len() > 1024 {
+                map.clear();
+            }
+            map.insert(
+                (request_id.as_u64(), req.conversation_id.clone()),
+                place.clone(),
+            );
+        }
+        // A draft preview is offered for a reasoning call triggered at the preview hub's own
+        // place or a `web:` place while a listener is present. Whether the model reasons does
+        // not matter: a provider that cannot stream answers with one whole reply.
+        if purpose == ModelPurpose::Reason
+            && self.preview.is_active()
+            && plan.place.as_ref().is_some_and(|p| {
+                p.as_str() == self.preview.place() || p.as_str().starts_with("web:")
+            })
+            && let Some(place) = plan.place.as_ref()
+        {
+            self.preview.mark_eligible_for(
+                request_id.as_u64(),
+                req.conversation_id.clone(),
+                place.as_str(),
+            );
+        }
+        req
+    }
+
+    /// Returns the shared [`DailyBudgetTracker`].
+    #[must_use]
+    pub fn budget(&self) -> &DailyBudgetTracker {
+        &self.budget
+    }
+}
+
+
+/// Every segment the plan shows the model: transcript, recalled events,
+/// coalesced triggers, the trigger and the task's own segments.
+pub(super) fn plan_segments(plan: &ContextPlan) -> impl Iterator<Item = &monoharness_core::ContextSegment> {
+    let s = &plan.sections;
+    s.transcript
+        .iter()
+        .chain(s.recalled.iter())
+        .chain(s.coalesced_triggers.iter())
+        .chain(s.trigger.iter())
+        .chain(
+            s.task
+                .iter()
+                .flat_map(monoharness_core::ModelTask::segments),
+        )
+}
+
