@@ -2515,3 +2515,250 @@ async fn capability_lookup_without_a_soul_never_reaches_another_souls_body() {
     body_task.abort();
     rt.shutdown().await;
 }
+
+/// Both the default assistant and a second registered assistant run through the
+/// same `handle_resolve_approval` path and enforce identical guards:
+/// - unattested in-band chat body `approval/resolve` is rejected with an audit
+///   `DoorVerdict` in that assistant's own store even with a valid signature;
+/// - attested out-of-band approve (default) and deny (second assistant) both
+///   clear the pending approval and ownership entry so re-resolve fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_and_extra_soul_share_resolve_approval_guards() {
+    use monoharness_protocol::{
+        BodyDiscoverResult, RpcId, Waist2Method, Waist2Request, Waist2Response,
+    };
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let dir = test_dir();
+    let (rt, owner) = boot_live_valve(dir.path(), Arc::new(ActOnMarkerProvider)).await;
+    let handle = rt.handle();
+    let default_id = monoharness_gateway::souls::DEFAULT_SOUL_ID;
+    owner
+        .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "parity-1"}))
+        .expect("create bot-a");
+
+    // Connect an unattested in-band NDJSON body so we can attempt spoofed approval/resolve calls.
+    let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
+    let (gw_read, gw_write) = tokio::io::split(gw_stream);
+    let (body_read, mut body_write) = tokio::io::split(body_stream);
+    let (send_tx, mut send_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+    let body_task = tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(body_read).lines();
+        loop {
+            tokio::select! {
+                Some(mut out) = send_rx.recv() => {
+                    if !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    if body_write.write_all(out.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    let _ = body_write.flush().await;
+                }
+                line = lines.next_line() => {
+                    let Ok(Some(line)) = line else { break };
+                    if let Ok(req) = serde_json::from_str::<Waist2Request<serde_json::Value>>(&line)
+                        && req.method == Waist2Method::BodyDiscover
+                    {
+                        let res = BodyDiscoverResult {
+                            body_id: BodyId::new("body-inband"),
+                            protocol_version: CURRENT_PROTOCOL_VERSION,
+                            capabilities: Vec::new(),
+                            places: Vec::new(),
+                        };
+                        let mut out = serde_json::to_string(&Waist2Response::ok(req.id, res)).unwrap();
+                        out.push('\n');
+                        let _ = body_write.write_all(out.as_bytes()).await;
+                        let _ = body_write.flush().await;
+                    } else if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
+                        let _ = reply_tx.send(val);
+                    }
+                }
+            }
+        }
+    });
+    handle
+        .connect_ndjson_body_for_soul(gw_read, gw_write, Some(BodyId::new("body-inband")), None)
+        .await
+        .expect("connect in-band body");
+
+    let valve_cfg = build_valve_config(GatewayConfig::default().policy_sections());
+    let owner_actor = ActorId::new("per_owner");
+    let read_events = |sid: &'static str| {
+        let handle = handle.clone();
+        let root = dir.path().to_path_buf();
+        async move {
+            if sid == default_id {
+                handle.read_events().await.expect("default events")
+            } else {
+                soul_store_events(&root, sid)
+            }
+        }
+    };
+    let pendings_for = |events: &[EventRecord]| {
+        pending_approvals_with_router(
+            events,
+            &owner_actor,
+            &valve_cfg,
+            default_test_approval_mac_key(),
+            Some(handle.router()),
+            &std::collections::BTreeMap::new(),
+        )
+    };
+
+    for (sid, marker, ts) in [
+        (default_id, "APPROVE_A please", 1_700_000_400_000u64),
+        ("bot-a", "APPROVE_B please", 1_700_000_401_000u64),
+    ] {
+        let p = chat_percept(
+            "cli:terminal",
+            "per_owner",
+            &["per_owner", sid],
+            sid,
+            marker,
+            ts,
+        );
+        let submitted = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            handle.submit_and_wait_to_soul(sid, Input::Percept(Box::new(p))),
+        )
+        .await;
+        assert!(submitted.is_ok(), "turn submit to {sid} must complete");
+    }
+
+    let wait_pending = |sid: &'static str| {
+        let read_events = &read_events;
+        let pendings_for = &pendings_for;
+        async move {
+            for _ in 0..100 {
+                let evs = read_events(sid).await;
+                let ps = pendings_for(&evs);
+                if let Some(entry) = ps.into_iter().next() {
+                    return entry;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            panic!("{sid} must hold a pending approval");
+        }
+    };
+
+    let entry_default = wait_pending(default_id).await;
+    let entry_extra = wait_pending("bot-a").await;
+
+    let make_params = |action_id: &str, h_act: &str, epoch: u64, approved: bool| {
+        let action_id = ActionId::new(action_id);
+        let h_act = HAct::new(h_act.to_owned());
+        let resolved_at = Time::from_millis(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_millis() as u64,
+        );
+        let sig = sign_approval_resolution(
+            &default_test_approval_mac_key(),
+            &action_id,
+            &h_act,
+            epoch,
+            approved,
+            resolved_at,
+        );
+        ApprovalResolveParams {
+            headers: Waist2Headers::new("parity-resolve"),
+            action_id,
+            h_act,
+            state_epoch: epoch,
+            approved,
+            resolver: ActorId::new("per_owner"),
+            resolved_at_ms: resolved_at,
+            out_of_band_channel: true,
+            reason: None,
+            signature: Some(sig),
+        }
+    };
+
+    // 1. In-band body attempts fail closed identically on both assistants and record audit verdicts.
+    for (rpc_id, sid, entry) in [
+        (1i64, default_id, &entry_default),
+        (2i64, "bot-a", &entry_extra),
+    ] {
+        let req = Waist2Request::new(
+            Some(RpcId::Int(rpc_id)),
+            Waist2Method::ApprovalResolve,
+            make_params(&entry.action_id, &entry.h_act, entry.state_epoch, true),
+        );
+        let line = serde_json::to_string(&req).expect("serialize in-band request");
+        send_tx.send(line).expect("send in-band request");
+        let resp = tokio::time::timeout(std::time::Duration::from_secs(10), reply_rx.recv())
+            .await
+            .expect("in-band reply timeout")
+            .expect("in-band reply channel");
+        let msg = resp["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            msg.contains("in-band"),
+            "{sid}: expected in-band rejection, got {resp}"
+        );
+        let evs = read_events(sid).await;
+        assert!(
+            evs.iter().any(|ev| matches!(
+                &ev.detail,
+                Some(EventDetail::DoorVerdict { rule, .. })
+                    if rule == "valve.approval.resolve_rejected"
+            )),
+            "{sid}: rejection audit DoorVerdict must be persisted in own store"
+        );
+        assert_eq!(
+            pendings_for(&evs).len(),
+            1,
+            "{sid}: pending approval must stay held after in-band rejection"
+        );
+    }
+
+    // 2. Attested out-of-band approve (default) and deny (bot-a) both succeed and clear ownership.
+    for (sid, entry, approved) in [
+        (default_id, &entry_default, true),
+        ("bot-a", &entry_extra, false),
+    ] {
+        let params = make_params(&entry.action_id, &entry.h_act, entry.state_epoch, approved);
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            owner.approvals_resolve(params),
+        )
+        .await
+        .expect("oob resolve timeout")
+        .expect("oob resolve ok");
+        assert_eq!(res["applied"], true, "{sid}: {res}");
+
+        let mut cleared = false;
+        for _ in 0..100 {
+            let evs = read_events(sid).await;
+            if pendings_for(&evs).is_empty() {
+                cleared = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(cleared, "{sid}: pending approval must clear after resolve");
+
+        // Re-resolving must fail because ownership and pending state were removed on both paths.
+        let retry = make_params(&entry.action_id, &entry.h_act, entry.state_epoch, approved);
+        let retry_res = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            owner.approvals_resolve(retry),
+        )
+        .await
+        .expect("retry resolve timeout");
+        assert!(
+            retry_res.is_err(),
+            "{sid}: re-resolve must refuse after ownership cleanup, got {retry_res:?}"
+        );
+    }
+
+    assert_eq!(
+        handle.live_pending_approval_ids().await,
+        Some(Vec::new()),
+        "no live pending approvals remain across either assistant"
+    );
+    body_task.abort();
+    rt.shutdown().await;
+}
