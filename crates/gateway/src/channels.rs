@@ -15,35 +15,7 @@ pub const PAIR_PLACE_PREFIX: &str = "web:pair-";
 
 static CHANNEL_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// How eagerly assistants participate in a channel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChannelLevel {
-    #[default]
-    Called,
-    Important,
-    Active,
-}
-
-impl ChannelLevel {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Called => "called",
-            Self::Important => "important",
-            Self::Active => "active",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "called" => Some(Self::Called),
-            "important" => Some(Self::Important),
-            "active" => Some(Self::Active),
-            _ => None,
-        }
-    }
-}
+pub use crate::channel_routing::ChannelLevel;
 
 /// One persisted channel or assistant pair.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +33,8 @@ pub struct ChannelRecord {
     pub level: ChannelLevel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub director: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_ms: Option<u64>,
     pub created_at_ms: u64,
 }
 
@@ -75,6 +49,8 @@ pub struct ChannelPatch {
     pub level: Option<ChannelLevel>,
     /// `Some(None)` clears the director override; `Some(Some(v))` sets it.
     pub director: Option<Option<String>>,
+    /// `Some(None)` resets the pause timer to default (`20_000` ms); `Some(Some(ms))` sets it.
+    pub pause_ms: Option<Option<u64>>,
 }
 
 /// Errors produced by [`ChannelStore`].
@@ -210,6 +186,26 @@ pub struct KeptItem {
     pub text: String,
 }
 
+/// Structured reusable answer stored alongside a message (set by the answering assistant).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerValidityRecord {
+    pub place: String,
+    pub soul_id: String,
+    pub message_id: u64,
+    pub text: String,
+    pub durable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until_ms: Option<u64>,
+    pub timestamp_ms: u64,
+}
+
+/// Reaction attached to a message instead of an empty "ok" reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactItem {
+    pub emoji: String,
+    pub soul_id: String,
+}
+
 /// Reason recorded when an assistant stayed silent in a channel (`GET /api/places/{place}/quiet`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuietRecord {
@@ -231,6 +227,12 @@ struct ChannelsFile {
     #[serde(default)]
     asked_by_place: BTreeMap<String, Vec<AskedItem>>,
     #[serde(default)]
+    asked_task_index: BTreeMap<String, (String, usize)>,
+    #[serde(default)]
+    answers: Vec<AnswerValidityRecord>,
+    #[serde(default)]
+    reacts_by_message: BTreeMap<String, ReactItem>,
+    #[serde(default)]
     proposals: BTreeMap<String, ProposalItem>,
     #[serde(default)]
     kept_by_message: BTreeMap<String, KeptItem>,
@@ -246,6 +248,9 @@ pub struct ChannelStore {
     meta: crate::channel_routing::MessageMetaMap,
     retracted_turns: std::collections::BTreeSet<String>,
     asked_by_place: BTreeMap<String, Vec<AskedItem>>,
+    asked_task_index: BTreeMap<String, (String, usize)>,
+    answers: Vec<AnswerValidityRecord>,
+    reacts_by_message: BTreeMap<String, ReactItem>,
     proposals: BTreeMap<String, ProposalItem>,
     kept_by_message: BTreeMap<String, KeptItem>,
     quiet_by_place: BTreeMap<String, Vec<QuietRecord>>,
@@ -275,6 +280,9 @@ impl ChannelStore {
             meta: parsed.meta,
             retracted_turns: parsed.retracted_turns,
             asked_by_place: parsed.asked_by_place,
+            asked_task_index: parsed.asked_task_index,
+            answers: parsed.answers,
+            reacts_by_message: parsed.reacts_by_message,
             proposals: parsed.proposals,
             kept_by_message: parsed.kept_by_message,
             quiet_by_place: parsed.quiet_by_place,
@@ -294,6 +302,9 @@ impl ChannelStore {
             meta: self.meta_clone(),
             retracted_turns: self.retracted_turns.clone(),
             asked_by_place: self.asked_by_place.clone(),
+            asked_task_index: self.asked_task_index.clone(),
+            answers: self.answers.clone(),
+            reacts_by_message: self.reacts_by_message.clone(),
             proposals: self.proposals.clone(),
             kept_by_message: self.kept_by_message.clone(),
             quiet_by_place: self.quiet_by_place.clone(),
@@ -309,7 +320,37 @@ impl ChannelStore {
         crate::channel_routing::MessageMetaMap {
             routes: self.meta.routes.clone(),
             abouts: self.meta.abouts.clone(),
+            reply_refs: self.meta.reply_refs.clone(),
         }
+    }
+
+    pub fn set_reply_ref(
+        &mut self,
+        place: &str,
+        msg_id: &str,
+        reply: crate::channel_routing::ReplyRef,
+    ) -> Result<(), ChannelError> {
+        self.meta.set_reply_ref(place, msg_id, reply);
+        self.save()
+    }
+
+    #[must_use]
+    pub fn get_reply_ref(
+        &self,
+        place: &str,
+        msg_id: &str,
+    ) -> Option<crate::channel_routing::ReplyRef> {
+        self.meta.get_reply_ref(place, msg_id).cloned()
+    }
+
+    #[must_use]
+    pub fn pause_ms_for(&self, place: &str, fallback_ms: u64) -> u64 {
+        self.channels
+            .values()
+            .find(|r| r.place == place)
+            .and_then(|r| r.pause_ms)
+            .filter(|&ms| ms > 0)
+            .unwrap_or(if fallback_ms > 0 { fallback_ms } else { 20_000 })
     }
 
     pub fn set_route(
@@ -329,20 +370,6 @@ impl ChannelStore {
         msg_id: &str,
     ) -> Option<crate::channel_routing::RouteInfo> {
         self.meta.get_route(place, msg_id).cloned()
-    }
-
-    /// Finds `(place, route)` for a message id across all places.
-    #[must_use]
-    pub fn find_route_by_msg_id(
-        &self,
-        msg_id: &str,
-    ) -> Option<(String, crate::channel_routing::RouteInfo)> {
-        let suffix = format!("\0{msg_id}");
-        self.meta
-            .routes
-            .iter()
-            .find(|(k, _)| k.ends_with(&suffix))
-            .map(|(k, v)| (k[..k.len() - suffix.len()].to_owned(), v.clone()))
     }
 
     /// Finds `place` for a message id across routes or abouts.
@@ -390,17 +417,115 @@ impl ChannelStore {
         self.exchanges.entry(place.to_owned()).or_default()
     }
 
-    pub fn push_asked(&mut self, place: &str, item: AskedItem) -> Result<(), ChannelError> {
-        self.asked_by_place
-            .entry(place.to_owned())
-            .or_default()
-            .push(item);
+    pub fn push_asked(
+        &mut self,
+        place: &str,
+        task_id: Option<&str>,
+        item: AskedItem,
+    ) -> Result<(), ChannelError> {
+        let list = self.asked_by_place.entry(place.to_owned()).or_default();
+        let idx = list.len();
+        list.push(item);
+        if let Some(tid) = task_id.filter(|s| !s.is_empty()) {
+            self.asked_task_index
+                .insert(tid.to_owned(), (place.to_owned(), idx));
+        }
         self.save()
+    }
+
+    /// Updates an `AskedItem` when its delegation settles; returns its `source_place`.
+    pub fn update_asked_by_task(
+        &mut self,
+        task_id: &str,
+        state: &str,
+        message_ids: Vec<serde_json::Value>,
+        cost_usd: f64,
+    ) -> Result<Option<String>, ChannelError> {
+        let Some((place, idx)) = self.asked_task_index.get(task_id).cloned() else {
+            return Ok(None);
+        };
+        if let Some(item) = self
+            .asked_by_place
+            .get_mut(&place)
+            .and_then(|list| list.get_mut(idx))
+        {
+            item.state = state.to_owned();
+            if !message_ids.is_empty() {
+                item.message_ids = message_ids;
+            }
+            item.cost_usd = cost_usd;
+            self.save()?;
+            return Ok(Some(place));
+        }
+        Ok(None)
+    }
+
+    pub fn put_answer(&mut self, rec: AnswerValidityRecord) -> Result<(), ChannelError> {
+        if !rec.durable && rec.valid_until_ms.is_none() {
+            return Ok(());
+        }
+        self.answers.push(rec);
+        if self.answers.len() > 500 {
+            let drain = self.answers.len() - 500;
+            self.answers.drain(..drain);
+        }
+        self.save()
+    }
+
+    #[must_use]
+    pub fn find_reusable_answer(
+        &self,
+        place: &str,
+        soul_id: &str,
+        need: &str,
+        now_ms: u64,
+    ) -> Option<AnswerValidityRecord> {
+        let terms: Vec<String> = need
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| t.chars().count() >= 3)
+            .map(ToOwned::to_owned)
+            .collect();
+        self.answers.iter().rev().find(|a| {
+            let valid = a.durable || a.valid_until_ms.is_some_and(|u| u > now_ms);
+            if !valid || a.place != place || a.soul_id != soul_id {
+                return false;
+            }
+            if terms.is_empty() {
+                return true;
+            }
+            let lower = a.text.to_lowercase();
+            terms.iter().any(|t| lower.contains(t.as_str()))
+        }).cloned()
+    }
+
+    pub fn set_react(
+        &mut self,
+        place: &str,
+        message_id: &str,
+        react: ReactItem,
+    ) -> Result<(), ChannelError> {
+        self.reacts_by_message
+            .insert(format!("{place}\0{message_id}"), react);
+        self.save()
+    }
+
+    #[must_use]
+    pub fn get_react(&self, place: &str, message_id: &str) -> Option<ReactItem> {
+        self.reacts_by_message
+            .get(&format!("{place}\0{message_id}"))
+            .cloned()
     }
 
     #[must_use]
     pub fn asked_for_place(&self, place: &str) -> Vec<AskedItem> {
         self.asked_by_place.get(place).cloned().unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn get_asked_by_task(&self, task_id: &str) -> Option<AskedItem> {
+        let (place, idx) = self.asked_task_index.get(task_id)?;
+        self.asked_by_place.get(place)?.get(*idx).cloned()
     }
 
     /// Persists a proposal. Non-`Light` proposals ALWAYS start as `"open"` regardless of approval mode.
@@ -549,6 +674,7 @@ impl ChannelStore {
             director: director
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty()),
+            pause_ms: None,
             created_at_ms: now_ms,
         };
         self.channels.insert(id, rec.clone());
@@ -579,6 +705,7 @@ impl ChannelStore {
             folder: None,
             level: ChannelLevel::Called,
             director: None,
+            pause_ms: None,
             created_at_ms: now_ms,
         };
         self.channels.insert(id, rec.clone());
@@ -631,6 +758,9 @@ impl ChannelStore {
             rec.director = director
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
+        }
+        if let Some(pause_ms) = patch.pause_ms {
+            rec.pause_ms = pause_ms.filter(|&ms| ms > 0);
         }
         let out = rec.clone();
         self.save()?;

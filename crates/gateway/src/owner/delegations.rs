@@ -91,7 +91,13 @@ impl GatewayOwner {
             .lock_unpoisoned("delegated turns lock")
             .insert(task_id.clone(), (receiver.clone(), turn_id.clone()));
         let turns = Arc::clone(&self.delegated_turns);
+        let channels = Arc::clone(self.handle.channels());
+        let hook = Arc::clone(&self.channels_changed_hook);
+        let task_place = crate::channels::pair_place(&task.sender_soul_id, &task.receiver_soul_id);
+        let receiver_clone = receiver.clone();
+        let owner_cost_handle = handle.clone();
         tokio::spawn(async move {
+            let cost_before = owner_cost_handle.total_cost_usd_for_soul(&receiver_clone);
             let (report, error) = match handle.turn_ended(&receiver, &turn_id).await {
                 Ok(report) => (report, None),
                 Err(e) => {
@@ -100,10 +106,36 @@ impl GatewayOwner {
                     (report, Some(("turn_failed", message)))
                 }
             };
+            let turn_cost = (owner_cost_handle.total_cost_usd_for_soul(&receiver_clone)
+                - cost_before)
+                .max(0.0);
             if !report.lessons.is_empty() {
                 let _ = handle
                     .ingest_task_report_lessons(Some(&sender), report.clone())
                     .await;
+            }
+            let failed = error.is_some() || matches!(report.status, TaskReportStatus::Failed);
+            let final_state = if failed { "failed" } else { "done" };
+            let msg_ids: Vec<serde_json::Value> = handle
+                .last_event_at_place_for_soul(Some(&receiver_clone), PlaceId::new(&task_place))
+                .await
+                .ok()
+                .flatten()
+                .map(|ev| vec![json!(ev.seq.as_u64())])
+                .unwrap_or_default();
+            let settled_place = channels
+                .lock_unpoisoned("channels store lock")
+                .update_asked_by_task(&task_id, final_state, msg_ids, turn_cost)
+                .ok()
+                .flatten();
+            if let Some(src_place) = settled_place
+                && let Some(h) = hook.lock_unpoisoned("channels changed hook lock").clone()
+            {
+                h(json!({
+                    "type": "message_changed",
+                    "place": src_place,
+                    "message_id": format!("asked-{src_place}"),
+                }));
             }
             settle(&souls, clock.now(), &task_id, report, error);
             turns

@@ -15,8 +15,65 @@ impl GatewayOwner {
             .bind_approval(params, "owner", now_ms)
     }
 
-    /// Whether `sid` names a registered, non-tombstoned soul the dispatcher
-    /// will route turns to (default soul always known).
+    /// Display name for a soul (registry record, configured default soul name, or raw id).
+    #[must_use]
+    pub fn soul_display_name(&self, soul_id: &str) -> String {
+        self.approval_soul_identity(soul_id).1
+    }
+
+    /// Returns whether `now_ms` falls inside the soul's configured local quiet-hours window.
+    #[must_use]
+    pub fn soul_is_quiet_hours(&self, soul_id: &str, now_ms: u64) -> bool {
+        let cfg = if soul_id == crate::souls::DEFAULT_SOUL_ID {
+            self.config_snapshot()
+        } else {
+            self.soul_effective_config(soul_id)
+                .unwrap_or_else(|_| self.config_snapshot())
+        };
+        if !cfg.valve.quiet_hours {
+            return false;
+        }
+        let Some(fields) = crate::runtime::jiff_cron_mapper(&cfg.soul.timezone, now_ms as i64)
+        else {
+            return false;
+        };
+        let start = cfg.valve.quiet_start_hour().unwrap_or(22);
+        let end = cfg.valve.quiet_end_hour().unwrap_or(6);
+        monoharness_valve::is_hour_in_quiet_window(fields.hour as u8, start, end)
+    }
+
+    /// Runs the stateless `Classify` speak check for a channel after its pause expires.
+    pub fn run_speak_check(
+        &self,
+        place: &str,
+        members: &[crate::channel_routing::RoutingMember],
+        recent_messages: &[(String, String)],
+        level: crate::channels::ChannelLevel,
+    ) -> crate::channel_routing::SpeakCheckOutput {
+        let (provider, model) = self.handle.metered_classify_route();
+        let mut req = crate::channel_routing::build_speak_check_request(
+            &model,
+            members,
+            recent_messages,
+            level,
+        );
+        req.reasoning_effort = self
+            .handle
+            .live_model()
+            .lowest_side_call_effort_for_soul(crate::souls::DEFAULT_SOUL_ID, ModelPurpose::Classify);
+        match provider.invoke(&req) {
+            Ok(success) => crate::channel_routing::parse_speak_check_output(&success.raw_text, members),
+            Err(err) => {
+                self.runlog
+                    .warn("speak_check", &format!("speak check failed at {place}: {err}"));
+                crate::channel_routing::SpeakCheckOutput {
+                    reason: "speak_check_unavailable".to_owned(),
+                    ..crate::channel_routing::SpeakCheckOutput::default()
+                }
+            }
+        }
+    }
+
     #[must_use]
     pub fn soul_peers_enabled(&self, soul_id: &str) -> bool {
         let reg = self.souls.lock_unpoisoned("souls registry lock");
@@ -427,10 +484,14 @@ impl GatewayOwner {
         user_text: &str,
         running_tasks: &[(String, String)],
     ) -> (crate::channel_routing::RouteInfo, Option<String>) {
+        let general_director = self.config_snapshot().channels.director;
         let setting = director_setting
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("auto");
+            .unwrap_or_else(|| {
+                let g = general_director.trim();
+                if g.is_empty() { "auto" } else { g }
+            });
         if setting.eq_ignore_ascii_case("off") {
             return (
                 crate::channel_routing::RouteInfo {

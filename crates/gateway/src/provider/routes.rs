@@ -555,6 +555,18 @@ impl LiveModel {
         *guard = Arc::new(next);
     }
 
+    /// Estimates USD cost for `(model, usage)` using configured prices; returns `0.0` if unpriced.
+    #[must_use]
+    pub fn estimate_cost_usd(&self, model: &str, usage: &monoharness_reason::TokenUsage) -> f64 {
+        let snap = self.snapshot();
+        let Some(p) = snap.prices.get(model) else {
+            return 0.0;
+        };
+        let input_cost = (usage.input_tokens as f64 / 1_000_000.0) * p.input_per_mtok;
+        let output_cost = (usage.output_tokens as f64 / 1_000_000.0) * p.output_per_mtok;
+        input_cost + output_cost
+    }
+
     pub(super) fn route_for_soul(&self, soul_id: &str, purpose: ModelPurpose) -> Option<Route> {
         let snap = Arc::clone(&self.routes.lock_unpoisoned("live routes lock"));
         if soul_id == crate::souls::DEFAULT_SOUL_ID {

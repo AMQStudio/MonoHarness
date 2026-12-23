@@ -573,6 +573,38 @@ impl Default for IdentityConfig {
     }
 }
 
+/// Channel routing and participation defaults in `[channels]`.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ChannelsConfig {
+    /// # Channel Director
+    /// Model used to choose who answers in a group channel: `auto` uses the cheapest connected model, `off` disables it, or set a model id.
+    #[schemars(extend("x-subsection" = "Channels", "x-tier" = "primary", "x-apply" = "live"))]
+    pub director: String,
+    /// # Exchange Answer Limit
+    /// Maximum replies in one assistant-to-assistant exchange before the main assistant summarizes.
+    #[schemars(extend("x-subsection" = "Channels", "x-tier" = "advanced", "x-apply" = "live"))]
+    pub exchange_max_answers: u32,
+    /// # Exchange Cost Share
+    /// Share of an assistant's daily budget one assistant-to-assistant exchange may spend before summarizing.
+    #[schemars(extend("x-subsection" = "Channels", "x-tier" = "advanced", "x-apply" = "live"))]
+    pub exchange_cost_share: f64,
+    /// # Channel Timing Pause (ms)
+    /// Quiet time in milliseconds after a message before the channel timing check decides whether an assistant should speak.
+    #[schemars(extend("x-subsection" = "Channels", "x-tier" = "advanced", "x-apply" = "live"))]
+    pub timing_pause_ms: u64,
+}
+
+impl Default for ChannelsConfig {
+    fn default() -> Self {
+        Self {
+            director: "auto".to_owned(),
+            exchange_max_answers: 12,
+            exchange_cost_share: 0.25,
+            timing_pause_ms: 20_000,
+        }
+    }
+}
+
 /// Web UI feature switches in `[web]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct WebConfig {
@@ -709,6 +741,7 @@ pub struct GatewayConfig {
     pub valve: ValveSectionConfig,
     pub identity: IdentityConfig,
     pub web: WebConfig,
+    pub channels: ChannelsConfig,
     pub persons: Vec<PersonMappingConfig>,
     pub bodies: Vec<BodyPluginConfig>,
     pub plugins: Vec<PluginConfig>,
@@ -742,6 +775,7 @@ impl Default for GatewayConfig {
             valve: ValveSectionConfig::default(),
             identity: IdentityConfig::default(),
             web: WebConfig::default(),
+            channels: ChannelsConfig::default(),
             persons: Vec::new(),
             bodies: Vec::new(),
             plugins: Vec::new(),
@@ -810,6 +844,7 @@ impl GatewayConfig {
             "embed": self.embed,
             "identity": self.identity,
             "web": self.web,
+            "channels": self.channels,
             "roles": {
                 "fallback": self.rbac.as_ref().and_then(|r| r.fallback_role.as_deref()),
             },
@@ -1362,6 +1397,7 @@ struct RawConfig {
     identity: Option<people::RawIdentity>,
     person: Option<Vec<people::RawPerson>>,
     web: Option<RawWeb>,
+    channels: Option<RawChannels>,
     roles: Option<valve::RawRoles>,
     places: Option<Entries<valve::RawPlace>>,
     permission_bases: Option<Entries<String>>,
@@ -1396,6 +1432,15 @@ struct RawRuntime {
 #[serde(expecting = "a table")]
 struct RawWeb {
     dictation: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(expecting = "a table")]
+struct RawChannels {
+    director: Option<String>,
+    exchange_max_answers: Option<i64>,
+    exchange_cost_share: Option<f64>,
+    timing_pause_ms: Option<i64>,
 }
 
 fn check_version(version: Option<i64>) -> Result<(), ConfigError> {
@@ -1482,6 +1527,44 @@ fn validate_config(raw: RawConfig, root: &Table) -> Result<GatewayConfig, Config
     people::validate_identity_and_people(raw.identity, raw.person, root, &mut cfg)?;
     if let Some(dictation) = raw.web.and_then(|web| web.dictation) {
         cfg.web.dictation = dictation;
+    }
+    if let Some(ch) = raw.channels {
+        if let Some(director) = ch.director {
+            let trimmed = director.trim();
+            if !trimmed.is_empty() {
+                cfg.channels.director = trimmed.to_owned();
+            }
+        }
+        if let Some(max_i64) = ch.exchange_max_answers {
+            cfg.channels.exchange_max_answers = u32::try_from(max_i64)
+                .ok()
+                .filter(|&v| v > 0)
+                .ok_or_else(|| ConfigError::OutOfRange {
+                    key: "channels.exchange_max_answers",
+                    value: max_i64.to_string(),
+                    range: "1..=4294967295",
+                })?;
+        }
+        if let Some(share) = ch.exchange_cost_share {
+            if !share.is_finite() || share <= 0.0 || share > 1.0 {
+                return Err(ConfigError::OutOfRange {
+                    key: "channels.exchange_cost_share",
+                    value: share.to_string(),
+                    range: "(0.0, 1.0]",
+                });
+            }
+            cfg.channels.exchange_cost_share = share;
+        }
+        if let Some(pause_i64) = ch.timing_pause_ms {
+            cfg.channels.timing_pause_ms = u64::try_from(pause_i64)
+                .ok()
+                .filter(|&v| v > 0)
+                .ok_or_else(|| ConfigError::OutOfRange {
+                    key: "channels.timing_pause_ms",
+                    value: pause_i64.to_string(),
+                    range: "1..=9223372036854775807",
+                })?;
+        }
     }
     valve::validate_rbac(raw.roles, raw.places, raw.permission_bases, root, &mut cfg)?;
 

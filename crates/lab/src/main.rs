@@ -87,6 +87,8 @@ fn run_cli(args: Vec<String>) -> Result<ExitCode, String> {
         "pareto" => run_pareto_cmd(&args[1..]),
         "sim" => run_sim_cmd(&args[1..]),
         "engineering-bench" => run_engineering_bench_cmd(&args[1..]),
+        "channel-turns" => run_channel_turns_cmd(&args[1..]),
+        "channel-timing" => run_channel_timing_cmd(&args[1..]),
         "test-body" => run_test_body_stdio(&args[1..]),
         "adapter-check" => run_adapter_check_cmd(&args[1..]),
         other => Err(format!("unknown subcommand '{other}'\n\n{}", usage())),
@@ -2679,8 +2681,113 @@ fn run_adapter_check_cmd(args: &[String]) -> Result<ExitCode, String> {
     }
 }
 
+fn build_channel_eval_provider(
+    base_url: Option<&str>,
+    api_key_env: &str,
+) -> Result<GenAiModelProvider, String> {
+    let ep = base_url
+        .map(str::to_owned)
+        .or_else(|| env::var("OPENAI_BASE_URL").ok())
+        .ok_or("--base-url or OPENAI_BASE_URL is required")?;
+    let key = env::var(api_key_env)
+        .map_err(|_| format!("environment variable {api_key_env} is not set"))?;
+    let mut cfg = GenAiModelConfig::new(GenAiDialect::OpenAiChat, &ep, Some(SecretString::new(key)));
+    cfg.default_timeout_ms = 60_000;
+    GenAiModelProvider::new(cfg).map_err(|e| format!("failed to build provider: {e}"))
+}
+
+fn parse_channel_eval_args(
+    args: &[String],
+    default_dataset: &str,
+) -> Result<(PathBuf, Option<String>, Option<usize>, String, Option<String>, String, bool), String> {
+    let mut dataset = PathBuf::from(default_dataset);
+    let mut split: Option<String> = None;
+    let mut limit: Option<usize> = None;
+    let mut model = String::from("deepseek-chat");
+    let mut base_url: Option<String> = None;
+    let mut api_key_env = String::from("OPENAI_API_KEY");
+    let mut json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dataset" => {
+                i += 1;
+                dataset = PathBuf::from(args.get(i).ok_or("--dataset requires a path")?);
+            }
+            "--split" => {
+                i += 1;
+                split = Some(args.get(i).ok_or("--split requires dev|test")?.clone());
+            }
+            "--limit" => {
+                i += 1;
+                let v = args.get(i).ok_or("--limit requires a number")?;
+                limit = Some(v.parse::<usize>().map_err(|e| format!("invalid --limit '{v}': {e}"))?);
+            }
+            "--model" => {
+                i += 1;
+                model = args.get(i).ok_or("--model requires an id")?.clone();
+            }
+            "--base-url" => {
+                i += 1;
+                base_url = Some(args.get(i).ok_or("--base-url requires a URL")?.clone());
+            }
+            "--api-key-env" => {
+                i += 1;
+                api_key_env = args.get(i).ok_or("--api-key-env requires a var name")?.clone();
+            }
+            "--json" => json = true,
+            other => return Err(format!("unknown argument '{other}'")),
+        }
+        i += 1;
+    }
+    Ok((dataset, split, limit, model, base_url, api_key_env, json))
+}
+
+fn run_channel_turns_cmd(args: &[String]) -> Result<ExitCode, String> {
+    let (dataset, split, limit, model, base_url, api_key_env, json) =
+        parse_channel_eval_args(args, "crates/lab/datasets/channel-turns.jsonl")?;
+    let cases = monoharness_lab::channel_timing_bench::load_channel_turns_dataset(
+        &dataset,
+        split.as_deref(),
+        limit,
+    )?;
+    let provider = build_channel_eval_provider(base_url.as_deref(), &api_key_env)?;
+    let report = monoharness_lab::channel_timing_bench::run_channel_turns_with_provider(
+        &cases, &provider, &model,
+    );
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
+    } else {
+        print!("{}", report.format_table());
+    }
+    Ok(if report.goals_met { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
+fn run_channel_timing_cmd(args: &[String]) -> Result<ExitCode, String> {
+    let (dataset, split, limit, model, base_url, api_key_env, json) =
+        parse_channel_eval_args(args, "crates/lab/datasets/channel-timing.jsonl")?;
+    let cases = monoharness_lab::channel_timing_bench::load_channel_timing_dataset(
+        &dataset,
+        split.as_deref(),
+        limit,
+    )?;
+    let provider = build_channel_eval_provider(base_url.as_deref(), &api_key_env)?;
+    let report = monoharness_lab::channel_timing_bench::run_channel_timing_with_provider(
+        &cases,
+        &provider,
+        &model,
+        monoharness_reason::channel_routing::ChannelLevel::Important,
+    );
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
+    } else {
+        print!("{}", report.format_table());
+    }
+    Ok(if report.goals_met { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
 fn usage() -> String {
-    "Usage:\n  monoharness-lab run --scenario <path> [--config <path>] [--seed <u64>] [--json] [--record-out <path>]\n  monoharness-lab suite [--root <dir>] [--set development|validation] [--config <path>] [--seeds 1,2] [--json]\n    monoharness-lab replay --scenario <path> [--config <path>] [--seed <u64>] [--json]\n  monoharness-lab baseline --adapter <slug> --scenario <path> [--config <path>] [--seed <u64>] [--sealed] [--timeout-s <u64>] [--json]\n  monoharness-lab benchmark --suite <standard|in_tree_only|smoke|smoke-e2e|memory|prospective|timing|group|tom|indonesian|security> [--datasets-dir <path>] [--config <path>] [--pareto] [--pareto-input <path>] [--stage smoke|screening|full] [--resume] [--max-cost-usd USD] [--max-retries N] [--report] [--json]\n  monoharness-lab report --run <dir> [--out <dir>] [--manifest <path>] [--samples-per-dataset <N>] [--samples-only] [--note <text>] [--json]\n  monoharness-lab smoke-id [--out-dir <dir>] [--offline-hash] [--live --profile <path>] [--json]\n  monoharness-lab datasets <init|list|pin|fetch|verify> [ids...] [--manifest <path>] [--datasets-dir <path>] [--record-checksums] [--json]\n  monoharness-lab pareto --input <scorecard.json> [--json]\n  monoharness-lab sim <init|record|status|select-pareto|export> --ledger <SIM.json> [--json]\n  monoharness-lab controller [--json]\n  monoharness-lab engineering-bench [--output <path>] [--seed <u64>] [--json]\n  monoharness-lab adapter-check --adapter ADAPTER [--root DIR] [--model ID] [--proxy-url URL] [--timeout-s U64] [--json]\n  monoharness-lab test-body [--state-dir <path>]".to_owned()
+    "Usage:\n  monoharness-lab run --scenario <path> [--config <path>] [--seed <u64>] [--json] [--record-out <path>]\n  monoharness-lab suite [--root <dir>] [--set development|validation] [--config <path>] [--seeds 1,2] [--json]\n    monoharness-lab replay --scenario <path> [--config <path>] [--seed <u64>] [--json]\n  monoharness-lab baseline --adapter <slug> --scenario <path> [--config <path>] [--seed <u64>] [--sealed] [--timeout-s <u64>] [--json]\n  monoharness-lab benchmark --suite <standard|in_tree_only|smoke|smoke-e2e|memory|prospective|timing|group|tom|indonesian|security> [--datasets-dir <path>] [--config <path>] [--pareto] [--pareto-input <path>] [--stage smoke|screening|full] [--resume] [--max-cost-usd USD] [--max-retries N] [--report] [--json]\n  monoharness-lab report --run <dir> [--out <dir>] [--manifest <path>] [--samples-per-dataset <N>] [--samples-only] [--note <text>] [--json]\n  monoharness-lab smoke-id [--out-dir <dir>] [--offline-hash] [--live --profile <path>] [--json]\n  monoharness-lab datasets <init|list|pin|fetch|verify> [ids...] [--manifest <path>] [--datasets-dir <path>] [--record-checksums] [--json]\n  monoharness-lab pareto --input <scorecard.json> [--json]\n  monoharness-lab sim <init|record|status|select-pareto|export> --ledger <SIM.json> [--json]\n  monoharness-lab controller [--json]\n  monoharness-lab engineering-bench [--output <path>] [--seed <u64>] [--json]\n  monoharness-lab channel-turns [--dataset <path>] [--split dev|test] [--limit N] [--model ID] [--base-url URL] [--api-key-env VAR] [--json]\n  monoharness-lab channel-timing [--dataset <path>] [--split dev|test] [--limit N] [--model ID] [--base-url URL] [--api-key-env VAR] [--json]\n  monoharness-lab adapter-check --adapter ADAPTER [--root DIR] [--model ID] [--proxy-url URL] [--timeout-s U64] [--json]\n  monoharness-lab test-body [--state-dir <path>]".to_owned()
 }
 
 #[cfg(test)]

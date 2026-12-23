@@ -463,9 +463,20 @@ pub struct GatewayHandle {
         Arc<Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<u64>>>>,
     pub(super) souls_changed: tokio::sync::watch::Sender<u64>,
     pub(super) channels: Arc<Mutex<crate::channels::ChannelStore>>,
+    pub(super) soul_cost_totals: Arc<Mutex<std::collections::BTreeMap<String, f64>>>,
 }
 
 impl GatewayHandle {
+    /// Cumulative estimated USD cost recorded for `soul_id` from configured model prices.
+    #[must_use]
+    pub fn total_cost_usd_for_soul(&self, soul_id: &str) -> f64 {
+        self.soul_cost_totals
+            .lock_unpoisoned("soul cost totals lock")
+            .get(soul_id)
+            .copied()
+            .unwrap_or(0.0)
+    }
+
     /// Shared gateway-owned channel and pair store.
     #[must_use]
     pub fn channels(&self) -> &Arc<Mutex<crate::channels::ChannelStore>> {

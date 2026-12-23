@@ -284,6 +284,29 @@ pub(super) fn drain_pending_usage(
     ctx: &mut OwnerTaskContext,
 ) {
     while let Ok(usage) = ctx.usage_rx.try_recv() {
+        let sid = usage
+            .soul_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::souls::DEFAULT_SOUL_ID)
+            .to_owned();
+        let tu = monoharness_reason::TokenUsage {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cached_tokens: usage.cached_tokens,
+            reasoning_tokens: usage.reasoning_tokens,
+            total_tokens: usage.total_tokens,
+        };
+        let cost = ctx
+            .model_exec
+            .live_model()
+            .estimate_cost_usd(&usage.model, &tu);
+        if cost > 0.0 {
+            *ctx.soul_cost_totals
+                .lock_unpoisoned("soul cost totals lock")
+                .entry(sid)
+                .or_insert(0.0) += cost;
+        }
         persist_usage_to_bundles(souls, ctx, usage);
     }
 }

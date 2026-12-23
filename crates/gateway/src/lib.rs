@@ -65,16 +65,18 @@ pub use capabilities::{
     friendly_capability_label_with_declared, friendly_plugin_label,
 };
 pub use channel_routing::{
-    AboutTask, ChannelExchangeState, DirectorOutput, EnvelopeKind, ExchangeAction,
-    ExchangeProgressVerdict, ExplicitTo, MessageEnvelope, MessageMetaMap, RouteInfo, RouteWhy,
-    RoutingMember, build_director_request, match_called_members, parse_director_output,
-    parse_message_envelope, route_deterministic,
+    AboutTask, AnswerValidityMeta, ChannelExchangeState, DirectorOutput, EnvelopeKind,
+    ExchangeAction, ExchangeProgressVerdict, ExplicitTo, MessageEnvelope, MessageMetaMap, ReplyRef,
+    RouteInfo, RouteWhy, RoutingMember, SpeakCheckOutput, SpeakKind, build_director_request,
+    build_exchange_progress_request, build_speak_check_request, exchange_cost_cap_usd,
+    match_called_members, parse_answer_validity, parse_director_output, parse_exchange_progress,
+    parse_message_envelope, parse_speak_check_output, route_deterministic, should_speak_at_level,
 };
 pub use channels::{
-    AskedItem, CHANNELS_FILENAME, CHANNEL_PLACE_PREFIX, ChannelError, ChannelLevel, ChannelPatch,
-    ChannelRecord, ChannelStore, KeptItem, PAIR_PLACE_PREFIX, ProposalItem, QuietRecord,
-    channel_id_from_place_or_id, channel_place, is_channel_place, is_group_place, is_pair_place,
-    pair_id, pair_place,
+    AnswerValidityRecord, AskedItem, CHANNELS_FILENAME, CHANNEL_PLACE_PREFIX, ChannelError,
+    ChannelLevel, ChannelPatch, ChannelRecord, ChannelStore, KeptItem, PAIR_PLACE_PREFIX,
+    ProposalItem, QuietRecord, ReactItem, channel_id_from_place_or_id, channel_place,
+    is_channel_place, is_group_place, is_pair_place, pair_id, pair_place,
 };
 pub use clock::{Clock, ClockTimeout, SystemClock, VirtualClock, run_with_clock_timeout};
 pub use commands::{CommandOutcome, CommandRegistry, CommandSpec};

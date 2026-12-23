@@ -206,15 +206,18 @@ pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<Strin
                     .is_none_or(|tid| !ch_store.is_turn_retracted(tid))
             });
             for m in &mut messages {
+                let mid = m
+                    .get("id")
+                    .map(|v| {
+                        v.as_str()
+                            .map(ToOwned::to_owned)
+                            .unwrap_or_else(|| v.to_string())
+                    })
+                    .unwrap_or_default();
+                if let Some(react) = ch_store.get_react(&place, &mid) {
+                    m["react"] = serde_json::to_value(react).unwrap_or(Value::Null);
+                }
                 if m.get("role").and_then(Value::as_str) == Some("user") {
-                    let mid = m
-                        .get("id")
-                        .map(|v| {
-                            v.as_str()
-                                .map(ToOwned::to_owned)
-                                .unwrap_or_else(|| v.to_string())
-                        })
-                        .unwrap_or_default();
                     let route = ch_store.get_route(&place, &mid).or_else(|| {
                         m.get("turn_id")
                             .and_then(Value::as_str)
@@ -224,6 +227,14 @@ pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<Strin
                         Some(r) => serde_json::to_value(r).unwrap_or(Value::Null),
                         None => Value::Null,
                     };
+                    let reply_ref = ch_store.get_reply_ref(&place, &mid).or_else(|| {
+                        m.get("turn_id")
+                            .and_then(Value::as_str)
+                            .and_then(|tid| ch_store.get_reply_ref(&place, tid))
+                    });
+                    if let Some(rr) = reply_ref {
+                        m["reply_to"] = serde_json::to_value(rr).unwrap_or(Value::Null);
+                    }
                 }
             }
         }
@@ -260,15 +271,18 @@ pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<Strin
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         for m in &mut messages {
+            let mid = m
+                .get("id")
+                .map(|v| {
+                    v.as_str()
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| v.to_string())
+                })
+                .unwrap_or_default();
+            if let Some(react) = ch_store.get_react(&place, &mid) {
+                m["react"] = serde_json::to_value(react).unwrap_or(Value::Null);
+            }
             if m.get("role").and_then(Value::as_str) == Some("user") {
-                let mid = m
-                    .get("id")
-                    .map(|v| {
-                        v.as_str()
-                            .map(ToOwned::to_owned)
-                            .unwrap_or_else(|| v.to_string())
-                    })
-                    .unwrap_or_default();
                 let about = ch_store.get_about(&place, &mid).or_else(|| {
                     m.get("turn_id")
                         .and_then(Value::as_str)
@@ -278,6 +292,14 @@ pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<Strin
                     Some(a) => serde_json::to_value(a).unwrap_or(Value::Null),
                     None => Value::Null,
                 };
+                let reply_ref = ch_store.get_reply_ref(&place, &mid).or_else(|| {
+                    m.get("turn_id")
+                        .and_then(Value::as_str)
+                        .and_then(|tid| ch_store.get_reply_ref(&place, tid))
+                });
+                if let Some(rr) = reply_ref {
+                    m["reply_to"] = serde_json::to_value(rr).unwrap_or(Value::Null);
+                }
             }
         }
     }
@@ -462,6 +484,7 @@ pub async fn message_route_handler(
                 monoharness_gateway::AboutTask {
                     task_id: tid.to_owned(),
                     title,
+                    why: Some("chosen".to_owned()),
                 }
             });
         let _ = s

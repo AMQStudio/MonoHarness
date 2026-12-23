@@ -710,6 +710,9 @@ fn extract_user_attachments_and_clean_text(
 
     for line in raw.lines() {
         let trimmed = line.trim();
+        if trimmed.starts_with("[in reply to ") && trimmed.ends_with(']') {
+            continue;
+        }
         if let Some(rest) = trimmed.strip_prefix("[attachment:")
             && let Some(inner) = rest.strip_suffix(']')
         {
@@ -1055,6 +1058,9 @@ pub fn messages_from_events_for_soul(
                 continue;
             }
             let actor = event_actor(ev);
+            if actor == "director" {
+                continue;
+            }
             let is_peer = !actor.is_empty()
                 && actor != owner_actor
                 && (actor == viewing_soul_id

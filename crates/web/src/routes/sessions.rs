@@ -585,6 +585,9 @@ pub async fn channels_patch_handler(
     if let Some(fv) = body.get("folder") {
         patch.folder = Some(fv.as_str().map(ToOwned::to_owned));
     }
+    if let Some(pv) = body.get("pause_ms") {
+        patch.pause_ms = Some(pv.as_u64());
+    }
     if let Some(lv) = body
         .get("level")
         .and_then(Value::as_str)

@@ -921,6 +921,7 @@ mod projection {
         embed: EmbedConfig,
         identity: IdentityConfig,
         web: WebConfig,
+        channels: crate::config::ChannelsConfig,
     }
 }
 
@@ -1031,6 +1032,11 @@ pub fn config_schema() -> ConfigSchema {
             "Cross-body account-link challenge lifetime and attempt limits.",
         ),
         sec("web", "Web", "Web UI feature switches."),
+        sec(
+            "channels",
+            "Channels",
+            "Channel director, assistant exchange limits, and quiet pause timing.",
+        ),
     ];
 
     let default_json = GatewayConfig::default().to_json_tree();

@@ -168,6 +168,8 @@ impl GatewayRuntime {
             Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<u64>>>,
         > = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
         let (souls_changed, _) = tokio::sync::watch::channel(0u64);
+        let soul_cost_totals: Arc<Mutex<std::collections::BTreeMap<String, f64>>> =
+            Arc::new(Mutex::new(std::collections::BTreeMap::new()));
 
         let mut doors: Box<dyn DoorController> = Box::new(doors);
         doors.attach_router(router.clone());
@@ -202,6 +204,8 @@ impl GatewayRuntime {
             souls_changed: souls_changed.clone(),
             channels: Arc::clone(&channels),
             pending_peer_forwards: Vec::new(),
+            soul_cost_totals: Arc::clone(&soul_cost_totals),
+            pending_progress_checks: Vec::new(),
         };
 
         let owner_join = tokio::spawn(async move {
@@ -251,6 +255,7 @@ impl GatewayRuntime {
             event_seqs,
             souls_changed,
             channels,
+            soul_cost_totals,
         };
 
         Ok(Self {
