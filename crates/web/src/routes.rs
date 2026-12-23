@@ -57,6 +57,7 @@ mod promises;
 mod questions;
 mod sessions;
 mod skills;
+mod soul_photo;
 mod souls;
 mod status;
 mod tasks;
@@ -65,8 +66,8 @@ mod turn_effects;
 mod turn_error;
 pub use self::{
     approvals::*, attachments::*, auth::*, chat::*, config::*, events::*, messages::*, operator::*,
-    plugin_contexts::*, plugins::*, promises::*, questions::*, sessions::*, skills::*, souls::*,
-    status::*, tasks::*,
+    plugin_contexts::*, plugins::*, promises::*, questions::*, sessions::*, skills::*,
+    soul_photo::*, souls::*, status::*, tasks::*,
 };
 use self::{turn_driver::*, turn_effects::*, turn_error::*};
 
@@ -259,6 +260,13 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route(
             "/souls/{id}",
             patch(souls_update_handler).delete(souls_delete_handler),
+        )
+        .route(
+            "/souls/{id}/photo",
+            get(soul_photo_get_handler)
+                .post(soul_photo_upload_handler)
+                .delete(soul_photo_delete_handler)
+                .layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES + 64 * 1024)),
         )
         .route(
             "/souls/{id}/sessions",

@@ -293,6 +293,33 @@ pub(super) fn checkpoint_all_bundle_wals(souls: &mut std::collections::BTreeMap<
     }
 }
 
+/// Gives `action` to the body that runs it, with the turn it belongs to and who started that turn.
+pub(super) fn send_action(soul: &Soul, ctx: &OwnerTaskContext, action: Action) {
+    let soul_id = soul.core.state().soul_actor_id.as_str().to_owned();
+    let turn = soul.core.turn_of_action(&action.action_id);
+    if action.capability_id.as_str() == crate::concierge::CAP_HARNESS_CHANGE {
+        let origin = action.origin_actor.actor_id();
+        let from_person = turn
+            .as_ref()
+            .is_some_and(|t| t.cause == monoharness_core::TurnCause::Person);
+        ctx.router.record_action_provenance(
+            action.action_id.clone(),
+            crate::waist2::ActionProvenance {
+                taint: action.taint,
+                origin_actor: origin.clone(),
+                soul_id: soul_id.clone(),
+                place: turn
+                    .as_ref()
+                    .map(|t| t.place.as_str().to_owned())
+                    .unwrap_or_default(),
+                from_person_turn: from_person && !soul.core.state().is_automated_actor(origin),
+            },
+        );
+    }
+    ctx.router
+        .spawn_dispatch_action(action, Some(soul_id), turn.map(|t| t.id));
+}
+
 pub(super) fn dispatch_step_effects(
     soul: &mut Soul,
     ctx: &mut OwnerTaskContext,
@@ -355,10 +382,7 @@ pub(super) fn dispatch_step_effects(
                     soul.core.state().soul_actor_id.as_str(),
                     action.h_act.as_ref().map(|h| h.as_str().to_owned()),
                 );
-                let origin_soul = soul.core.state().soul_actor_id.as_str().to_owned();
-                let turn_id = soul.core.turn_id_of_action(&action.action_id);
-                ctx.router
-                    .spawn_dispatch_action(action, Some(origin_soul), turn_id);
+                send_action(soul, ctx, action);
             }
             Effect::Cancel { action_id } => {
                 soul.doors.withdraw_approval(&action_id);

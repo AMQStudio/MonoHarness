@@ -197,16 +197,26 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
                                     .and_then(Value::as_str)
                                     .unwrap_or("");
                                 if verdict.starts_with("hold:") {
+                                    let action_id = detail_field(ev, "action_id")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("");
+                                    let warning = (!action_id.is_empty())
+                                        .then(|| st.owner.handle().router().approval_warning(action_id))
+                                        .flatten();
                                     st.turns.notify_place_approval(sid, &place, Some(verdict));
-                                    derived_events.push(sse_event(
-                                        "approval.created",
-                                        &json!({
-                                            "type": "approval.created",
-                                            "place": place,
-                                            "soul_id": sid,
-                                            "verdict": verdict,
-                                        }),
-                                    ));
+                                    let mut payload = json!({
+                                        "type": "approval.created",
+                                        "place": place,
+                                        "soul_id": sid,
+                                        "verdict": verdict,
+                                    });
+                                    if !action_id.is_empty() {
+                                        payload["action_id"] = json!(action_id);
+                                    }
+                                    if let Some(w) = warning {
+                                        payload["warning"] = json!(w);
+                                    }
+                                    derived_events.push(sse_event("approval.created", &payload));
                                 } else if verdict == "approval_granted"
                                     || verdict == "approval_denied"
                                 {

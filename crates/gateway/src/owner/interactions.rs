@@ -15,6 +15,19 @@ impl GatewayOwner {
             .ok_or_else(|| AdminError::server("user memory store unavailable"))
     }
 
+    /// Deletes a previously promoted shared user-memory fact by its event id string.
+    pub fn forget_kept_memory(&self, id: &str) -> Result<bool, String> {
+        let fact_id = id
+            .parse::<u64>()
+            .map_err(|_| format!("invalid kept memory id '{id}'"))?;
+        let um = self
+            .handle
+            .user_memory()
+            .clone()
+            .ok_or_else(|| "user memory store unavailable".to_owned())?;
+        um.forget_fact(fact_id, self.handle.clock().now().as_millis())
+    }
+
     /// Records one shared user fact (owner socket only). Provenance is
     /// mandatory: origin soul is validated against the registry when given.
     pub fn user_memory_record(&self, params: &Value) -> Result<Value, AdminError> {

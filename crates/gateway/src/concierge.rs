@@ -37,6 +37,7 @@ use crate::secrets::{SecretPresence, env_secret_presence, secret_presence_map};
 use crate::supervisor::PluginState;
 mod config_inspect;
 mod config_set;
+mod harness_change;
 mod interaction_request;
 mod people_manage;
 pub(crate) use people_manage::persons_patch_json;
@@ -51,9 +52,9 @@ mod subscription_info;
 pub(crate) use self::schedule_manage::fill_place;
 pub use self::schedule_manage::{change_schedule, fired_schedule, list_schedules};
 use self::{
-    config_inspect::*, config_set::*, interaction_request::*, peer_contact::*, people_manage::*,
-    plugin_catalog::*, plugin_config::*, plugin_manage::*, rbac_manage::*, schedule_manage::*,
-    soul_manage::*, subscription_info::*,
+    config_inspect::*, config_set::*, harness_change::*, interaction_request::*, peer_contact::*,
+    people_manage::*, plugin_catalog::*, plugin_config::*, plugin_manage::*, rbac_manage::*,
+    schedule_manage::*, soul_manage::*, subscription_info::*,
 };
 
 /// Canonical Waist-2 `BodyId` for the built-in Gateway config concierge.
@@ -103,6 +104,12 @@ pub const CAP_ASSISTANT_ASK: &str = "assistant.ask";
 
 /// Hand over a scoped task with explicit material to another assistant over the delegation queue.
 pub const CAP_ASSISTANT_HAND_OVER: &str = "assistant.hand_over";
+
+/// Propose one or more registry-backed configuration/management changes as a single card.
+pub const CAP_HARNESS_CHANGE: &str = "harness.change";
+
+/// Inspect live changeable values and plain descriptions across the action registry.
+pub const CAP_HARNESS_STATE: &str = "harness.state";
 
 /// Built-in in-process Waist-2 capability body for Gateway configuration and diagnostics.
 pub struct ConciergeBody;
@@ -244,12 +251,28 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             false,
             120,
         ),
+        make_descriptor(
+            CAP_HARNESS_CHANGE,
+            "Propose one or more settings or management changes as a single card (owner-only trusted turns; never applies normal/risky/secret changes automatically). JSON payload: {\"changes\": [{\"id\": \"<registry_id>\", \"input\": {...}}], \"why\": \"...\"}.",
+            false,
+            120,
+        ),
+        make_descriptor(
+            CAP_HARNESS_STATE,
+            "Read changeable settings and actions from the registry with live current values and descriptions. JSON payload: {\"area\"?: \"channels|assistants|memory|appearance|notifications|schedules|plugins|providers|people|skills|config\"}.",
+            false,
+            60,
+        ),
     ];
     // Administration is rare: listed by name, so it does not cost every message.
     for capability in &mut capabilities {
         capability.flags.on_demand = !matches!(
             capability.id.as_str(),
-            CAP_SCHEDULE_MANAGE | CAP_INTERACTION_REQUEST | CAP_SKILL_READ
+            CAP_SCHEDULE_MANAGE
+                | CAP_INTERACTION_REQUEST
+                | CAP_SKILL_READ
+                | CAP_HARNESS_CHANGE
+                | CAP_HARNESS_STATE
         );
     }
     capabilities
@@ -335,12 +358,18 @@ pub(crate) fn spawn_concierge_body(
                 "action/execute" => {
                     let res = match serde_json::from_value::<ActionExecuteParams>(params) {
                         Ok(exec_params) => {
-                            let (outcome, reason_code, detail_json) = execute_concierge_action(
-                                &body_owner,
-                                exec_params.capability_id.as_str(),
-                                exec_params.payload.as_bytes(),
-                            )
-                            .await;
+                            let prov = body_owner
+                                .handle()
+                                .router()
+                                .take_action_provenance(&exec_params.action_id);
+                            let (outcome, reason_code, detail_json) =
+                                execute_concierge_action_with_provenance(
+                                    &body_owner,
+                                    exec_params.capability_id.as_str(),
+                                    exec_params.payload.as_bytes(),
+                                    prov.as_ref(),
+                                )
+                                .await;
                             let receipt = Receipt {
                                 action_id: exec_params.action_id,
                                 capability_id: exec_params.capability_id,
@@ -442,7 +471,18 @@ pub async fn execute_concierge_action(
     capability_id: &str,
     payload: &[u8],
 ) -> (ReceiptOutcome, Option<String>, Value) {
+    execute_concierge_action_with_provenance(owner, capability_id, payload, None).await
+}
+
+async fn execute_concierge_action_with_provenance(
+    owner: &GatewayOwner,
+    capability_id: &str,
+    payload: &[u8],
+    prov: Option<&crate::waist2::ActionProvenance>,
+) -> (ReceiptOutcome, Option<String>, Value) {
     match capability_id {
+        CAP_HARNESS_CHANGE => handle_harness_change(owner, payload, prov).await,
+        CAP_HARNESS_STATE => handle_harness_state(owner, payload),
         CAP_CONFIG_INSPECT => handle_config_inspect(owner, payload),
         CAP_STATUS_DIAGNOSE => handle_status_diagnose(owner).await,
         CAP_CONFIG_SET => handle_config_set(owner, payload).await,

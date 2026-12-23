@@ -194,13 +194,27 @@ pub(crate) fn turn_cause_and_place_for_request<S: Store>(
     Some((entry.cause, entry.place.clone()))
 }
 
-/// The id of the turn whose model asked for `action_id`, while the action is held or running.
-pub(crate) fn turn_id_of_action<S: Store>(
+/// The turn whose model asked for an action.
+#[derive(Debug, Clone)]
+pub struct ActionTurn {
+    pub id: String,
+    pub cause: TurnCause,
+    pub place: monoharness_protocol::PlaceId,
+}
+
+/// The turn whose model asked for `action_id`, while the action is held or running.
+pub(crate) fn turn_of_action<S: Store>(
     core: &Core<S>,
     action_id: &monoharness_protocol::ActionId,
-) -> Option<String> {
+) -> Option<ActionTurn> {
     let asked = super::receipts::find_action_or_held_event_by_id(core, action_id).ok()??;
-    Some(for_event(core, &asked).ok()??.id)
+    let id = for_event(core, &asked).ok()??.id;
+    let entry = core.state().turns.get(&id)?;
+    Some(ActionTurn {
+        cause: entry.cause,
+        place: entry.place.clone(),
+        id,
+    })
 }
 
 /// Closes a turn whose prompt the context door refused, so that it takes no more messages.

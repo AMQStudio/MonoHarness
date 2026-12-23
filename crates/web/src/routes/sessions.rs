@@ -485,144 +485,56 @@ fn channel_err_response(err: monoharness_gateway::ChannelError) -> Response {
     err_json(status, err.code())
 }
 
+fn registry_channel_err(err: String) -> Response {
+    if let Some(sid) = err.strip_prefix("unknown_assistant:") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "unknown_assistant", "soul_id": sid })),
+        )
+            .into_response();
+    }
+    let status = match err.as_str() {
+        "channel_not_found" => StatusCode::NOT_FOUND,
+        "read_only" => StatusCode::CONFLICT,
+        "no_members" | "invalid_main" => StatusCode::BAD_REQUEST,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    err_json(status, &err)
+}
+
 pub async fn channels_create_handler(
     State(s): State<AppState>,
     Json(body): Json<Value>,
 ) -> Response {
-    let members: Vec<String> = body
-        .get("members")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .map(ToOwned::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    if members.is_empty() {
-        return err_json(StatusCode::BAD_REQUEST, "no_members");
-    }
-    for m in &members {
-        if !s.owner.soul_routable_known(m) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "unknown_assistant", "soul_id": m })),
-            )
-                .into_response();
-        }
-    }
-    let main = body
-        .get("main")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|m| !m.is_empty());
-    if let Some(m) = main
-        && !s.owner.soul_routable_known(m)
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "unknown_assistant", "soul_id": m })),
-        )
-            .into_response();
-    }
-    let title = body
-        .get("title")
-        .and_then(Value::as_str)
-        .unwrap_or("Channel");
-    let folder = body
-        .get("folder")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
-    let level = body
-        .get("level")
-        .and_then(Value::as_str)
-        .and_then(monoharness_gateway::ChannelLevel::parse)
-        .unwrap_or_default();
-    let director = body
-        .get("director")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
-    match s
-        .owner
-        .channel_create(title, &members, main, folder, level, director)
-    {
-        Ok(rec) => ok_json(channel_to_conversation_obj(
-            &rec,
-            None,
-            0,
-            false,
-            0,
-            Vec::new(),
-        )),
-        Err(err) => channel_err_response(err),
+    match monoharness_gateway::apply_action(&s.owner, "channel.create", &body, None).await {
+        Ok(applied) => match serde_json::from_value::<monoharness_gateway::ChannelRecord>(applied.result) {
+            Ok(rec) => ok_json(channel_to_conversation_obj(&rec, None, 0, false, 0, Vec::new())),
+            Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        },
+        Err(err) => registry_channel_err(err),
     }
 }
 
 pub async fn channels_patch_handler(
     State(s): State<AppState>,
     Path(id): Path<String>,
-    Json(body): Json<Value>,
+    Json(mut body): Json<Value>,
 ) -> Response {
-    let mut patch = monoharness_gateway::ChannelPatch::default();
-    if let Some(t) = body.get("title").and_then(Value::as_str) {
-        patch.title = Some(t.to_owned());
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("id".to_owned(), json!(id));
     }
-    if let Some(arr) = body.get("members").and_then(Value::as_array) {
-        let members: Vec<String> = arr
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(ToOwned::to_owned)
-            .collect();
-        if members.is_empty() {
-            return err_json(StatusCode::BAD_REQUEST, "no_members");
-        }
-        for m in &members {
-            if !s.owner.soul_routable_known(m) {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": "unknown_assistant", "soul_id": m })),
-                )
-                    .into_response();
+    match monoharness_gateway::apply_action(&s.owner, "channel.update", &body, None).await {
+        Ok(applied) => match serde_json::from_value::<monoharness_gateway::ChannelRecord>(applied.result) {
+            Ok(rec) => {
+                let pinned = session_meta(&s).is_pinned(&rec.place);
+                let running = running_souls_at(&s.turns, &rec.members, &rec.place);
+                ok_json(channel_to_conversation_obj(
+                    &rec, None, 0, pinned, 0, running,
+                ))
             }
-        }
-        patch.members = Some(members);
-    }
-    if let Some(m) = body.get("main").and_then(Value::as_str) {
-        if !s.owner.soul_routable_known(m) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "unknown_assistant", "soul_id": m })),
-            )
-                .into_response();
-        }
-        patch.main = Some(m.to_owned());
-    }
-    if let Some(fv) = body.get("folder") {
-        patch.folder = Some(fv.as_str().map(ToOwned::to_owned));
-    }
-    if let Some(lv) = body
-        .get("level")
-        .and_then(Value::as_str)
-        .and_then(monoharness_gateway::ChannelLevel::parse)
-    {
-        patch.level = Some(lv);
-    }
-    if let Some(dv) = body.get("director") {
-        patch.director = Some(dv.as_str().map(ToOwned::to_owned));
-    }
-    match s.owner.channel_update(&id, patch) {
-        Ok(rec) => {
-            let pinned = session_meta(&s).is_pinned(&rec.place);
-            let running = running_souls_at(&s.turns, &rec.members, &rec.place);
-            ok_json(channel_to_conversation_obj(
-                &rec, None, 0, pinned, 0, running,
-            ))
-        }
-        Err(err) => channel_err_response(err),
+            Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        },
+        Err(err) => registry_channel_err(err),
     }
 }
 
@@ -638,22 +550,25 @@ pub async fn channels_delete_handler(
     let delete_files_body =
         serde_json::from_slice::<SessionDeleteBody>(&body).is_ok_and(|b| b.delete_files);
     let delete_files = delete_files_query || delete_files_body;
-    match s.owner.channel_delete(&id) {
-        Ok(removed) => {
-            let _ = s.owner.handle().router().forget_contexts(&removed.place);
-            emit_plugin_event(
-                &s,
-                "session.deleted",
-                json!({ "place": removed.place, "soul_id": removed.main, "delete_files": delete_files }),
-            );
-            ok_json(json!({
-                "ok": true,
-                "id": removed.id,
-                "place": removed.place,
-                "delete_files": delete_files,
-            }))
-        }
-        Err(err) => channel_err_response(err),
+    match monoharness_gateway::apply_action(&s.owner, "channel.delete", &json!({ "id": id }), None).await {
+        Ok(applied) => match serde_json::from_value::<monoharness_gateway::ChannelRecord>(applied.result) {
+            Ok(removed) => {
+                let _ = s.owner.handle().router().forget_contexts(&removed.place);
+                emit_plugin_event(
+                    &s,
+                    "session.deleted",
+                    json!({ "place": removed.place, "soul_id": removed.main, "delete_files": delete_files }),
+                );
+                ok_json(json!({
+                    "ok": true,
+                    "id": removed.id,
+                    "place": removed.place,
+                    "delete_files": delete_files,
+                }))
+            }
+            Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        },
+        Err(err) => registry_channel_err(err),
     }
 }
 

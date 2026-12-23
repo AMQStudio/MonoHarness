@@ -134,6 +134,7 @@ pub(super) fn persist_door_approval_events(
                     && val.get("restorable") == Some(&serde_json::Value::Bool(false))
                     && let Some(reason) = val.get("reason").and_then(serde_json::Value::as_str)
                 {
+                    router.record_approval_warning(&req.action_id, reason.to_owned());
                     req.warning = Some(reason.to_owned());
                 }
                 if let Err(err) = router
@@ -236,12 +237,7 @@ pub(super) fn handle_resolve_approval(
                         persist_door_approval_events(&mut soul.core, &mut *soul.doors, ctx);
                         match door_dec {
                             DoorDecision::Allow | DoorDecision::Strip { .. } => {
-                                let turn_id = soul.core.turn_id_of_action(&action.action_id);
-                                ctx.router.spawn_dispatch_action(
-                                    action,
-                                    Some(soul_id.to_owned()),
-                                    turn_id,
-                                );
+                                super::dispatch::send_action(soul, ctx, action);
                                 Ok(ok_res)
                             }
                             DoorDecision::Refuse { reason, .. }

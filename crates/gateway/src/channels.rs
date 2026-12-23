@@ -201,6 +201,12 @@ pub struct ProposalItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<serde_json::Value>,
     pub state: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_changes: Vec<crate::action_registry::PendingChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undo_records: Vec<crate::action_registry::UndoRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Memory entry kept because of a message (`DELETE /api/messages/{id}/kept` takes it back).
@@ -236,6 +242,8 @@ struct ChannelsFile {
     kept_by_message: BTreeMap<String, KeptItem>,
     #[serde(default)]
     quiet_by_place: BTreeMap<String, Vec<QuietRecord>>,
+    #[serde(default)]
+    prefs: BTreeMap<String, serde_json::Value>,
 }
 
 /// Atomic JSON-backed store for channels and assistant pairs.
@@ -250,6 +258,7 @@ pub struct ChannelStore {
     kept_by_message: BTreeMap<String, KeptItem>,
     quiet_by_place: BTreeMap<String, Vec<QuietRecord>>,
     exchanges: BTreeMap<String, crate::channel_routing::ChannelExchangeState>,
+    prefs: BTreeMap<String, serde_json::Value>,
 }
 
 impl ChannelStore {
@@ -279,6 +288,7 @@ impl ChannelStore {
             kept_by_message: parsed.kept_by_message,
             quiet_by_place: parsed.quiet_by_place,
             exchanges: BTreeMap::new(),
+            prefs: parsed.prefs,
         }
     }
 
@@ -297,6 +307,7 @@ impl ChannelStore {
             proposals: self.proposals.clone(),
             kept_by_message: self.kept_by_message.clone(),
             quiet_by_place: self.quiet_by_place.clone(),
+            prefs: self.prefs.clone(),
         })
         .map_err(|e| ChannelError::Io(e.to_string()))?;
         let tmp = path.with_extension("json.tmp");
@@ -403,17 +414,42 @@ impl ChannelStore {
         self.asked_by_place.get(place).cloned().unwrap_or_default()
     }
 
-    /// Persists a proposal. Non-`Light` proposals ALWAYS start as `"open"` regardless of approval mode.
+    /// Persists a proposal. Non-`Light` or secret-bearing proposals ALWAYS start as `"open"`
+    /// regardless of approval mode.
     pub fn put_proposal(&mut self, mut item: ProposalItem) -> Result<ProposalItem, ChannelError> {
-        if item.risk == crate::action_registry::ActionRisk::Light {
-            item.state = "applied".to_owned();
-        } else {
+        if item.risk != crate::action_registry::ActionRisk::Light || item.secret.is_some() {
             item.state = "open".to_owned();
+        } else if item.state.is_empty() {
+            item.state = "applied".to_owned();
         }
         let out = item.clone();
         self.proposals.insert(item.proposal_id.clone(), item);
         self.save()?;
         Ok(out)
+    }
+
+    pub fn update_proposal<F>(&mut self, proposal_id: &str, f: F) -> Result<ProposalItem, ChannelError>
+    where
+        F: FnOnce(&mut ProposalItem),
+    {
+        let p = self
+            .proposals
+            .get_mut(proposal_id)
+            .ok_or(ChannelError::NotFound)?;
+        f(p);
+        let out = p.clone();
+        self.save()?;
+        Ok(out)
+    }
+
+    pub fn set_pref(&mut self, key: &str, val: serde_json::Value) -> Result<(), ChannelError> {
+        self.prefs.insert(key.to_owned(), val);
+        self.save()
+    }
+
+    #[must_use]
+    pub fn get_pref(&self, key: &str) -> Option<serde_json::Value> {
+        self.prefs.get(key).cloned()
     }
 
     #[must_use]
