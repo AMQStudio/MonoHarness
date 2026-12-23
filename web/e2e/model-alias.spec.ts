@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { loadTape, openChat } from "./harness";
+import { openSidePanel } from "./page";
 
-// Task 3.2 (model-alias-provider-registry): the composer picker selects registry aliases, the
+// The model of an assistant is chosen in its profile: it selects registry aliases, the
 // choice is pinned on the soul and survives a reload, and no upstream model id is ever sent.
 // Response shapes mirror the server: GET /api/models (crates/gateway owner.models_list) and
 // GET /api/providers (owner.providers_list).
@@ -44,15 +45,17 @@ async function openWithRegistry(page: Page) {
   return { backend, writes };
 }
 
-const modelTrigger = (page: Page) => page.getByTestId("model-button");
+async function modelChoice(page: Page) {
+  return (await openSidePanel(page, "Profile")).getByTestId("profile-model");
+}
 
-test("3.2: pick an alias, reload, the alias stays; payloads carry aliases only", async ({ page }) => {
+test("pick an alias, reload, the alias stays; payloads carry aliases only", async ({ page }) => {
   const { backend, writes } = await openWithRegistry(page);
-  await expect(modelTrigger(page), "inherits the current alias by display name").toHaveAccessibleName("Model: Fast One");
+  const menu = await modelChoice(page);
+  await expect(menu, "inherits the current alias by display name").toContainText("Fast One");
 
-  await modelTrigger(page).click();
-  const menu = page.getByTestId("model-popover");
-  await expect(menu.getByRole("menuitemradio")).toHaveCount(2);
+  await menu.getByRole("button").first().click();
+  await expect(menu.getByRole("radio")).toHaveCount(2);
   await expect(menu, "retired aliases are hidden").not.toContainText("Old Zero");
   await menu.getByText("Deep Two").click();
 
@@ -62,7 +65,7 @@ test("3.2: pick an alias, reload, the alias stays; payloads carry aliases only",
   expect(JSON.stringify(write), "no upstream model id (vendor/model) on the wire").not.toMatch(/"[a-z0-9-]+\/[a-z0-9.-]+"/);
 
   await page.reload();
-  await expect(modelTrigger(page), "the pinned alias survives a reload").toHaveAccessibleName("Model: Deep Two");
+  await expect(await modelChoice(page), "the pinned alias survives a reload").toContainText("Deep Two");
   for (const removed of ["/api/models/preferences", "/api/providers/custom", "/test", "/toggle"]) {
     expect(backend.requests.filter((r) => r.includes(removed)), `no call to removed endpoint ${removed}`).toEqual([]);
   }

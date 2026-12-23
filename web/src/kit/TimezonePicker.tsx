@@ -105,7 +105,6 @@ export function TimezonePicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [autoDetectedTz, setAutoDetectedTz] = useState<string | null>(null);
   const listboxId = useId();
   const autoDetectedRef = useRef(false);
 
@@ -128,7 +127,6 @@ export function TimezonePicker({
     autoDetectedRef.current = true;
     if (detected && detected !== value) {
       try { localStorage.setItem("mono_tz_autodetected", "1"); } catch { /* noop */ }
-      setAutoDetectedTz(detected);
       onChange(detected);
     }
   }, [autoDetect, value, onChange]);
@@ -182,11 +180,6 @@ export function TimezonePicker({
         <Clock className="size-4 shrink-0 text-mutedfg" aria-hidden="true" />
         <span className="sr-only">{ariaLabel ?? t.timezone}</span>
         <span className="min-w-0 flex-1 truncate">{value || activeTz}</span>
-        {autoDetectedTz && autoDetectedTz === value ? (
-          <span className="shrink-0 rounded-md border border-border bg-surface2 px-1.5 py-px text-2xs text-mutedfg">
-            {t.timezoneDetected}
-          </span>
-        ) : null}
         <span className="shrink-0 text-xs tabular-nums text-mutedfg" data-testid="timezone-live-preview">
           {activePreview.time}{activePreview.offset ? ` · ${activePreview.offset}` : ""}
         </span>
@@ -223,7 +216,6 @@ export function TimezonePicker({
                     <button
                       type="button"
                       onClick={() => {
-                        setAutoDetectedTz(null);
                         onChange(tz);
                         setOpen(false);
                         setQuery("");

@@ -163,8 +163,10 @@ export class TapeBackend {
         return json({ version: "0.0.0-e2e", csrf_token: "e2e-csrf", default_soul_id: tape.soul.id, needs_setup: false, gateway_online: true, pending_approvals: 0 });
       case "/api/souls":
         return json([{ id: tape.soul.id, name: tape.soul.name, is_default: true }]);
-      case `/api/souls/${encodeURIComponent(tape.soul.id)}/sessions`:
-        return json([{ place: tape.place, soul_id: tape.soul.id, title: tape.title, last_activity_ms: tape.startedAtMs }]);
+      case "/api/conversations":
+        return json(conversations(tape));
+      case `/api/sessions/${encodeURIComponent(`web:${tape.soul.id}`)}/messages`:
+        return json([]);
       case `/api/sessions/${encodeURIComponent(tape.place)}/messages`:
         return json(this.messages());
       case "/api/turns/active":
@@ -261,11 +263,22 @@ export class TapeBackend {
  * Serves `tape`, opens the app and waits for the shell. `routes` registers extra handlers after
  * the tape's, so they take precedence over its defaults.
  */
+/** `GET /api/conversations`: the assistant's own chat and the chat of the tape among the earlier ones. */
+export function conversations(tape: Tape, other: object[] = [{ place: tape.place, title: tape.title, last_message: { text: tape.userText, from: "person", timestamp_ms: tape.startedAtMs } }]) {
+  const base = { members: [tape.soul.id], main: tape.soul.id, last_message: null, unread_count: 0, active_schedule_count: 0, running: [] };
+  return {
+    contacts: [{ ...base, place: `web:${tape.soul.id}`, kind: "contact", title: tape.soul.name }],
+    channels: [],
+    pairs: [],
+    other: other.map((c) => ({ ...base, kind: "other", ...c })),
+  };
+}
+
 export async function openChat(page: Page, tape: Tape, routes?: () => Promise<void>): Promise<TapeBackend> {
   const backend = new TapeBackend(page, tape);
   await backend.install();
   await routes?.();
-  await page.goto("/");
+  await page.goto(`/?place=${encodeURIComponent(tape.place)}`);
   await expect(page.getByTestId("app-shell")).toBeVisible();
   return backend;
 }

@@ -763,7 +763,7 @@ export const api = {
     const q = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
     await request(`/api/plugins/${encodeURIComponent(id)}/${action}${q}`, post({}));
   },
-  async getPluginConfig(id: string, soulId?: string): Promise<{ config: Record<string, unknown>; config_schema?: PluginConfigField[]; config_toml?: string }> {
+  async getPluginConfig(id: string, soulId?: string): Promise<{ config: Record<string, unknown>; config_schema?: PluginConfigField[]; config_toml?: string; inherited?: string[] }> {
     if (isMockApi()) {
       const p = mockPlugins.find((x) => x.id === id);
       return { config: {}, config_schema: p?.config_schema, config_toml: p?.config_toml };
@@ -774,6 +774,7 @@ export const api = {
       config: rec(r.config),
       config_schema: normPluginConfigSchema(r.config_schema),
       config_toml: typeof r.config_toml === "string" ? r.config_toml : undefined,
+      ...(r.fields ? { inherited: Object.entries(rec(r.fields)).filter(([, f]) => rec(f).inherited === true).map(([key]) => key) } : {}),
     };
   },
   async savePluginConfig(id: string, config: Record<string, unknown>, soulId?: string): Promise<void> {

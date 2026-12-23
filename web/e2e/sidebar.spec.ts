@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openChat, type Tape } from "./harness";
+import { conversations, openChat, type Tape } from "./harness";
 import {
   clickMenuAction,
   collapseAndExpandSidebar,
@@ -28,12 +28,12 @@ function baseTape(): Tape {
 
 async function setupSidebarRoutes(page: Page) {
   let sessions = [
-    { place: "web:soul:chat-1", soul_id: "soul", title: "Alpha Chat", last_activity_ms: Date.now() - 1000, active_schedule_count: 1 },
-    { place: "web:soul:chat-2", soul_id: "soul", title: "Beta Notes", last_activity_ms: Date.now() - 2000, unread_count: 2 },
+    { place: "web:soul:chat-1", title: "Alpha Chat", last_message: { text: "Hi there.", from: "soul", timestamp_ms: Date.now() - 1000 }, active_schedule_count: 1 },
+    { place: "web:soul:chat-2", title: "Beta Notes", last_message: { text: "Two ideas.", from: "soul", timestamp_ms: Date.now() - 2000 }, unread_count: 2 },
   ];
   const calls: string[] = [];
 
-  await page.route("**/api/souls/soul/sessions", (r) => r.fulfill({ status: 200, json: sessions }));
+  await page.route("**/api/conversations", (r) => r.fulfill({ status: 200, json: conversations(baseTape(), sessions) }));
   await page.route("**/api/sessions/*/messages", (r) => r.fulfill({ status: 200, json: baseTape().messagesBefore }));
   await page.route("**/api/sessions/*", async (r) => {
     const method = r.request().method();

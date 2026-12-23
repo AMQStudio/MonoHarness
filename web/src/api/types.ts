@@ -660,6 +660,8 @@ export interface PluginInfo {
   display_name?: string;
   icon_url?: string;
   icon_svg?: string;
+  /** A tool gives abilities, a link connects one account to one assistant. */
+  kind?: "tool" | "link";
   assistant_scope?: "all_assistants" | "per_assistant";
   capabilities?: string[];
   config_schema?: PluginConfigField[];

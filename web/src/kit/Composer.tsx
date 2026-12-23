@@ -147,7 +147,7 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
             e.preventDefault();
             send();
           }}
-          className="no-scrollbar field-sizing-content block max-h-[180px] min-h-10 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-base leading-6 text-fg outline-none placeholder:text-mutedfg max-md:text-[16px]"
+          className="no-scrollbar field-sizing-content block max-h-[180px] min-h-10 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-base leading-6 text-fg outline-none placeholder:truncate placeholder:text-mutedfg max-md:text-[16px]"
         />
           <Popover
             open={popover === "emoji"} onOpenChange={popoverProps("emoji").onOpenChange} side="top" align="end" role="dialog" aria-label={t.emoji} data-testid="emoji-picker"

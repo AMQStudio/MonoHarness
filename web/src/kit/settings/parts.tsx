@@ -14,7 +14,7 @@ export function errorText(error: unknown, fallback: string): string {
 
 /** Plugins that give abilities, and those that link one account to one assistant. */
 export function byKind(plugins: PluginInfo[], t: Dictionary) {
-  const links = plugins.filter((p) => p.assistant_scope === "per_assistant");
+  const links = plugins.filter((p) => (p.kind ? p.kind === "link" : p.assistant_scope === "per_assistant"));
   return [
     { title: t.abilities, hint: t.abilitiesHint, plugins: plugins.filter((p) => !links.includes(p)) },
     { title: t.links, hint: t.linksHint, plugins: links },

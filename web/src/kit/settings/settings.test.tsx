@@ -280,6 +280,28 @@ describe("Plugins of another version, and settings as text", () => {
   });
 });
 
+describe("one ability for some assistants", () => {
+  const notes = { ...shared, needs: [], enabled: true, assistants: ["soul"] };
+  it("is switched for each of them and leads to its own settings", async () => {
+    const api = mockApi({ listPlugins: [notes], listMarketplace: [], getPluginConfig: { config: {}, config_schema: shared.config_schema }, pluginAction: undefined });
+    open("plugins", "notes");
+    const users = within(await screen.findByTestId("plugin-users"));
+    expect(users.getAllByRole("switch").map((x) => x.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+    fireEvent.click(users.getByRole("switch", { name: "Work" }));
+    await waitFor(() => expect(api.pluginAction).toHaveBeenCalledWith("notes", "enable", "work"));
+    fireEvent.click(users.getByRole("button", { name: "Own settings: Work" }));
+    expect(useStore.getState().settingsItem).toBe("notes@work");
+  });
+
+  it("says which value is its own and gives it back to the common one", async () => {
+    const api = mockApi({ listPlugins: [notes], listMarketplace: [], getPluginConfig: { config: { limit: 3 }, config_schema: shared.config_schema, inherited: ["NOTES_KEY"] }, savePluginConfig: undefined });
+    open("plugins", "notes@work");
+    expect(await screen.findByText("Same as for everybody")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Use the common one" }));
+    await waitFor(() => expect(api.savePluginConfig).toHaveBeenCalledWith("notes", { limit: null }, "work"));
+  });
+});
+
 describe("Advanced", () => {
   it("changes what a role may do and sends the whole rule, as the server replaces it", async () => {
     const api = mockApi({ getPolicy: {}, getRoles: { guest: { base: "guest", allow: ["chat.*"], deny: [], label: "Visitors" } }, saveRole: undefined });

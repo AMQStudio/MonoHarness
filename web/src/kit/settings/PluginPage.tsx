@@ -6,6 +6,7 @@ import { useStore } from "../../store";
 import { useMonoApi } from "../MonoClientProvider";
 import { PluginIcon, getPluginDisplayName } from "../PluginIcon";
 import { PluginWebviewHost } from "../PluginWebviewHost";
+import { BotAvatar } from "../BotAvatar";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/field";
 import { Dialog } from "../ui/dialog";
@@ -51,19 +52,22 @@ function ConfigForm({ plugin, soulId, onSaved }: { plugin: PluginInfo; soulId?: 
   const [schema, setSchema] = useState(plugin.config_schema ?? []);
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const managed = useManaged();
+  // Fields where this assistant follows the common value; unknown for the common values themselves.
+  const [inherited, setInherited] = useState<string[] | null>(null);
   const [asText, setAsText] = useState<string | null>(null);
   const { error, busy, run } = useChange<true>();
   const load = async () => {
     const res = await api.getPluginConfig(plugin.id, soulId);
     setSaved(res.config);
+    setInherited(soulId ? res.inherited ?? null : null);
     setSchema(res.config_schema ?? plugin.config_schema ?? []);
   };
   useEffect(() => { void load().catch(() => setSaved({})); }, [api, plugin.id, soulId]);
   if (saved === null) return <Section title={t.settings}><Empty>{t.loading}</Empty></Section>;
   if (schema.length === 0 && !asText) return null;
   const patch = Object.fromEntries(schema.filter((f) => f.key in draft).map((f) => [f.key, fieldValue(f, draft[f.key])]).filter(([, v]) => v !== undefined));
-  const save = async () => {
-    await api.savePluginConfig(plugin.id, patch, soulId);
+  const write = async (values: Record<string, unknown>) => {
+    await api.savePluginConfig(plugin.id, values, soulId);
     // A running plugin reads its settings when it starts.
     if (plugin.status === "running") await api.pluginAction(plugin.id, "restart", soulId);
     setDraft({});
@@ -92,8 +96,17 @@ function ConfigForm({ plugin, soulId, onSaved }: { plugin: PluginInfo; soulId?: 
   }
   return (
     <Section title={t.settings} testId="plugin-config" action={toggle}>
-      <form className="space-y-4 py-3" onSubmit={(e) => { e.preventDefault(); void run(true, save); }}>
-        {schema.map((f) => <PluginField key={f.key} field={f} locale={locale} value={f.key in draft ? draft[f.key] : saved[f.key]} onChange={(v) => setDraft((d) => ({ ...d, [f.key]: v }))} />)}
+      <form className="space-y-4 py-3" onSubmit={(e) => { e.preventDefault(); void run(true, () => write(patch)); }}>
+        {schema.map((f) => (
+          <div key={f.key}>
+            <PluginField field={f} locale={locale} value={f.key in draft ? draft[f.key] : saved[f.key]} onChange={(v) => setDraft((d) => ({ ...d, [f.key]: v }))} />
+            {inherited && !(f.key in draft) ? (
+              <p className="flex min-h-7 items-center gap-1 text-xs text-mutedfg">
+                {inherited.includes(f.key) ? t.setCommonValue : <>{t.setOwnValue}<Button size="xs" variant="ghost" disabled={busy} onClick={() => void run(true, () => write({ [f.key]: null }))}>{t.setUseCommon}</Button></>}
+              </p>
+            ) : null}
+          </div>
+        ))}
         {error ? <p role="alert" className="text-xs text-err">{error}</p> : null}
         <Button type="submit" disabled={busy || Object.keys(patch).length === 0}>{t.save}</Button>
       </form>
@@ -188,7 +201,7 @@ export function PluginPage({ plugin, soulId, onChanged }: { plugin: PluginInfo; 
           ))}
         </Section>
       ) : (
-        <Section title={t.setConnection} testId="plugin-connection">
+        <Section title={perAssistant ? t.setConnection : t.setState} testId="plugin-connection">
           <SwitchRow
             label={soul ? t.setOnForOne.replace("{name}", soul.name) : t.setOnForAll}
             hint={state.problem ? <span className="text-err">{state.text}</span> : state.text}
@@ -201,6 +214,17 @@ export function PluginPage({ plugin, soulId, onChanged }: { plugin: PluginInfo; 
           {plugin.needs_pairing || plugin.needs?.includes("pairing") ? (
             <Pairing key={`${plugin.id}@${soulId}`} pluginId={plugin.id} soulId={soulId} onPaired={() => turn(true)} />
           ) : null}
+        </Section>
+      )}
+      {perAssistant || soul || !plugin.enabled || souls.length < 2 ? null : (
+        <Section title={t.setWhoUses} hint={t.setWhoUsesHint} testId="plugin-users">
+          {souls.map((s) => (
+            <SwitchRow
+              key={s.id} icon={<BotAvatar soul={s} size={28} />} label={s.name} checked={plugin.assistants?.includes(s.id) ?? true} disabled={plugin.managed} testId={`plugin-user-${s.id}`}
+              onSave={(next) => switchPlugin(api, plugin.id, next, onChanged, s.id)}
+              extra={plugin.config_schema?.length ? <Button size="sm" variant="ghost" aria-label={`${t.setOwnSettings}: ${s.name}`} onClick={() => setSettings(true, "plugins", `${plugin.id}@${s.id}`)}>{t.setOwnSettings}</Button> : null}
+            />
+          ))}
         </Section>
       )}
       {listed ? null : <ConfigForm key={`${plugin.id}@${soulId}`} plugin={plugin} soulId={soulId} onSaved={onChanged} />}

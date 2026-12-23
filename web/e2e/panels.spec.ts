@@ -1,7 +1,7 @@
 import JSZip from "jszip";
 import { expect, test, type Page } from "@playwright/test";
 import { openChat, type Tape } from "./harness";
-import { openSidePanel, previewSurface, switchSidePanel } from "./page";
+import { openSidePanel, switchSidePanel } from "./page";
 
 const PLACE = "web:soul:panels";
 const PLUGIN_ID = "demo-ext";
@@ -94,14 +94,12 @@ async function installPluginPanels(page: Page) {
     { id: "artifacts", title: "Artifacts", entry: "panel.html" },
     { id: "files", title: "Files", entry: "files.html" },
   ];
-  // Redesign reads `chat_panels`; pre-redesign reads `right_panels`.
   const contributions = {
     contributions: [
       {
         plugin_id: PLUGIN_ID,
         plugin_name: "Demo Ext",
         chat_panels: panelItems,
-        right_panels: panelItems,
         sidebar_views: [
           { id: "custom-view", title: "Demo Board", entry: "board.html" },
         ],
@@ -134,52 +132,46 @@ test.describe("side panel and viewers", () => {
     const panel = await openPluginPanel(page);
     await expect(panel.locator("iframe").first().contentFrame().getByText("Demo Extension Panel")).toBeVisible();
 
-    const filesPanel = await switchSidePanel(page, panel, "Files");
+    const filesPanel = await switchSidePanel(panel, "Files");
     await expect(filesPanel.locator("iframe").first().contentFrame().getByText("Files Browser Ready")).toBeVisible();
   });
 
   test("CSV viewer shows table cells", async ({ page }) => {
     const panel = await openPluginPanel(page);
     await panel.locator("iframe").first().contentFrame().getByRole("button", { name: "CSV" }).click();
-    const view = await previewSurface(page, panel);
-    await expect(view.getByRole("cell", { name: "Jakarta" })).toBeVisible();
-    await expect(view.getByRole("cell", { name: "88" })).toBeVisible();
+    await expect(panel.getByRole("cell", { name: "Jakarta" })).toBeVisible();
+    await expect(panel.getByRole("cell", { name: "88" })).toBeVisible();
   });
 
   test("PDF viewer mounts preview", async ({ page }) => {
     const panel = await openPluginPanel(page);
     await panel.locator("iframe").first().contentFrame().getByRole("button", { name: "PDF" }).click();
-    const view = await previewSurface(page, panel);
-    await expect(view.getByText("sample.pdf").first()).toBeVisible();
+    await expect(panel.getByText("sample.pdf").first()).toBeVisible();
   });
 
   test("Word viewer renders document text", async ({ page }) => {
     const panel = await openPluginPanel(page);
     await panel.locator("iframe").first().contentFrame().getByRole("button", { name: "Word" }).click();
-    const view = await previewSurface(page, panel);
-    const docxFrame = view.getByTestId("docx-sandbox-iframe").or(view.locator("iframe")).first().contentFrame();
+    const docxFrame = panel.getByTestId("docx-sandbox-iframe").or(panel.locator("iframe")).first().contentFrame();
     await expect(docxFrame.getByText("Quarterly Report Heading")).toBeVisible({ timeout: 10_000 });
   });
 
   test("Excel viewer renders worksheet cells", async ({ page }) => {
     const panel = await openPluginPanel(page);
     await panel.locator("iframe").first().contentFrame().getByRole("button", { name: "Excel" }).click();
-    const view = await previewSurface(page, panel);
-    await expect(view.getByText("Revenue99")).toBeVisible({ timeout: 10_000 });
+    await expect(panel.getByText("Revenue99")).toBeVisible({ timeout: 10_000 });
   });
 
   test("PowerPoint viewer renders slide text", async ({ page }) => {
     const panel = await openPluginPanel(page);
     await panel.locator("iframe").first().contentFrame().getByRole("button", { name: "PowerPoint" }).click();
-    const view = await previewSurface(page, panel);
-    await expect(view.getByText("Deck Title Slide")).toBeVisible({ timeout: 10_000 });
+    await expect(panel.getByText("Deck Title Slide")).toBeVisible({ timeout: 10_000 });
   });
 
   test("3D viewer mounts canvas or fallback", async ({ page }) => {
     const panel = await openPluginPanel(page);
     await panel.locator("iframe").first().contentFrame().getByRole("button", { name: "3D" }).click();
-    const view = await previewSurface(page, panel);
-    await expect(view.getByText("tri.obj").first()).toBeVisible();
-    await expect(view.locator("canvas").or(view.getByText(/webgl|3d|download/i)).first()).toBeVisible({ timeout: 10_000 });
+    await expect(panel.getByText("tri.obj").first()).toBeVisible();
+    await expect(panel.locator("canvas").or(panel.getByText(/webgl|3d|download/i)).first()).toBeVisible({ timeout: 10_000 });
   });
 });

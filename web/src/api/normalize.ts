@@ -292,6 +292,7 @@ export function normPlugin(r: Raw): PluginInfo {
     display_name: rawDisplay ? humanizePluginName(rawDisplay) : displayName,
     icon_url: r.icon_url ? prefixApiUrl(str(r.icon_url)) : undefined,
     icon_svg: typeof r.icon_svg === "string" && r.icon_svg.trim() ? r.icon_svg : undefined,
+    ...(r.kind === "tool" || r.kind === "link" ? { kind: r.kind } : {}),
     assistant_scope: assistantScope,
     ...(capabilities.length > 0 ? { capabilities } : {}),
     config_schema: normPluginConfigSchema(r.config_schema),
