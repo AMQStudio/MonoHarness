@@ -122,7 +122,10 @@ impl GatewayOwner {
                 _ => "link",
             };
             if let Value::Object(ref mut map) = val {
-                map.insert("kind".to_owned(), Value::String(plugin_kind_label.to_owned()));
+                map.insert(
+                    "kind".to_owned(),
+                    Value::String(plugin_kind_label.to_owned()),
+                );
                 map.insert("display_name".to_owned(), Value::String(display_name));
                 map.insert("has_icon".to_owned(), Value::Bool(has_icon));
                 map.insert("icon_svg".to_owned(), json!(visual.icon_svg));
@@ -181,8 +184,9 @@ impl GatewayOwner {
             } else {
                 json!(on)
             };
-            let (_, common_cfg) =
-                crate::plugins::read_plugin_toml_config(&cfg_dir.join("plugins").join(format!("{id}.toml")));
+            let (_, common_cfg) = crate::plugins::read_plugin_toml_config(
+                &cfg_dir.join("plugins").join(format!("{id}.toml")),
+            );
             let per_assistant: Vec<Value> = soul_records
                 .iter()
                 .map(|rec| {

@@ -184,7 +184,7 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         risk: ActionRisk::Normal,
         consequence: None,
         consequence_id: None,
-        schema: r#"{"id":"channel_id_or_place","title?":"string","members?":["soul_id"],"main?":"soul_id","folder?":"string|null","level?":"called|important|active","director?":"string|null"}"#,
+        schema: r#"{"id":"channel_id_or_place","title?":"string","members?":["soul_id"],"main?":"soul_id","folder?":"string|null","level?":"called|important|active","director?":"string|null","pause_ms?":"integer|null"}"#,
         secret: None,
     },
     DomainSpec {
@@ -272,7 +272,9 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         area: "assistants",
         risk: ActionRisk::Risky,
         consequence: Some("Changes when this assistant asks before running sensitive actions."),
-        consequence_id: Some("Mengubah kapan asisten ini meminta izin sebelum menjalankan tindakan sensitif."),
+        consequence_id: Some(
+            "Mengubah kapan asisten ini meminta izin sebelum menjalankan tindakan sensitif.",
+        ),
         schema: r#"{"soul_id":"string","approval_mode":"yolo|auto|default|request|strict"}"#,
         secret: None,
     },
@@ -304,8 +306,12 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         title_id: "Hapus asisten",
         area: "assistants",
         risk: ActionRisk::Risky,
-        consequence: Some("Removes this assistant from the roster. The default assistant cannot be deleted."),
-        consequence_id: Some("Menghapus asisten ini dari daftar. Asisten bawaan tidak dapat dihapus."),
+        consequence: Some(
+            "Removes this assistant from the roster. The default assistant cannot be deleted.",
+        ),
+        consequence_id: Some(
+            "Menghapus asisten ini dari daftar. Asisten bawaan tidak dapat dihapus.",
+        ),
         schema: r#"{"soul_id":"string"}"#,
         secret: None,
     },
@@ -508,7 +514,9 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         area: "providers",
         risk: ActionRisk::Risky,
         consequence: Some("Replaces the stored API key for this provider in secrets.toml."),
-        consequence_id: Some("Mengganti kunci API yang tersimpan untuk penyedia ini di secrets.toml."),
+        consequence_id: Some(
+            "Mengganti kunci API yang tersimpan untuk penyedia ini di secrets.toml.",
+        ),
         schema: r#"{"provider_id":"string","key_name?":"string"}"#,
         secret: Some(("secret", "New API key (stored securely, never echoed)")),
     },
@@ -531,7 +539,9 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         area: "people",
         risk: ActionRisk::Risky,
         consequence: Some("Changes who is allowed to invoke actions or access places."),
-        consequence_id: Some("Mengubah siapa yang boleh menjalankan tindakan atau mengakses tempat."),
+        consequence_id: Some(
+            "Mengubah siapa yang boleh menjalankan tindakan atau mengakses tempat.",
+        ),
         schema: r#"{"action":"upsert_role|delete_role|set_fallback_role|assign_roles|set_place_rule|delete_place_rule|set_permission_base",...}"#,
         secret: None,
     },
@@ -678,7 +688,11 @@ fn current_soul_obj(owner: &GatewayOwner, soul_id: &str) -> Option<Value> {
     owner.souls_get(&json!({ "soul_id": soul_id })).ok()
 }
 
-fn soul_update_patch(owner: &GatewayOwner, soul_id: &str, config_patch: Value) -> Result<Value, String> {
+fn soul_update_patch(
+    owner: &GatewayOwner,
+    soul_id: &str,
+    config_patch: Value,
+) -> Result<Value, String> {
     let cur = owner
         .souls_get(&json!({ "soul_id": soul_id }))
         .map_err(|e| e.message)?;
@@ -710,7 +724,9 @@ pub fn read_action_value(owner: &GatewayOwner, id: &str, input: &Value) -> Resul
     if let Some(key) = id.strip_prefix("config.") {
         let cfg_val = owner.config_get().map_err(|e| e.message)?;
         let values = cfg_val.get("values").cloned().unwrap_or(Value::Null);
-        return Ok(json_value_at_key(&values, key).cloned().unwrap_or(Value::Null));
+        return Ok(json_value_at_key(&values, key)
+            .cloned()
+            .unwrap_or(Value::Null));
     }
     match id {
         "channel.rename" | "channel.members" | "channel.main" | "channel.level"
@@ -834,8 +850,9 @@ pub fn read_action_value(owner: &GatewayOwner, id: &str, input: &Value) -> Resul
         }
         "provider.secret" => Ok(json!("***")),
         "memory.forget" => Ok(s_field(input, "id").map_or(Value::Null, |id| json!(id))),
-        "schedule.update" | "schedule.delete" => Ok(s_field(input, "schedule_id")
-            .map_or(Value::Null, |id| json!(id))),
+        "schedule.update" | "schedule.delete" => {
+            Ok(s_field(input, "schedule_id").map_or(Value::Null, |id| json!(id)))
+        }
         _ => Ok(Value::Null),
     }
 }
@@ -967,6 +984,9 @@ pub async fn apply_action(
             if let Some(dv) = input.get("director") {
                 patch.director = Some(dv.as_str().map(ToOwned::to_owned));
             }
+            if let Some(pause) = input.get("pause_ms") {
+                patch.pause_ms = Some(pause.as_u64());
+            }
             let rec = owner
                 .channel_update(cid, patch)
                 .map_err(|e| e.code().to_owned())?;
@@ -974,10 +994,11 @@ pub async fn apply_action(
                 "channel.rename" => (json!(rec.title), json!({ "id": cid, "title": from })),
                 "channel.members" => (json!(rec.members), json!({ "id": cid, "members": from })),
                 "channel.main" => (json!(rec.main), json!({ "id": cid, "main": from })),
-                "channel.level" => (json!(rec.level.as_str()), json!({ "id": cid, "level": from })),
-                "channel.director" => {
-                    (json!(rec.director), json!({ "id": cid, "director": from }))
-                }
+                "channel.level" => (
+                    json!(rec.level.as_str()),
+                    json!({ "id": cid, "level": from }),
+                ),
+                "channel.director" => (json!(rec.director), json!({ "id": cid, "director": from })),
                 _ => {
                     let mut u = from.as_object().cloned().unwrap_or_default();
                     u.insert("id".to_owned(), json!(cid));
@@ -1014,10 +1035,15 @@ pub async fn apply_action(
             let mut m = input.as_object().cloned().unwrap_or_default();
             m.insert(
                 "action".to_owned(),
-                json!(if id == "soul.create" { "create" } else { "delete" }),
+                json!(if id == "soul.create" {
+                    "create"
+                } else {
+                    "delete"
+                }),
             );
             let payload = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
-            let (outcome, _, detail) = execute_concierge_action(owner, CAP_SOUL_MANAGE, &payload).await;
+            let (outcome, _, detail) =
+                execute_concierge_action(owner, CAP_SOUL_MANAGE, &payload).await;
             let res = concierge_ok(outcome, detail)?;
             let to = res.get("soul").cloned().unwrap_or(Value::Null);
             Ok(ActionApplied {
@@ -1095,8 +1121,11 @@ pub async fn apply_action(
         "soul.thinking" => {
             let sid = req_str(input, "soul_id")?;
             let effort = req_str(input, "reasoning_effort")?;
-            let res =
-                soul_update_patch(owner, sid, json!({ "model": { "reasoning_effort": effort } }))?;
+            let res = soul_update_patch(
+                owner,
+                sid,
+                json!({ "model": { "reasoning_effort": effort } }),
+            )?;
             let to = json!(effort);
             Ok(ActionApplied {
                 from: from.clone(),
@@ -1433,8 +1462,7 @@ pub async fn apply_action(
             let sec = secret
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "missing secret value".to_owned())?;
-            crate::write_provider_key(owner.secrets_path(), pid, sec)
-                .map_err(|e| e.to_string())?;
+            crate::write_provider_key(owner.secrets_path(), pid, sec).map_err(|e| e.to_string())?;
             Ok(ActionApplied {
                 from: json!("***"),
                 to: json!("***"),
@@ -1511,7 +1539,9 @@ pub async fn apply_action(
             let slug = req_str(input, "slug")?;
             let scope = s_field(input, "scope");
             let sid = s_field(input, "soul_id");
-            let res = owner.skills_delete(slug, scope, sid).map_err(|e| e.message)?;
+            let res = owner
+                .skills_delete(slug, scope, sid)
+                .map_err(|e| e.message)?;
             Ok(ActionApplied {
                 from,
                 to: Value::Null,
@@ -1646,10 +1676,19 @@ mod tests {
             );
         }
         // Risky approval-mode changes can never be marked Light.
-        assert_eq!(find_action("soul.approval_mode").unwrap().risk, ActionRisk::Risky);
+        assert_eq!(
+            find_action("soul.approval_mode").unwrap().risk,
+            ActionRisk::Risky
+        );
         assert_eq!(find_action("soul.delete").unwrap().risk, ActionRisk::Risky);
-        assert_eq!(find_action("channel.delete").unwrap().risk, ActionRisk::Risky);
-        assert_eq!(find_action("plugin.remove").unwrap().risk, ActionRisk::Risky);
+        assert_eq!(
+            find_action("channel.delete").unwrap().risk,
+            ActionRisk::Risky
+        );
+        assert_eq!(
+            find_action("plugin.remove").unwrap().risk,
+            ActionRisk::Risky
+        );
         assert_eq!(find_action("rbac.update").unwrap().risk, ActionRisk::Risky);
     }
 

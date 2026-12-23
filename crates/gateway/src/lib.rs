@@ -68,14 +68,16 @@ pub use capabilities::{
     friendly_capability_label_with_declared, friendly_plugin_label,
 };
 pub use channel_routing::{
-    AboutTask, ChannelExchangeState, DirectorOutput, EnvelopeKind, ExchangeAction,
-    ExchangeProgressVerdict, ExplicitTo, MessageEnvelope, MessageMetaMap, RouteInfo, RouteWhy,
-    RoutingMember, build_director_request, match_called_members, parse_director_output,
-    parse_message_envelope, route_deterministic,
+    AboutTask, ChannelExchangeState, DirectorOutput, ExchangeAction, ExchangeProgressVerdict,
+    ExplicitTo, MessageMetaMap, ReplyRef, RouteInfo, RouteWhy, RoutingMember, SpeakCheckOutput,
+    SpeakKind, build_director_request, build_exchange_progress_request, build_speak_check_request,
+    ends_with_question, exchange_cost_cap_usd, match_called_members, members_called_by_assistant,
+    parse_director_output, parse_exchange_progress, parse_speak_check_output, route_deterministic,
+    should_speak_at_level,
 };
 pub use channels::{
-    AskedItem, CHANNELS_FILENAME, CHANNEL_PLACE_PREFIX, ChannelError, ChannelLevel, ChannelPatch,
-    ChannelRecord, ChannelStore, KeptItem, PAIR_PLACE_PREFIX, ProposalItem, QuietRecord,
+    AskedItem, CHANNEL_PLACE_PREFIX, CHANNELS_FILENAME, ChannelError, ChannelLevel, ChannelPatch,
+    ChannelRecord, ChannelStore, KeptItem, PAIR_PLACE_PREFIX, ProposalItem, QuietRecord, ReactItem,
     channel_id_from_place_or_id, channel_place, is_channel_place, is_group_place, is_pair_place,
     pair_id, pair_place,
 };
@@ -84,10 +86,10 @@ pub use commands::{CommandOutcome, CommandRegistry, CommandSpec};
 pub use concierge::{
     CAP_ASSISTANT_ASK, CAP_ASSISTANT_HAND_OVER, CAP_CONFIG_INSPECT, CAP_CONFIG_SET,
     CAP_HARNESS_CHANGE, CAP_HARNESS_STATE, CAP_INTERACTION_REQUEST, CAP_PEOPLE_MANAGE,
-    CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE,
-    CAP_SCHEDULE_MANAGE, CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE,
-    CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID, ConciergeBody, change_schedule,
-    concierge_capabilities, execute_concierge_action, fired_schedule, list_schedules,
+    CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_SCHEDULE_MANAGE,
+    CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID,
+    CONCIERGE_PLACE_ID, ConciergeBody, PEER_NOTE_PREFIX, change_schedule, concierge_capabilities,
+    execute_concierge_action, fired_schedule, list_schedules,
 };
 pub use config::{
     BodyPluginConfig, BodyTransportConfig, CONFIG_FILENAME, CURRENT_CONFIG_VERSION, ConfigError,
@@ -148,16 +150,15 @@ pub use plugins::{
     ENV_PLUGIN_CONFIG, ENV_PLUGIN_STATE_DIR, ENV_RBAC_ENABLED, HookEvent, HookOnFailure,
     MAX_ICON_SVG_BYTES, MAX_PLUGIN_HOOK_TIMEOUT_MS, PluginBootPlan, PluginCapabilityMeta,
     PluginChangesContributes, PluginChannelContributes, PluginConfigField, PluginContributes,
-    PluginEnvContext,
-    PluginEventsContributes, PluginHookSpec, PluginIconResolution, PluginManifest,
-    PluginStartupReport, PluginUiContribution, PluginUiContributions, PluginVisualMetadata,
-    SkippedPlugin, build_plugin_env, default_plugin_candidate_dirs, find_changes_provider,
-    load_plugin_contributes,
-    load_plugin_manifest, load_plugin_manifest_from_dirs, load_plugin_ui_contributions,
-    merge_builtin_plugins, parse_plugin_contributes, parse_plugin_manifest,
-    parse_plugin_metadata_json, parse_plugin_ui_contributions, resolve_plugin_boot_order,
-    resolve_plugin_display_name, resolve_plugin_icon_from_dirs, resolve_plugin_icon_in_dir,
-    resolve_plugin_icon_path, validate_icon_svg, validate_plugin_icon_path,
+    PluginEnvContext, PluginEventsContributes, PluginHookSpec, PluginIconResolution,
+    PluginManifest, PluginStartupReport, PluginUiContribution, PluginUiContributions,
+    PluginVisualMetadata, SkippedPlugin, build_plugin_env, default_plugin_candidate_dirs,
+    find_changes_provider, load_plugin_contributes, load_plugin_manifest,
+    load_plugin_manifest_from_dirs, load_plugin_ui_contributions, merge_builtin_plugins,
+    parse_plugin_contributes, parse_plugin_manifest, parse_plugin_metadata_json,
+    parse_plugin_ui_contributions, resolve_plugin_boot_order, resolve_plugin_display_name,
+    resolve_plugin_icon_from_dirs, resolve_plugin_icon_in_dir, resolve_plugin_icon_path,
+    validate_icon_svg, validate_plugin_icon_path,
 };
 pub use prequeue::{
     EmbedInitError, PreQueueEnrichReport, PreQueueService, ToolRagHit, ToolRagIndex,

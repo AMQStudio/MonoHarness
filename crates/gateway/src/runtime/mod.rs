@@ -38,15 +38,12 @@ mod approvals;
 mod dispatch;
 mod handle;
 mod memory_admin;
+pub(crate) use self::memory_admin::extract_plain_message_text;
 mod soul;
 mod start;
 mod wake;
 
 use self::approvals::{handle_resolve_approval, persist_door_approval_events};
-pub use self::handle::MessageSearchHit;
-use self::memory_admin::{
-    append_channel_link_inner, extract_plain_message_text, search_messages_inner,
-};
 use self::dispatch::{
     checkpoint_all_bundle_wals, derive_wake_hint, dispatch_step_effects, drain_pending_usage,
     last_error_of_failed_turn, maybe_send_user_visible_fallbacks, persist_usage_to_bundles,
@@ -54,12 +51,14 @@ use self::dispatch::{
 };
 use self::handle::CommitmentOp;
 pub(crate) use self::handle::ControlCommand;
+pub use self::handle::MessageSearchHit;
 pub use self::handle::{
     BodyConnectOutcome, GatewayError, GatewayHandle, IngressEnvelope, IngressQueue,
     SeedSessionMessage, TurnOutcome,
 };
 use self::memory_admin::CommitmentListItem;
 pub use self::memory_admin::{PromiseListItem, SoulMemoryStats, promise_list_items};
+use self::memory_admin::{append_channel_link_inner, search_messages_inner};
 use self::memory_admin::{
     collect_all_souls_memory_stats, get_event_for_soul_inner, handle_commitment_op,
     hard_forget_all_stores, inventory_all_stores, last_event_at_place_for_soul_inner,
@@ -118,6 +117,13 @@ impl OwnershipStats {
     }
 }
 
+struct PendingProgressCheck {
+    place: String,
+    main_soul: String,
+    sender_soul: String,
+    recent: Vec<(String, String)>,
+}
+
 struct OwnerTaskContext {
     ingress: IngressQueue,
     control_rx: mpsc::Receiver<ControlCommand>,
@@ -158,6 +164,9 @@ struct OwnerTaskContext {
     channels: Arc<Mutex<crate::channels::ChannelStore>>,
     /// Finished channel/pair speeches waiting to be delivered as peer percepts to other members.
     pending_peer_forwards: Vec<(String, String, monoharness_protocol::Percept)>,
+    soul_health: crate::provider::SoulHealthTracker,
+    /// Queued async `Classify` progress checks for inter-assistant exchanges.
+    pending_progress_checks: Vec<PendingProgressCheck>,
 }
 
 fn publish_soul_seq(
@@ -719,16 +728,7 @@ fn process_one(
     offer_capabilities(core, ctx, &soul_caps, settled);
     doors.sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
     doors.sync_state_epoch(core.state().epoch);
-    let automated_actors = core
-        .state()
-        .actor_facts
-        .iter()
-        .filter_map(|(actor, facts)| facts.automated_peer.then_some(actor.clone()))
-        .collect();
-    doors.sync_peer_loop_state(
-        automated_actors,
-        core.state().consecutive_automated_turns_by_place.clone(),
-    );
+    sync_peer_loop_state(core.state(), doors);
     core.set_model_context_window(
         ctx.model_exec
             .live_model()
@@ -918,7 +918,10 @@ fn process_one(
                                         .rev()
                                         .find(|ev| ev.kind == EventKind::Percept)
                                 })
-                                .map_or_else(|| e.id.as_u64().to_string(), |ev| ev.id.as_u64().to_string());
+                                .map_or_else(
+                                    || e.id.as_u64().to_string(),
+                                    |ev| ev.id.as_u64().to_string(),
+                                );
                             let kept = crate::channels::KeptItem {
                                 id: fact_id.to_string(),
                                 text,
@@ -1376,6 +1379,30 @@ async fn handle_control_command(
     }
 }
 
+/// Tells the doors who speaks for a machine and how long such speakers have been among themselves.
+/// Channels and pairs are left out: their exchanges have limits of their own.
+fn sync_peer_loop_state(state: &monoharness_core::CoreState, doors: &mut dyn DoorController) {
+    let automated = state
+        .actor_facts
+        .iter()
+        .filter_map(|(actor, facts)| facts.automated_peer.then_some(actor.clone()))
+        .collect();
+    let turns = state
+        .consecutive_automated_turns_by_place
+        .iter()
+        .filter(|(place, _)| !crate::channels::is_group_place(place.as_str()))
+        .map(|(place, n)| (place.clone(), *n))
+        .collect();
+    doors.sync_peer_loop_state(automated, turns);
+    let of_the_owner = state
+        .actor_facts
+        .iter()
+        .filter(|(_, facts)| facts.automated_peer && facts.trusted_origin)
+        .map(|(actor, _)| actor.clone())
+        .collect();
+    doors.admit_assistants(of_the_owner);
+}
+
 /// Queues finished `chat.speak` actions in group channels/pairs for delivery to other members
 /// as edge-attested `automated_peer` percepts (never thinking, tool calls, results or memory).
 fn queue_channel_peer_forwards(
@@ -1408,20 +1435,35 @@ fn queue_channel_peer_forwards(
         else {
             continue;
         };
-        let env = crate::channel_routing::parse_message_envelope(ev.payload.as_bytes());
+        let registry = crate::souls::SoulRegistry::load_readonly(&ctx.soul_data_root);
+        let members: Vec<crate::channel_routing::RoutingMember> = ch
+            .members
+            .iter()
+            .map(|id| crate::channel_routing::RoutingMember {
+                soul_id: id.clone(),
+                display_name: registry.name_of(id),
+                bio: None,
+            })
+            .collect();
+        let called =
+            crate::channel_routing::members_called_by_assistant(&text, sender_soul_id, &members);
         let mut wake_targets: Vec<String> = Vec::new();
         let mut summary_target: Option<(String, String)> = None;
+        let cost_cap = crate::channel_routing::exchange_cost_cap_usd(
+            registry
+                .soul_record(sender_soul_id)
+                .and_then(|r| r.daily_limit_usd()),
+            ctx.base_config.channels.exchange_cost_share,
+        );
+        let turn_cost_usd = ctx.soul_health.since_start(sender_soul_id);
         {
             let mut ch_store = ctx.channels.lock_unpoisoned("channels store lock");
             let ex = ch_store.exchange_mut(place);
-            if let Some(ref e) = env {
-                if e.kind == crate::channel_routing::EnvelopeKind::Question {
-                    ex.last_asking_soul = Some(sender_soul_id.to_owned());
-                }
-                if !e.passed {
-                    ex.all_round_any_spoke = true;
-                }
+            // A question to nobody in particular is a question to the person.
+            if called.is_empty() && crate::channel_routing::ends_with_question(&text) {
+                ex.last_asking_soul = Some(sender_soul_id.to_owned());
             }
+            ex.all_round_any_spoke = true;
             if ex.all_round_remaining.remove(sender_soul_id)
                 && ex.all_round_remaining.is_empty()
                 && ex.all_round_any_spoke
@@ -1429,26 +1471,39 @@ fn queue_channel_peer_forwards(
                 ex.all_round_any_spoke = false;
                 summary_target = Some((
                     ch.main.clone(),
-                    "Summarize the group responses concisely in one message for the person.".to_owned(),
+                    "Summarize the group responses concisely in one message for the person."
+                        .to_owned(),
                 ));
             } else if let Some(next_soul) = ex.pending_sequential.pop_front() {
-                let prompt = ex
-                    .sequential_prompt
-                    .clone()
-                    .unwrap_or_else(|| text.clone());
+                let prompt = ex.sequential_prompt.clone().unwrap_or_else(|| text.clone());
                 summary_target = Some((next_soul, prompt));
-            } else if let Some(ref e) = env
-                && e.needs_reply
-            {
-                let max_answers = 12u32;
-                match ex.check_exchange_limits(&text, 0.0, max_answers, None) {
+            } else if !called.is_empty() {
+                let max_answers = ctx.base_config.channels.exchange_max_answers;
+                let prev_cost = ex
+                    .last_soul_costs
+                    .insert(sender_soul_id.to_owned(), turn_cost_usd)
+                    .unwrap_or(turn_cost_usd);
+                let step_cost = (turn_cost_usd - prev_cost).max(0.0);
+                match ex.check_exchange_limits(
+                    sender_soul_id,
+                    &text,
+                    step_cost,
+                    max_answers,
+                    cost_cap,
+                ) {
                     crate::channel_routing::ExchangeAction::Continue => {
-                        for to_id in &e.to {
-                            if to_id != sender_soul_id && ch.members.iter().any(|m| m == to_id) {
-                                wake_targets.push(to_id.clone());
-                            }
+                        if ex.needs_progress_check() {
+                            ctx.pending_progress_checks.push(PendingProgressCheck {
+                                place: place.to_owned(),
+                                main_soul: ch.main.clone(),
+                                sender_soul: sender_soul_id.to_owned(),
+                                recent: ex.recent_exchanges.clone(),
+                            });
                         }
+                        wake_targets = called;
                     }
+                    // The person does not follow a conversation of two assistants; it just ends.
+                    crate::channel_routing::ExchangeAction::SummarizeAndEnd(_) if ch.pair => {}
                     crate::channel_routing::ExchangeAction::SummarizeAndEnd(reason) => {
                         summary_target = Some((
                             ch.main.clone(),
@@ -1476,7 +1531,7 @@ fn queue_channel_peer_forwards(
                 ev.timestamp_ms,
                 monoharness_protocol::OpaquePayload::from_bytes(text.as_bytes()),
             );
-            // Peer-originated content is always untrusted; only explicit envelope `needs_reply` wakes.
+            // Peer-originated content is always untrusted; only a call with `@Name` wakes.
             percept.taint = monoharness_protocol::Taint::Untrusted;
             percept.addressees = if should_wake {
                 vec![ActorId::new(member)]
@@ -1514,6 +1569,75 @@ async fn drain_pending_peer_forwards(
     last_fired_by_soul: &mut std::collections::HashMap<String, Option<Time>>,
     template: &CoreConfig,
 ) {
+    // Run any queued exchange progress checks off the async worker thread.
+    if !ctx.pending_progress_checks.is_empty() {
+        let checks = std::mem::take(&mut ctx.pending_progress_checks);
+        let live = ctx.model_exec.live_model().clone();
+        let budget = ctx.budget.clone();
+        let diag = ctx.diagnostics.clone();
+        let clock = Arc::clone(&ctx.clock);
+        for PendingProgressCheck {
+            place,
+            main_soul,
+            sender_soul,
+            recent,
+        } in checks
+        {
+            let (provider, model) = live.metered_route_for(
+                ModelPurpose::Classify,
+                budget.clone(),
+                diag.clone(),
+                Arc::clone(&clock),
+                None,
+            );
+            let mut req = crate::channel_routing::build_exchange_progress_request(&model, &recent);
+            req.reasoning_effort = live.lowest_side_call_effort_for_soul(
+                crate::souls::DEFAULT_SOUL_ID,
+                ModelPurpose::Classify,
+            );
+            let verdict = tokio::task::spawn_blocking(move || match provider.invoke(&req) {
+                Ok(s) => crate::channel_routing::parse_exchange_progress(&s.raw_text),
+                Err(_) => crate::channel_routing::ExchangeProgressVerdict::Progress,
+            })
+            .await
+            .unwrap_or(crate::channel_routing::ExchangeProgressVerdict::Progress);
+            if matches!(
+                verdict,
+                crate::channel_routing::ExchangeProgressVerdict::Finished
+                    | crate::channel_routing::ExchangeProgressVerdict::Looping
+            ) {
+                // Stop further peer wakes for this exchange and ask `main` to summarize once.
+                let reason = match verdict {
+                    crate::channel_routing::ExchangeProgressVerdict::Finished => "finished",
+                    crate::channel_routing::ExchangeProgressVerdict::Looping => "looping",
+                    crate::channel_routing::ExchangeProgressVerdict::Progress => "progress",
+                };
+                ctx.pending_peer_forwards
+                    .retain(|(_, _, p)| p.place.as_str() != place || p.addressees.is_empty());
+                if crate::channels::is_pair_place(&place) {
+                    continue;
+                }
+                let prompt_text = format!(
+                    "The assistant exchange ended ({reason}). Give the person one concise summary of what is settled and what remains open."
+                );
+                let mut percept = monoharness_protocol::Percept::minimal(
+                    ActorId::new(&sender_soul),
+                    PlaceId::new(&place),
+                    monoharness_protocol::Audience::new([
+                        ActorId::new(&main_soul),
+                        ActorId::new(&sender_soul),
+                    ]),
+                    clock.now(),
+                    monoharness_protocol::OpaquePayload::from_bytes(prompt_text.as_bytes()),
+                );
+                percept.taint = monoharness_protocol::Taint::Untrusted;
+                percept.addressees = vec![ActorId::new(&main_soul)];
+                percept.length = Some(prompt_text.len() as u64);
+                ctx.pending_peer_forwards
+                    .push((main_soul, sender_soul, percept));
+            }
+        }
+    }
     while !ctx.pending_peer_forwards.is_empty() {
         let batch = std::mem::take(&mut ctx.pending_peer_forwards);
         for (target_id, sender_id, percept) in batch {
@@ -1524,15 +1648,13 @@ async fn drain_pending_peer_forwards(
                 }
             }
             let sender_actor = ActorId::new(&sender_id);
-            let needs_facts = souls
-                .get(&target_id)
-                .is_some_and(|s| {
-                    !s.core
-                        .state()
-                        .actor_facts
-                        .get(&sender_actor)
-                        .is_some_and(|f| f.automated_peer)
-                });
+            let needs_facts = souls.get(&target_id).is_some_and(|s| {
+                !s.core
+                    .state()
+                    .actor_facts
+                    .get(&sender_actor)
+                    .is_some_and(|f| f.automated_peer)
+            });
             let lf = last_fired_by_soul.entry(target_id.clone()).or_insert(None);
             if needs_facts {
                 let facts = monoharness_protocol::ActorFacts {
@@ -1541,7 +1663,7 @@ async fn drain_pending_peer_forwards(
                     alpha_0: 1.0,
                     beta_0: 1.0,
                     teacher_weight: 0.0,
-                    trusted_origin: false,
+                    trusted_origin: true,
                     automated_peer: true,
                 };
                 process_envelope(

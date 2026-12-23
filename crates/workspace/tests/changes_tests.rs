@@ -5,8 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use monoharness_workspace::changes::{
-    ChangeError, ChangeKind, ChangesStore, acquire_folder_write_lock,
-    safe_join_no_symlink,
+    ChangeError, ChangeKind, ChangesStore, acquire_folder_write_lock, safe_join_no_symlink,
 };
 use monoharness_workspace::config::WorkspaceConfig;
 use monoharness_workspace::waist2_io::{
@@ -152,11 +151,31 @@ fn restore_created_changed_deleted_moved_and_binary_plus_reapply_and_twice() {
     assert_eq!(desc["restored"], false);
     let files = desc["files"].as_array().unwrap();
     assert_eq!(files.len(), 5);
-    assert!(files.iter().any(|f| f["path"] == "created.txt" && f["kind"] == "created"));
-    assert!(files.iter().any(|f| f["path"] == "edit_me.txt" && f["kind"] == "changed"));
-    assert!(files.iter().any(|f| f["path"] == "del_me.txt" && f["kind"] == "deleted"));
-    assert!(files.iter().any(|f| f["path"] == "new_name.txt" && f["kind"] == "moved"));
-    assert!(files.iter().any(|f| f["path"] == "blob.bin" && f["kind"] == "changed"));
+    assert!(
+        files
+            .iter()
+            .any(|f| f["path"] == "created.txt" && f["kind"] == "created")
+    );
+    assert!(
+        files
+            .iter()
+            .any(|f| f["path"] == "edit_me.txt" && f["kind"] == "changed")
+    );
+    assert!(
+        files
+            .iter()
+            .any(|f| f["path"] == "del_me.txt" && f["kind"] == "deleted")
+    );
+    assert!(
+        files
+            .iter()
+            .any(|f| f["path"] == "new_name.txt" && f["kind"] == "moved")
+    );
+    assert!(
+        files
+            .iter()
+            .any(|f| f["path"] == "blob.bin" && f["kind"] == "changed")
+    );
 
     // Restore T1 -> all 5 revert cleanly.
     let restored = exec_task(
@@ -240,10 +259,30 @@ fn conflict_detection_force_override_and_crash_between_files() {
     let b_after = store.capture_file(&root.join("b.txt")).unwrap();
 
     store
-        .record_change("t1", "alice", &root, "a.txt", None, ChangeKind::Changed, a_before, a_after, 1)
+        .record_change(
+            "t1",
+            "alice",
+            &root,
+            "a.txt",
+            None,
+            ChangeKind::Changed,
+            a_before,
+            a_after,
+            1,
+        )
         .unwrap();
     store
-        .record_change("t1", "alice", &root, "b.txt", None, ChangeKind::Changed, b_before, b_after, 2)
+        .record_change(
+            "t1",
+            "alice",
+            &root,
+            "b.txt",
+            None,
+            ChangeKind::Changed,
+            b_before,
+            b_after,
+            2,
+        )
         .unwrap();
 
     // External edit on a.txt causes conflict without overwriting either file.
@@ -278,13 +317,28 @@ fn too_big_preflight_warning_eviction_and_symlink_rejection() {
     let store = ChangesStore::new(&state, 250, 100);
     let pf = store.preflight(&big);
     assert_eq!(pf["restorable"], false);
-    assert!(pf["reason"].as_str().unwrap().contains("cannot be restored"));
+    assert!(
+        pf["reason"]
+            .as_str()
+            .unwrap()
+            .contains("cannot be restored")
+    );
 
     let before = store.capture_file(&big).unwrap();
     fs::write(&big, vec![8u8; 210]).unwrap();
     let after = store.capture_file(&big).unwrap();
     store
-        .record_change("tbig", "alice", &root, "big.bin", None, ChangeKind::Changed, before, after, 1)
+        .record_change(
+            "tbig",
+            "alice",
+            &root,
+            "big.bin",
+            None,
+            ChangeKind::Changed,
+            before,
+            after,
+            1,
+        )
         .unwrap();
     let res = store.restore("tbig", &[], 2).unwrap();
     assert_eq!(res["restored"], json!([]));
@@ -299,12 +353,32 @@ fn too_big_preflight_warning_eviction_and_symlink_rejection() {
     fs::write(&f1, vec![b'b'; 80]).unwrap();
     let s1a = ev_store.capture_file(&f1).unwrap();
     ev_store
-        .record_change("old_task", "alice", &root, "f1.txt", None, ChangeKind::Changed, s1, s1a, 1)
+        .record_change(
+            "old_task",
+            "alice",
+            &root,
+            "f1.txt",
+            None,
+            ChangeKind::Changed,
+            s1,
+            s1a,
+            1,
+        )
         .unwrap();
     fs::write(&f2, vec![b'c'; 80]).unwrap();
     let s2 = ev_store.capture_file(&f2).unwrap();
     ev_store
-        .record_change("new_task", "alice", &root, "f2.txt", None, ChangeKind::Created, None, s2, 2)
+        .record_change(
+            "new_task",
+            "alice",
+            &root,
+            "f2.txt",
+            None,
+            ChangeKind::Created,
+            None,
+            s2,
+            2,
+        )
         .unwrap();
     assert_eq!(
         ev_store.describe("old_task").unwrap()["files"][0]["restorable"],
@@ -365,8 +439,14 @@ fn shell_command_diff_honors_gitignore_and_single_writer_folder_lock() {
         .collect();
     assert!(paths.contains(&"created.txt"));
     assert!(paths.contains(&"renamed.txt"));
-    assert!(!paths.iter().any(|p| p.ends_with("app.log")), ".gitignore must exclude app.log");
-    assert!(!paths.iter().any(|p| p.contains("ignored_dir")), ".gitignore must exclude ignored_dir/");
+    assert!(
+        !paths.iter().any(|p| p.ends_with("app.log")),
+        ".gitignore must exclude app.log"
+    );
+    assert!(
+        !paths.iter().any(|p| p.contains("ignored_dir")),
+        ".gitignore must exclude ignored_dir/"
+    );
 
     // Restore shell changes.
     exec_task(
@@ -385,7 +465,10 @@ fn shell_command_diff_honors_gitignore_and_single_writer_folder_lock() {
     let lock_root = tmp.path().join("locks");
     let guard = acquire_folder_write_lock(&lock_root, &alice_dir).expect("first writer gets lock");
     let second = acquire_folder_write_lock(&lock_root, &alice_dir);
-    assert!(second.is_err(), "second writer must be refused while folder is locked");
+    assert!(
+        second.is_err(),
+        "second writer must be refused while folder is locked"
+    );
     drop(guard);
     assert!(acquire_folder_write_lock(&lock_root, &alice_dir).is_ok());
 }

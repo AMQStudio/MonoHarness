@@ -176,13 +176,14 @@ impl GatewayOwner {
         text: &str,
         sender_soul_id: &str,
         receiver_soul_id: &str,
+        place: Option<&str>,
     ) -> Result<Value, AdminError> {
         let actor = self.owner_actor.clone();
         let target = ActorId::new(receiver_soul_id);
         let now = self.handle.clock().now();
         let mut percept = Percept::minimal(
             actor.clone(),
-            PlaceId::new("cli:terminal"),
+            PlaceId::new(place.unwrap_or("cli:terminal")),
             Audience::new([actor.clone(), target.clone()]),
             now,
             OpaquePayload::from_bytes(text.as_bytes()),

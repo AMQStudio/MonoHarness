@@ -17,8 +17,16 @@ fn base64_encode(input: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
         out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3f) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -33,7 +41,8 @@ fn minimal_pdf(text: &str) -> Vec<u8> {
         content.len()
     )
     .into_bytes();
-    let obj5 = b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_vec();
+    let obj5 =
+        b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_vec();
 
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = vec![0usize];
@@ -121,7 +130,13 @@ fn builtin_workspace_stdio_roundtrip_pdf_isolation_and_concurrency() {
         .iter()
         .filter_map(|c| c["id"].as_str())
         .collect();
-    for expected in ["workspace.write", "workspace.read", "artifact.write", "pdf.index", "pdf.search"] {
+    for expected in [
+        "workspace.write",
+        "workspace.read",
+        "artifact.write",
+        "pdf.index",
+        "pdf.search",
+    ] {
         assert!(caps.contains(&expected), "missing capability {expected}");
     }
 
@@ -129,7 +144,13 @@ fn builtin_workspace_stdio_roundtrip_pdf_isolation_and_concurrency() {
     writeln!(
         stdin,
         "{}",
-        rpc_execute(2, "w1", "workspace.write", "per_alice", json!({ "path": "hello.txt", "text": "alice-only" }))
+        rpc_execute(
+            2,
+            "w1",
+            "workspace.write",
+            "per_alice",
+            json!({ "path": "hello.txt", "text": "alice-only" })
+        )
     )
     .unwrap();
     let w_resp = read_line_json(&mut stdout);
@@ -138,17 +159,30 @@ fn builtin_workspace_stdio_roundtrip_pdf_isolation_and_concurrency() {
     writeln!(
         stdin,
         "{}",
-        rpc_execute(3, "r1", "workspace.read", "per_alice", json!({ "path": "hello.txt" }))
+        rpc_execute(
+            3,
+            "r1",
+            "workspace.read",
+            "per_alice",
+            json!({ "path": "hello.txt" })
+        )
     )
     .unwrap();
     let r_resp = read_line_json(&mut stdout);
-    let r_detail: Value = serde_json::from_str(r_resp["result"]["receipt"]["detail"].as_str().unwrap()).unwrap();
+    let r_detail: Value =
+        serde_json::from_str(r_resp["result"]["receipt"]["detail"].as_str().unwrap()).unwrap();
     assert!(r_detail["text"].as_str().unwrap().contains("alice-only"));
 
     writeln!(
         stdin,
         "{}",
-        rpc_execute(4, "r2", "workspace.read", "per_bob", json!({ "path": "hello.txt" }))
+        rpc_execute(
+            4,
+            "r2",
+            "workspace.read",
+            "per_bob",
+            json!({ "path": "hello.txt" })
+        )
     )
     .unwrap();
     let bob_resp = read_line_json(&mut stdout);
@@ -158,18 +192,31 @@ fn builtin_workspace_stdio_roundtrip_pdf_isolation_and_concurrency() {
     writeln!(
         stdin,
         "{}",
-        rpc_execute(5, "a1", "artifact.write", "per_alice", json!({ "title": "Note", "kind": "markdown", "content": "# Hello" }))
+        rpc_execute(
+            5,
+            "a1",
+            "artifact.write",
+            "per_alice",
+            json!({ "title": "Note", "kind": "markdown", "content": "# Hello" })
+        )
     )
     .unwrap();
     let a_resp = read_line_json(&mut stdout);
     assert_eq!(a_resp["result"]["receipt"]["outcome"], "done");
-    let a_detail: Value = serde_json::from_str(a_resp["result"]["receipt"]["detail"].as_str().unwrap()).unwrap();
+    let a_detail: Value =
+        serde_json::from_str(a_resp["result"]["receipt"]["detail"].as_str().unwrap()).unwrap();
     let art_id = a_detail["id"].as_str().unwrap();
 
     writeln!(
         stdin,
         "{}",
-        rpc_execute(6, "a2", "artifact.get", "per_alice", json!({ "id": art_id }))
+        rpc_execute(
+            6,
+            "a2",
+            "artifact.get",
+            "per_alice",
+            json!({ "id": art_id })
+        )
     )
     .unwrap();
     let ag_resp = read_line_json(&mut stdout);
@@ -180,7 +227,13 @@ fn builtin_workspace_stdio_roundtrip_pdf_isolation_and_concurrency() {
     writeln!(
         stdin,
         "{}",
-        rpc_execute(7, "p1", "pdf.index", "per_alice", json!({ "doc_id": "doc1", "title": "Orchard", "bytes_base64": pdf_b64 }))
+        rpc_execute(
+            7,
+            "p1",
+            "pdf.index",
+            "per_alice",
+            json!({ "doc_id": "doc1", "title": "Orchard", "bytes_base64": pdf_b64 })
+        )
     )
     .unwrap();
     let pi_resp = read_line_json(&mut stdout);
@@ -189,11 +242,18 @@ fn builtin_workspace_stdio_roundtrip_pdf_isolation_and_concurrency() {
     writeln!(
         stdin,
         "{}",
-        rpc_execute(8, "p2", "pdf.search", "per_alice", json!({ "query": "banana orchard" }))
+        rpc_execute(
+            8,
+            "p2",
+            "pdf.search",
+            "per_alice",
+            json!({ "query": "banana orchard" })
+        )
     )
     .unwrap();
     let ps_resp = read_line_json(&mut stdout);
-    let ps_detail: Value = serde_json::from_str(ps_resp["result"]["receipt"]["detail"].as_str().unwrap()).unwrap();
+    let ps_detail: Value =
+        serde_json::from_str(ps_resp["result"]["receipt"]["detail"].as_str().unwrap()).unwrap();
     assert!(ps_detail["total_hits"].as_u64().unwrap_or(0) >= 1);
 
     // 5. Concurrent request: slow shell command must not block fast workspace.read
@@ -202,23 +262,42 @@ fn builtin_workspace_stdio_roundtrip_pdf_isolation_and_concurrency() {
         writeln!(
             stdin,
             "{}",
-            rpc_execute(9, "slow1", "workspace.run", "per_alice", json!({ "command": "sleep 1 && printf '%s' \"$OPENAI_API_KEY\"" }))
+            rpc_execute(
+                9,
+                "slow1",
+                "workspace.run",
+                "per_alice",
+                json!({ "command": "sleep 1 && printf '%s' \"$OPENAI_API_KEY\"" })
+            )
         )
         .unwrap();
         let t0 = Instant::now();
         writeln!(
             stdin,
             "{}",
-            rpc_execute(10, "fast1", "workspace.read", "per_alice", json!({ "path": "hello.txt" }))
+            rpc_execute(
+                10,
+                "fast1",
+                "workspace.read",
+                "per_alice",
+                json!({ "path": "hello.txt" })
+            )
         )
         .unwrap();
         let first = read_line_json(&mut stdout);
         let second = read_line_json(&mut stdout);
         let elapsed = t0.elapsed();
-        assert_eq!(first["id"], 10, "fast workspace.read must answer before slow workspace.run");
+        assert_eq!(
+            first["id"], 10,
+            "fast workspace.read must answer before slow workspace.run"
+        );
         assert_eq!(second["id"], 9);
-        assert!(elapsed >= Duration::from_millis(800), "slow command still ran");
-        let slow_detail: Value = serde_json::from_str(second["result"]["receipt"]["detail"].as_str().unwrap()).unwrap();
+        assert!(
+            elapsed >= Duration::from_millis(800),
+            "slow command still ran"
+        );
+        let slow_detail: Value =
+            serde_json::from_str(second["result"]["receipt"]["detail"].as_str().unwrap()).unwrap();
         assert_eq!(slow_detail["stdout"], "", "OPENAI_API_KEY must not leak");
     }
 

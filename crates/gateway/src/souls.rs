@@ -9,7 +9,7 @@
 //! other registered souls stay queued with routable=false until then (never
 //! reported as delivered).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -462,7 +462,7 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
                     ("daily_limit", Value::Null) => true,
                     ("daily_limit", Value::Number(n)) => n.as_f64().is_some_and(|f| f >= 0.0),
                     ("look", Value::Object(m)) => m.iter().all(|(lk, lv)| {
-                        matches!(lk.as_str(), "icon" | "color")
+                        matches!(lk.as_str(), "icon" | "color" | "photo")
                             && lv.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 64)
                     }),
                     ("language", Value::String(s)) => s == "en" || s == "id",
@@ -629,6 +629,9 @@ impl SoulRecord {
             "display_name": self.display_name,
             "bio": self.bio(),
             "avatar_url": self.avatar_url(),
+            "peers": self.peers_enabled(),
+            "look": self.look(),
+            "daily_limit": self.daily_limit_usd(),
             "is_default": self.is_default,
             "state": self.state,
             "routable": self.state == "active",
@@ -731,6 +734,20 @@ pub struct GrantRecord {
     pub creates_used: u64,
 }
 
+/// Whether two questions use (nearly) the same words, whatever their order.
+fn same_words(a: &str, b: &str) -> bool {
+    let words = |s: &str| -> BTreeSet<String> {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let (a, b) = (words(a), words(b));
+    let shared = a.intersection(&b).count();
+    shared > 0 && shared * 5 >= a.union(&b).count() * 4
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DelegationTask {
     pub task_id: String,
@@ -744,6 +761,9 @@ pub struct DelegationTask {
     pub visited_souls: Vec<String>,
     pub state: String,
     pub message_text: Option<String>,
+    /// The conversation the task runs in; the terminal when it has none.
+    #[serde(default)]
+    pub place: Option<String>,
     pub report: Option<monoharness_protocol::TaskReport>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
@@ -795,9 +815,9 @@ impl DelegationTask {
             obj.insert("title".to_owned(), json!(title));
             obj.insert(
                 "place".to_owned(),
-                json!(
+                json!(self.place.clone().unwrap_or_else(|| {
                     crate::channels::pair_place(&self.sender_soul_id, &self.receiver_soul_id)
-                ),
+                })),
             );
             if let Some(report) = &self.report {
                 obj.insert(
@@ -1980,6 +2000,17 @@ impl SoulRegistry {
         self.souls.get(soul_id).cloned()
     }
 
+    /// The name people see for an assistant.
+    #[must_use]
+    pub fn name_of(&self, soul_id: &str) -> String {
+        let named = self.souls.get(soul_id).map(|r| r.display_name.trim());
+        match named.filter(|n| !n.is_empty()) {
+            Some(name) => name.to_owned(),
+            None if soul_id == DEFAULT_SOUL_ID => crate::config::DEFAULT_SOUL_NAME.to_owned(),
+            None => soul_id.to_owned(),
+        }
+    }
+
     /// Environment secret names a soul's plugin instances may receive.
     /// Names only — values live in the secrets file, never in registry config.
     /// Absent config means no secrets (fail-closed) for per-soul instances.
@@ -2199,6 +2230,7 @@ impl SoulRegistry {
             visited_souls: visited,
             state: "queued".to_owned(),
             message_text: message.clone(),
+            place: param_str(p, "place"),
             report: None,
             error_code: None,
             error_message: None,
@@ -2324,6 +2356,25 @@ impl SoulRegistry {
         }
         let current = self.visible_task(&task_id, principal)?;
         Ok(current.view(false))
+    }
+
+    /// The newest finished task of `soul_id` whose first line asks for the same as `need`.
+    #[must_use]
+    pub fn finished_task_for(&self, soul_id: &str, need: &str) -> Option<DelegationTask> {
+        self.tasks
+            .values()
+            .filter(|t| t.receiver_soul_id == soul_id && t.state == "completed")
+            .filter(|t| {
+                t.report
+                    .as_ref()
+                    .is_some_and(|r| !r.result.trim().is_empty())
+            })
+            .filter(|t| {
+                let asked = t.message_text.as_deref().and_then(|m| m.lines().next());
+                asked.is_some_and(|asked| same_words(asked, need))
+            })
+            .max_by_key(|t| t.updated_at_ms)
+            .cloned()
     }
 
     /// Lists routable tasks still in `queued` state (submitted offline while no

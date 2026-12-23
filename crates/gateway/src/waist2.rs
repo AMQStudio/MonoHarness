@@ -535,6 +535,7 @@ pub(crate) struct ActionProvenance {
     pub origin_actor: monoharness_protocol::ActorId,
     pub soul_id: String,
     pub place: String,
+    pub turn_id: Option<String>,
     pub from_person_turn: bool,
 }
 
@@ -2044,16 +2045,9 @@ impl BodyRouter {
                 persist_background_origins(&state);
             }
         }
-        let cap_limit_ms = conn
-            .capabilities()
-            .iter()
-            .find(|c| c.id == action.capability_id)
-            .map(|c| c.typical_latency_ms);
-        // Spec D2: T_act = min(action_timeout_ms, body_limit) when body specifies a bound,
-        // otherwise action_timeout_ms. Wait: typical_latency_ms is an estimate, not a hard timeout,
-        // so keep action_timeout_ms as the hard cap unless explicitly overridden.
-        let _ = cap_limit_ms;
-        let timeout_ms = self.action_timeout_ms.max(1);
+        let timeout_ms = crate::concierge::time_limit_ms(action.capability_id.as_str())
+            .unwrap_or(self.action_timeout_ms)
+            .max(1);
 
         let cue_guard = spawn_wait_cue_monitor(
             Arc::clone(&self.clock),

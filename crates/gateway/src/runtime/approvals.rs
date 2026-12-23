@@ -185,20 +185,7 @@ pub(super) fn handle_resolve_approval(
     soul.doors
         .sync_runtime_state(soul.core.state().last_seq, now, used, &soul_caps);
     soul.doors.sync_state_epoch(soul.core.state().epoch);
-    let automated_actors = soul
-        .core
-        .state()
-        .actor_facts
-        .iter()
-        .filter_map(|(actor, facts)| facts.automated_peer.then_some(actor.clone()))
-        .collect();
-    soul.doors.sync_peer_loop_state(
-        automated_actors,
-        soul.core
-            .state()
-            .consecutive_automated_turns_by_place
-            .clone(),
-    );
+    super::sync_peer_loop_state(soul.core.state(), &mut *soul.doors);
     soul.core
         .set_model_context_window(ctx.model_exec.live_model().context_window_for_soul(
             soul.core.state().soul_actor_id.as_str(),

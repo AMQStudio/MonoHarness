@@ -41,11 +41,12 @@ mod harness_change;
 mod interaction_request;
 mod people_manage;
 pub(crate) use people_manage::persons_patch_json;
+mod peer_contact;
+pub use self::peer_contact::PEER_NOTE_PREFIX;
 mod plugin_catalog;
 mod plugin_config;
 mod plugin_manage;
 mod rbac_manage;
-mod peer_contact;
 mod schedule_manage;
 mod soul_manage;
 mod subscription_info;
@@ -110,6 +111,20 @@ pub const CAP_HARNESS_CHANGE: &str = "harness.change";
 
 /// Inspect live changeable values and plain descriptions across the action registry.
 pub const CAP_HARNESS_STATE: &str = "harness.state";
+
+/// Whether the harness must say who called a capability and from which conversation.
+pub(crate) fn needs_provenance(capability_id: &str) -> bool {
+    matches!(
+        capability_id,
+        CAP_HARNESS_CHANGE | CAP_ASSISTANT_ASK | CAP_ASSISTANT_HAND_OVER
+    )
+}
+
+/// How long a capability may take when the general limit for actions is too short for it.
+pub(crate) fn time_limit_ms(capability_id: &str) -> Option<u64> {
+    // Another assistant needs a whole turn for its answer.
+    (capability_id == CAP_ASSISTANT_ASK).then_some(600_000)
+}
 
 /// Built-in in-process Waist-2 capability body for Gateway configuration and diagnostics.
 pub struct ConciergeBody;
@@ -241,13 +256,13 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_ASSISTANT_ASK,
-            "Ask another assistant a scoped question in a pair or channel. Reuses still-valid prior answers before waking the other assistant. JSON payload: {\"to\": \"<soul_id>\", \"need\": \"...\", \"known\": \"...\", \"decision\": \"...\", \"place\"?: \"...\", \"from\"?: \"<soul_id>\"}.",
+            "Ask another assistant one question and get its answer. A question it answered before is not asked again unless fresh is true; look at source_date. JSON payload: {\"to\": \"<name or soul_id>\", \"need\": \"the question in one line\", \"known\"?: \"what you know already\", \"decision\"?: \"what the answer decides\", \"fresh\"?: true}.",
             false,
             120,
         ),
         make_descriptor(
             CAP_ASSISTANT_HAND_OVER,
-            "Hand over a scoped task and explicit material to another assistant over the delegation queue. JSON payload: {\"to\": \"<soul_id>\", \"task\": \"...\", \"material\": \"...\", \"place\"?: \"...\", \"from\"?: \"<soul_id>\"}.",
+            "Give a task to another assistant, which works on it alone. It knows only what you write here. JSON payload: {\"to\": \"<name or soul_id>\", \"task\": \"title in the first line, then what to do\", \"material\"?: \"everything it needs\"}.",
             false,
             120,
         ),
@@ -290,7 +305,8 @@ pub(crate) fn spawn_concierge_body(
 ) {
     let (gw_stream, body_stream) = tokio::io::duplex(64 * 1024);
     let (gw_read, gw_write) = tokio::io::split(gw_stream);
-    let (body_read, mut body_write) = tokio::io::split(body_stream);
+    let (body_read, body_write) = tokio::io::split(body_stream);
+    let body_write = std::sync::Arc::new(tokio::sync::Mutex::new(body_write));
 
     let router = owner.handle().router().clone();
     let sched_owner = owner.clone_without_guard();
@@ -338,6 +354,18 @@ pub(crate) fn spawn_concierge_body(
             };
             let params = req.get("params").cloned().unwrap_or(Value::Null);
 
+            if method == "action/execute" {
+                // Runs beside the others: an assistant that waits for another one holds up nobody.
+                let (owner, out) = (
+                    body_owner.clone_without_guard(),
+                    std::sync::Arc::clone(&body_write),
+                );
+                tokio::spawn(async move {
+                    let answer = execute_request(&owner, params).await;
+                    let _ = answer_request(&out, rpc_id, answer).await;
+                });
+                continue;
+            }
             let (response_payload, should_stop) = match method {
                 "body/discover" => {
                     let mut val = serde_json::to_value(BodyDiscoverResult {
@@ -354,43 +382,6 @@ pub(crate) fn spawn_concierge_body(
                         );
                     }
                     (Ok(val), false)
-                }
-                "action/execute" => {
-                    let res = match serde_json::from_value::<ActionExecuteParams>(params) {
-                        Ok(exec_params) => {
-                            let prov = body_owner
-                                .handle()
-                                .router()
-                                .take_action_provenance(&exec_params.action_id);
-                            let (outcome, reason_code, detail_json) =
-                                execute_concierge_action_with_provenance(
-                                    &body_owner,
-                                    exec_params.capability_id.as_str(),
-                                    exec_params.payload.as_bytes(),
-                                    prov.as_ref(),
-                                )
-                                .await;
-                            let receipt = Receipt {
-                                action_id: exec_params.action_id,
-                                capability_id: exec_params.capability_id,
-                                outcome,
-                                reason_code,
-                                detail: Some(detail_json.to_string()),
-                                termination_reason: Some(TerminationReason::Normal),
-                                progress: None,
-                                delivered_units: None,
-                                h_act: exec_params.h_act,
-                                timestamp_ms: body_owner.handle().clock().now(),
-                            };
-                            Ok(serde_json::to_value(ActionExecuteResult {
-                                accepted: true,
-                                receipt: Some(receipt),
-                            })
-                            .expect("ActionExecuteResult serializes"))
-                        }
-                        Err(err) => Err((-32602, format!("invalid action/execute params: {err}"))),
-                    };
-                    (res, false)
                 }
                 "action/cancel" => (
                     Ok(serde_json::to_value(ActionCancelResult {
@@ -422,23 +413,11 @@ pub(crate) fn spawn_concierge_body(
                 _ => (Err((-32601, format!("method not found: {method}"))), false),
             };
 
-            if let Some(id) = rpc_id {
-                let frame = match response_payload {
-                    Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    Err((code, message)) => json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "error": { "code": code, "message": message }
-                    }),
-                };
-                if let Ok(mut encoded) = serde_json::to_string(&frame) {
-                    encoded.push('\n');
-                    if body_write.write_all(encoded.as_bytes()).await.is_err()
-                        || body_write.flush().await.is_err()
-                    {
-                        break;
-                    }
-                }
+            if answer_request(&body_write, rpc_id, response_payload)
+                .await
+                .is_err()
+            {
+                break;
             }
 
             if should_stop {
@@ -462,6 +441,64 @@ pub(crate) fn spawn_concierge_body(
         Some("System Concierge".to_owned()),
     );
     let _ = ready_tx.send(true);
+}
+
+type RpcAnswer = Result<Value, (i32, String)>;
+
+/// Writes the answer to one request; a request without an id gets none.
+async fn answer_request(
+    out: &tokio::sync::Mutex<tokio::io::WriteHalf<tokio::io::DuplexStream>>,
+    id: Option<Value>,
+    answer: RpcAnswer,
+) -> std::io::Result<()> {
+    let Some(id) = id else { return Ok(()) };
+    let mut frame = match answer {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err((code, message)) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": code, "message": message }
+        }),
+    }
+    .to_string();
+    frame.push('\n');
+    let mut out = out.lock().await;
+    out.write_all(frame.as_bytes()).await?;
+    out.flush().await
+}
+
+/// Runs one `action/execute` request.
+async fn execute_request(owner: &GatewayOwner, params: Value) -> RpcAnswer {
+    let call = serde_json::from_value::<ActionExecuteParams>(params)
+        .map_err(|err| (-32602, format!("invalid action/execute params: {err}")))?;
+    let prov = owner
+        .handle()
+        .router()
+        .take_action_provenance(&call.action_id);
+    let (outcome, reason_code, detail) = execute_concierge_action_with_provenance(
+        owner,
+        call.capability_id.as_str(),
+        call.payload.as_bytes(),
+        prov.as_ref(),
+    )
+    .await;
+    let receipt = Receipt {
+        action_id: call.action_id,
+        capability_id: call.capability_id,
+        outcome,
+        reason_code,
+        detail: Some(detail.to_string()),
+        termination_reason: Some(TerminationReason::Normal),
+        progress: None,
+        delivered_units: None,
+        h_act: call.h_act,
+        timestamp_ms: owner.handle().clock().now(),
+    };
+    Ok(serde_json::to_value(ActionExecuteResult {
+        accepted: true,
+        receipt: Some(receipt),
+    })
+    .expect("ActionExecuteResult serializes"))
 }
 
 /// Executes one built-in concierge capability against `owner`, returning `(ReceiptOutcome,
@@ -496,25 +533,13 @@ async fn execute_concierge_action_with_provenance(
         CAP_SCHEDULE_MANAGE => handle_schedule_manage(owner, payload).await,
         CAP_SUBSCRIPTION_INFO => handle_subscription_info(owner).await,
         CAP_SKILL_READ => handle_skill_read(owner, payload).await,
-        CAP_ASSISTANT_ASK => {
-            let v: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
-            let sender = v
-                .get("from")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
-            let place = v.get("place").and_then(Value::as_str).unwrap_or("");
-            handle_assistant_ask(owner, &v, sender, place).await
-        }
-        CAP_ASSISTANT_HAND_OVER => {
-            let v: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
-            let sender = v
-                .get("from")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
-            let place = v.get("place").and_then(Value::as_str).unwrap_or("");
-            handle_assistant_hand_over(owner, &v, sender, place).await
+        CAP_ASSISTANT_ASK | CAP_ASSISTANT_HAND_OVER => {
+            let payload: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
+            if capability_id == CAP_ASSISTANT_ASK {
+                handle_assistant_ask(owner, &payload, prov).await
+            } else {
+                handle_assistant_hand_over(owner, &payload, prov).await
+            }
         }
         other => refuse(
             "UNKNOWN_CAPABILITY",

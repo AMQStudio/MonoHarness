@@ -756,14 +756,15 @@ impl CoreState {
         }
     }
 
-    /// Returns `true` when `actor` is an `automated_peer` and the place has already seen
+    /// Returns `true` when `actor` is an `automated_peer` of somebody else (assistants of the same
+    /// owner have a trusted origin, and the host limits what they say to each other) and the place has already seen
     /// `consecutive_automated_turns >= 2`, suppressing unconditional `turn_allocated` bypass.
     #[must_use]
     pub fn is_peer_turn_allocation_suppressed(&self, actor: &ActorId, place: &PlaceId) -> bool {
         let is_peer = self
             .actor_facts
             .get(actor)
-            .is_some_and(|entry| entry.automated_peer);
+            .is_some_and(|entry| entry.automated_peer && !entry.trusted_origin);
         if !is_peer {
             return false;
         }
@@ -1007,7 +1008,9 @@ impl CoreState {
         ) {
             if let Some(data) =
                 crate::mini_json::parse(&String::from_utf8_lossy(record.payload.as_bytes()))
-                && let Some(arr) = data.get("event_ids").and_then(crate::mini_json::Value::as_array)
+                && let Some(arr) = data
+                    .get("event_ids")
+                    .and_then(crate::mini_json::Value::as_array)
             {
                 for item in arr {
                     if let Some(id) = item.as_u64() {

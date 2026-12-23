@@ -402,10 +402,8 @@ impl LiveRoutes {
 
     fn resolved_route(&self, purpose: ModelPurpose) -> Route {
         let mut r = self.route(purpose).clone();
-        if matches!(
-            purpose,
-            ModelPurpose::Consolidate | ModelPurpose::Classify
-        ) && !self.purposes.contains_key(&purpose)
+        if matches!(purpose, ModelPurpose::Consolidate | ModelPurpose::Classify)
+            && !self.purposes.contains_key(&purpose)
         {
             r.model = select_cheapest_model(&r.model, &self.prices);
         }
@@ -564,10 +562,7 @@ impl LiveModel {
     ) -> Option<f64> {
         let snap = self.snapshot();
         let clean = parse_route_model_name(alias).0;
-        let price = snap
-            .prices
-            .get(clean)
-            .or_else(|| snap.prices.get(alias))?;
+        let price = snap.prices.get(clean).or_else(|| snap.prices.get(alias))?;
         Some(
             input_tokens as f64 / 1e6 * price.input_per_mtok
                 + output_tokens as f64 / 1e6 * price.output_per_mtok,

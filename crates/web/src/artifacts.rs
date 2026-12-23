@@ -266,7 +266,9 @@ impl SessionsMeta {
     pub fn add_session(&mut self, soul_id: &str, place: &str, title: Option<&str>) -> Value {
         self.hidden.retain(|h| h != place);
         let ts = now_ms();
-        let clean_title = title.map(str::trim).filter(|t| !t.is_empty() && *t != place);
+        let clean_title = title
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && *t != place);
         let manual = clean_title.is_some();
         if let Some(t) = clean_title {
             self.titles.insert(place.to_owned(), t.to_owned());

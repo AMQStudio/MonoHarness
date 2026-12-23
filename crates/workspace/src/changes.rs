@@ -493,7 +493,8 @@ impl ChangesStore {
             &mut files_read,
             &mut entries,
         )?;
-        self.last_snapshot_reads.store(files_read, Ordering::Relaxed);
+        self.last_snapshot_reads
+            .store(files_read, Ordering::Relaxed);
 
         self.cached
             .lock()
@@ -776,9 +777,13 @@ impl ChangesStore {
             let _guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut index = self.load_index();
             self.recover_journal_locked(&mut index);
-            let set = index.sets.iter().find(|s| s.task_id == task_id).ok_or_else(|| {
-                ChangeError::NotFound(format!("no recorded changes for task '{task_id}'"))
-            })?;
+            let set = index
+                .sets
+                .iter()
+                .find(|s| s.task_id == task_id)
+                .ok_or_else(|| {
+                    ChangeError::NotFound(format!("no recorded changes for task '{task_id}'"))
+                })?;
             set.files.iter().map(|f| PathBuf::from(&f.root)).collect()
         };
         let mut _folder_guards = Vec::with_capacity(roots.len());
@@ -909,11 +914,8 @@ impl ChangesStore {
                 } else if f.kind == ChangeKind::Moved
                     && let Some(ref fp) = from_abs
                 {
-                    let (src_cur, dst_must_be_absent) = if is_restore {
-                        (&dest, fp)
-                    } else {
-                        (fp, &dest)
-                    };
+                    let (src_cur, dst_must_be_absent) =
+                        if is_restore { (&dest, fp) } else { (fp, &dest) };
                     if !matches_snapshot_or_meta(src_cur, expected_snap.as_ref())
                         || dst_must_be_absent.exists()
                     {
@@ -988,16 +990,16 @@ impl ChangesStore {
                         (&op.dest, fp)
                     };
                     match &op.bytes {
-                        Some(bytes) => write_atomic_raw(write_to, bytes, op.mode, true).and_then(
-                            |()| {
+                        Some(bytes) => {
+                            write_atomic_raw(write_to, bytes, op.mode, true).and_then(|()| {
                                 if remove_from.exists() {
                                     fs::remove_file(remove_from)
                                         .map_err(|e| ChangeError::Io(e.to_string()))
                                 } else {
                                     Ok(())
                                 }
-                            },
-                        ),
+                            })
+                        }
                         None => Ok(()),
                     }
                 } else {
@@ -1015,10 +1017,8 @@ impl ChangesStore {
                 };
 
                 if let Err(err) = apply_res {
-                    let remaining: Vec<String> = ops[idx..]
-                        .iter()
-                        .map(|o| o.file.path.clone())
-                        .collect();
+                    let remaining: Vec<String> =
+                        ops[idx..].iter().map(|o| o.file.path.clone()).collect();
                     let msg = format!(
                         "{direction} failed at '{}': {}",
                         op.file.path,
@@ -1045,10 +1045,8 @@ impl ChangesStore {
             }
 
             completed.push(op.file.path.clone());
-            let remaining: Vec<String> = ops[idx + 1..]
-                .iter()
-                .map(|o| o.file.path.clone())
-                .collect();
+            let remaining: Vec<String> =
+                ops[idx + 1..].iter().map(|o| o.file.path.clone()).collect();
             let _ = self.write_journal(&PendingJournal {
                 task_id: task_id.to_owned(),
                 direction: direction.to_owned(),
@@ -1137,9 +1135,8 @@ impl ChangesStore {
                     }
                     snap.stored = false;
                 }
-                let oversized_created = f.kind == ChangeKind::Created
-                    && f.before.is_none()
-                    && f.after.is_some();
+                let oversized_created =
+                    f.kind == ChangeKind::Created && f.before.is_none() && f.after.is_some();
                 if !oversized_created {
                     f.restorable = false;
                     f.reason = Some("evicted by history size limit".to_owned());
@@ -1274,10 +1271,13 @@ pub fn acquire_folder_write_lock(
     lock_root: &Path,
     folder: &Path,
 ) -> Result<FolderWriteGuard, String> {
-    let canonical = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+    let canonical = folder
+        .canonicalize()
+        .unwrap_or_else(|_| folder.to_path_buf());
     let key = sha256_hex(canonical.to_string_lossy().as_bytes());
     let dir = lock_root.join(".folder-locks");
-    ensure_dir_0700(&dir).map_err(|e| format!("failed to create folder lock dir: {:?}", e.to_json()))?;
+    ensure_dir_0700(&dir)
+        .map_err(|e| format!("failed to create folder lock dir: {:?}", e.to_json()))?;
     let lock_path = dir.join(format!("{key}.lock"));
     let file = OpenOptions::new()
         .create(true)
@@ -1327,7 +1327,9 @@ pub fn safe_join_no_symlink(root: &Path, rel: &str) -> Result<PathBuf, ChangeErr
                 if let Ok(meta) = fs::symlink_metadata(&cur)
                     && meta.file_type().is_symlink()
                 {
-                    return Err(ChangeError::PathRejected(format!("symlink refused: '{rel}'")));
+                    return Err(ChangeError::PathRejected(format!(
+                        "symlink refused: '{rel}'"
+                    )));
                 }
             }
             Component::CurDir => {}
@@ -1404,10 +1406,7 @@ fn write_atomic_raw(
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| ChangeError::Io(e.to_string()))?;
     }
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("tmp");
+    let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = target.with_file_name(format!(
         ".{file_name}.mono-tmp.{}.{seq}",
@@ -1693,9 +1692,7 @@ fn is_ignored_nested(
     if top == ".git" || top == ".artifacts" {
         return true;
     }
-    if use_default_ignores
-        && rel.split('/').any(|seg| DEFAULT_IGNORE_DIRS.contains(&seg))
-    {
+    if use_default_ignores && rel.split('/').any(|seg| DEFAULT_IGNORE_DIRS.contains(&seg)) {
         return true;
     }
     let mut ignored = false;
@@ -1737,7 +1734,11 @@ fn compile_ignore_line(raw: &str) -> Option<IgnoreRule> {
     if pat.is_empty() {
         return None;
     }
-    let mut rx = String::from(if anchored || pat.contains('/') { "^" } else { "(?:^|/)" });
+    let mut rx = String::from(if anchored || pat.contains('/') {
+        "^"
+    } else {
+        "(?:^|/)"
+    });
     let bytes = pat.as_bytes();
     let mut i = 0;
     while i < bytes.len() {

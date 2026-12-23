@@ -62,6 +62,9 @@ pub trait DoorController: Doors + Send {
     /// Synchronizes Core's `state_epoch` (`HardForget` counter) into the door controller.
     fn sync_state_epoch(&mut self, _state_epoch: u64) {}
 
+    /// Lets in the assistants of the same owner, whose messages the gateway itself delivers.
+    fn admit_assistants(&mut self, _assistants: std::collections::BTreeSet<ActorId>) {}
+
     /// Synchronizes automated peer loop state from Core into the door controller.
     fn sync_peer_loop_state(
         &mut self,
@@ -496,6 +499,10 @@ impl DoorController for ValveDoorController {
 
     fn sync_state_epoch(&mut self, state_epoch: u64) {
         self.valve.snapshot_mut().state_epoch = state_epoch;
+    }
+
+    fn admit_assistants(&mut self, assistants: std::collections::BTreeSet<ActorId>) {
+        self.valve.snapshot_mut().known_actors.extend(assistants);
     }
 
     fn sync_peer_loop_state(

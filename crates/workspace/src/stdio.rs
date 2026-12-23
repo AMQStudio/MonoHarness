@@ -86,7 +86,10 @@ impl StdioBlobBridge {
             .recv()
             .map_err(|_| format!("Gateway closed before replying to {label}"))?;
         if let Some(err) = resp.error {
-            return Err(format!("Gateway {label} error [{}]: {}", err.code, err.message));
+            return Err(format!(
+                "Gateway {label} error [{}]: {}",
+                err.code, err.message
+            ));
         }
         resp.result
             .ok_or_else(|| format!("Gateway {label} response missing result"))
@@ -270,9 +273,7 @@ pub fn run_stdio(args: &[String]) {
                 .unwrap_or(crate::DEFAULT_BODY_ID),
         ))
         .with_place(PlaceId::new(
-            place_override
-                .as_deref()
-                .unwrap_or(crate::DEFAULT_PLACE_ID),
+            place_override.as_deref().unwrap_or(crate::DEFAULT_PLACE_ID),
         ));
 
     let stdout = Arc::new(Mutex::new(io::stdout()));
@@ -323,11 +324,9 @@ pub fn run_stdio(args: &[String]) {
                             Waist2Method::ActionExecute | Waist2Method::ApprovalResolve
                         ) =>
                     {
-                        if let Some(cached) = runtime
-                            .lock()
-                            .ok()
-                            .and_then(|mut rt| rt.check_idempotency(req.method, &req.params, req.id.clone()))
-                        {
+                        if let Some(cached) = runtime.lock().ok().and_then(|mut rt| {
+                            rt.check_idempotency(req.method, &req.params, req.id.clone())
+                        }) {
                             write_reply(&stdout, &cached);
                             continue;
                         }
@@ -364,9 +363,7 @@ pub fn run_stdio(args: &[String]) {
                             );
                         }));
                     }
-                    Ok(InboundFrame::Request(req))
-                        if req.method == Waist2Method::ActionCancel =>
-                    {
+                    Ok(InboundFrame::Request(req)) if req.method == Waist2Method::ActionCancel => {
                         if let Some(id) = req.params.get("action_id").and_then(Value::as_str) {
                             cancel_running_action(id);
                         }
@@ -381,12 +378,13 @@ pub fn run_stdio(args: &[String]) {
                     }
                     _ => {
                         let mut control_body = body.clone();
-                        let reply = try_handle_extension_rpc(trimmed, &control_body).or_else(|| {
-                            runtime
-                                .lock()
-                                .ok()
-                                .and_then(|mut rt| rt.dispatch_line(trimmed, &mut control_body))
-                        });
+                        let reply =
+                            try_handle_extension_rpc(trimmed, &control_body).or_else(|| {
+                                runtime
+                                    .lock()
+                                    .ok()
+                                    .and_then(|mut rt| rt.dispatch_line(trimmed, &mut control_body))
+                            });
                         if let Some(reply) = reply {
                             write_reply(&stdout, &reply);
                         }
@@ -422,43 +420,48 @@ fn dispatch_worker_request(
     };
 
     let (resp, held_update) = match method {
-        Waist2Method::ActionExecute => match serde_json::from_value::<ActionExecuteParams>(params.clone()) {
-            Ok(parsed) => {
-                let action_id = parsed.action_id.as_str().to_owned();
-                match run_guarded(|| body.execute(parsed)) {
-                    Ok(res) => {
-                        let is_held = res
-                            .receipt
-                            .as_ref()
-                            .is_some_and(|r| r.outcome == ReceiptOutcome::Held);
-                        match serde_json::to_value(res) {
-                            Ok(val) => (Waist2Response::ok(id.clone(), val), Some((action_id, is_held))),
-                            Err(e) => (
-                                Waist2Response::err(
-                                    id.clone(),
-                                    Waist2Error::invalid_receipt_transition(format!(
-                                        "encode error: {e}"
-                                    )),
+        Waist2Method::ActionExecute => {
+            match serde_json::from_value::<ActionExecuteParams>(params.clone()) {
+                Ok(parsed) => {
+                    let action_id = parsed.action_id.as_str().to_owned();
+                    match run_guarded(|| body.execute(parsed)) {
+                        Ok(res) => {
+                            let is_held = res
+                                .receipt
+                                .as_ref()
+                                .is_some_and(|r| r.outcome == ReceiptOutcome::Held);
+                            match serde_json::to_value(res) {
+                                Ok(val) => (
+                                    Waist2Response::ok(id.clone(), val),
+                                    Some((action_id, is_held)),
                                 ),
-                                None,
-                            ),
+                                Err(e) => (
+                                    Waist2Response::err(
+                                        id.clone(),
+                                        Waist2Error::invalid_receipt_transition(format!(
+                                            "encode error: {e}"
+                                        )),
+                                    ),
+                                    None,
+                                ),
+                            }
                         }
+                        Err(err) => (Waist2Response::err(id.clone(), err), None),
                     }
-                    Err(err) => (Waist2Response::err(id.clone(), err), None),
                 }
-            }
-            Err(err) => (
-                Waist2Response::err(
-                    id.clone(),
-                    Waist2Error {
-                        code: -32602,
-                        message: format!("invalid params: {err}"),
-                        data: None,
-                    },
+                Err(err) => (
+                    Waist2Response::err(
+                        id.clone(),
+                        Waist2Error {
+                            code: -32602,
+                            message: format!("invalid params: {err}"),
+                            data: None,
+                        },
+                    ),
+                    None,
                 ),
-                None,
-            ),
-        },
+            }
+        }
         Waist2Method::ApprovalResolve => {
             match serde_json::from_value::<ApprovalResolveParams>(params.clone()) {
                 Ok(parsed) => {
@@ -549,7 +552,9 @@ fn try_handle_extension_rpc(line: &str, body: &WorkspacePdfBody) -> Option<Strin
                 },
                 Err(e) => Waist2Response::err(
                     Some(id),
-                    Waist2Error::invalid_receipt_transition(format!("invalid blob/get params: {e}")),
+                    Waist2Error::invalid_receipt_transition(format!(
+                        "invalid blob/get params: {e}"
+                    )),
                 ),
             };
             serde_json::to_string(&resp).ok()
@@ -565,10 +570,9 @@ fn try_handle_extension_rpc(line: &str, body: &WorkspacePdfBody) -> Option<Strin
             let id = id?;
             let resp: Waist2Response<Value> = match result {
                 Ok(val) => Waist2Response::ok(Some(id), val),
-                Err(msg) => Waist2Response::err(
-                    Some(id),
-                    Waist2Error::invalid_receipt_transition(msg),
-                ),
+                Err(msg) => {
+                    Waist2Response::err(Some(id), Waist2Error::invalid_receipt_transition(msg))
+                }
             };
             serde_json::to_string(&resp).ok()
         }

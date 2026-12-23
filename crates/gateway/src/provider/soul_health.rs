@@ -32,6 +32,8 @@ struct PersistedSoulUsage {
 struct Inner {
     trouble: BTreeMap<String, SoulTrouble>,
     usage: PersistedSoulUsage,
+    /// Dollars per assistant since the start; only grows, so that a difference is a cost.
+    since_start: BTreeMap<String, f64>,
     path: Option<PathBuf>,
 }
 
@@ -94,7 +96,12 @@ impl SoulHealthTracker {
         let mut inner = self.inner.lock_unpoisoned("soul health lock");
         inner.trouble.remove(soul_id);
         if let Some(cost) = cost_usd.filter(|c| c.is_finite() && *c > 0.0) {
-            let d = inner.usage.daily.entry(soul_id.to_owned()).or_insert((day, 0.0));
+            *inner.since_start.entry(soul_id.to_owned()).or_insert(0.0) += cost;
+            let d = inner
+                .usage
+                .daily
+                .entry(soul_id.to_owned())
+                .or_insert((day, 0.0));
             if d.0 == day {
                 d.1 += cost;
             } else {
@@ -131,6 +138,13 @@ impl SoulHealthTracker {
                 provider: provider.to_owned(),
             },
         );
+    }
+
+    /// What `soul_id` cost since the gateway started, in dollars.
+    #[must_use]
+    pub fn since_start(&self, soul_id: &str) -> f64 {
+        let inner = self.inner.lock_unpoisoned("soul health lock");
+        inner.since_start.get(soul_id).copied().unwrap_or(0.0)
     }
 
     /// Returns `(trouble, today_usd, month_usd)` for `soul_id` at `now_ms`.

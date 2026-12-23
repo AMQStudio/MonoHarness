@@ -54,10 +54,7 @@ fn is_owner_trusted(owner: &GatewayOwner, prov: Option<&ActionProvenance>) -> Re
     Ok(())
 }
 
-pub(super) fn handle_harness_state(
-    owner: &GatewayOwner,
-    payload: &[u8],
-) -> ConciergeOutcome {
+pub(super) fn handle_harness_state(owner: &GatewayOwner, payload: &[u8]) -> ConciergeOutcome {
     let args = match parse_concierge_args(payload) {
         Ok(m) => m,
         Err(r) => return r,
@@ -75,7 +72,10 @@ pub(super) fn handle_harness_state(
         {
             continue;
         }
-        let current = if entry.area == "config" || entry.id.starts_with("appearance.") || entry.id == "notifications.update" {
+        let current = if entry.area == "config"
+            || entry.id.starts_with("appearance.")
+            || entry.id == "notifications.update"
+        {
             read_action_value(owner, &entry.id, &json!({})).unwrap_or(Value::Null)
         } else {
             Value::Null
@@ -193,7 +193,8 @@ pub(super) async fn handle_harness_change(
     }
 
     let now_ms = owner.handle().clock().now().as_millis();
-    let hash = monoharness_core::blake3::hash(format!("{now_ms}-{why}-{}", pending.len()).as_bytes());
+    let hash =
+        monoharness_core::blake3::hash(format!("{now_ms}-{why}-{}", pending.len()).as_bytes());
     let proposal_id = format!(
         "prop-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
         hash[0], hash[1], hash[2], hash[3], hash[4], hash[5]
@@ -235,6 +236,8 @@ pub(super) async fn handle_harness_change(
         pending_changes: pending,
         undo_records,
         error,
+        turn_id: prov.and_then(|p| p.turn_id.clone()),
+        at_ms: owner.handle().clock().now().as_millis(),
     };
     let stored = match owner
         .handle()

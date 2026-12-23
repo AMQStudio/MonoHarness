@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod attachments;
+pub mod channel_routing;
 pub mod disclosure;
 pub mod embed;
 pub mod model;
@@ -17,6 +18,15 @@ mod turn_note;
 pub use attachments::{
     AttachmentAccessContext, AttachmentBlobStore, AttachmentError, InMemoryAttachmentStore,
     ResolvedAttachment, default_mime_for_modality, resolve_authorized_attachment,
+};
+pub use channel_routing::{
+    AboutTask, ChannelExchangeState, ChannelLevel, DirectorOutput, ExchangeAction,
+    ExchangeProgressVerdict, ExplicitTo, MessageMetaMap, ReplyRef, RouteInfo, RouteWhy,
+    RoutingMember, SpeakCheckOutput, SpeakKind, build_director_request,
+    build_exchange_progress_request, build_speak_check_request, ends_with_question,
+    exchange_cost_cap_usd, match_called_members, members_called_by_assistant,
+    parse_director_output, parse_exchange_progress, parse_speak_check_output, route_deterministic,
+    should_speak_at_level,
 };
 pub use disclosure::{
     MAX_DIRECT_TOOLS, SEARCHABLE_INDEX_LEN, TOOL_CALL, TOOL_DESCRIBE, ToolDisclosure,

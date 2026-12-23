@@ -33,14 +33,26 @@ pub const METADATA_JSON: &str = include_str!("../plugin-metadata.json");
 
 /// Embedded static UI assets served by the web shell for this built-in extension.
 pub const BUILTIN_UI_FILES: &[(&str, &str)] = &[
-    ("artifact-card.html", include_str!("../ui/artifact-card.html")),
+    (
+        "artifact-card.html",
+        include_str!("../ui/artifact-card.html"),
+    ),
     ("artifact-card.js", include_str!("../ui/artifact-card.js")),
     ("artifacts.html", include_str!("../ui/artifacts.html")),
     ("artifacts.js", include_str!("../ui/artifacts.js")),
-    ("attach-artifact.html", include_str!("../ui/attach-artifact.html")),
-    ("attach-artifact.js", include_str!("../ui/attach-artifact.js")),
+    (
+        "attach-artifact.html",
+        include_str!("../ui/attach-artifact.html"),
+    ),
+    (
+        "attach-artifact.js",
+        include_str!("../ui/attach-artifact.js"),
+    ),
     ("bridge.js", include_str!("../ui/bridge.js")),
-    ("choose-folder.html", include_str!("../ui/choose-folder.html")),
+    (
+        "choose-folder.html",
+        include_str!("../ui/choose-folder.html"),
+    ),
     ("choose-folder.js", include_str!("../ui/choose-folder.js")),
     ("files.html", include_str!("../ui/files.html")),
     ("files.js", include_str!("../ui/files.js")),
@@ -78,8 +90,6 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use crate::waist2_io::{
     ActionCancelParams, ActionCancelResult, ActionExecuteParams, ActionExecuteResult, ActionId,
     ApprovalResolveParams, ApprovalResolveResult, Audience, BodyDiscoverParams, BodyDiscoverResult,
@@ -88,6 +98,8 @@ use crate::waist2_io::{
     TerminationReason, Time, Waist2Error, Waist2Headers, capability_schema_hash,
     make_refused_receipt, make_terminal_receipt, sort_capabilities,
 };
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -1898,11 +1910,7 @@ impl WorkspaceBody {
         let on_exit: Option<Box<dyn FnOnce() + Send>> = Some(Box::new(move || {
             if let Some(ref snap) = before_snap {
                 let now = clock_for_exit.load(Ordering::Relaxed);
-                let now_ms = if now > 0 {
-                    now
-                } else {
-                    changes::now_unix_ms()
-                };
+                let now_ms = if now > 0 { now } else { changes::now_unix_ms() };
                 let _ = changes_for_exit.record_shell_diff(
                     &task_for_exit,
                     &actor_for_exit,

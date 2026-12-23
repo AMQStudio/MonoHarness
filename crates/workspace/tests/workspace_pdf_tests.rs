@@ -346,8 +346,12 @@ fn pdf_capabilities_disclosed_even_when_pdf_enabled_false() {
     let state = tmp.path().join("state");
     std::fs::create_dir_all(&state).expect("state dir");
     let workspace = WorkspaceBody::default().with_workspace_root(tmp.path().to_path_buf());
-    let mut body = WorkspacePdfBody::from_workspace(workspace, PdfReaderConfig::default(), false, Some(state));
-    assert!(body.pdf().is_some(), "PDF body must exist regardless of pdf_enabled");
+    let mut body =
+        WorkspacePdfBody::from_workspace(workspace, PdfReaderConfig::default(), false, Some(state));
+    assert!(
+        body.pdf().is_some(),
+        "PDF body must exist regardless of pdf_enabled"
+    );
     let res = body
         .discover(BodyDiscoverParams {
             headers: Waist2Headers::new("disc-pdf-always-on"),
@@ -355,7 +359,10 @@ fn pdf_capabilities_disclosed_even_when_pdf_enabled_false() {
         })
         .unwrap();
     let ids: Vec<&str> = res.capabilities.iter().map(|c| c.id.as_str()).collect();
-    assert!(ids.contains(&"pdf.index"), "pdf.index must be disclosed: {ids:?}");
+    assert!(
+        ids.contains(&"pdf.index"),
+        "pdf.index must be disclosed: {ids:?}"
+    );
 }
 
 #[test]

@@ -6,13 +6,13 @@ use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use monoharness_workspace::config::{EnvironmentMode, WorkspaceConfig};
 use monoharness_workspace::waist2_io::PersistentBodyRuntime;
 use monoharness_workspace::waist2_io::{
     ActionCancelParams, ActionExecuteParams, ActionExecuteResult, ActionId, ActorId, Audience,
     BlobGetParams, BodyDiscoverParams, BodyHandler, CapabilityId, OpaquePayload, PlaceId,
     ReceiptOutcome, Waist2ErrorCode, Waist2Headers,
 };
-use monoharness_workspace::config::{EnvironmentMode, WorkspaceConfig};
 use monoharness_workspace::{DEFAULT_PLACE_ID, WorkspaceBody};
 use serde_json::{Value, json};
 use tempfile::TempDir;

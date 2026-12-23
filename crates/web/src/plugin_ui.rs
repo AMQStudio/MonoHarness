@@ -610,8 +610,8 @@ pub async fn ui_invoke_handler(
     } else {
         resolve_plugin_dir(&state, &plugin_id).and_then(|dir| load_plugin_ui_contributions(&dir))
     };
-    let declared = ui_contribs
-        .is_some_and(|c: PluginUiContributions| c.command_ids().contains(&capability));
+    let declared =
+        ui_contribs.is_some_and(|c: PluginUiContributions| c.command_ids().contains(&capability));
     let live_owned = live_capability_for_plugin(&state, &plugin_id, capability, soul_id.as_deref());
     if !declared && !live_owned {
         return err_json(StatusCode::BAD_REQUEST, "unknown_capability");

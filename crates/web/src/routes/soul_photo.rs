@@ -32,7 +32,9 @@ impl AvatarFormat {
 }
 
 /// Validates image format by magic bytes and reads `(width, height)` from headers without decoding.
-pub(crate) fn validate_avatar_bytes(bytes: &[u8]) -> Result<(AvatarFormat, u32, u32), &'static str> {
+pub(crate) fn validate_avatar_bytes(
+    bytes: &[u8],
+) -> Result<(AvatarFormat, u32, u32), &'static str> {
     if bytes.is_empty() {
         return Err("empty_image");
     }
@@ -148,7 +150,10 @@ fn safe_soul_key(id: &str) -> String {
         .collect()
 }
 
-fn find_existing_avatar(dir: &std::path::Path, safe_id: &str) -> Option<(std::path::PathBuf, AvatarFormat)> {
+fn find_existing_avatar(
+    dir: &std::path::Path,
+    safe_id: &str,
+) -> Option<(std::path::PathBuf, AvatarFormat)> {
     for fmt in [AvatarFormat::Png, AvatarFormat::Jpeg, AvatarFormat::Webp] {
         let p = dir.join(format!("{safe_id}.{}", fmt.ext()));
         if p.is_file() {
@@ -158,11 +163,8 @@ fn find_existing_avatar(dir: &std::path::Path, safe_id: &str) -> Option<(std::pa
     None
 }
 
-fn update_soul_look_photo(s: &AppState, id: &str, photo: Option<&str>) -> Result<(), Response> {
-    let cur = s
-        .owner
-        .souls_get(&json!({ "soul_id": id }))
-        .map_err(|e| admin_err(&e))?;
+fn update_soul_look_photo(s: &AppState, id: &str, photo: Option<&str>) -> Result<(), AdminError> {
+    let cur = s.owner.souls_get(&json!({ "soul_id": id }))?;
     let epoch = cur.get("epoch").and_then(Value::as_u64).unwrap_or(0);
     let mut look = cur
         .get("config")
@@ -189,7 +191,7 @@ fn update_soul_look_photo(s: &AppState, id: &str, photo: Option<&str>) -> Result
         "idempotency_key": format!("photo-{}", &crate::auth::random_hex_32()[..12]),
         "config_patch": { "look": Value::Object(look) },
     });
-    s.owner.souls_update(&patch).map_err(|e| admin_err(&e))?;
+    s.owner.souls_update(&patch)?;
     Ok(())
 }
 
@@ -224,8 +226,8 @@ pub async fn soul_photo_upload_handler(
     }
     let hash = &sha256_hex(&body)[..12];
     let photo_url = format!("/api/souls/{id}/photo?v={hash}");
-    if let Err(resp) = update_soul_look_photo(&s, &id, Some(&photo_url)) {
-        return resp;
+    if let Err(e) = update_soul_look_photo(&s, &id, Some(&photo_url)) {
+        return admin_err(&e);
     }
     ok_json(json!({
         "ok": true,
@@ -237,10 +239,7 @@ pub async fn soul_photo_upload_handler(
     }))
 }
 
-pub async fn soul_photo_get_handler(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-) -> Response {
+pub async fn soul_photo_get_handler(State(s): State<AppState>, Path(id): Path<String>) -> Response {
     let dir = avatars_dir(&s.owner);
     let safe_id = safe_soul_key(&id);
     let Some((path, fmt)) = find_existing_avatar(&dir, &safe_id) else {
@@ -253,7 +252,10 @@ pub async fn soul_photo_get_handler(
     (
         StatusCode::OK,
         [
-            (header::CONTENT_TYPE, HeaderValue::from_static(fmt.content_type())),
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static(fmt.content_type()),
+            ),
             (
                 header::CACHE_CONTROL,
                 HeaderValue::from_static("public, max-age=31536000, immutable"),
@@ -283,8 +285,8 @@ pub async fn soul_photo_delete_handler(
             let _ = std::fs::remove_file(p);
         }
     }
-    if let Err(resp) = update_soul_look_photo(&s, &id, None) {
-        return resp;
+    if let Err(e) = update_soul_look_photo(&s, &id, None) {
+        return admin_err(&e);
     }
     ok_json(json!({ "ok": true, "soul_id": id }))
 }

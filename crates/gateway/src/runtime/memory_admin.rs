@@ -606,7 +606,7 @@ pub(super) fn seed_session_messages_inner(
     }
 }
 
-pub(super) fn extract_plain_message_text(bytes: &[u8]) -> String {
+pub(crate) fn extract_plain_message_text(bytes: &[u8]) -> String {
     let raw = String::from_utf8_lossy(bytes);
     let trimmed = raw.trim();
     if trimmed.starts_with('{')
@@ -675,63 +675,68 @@ pub(super) fn search_messages_inner(
     let mut seen: std::collections::BTreeSet<(String, u64, String, String)> =
         std::collections::BTreeSet::new();
 
-    let mut collect_from_store =
-        |soul_id: &str,
-         store: &dyn Store,
-         erased_check: Option<&std::collections::BTreeMap<EventId, monoharness_core::MemoryEntry>>| {
-            let Ok(ids) = store.search_message_ids_by_text(trimmed, per_store_limit) else {
-                return;
-            };
-            for eid in ids {
-                let Ok(Some(rec)) = store.get(eid) else {
-                    continue;
-                };
-                if erased_check
-                    .and_then(|m| m.get(&rec.id))
-                    .is_some_and(|e| e.erased)
-                {
-                    continue;
-                }
-                let place = rec.place.as_str();
-                if is_internal_search_place(place) {
-                    continue;
-                }
-                if !rec.audience.members.contains(owner_actor) {
-                    continue;
-                }
-                let hit_soul = match rec.kind {
-                    EventKind::Percept if rec.actor == *owner_actor => "person".to_owned(),
-                    EventKind::Action => match &rec.detail {
-                        Some(monoharness_core::EventDetail::Action { capability_id, .. })
-                            if capability_id.as_str() == "chat.speak" =>
-                        {
-                            soul_id.to_owned()
-                        }
-                        _ => continue,
-                    },
-                    _ => continue,
-                };
-                let text = extract_plain_message_text(rec.payload.as_bytes());
-                if text.is_empty() {
-                    continue;
-                }
-                let ts = rec.timestamp_ms.as_millis();
-                let dedup_key = (place.to_owned(), ts, hit_soul.clone(), text.clone());
-                if !seen.insert(dedup_key) {
-                    continue;
-                }
-                hits.push(crate::runtime::handle::MessageSearchHit {
-                    place: place.to_owned(),
-                    message_id: rec.seq.as_u64(),
-                    soul_id: hit_soul,
-                    text: snippet_around_query(&text, trimmed, 140),
-                    timestamp_ms: ts,
-                });
-            }
+    let mut collect_from_store = |soul_id: &str,
+                                  store: &dyn Store,
+                                  erased_check: Option<
+        &std::collections::BTreeMap<EventId, monoharness_core::MemoryEntry>,
+    >| {
+        let Ok(ids) = store.search_message_ids_by_text(trimmed, per_store_limit) else {
+            return;
         };
+        for eid in ids {
+            let Ok(Some(rec)) = store.get(eid) else {
+                continue;
+            };
+            if erased_check
+                .and_then(|m| m.get(&rec.id))
+                .is_some_and(|e| e.erased)
+            {
+                continue;
+            }
+            let place = rec.place.as_str();
+            if is_internal_search_place(place) {
+                continue;
+            }
+            if !rec.audience.members.contains(owner_actor) {
+                continue;
+            }
+            let hit_soul = match rec.kind {
+                EventKind::Percept if rec.actor == *owner_actor => "person".to_owned(),
+                EventKind::Action => match &rec.detail {
+                    Some(monoharness_core::EventDetail::Action { capability_id, .. })
+                        if capability_id.as_str() == "chat.speak" =>
+                    {
+                        soul_id.to_owned()
+                    }
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            let text = extract_plain_message_text(rec.payload.as_bytes());
+            if text.is_empty() {
+                continue;
+            }
+            let ts = rec.timestamp_ms.as_millis();
+            let dedup_key = (place.to_owned(), ts, hit_soul.clone(), text.clone());
+            if !seen.insert(dedup_key) {
+                continue;
+            }
+            hits.push(crate::runtime::handle::MessageSearchHit {
+                place: place.to_owned(),
+                message_id: rec.seq.as_u64(),
+                soul_id: hit_soul,
+                text: snippet_around_query(&text, trimmed, 140),
+                timestamp_ms: ts,
+            });
+        }
+    };
 
     for (sid, soul) in souls {
-        collect_from_store(sid, soul.core.store(), Some(&soul.core.state().memory_entries));
+        collect_from_store(
+            sid,
+            soul.core.store(),
+            Some(&soul.core.state().memory_entries),
+        );
     }
     for (sid, dir) in cold_soul_store_dirs(&ctx.soul_data_root, souls) {
         if let Ok(store) = SegmentedStore::open(StoreConfig::new(dir)) {

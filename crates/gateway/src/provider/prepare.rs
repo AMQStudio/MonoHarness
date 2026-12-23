@@ -911,18 +911,16 @@ impl GatewayModelExecutor {
                         .map(|r| r.display_name.trim().to_owned())
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| mid.to_owned());
-                    let desc = info
-                        .as_ref()
-                        .and_then(|r| {
-                            r.config_redacted
-                                .get("soul")
-                                .and_then(|s| s.get("description").or_else(|| s.get("bio")))
-                                .or_else(|| r.config_redacted.get("description"))
-                                .and_then(serde_json::Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(ToOwned::to_owned)
-                        });
+                    let desc = info.as_ref().and_then(|r| {
+                        r.config_redacted
+                            .get("soul")
+                            .and_then(|s| s.get("description").or_else(|| s.get("bio")))
+                            .or_else(|| r.config_redacted.get("description"))
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                    });
                     match desc {
                         Some(d) => format!("{mid} (\"{name}\": {d})"),
                         None => format!("{mid} (\"{name}\")"),
@@ -931,7 +929,7 @@ impl GatewayModelExecutor {
                 let members_desc: Vec<String> = ch.members.iter().map(|m| describe(m)).collect();
                 let kind_label = if ch.pair { "pair" } else { "channel" };
                 extras.channel_context = Some(format!(
-                    "{kind_label}: \"{}\"; members: {}; you_are: {}",
+                    "{kind_label}: \"{}\"; members: {}; you_are: {}; to_ask_a_member: write @Name with your question in your reply, only when you need their answer, since it wakes them; name them without @ otherwise, and do not repeat what was said",
                     ch.title,
                     members_desc.join(", "),
                     describe(soul_id),
@@ -961,7 +959,9 @@ impl GatewayModelExecutor {
                         .and_then(serde_json::Value::as_array)
                         .map(|arr| {
                             arr.iter()
-                                .filter_map(|s| s.get("soul_id").and_then(serde_json::Value::as_str))
+                                .filter_map(|s| {
+                                    s.get("soul_id").and_then(serde_json::Value::as_str)
+                                })
                                 .map(ToOwned::to_owned)
                                 .collect()
                         })
@@ -991,9 +991,21 @@ impl GatewayModelExecutor {
                 })
                 .take(4)
                 .collect();
+            let names = self
+                .user_memory_root
+                .as_ref()
+                .map(|root| crate::souls::SoulRegistry::load_readonly(root));
             let mut state_line = format!(
                 "state: here={place_label}; souls={}; runs={}",
-                soul_ids.iter().take(6).cloned().collect::<Vec<_>>().join(","),
+                soul_ids
+                    .iter()
+                    .take(6)
+                    .map(|id| match names.as_ref().map(|n| n.name_of(id)) {
+                        Some(name) if name != *id => format!("{id} ({name})"),
+                        _ => id.clone(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(","),
                 if running_plugins.is_empty() {
                     "none".to_owned()
                 } else {

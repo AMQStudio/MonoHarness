@@ -294,10 +294,14 @@ pub(super) fn checkpoint_all_bundle_wals(souls: &mut std::collections::BTreeMap<
 }
 
 /// Gives `action` to the body that runs it, with the turn it belongs to and who started that turn.
-pub(super) fn send_action(soul: &Soul, ctx: &OwnerTaskContext, action: Action) {
+pub(super) fn send_action(
+    soul: &Soul,
+    ctx: &OwnerTaskContext,
+    action: monoharness_protocol::Action,
+) {
     let soul_id = soul.core.state().soul_actor_id.as_str().to_owned();
     let turn = soul.core.turn_of_action(&action.action_id);
-    if action.capability_id.as_str() == crate::concierge::CAP_HARNESS_CHANGE {
+    if crate::concierge::needs_provenance(action.capability_id.as_str()) {
         let origin = action.origin_actor.actor_id();
         let from_person = turn
             .as_ref()
@@ -312,6 +316,7 @@ pub(super) fn send_action(soul: &Soul, ctx: &OwnerTaskContext, action: Action) {
                     .as_ref()
                     .map(|t| t.place.as_str().to_owned())
                     .unwrap_or_default(),
+                turn_id: turn.as_ref().map(|t| t.id.clone()),
                 from_person_turn: from_person && !soul.core.state().is_automated_actor(origin),
             },
         );
@@ -472,15 +477,18 @@ pub(super) fn derive_wake_hint<S: Store>(
 ) -> monoharness_valve::WakeDispatchHint {
     use monoharness_core::TurnCause;
     let state = core.state();
+    // What assistants say to each other in a channel or a pair has limits of its own.
+    let limits_itself = |place: &PlaceId| crate::channels::is_group_place(place.as_str());
+    let automated_turns = |place: &PlaceId| {
+        let turns = state.consecutive_automated_turns_by_place.get(place);
+        turns.copied().unwrap_or(0)
+    };
     match input {
         Input::Percept(percept) => {
-            let is_automated = state.is_automated_actor(&percept.actor);
+            let is_automated =
+                state.is_automated_actor(&percept.actor) && !limits_itself(&percept.place);
             let chain_wakes = if is_automated {
-                state
-                    .consecutive_automated_turns_by_place
-                    .get(&percept.place)
-                    .copied()
-                    .unwrap_or(0)
+                automated_turns(&percept.place)
             } else {
                 0
             };
@@ -501,15 +509,14 @@ pub(super) fn derive_wake_hint<S: Store>(
                     is_recurrence_monitor: true,
                     chain_wakes: 0,
                 },
+                Some((TurnCause::AutomatedPeer, place)) if limits_itself(&place) => {
+                    monoharness_valve::WakeDispatchHint::default()
+                }
                 Some((TurnCause::AutomatedPeer, place)) => monoharness_valve::WakeDispatchHint {
                     is_proactive_notification: true,
                     is_single_shot_promise: false,
                     is_recurrence_monitor: false,
-                    chain_wakes: state
-                        .consecutive_automated_turns_by_place
-                        .get(&place)
-                        .copied()
-                        .unwrap_or(0),
+                    chain_wakes: automated_turns(&place),
                 },
                 Some((TurnCause::Requested, _)) => monoharness_valve::WakeDispatchHint {
                     is_proactive_notification: false,

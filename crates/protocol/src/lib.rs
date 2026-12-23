@@ -47,8 +47,8 @@ pub use waist2::{
     BlobGetParams, BlobGetResult, BlobPutParams, BlobPutResult, BodyDiscoverParams,
     BodyDiscoverResult, BodyHeartbeatParams, BodyHeartbeatResult, BodyShutdownParams,
     BodyShutdownResult, HookDecideParams, HookDecideResult, HookDecision, HookEvent,
-    JSONRPC_VERSION, MAX_FILE_BYTES, MAX_INLINE_ATTACHMENT_BYTES, MetaValue, PerceptEmitParams, PerceptEmitResult,
-    QuestionAnswerParams, QuestionAnswerResult, RpcId, StateQueryParams, StateQueryResult,
-    StateQueryStatus, Waist2Call, Waist2Error, Waist2ErrorCode, Waist2ErrorData, Waist2Headers,
-    Waist2Method, Waist2Request, Waist2Response,
+    JSONRPC_VERSION, MAX_FILE_BYTES, MAX_INLINE_ATTACHMENT_BYTES, MetaValue, PerceptEmitParams,
+    PerceptEmitResult, QuestionAnswerParams, QuestionAnswerResult, RpcId, StateQueryParams,
+    StateQueryResult, StateQueryStatus, Waist2Call, Waist2Error, Waist2ErrorCode, Waist2ErrorData,
+    Waist2Headers, Waist2Method, Waist2Request, Waist2Response,
 };

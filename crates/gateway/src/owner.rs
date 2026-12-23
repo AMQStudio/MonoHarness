@@ -719,8 +719,7 @@ impl GatewayOwner {
             .and_then(|i| i.body_id)
             .or_else(|| self.supervisor.info(&plugin_id).and_then(|i| i.body_id))
             .unwrap_or(plugin_id);
-        let audience =
-            monoharness_protocol::Audience::new(vec![self.owner_actor.clone()]);
+        let audience = monoharness_protocol::Audience::new(vec![self.owner_actor.clone()]);
         let payload = if op == "list" {
             json!({ "task_id": task_id })
         } else {
@@ -731,7 +730,12 @@ impl GatewayOwner {
             .router()
             .invoke_internal_on_body(&body_id, &cap, payload, audience, soul_id)
             .await
-            .map_err(|e| (502, json!({ "error": "body_error", "message": e.to_string() })))?
+            .map_err(|e| {
+                (
+                    502,
+                    json!({ "error": "body_error", "message": e.to_string() }),
+                )
+            })?
             .ok_or_else(|| (404, json!({ "error": "changes_provider_not_connected" })))?;
         let detail_raw = receipt.detail.unwrap_or_else(|| "{}".to_owned());
         let detail_val: Value =

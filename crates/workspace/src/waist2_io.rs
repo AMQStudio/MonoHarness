@@ -193,7 +193,10 @@ pub fn validate_icon_svg(svg: &str) -> Result<(), String> {
     let mut i = 0;
     while i + 3 < bytes.len() {
         let prev_is_ws = i == 0 || bytes[i - 1].is_ascii_whitespace();
-        if prev_is_ws && bytes[i] == b'o' && bytes[i + 1] == b'n' && bytes[i + 2].is_ascii_alphabetic()
+        if prev_is_ws
+            && bytes[i] == b'o'
+            && bytes[i + 1] == b'n'
+            && bytes[i + 2].is_ascii_alphabetic()
         {
             let mut j = i + 2;
             while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
@@ -227,10 +230,15 @@ pub fn discover_meta_from_plugin_metadata(raw_metadata_json: &str) -> Option<Val
             Value::String(display_name.to_owned()),
         );
     }
-    if let Some(labels) = root.pointer("/locales/en/labels").and_then(Value::as_object)
+    if let Some(labels) = root
+        .pointer("/locales/en/labels")
+        .and_then(Value::as_object)
         && !labels.is_empty()
     {
-        out.insert("capability_labels".to_owned(), Value::Object(labels.clone()));
+        out.insert(
+            "capability_labels".to_owned(),
+            Value::Object(labels.clone()),
+        );
     }
     if let Some(svg) = visual
         .icon_svg
@@ -296,7 +304,11 @@ impl OutboundBuilder {
         Waist2Headers::new(format!("{}-{tag}-{seq}", self.prefix))
     }
 
-    pub fn blob_get(&mut self, blob_ref: String, expected_sha256: Option<String>) -> Waist2Request<BlobGetParams> {
+    pub fn blob_get(
+        &mut self,
+        blob_ref: String,
+        expected_sha256: Option<String>,
+    ) -> Waist2Request<BlobGetParams> {
         Waist2Request::new(
             Some(self.next_rpc_id()),
             Waist2Method::BlobGet,
@@ -629,11 +641,10 @@ impl PersistentBodyRuntime {
     }
 
     fn lookup_cached(&mut self, key: &str, now_ms: u64) -> Option<String> {
-        let expired = self
-            .state
-            .idempotency_cache
-            .get(key)
-            .is_some_and(|e| now_ms.saturating_sub(e.recorded_at_ms) > IDEMPOTENCY_CACHE_TTL_MS);
+        let expired =
+            self.state.idempotency_cache.get(key).is_some_and(|e| {
+                now_ms.saturating_sub(e.recorded_at_ms) > IDEMPOTENCY_CACHE_TTL_MS
+            });
         if expired {
             self.state.idempotency_cache.remove(key);
             return None;

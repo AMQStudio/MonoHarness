@@ -156,7 +156,10 @@ pub fn merge_builtin_plugins(
     configured: Vec<PluginConfig>,
 ) -> (Vec<PluginConfig>, Vec<String>) {
     let builtin_ids: BTreeSet<&str> = builtins.iter().map(|b| b.id.as_str()).collect();
-    let mut merged: Vec<PluginConfig> = builtins.iter().map(BuiltinExtension::to_plugin_config).collect();
+    let mut merged: Vec<PluginConfig> = builtins
+        .iter()
+        .map(BuiltinExtension::to_plugin_config)
+        .collect();
     let mut ignored = Vec::new();
     for cfg in configured {
         if builtin_ids.contains(cfg.id.as_str()) {

@@ -83,7 +83,8 @@ fn merge_channel_messages(
         for m in msgs {
             if m.get("role").and_then(Value::as_str) == Some("user") {
                 let ts = m.get("timestamp_ms").and_then(Value::as_u64).unwrap_or(0);
-                main_earliest_person_ts = Some(main_earliest_person_ts.map_or(ts, |cur| cur.min(ts)));
+                main_earliest_person_ts =
+                    Some(main_earliest_person_ts.map_or(ts, |cur| cur.min(ts)));
                 merged.push(m.clone());
             }
         }
@@ -162,37 +163,117 @@ fn merge_channel_messages(
     merged
 }
 
-pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
-    let owner_actor = s.owner.owner_actor().as_str().to_owned();
-    if let Some(ch) = s.owner.channel_by_place(&place) {
-        let mut per_member: Vec<(String, Vec<Value>)> = Vec::with_capacity(ch.members.len());
-        let mut max_eid = 0u64;
-        for member in &ch.members {
-            let Ok(events) = all_events_for_soul(&s.owner, member).await else {
-                continue;
-            };
-            let member_max = events
+/// What was said in a channel, from the logs of all members, and the newest event of the main
+/// assistant there.
+pub(super) async fn channel_messages(
+    owner: &GatewayOwner,
+    ch: &monoharness_gateway::ChannelRecord,
+) -> (Vec<Value>, u64) {
+    let owner_actor = owner.owner_actor().as_str().to_owned();
+    let mut per_member: Vec<(String, Vec<Value>)> = Vec::with_capacity(ch.members.len());
+    let mut newest = 0;
+    for member in &ch.members {
+        let Ok(events) = all_events_for_soul(owner, member).await else {
+            continue;
+        };
+        if member == &ch.main {
+            newest = events
                 .iter()
-                .filter(|ev| event_place(ev) == place)
+                .filter(|ev| event_place(ev) == ch.place)
                 .map(event_id_value)
                 .max()
                 .unwrap_or(0);
-            if member == &ch.main {
-                max_eid = max_eid.max(member_max);
-            }
-            let msgs = crate::sse::messages_from_events_for_soul(
-                &events,
-                &place,
-                &owner_actor,
-                member,
-            );
-            per_member.push((member.clone(), msgs));
         }
+        let said =
+            crate::sse::messages_from_events_for_soul(&events, &ch.place, &owner_actor, member);
+        per_member.push((member.clone(), said));
+    }
+    (
+        merge_channel_messages(per_member, &ch.members, &ch.main),
+        newest,
+    )
+}
+
+/// Adds what the harness knows about the answers: what was kept, whom they asked and which
+/// change they suggest. A note without an answer stands on its own, at its time.
+fn attach_notes(s: &AppState, place: &str, messages: &mut Vec<Value>) {
+    let store = s
+        .owner
+        .handle()
+        .channels()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for m in messages.iter_mut() {
+        let id = m["id"].as_str().map(ToOwned::to_owned);
+        if let Some(kept) = store.get_kept(&id.unwrap_or_else(|| m["id"].to_string())) {
+            m["kept"] = json!(kept);
+        }
+    }
+    let answer_of = |messages: &[Value], turn: Option<&str>| {
+        let turn = turn?;
+        messages
+            .iter()
+            .rposition(|m| m["role"] == "assistant" && m["turn_id"] == turn)
+    };
+    let mut alone: Vec<Value> = Vec::new();
+    for asked in store.asked_for_place(place) {
+        match answer_of(messages, asked.turn_id.as_deref()) {
+            Some(at) => match messages[at]["asked"].as_array_mut() {
+                Some(list) => list.push(json!(asked)),
+                None => messages[at]["asked"] = json!([asked]),
+            },
+            None => alone.push(json!({
+                "id": format!("asked-{}-{}", asked.at_ms, asked.to),
+                "role": "system",
+                "soul_id": Value::Null,
+                "kind": "asked",
+                "place": place,
+                "asked": [asked],
+                "timestamp_ms": asked.at_ms,
+            })),
+        }
+    }
+    for p in store.proposals_for_place(place) {
+        let card = json!({
+            "proposal_id": p.proposal_id,
+            "title": p.title,
+            "risk": p.risk,
+            "consequence": p.consequence,
+            "rows": p.rows,
+            "secret": p.secret,
+            "state": p.state,
+            "error": p.error,
+        });
+        match answer_of(messages, p.turn_id.as_deref()) {
+            Some(at) if messages[at]["proposal"].is_null() => messages[at]["proposal"] = card,
+            _ => alone.push(json!({
+                "id": format!("prop-{}", p.proposal_id),
+                "role": "system",
+                "soul_id": p.soul_id,
+                "kind": "proposal",
+                "place": place,
+                "proposal": card,
+                "timestamp_ms": p.at_ms,
+            })),
+        }
+    }
+    for note in alone {
+        let at = messages
+            .iter()
+            .rposition(|m| m["timestamp_ms"].as_u64() <= note["timestamp_ms"].as_u64())
+            .map_or(0, |i| i + 1);
+        messages.insert(at, note);
+    }
+}
+
+pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<String>) -> Response {
+    let owner_actor = s.owner.owner_actor().as_str().to_owned();
+    if let Some(ch) = s.owner.channel_by_place(&place) {
+        let (mut messages, max_eid) = channel_messages(&s.owner, &ch).await;
         if max_eid > 0 {
             let mut meta = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
             meta.mark_read_event(&place, max_eid);
         }
-        let mut messages = merge_channel_messages(per_member, &ch.members, &ch.main);
         {
             let ch_store = s
                 .owner
@@ -206,15 +287,18 @@ pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<Strin
                     .is_none_or(|tid| !ch_store.is_turn_retracted(tid))
             });
             for m in &mut messages {
+                let mid = m
+                    .get("id")
+                    .map(|v| {
+                        v.as_str()
+                            .map(ToOwned::to_owned)
+                            .unwrap_or_else(|| v.to_string())
+                    })
+                    .unwrap_or_default();
+                if let Some(react) = ch_store.get_react(&place, &mid) {
+                    m["react"] = serde_json::to_value(react).unwrap_or(Value::Null);
+                }
                 if m.get("role").and_then(Value::as_str) == Some("user") {
-                    let mid = m
-                        .get("id")
-                        .map(|v| {
-                            v.as_str()
-                                .map(ToOwned::to_owned)
-                                .unwrap_or_else(|| v.to_string())
-                        })
-                        .unwrap_or_default();
                     let route = ch_store.get_route(&place, &mid).or_else(|| {
                         m.get("turn_id")
                             .and_then(Value::as_str)
@@ -224,6 +308,14 @@ pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<Strin
                         Some(r) => serde_json::to_value(r).unwrap_or(Value::Null),
                         None => Value::Null,
                     };
+                    let reply_ref = ch_store.get_reply_ref(&place, &mid).or_else(|| {
+                        m.get("turn_id")
+                            .and_then(Value::as_str)
+                            .and_then(|tid| ch_store.get_reply_ref(&place, tid))
+                    });
+                    if let Some(rr) = reply_ref {
+                        m["reply_to"] = serde_json::to_value(rr).unwrap_or(Value::Null);
+                    }
                 }
             }
         }
@@ -231,6 +323,7 @@ pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<Strin
         for member in &ch.members {
             messages = overlay_live_turns(&s.turns, member, &place, messages);
         }
+        attach_notes(&s, &place, &mut messages);
         return ok_json(json!({ "place": place, "messages": messages }));
     }
     let Some(soul_id) = resolve_soul_for_task_place(&s.owner, &place).await else {
@@ -260,15 +353,18 @@ pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<Strin
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         for m in &mut messages {
+            let mid = m
+                .get("id")
+                .map(|v| {
+                    v.as_str()
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| v.to_string())
+                })
+                .unwrap_or_default();
+            if let Some(react) = ch_store.get_react(&place, &mid) {
+                m["react"] = serde_json::to_value(react).unwrap_or(Value::Null);
+            }
             if m.get("role").and_then(Value::as_str) == Some("user") {
-                let mid = m
-                    .get("id")
-                    .map(|v| {
-                        v.as_str()
-                            .map(ToOwned::to_owned)
-                            .unwrap_or_else(|| v.to_string())
-                    })
-                    .unwrap_or_default();
                 let about = ch_store.get_about(&place, &mid).or_else(|| {
                     m.get("turn_id")
                         .and_then(Value::as_str)
@@ -278,60 +374,20 @@ pub async fn messages_handler(State(s): State<AppState>, Path(place): Path<Strin
                     Some(a) => serde_json::to_value(a).unwrap_or(Value::Null),
                     None => Value::Null,
                 };
+                let reply_ref = ch_store.get_reply_ref(&place, &mid).or_else(|| {
+                    m.get("turn_id")
+                        .and_then(Value::as_str)
+                        .and_then(|tid| ch_store.get_reply_ref(&place, tid))
+                });
+                if let Some(rr) = reply_ref {
+                    m["reply_to"] = serde_json::to_value(rr).unwrap_or(Value::Null);
+                }
             }
         }
     }
     enrich_message_attachments(&s, &mut messages);
     let mut messages = overlay_live_turns(&s.turns, &soul_id, &place, messages);
-    let (asked, proposals) = {
-        let ch_store = s
-            .owner
-            .handle()
-            .channels()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        for m in &mut messages {
-            if let Some(mid) = m
-                .get("id")
-                .map(|v| v.as_str().map(ToOwned::to_owned).unwrap_or_else(|| v.to_string()))
-                && let Some(kept) = ch_store.get_kept(&mid)
-            {
-                m["kept"] = serde_json::to_value(kept).unwrap_or(Value::Null);
-            }
-        }
-        (ch_store.asked_for_place(&place), ch_store.proposals_for_place(&place))
-    };
-    if !asked.is_empty() {
-        messages.push(json!({
-            "id": format!("asked-{place}"),
-            "role": "system",
-            "soul_id": soul_id,
-            "kind": "asked",
-            "place": place,
-            "asked": asked,
-            "timestamp_ms": now_ms(&s.owner),
-        }));
-    }
-    for p in proposals {
-        messages.push(json!({
-            "id": format!("prop-{}", p.proposal_id),
-            "role": "system",
-            "soul_id": p.soul_id,
-            "kind": "proposal",
-            "place": place,
-            "proposal": {
-                "proposal_id": p.proposal_id,
-                "title": p.title,
-                "risk": p.risk,
-                "consequence": p.consequence,
-                "rows": p.rows,
-                "secret": p.secret,
-                "state": p.state,
-                "error": p.error,
-            },
-            "timestamp_ms": now_ms(&s.owner),
-        }));
-    }
+    attach_notes(&s, &place, &mut messages);
     ok_json(json!({ "place": place, "messages": messages }))
 }
 
@@ -540,6 +596,7 @@ pub async fn message_route_handler(
                 monoharness_gateway::AboutTask {
                     task_id: tid.to_owned(),
                     title,
+                    why: Some("chosen".to_owned()),
                 }
             });
         let _ = s
@@ -579,6 +636,7 @@ pub async fn message_route_handler(
     }
 
     // Find the original person message text and the previously routed assistants.
+    let target_seq = message_id.trim().parse::<u64>().ok();
     let prev_route = s
         .owner
         .handle()
@@ -591,79 +649,20 @@ pub async fn message_route_handler(
         .map(|r| r.to.clone())
         .unwrap_or_else(|| vec![ch.main.clone()]);
 
-    // Cancel and retract every previously routed member that is NOT in the new `to`.
-    let target_seq = message_id.trim().parse::<u64>().ok();
-    for wrong in &prev_to {
-        if to.iter().any(|t| t == wrong) {
-            continue;
-        }
-        if let Some(tid) = s.turns.active_turn_id_for_place(wrong, &place) {
-            let _ = s.owner.turn_cancel_by_id(wrong, &tid).await;
-            s.turns
-                .cancel_active_for_place(wrong, &place, now_ms(&s.owner));
-            let _ = s
-                .owner
-                .handle()
-                .channels()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .retract_turn(&tid);
-        }
-        if let Ok(evs) = all_events_for_soul(&s.owner, wrong).await {
-            let mut retract_ids: Vec<monoharness_protocol::EventId> = Vec::new();
-            let mut retracted_tids: Vec<String> = Vec::new();
-            for ev in &evs {
-                if event_place(ev) != place {
-                    continue;
-                }
-                let seq = ev.get("seq").and_then(Value::as_u64).unwrap_or(0);
-                let kind = event_kind(ev).to_ascii_lowercase();
-                if target_seq.is_none_or(|t| seq >= t)
-                    && matches!(kind.as_str(), "action" | "thought" | "receipt")
-                    && let Some(eid) = ev.get("id").and_then(Value::as_u64)
-                {
-                    retract_ids.push(monoharness_protocol::EventId::new(eid));
-                }
-                if target_seq.is_none_or(|t| seq >= t)
-                    && let Some(tid) = detail_field(ev, "correlation_id").and_then(Value::as_str)
-                    && tid.starts_with("turn-")
-                    && !retracted_tids.iter().any(|x| x == tid)
-                {
-                    retracted_tids.push(tid.to_owned());
-                }
-            }
-            if !retract_ids.is_empty() {
-                let _ = s.owner.retract_soul_events(wrong, &place, retract_ids).await;
-            }
-            let mut ch_store = s
-                .owner
-                .handle()
-                .channels()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            for tid in retracted_tids {
-                let _ = ch_store.retract_turn(&tid);
-            }
-        }
-    }
-
-    // Read the original message text from the main log to re-deliver to the new assistant(s).
-    let owner_actor = s.owner.owner_actor().as_str().to_owned();
-    let main_events = all_events_for_soul(&s.owner, &ch.main)
-        .await
-        .unwrap_or_default();
-    let main_msgs =
-        crate::sse::messages_from_events_for_soul(&main_events, &place, &owner_actor, &ch.main);
-    let orig_text = main_msgs
-        .iter()
-        .find(|m| {
-            m.get("id").and_then(Value::as_u64) == target_seq
-                || m.get("id").and_then(Value::as_str) == Some(message_id.as_str())
-                || m.get("turn_id").and_then(Value::as_str) == Some(message_id.as_str())
-        })
-        .and_then(|m| m.get("text").and_then(Value::as_str))
-        .unwrap_or("")
+    let (said, _) = channel_messages(&s.owner, &ch).await;
+    let original = said.iter().find(|m| {
+        m["role"] == "user" && (m["id"] == json!(target_seq) || m["turn_id"] == json!(message_id))
+    });
+    let orig_text = original
+        .and_then(|m| m["text"].as_str())
+        .unwrap_or_default()
         .to_owned();
+    let sent_at = original
+        .and_then(|m| m["timestamp_ms"].as_u64())
+        .unwrap_or(0);
+    for wrong in prev_to.iter().filter(|w| !to.contains(w)) {
+        withdraw_answer(&s, &ch, wrong, &orig_text, sent_at).await;
+    }
 
     let route = monoharness_gateway::RouteInfo {
         to: to.clone(),
@@ -707,6 +706,73 @@ pub async fn message_route_handler(
     }))
 }
 
+/// Stops the turn in which `wrong` answers the message, and takes what it said out of the chat
+/// and out of the prompts of every member.
+async fn withdraw_answer(
+    s: &AppState,
+    ch: &monoharness_gateway::ChannelRecord,
+    wrong: &str,
+    message: &str,
+    sent_at: u64,
+) {
+    let owner_actor = s.owner.owner_actor().as_str().to_owned();
+    let place = ch.place.as_str();
+    let events = all_events_for_soul(&s.owner, wrong)
+        .await
+        .unwrap_or_default();
+    // Every member has its own copy of the message, written at nearly the same time.
+    let turn = crate::sse::messages_from_events_for_soul(&events, place, &owner_actor, wrong)
+        .into_iter()
+        .filter(|m| m["role"] == "user" && m["text"] == message && m["turn_id"].is_string())
+        .min_by_key(|m| m["timestamp_ms"].as_u64().unwrap_or(0).abs_diff(sent_at))
+        .and_then(|m| m["turn_id"].as_str().map(ToOwned::to_owned));
+    let Some(turn) = turn else { return };
+    if s.turns.active_turn_id_for_place(wrong, place).as_deref() == Some(&*turn) {
+        let _ = s.owner.turn_cancel_by_id(wrong, &turn).await;
+        s.turns
+            .cancel_active_for_place(wrong, place, now_ms(&s.owner));
+    }
+    let _ = s
+        .owner
+        .handle()
+        .channels()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retract_turn(&turn);
+
+    let id = |ev: &Value| ev["id"].as_u64().map(monoharness_protocol::EventId::new);
+    let said: Vec<&Value> = events
+        .iter()
+        .filter(|ev| {
+            event_place(ev) == place
+                && matches!(&*event_kind(ev), "action" | "thought" | "receipt")
+                && detail_field(ev, "correlation_id").and_then(Value::as_str) == Some(&turn)
+        })
+        .collect();
+    let own = said.iter().filter_map(|ev| id(ev)).collect();
+    let _ = s.owner.retract_soul_events(wrong, place, own).await;
+    // The others got each answer as a message from `wrong`, with the time of the answer.
+    let times: Vec<&Value> = said.iter().map(|ev| &ev["timestamp_ms"]).collect();
+    for member in ch.members.iter().filter(|m| *m != wrong) {
+        let events = all_events_for_soul(&s.owner, member)
+            .await
+            .unwrap_or_default();
+        let copies: Vec<_> = events
+            .iter()
+            .filter(|ev| {
+                event_place(ev) == place
+                    && event_kind(ev) == "percept"
+                    && crate::sse::event_actor(ev) == wrong
+                    && times.contains(&&ev["timestamp_ms"])
+            })
+            .filter_map(id)
+            .collect();
+        if !copies.is_empty() {
+            let _ = s.owner.retract_soul_events(member, place, copies).await;
+        }
+    }
+}
+
 #[derive(serde::Deserialize)]
 pub struct SearchQuery {
     #[serde(default)]
@@ -714,10 +780,7 @@ pub struct SearchQuery {
     limit: Option<usize>,
 }
 
-pub async fn search_handler(
-    State(s): State<AppState>,
-    Query(q): Query<SearchQuery>,
-) -> Response {
+pub async fn search_handler(State(s): State<AppState>, Query(q): Query<SearchQuery>) -> Response {
     let limit = q.limit.unwrap_or(20).clamp(1, 50);
     match s.owner.messages_search(&q.q, limit).await {
         Ok(results) => ok_json(json!({ "query": q.q, "results": results })),

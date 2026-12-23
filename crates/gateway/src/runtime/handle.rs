@@ -467,6 +467,12 @@ pub struct GatewayHandle {
 }
 
 impl GatewayHandle {
+    /// What `soul_id` cost since the gateway started, in dollars.
+    #[must_use]
+    pub fn total_cost_usd_for_soul(&self, soul_id: &str) -> f64 {
+        self.soul_health.since_start(soul_id)
+    }
+
     /// Shared gateway-owned channel and pair store.
     #[must_use]
     pub fn channels(&self) -> &Arc<Mutex<crate::channels::ChannelStore>> {

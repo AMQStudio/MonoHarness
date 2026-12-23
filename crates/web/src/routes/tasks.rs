@@ -25,7 +25,11 @@ pub async fn task_changes_handler(
     Path(task_id): Path<String>,
     Query(q): Query<Value>,
 ) -> Response {
-    task_changes_response(s.owner.task_changes_call("list", &task_id, &[], query_soul(&q)).await)
+    task_changes_response(
+        s.owner
+            .task_changes_call("list", &task_id, &[], query_soul(&q))
+            .await,
+    )
 }
 
 /// `POST /api/tasks/{id}/restore` `{force?: [path], soul_id?: string}`

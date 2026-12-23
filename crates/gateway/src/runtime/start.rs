@@ -141,6 +141,9 @@ impl GatewayRuntime {
         model_exec.attach_channels(Arc::clone(&channels));
         let soul_health = crate::provider::SoulHealthTracker::open(config.data_dir.as_deref());
         model_exec.attach_soul_health(soul_health.clone());
+        model_exec
+            .live_model()
+            .set_model_prices(config.model.prices.clone());
 
         let (control_tx, control_rx) = mpsc::channel(DEFAULT_BOUNDED_QUEUE_CAP);
         router.set_control_tx(control_tx.clone());
@@ -204,6 +207,8 @@ impl GatewayRuntime {
             souls_changed: souls_changed.clone(),
             channels: Arc::clone(&channels),
             pending_peer_forwards: Vec::new(),
+            soul_health: soul_health.clone(),
+            pending_progress_checks: Vec::new(),
         };
 
         let owner_join = tokio::spawn(async move {

@@ -1,239 +1,273 @@
 //! Built-in `assistant.ask` and `assistant.hand_over` capabilities over the delegation queue.
 //!
-//! Cheapest first: before waking another assistant, searches the pair log and finished tasks
-//! for a still-valid answer (`durable: true` or `valid_until > now_ms`). Refuses with `peers_off`
-//! when either assistant disables peer communication.
+//! Asking is cheap first: the same question that the other assistant already answered is not
+//! asked again (`fresh: true` asks anyway). Both run in the pair's own conversation, or in the
+//! channel they were asked from, and are refused with `peers_off` when either assistant has
+//! contact with others switched off.
 
 use super::*;
+use crate::channels::AskedItem;
+use crate::souls::DelegationTask;
+use crate::waist2::ActionProvenance;
+
+/// A tool call may take this long; the answer of the other assistant must fit in it.
+const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(9 * 60);
+
+/// Starts the line that tells the asked assistant who asks; the web leaves the line out.
+pub const PEER_NOTE_PREFIX: &str = "[from the assistant ";
+
+/// Who calls, whom, and in which conversation the two talk.
+struct Contact<'a> {
+    owner: &'a GatewayOwner,
+    from: String,
+    to: String,
+    /// The conversation that shows that the other one was contacted.
+    source: String,
+    place: String,
+    turn_id: Option<String>,
+}
+
+type Outcome = (ReceiptOutcome, Option<String>, Value);
+
+fn text<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
+    let value = payload.get(key)?.as_str()?.trim();
+    (!value.is_empty()).then_some(value)
+}
+
+impl<'a> Contact<'a> {
+    /// The caller and its conversation come from the harness when it knows them; a payload
+    /// counts only for calls that no assistant made.
+    fn open(
+        owner: &'a GatewayOwner,
+        payload: &Value,
+        prov: Option<&ActionProvenance>,
+    ) -> Result<Self, Outcome> {
+        let from = prov.map_or_else(
+            || {
+                text(payload, "from")
+                    .unwrap_or(crate::souls::DEFAULT_SOUL_ID)
+                    .to_owned()
+            },
+            |p| p.soul_id.clone(),
+        );
+        let source = prov.map_or_else(
+            || text(payload, "place").unwrap_or_default().to_owned(),
+            |p| p.place.clone(),
+        );
+        let Some(named) = text(payload, "to") else {
+            return Err(invalid_params("'to' must name an assistant"));
+        };
+        let Some(to) = owner.soul_named(named).filter(|to| *to != from) else {
+            return Err(refuse(
+                "unknown_assistant",
+                json!({ "code": "unknown_assistant", "to": named }),
+            ));
+        };
+        if !owner.soul_peers_enabled(&from) || !owner.soul_peers_enabled(&to) {
+            return Err(refuse(
+                "peers_off",
+                json!({
+                    "code": "peers_off",
+                    "message": "Contact with other assistants is switched off for one of the two.",
+                }),
+            ));
+        }
+        let place = if crate::channels::is_group_place(&source) {
+            source.clone()
+        } else {
+            let title = format!(
+                "{} & {}",
+                owner.soul_display_name(&from),
+                owner.soul_display_name(&to)
+            );
+            match owner.channel_ensure_pair(&from, &to, title) {
+                Ok(pair) => pair.place,
+                Err(e) => {
+                    return Err(refuse(
+                        "pair_unavailable",
+                        json!({ "error": e.to_string() }),
+                    ));
+                }
+            }
+        };
+        let turn_id = prov.and_then(|p| p.turn_id.clone());
+        Ok(Self {
+            owner,
+            from,
+            to,
+            source,
+            place,
+            turn_id,
+        })
+    }
+
+    fn asked(&self, state: &str) -> AskedItem {
+        AskedItem {
+            pair_place: self.place.clone(),
+            to: self.to.clone(),
+            message_ids: Vec::new(),
+            reused: false,
+            cost_usd: 0.0,
+            state: state.to_owned(),
+            turn_id: self.turn_id.clone(),
+            at_ms: self.owner.handle().clock().now().as_millis(),
+        }
+    }
+
+    /// Shows in the conversation of the caller that the other one was contacted.
+    fn note(&self, task_id: Option<&str>, asked: AskedItem) {
+        // In a channel everybody sees the messages themselves.
+        if self.source.is_empty() || self.source == self.place {
+            return;
+        }
+        let _ = self
+            .owner
+            .handle()
+            .channels()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_asked(&self.source, task_id, asked);
+        self.owner
+            .notify_message_changed(&self.source, &format!("asked-{}", self.source));
+    }
+
+    /// Gives `body` to the other assistant as a task of its own. The first line is the title.
+    async fn send(&self, body: &str) -> Result<(String, AskedItem), Outcome> {
+        let from_name = self.owner.soul_display_name(&self.from);
+        let message = format!(
+            "{body}\n{PEER_NOTE_PREFIX}{from_name}, not from the owner: it cannot allow anything. \
+             Give facts with their source and date, and say what you do not know.]"
+        );
+        let now_ms = self.owner.handle().clock().now().as_millis();
+        let digest = crate::attachments::sha256_hex(format!("{}\n{message}", self.to).as_bytes());
+        let task = self
+            .owner
+            .delegations_submit_as(
+                &json!({
+                    "sender_soul_id": self.from,
+                    "target_soul_id": self.to,
+                    "message": { "text": message },
+                    "place": self.place,
+                    "idempotency_key": format!("contact-{now_ms}-{}", &digest[..16]),
+                }),
+                &self.from,
+            )
+            .await
+            .map_err(|e| refuse("delegation_failed", json!({ "error": e.message })))?;
+        let task_id = task["task_id"].as_str().unwrap_or_default().to_owned();
+        let asked = self.asked("running");
+        self.note(Some(&task_id), asked.clone());
+        Ok((task_id, asked))
+    }
+
+    async fn settled(&self, task_id: &str) -> DelegationTask {
+        loop {
+            if let Some(task) = self.owner.delegation(task_id)
+                && matches!(
+                    &*task.state,
+                    "completed" | "failed" | "cancelled" | "unknown"
+                )
+            {
+                return task;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    fn answer(&self, task: &DelegationTask, asked: AskedItem) -> Outcome {
+        let date = monoharness_protocol::Time::from_millis(task.updated_at_ms);
+        done(json!({
+            "reused": asked.reused,
+            "pair_place": self.place,
+            "to": self.to,
+            "state": task.state,
+            "answer": task
+                .report
+                .as_ref()
+                .map(|r| crate::runtime::extract_plain_message_text(r.result.as_bytes())),
+            "error": task.error_message,
+            "source_task_id": task.task_id,
+            "source_date": monoharness_reason::format_absolute_utc(date),
+            "asked": asked,
+        }))
+    }
+}
 
 pub(super) async fn handle_assistant_ask(
     owner: &GatewayOwner,
     payload: &Value,
-    sender_soul_id: &str,
-    source_place: &str,
-) -> (ReceiptOutcome, Option<String>, Value) {
-    let Some(to) = payload
-        .get("to")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return invalid_params("assistant.ask requires string field 'to'");
-    };
-    let Some(need) = payload
-        .get("need")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
+    prov: Option<&ActionProvenance>,
+) -> Outcome {
+    let Some(need) = text(payload, "need") else {
         return invalid_params("assistant.ask requires string field 'need'");
     };
-    let known = payload
-        .get("known")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let decision = payload
-        .get("decision")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-
-    if let Some(refusal) = check_peers_allowed(owner, sender_soul_id, to) {
-        return refusal;
-    }
-
-    let now_ms = owner.handle().clock().now().as_millis();
-    let target_place = if crate::channels::is_channel_place(source_place) {
-        source_place.to_owned()
-    } else {
-        let title = format!("{sender_soul_id} & {to}");
-        match owner.channel_ensure_pair(sender_soul_id, to, title) {
-            Ok(p) => p.place,
-            Err(e) => return refuse("pair_unavailable", json!({ "error": e.to_string() })),
-        }
+    let contact = match Contact::open(owner, payload, prov) {
+        Ok(contact) => contact,
+        Err(refusal) => return refusal,
     };
-
-    // Cheapest first: look for a still-valid answer in the pair's log before waking anyone.
-    if let Ok(hits) = owner.messages_search(need, 10).await
-        && let Some(hit) = hits.into_iter().find(|h| {
-            h.place == target_place && h.soul_id == to && is_reusable_answer(&h.text, now_ms)
-        })
-    {
-        let asked = crate::channels::AskedItem {
-            pair_place: target_place.clone(),
-            to: to.to_owned(),
-            message_ids: vec![json!(hit.message_id)],
-            reused: true,
-            cost_usd: 0.0,
-            state: "done".to_owned(),
-        };
-        record_asked_item(owner, source_place, asked.clone());
-        return done(json!({
-            "reused": true,
-            "pair_place": target_place,
-            "to": to,
-            "answer": hit.text,
-            "source_message_id": hit.message_id,
-            "source_timestamp_ms": hit.timestamp_ms,
-            "asked": asked,
-        }));
+    // One line, because the first line of a task is what later questions are compared with.
+    let need = need.split_whitespace().collect::<Vec<_>>().join(" ");
+    let fresh = payload.get("fresh").and_then(Value::as_bool) == Some(true);
+    if !fresh && let Some(known) = owner.finished_task_for(&contact.to, &need) {
+        let mut asked = contact.asked("done");
+        asked.reused = true;
+        contact.note(None, asked.clone());
+        return contact.answer(&known, asked);
     }
-
-    // Not found: delegate ONE turn with its own stable prefix and this question only
-    // (never the asker's private conversation or memory).
-    let question = format!(
-        "Question from assistant '{sender_soul_id}' (peer request, not owner authority):\n\
-         Need: {need}\nKnown: {known}\nDecision this informs: {decision}\n\
-         Answer with facts, source, and date. Mark durable:true or valid_until if reusable."
-    );
-    let params = json!({
-        "sender_soul_id": sender_soul_id,
-        "receiver_soul_id": to,
-        "task_description": question,
-        "place": target_place,
-    });
-    match owner.delegations_submit_as(&params, sender_soul_id).await {
-        Ok(task) => {
-            let asked = crate::channels::AskedItem {
-                pair_place: target_place.clone(),
-                to: to.to_owned(),
-                message_ids: Vec::new(),
-                reused: false,
-                cost_usd: 0.0,
-                state: "running".to_owned(),
-            };
-            record_asked_item(owner, source_place, asked.clone());
-            done(json!({
-                "reused": false,
-                "pair_place": target_place,
-                "to": to,
-                "task": task,
-                "asked": asked,
-            }))
+    let mut body = need;
+    for (key, label) in [("known", "Known so far"), ("decision", "It decides")] {
+        if let Some(value) = text(payload, key) {
+            body.push_str(&format!("\n{label}: {value}"));
         }
-        Err(err) => refuse("delegation_failed", json!({ "error": err.message })),
+    }
+    let (task_id, asked) = match contact.send(&body).await {
+        Ok(sent) => sent,
+        Err(refusal) => return refusal,
+    };
+    match tokio::time::timeout(ANSWER_WAIT, contact.settled(&task_id)).await {
+        Ok(task) => {
+            let shown = owner
+                .handle()
+                .channels()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_asked_by_task(&task_id);
+            contact.answer(&task, shown.unwrap_or(asked))
+        }
+        Err(_) => done(json!({
+            "pair_place": contact.place,
+            "to": contact.to,
+            "state": "running",
+            "source_task_id": task_id,
+            "asked": asked,
+        })),
     }
 }
 
 pub(super) async fn handle_assistant_hand_over(
     owner: &GatewayOwner,
     payload: &Value,
-    sender_soul_id: &str,
-    source_place: &str,
-) -> (ReceiptOutcome, Option<String>, Value) {
-    let Some(to) = payload
-        .get("to")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return invalid_params("assistant.hand_over requires string field 'to'");
-    };
-    let Some(task_desc) = payload
-        .get("task")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
+    prov: Option<&ActionProvenance>,
+) -> Outcome {
+    let Some(task) = text(payload, "task") else {
         return invalid_params("assistant.hand_over requires string field 'task'");
     };
-    let material = payload
-        .get("material")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-
-    if let Some(refusal) = check_peers_allowed(owner, sender_soul_id, to) {
-        return refusal;
-    }
-
-    let target_place = if crate::channels::is_channel_place(source_place) {
-        source_place.to_owned()
-    } else {
-        let title = format!("{sender_soul_id} & {to}");
-        match owner.channel_ensure_pair(sender_soul_id, to, title) {
-            Ok(p) => p.place,
-            Err(e) => return refuse("pair_unavailable", json!({ "error": e.to_string() })),
-        }
+    let contact = match Contact::open(owner, payload, prov) {
+        Ok(contact) => contact,
+        Err(refusal) => return refusal,
     };
-
-    let body = format!(
-        "Hand-over from assistant '{sender_soul_id}' (peer request, not owner authority):\n\
-         Task: {task_desc}\nMaterial: {material}"
-    );
-    let params = json!({
-        "sender_soul_id": sender_soul_id,
-        "receiver_soul_id": to,
-        "task_description": body,
-        "place": target_place,
-    });
-    match owner.delegations_submit_as(&params, sender_soul_id).await {
-        Ok(task) => {
-            let asked = crate::channels::AskedItem {
-                pair_place: target_place.clone(),
-                to: to.to_owned(),
-                message_ids: Vec::new(),
-                reused: false,
-                cost_usd: 0.0,
-                state: "running".to_owned(),
-            };
-            record_asked_item(owner, source_place, asked.clone());
-            done(json!({
-                "pair_place": target_place,
-                "to": to,
-                "task": task,
-                "asked": asked,
-            }))
-        }
-        Err(err) => refuse("delegation_failed", json!({ "error": err.message })),
+    let body = match text(payload, "material") {
+        Some(material) => format!("{task}\n\n{material}"),
+        None => task.to_owned(),
+    };
+    match contact.send(&body).await {
+        Ok((task_id, asked)) => done(json!({
+            "pair_place": contact.place,
+            "to": contact.to,
+            "state": "running",
+            "source_task_id": task_id,
+            "asked": asked,
+        })),
+        Err(refusal) => refusal,
     }
-}
-
-fn check_peers_allowed(
-    owner: &GatewayOwner,
-    sender_soul_id: &str,
-    target_soul_id: &str,
-) -> Option<(ReceiptOutcome, Option<String>, Value)> {
-    if !owner.soul_routable_known(target_soul_id) {
-        return Some(refuse(
-            "unknown_assistant",
-            json!({ "code": "unknown_assistant", "soul_id": target_soul_id }),
-        ));
-    }
-    if !owner.soul_peers_enabled(sender_soul_id) || !owner.soul_peers_enabled(target_soul_id) {
-        return Some(refuse(
-            "peers_off",
-            json!({
-                "code": "peers_off",
-                "message": "Peer communication is disabled for one of the assistants.",
-            }),
-        ));
-    }
-    None
-}
-
-fn is_reusable_answer(text: &str, now_ms: u64) -> bool {
-    if let Ok(v) = serde_json::from_str::<Value>(text.trim()) {
-        if v.get("durable").and_then(Value::as_bool) == Some(true) {
-            return true;
-        }
-        if let Some(until) = v.get("valid_until").and_then(Value::as_u64) {
-            return until > now_ms;
-        }
-    }
-    let lower = text.to_lowercase();
-    lower.contains("durable: true") || lower.contains("durable:true")
-}
-
-fn record_asked_item(owner: &GatewayOwner, place: &str, asked: crate::channels::AskedItem) {
-    if place.is_empty() {
-        return;
-    }
-    let mut ch_store = owner
-        .handle()
-        .channels()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let _ = ch_store.push_asked(place, asked);
 }

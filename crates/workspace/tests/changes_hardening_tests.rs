@@ -91,26 +91,58 @@ fn multi_root_task_records_and_restores_each_folder_separately() {
     fs::write(root_a.join("note.txt"), "new-a").unwrap();
     let aa = store.capture_file(&root_a.join("note.txt")).unwrap();
     store
-        .record_change("t_multi", "alice", &root_a, "note.txt", None, ChangeKind::Changed, ba, aa, 1)
+        .record_change(
+            "t_multi",
+            "alice",
+            &root_a,
+            "note.txt",
+            None,
+            ChangeKind::Changed,
+            ba,
+            aa,
+            1,
+        )
         .unwrap();
 
     let bb = store.capture_file(&root_b.join("note.txt")).unwrap();
     fs::write(root_b.join("note.txt"), "new-b").unwrap();
     let ab = store.capture_file(&root_b.join("note.txt")).unwrap();
     store
-        .record_change("t_multi", "alice", &root_b, "note.txt", None, ChangeKind::Changed, bb, ab, 2)
+        .record_change(
+            "t_multi",
+            "alice",
+            &root_b,
+            "note.txt",
+            None,
+            ChangeKind::Changed,
+            bb,
+            ab,
+            2,
+        )
         .unwrap();
 
     let desc = store.describe("t_multi").unwrap();
     assert_eq!(desc["files"].as_array().unwrap().len(), 2);
 
     store.restore("t_multi", &[], 3).unwrap();
-    assert_eq!(fs::read_to_string(root_a.join("note.txt")).unwrap(), "orig-a");
-    assert_eq!(fs::read_to_string(root_b.join("note.txt")).unwrap(), "orig-b");
+    assert_eq!(
+        fs::read_to_string(root_a.join("note.txt")).unwrap(),
+        "orig-a"
+    );
+    assert_eq!(
+        fs::read_to_string(root_b.join("note.txt")).unwrap(),
+        "orig-b"
+    );
 
     store.reapply("t_multi", &[], 4).unwrap();
-    assert_eq!(fs::read_to_string(root_a.join("note.txt")).unwrap(), "new-a");
-    assert_eq!(fs::read_to_string(root_b.join("note.txt")).unwrap(), "new-b");
+    assert_eq!(
+        fs::read_to_string(root_a.join("note.txt")).unwrap(),
+        "new-a"
+    );
+    assert_eq!(
+        fs::read_to_string(root_b.join("note.txt")).unwrap(),
+        "new-b"
+    );
 }
 
 /// (2) Move conflict detection checks BOTH old and new paths on restore and reapply.
@@ -127,27 +159,52 @@ fn move_conflict_checks_both_old_and_new_paths() {
     fs::rename(root.join("old.txt"), root.join("new.txt")).unwrap();
     let after = store.capture_file(&root.join("new.txt")).unwrap();
     store
-        .record_change("t_mv", "alice", &root, "new.txt", Some("old.txt"), ChangeKind::Moved, before, after, 1)
+        .record_change(
+            "t_mv",
+            "alice",
+            &root,
+            "new.txt",
+            Some("old.txt"),
+            ChangeKind::Moved,
+            before,
+            after,
+            1,
+        )
         .unwrap();
 
     // Put an unrelated file at old.txt -> restore must refuse with conflict!
     fs::write(root.join("old.txt"), "intruder-at-old").unwrap();
     let err = store.restore("t_mv", &[], 2).unwrap_err();
     assert!(matches!(err, ChangeError::Conflict { .. }), "got {err:?}");
-    assert_eq!(fs::read_to_string(root.join("old.txt")).unwrap(), "intruder-at-old");
-    assert_eq!(fs::read_to_string(root.join("new.txt")).unwrap(), "moved-content");
+    assert_eq!(
+        fs::read_to_string(root.join("old.txt")).unwrap(),
+        "intruder-at-old"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("new.txt")).unwrap(),
+        "moved-content"
+    );
 
     // Force allows restore.
     store.restore("t_mv", &["new.txt".to_owned()], 3).unwrap();
-    assert_eq!(fs::read_to_string(root.join("old.txt")).unwrap(), "moved-content");
+    assert_eq!(
+        fs::read_to_string(root.join("old.txt")).unwrap(),
+        "moved-content"
+    );
     assert!(!root.join("new.txt").exists());
 
     // Put an unrelated file at new.txt -> reapply must refuse with conflict!
     fs::write(root.join("new.txt"), "intruder-at-new").unwrap();
     let err2 = store.reapply("t_mv", &[], 4).unwrap_err();
     assert!(matches!(err2, ChangeError::Conflict { .. }), "got {err2:?}");
-    assert_eq!(fs::read_to_string(root.join("new.txt")).unwrap(), "intruder-at-new");
-    assert_eq!(fs::read_to_string(root.join("old.txt")).unwrap(), "moved-content");
+    assert_eq!(
+        fs::read_to_string(root.join("new.txt")).unwrap(),
+        "intruder-at-new"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("old.txt")).unwrap(),
+        "moved-content"
+    );
 }
 
 /// (3) Restored executable script keeps its Unix mode bits.
@@ -169,7 +226,17 @@ fn restore_preserves_file_mode() {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).unwrap();
     let after = store.capture_file(&script).unwrap();
     store
-        .record_change("t_mode", "alice", &root, "run.sh", None, ChangeKind::Changed, before, after, 1)
+        .record_change(
+            "t_mode",
+            "alice",
+            &root,
+            "run.sh",
+            None,
+            ChangeKind::Changed,
+            before,
+            after,
+            1,
+        )
         .unwrap();
 
     store.restore("t_mode", &[], 2).unwrap();
@@ -237,10 +304,30 @@ fn real_error_mid_restore_leaves_partial_and_retry_finishes() {
     let aa = store.capture_file(&root.join("a.txt")).unwrap();
     let ab = store.capture_file(&sub.join("b.txt")).unwrap();
     store
-        .record_change("t_part", "alice", &root, "a.txt", None, ChangeKind::Changed, ba, aa, 1)
+        .record_change(
+            "t_part",
+            "alice",
+            &root,
+            "a.txt",
+            None,
+            ChangeKind::Changed,
+            ba,
+            aa,
+            1,
+        )
         .unwrap();
     store
-        .record_change("t_part", "alice", &root, "locked_sub/b.txt", None, ChangeKind::Changed, bb, ab, 2)
+        .record_change(
+            "t_part",
+            "alice",
+            &root,
+            "locked_sub/b.txt",
+            None,
+            ChangeKind::Changed,
+            bb,
+            ab,
+            2,
+        )
         .unwrap();
 
     // Make locked_sub read-only so writing b.txt fails with EACCES after a.txt succeeds.
@@ -289,8 +376,18 @@ fn concurrent_records_never_lose_entries() {
             let p = r.join(&name);
             fs::write(&p, format!("content-{i}")).unwrap();
             let after = st.capture_file(&p).unwrap();
-            st.record_change("t_conc", "alice", &r, &name, None, ChangeKind::Created, None, after, i as u64)
-                .unwrap();
+            st.record_change(
+                "t_conc",
+                "alice",
+                &r,
+                &name,
+                None,
+                ChangeKind::Created,
+                None,
+                after,
+                i as u64,
+            )
+            .unwrap();
         }));
     }
     for h in handles {
@@ -335,15 +432,30 @@ fn incremental_snapshot_5000_files_nested_gitignore_and_owner_only_perms() {
     let t1 = Instant::now();
     let _snap2 = store.snapshot_dir(&root).unwrap();
     let d2 = t1.elapsed();
-    eprintln!("5000-file snapshot timing: first={d1:?}, second={d2:?}, second_reads={}", store.last_snapshot_reads());
-    assert_eq!(store.last_snapshot_reads(), 1, "second snapshot must read only the 1 changed file");
+    eprintln!(
+        "5000-file snapshot timing: first={d1:?}, second={d2:?}, second_reads={}",
+        store.last_snapshot_reads()
+    );
+    assert_eq!(
+        store.last_snapshot_reads(),
+        1,
+        "second snapshot must read only the 1 changed file"
+    );
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let changes_mode = fs::metadata(state.join("changes")).unwrap().permissions().mode() & 0o777;
+        let changes_mode = fs::metadata(state.join("changes"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(changes_mode, 0o700, "changes dir must be owner-only");
-        let blobs_mode = fs::metadata(state.join("changes/blobs")).unwrap().permissions().mode() & 0o777;
+        let blobs_mode = fs::metadata(state.join("changes/blobs"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(blobs_mode, 0o700, "blobs dir must be owner-only");
     }
 }
@@ -369,13 +481,43 @@ fn partial_skip_and_oversized_created_file_undo() {
     let bc_after = store.capture_file(&root.join("big_created.bin")).unwrap();
 
     store
-        .record_change("t_skip", "alice", &root, "good.txt", None, ChangeKind::Changed, g_before, g_after, 1)
+        .record_change(
+            "t_skip",
+            "alice",
+            &root,
+            "good.txt",
+            None,
+            ChangeKind::Changed,
+            g_before,
+            g_after,
+            1,
+        )
         .unwrap();
     store
-        .record_change("t_skip", "alice", &root, "big_mod.bin", None, ChangeKind::Changed, bm_before, bm_after, 2)
+        .record_change(
+            "t_skip",
+            "alice",
+            &root,
+            "big_mod.bin",
+            None,
+            ChangeKind::Changed,
+            bm_before,
+            bm_after,
+            2,
+        )
         .unwrap();
     store
-        .record_change("t_skip", "alice", &root, "big_created.bin", None, ChangeKind::Created, None, bc_after, 3)
+        .record_change(
+            "t_skip",
+            "alice",
+            &root,
+            "big_created.bin",
+            None,
+            ChangeKind::Created,
+            None,
+            bc_after,
+            3,
+        )
         .unwrap();
 
     let res = store.restore("t_skip", &[], 4).unwrap();
@@ -416,7 +558,13 @@ fn shell_failure_and_background_running_guard() {
         "alice",
         json!({ "task_id": "t_fail" }),
     );
-    assert!(fail_desc["files"].as_array().unwrap().iter().any(|f| f["path"] == "side_effect.txt"));
+    assert!(
+        fail_desc["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "side_effect.txt")
+    );
 
     // Background command: running=true, restore returns still_running until exit, then diff appears.
     exec_ok(
@@ -459,7 +607,13 @@ fn shell_failure_and_background_running_guard() {
             json!({ "task_id": "t_bg" }),
         );
         if d["running"] == false {
-            assert!(d["files"].as_array().unwrap().iter().any(|f| f["path"] == "bg_out.txt"));
+            assert!(
+                d["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f["path"] == "bg_out.txt")
+            );
             finished = true;
             break;
         }

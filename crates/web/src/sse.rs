@@ -710,6 +710,12 @@ fn extract_user_attachments_and_clean_text(
 
     for line in raw.lines() {
         let trimmed = line.trim();
+        if (trimmed.starts_with("[in reply to ")
+            || trimmed.starts_with(monoharness_gateway::PEER_NOTE_PREFIX))
+            && trimmed.ends_with(']')
+        {
+            continue;
+        }
         if let Some(rest) = trimmed.strip_prefix("[attachment:")
             && let Some(inner) = rest.strip_suffix(']')
         {
@@ -991,7 +997,7 @@ pub fn messages_from_events_for_soul(
     }
     let mut out: Vec<Value> = Vec::new();
     for ev in events {
-        let kind = event_kind(ev);
+        let mut kind = event_kind(ev);
         if kind == "verdict"
             && event_place(ev) == place
             && detail_field(ev, "label").and_then(Value::as_str) == Some("turn.view")
@@ -1054,11 +1060,17 @@ pub fn messages_from_events_for_soul(
             if event_place(ev) != place {
                 continue;
             }
-            let actor = event_actor(ev);
+            // A question from another assistant comes in the name of the owner's system.
+            let asker = ev["origin_actor"].as_str().filter(|origin| {
+                monoharness_gateway::is_pair_place(place) && *origin != owner_actor
+            });
+            let actor = asker.map_or_else(|| event_actor(ev), ToOwned::to_owned);
+            if actor == "director" {
+                continue;
+            }
             let is_peer = !actor.is_empty()
                 && actor != owner_actor
-                && (actor == viewing_soul_id
-                    || monoharness_gateway::is_group_place(place));
+                && (actor == viewing_soul_id || monoharness_gateway::is_group_place(place));
             if !is_peer && turn_id.is_some_and(|id| !seen_turns.insert(id)) && !is_joined {
                 continue;
             }
@@ -1067,6 +1079,10 @@ pub fn messages_from_events_for_soul(
                 continue;
             }
             if is_peer {
+                if asker.is_some() && event_actor(ev) == owner_actor {
+                    // Stands in no other log, unlike the copy of what a member said.
+                    kind = "question".to_owned();
+                }
                 (clean_text, "assistant".to_owned(), atts, None, actor)
             } else {
                 (

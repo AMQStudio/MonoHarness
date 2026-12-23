@@ -284,9 +284,7 @@ impl GatewayModelExecutor {
         let purpose = req.purpose;
         let model = req.model.clone();
         if purpose == ModelPurpose::Reason {
-            let sid = soul_id
-                .as_deref()
-                .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+            let sid = soul_id.as_deref().unwrap_or(crate::souls::DEFAULT_SOUL_ID);
             let limit = self.soul_daily_limit_for(sid);
             let now_ms = self.clock.now().as_millis();
             if self.soul_health.daily_limit_reached(sid, now_ms, limit) {
@@ -778,8 +776,12 @@ impl GatewayModelExecutor {
                 self.diagnostics.record_model_call(record);
                 let redacted_reason = self.diagnostics.redact(&failure.to_string());
                 let sid = soul_id.unwrap_or(crate::souls::DEFAULT_SOUL_ID);
-                self.soul_health
-                    .record_failure(sid, &used.provider, failure.class, &redacted_reason);
+                self.soul_health.record_failure(
+                    sid,
+                    &used.provider,
+                    failure.class,
+                    &redacted_reason,
+                );
                 self.diagnostics
                     .log(now, LogLevel::Warn, "gateway.model", &redacted_reason);
                 Input::ModelFailure {

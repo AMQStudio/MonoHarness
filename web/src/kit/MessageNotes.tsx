@@ -151,7 +151,7 @@ export function AskedNote({ asked }: { asked: Asked }) {
   useEffect(() => {
     if (!open) return;
     let alive = true;
-    void api.listMessages(asked.pair_place).then((list) => { if (alive) setSaid(list.filter((m) => ids.split(",").includes(m.id))); }).catch(() => { if (alive) setSaid([]); });
+    void api.listMessages(asked.pair_place).then((list) => { if (alive) setSaid(list.filter((m) => [m.id, m.turn_id].some((id) => id && ids.split(",").includes(id)))); }).catch(() => { if (alive) setSaid([]); });
     return () => { alive = false; };
   }, [open, api, asked.pair_place, ids]);
   const other = souls.find((x) => x.id === asked.to);

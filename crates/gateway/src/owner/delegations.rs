@@ -31,6 +31,26 @@ impl GatewayOwner {
             .unwrap_or_else(|| task.view(true)))
     }
 
+    /// One task as the registry knows it.
+    #[must_use]
+    pub(crate) fn delegation(&self, task_id: &str) -> Option<crate::souls::DelegationTask> {
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .task_routable(task_id)
+    }
+
+    /// See [`crate::souls::SoulRegistry::finished_task_for`].
+    #[must_use]
+    pub(crate) fn finished_task_for(
+        &self,
+        soul_id: &str,
+        need: &str,
+    ) -> Option<crate::souls::DelegationTask> {
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .finished_task_for(soul_id, need)
+    }
+
     /// Claims and dispatches one queued delegation task. The claim
     /// (`queued -> dispatched`) is journaled under the registry lock first,
     /// so boot-time draining can never double-dispatch a live submission.
@@ -45,7 +65,12 @@ impl GatewayOwner {
         };
         let text = task.message_text.clone().unwrap_or_default();
         let started = self
-            .turn_submit_delegated_to_soul(&text, &task.sender_soul_id, &task.receiver_soul_id)
+            .turn_submit_delegated_to_soul(
+                &text,
+                &task.sender_soul_id,
+                &task.receiver_soul_id,
+                task.place.as_deref(),
+            )
             .await;
         let refused = match started {
             Ok(outcome) => match outcome["turn_id"].as_str() {
@@ -91,7 +116,12 @@ impl GatewayOwner {
             .lock_unpoisoned("delegated turns lock")
             .insert(task_id.clone(), (receiver.clone(), turn_id.clone()));
         let turns = Arc::clone(&self.delegated_turns);
+        let channels = Arc::clone(self.handle.channels());
+        let hook = Arc::clone(&self.channels_changed_hook);
+        let receiver_clone = receiver.clone();
+        let owner_cost_handle = handle.clone();
         tokio::spawn(async move {
+            let cost_before = owner_cost_handle.total_cost_usd_for_soul(&receiver_clone);
             let (report, error) = match handle.turn_ended(&receiver, &turn_id).await {
                 Ok(report) => (report, None),
                 Err(e) => {
@@ -100,10 +130,28 @@ impl GatewayOwner {
                     (report, Some(("turn_failed", message)))
                 }
             };
+            let turn_cost =
+                (owner_cost_handle.total_cost_usd_for_soul(&receiver_clone) - cost_before).max(0.0);
             if !report.lessons.is_empty() {
                 let _ = handle
                     .ingest_task_report_lessons(Some(&sender), report.clone())
                     .await;
+            }
+            let failed = error.is_some() || matches!(report.status, TaskReportStatus::Failed);
+            let final_state = if failed { "failed" } else { "done" };
+            let settled_place = channels
+                .lock_unpoisoned("channels store lock")
+                .update_asked_by_task(&task_id, final_state, vec![json!(turn_id)], turn_cost)
+                .ok()
+                .flatten();
+            if let Some(src_place) = settled_place
+                && let Some(h) = hook.lock_unpoisoned("channels changed hook lock").clone()
+            {
+                h(json!({
+                    "type": "message_changed",
+                    "place": src_place,
+                    "message_id": format!("asked-{src_place}"),
+                }));
             }
             settle(&souls, clock.now(), &task_id, report, error);
             turns

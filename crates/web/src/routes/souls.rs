@@ -31,31 +31,17 @@ pub async fn souls_list_handler(State(s): State<AppState>) -> Response {
                     .to_owned();
                 let stats = stats_map.get(&id).cloned().unwrap_or_default();
                 inject_memory_stats(obj, &stats);
-                let peers = obj
-                    .get("config")
-                    .and_then(|c| c.get("peers"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                let look = obj
-                    .get("config")
-                    .and_then(|c| c.get("look"))
-                    .filter(|v| v.is_object())
-                    .cloned()
-                    .unwrap_or_else(|| json!({ "icon": "bot", "color": "#4f46e5" }));
-                let limit = obj
-                    .get("config")
-                    .and_then(|c| c.get("daily_limit"))
-                    .and_then(Value::as_f64);
+                let limit = obj.remove("daily_limit").unwrap_or(Value::Null);
                 let (trouble, today_usd, month_usd) = s
                     .owner
                     .handle()
                     .soul_health()
                     .snapshot(&id, now_ms(&s.owner));
-                obj.insert("peers".to_owned(), json!(peers));
-                obj.insert("look".to_owned(), look);
                 obj.insert(
                     "trouble".to_owned(),
-                    trouble.map_or(Value::Null, |t| serde_json::to_value(t).unwrap_or(Value::Null)),
+                    trouble.map_or(Value::Null, |t| {
+                        serde_json::to_value(t).unwrap_or(Value::Null)
+                    }),
                 );
                 obj.insert(
                     "usage".to_owned(),

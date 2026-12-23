@@ -507,10 +507,19 @@ pub async fn channels_create_handler(
     Json(body): Json<Value>,
 ) -> Response {
     match monoharness_gateway::apply_action(&s.owner, "channel.create", &body, None).await {
-        Ok(applied) => match serde_json::from_value::<monoharness_gateway::ChannelRecord>(applied.result) {
-            Ok(rec) => ok_json(channel_to_conversation_obj(&rec, None, 0, false, 0, Vec::new())),
-            Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        },
+        Ok(applied) => {
+            match serde_json::from_value::<monoharness_gateway::ChannelRecord>(applied.result) {
+                Ok(rec) => ok_json(channel_to_conversation_obj(
+                    &rec,
+                    None,
+                    0,
+                    false,
+                    0,
+                    Vec::new(),
+                )),
+                Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+            }
+        }
         Err(err) => registry_channel_err(err),
     }
 }
@@ -524,16 +533,18 @@ pub async fn channels_patch_handler(
         obj.insert("id".to_owned(), json!(id));
     }
     match monoharness_gateway::apply_action(&s.owner, "channel.update", &body, None).await {
-        Ok(applied) => match serde_json::from_value::<monoharness_gateway::ChannelRecord>(applied.result) {
-            Ok(rec) => {
-                let pinned = session_meta(&s).is_pinned(&rec.place);
-                let running = running_souls_at(&s.turns, &rec.members, &rec.place);
-                ok_json(channel_to_conversation_obj(
-                    &rec, None, 0, pinned, 0, running,
-                ))
+        Ok(applied) => {
+            match serde_json::from_value::<monoharness_gateway::ChannelRecord>(applied.result) {
+                Ok(rec) => {
+                    let pinned = session_meta(&s).is_pinned(&rec.place);
+                    let running = running_souls_at(&s.turns, &rec.members, &rec.place);
+                    ok_json(channel_to_conversation_obj(
+                        &rec, None, 0, pinned, 0, running,
+                    ))
+                }
+                Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
             }
-            Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        },
+        }
         Err(err) => registry_channel_err(err),
     }
 }
@@ -550,24 +561,28 @@ pub async fn channels_delete_handler(
     let delete_files_body =
         serde_json::from_slice::<SessionDeleteBody>(&body).is_ok_and(|b| b.delete_files);
     let delete_files = delete_files_query || delete_files_body;
-    match monoharness_gateway::apply_action(&s.owner, "channel.delete", &json!({ "id": id }), None).await {
-        Ok(applied) => match serde_json::from_value::<monoharness_gateway::ChannelRecord>(applied.result) {
-            Ok(removed) => {
-                let _ = s.owner.handle().router().forget_contexts(&removed.place);
-                emit_plugin_event(
-                    &s,
-                    "session.deleted",
-                    json!({ "place": removed.place, "soul_id": removed.main, "delete_files": delete_files }),
-                );
-                ok_json(json!({
-                    "ok": true,
-                    "id": removed.id,
-                    "place": removed.place,
-                    "delete_files": delete_files,
-                }))
+    match monoharness_gateway::apply_action(&s.owner, "channel.delete", &json!({ "id": id }), None)
+        .await
+    {
+        Ok(applied) => {
+            match serde_json::from_value::<monoharness_gateway::ChannelRecord>(applied.result) {
+                Ok(removed) => {
+                    let _ = s.owner.handle().router().forget_contexts(&removed.place);
+                    emit_plugin_event(
+                        &s,
+                        "session.deleted",
+                        json!({ "place": removed.place, "soul_id": removed.main, "delete_files": delete_files }),
+                    );
+                    ok_json(json!({
+                        "ok": true,
+                        "id": removed.id,
+                        "place": removed.place,
+                        "delete_files": delete_files,
+                    }))
+                }
+                Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
             }
-            Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        },
+        }
         Err(err) => registry_channel_err(err),
     }
 }

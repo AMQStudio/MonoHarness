@@ -248,7 +248,10 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/conversations", get(conversations_handler))
         .route("/search", get(search_handler))
         .route("/channels", post(channels_create_handler))
-        .route("/channels/from-message", post(channels_from_message_handler))
+        .route(
+            "/channels/from-message",
+            post(channels_from_message_handler),
+        )
         .route(
             "/channels/{id}",
             patch(channels_patch_handler).delete(channels_delete_handler),

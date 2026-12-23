@@ -7,12 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
-use monoharness_gateway::{
-    CAP_HARNESS_CHANGE, GatewayConfig, parse_config_str,
-};
-use monoharness_protocol::{
-    ActorId, CapabilityId, OpaquePayload, PlaceId, ThoughtAct,
-};
+use monoharness_gateway::{CAP_HARNESS_CHANGE, GatewayConfig, parse_config_str};
+use monoharness_protocol::{ActorId, CapabilityId, OpaquePayload, PlaceId, ThoughtAct};
 use monoharness_reason::{
     CallOutcome, ModelCallFailure, ModelCallRecord, ModelCallSuccess, ModelOutput, ModelProvider,
     ModelRequest, ParsedModelActs, ProviderFailureClass, TokenUsage,
@@ -22,17 +18,18 @@ use tower::ServiceExt as _;
 
 use crate::common;
 
+/// The acts of one answer, or how the call fails.
+type Step = Result<Vec<ThoughtAct>, (ProviderFailureClass, String)>;
+
 /// Scripted provider that executes a programmed sequence of responses and captures every request.
 #[derive(Clone, Default)]
 struct SequenceProvider {
-    steps: Arc<Mutex<Vec<Result<Vec<ThoughtAct>, (ProviderFailureClass, String)>>>>,
+    steps: Arc<Mutex<Vec<Step>>>,
     calls: Arc<Mutex<Vec<String>>>,
 }
 
 impl SequenceProvider {
-    fn with_steps(
-        steps: Vec<Result<Vec<ThoughtAct>, (ProviderFailureClass, String)>>,
-    ) -> Self {
+    fn with_steps(steps: Vec<Step>) -> Self {
         Self {
             steps: Arc::new(Mutex::new(steps)),
             calls: Arc::new(Mutex::new(Vec::new())),
@@ -175,7 +172,8 @@ async fn send_raw(
     let resp = env.app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), 4 * 1024 * 1024).await.unwrap();
-    let json = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes) }));
+    let json = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes) }));
     (status, json)
 }
 
@@ -197,7 +195,10 @@ async fn send_bytes(
     let resp = env.app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let body = to_bytes(resp.into_body(), 4 * 1024 * 1024).await.unwrap().to_vec();
+    let body = to_bytes(resp.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap()
+        .to_vec();
     (status, headers, body)
 }
 
@@ -217,7 +218,10 @@ fn minimal_png(width: u32, height: u32) -> Vec<u8> {
 fn test_config(dir: &std::path::Path, extra: &str) -> GatewayConfig {
     let raw = format!(
         "{}\n[model.prices.\"alpha\"]\ninput_per_mtok = 10.0\noutput_per_mtok = 20.0\n{extra}\n",
-        common::ollama_config("http://127.0.0.1:9", "[soul]\nname = \"Mono\"\nlanguage = \"en\"\n")
+        common::ollama_config(
+            "http://127.0.0.1:9",
+            "[soul]\nname = \"Mono\"\nlanguage = \"en\"\n"
+        )
     );
     let file = dir.join("monoharness.toml");
     std::fs::write(&file, &raw).unwrap();
@@ -230,18 +234,16 @@ fn test_config(dir: &std::path::Path, extra: &str) -> GatewayConfig {
 async fn harness_change_light_applies_undo_restores_and_external_edit_blocks_undo() {
     let dir = tempfile::TempDir::new().unwrap();
     let cfg = test_config(dir.path(), "");
-    let provider = SequenceProvider::with_steps(vec![
-        Ok(vec![
-            harness_change_act(
-                "system:gateway",
-                json!({
-                    "changes": [{ "id": "appearance.language", "input": { "language": "id", "from": "bogus_fake" } }],
-                    "why": "Switch UI language to Indonesian"
-                }),
-            ),
-            speak_act("web:soul", "Switched language."),
-        ]),
-    ]);
+    let provider = SequenceProvider::with_steps(vec![Ok(vec![
+        harness_change_act(
+            "system:gateway",
+            json!({
+                "changes": [{ "id": "appearance.language", "input": { "language": "id", "from": "bogus_fake" } }],
+                "why": "Switch UI language to Indonesian"
+            }),
+        ),
+        speak_act("web:soul", "Switched language."),
+    ])]);
     let env = common::finish_boot(cfg, dir, Some(Arc::new(provider))).await;
 
     // Trigger a real turn over HTTP that invokes harness.change.
@@ -261,8 +263,14 @@ async fn harness_change_light_applies_undo_restores_and_external_edit_blocks_und
         if let Some(arr) = msgs["messages"].as_array() {
             for m in arr {
                 if let Some(p) = m.get("proposal") {
-                    prop_id = p.get("proposal_id").and_then(Value::as_str).map(ToOwned::to_owned);
-                    assert_eq!(p["state"], "applied", "light change should apply immediately: {p}");
+                    prop_id = p
+                        .get("proposal_id")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned);
+                    assert_eq!(
+                        p["state"], "applied",
+                        "light change should apply immediately: {p}"
+                    );
                     assert_eq!(
                         p["rows"][0]["from"], "en",
                         "harness must read live 'from' and ignore model-supplied 'bogus_fake'"
@@ -291,7 +299,10 @@ async fn harness_change_light_applies_undo_restores_and_external_edit_blocks_und
     .await;
     assert_eq!(st, StatusCode::OK, "undo failed: {undone}");
     assert_eq!(undone["proposal"]["state"], "undone");
-    assert_eq!(env.state.owner.config_get().unwrap()["values"]["soul"]["language"], "en");
+    assert_eq!(
+        env.state.owner.config_get().unwrap()["values"]["soul"]["language"],
+        "en"
+    );
 
     // Second proposal: modify externally after apply, then undo MUST refuse with 409.
     let stored = env
@@ -319,6 +330,8 @@ async fn harness_change_light_applies_undo_restores_and_external_edit_blocks_und
             }],
             undo_records: Vec::new(),
             error: None,
+            turn_id: None,
+            at_ms: 0,
         })
         .unwrap();
     assert_eq!(stored.state, "open");
@@ -343,13 +356,17 @@ async fn harness_change_light_applies_undo_restores_and_external_edit_blocks_und
         Some(json!({ "action": "undo" })),
     )
     .await;
-    assert_eq!(st, StatusCode::CONFLICT, "expected 409 on external edit: {conflict}");
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "expected 409 on external edit: {conflict}"
+    );
 }
 
 #[tokio::test]
 async fn harness_change_risky_waits_in_yolo_atomic_rollback_and_owner_only() {
     let dir = tempfile::TempDir::new().unwrap();
-    let cfg = test_config(dir.path(), "[valve]\nmode = \"yolo\"\n");
+    let cfg = test_config(dir.path(), "[valve]\napproval_mode = \"yolo\"\n");
     let provider = SequenceProvider::with_steps(vec![Ok(vec![
         harness_change_act(
             "system:gateway",
@@ -399,7 +416,10 @@ async fn harness_change_risky_waits_in_yolo_atomic_rollback_and_owner_only() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     let prop = found.expect("risky proposal card created");
-    assert_eq!(prop["state"], "open", "yolo mode must never auto-apply risky proposal");
+    assert_eq!(
+        prop["state"], "open",
+        "yolo mode must never auto-apply risky proposal"
+    );
     assert!(prop["consequence"].as_str().is_some_and(|c| !c.is_empty()));
 
     // Multi-change rollback: create a channel, then propose [rename, invalid action].
@@ -450,6 +470,8 @@ async fn harness_change_risky_waits_in_yolo_atomic_rollback_and_owner_only() {
             ],
             undo_records: Vec::new(),
             error: None,
+            turn_id: None,
+            at_ms: 0,
         })
         .unwrap();
     let (st, fail_resp) = send_raw(
@@ -459,11 +481,26 @@ async fn harness_change_risky_waits_in_yolo_atomic_rollback_and_owner_only() {
         Some(json!({ "action": "apply" })),
     )
     .await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "expected rollback failure: {fail_resp}");
+    assert_eq!(
+        st,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "expected rollback failure: {fail_resp}"
+    );
     assert_eq!(fail_resp["proposal"]["state"], "failed");
-    assert!(fail_resp["proposal"]["error"].as_str().is_some_and(|s| !s.is_empty()));
-    let after_ch = env.state.owner.channel_by_place(&format!("web:ch-{ch_id}")).unwrap();
-    assert_eq!(after_ch.title, "Original Title", "first change must be rolled back");
+    assert!(
+        fail_resp["proposal"]["error"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    let after_ch = env
+        .state
+        .owner
+        .channel_by_place(&format!("web:ch-{ch_id}"))
+        .unwrap();
+    assert_eq!(
+        after_ch.title, "Original Title",
+        "first change must be rolled back"
+    );
 }
 
 #[tokio::test]
@@ -472,7 +509,10 @@ async fn harness_state_volatile_line_trouble_usage_daily_limit_kept_and_photo() 
     let cfg = test_config(dir.path(), "");
     // Step 1: auth failure -> trouble=key_refused. Step 2: success -> clears trouble & records USD.
     let provider = SequenceProvider::with_steps(vec![
-        Err((ProviderFailureClass::Authentication, "HTTP 401 unauthorized".to_owned())),
+        Err((
+            ProviderFailureClass::Authentication,
+            "HTTP 401 unauthorized".to_owned(),
+        )),
         Ok(vec![speak_act("web:soul", "Working again!")]),
         Ok(vec![speak_act("web:soul", "Should never run")]),
     ]);
@@ -528,16 +568,26 @@ async fn harness_state_volatile_line_trouble_usage_daily_limit_kept_and_photo() 
     }
     tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     let (_, souls2) = send_raw(&env, "GET", "/api/souls", None).await;
-    assert!(souls2["souls"][0]["trouble"].is_null(), "trouble must clear after success");
+    assert!(
+        souls2["souls"][0]["trouble"].is_null(),
+        "trouble must clear after success"
+    );
     let today_usd = souls2["souls"][0]["usage"]["today"].as_f64().unwrap_or(0.0);
-    assert!(today_usd > 0.0, "expected real USD spend > 0, got {today_usd}");
+    assert!(
+        today_usd > 0.0,
+        "expected real USD spend > 0, got {today_usd}"
+    );
 
     let prompt = provider.captured_prompts().into_iter().nth(1).unwrap();
     let state_line = prompt
         .lines()
         .find(|l| l.starts_with("state: here="))
         .expect("volatile state line missing from prompt");
-    assert!(state_line.len() <= 360, "state line too long: {}", state_line.len());
+    assert!(
+        state_line.len() <= 360,
+        "state line too long: {}",
+        state_line.len()
+    );
 
     // 4. Set daily_limit below today's spend -> next call stops before invoking provider.
     let (st, _) = send_raw(
@@ -590,27 +640,53 @@ async fn harness_state_volatile_line_trouble_usage_daily_limit_kept_and_photo() 
             },
         )
         .unwrap();
-    assert!(um.all_facts(Some("per_owner"), None).iter().any(|f| f.text == "Likes dark mode"));
-    let (st, del) = send_raw(&env, "DELETE", "/api/messages/msg-99/kept?place=web:soul", None).await;
+    assert!(
+        um.all_facts(Some("per_owner"), None)
+            .iter()
+            .any(|f| f.text == "Likes dark mode")
+    );
+    let (st, del) = send_raw(
+        &env,
+        "DELETE",
+        "/api/messages/msg-99/kept?place=web:soul",
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(del["memory_deleted"], true);
     assert!(
-        !um.all_facts(Some("per_owner"), None).iter().any(|f| f.text == "Likes dark mode"),
+        !um.all_facts(Some("per_owner"), None)
+            .iter()
+            .any(|f| f.text == "Likes dark mode"),
         "DELETE /api/messages/{{id}}/kept must remove the real UserMemoryStore fact"
     );
 
     // 6. look.photo rejects bad format & >256px, accepts valid PNG, serves with Cache-Control, deletes.
-    let (st, _, _) = send_bytes(&env, "POST", "/api/souls/soul/photo", b"not-an-image".to_vec()).await;
+    let (st, _, _) = send_bytes(
+        &env,
+        "POST",
+        "/api/souls/soul/photo",
+        b"not-an-image".to_vec(),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _, _) = send_bytes(&env, "POST", "/api/souls/soul/photo", minimal_png(300, 300)).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let valid_png = minimal_png(16, 16);
     let (st, _, body) = send_bytes(&env, "POST", "/api/souls/soul/photo", valid_png.clone()).await;
-    assert_eq!(st, StatusCode::OK, "upload valid png: {}", String::from_utf8_lossy(&body));
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "upload valid png: {}",
+        String::from_utf8_lossy(&body)
+    );
     let (st, headers, got) = send_bytes(&env, "GET", "/api/souls/soul/photo", Vec::new()).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(got, valid_png);
-    assert_eq!(headers.get("content-type").and_then(|v| v.to_str().ok()), Some("image/png"));
+    assert_eq!(
+        headers.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
     assert!(
         headers
             .get("cache-control")
@@ -621,7 +697,8 @@ async fn harness_state_volatile_line_trouble_usage_daily_limit_kept_and_photo() 
     assert!(
         souls_after_photo["souls"][0]["look"]["photo"]
             .as_str()
-            .is_some_and(|p| p.starts_with("/api/souls/soul/photo"))
+            .is_some_and(|p| p.starts_with("/api/souls/soul/photo")),
+        "{souls_after_photo:#}"
     );
     let (st, _, _) = send_bytes(&env, "DELETE", "/api/souls/soul/photo", Vec::new()).await;
     assert_eq!(st, StatusCode::OK);
