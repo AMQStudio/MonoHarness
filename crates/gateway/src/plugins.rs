@@ -362,6 +362,14 @@ pub struct ActivityText {
     pub done: String,
 }
 
+/// How a plugin names the context of a conversation, under `[contributes.context]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PluginContextContributes {
+    /// Where the plugin works when nothing is chosen, by language: an approval says "In <label>".
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub default_label: BTreeMap<String, String>,
+}
+
 /// Channel adapter metadata declared under `[contributes.channel]`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PluginChannelContributes {
@@ -418,6 +426,9 @@ pub struct PluginUiContribution {
     /// Human-readable label; filled with `id` when the manifest omits it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
+    /// The label in other languages, by language code.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub titles: BTreeMap<String, String>,
     /// Asset path relative to the plugin `ui/` root (required for views,
     /// panels, message_parts, and settings sections; optional for status items/commands/composer_actions).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -457,6 +468,8 @@ pub struct PluginContributes {
     pub capabilities: BTreeMap<String, PluginCapabilityMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<PluginChannelContributes>,
+    #[serde(default)]
+    pub context: PluginContextContributes,
     #[serde(default)]
     pub events: PluginEventsContributes,
     #[serde(default)]

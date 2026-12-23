@@ -1,6 +1,5 @@
 import { fireEvent, screen, within } from "@testing-library/react";
 import JSZip from "jszip";
-import { MotionConfig } from "motion/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setMonoApiBasePrefix } from "../api/client";
 import { useStore } from "../store";
@@ -140,67 +139,67 @@ describe("UniversalFilePreview & Asset Cards", () => {
     );
 
     rerender(
-      <MotionConfig reducedMotion="user">
+      <>
         <MonoClientProvider>
           <UniversalFilePreview name="song.mp3" mime="audio/mpeg" sizeBytes={2048} bytes={bytesOf("mp3")} />
         </MonoClientProvider>
-      </MotionConfig>,
+      </>,
     );
     expect(screen.getByTestId("universal-audio-preview").querySelector("audio")?.getAttribute("src")).toBe("blob:preview-1");
 
     rerender(
-      <MotionConfig reducedMotion="user">
+      <>
         <MonoClientProvider>
           <UniversalFilePreview name="chart.png" mime="image/png" bytes={bytesOf("png")} />
         </MonoClientProvider>
-      </MotionConfig>,
+      </>,
     );
     expect(screen.getByTestId("universal-image-preview").querySelector("img")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
     expect(screen.getByText("125%")).toBeInTheDocument();
 
     rerender(
-      <MotionConfig reducedMotion="user">
+      <>
         <MonoClientProvider>
           <UniversalFilePreview name="icon.svg" mime="image/svg+xml" textContent="<svg><circle r='5'/></svg>" />
         </MonoClientProvider>
-      </MotionConfig>,
+      </>,
     );
     expect(screen.getByTestId("universal-svg-iframe")).toHaveAttribute("sandbox", "allow-scripts");
 
     rerender(
-      <MotionConfig reducedMotion="user">
+      <>
         <MonoClientProvider>
           <UniversalFilePreview name="doc.pdf" mime="application/pdf" bytes={bytesOf("%PDF")} />
         </MonoClientProvider>
-      </MotionConfig>,
+      </>,
     );
     expect(screen.getByTestId("universal-pdf-preview").querySelector("iframe")).toBeInTheDocument();
 
     rerender(
-      <MotionConfig reducedMotion="user">
+      <>
         <MonoClientProvider>
           <UniversalFilePreview name="app.html" mime="text/html" textContent="<h1>Hello</h1>" />
         </MonoClientProvider>
-      </MotionConfig>,
+      </>,
     );
     expect(screen.getByTestId("universal-html-iframe")).toBeInTheDocument();
 
     rerender(
-      <MotionConfig reducedMotion="user">
+      <>
         <MonoClientProvider>
           <UniversalFilePreview name="flow.mmd" textContent="graph TD; A-->B;" />
         </MonoClientProvider>
-      </MotionConfig>,
+      </>,
     );
     expect(screen.getByTestId("universal-mermaid-preview")).toBeInTheDocument();
 
     rerender(
-      <MotionConfig reducedMotion="user">
+      <>
         <MonoClientProvider>
           <UniversalFilePreview name="rows.csv" mime="text/csv" textContent={"Name,City\nAlice,Jakarta\nBob,Tokyo"} />
         </MonoClientProvider>
-      </MotionConfig>,
+      </>,
     );
     const csvTable = screen.getByTestId("universal-csv-table");
     expect(within(csvTable).getByText("Alice")).toBeInTheDocument();
@@ -209,30 +208,30 @@ describe("UniversalFilePreview & Asset Cards", () => {
     expect(within(csvTable).getByText("Bob")).toBeInTheDocument();
 
     rerender(
-      <MotionConfig reducedMotion="user">
+      <>
         <MonoClientProvider>
           <UniversalFilePreview name="data.json" mime="application/json" textContent='{"ok":true}' />
         </MonoClientProvider>
-      </MotionConfig>,
+      </>,
     );
     expect(screen.getByTestId("universal-json-preview")).toHaveTextContent('"ok": true');
 
     rerender(
-      <MotionConfig reducedMotion="user">
+      <>
         <MonoClientProvider>
           <UniversalFilePreview name="main.py" textContent="print('hi')" />
         </MonoClientProvider>
-      </MotionConfig>,
+      </>,
     );
     expect(screen.getByTestId("universal-code-view")).toHaveTextContent("print('hi')");
 
     const downloadSpy = vi.fn();
     rerender(
-      <MotionConfig reducedMotion="user">
+      <>
         <MonoClientProvider>
           <UniversalFilePreview name="bundle.zip" mime="application/zip" sizeBytes={4096} bytes={bytesOf("PK")} onDownload={downloadSpy} />
         </MonoClientProvider>
-      </MotionConfig>,
+      </>,
     );
     const binCard = screen.getByTestId("universal-binary-fallback");
     expect(binCard).toHaveTextContent("bundle.zip");
@@ -253,11 +252,11 @@ describe("UniversalFilePreview & Asset Cards", () => {
     expect(within(sheetViewer).getByText("Cloud")).toBeInTheDocument();
 
     rerender(
-      <MotionConfig reducedMotion="user">
+      <>
         <MonoClientProvider>
           <UniversalFilePreview name="report.docx" bytes={bytesOf("docx-mock")} />
         </MonoClientProvider>
-      </MotionConfig>,
+      </>,
     );
     const docxFrame = await screen.findByTestId("docx-sandbox-iframe");
     expect(docxFrame.getAttribute("srcdoc")).toContain("Quarterly Report");
@@ -277,11 +276,11 @@ describe("UniversalFilePreview & Asset Cards", () => {
     pptxBytes.set(pptxBuf);
 
     rerender(
-      <MotionConfig reducedMotion="user">
+      <>
         <MonoClientProvider>
           <UniversalFilePreview name="deck.pptx" bytes={pptxBytes} />
         </MonoClientProvider>
-      </MotionConfig>,
+      </>,
     );
     const pptxViewer = await screen.findByTestId("pptx-viewer");
     expect(within(pptxViewer).getByText("Intro Slide")).toBeInTheDocument();
@@ -291,11 +290,11 @@ describe("UniversalFilePreview & Asset Cards", () => {
 
     for (const modelName of ["cube.obj", "part.stl", "scene.glb"]) {
       rerender(
-        <MotionConfig reducedMotion="user">
+        <>
           <MonoClientProvider>
             <UniversalFilePreview name={modelName} bytes={bytesOf("v 0 0 0")} />
           </MonoClientProvider>
-        </MotionConfig>,
+        </>,
       );
       expect(await screen.findByTestId("three-d-fallback")).toHaveTextContent(modelName);
     }

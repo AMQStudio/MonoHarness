@@ -59,8 +59,24 @@ Times and counts use tabular figures.
 **Elevation**: things in the page have a border; things above the page have a shadow and a hairline.
 Cards are never nested.
 
-**Motion**: 140 ms, ease-out, for colour, opacity and transform. Menus fade; panels slide. The working
-symbol is the only loop. With reduced motion nothing moves and text still updates.
+**Motion**: calm, and it answers at once. Three springs, as CSS variables in `index.css`; no component has
+a duration of its own.
+
+| Spring | For |
+|---|---|
+| `--snappy` | press, switch, tabs, colour, icons that change |
+| `--smooth` | menus, disclosures, cards, status, a sent message |
+| `--sheet` | panels, dialogs, sheets, things that change their place |
+
+- Things come from their source: a menu from its button, a request out of the message field, a panel from
+  its edge. A scale starts at 0.96 or more.
+- What opens has a `mono-*` class and stays with `useStay` until it has left. Both ways are transitions, so
+  a second press turns the movement round. Focus goes back at once; what leaves is `inert`.
+- Move with `translate`, `scale` and `opacity`. Only disclosures change their height (`Reveal`, `details`).
+- On a phone a dialog is a sheet: drag it down to close it. The chat list opens with a swipe from beside
+  the left edge. Both follow the finger and go on with its speed.
+- The working symbol is the only loop. A placeholder shows only after 200 ms.
+- With reduced motion nothing moves; what opens and closes fades shortly.
 
 **Icons**: Lucide, 16 px, 1.75 stroke. An icon stands alone only for add, send, stop, close, copy,
 menu, panel, dictate, retry, rating and more; each has an accessible name and tooltip.

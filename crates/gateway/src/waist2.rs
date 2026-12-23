@@ -40,6 +40,7 @@ use crate::percept_commands::{self, CommandContext};
 use crate::runtime::{ControlCommand, IngressQueue};
 use crate::seams::GatewaySeams;
 mod connect;
+mod display;
 pub(crate) mod hooks;
 mod inbound;
 mod turnstile;
@@ -546,6 +547,11 @@ struct RouterState {
     /// Optional persistence path so background completion correlation survives a
     /// gateway/server restart while the plugin job is still running.
     background_origins_path: Option<std::path::PathBuf>,
+    /// The plugin each body belongs to.
+    body_plugins: BTreeMap<BodyId, String>,
+    /// What each body calls its actions' place when no context is set, by language.
+    context_defaults: BTreeMap<BodyId, BTreeMap<String, String>>,
+    contexts: crate::plugin_context::PluginContexts,
 }
 
 /// Registers `body_id`'s declared places without letting a per-soul plugin instance
@@ -595,6 +601,31 @@ fn remove_body_places(st: &mut RouterState, body_id: &BodyId) {
             }
         }
     }
+}
+
+fn plugin_of<'a>(st: &'a RouterState, capability_id: &str) -> Option<&'a str> {
+    let offers = |conn: &BodyConnection| {
+        let mut capabilities = conn.capabilities().iter();
+        capabilities.any(|c| c.id.as_str() == capability_id)
+    };
+    st.body_plugins
+        .iter()
+        .find(|(body, _)| st.bodies.get(*body).is_some_and(offers))
+        .map(|(_, plugin)| plugin.as_str())
+}
+
+/// Headers of a call; the context of the conversation travels in `_meta.context`.
+fn call_headers(
+    key: String,
+    context: Option<crate::plugin_context::PluginContext>,
+) -> Waist2Headers {
+    let mut headers = Waist2Headers::new(key);
+    let shown =
+        context.map(|c| serde_json::json!({ "id": c.id, "value": c.value, "set_by": c.set_by }));
+    if let Some(meta) = shown.and_then(|c| serde_json::from_value(c).ok()) {
+        headers.meta.insert("context".to_owned(), meta);
+    }
+    headers
 }
 
 fn persist_background_origins(st: &RouterState) {
@@ -704,6 +735,64 @@ impl BodyRouter {
             }
         }
         st.background_origins_path = Some(path);
+    }
+
+    /// Reads what plugins attached to conversations from `path` and keeps it there.
+    pub(crate) fn open_contexts(&self, path: std::path::PathBuf) {
+        self.inner.lock_unpoisoned("router lock").contexts =
+            crate::plugin_context::PluginContexts::open(path);
+    }
+
+    /// The contexts of the conversation `place`, by plugin.
+    #[must_use]
+    pub fn contexts_at(
+        &self,
+        place: &str,
+    ) -> BTreeMap<String, crate::plugin_context::PluginContext> {
+        self.inner.lock_unpoisoned("router lock").contexts.at(place)
+    }
+
+    /// Sets or removes the context of `plugin` in the conversation `place`.
+    pub fn set_context(
+        &self,
+        plugin: &str,
+        place: &str,
+        context: Option<crate::plugin_context::PluginContext>,
+    ) -> std::io::Result<()> {
+        let mut st = self.inner.lock_unpoisoned("router lock");
+        st.contexts.set(plugin, place, context)
+    }
+
+    /// Gives the conversation `to` the contexts of `from`.
+    pub fn copy_contexts(&self, from: &str, to: &str) -> std::io::Result<()> {
+        let mut st = self.inner.lock_unpoisoned("router lock");
+        let contexts = st.contexts.at(from);
+        st.contexts.replace(to, contexts)
+    }
+
+    /// Removes everything attached to a conversation that is deleted.
+    pub fn forget_contexts(&self, place: &str) -> std::io::Result<()> {
+        let mut st = self.inner.lock_unpoisoned("router lock");
+        st.contexts.replace(place, BTreeMap::new())
+    }
+
+    /// The plugin that offers `capability_id`.
+    #[must_use]
+    pub fn plugin_of(&self, capability_id: &str) -> Option<String> {
+        let st = self.inner.lock_unpoisoned("router lock");
+        plugin_of(&st, capability_id).map(str::to_owned)
+    }
+
+    pub(crate) fn attach_context(&self, action: &mut Action, conversation: Option<&PlaceId>) {
+        let st = self.inner.lock_unpoisoned("router lock");
+        let plugin = plugin_of(&st, action.capability_id.as_str());
+        st.contexts.attach(action, plugin, conversation);
+    }
+
+    pub(crate) fn has_current_context(&self, action: &Action) -> bool {
+        let st = self.inner.lock_unpoisoned("router lock");
+        let plugin = plugin_of(&st, action.capability_id.as_str());
+        st.contexts.is_current(action, plugin)
     }
 
     /// Returns the shared [`CommandRegistry`] populated from built-ins and `body/discover` `_meta.commands`.
@@ -1074,6 +1163,10 @@ impl BodyRouter {
             let declared = st.manifest_capabilities.get(body)?;
             declared.get(capability_id).cloned()
         });
+        let context_default = offered
+            .and_then(|(body, _)| st.context_defaults.get(body))
+            .cloned()
+            .unwrap_or_default();
         let advertised_label =
             offered.and_then(|(body, _)| st.body_capability_labels.get(body)?.get(capability_id));
         crate::capabilities::CapabilityText::new(
@@ -1081,6 +1174,7 @@ impl BodyRouter {
             offered.and_then(|(_, kind)| kind),
             advertised_label.map(String::as_str),
             manifest.unwrap_or_default(),
+            context_default,
         )
     }
 
@@ -1509,6 +1603,7 @@ impl BodyRouter {
     /// Directly invokes a capability on a live connected Waist-2 body via `action/execute`
     /// and awaits its settled [`Receipt`] under `action_timeout_ms`.
     ///
+    /// The call carries `_meta.from = "view"`: a person asked for it, not the model.
     /// Returns `Ok(None)` when no connected body advertises `capability_id` (fail-closed).
     pub async fn invoke_capability(
         &self,
@@ -1516,7 +1611,13 @@ impl BodyRouter {
         payload: Value,
         audience: monoharness_protocol::Audience,
         soul_id: Option<&str>,
+        conversation: Option<&str>,
     ) -> Result<Option<Receipt>, BodyRpcError> {
+        let context = conversation.and_then(|place| {
+            let st = self.inner.lock_unpoisoned("router lock");
+            let plugin = plugin_of(&st, capability_id)?;
+            st.contexts.get(plugin, place).cloned()
+        });
         let Some((conn, places)) = self.find_live_capability_body(capability_id, soul_id) else {
             return Ok(None);
         };
@@ -1535,7 +1636,12 @@ impl BodyRouter {
             .insert(action_id.clone(), (conn.body_id().clone(), tx));
 
         let params = ActionExecuteParams {
-            headers: Waist2Headers::new(format!("exec-{id}")),
+            headers: {
+                let mut headers = call_headers(format!("exec-{id}"), context);
+                let view = monoharness_protocol::MetaValue::String("view".to_owned());
+                headers.meta.insert("from".to_owned(), view);
+                headers
+            },
             action_id: action_id.clone(),
             capability_id: CapabilityId::new(capability_id),
             places,
@@ -1651,10 +1757,12 @@ impl BodyRouter {
 
     async fn dispatch_in_turn(
         &self,
-        action: Action,
+        mut action: Action,
         soul_id: Option<&str>,
         mut ticket: turnstile::Ticket,
     ) {
+        // Hooks of other plugins, and the plugin's own arguments, never contain it.
+        let context = crate::plugin_context::detach(&mut action.payload);
         if let Some(reason) = self.stopped_by_hook(&action, soul_id).await {
             self.refuse_action(&action, "plugin_hook_denied", reason, soul_id)
                 .await;
@@ -1894,7 +2002,7 @@ impl BodyRouter {
         };
 
         let params = ActionExecuteParams {
-            headers: Waist2Headers::new(format!("exec-{}", action.action_id)),
+            headers: call_headers(format!("exec-{}", action.action_id), context),
             action_id: action.action_id.clone(),
             capability_id: action.capability_id.clone(),
             places: effective_places,
@@ -2062,12 +2170,26 @@ impl BodyRouter {
     /// keep the legacy ingress retag path.
     async fn submit_receipt_tagged(
         &self,
-        input: Input,
+        mut input: Input,
         soul_id: Option<String>,
         context: &str,
     ) -> bool {
         const INGRESS_SUBMIT_MAX_RETRIES: usize = 10;
         const INGRESS_SUBMIT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(5);
+        if let Input::Receipt(receipt) = &mut input {
+            let dropped = display::check_display(receipt);
+            if dropped > 0 {
+                self.diagnostics.log(
+                    self.clock.now(),
+                    LogLevel::Warn,
+                    "gateway.receipt",
+                    &format!(
+                        "{dropped} display item(s) of '{}' are not valid and are not shown",
+                        receipt.capability_id
+                    ),
+                );
+            }
+        }
         match self
             .ingress
             .submit_with_retry_for_soul(

@@ -776,19 +776,20 @@ impl GatewayOwner {
 
     /// Invokes a live Waist-2 body capability via `action/execute` with `owner_actor` in
     /// `audience`, awaiting the settled [`monoharness_protocol::Receipt`] under a bounded
-    /// timeout. Fails closed with [`ERR_CAPABILITY_UNAVAILABLE`] (`-32004`) when no
+    /// timeout. The plugin's context of `conversation` goes with the call. Fails closed with [`ERR_CAPABILITY_UNAVAILABLE`] (`-32004`) when no
     /// connected body advertises `capability_id`.
     pub async fn invoke_body_capability(
         &self,
         capability_id: &str,
         payload: Value,
         soul_id: Option<&str>,
+        conversation: Option<&str>,
     ) -> Result<monoharness_protocol::Receipt, AdminError> {
         let audience = Audience::new([self.owner_actor.clone()]);
         match self
             .handle
             .router()
-            .invoke_capability(capability_id, payload, audience, soul_id)
+            .invoke_capability(capability_id, payload, audience, soul_id, conversation)
             .await
         {
             Ok(Some(receipt)) => Ok(receipt),

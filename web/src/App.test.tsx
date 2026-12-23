@@ -1,5 +1,4 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MotionConfig } from "motion/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import App from "./App";
 import { resolveLocaleSetting } from "./i18n";
@@ -8,9 +7,9 @@ import { useStore } from "./store";
 
 function renderApp() {
   return render(
-    <MotionConfig reducedMotion="user">
+    <>
       <App />
-    </MotionConfig>,
+    </>,
   );
 }
 
@@ -210,6 +209,15 @@ describe("side panel", () => {
     const params = new URLSearchParams(window.location.search);
     expect(Object.fromEntries(params)).toMatchObject({ keep: "1", settings: "models", panel: "plugin-workspace:ws-explorer" });
     expect(params.get("place")).toBe(useStore.getState().activePlace);
+  });
+
+  it("the Scheduled page stays open when the page is loaded again", async () => {
+    window.history.replaceState(null, "", "/?page=scheduled");
+    render(<App />);
+    await screen.findByTestId("scheduled-page");
+    await waitFor(() => expect(useStore.getState()).toMatchObject({ initialLoading: false, loadingSessionPlace: null }));
+    await waitFor(() => expect(useStore.getState().activePlace).not.toBeNull());
+    expect(screen.getByTestId("scheduled-page")).toBeInTheDocument();
   });
 
   it("a panel of a plugin that is gone closes itself", async () => {

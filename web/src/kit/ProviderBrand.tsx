@@ -385,7 +385,7 @@ function CustomBrandSelect({
         {triggerLogoId && !compact ? <ProviderLogo id={triggerLogoId} name={active?.rightLogoName ?? active?.label} size={16} /> : null}
         <span className="min-w-0 truncate">{triggerText}</span>
         {compact ? null : (
-          <ChevronDown className={cn("ml-auto size-4 shrink-0 text-mutedfg transition-transform duration-150", open && "rotate-180")} aria-hidden="true" />
+          <ChevronDown className={cn("ml-auto size-4 shrink-0 text-mutedfg transition-transform", open && "rotate-180")} aria-hidden="true" />
         )}
       </button>
 
@@ -395,7 +395,7 @@ function CustomBrandSelect({
           role="listbox"
           aria-label={ariaLabel}
           className={cn(
-            "mono-pop-in thin-scroll absolute z-50 max-h-72 overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-overlay",
+            "mono-float thin-scroll absolute z-50 max-h-72 overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-overlay",
             compact ? "bottom-full right-0 mb-1 w-max min-w-[260px] max-w-[min(340px,calc(100vw-2rem))]" : "top-full left-0 mt-1 w-full min-w-[240px]",
           )}
         >

@@ -1,7 +1,7 @@
 import type {
   Approval, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   AliasModel, LearnedSkill, MarketplaceEntry, PluginInfo,
-  ProviderInfo, PersonAbilities, ScheduleJob, Session, Soul, StatusResponse, TurnPart, UiMessage,
+  ProviderInfo, PersonAbilities, Session, Soul, StatusResponse, TurnPart, UiMessage,
 } from "./types";
 
 /* -- local owner auth (mock) -------------------------------------------
@@ -137,11 +137,6 @@ export const mockPeople: Record<string, unknown>[] = [
   { id: "person-family", name: "Family", places: ["demo:family"], linked: false },
 ];
 
-export const mockPromises: Record<string, unknown>[] = [
-  { id: "pr-1", text: "Send the project summary by Friday", status: "open", soul_id: "soul" },
-];
-
-export const mockJobs: ScheduleJob[] = [];
 
 export const mockActivity: Record<string, unknown>[] = [
   { id: "ev-1", type: "chat.completed", summary: "Mono answered in Welcome", created_at: "2026-12-14T09:05:00Z" },

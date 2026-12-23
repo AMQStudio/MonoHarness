@@ -2,6 +2,31 @@
 
 ## v0.1.0-rc.2 (unreleased)
 
+### Work that can be followed (`ui-work`)
+
+- A turn that changed files ends with a card that lists them with their added and removed lines. A
+  file opens as a diff in the side panel; Alt+Up and Alt+Down go to the previous and next one.
+  Command output has its own view with the exit code. Plugins return both as `display`; the model does
+  not read it.
+- A plugin can attach a context to a conversation (`mono:set_context`). The composer shows it as a
+  chip, approvals say "In …", and it comes back in `_meta.context` of each call. Changing it ends
+  waiting approvals of that plugin. New: `GET /api/sessions/{place}/contexts`,
+  `GET` and `PUT /api/plugins/{id}/context`, `[contributes.context]`.
+- The chat list and the side panel can be resized by dragging or with the arrow keys; the width is kept
+  in the browser.
+- "Scheduled" is a page in the sidebar once something is scheduled: pause, change and remove
+  (`PATCH` and `DELETE /api/schedules/{id}`). A message that a schedule started names it and has a
+  Change button.
+- Fixed: a schedule made in a conversation without naming a place wrote to a conversation of its own.
+  It now writes to the one that asked, with the assistant of that conversation.
+- Browser notifications are offered once, when work first goes on in the background.
+- **Breaking:** the notification for scheduled messages is off until it is switched on.
+- **Breaking:** a message sent while Mono works goes to the server at once. The page keeps no queue.
+- **Breaking:** `GET /api/schedules` returns only `schedules`. The bell in the header is gone.
+- Movement in the WebUI follows three springs and can be turned round at any moment. On a phone a dialog
+  closes by dragging it down, and the chat list opens and closes with a swipe. The library `motion` is gone.
+- UI contributions can have a `titles` table with the label by language.
+
 ### Settings and plugins (`ui-settings-and-plugins`)
 
 - Settings is one page with six sections: General, Models, Assistants, Permissions, Plugins and

@@ -1043,6 +1043,8 @@ pub(crate) fn format_receipt_text(
     reason_code: Option<&str>,
     detail: Option<&str>,
 ) -> Option<String> {
+    let detail = detail.map(|text| without_member(text, "display"));
+    let detail = detail.as_deref();
     match (
         reason_code.map(str::trim).filter(|s| !s.is_empty()),
         detail.map(str::trim).filter(|s| !s.is_empty()),
@@ -1052,6 +1054,53 @@ pub(crate) fn format_receipt_text(
         (None, Some(det)) => Some(det.to_owned()),
         (None, None) => None,
     }
+}
+
+/// The JSON object `detail` without `member`, which the model does not read.
+#[must_use]
+pub fn without_member<'a>(detail: &'a str, member: &str) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    let wanted = format!("\"{member}\"");
+    if !detail.trim_start().starts_with('{') || !detail.contains(&wanted) {
+        return Cow::Borrowed(detail);
+    }
+    let bytes = detail.as_bytes();
+    let (mut depth, mut i, mut found) = (0usize, 0usize, None);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+                let name = detail.get(start..=i);
+                let rest = detail.get(i + 1..).unwrap_or_default().trim_start();
+                if depth == 1 && name == Some(wanted.as_str()) && rest.starts_with(':') {
+                    found = Some(start);
+                }
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' if depth > 1 => depth -= 1,
+            end @ (b',' | b'}') if depth == 1 => {
+                if let Some(start) = found {
+                    let (before, after) = (&detail[..start], &detail[i..]);
+                    let text = if end == b',' {
+                        format!("{before}{}", &after[1..])
+                    } else {
+                        format!("{}{after}", before.trim_end().trim_end_matches(','))
+                    };
+                    return Cow::Owned(text);
+                }
+                if end == b'}' {
+                    break;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Cow::Borrowed(detail)
 }
 
 /// Spillover computation result for oversized tool receipt outputs.
@@ -1163,6 +1212,34 @@ fn merge_capability_descriptor(
     existing.typical_latency_ms = incoming.typical_latency_ms;
     if incoming.sensed_effect.is_some() {
         existing.sensed_effect = incoming.sensed_effect.clone();
+    }
+}
+
+#[cfg(test)]
+mod display_text {
+    use super::{format_receipt_text, without_member};
+
+    #[test]
+    fn the_model_does_not_read_what_is_shown_to_people() {
+        for (detail, read) in [
+            (r#"{"a":1.5,"display":[{"x":"],}\""}]}"#, r#"{"a":1.5}"#),
+            (
+                r#"{"display":[{"type":"diff"}],"b":"display"}"#,
+                r#"{"b":"display"}"#,
+            ),
+            (
+                r#"{ "a": 1, "display" : [], "b": 2 }"#,
+                r#"{ "a": 1,  "b": 2 }"#,
+            ),
+            (r#"{"display":[]}"#, "{}"),
+            (r#"{"a":{"display":1}}"#, r#"{"a":{"display":1}}"#),
+            (r#"{"display":["#, r#"{"display":["#),
+            (r#"the "display" is on"#, r#"the "display" is on"#),
+        ] {
+            assert_eq!(without_member(detail, "display"), read);
+        }
+        let read = format_receipt_text(Some("CODE"), Some(r#"{"a":1,"display":[]}"#));
+        assert_eq!(read.as_deref(), Some(r#"CODE: {"a":1}"#));
     }
 }
 

@@ -1,5 +1,4 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MotionConfig } from "motion/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthGate } from "./AuthGate";
 import { Chat } from "./ChatCanvas";
@@ -116,11 +115,11 @@ describe("AuthGate register → login flow", () => {
 describe("portal Modal + EditBot avatar", () => {
   it("renders the dialog outside any <aside> (portal to body)", async () => {
     render(
-      <MotionConfig reducedMotion="user">
+      <>
         <aside data-testid="sidebar-shell">
           <Dialog open title="Settings" onClose={() => undefined}>Body</Dialog>
         </aside>
-      </MotionConfig>,
+      </>,
     );
     const dialog = await screen.findByRole("dialog", { name: /Settings/i });
     expect(dialog.closest("aside")).toBeNull();

@@ -5,6 +5,7 @@ import { useStore } from "../../store";
 import { useMonoApi } from "../MonoClientProvider";
 import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
+import { Stay } from "../ui/stay";
 import { Field, Input, Textarea } from "../ui/field";
 import { useT } from "../useT";
 import { Empty, Section, SettingRow, SwitchRow, errorText, useChange } from "./parts";
@@ -105,7 +106,7 @@ export function Skills({ query }: { query: string }) {
         <Section title={t.setPluginSkills} hint={t.setPluginSkillsHint}>{bundled.map((s) => row(s, t.setCustomize, { ...draftOf(s), slug: undefined }))}</Section>
       ) : null}
       <Learned skills={state.learned_skills.filter(match)} onChanged={load} />
-      {draft ? <SkillForm start={draft} onClose={() => setDraft(null)} onSaved={load} /> : null}
+      <Stay>{draft ? <SkillForm start={draft} onClose={() => setDraft(null)} onSaved={load} /> : null}</Stay>
     </>
   );
 }

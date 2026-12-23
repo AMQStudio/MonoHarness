@@ -15,7 +15,7 @@ use tokio::sync::broadcast;
 
 use crate::turn_fold::{
     Activity, ActivityKind, ApprovalDecision, CostSource, JobState, METRICS_PART_ID, NoticeLevel,
-    ParkReason, Part, PartBody, PartStatus, QuestionState, RetryState, SPEECH_DRAFT_ID,
+    ParkReason, Part, PartBody, PartStatus, QuestionState, RetryState, SPEECH_DRAFT_ID, ShownItem,
     TURN_LOG_CAPACITY, ToolState, TurnEnvelope, TurnErrorInfo, TurnEv, TurnMetrics, TurnStatus,
 };
 
@@ -168,6 +168,8 @@ pub enum TurnEvent {
         state: ToolState,
         result: Option<Value>,
         is_error: bool,
+        display: Vec<ShownItem>,
+        plugin_id: Option<String>,
     },
     JobUpdate {
         job_id: String,
@@ -831,12 +833,16 @@ impl TurnRecord {
                 state,
                 result,
                 is_error,
+                display,
+                plugin_id,
             } => {
                 self.update_part(&format!("tool:{call_id}"), now, &mut out, |p| {
                     if let PartBody::Tool {
                         state: s,
                         result: r,
                         is_error: e,
+                        display: d,
+                        plugin_id: owner,
                         ..
                     } = &mut p.body
                     {
@@ -845,6 +851,8 @@ impl TurnRecord {
                             *r = result;
                         }
                         *e = is_error;
+                        *d = display;
+                        *owner = plugin_id;
                     }
                     p.status = match state {
                         ToolState::Error => PartStatus::Error,
@@ -1809,6 +1817,8 @@ mod tests {
                 is_error: false,
                 approval_id: None,
                 action: None,
+                display: Vec::new(),
+                plugin_id: None,
             },
         ))
     }
@@ -2085,6 +2095,8 @@ mod tests {
                 state: ToolState::AwaitingApproval,
                 result: None,
                 is_error: false,
+                display: Vec::new(),
+                plugin_id: None,
             },
             1002,
         );
@@ -2102,6 +2114,8 @@ mod tests {
                 state: ToolState::Completed,
                 result: Some(json!({"ok": true})),
                 is_error: false,
+                display: Vec::new(),
+                plugin_id: None,
             },
             1003,
         );
@@ -2286,6 +2300,8 @@ mod tests {
                 state: ToolState::Completed,
                 result: None,
                 is_error: false,
+                display: Vec::new(),
+                plugin_id: None,
             },
             1220,
         );
@@ -2297,6 +2313,8 @@ mod tests {
                 state: ToolState::Error,
                 result: None,
                 is_error: true,
+                display: Vec::new(),
+                plugin_id: None,
             },
             1240,
         );

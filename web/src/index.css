@@ -143,8 +143,8 @@
   --radius-3xl: 14px;
   /* Only things above the page have a shadow. */
   --shadow-overlay: var(--overlay-shadow);
-  --default-transition-duration: 140ms;
-  --default-transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+  --default-transition-duration: var(--snappy-ms);
+  --default-transition-timing-function: var(--snappy);
 }
 
 @layer base {
@@ -158,7 +158,7 @@
   /* Code shows the characters that are in the file. */
   code, pre, kbd, samp, .font-mono { font-variant-ligatures: none; }
   @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+    *, *::before, *::after, ::details-content { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
   }
   ::selection { background: var(--border-strong); color: var(--fg); }
 }
@@ -184,24 +184,6 @@
 /* Long-form reading measure for artifact previews (chat keeps .md leading). */
 .artifact-md { line-height: 1.75; }
 
-/* Skeleton loading shimmer (surface -> surface-2 sweep, Mono tokens only). */
-@keyframes mono-skeleton-sweep {
-  from { background-position: 200% 0; }
-  to { background-position: -200% 0; }
-}
-.mono-skeleton {
-  background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface) 50%, var(--surface-2) 75%);
-  background-size: 200% 100%;
-  animation: mono-skeleton-sweep 1.6s ease-in-out infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  .mono-skeleton { animation: none; }
-}
-
-@keyframes mono-caret-blink {
-  0%, 45% { opacity: 0.85; }
-  55%, 100% { opacity: 0.15; }
-}
 @keyframes mono-stream-fade {
   from { opacity: 0.55; }
   to { opacity: 1; }
@@ -218,27 +200,94 @@
   vertical-align: -0.15em;
   border-radius: 999px;
   background: var(--fg);
-  animation: mono-caret-blink 1s ease-in-out infinite;
 }
 .aui-md[data-status="running"]:not(.mono-committed-speech *) > :last-child {
-  animation: mono-stream-fade 140ms ease-out;
+  animation: mono-stream-fade var(--snappy-ms) var(--snappy);
 }
-@media (prefers-reduced-motion: reduce) {
-  .aui-md[data-status="running"]::after,
-  .aui-md[data-status="running"] *::after,
-  .aui-md[data-status="running"] > :last-child {
-    animation: none;
+/* A placeholder shows only when the wait is long enough to notice. */
+@keyframes mono-late { from { opacity: 0; } }
+.mono-late { animation: mono-late var(--snappy-ms) var(--snappy) 200ms backwards; }
+/* Movement: three springs. `lib/motion.ts` has their formula, and a test keeps both equal. */
+:root {
+  --snappy-ms: 310ms;
+  --snappy: cubic-bezier(0.25, 0.8, 0.3, 1);
+  --smooth-ms: 430ms;
+  --smooth: cubic-bezier(0.25, 0.8, 0.3, 1);
+  --sheet-ms: 500ms;
+  --sheet: cubic-bezier(0.25, 0.85, 0.3, 1);
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --snappy: linear(0, 0.043, 0.138, 0.255, 0.373, 0.483, 0.58, 0.663, 0.732, 0.789, 0.835, 0.871, 0.9, 0.923, 0.941, 0.955, 0.966, 0.974, 0.98, 0.985, 0.989, 0.991, 0.994, 0.995, 1);
+    --smooth: linear(0, 0.042, 0.136, 0.251, 0.368, 0.478, 0.575, 0.658, 0.727, 0.785, 0.831, 0.868, 0.898, 0.921, 0.939, 0.953, 0.964, 0.973, 0.979, 0.984, 0.988, 0.991, 0.993, 0.995, 1);
+    --sheet: linear(0, 0.036, 0.121, 0.231, 0.349, 0.463, 0.568, 0.66, 0.738, 0.803, 0.855, 0.897, 0.928, 0.953, 0.97, 0.983, 0.992, 0.998, 1.001, 1.004, 1.005, 1.005, 1.005, 1.004, 1);
   }
 }
 
-/* Menus and dialogs fade in; the side panel slides. */
-@keyframes mono-pop-in { from { opacity: 0; transform: translateY(4px); } }
-.mono-pop-in { animation: mono-pop-in 140ms ease-out; }
-@keyframes mono-slide-in { from { opacity: 0; transform: translateX(16px); } }
+/* What opens comes in through @starting-style and leaves in its data-leaving state. Both are
+   transitions, so a second press turns the movement round where it is. */
+.mono-float { transform-origin: var(--radix-popover-content-transform-origin, 50% 100%); transition: opacity var(--smooth-ms) var(--smooth), scale var(--smooth-ms) var(--smooth); }
+.mono-scrim { transition: opacity var(--sheet-ms) var(--sheet); }
+.mono-sheet { transition: opacity var(--sheet-ms) var(--sheet), scale var(--sheet-ms) var(--sheet), translate var(--sheet-ms) var(--sheet); }
+.mono-rise { transition: opacity var(--smooth-ms) var(--smooth), translate var(--smooth-ms) var(--smooth); }
+.mono-reveal { display: grid; grid-template-rows: 1fr; transition: opacity var(--smooth-ms) var(--smooth), grid-template-rows var(--smooth-ms) var(--smooth); }
+.mono-pane { transition: translate var(--sheet-ms) var(--sheet); }
+.mono-sent { transition: opacity var(--smooth-ms) var(--smooth), translate var(--smooth-ms) var(--smooth); }
+.mono-swap { transition: opacity var(--snappy-ms) var(--snappy), scale var(--snappy-ms) var(--snappy); }
+.mono-float[data-leaving] { opacity: 0; scale: 0.96; }
+.mono-scrim[data-leaving] { opacity: 0; }
+.mono-sheet[data-leaving] { opacity: 0; scale: 0.97; }
+.mono-rise[data-leaving] { opacity: 0; translate: 0 8px; }
+.mono-reveal[data-leaving] { opacity: 0; grid-template-rows: 0fr; }
+.mono-pane[data-side="left"][data-leaving] { translate: -100% 0; }
+.mono-pane[data-side="right"][data-leaving] { translate: 100% 0; }
+@starting-style {
+  .mono-float { opacity: 0; scale: 0.96; }
+  .mono-scrim { opacity: 0; }
+  .mono-sheet { opacity: 0; scale: 0.97; }
+  .mono-rise { opacity: 0; translate: 0 8px; }
+  .mono-reveal:not([data-still]) { opacity: 0; grid-template-rows: 0fr; }
+  .mono-pane[data-side="left"]:not([data-still]) { translate: -100% 0; }
+  .mono-pane[data-side="right"]:not([data-still]) { translate: 100% 0; }
+  .mono-swap { opacity: 0; scale: 0.96; }
+  .mono-sent { opacity: 0; translate: 0 32px; }
+}
+/* Beside the chat a pane that leaves gives its room back at once; the chat glides into it. */
+@media (min-width: 768px) {
+  .mono-pane[data-leaving] { position: absolute; inset-block: 0; }
+  .mono-pane[data-side="left"][data-leaving] { left: 0; z-index: 20; }
+  .mono-pane[data-side="right"][data-leaving] { right: 0; }
+}
+/* On a phone a dialog is a sheet from the bottom edge, and the page steps back a little. */
+@media (max-width: 767px) {
+  .mono-sheet[data-leaving] { opacity: 1; scale: 1; translate: 0 100%; }
+  @starting-style { .mono-sheet { opacity: 1; scale: 1; translate: 0 100%; } }
+  .mono-page { transition: scale var(--sheet-ms) var(--sheet); }
+  body:has(.mono-sheet:not([data-leaving])) .mono-page { scale: 0.97; }
+}
+/* A finger moves things itself. */
+[data-dragging] { transition: none; }
+details::details-content { opacity: 0; transition: opacity var(--smooth-ms) var(--smooth), content-visibility var(--smooth-ms) allow-discrete; }
+details[open]::details-content { opacity: 1; }
+@supports (interpolate-size: allow-keywords) {
+  details { interpolate-size: allow-keywords; }
+  details::details-content { height: 0; overflow: clip; overflow-clip-margin: 4px; transition: opacity var(--smooth-ms) var(--smooth), height var(--smooth-ms) var(--smooth), content-visibility var(--smooth-ms) allow-discrete; }
+  details[open]::details-content { height: auto; }
+}
+/* With reduced motion nothing moves; what opens and closes fades shortly. */
+@layer base { @media (prefers-reduced-motion: reduce) {
+  .mono-float, .mono-scrim, .mono-sheet, .mono-rise, .mono-sent, .mono-swap, .mono-reveal, .mono-pane { scale: none !important; translate: none !important; transition: opacity 120ms linear !important; }
+  .mono-pane[data-leaving], .mono-sheet[data-leaving] { opacity: 0; }
+  .mono-reveal { grid-template-rows: 1fr !important; }
+  .mono-page { scale: none !important; }
+} }
+
 /* Something is working: a chat in the list, or the open turn. */
 @keyframes mono-working { 50% { opacity: .35; transform: scaleX(.6); } }
 .mono-working { animation: mono-working 1.8s ease-in-out infinite; }
-.mono-slide-in { animation: mono-slide-in 140ms ease-out; }
+/* While an edge is dragged, no frame takes the pointer and no text is selected. */
+[data-resizing], [data-resizing] * { cursor: col-resize !important; user-select: none; }
+[data-resizing] iframe { pointer-events: none; }
 
 .thin-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
 .thin-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
@@ -250,7 +299,7 @@
 
 /* Message actions reveal on hover/focus on pointer desktops; always visible on touch/mobile (U12). */
 @media (hover: hover) and (min-width: 768px) {
-  .mono-hover-actions { opacity: 0; transition: opacity 120ms ease; }
+  .mono-hover-actions { opacity: 0; transition: opacity var(--snappy-ms) var(--snappy); }
   .mono-msg:hover .mono-hover-actions,
   .mono-msg:focus-within .mono-hover-actions,
   .mono-hover-actions:has([aria-expanded="true"]) { opacity: 1; }

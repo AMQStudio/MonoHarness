@@ -7,6 +7,7 @@ import { useMonoApi } from "../MonoClientProvider";
 import { PluginIcon, getPluginDisplayName } from "../PluginIcon";
 import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
+import { Stay } from "../ui/stay";
 import { useT } from "../useT";
 import { Empty, Page, Section, SettingRow, SwitchRow, errorText } from "./parts";
 
@@ -135,7 +136,7 @@ export function Assistants() {
           <Button size="sm" variant="outline" onClick={() => setClearing(true)}>{t.setClearOpen}</Button>
         </SettingRow>
       </Section>
-      {clearing ? <ClearMemory onClose={() => setClearing(false)} /> : null}
+      <Stay>{clearing ? <ClearMemory onClose={() => setClearing(false)} /> : null}</Stay>
     </Page>
   );
 }

@@ -50,7 +50,7 @@ export function MessageToolbar({ text, createdAt, onEdit, onRegenerate, onShare,
     <div className={cn("mt-1 flex items-center gap-0.5 text-mutedfg", align === "end" ? "justify-end" : "-ml-1.5", revealOnHover && "mono-hover-actions")} data-testid="message-toolbar">
       {text.trim() ? (
         <IconButton size="icon-sm" label={isCopied ? t.copied : t.copy} onClick={() => copyToClipboard(text)}>
-          {isCopied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+          {isCopied ? <Check className="mono-swap" aria-hidden="true" /> : <Copy aria-hidden="true" />}
         </IconButton>
       ) : null}
       {onEdit ? <IconButton size="icon-sm" label={t.editMessage} disabled={running} onClick={onEdit}><Pencil aria-hidden="true" /></IconButton> : null}

@@ -47,7 +47,8 @@ mod rbac_manage;
 mod schedule_manage;
 mod soul_manage;
 mod subscription_info;
-pub use self::schedule_manage::list_schedules;
+pub(crate) use self::schedule_manage::fill_place;
+pub use self::schedule_manage::{change_schedule, fired_schedule, list_schedules};
 use self::{
     config_inspect::*, config_set::*, interaction_request::*, people_manage::*, plugin_catalog::*,
     plugin_config::*, plugin_manage::*, rbac_manage::*, schedule_manage::*, soul_manage::*,

@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 
 use super::{BodyConnection, BodyRouter};
 use crate::logging::LogLevel;
-use crate::plugins::{HookOnFailure, PluginCapabilityMeta, PluginHookSpec};
+use crate::plugins::{HookOnFailure, PluginContributes, PluginHookSpec};
 use crate::sync_util::UnpoisonedMutexExt;
 
 /// A plugin instance: its id and, when it runs for one soul only, that soul.
@@ -61,8 +61,9 @@ impl BodyRouter {
         &self,
         instance: &PluginInstance,
         body_id: &BodyId,
-        capabilities: &BTreeMap<String, PluginCapabilityMeta>,
+        contributes: &PluginContributes,
     ) {
+        let capabilities = &contributes.capabilities;
         let mut state = self.inner.lock_unpoisoned("router lock");
         if let Some(declared) = state.action_hooks.get_mut(instance) {
             declared.body_id = Some(body_id.clone());
@@ -78,6 +79,12 @@ impl BodyRouter {
                 }
             }
         }
+        state
+            .body_plugins
+            .insert(body_id.clone(), instance.0.clone());
+        state
+            .context_defaults
+            .insert(body_id.clone(), contributes.context.default_label.clone());
         state
             .manifest_capabilities
             .insert(body_id.clone(), capabilities.clone());

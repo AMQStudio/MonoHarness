@@ -7,6 +7,15 @@ use monoharness_protocol::{
 };
 
 const SCHEDULE_CONDITION_PREFIX: &str = "schedule:";
+const FIRED_PREFIX: &str = "[Scheduled: ";
+
+/// The schedule's name and its instruction, when `text` is the message a schedule started.
+#[must_use]
+pub fn fired_schedule(text: &str) -> Option<(&str, &str)> {
+    text.trim_start()
+        .strip_prefix(FIRED_PREFIX)?
+        .split_once("] ")
+}
 
 /// One concierge schedule projected from a core `ExpectationBook` `Monitor` record.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -104,6 +113,148 @@ async fn commit_schedule_update(
         .await
 }
 
+/// A new schedule reports to the conversation that asked for it, unless the request names a place.
+pub(crate) fn fill_place(action: &mut monoharness_protocol::Action, conversation: &PlaceId) {
+    if action.capability_id.as_str() != CAP_SCHEDULE_MANAGE {
+        return;
+    }
+    let Ok(Value::Object(mut args)) = serde_json::from_slice(action.payload.as_bytes()) else {
+        return;
+    };
+    if req_non_empty_str(&args, "action") == Some("create")
+        && req_non_empty_str(&args, "place").is_none()
+    {
+        args.insert("place".to_owned(), json!(conversation.as_str()));
+        action.payload =
+            monoharness_protocol::OpaquePayload::from_bytes(Value::Object(args).to_string());
+    }
+}
+
+/// The time a request names: its cron expression, and when it is due next.
+fn schedule_time(
+    args: &serde_json::Map<String, Value>,
+    now: Time,
+    tz: &str,
+) -> Result<(Option<String>, u64), (&'static str, String)> {
+    if let Some(expr) = req_non_empty_str(args, "cron") {
+        return match next_cron_ms(expr, now, tz) {
+            Ok(ms) => Ok((Some(expr.to_owned()), ms)),
+            Err(message) => Err(("INVALID_CRON", message)),
+        };
+    }
+    let due = if let Some(ms) = args.get("run_at_ms").and_then(Value::as_u64) {
+        ms
+    } else if let Some(iso) = req_non_empty_str(args, "run_at") {
+        parse_schedule_run_at_ms(iso, tz).map_err(|m| ("INVALID_RUN_AT", m))?
+    } else if let Some(secs) = args.get("delay_secs").and_then(Value::as_u64) {
+        now.as_millis().saturating_add(secs.saturating_mul(1_000))
+    } else {
+        return Err((
+            "MISSING_SCHEDULE_TIME",
+            "provide 'cron', 'delay_secs', 'run_at', or 'run_at_ms'".to_owned(),
+        ));
+    };
+    Ok((None, due))
+}
+
+async fn open_schedule(
+    owner: &GatewayOwner,
+    sched: &PersistedSchedule,
+) -> Result<u64, crate::runtime::GatewayError> {
+    let recurrence = sched.cron.clone().map(|expr| RecurrenceSpec {
+        schedule: RecurrenceSchedule::Cron(expr),
+        catchup: CatchupPolicy::CoalesceOne,
+    });
+    let expiry_ms = Time::from_millis(if recurrence.is_some() {
+        u64::MAX / 2
+    } else {
+        sched.next_due_ms.saturating_add(86_400_000)
+    });
+    owner
+        .handle()
+        .open_commitment(
+            None,
+            PlaceId::new(&sched.place),
+            ExpectKind::Monitor,
+            Time::from_millis(sched.next_due_ms),
+            expiry_ms,
+            encode_schedule_condition(sched),
+            recurrence,
+        )
+        .await
+}
+
+/// Changes, pauses, resumes or removes a schedule for the person who opened the Scheduled page.
+/// `args` has `schedule_id` and `action`; `update` takes `label`, `prompt` and a time as `create`
+/// does. The error has a `code` and a `message`.
+pub async fn change_schedule(owner: &GatewayOwner, args: &Value) -> Result<Value, Value> {
+    let (outcome, _, body) = match args.as_object() {
+        Some(map) if args["action"] == "update" => update_schedule(owner, map).await,
+        _ => handle_schedule_manage(owner, args.to_string().as_bytes()).await,
+    };
+    if outcome == ReceiptOutcome::Done {
+        Ok(body)
+    } else {
+        Err(body)
+    }
+}
+
+async fn update_schedule(
+    owner: &GatewayOwner,
+    args: &serde_json::Map<String, Value>,
+) -> (ReceiptOutcome, Option<String>, Value) {
+    let id = req_non_empty_str(args, "schedule_id").unwrap_or_default();
+    let Some((exp_id, before)) = load_schedules_from_book(owner, None)
+        .await
+        .into_iter()
+        .find(|(_, s)| s.id == id)
+    else {
+        return refuse(
+            "SCHEDULE_NOT_FOUND",
+            json!({ "code": "SCHEDULE_NOT_FOUND", "message": "this schedule no longer exists" }),
+        );
+    };
+    let now = owner.handle().clock().now();
+    let (cron, next_due_ms) = match schedule_time(args, now, &before.timezone) {
+        Ok(time) => time,
+        Err((code, message)) => return refuse(code, json!({ "code": code, "message": message })),
+    };
+    let after = PersistedSchedule {
+        label: req_non_empty_str(args, "label").map(ToOwned::to_owned),
+        prompt: req_non_empty_str(args, "prompt")
+            .unwrap_or(&before.prompt)
+            .to_owned(),
+        cron,
+        next_due_ms,
+        ..before.clone()
+    };
+    // The repetition is a fixed part of a commitment, so a changed schedule is a new one.
+    let opened = match open_schedule(owner, &after).await {
+        Ok(opened) => opened,
+        Err(e) => return failed("STORE_ERROR", e.to_string()),
+    };
+    if after.status == "paused"
+        && let Err(e) = commit_schedule_update(
+            owner,
+            opened,
+            Some(ExpectationLifecycleState::Released),
+            &after,
+        )
+        .await
+    {
+        return failed("STORE_ERROR", e.to_string());
+    }
+    let removed = PersistedSchedule {
+        status: "deleted".to_owned(),
+        ..before
+    };
+    let cancelled = Some(ExpectationLifecycleState::Cancelled);
+    match commit_schedule_update(owner, exp_id, cancelled, &removed).await {
+        Ok(_) => done(json!({ "ok": true, "action": "update", "schedule": after })),
+        Err(e) => failed("STORE_ERROR", e.to_string()),
+    }
+}
+
 pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watch::Receiver<bool>) {
     loop {
         tokio::select! {
@@ -132,7 +283,7 @@ pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watc
             };
             let _ = commit_schedule_update(&owner, exp_id, next_state, &sched).await;
             let msg = format!(
-                "[Scheduled: {}] {}",
+                "{FIRED_PREFIX}{}] {}",
                 fired.label.as_deref().unwrap_or(&fired.id),
                 fired.prompt
             );
@@ -185,7 +336,14 @@ pub(super) async fn handle_schedule_manage(
             done(json!({ "ok": true, "action": "list", "schedules": schedules }))
         }
         "create" => {
+            let place = req_non_empty_str(&args, "place");
+            // The assistant of the conversation, unless the request names another one.
             let soul_id = req_non_empty_str(&args, "soul_id")
+                .or_else(|| {
+                    let owner_part = place?.strip_prefix("web:")?.split(':').next()?;
+                    let known = owner.require_soul_known(Some(owner_part)).is_ok();
+                    known.then_some(owner_part)
+                })
                 .unwrap_or(crate::souls::DEFAULT_SOUL_ID)
                 .to_owned();
             if let Err(e) = owner.require_soul_known(Some(&soul_id)) {
@@ -213,41 +371,16 @@ pub(super) async fn handle_schedule_manage(
                 Some(raw) => raw.to_owned(),
                 None => soul_default_timezone(owner, &soul_id),
             };
-            let place = req_non_empty_str(&args, "place")
+            let place = place
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| format!("web:{soul_id}:schedule"));
             let now = owner.handle().clock().now();
             let now_ms = now.as_millis();
-            let cron = req_non_empty_str(&args, "cron").map(ToOwned::to_owned);
-            let next_due_ms = if let Some(ref expr) = cron {
-                match next_cron_ms(expr, now, &tz) {
-                    Ok(ms) => ms,
-                    Err(msg) => {
-                        return refuse(
-                            "INVALID_CRON",
-                            json!({ "code": "INVALID_CRON", "cron": expr, "message": msg }),
-                        );
-                    }
+            let (cron, next_due_ms) = match schedule_time(&args, now, &tz) {
+                Ok(time) => time,
+                Err((code, message)) => {
+                    return refuse(code, json!({ "code": code, "message": message }));
                 }
-            } else if let Some(ms) = args.get("run_at_ms").and_then(Value::as_u64) {
-                ms
-            } else if let Some(iso) = req_non_empty_str(&args, "run_at") {
-                match parse_schedule_run_at_ms(iso, &tz) {
-                    Ok(ms) => ms,
-                    Err(msg) => {
-                        return refuse(
-                            "INVALID_RUN_AT",
-                            json!({ "code": "INVALID_RUN_AT", "message": msg }),
-                        );
-                    }
-                }
-            } else if let Some(s) = args.get("delay_secs").and_then(Value::as_u64) {
-                now_ms.saturating_add(s.saturating_mul(1_000))
-            } else {
-                return refuse(
-                    "MISSING_SCHEDULE_TIME",
-                    json!({ "code": "MISSING_SCHEDULE_TIME", "message": "provide 'cron', 'delay_secs', 'run_at', or 'run_at_ms'" }),
-                );
             };
             let existing = load_schedules_from_book(owner, Some(&soul_id)).await;
             let id = req_non_empty_str(&args, "schedule_id")
@@ -266,35 +399,14 @@ pub(super) async fn handle_schedule_manage(
                 place: place.clone(),
                 prompt,
                 label: req_non_empty_str(&args, "label").map(ToOwned::to_owned),
-                cron: cron.clone(),
+                cron,
                 timezone: tz,
                 status: "active".to_owned(),
                 next_due_ms,
                 last_run_ms: None,
                 created_at_ms: now_ms,
             };
-            let recurrence = cron.map(|e| RecurrenceSpec {
-                schedule: RecurrenceSchedule::Cron(e),
-                catchup: CatchupPolicy::CoalesceOne,
-            });
-            let expiry_ms = Time::from_millis(if recurrence.is_some() {
-                u64::MAX / 2
-            } else {
-                next_due_ms.saturating_add(86_400_000)
-            });
-            match owner
-                .handle()
-                .open_commitment(
-                    None,
-                    PlaceId::new(&place),
-                    ExpectKind::Monitor,
-                    Time::from_millis(next_due_ms),
-                    expiry_ms,
-                    encode_schedule_condition(&sched),
-                    recurrence,
-                )
-                .await
-            {
+            match open_schedule(owner, &sched).await {
                 Ok(_) => done(json!({ "ok": true, "action": "create", "schedule": sched })),
                 Err(e) => failed("STORE_ERROR", e.to_string()),
             }
@@ -352,5 +464,40 @@ pub(super) async fn handle_schedule_manage(
             "INVALID_ACTION",
             json!({ "code": "INVALID_ACTION", "action": other, "allowed": ["list", "create", "pause", "resume", "delete"], "message": format!("unknown schedule_manage action '{other}'") }),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monoharness_protocol::{
+        Action, ActionId, ActorId, Audience, CapabilityId, OpaquePayload, OriginActor, Taint,
+    };
+
+    #[test]
+    fn a_new_schedule_reports_to_the_conversation_that_asked() {
+        let filled = |payload: Value| -> Value {
+            let mut action = Action {
+                protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+                action_id: ActionId::new("a"),
+                capability_id: CapabilityId::new(CAP_SCHEDULE_MANAGE),
+                places: Vec::new(),
+                audience: Audience::new([ActorId::new("owner")]),
+                origin_actor: OriginActor::new(ActorId::new("owner")),
+                taint: Taint::Trusted,
+                payload: OpaquePayload::from_bytes(payload.to_string()),
+                correlation_id: None,
+                expected_effect: None,
+                h_act: None,
+                timestamp_ms: Time::from_millis(1),
+            };
+            fill_place(&mut action, &PlaceId::new("web:soul:1"));
+            serde_json::from_slice(action.payload.as_bytes()).expect("json")
+        };
+        assert_eq!(filled(json!({ "action": "create" }))["place"], "web:soul:1");
+        let named = json!({ "action": "create", "place": "tg:7" });
+        assert_eq!(filled(named.clone()), named);
+        let list = json!({ "action": "list" });
+        assert_eq!(filled(list.clone()), list);
     }
 }

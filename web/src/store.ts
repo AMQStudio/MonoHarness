@@ -1,3 +1,4 @@
+import { inQuietHours } from "./lib/quietHours";
 import { create } from "zustand";
 import { ApiRequestError } from "./api/http";
 import { getMonoApiClient, type MonoApiClient } from "./kit/client";
@@ -10,7 +11,7 @@ import { getMonoApiClient, type MonoApiClient } from "./kit/client";
 const api: MonoApiClient = new Proxy({} as MonoApiClient, {
   get: (_target, prop) => Reflect.get(getMonoApiClient(), prop),
 });
-import type { ActiveTurn, ChatEvent, ParkReason, Session, TurnActivity, TurnError, TurnStatus, TurnView, UiMessage } from "./api/types";
+import type { ActiveTurn, AttachmentInfo, ChatEvent, ParkReason, Session, TurnActivity, TurnError, TurnStatus, TurnView, UiMessage } from "./api/types";
 import { detectLocale, DICTS } from "./i18n";
 import { MAX_ATTACHMENT_BYTES, sortSessionsRecentFirst } from "./lib/utils";
 import { effortInUse, modelInUse } from "./lib/models";
@@ -18,13 +19,13 @@ import { requestsOf } from "./lib/requests";
 import { applyFrame, deriveMessageFields, emptyView, foldTurn, isTerminalStatus } from "./lib/turnParts";
 import {
   applyTheme, isSetupSkipped, isStoredDraft, persistActiveSelection, persistDrafts, persistPinnedPlaces, storedActivePlace, storedDrafts,
-  storedActiveSoulId, storedLocale, storedPinnedPlaces, storedSidebarCollapsed, storedTheme,
+  storedActiveSoulId, storedLocale, storedPinnedPlaces, storePaneWidths, storedPaneWidths, storedSidebarCollapsed, storedTheme,
 } from "./store-persist";
-import { PREVIEW_TAB, type NotificationKind, type PendingAttachment, type State } from "./store-types";
+import { CHANGES_TAB, PREVIEW_TAB, type NotificationKind, type PendingAttachment, type State } from "./store-types";
 import { filterHiddenContributions } from "./store-surfaces";
 
 export { CONTRIBUTION_SURFACES, filterHiddenContributions } from "./store-surfaces";
-export { PREVIEW_TAB, SETTINGS_SECTIONS, type DeploymentMode, type FilePreview, type NotificationKind, type PendingAttachment, type SettingsSection, type Toast } from "./store-types";
+export { CHANGES_TAB, PREVIEW_TAB, SETTINGS_SECTIONS, type DeploymentMode, type FilePreview, type NotificationKind, type PendingAttachment, type SettingsSection, type Toast } from "./store-types";
 export { applyTheme } from "./store-persist";
 
 function placeBelongsToSoul(place: string, soulId: string, explicitSoulId?: string): boolean {
@@ -125,7 +126,7 @@ const notifiedEventKeys = new Set<string>();
 const NOTIFICATIONS_KEY = "mono_notifications";
 
 function storedNotifications(): Record<NotificationKind, boolean> {
-  const all = { answer: true, done: true, scheduled: true };
+  const all = { answer: true, done: true, scheduled: false };
   try {
     return { ...all, ...JSON.parse(localStorage.getItem(NOTIFICATIONS_KEY) ?? "{}") };
   } catch {
@@ -133,7 +134,7 @@ function storedNotifications(): Record<NotificationKind, boolean> {
   }
 }
 
-function maybeNotifyBrowser(opts: {
+async function maybeNotifyBrowser(opts: {
   kind: NotificationKind;
   title: string;
   body: string;
@@ -142,7 +143,7 @@ function maybeNotifyBrowser(opts: {
   tag: string;
   dedupKey: string;
   get: () => State;
-}): void {
+}): Promise<void> {
   if (typeof window === "undefined" || typeof Notification === "undefined") return;
   if (Notification.permission !== "granted" || !opts.get().notifications[opts.kind]) return;
   if (notifiedEventKeys.has(opts.dedupKey)) return;
@@ -151,6 +152,7 @@ function maybeNotifyBrowser(opts: {
     const first = notifiedEventKeys.values().next().value;
     if (first) notifiedEventKeys.delete(first);
   }
+  if (inQuietHours(await api.getConfig().catch(() => ({})), new Date())) return;
   try {
     const n = new Notification(opts.title, { body: opts.body, tag: opts.tag });
     n.onclick = () => {
@@ -165,7 +167,7 @@ function maybeNotifyBrowser(opts: {
 function notifyWaiting(place: string, id: string, get: () => State): void {
   const soul = get().souls.find((s) => placeBelongsToSoul(place, s.id));
   const title = get().sessionsBySoul[soul?.id ?? ""]?.find((x) => x.place === place)?.title;
-  maybeNotifyBrowser({
+  void maybeNotifyBrowser({
     kind: "answer", title: title || soul?.name || "Mono", body: DICTS[get().resolvedLocale].notifyAnswer,
     place, soulId: soul?.id, tag: `mono-answer-${place}`, dedupKey: `${place}:answer:${id}`, get,
   });
@@ -209,9 +211,9 @@ function waitsForUser(turn: { status: TurnStatus; reason?: ParkReason }): boolea
 /** Full pages lie over the chat, so what opens beside it closes them. */
 const CLOSE_PAGES = { settingsOpen: false };
 
-/** A file preview belongs to the chat it was opened in. */
+/** A file preview, a turn's changes and the contexts belong to the chat they were opened in. */
 function closePreview(s: State): Partial<State> {
-  return { pluginPreview: null, panel: s.panel === PREVIEW_TAB ? null : s.panel };
+  return { pluginPreview: null, changes: null, contexts: [], panel: s.panel === PREVIEW_TAB || s.panel === CHANGES_TAB ? null : s.panel };
 }
 
 /** Side effects of a tool finishing (soul/workspace/schedule mutations); idempotent per call id. */
@@ -220,7 +222,7 @@ function toolSettledEffects(get: () => State, set: (partial: Partial<State> | ((
   const lower = name.toLowerCase();
   if (lower.includes("soul_manage") || lower.includes("soul.") || lower.includes("agent.create")) void get().loadSoulsAndSessions();
   if (lower.includes("workspace.") || lower === "chat.send_media") set((s) => ({ workspaceMutationSeq: s.workspaceMutationSeq + 1 }));
-  if (lower.includes("schedule") || lower.includes("promise") || lower.includes("reminder")) void get().loadJobs();
+  if (lower.includes("schedule") || lower.includes("promise") || lower.includes("reminder")) void get().loadSchedules();
 }
 
 async function consumeChatStream(
@@ -304,6 +306,19 @@ async function consumeChatStream(
     else renderTimer = setTimeout(run, 16);
   };
 
+  // A message that joined the turn is a part of it; the bubble it was sent as goes.
+  const joined = new Set(view.parts.flatMap((p) => (p.kind === "message" ? [p.id] : [])));
+  const dropJoined = () => {
+    for (const part of view.parts) {
+      if (part.kind !== "message" || joined.has(part.id)) continue;
+      joined.add(part.id);
+      set((s) => patchPlaceMessagesState(s, place, (msgs) => {
+        const sent = msgs.find((m) => m.joining && m.text.trim() === part.text.trim());
+        return sent ? msgs.filter((m) => m !== sent) : msgs;
+      }));
+    }
+  };
+
   const onDurable = (env: ChatEvent) => {
     if (env.ev.type === "part.upsert") {
       const part = env.ev.part;
@@ -353,13 +368,15 @@ async function consumeChatStream(
         continue;
       }
       onDurable(env);
+      dropJoined();
       render();
       set((s) => waitingPatch(s, place, waitsForUser(view)));
       if (view.status === "requires_action") {
-        // Parked: the stream stays open; only the composer unlocks.
+        // Parked: the stream stays open; only the composer unlocks. A job in the background is still work.
         set((s) => {
           const nextProc = { ...s.processingPlaces };
-          delete nextProc[place];
+          if (view.reason === "background_job") nextProc[place] = true;
+          else delete nextProc[place];
           return { ...streamingPatchFor(s, place, false), processingPlaces: nextProc };
         });
         if (view.reason === "approval") void get().loadApprovals();
@@ -477,7 +494,7 @@ async function consumeChatStream(
     if (terminal && get().activePlace === place && !document.hidden) seenLive.add(place);
     if (!cancelledByUser && !receivedError && !reconnecting && !parked && msg?.text.trim() && typeof document !== "undefined" && document.hidden) {
       const ownerSoul = get().souls.find((s) => placeBelongsToSoul(place, s.id));
-      maybeNotifyBrowser({
+      void maybeNotifyBrowser({
         kind: "done",
         title: ownerSoul?.name ?? "Mono",
         body: msg.text.trim().slice(0, 140),
@@ -489,19 +506,57 @@ async function consumeChatStream(
       });
     }
   }
-  // Only a turn that ended well sends the next queued message; after a stop or a failure the user decides.
-  if (view.status === "completed") {
-    const [next] = get().queueByPlace[place] ?? [];
-    if (next) void sendQueued(place, next.id, get);
-  }
   return { sawContent, turnId, errorDetail: [receivedError ?? "", receivedErrorCode].filter(Boolean).join(" ") };
 }
 
-async function sendQueued(place: string, id: string, get: () => State) {
-  const message = get().queueByPlace[place]?.find((m) => m.id === id);
-  if (!message) return;
-  get().unqueue(place, id);
-  await get().sendMessage(message.text, { place, attachments: message.attachments });
+/**
+ * Sends while a turn is open. The server takes the message into that turn, whose stream then shows
+ * it, or lets it wait and starts a turn of its own.
+ */
+async function sendToOpenTurn(
+  place: string,
+  text: string,
+  attachments: AttachmentInfo[],
+  set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
+  get: () => State,
+) {
+  const id = nextMsgId("user");
+  const controller = new AbortController();
+  set((s) => patchPlaceMessagesState(s, place, (msgs) => [...msgs, { id, role: "user", text, joining: true, sent_at: Date.now(), ...(attachments.length ? { attachments } : {}) }]));
+  const settle = (keep: boolean) => set((s) => patchPlaceMessagesState(s, place, (msgs) =>
+    msgs.flatMap((m) => (m.id !== id ? [m] : keep ? [{ ...m, joining: undefined }] : []))));
+  const stream = api.streamChat(place, { text, attachments: attachments.map((a) => a.handle), ...nextTurnModel(get()) }, controller.signal);
+  const waited: ChatEvent[] = [];
+  try {
+    // Frames without a turn id say that the message waits.
+    do {
+      const next = await stream.next();
+      if (next.done) throw new Error(DICTS[get().resolvedLocale].errorGeneric);
+      waited.push(next.value);
+    } while (!waited.at(-1)?.turn_id);
+  } catch (e) {
+    settle(false);
+    get().toast("err", e instanceof Error ? e.message : DICTS[get().resolvedLocale].errorGeneric);
+    if (get().activePlace === place && !get().drafts[draftKey(place)]) get().setDraft(text);
+    return;
+  }
+  if (openTurnStreams.has(waited.at(-1)?.turn_id ?? "")) {
+    controller.abort();
+    return;
+  }
+  settle(true);
+  while (abortControllersByPlace.has(place)) await new Promise((resolve) => { setTimeout(resolve, 20); });
+  const answer: UiMessage = { id: nextMsgId("assistant"), role: "assistant", text: "", pending: true, started_at: new Date().toISOString() };
+  placeAssistantCache.set(place, answer);
+  set((s) => ({
+    ...patchPlaceMessagesState(s, place, (msgs) => [...msgs, answer]),
+    processingPlaces: { ...s.processingPlaces, [place]: true },
+  }));
+  await consumeChatStream(place, answer.id, async function* (signal) {
+    signal.addEventListener("abort", () => controller.abort());
+    yield* waited;
+    yield* stream;
+  }, set, get);
 }
 
 async function streamAssistantTurn(
@@ -687,6 +742,9 @@ export const useStore = create<State>((set, get) => ({
   hiddenPluginUi: [],
   panel: null,
   pluginPreview: null,
+  changes: null,
+  contexts: [],
+  paneWidths: storedPaneWidths(),
   souls: [],
   sessionsBySoul: {},
   activeSoulId: storedActiveSoulId(),
@@ -701,7 +759,8 @@ export const useStore = create<State>((set, get) => ({
   unreadPlaces: {},
   promiseAlertsByPlace: {},
   approvals: [],
-  jobs: [],
+  schedules: [],
+  scheduledPage: null,
   providers: [],
   models: [],
   plugins: [],
@@ -716,7 +775,6 @@ export const useStore = create<State>((set, get) => ({
   assistantForm: null,
   pendingAttachments: [],
   drafts: storedDrafts(),
-  queueByPlace: {},
   composerModel: "",
   composerEffort: "medium",
   composerEffortTouched: false,
@@ -739,6 +797,8 @@ export const useStore = create<State>((set, get) => ({
   setLocale: (localeSetting) => {
     try { localStorage.setItem("mono_locale", localeSetting); } catch { /* noop */ }
     set({ localeSetting, resolvedLocale: detectLocale(localeSetting) });
+    // Plugins name their views in each language.
+    if (get().contributions) void get().loadContributions();
   },
   setDeploymentMode: (deploymentMode) => set({ deploymentMode }),
   toggleSidebar: () => set((s) => {
@@ -750,25 +810,43 @@ export const useStore = create<State>((set, get) => ({
   setNeedsSetup: (v) => set({ needsSetup: v }),
 
   setConnectModelOpen: (connectModelOpen) => set({ connectModelOpen }),
-  openPanel: (panel) => set(panel ? { panel, ...CLOSE_PAGES } : { panel: null, pluginPreview: null }),
+  openPanel: (panel) => set(panel ? { panel, ...CLOSE_PAGES } : { panel: null, pluginPreview: null, changes: null }),
+  openChanges: (changes) => set({ changes, panel: CHANGES_TAB, ...CLOSE_PAGES }),
+  setPaneWidth: (pane, width) => {
+    const paneWidths = { ...get().paneWidths, [pane]: width };
+    storePaneWidths(paneWidths);
+    set({ paneWidths });
+  },
   setPluginPreview: (pluginPreview) => set(pluginPreview ? { pluginPreview, panel: PREVIEW_TAB, ...CLOSE_PAGES } : { pluginPreview, panel: null }),
+  loadContexts: async () => {
+    const place = get().activePlace;
+    if (!place) return;
+    try {
+      const contexts = await api.listContexts(place);
+      if (get().activePlace === place) set({ contexts });
+    } catch { /* the chips are missing; the next change loads them again */ }
+  },
+  setContext: async (pluginId, context) => {
+    // A new chat exists on the server from its first message on, or from here.
+    const typed = get().drafts[draftKey(null)];
+    const place = get().activePlace ?? (await get().createSession())?.place;
+    if (!place) return false;
+    if (typed && !get().drafts[draftKey(place)]) {
+      set((s) => ({ drafts: { ...s.drafts, [draftKey(null)]: "", [draftKey(place)]: typed } }));
+    }
+    try {
+      await api.setContext(pluginId, place, context, DICTS[get().resolvedLocale].contextChangedNote);
+      await Promise.all([get().loadContexts(), get().loadApprovals()]);
+      return true;
+    } catch (e) {
+      get().toast("err", e instanceof Error ? e.message : DICTS[get().resolvedLocale].errorGeneric);
+      return false;
+    }
+  },
   loadContributions: async () => {
     try {
       const [raw, hidden] = await Promise.all([
-        api.listPluginContributions(true),
-        api.getPluginUiVisibility().catch(() => get().hiddenPluginUi),
-      ]);
-      set({
-        allContributions: raw,
-        hiddenPluginUi: hidden,
-        contributions: filterHiddenContributions(raw, hidden),
-      });
-    } catch { /* noop */ }
-  },
-  loadAllContributions: async () => {
-    try {
-      const [raw, hidden] = await Promise.all([
-        api.listPluginContributions(true),
+        api.listPluginContributions(true, get().resolvedLocale),
         api.getPluginUiVisibility().catch(() => get().hiddenPluginUi),
       ]);
       set({
@@ -884,7 +962,7 @@ export const useStore = create<State>((set, get) => ({
     set({ initialLoading: false });
     const [, , , , , , activeTurnsRes] = await Promise.allSettled([
       get().loadApprovals(),
-      get().loadJobs(),
+      get().loadSchedules(),
       get().loadProviders(),
       get().loadModels(),
       get().loadPlugins(),
@@ -911,7 +989,7 @@ export const useStore = create<State>((set, get) => ({
       }
       if (evType.includes("approval") || evType.includes("status") || evType.includes("schedule") || evType.includes("promise") || evType.includes("reminder")) {
         void get().loadApprovals();
-        void get().loadJobs();
+        void get().loadSchedules();
         void api.getStatus().then((s) => set({ status: s })).catch(() => undefined);
       }
       const evPlace = typeof ev.place === "string" ? ev.place : typeof ev.session_place === "string" ? ev.session_place : "";
@@ -960,7 +1038,7 @@ export const useStore = create<State>((set, get) => ({
                 sessionsBySoul[k] = sortSessionsRecentFirst(
                   sessionsBySoul[k].map((x) => (
                     x.place === evPlace
-                      ? { ...x, last_activity_ms: nowMs, ...(isPromise ? { has_promise_alert: true } : {}) }
+                      ? { ...x, last_activity_ms: nowMs, ...(isPromise && s.activePlace !== evPlace ? { has_promise_alert: true } : {}) }
                       : x
                   )),
                 );
@@ -969,7 +1047,7 @@ export const useStore = create<State>((set, get) => ({
             return {
               processingPlaces: nextProc,
               sessionsBySoul,
-              ...(isPromise
+              ...(isPromise && s.activePlace !== evPlace
                 ? { promiseAlertsByPlace: { ...s.promiseAlertsByPlace, [evPlace]: true } }
                 : s.activePlace !== evPlace
                   ? { unreadPlaces: { ...s.unreadPlaces, [evPlace]: (s.unreadPlaces[evPlace] ?? 0) + 1 } }
@@ -992,7 +1070,7 @@ export const useStore = create<State>((set, get) => ({
           const evSess = ownerSoul ? (get().sessionsBySoul[ownerSoul.id] ?? []).find((x) => x.place === evPlace) : undefined;
           const evTs = typeof ev.updated_at_ms === "number" ? ev.updated_at_ms : Math.floor(nowMs / 1000);
           if (isPromise && (hidden || get().activePlace !== evPlace)) {
-            maybeNotifyBrowser({
+            void maybeNotifyBrowser({
               kind: "scheduled",
               title: evSess?.title || ownerSoul?.name || "Mono",
               body: (typeof ev.text === "string" && ev.text.trim()) || DICTS[get().resolvedLocale].promiseUpdate,
@@ -1003,7 +1081,7 @@ export const useStore = create<State>((set, get) => ({
               get,
             });
           } else if (isTurnDone && hidden) {
-            maybeNotifyBrowser({
+            void maybeNotifyBrowser({
               kind: "done",
               title: evSess?.title || ownerSoul?.name || "Mono",
               body: (typeof ev.text === "string" && ev.text.trim()) || DICTS[get().resolvedLocale].notifyDone,
@@ -1089,7 +1167,7 @@ export const useStore = create<State>((set, get) => ({
         draftWhenLoaded = false;
         get().startDraftSession(activeSoulId);
       } else if (targetSession) {
-        await get().selectSession(targetSession.place, activeSoulId ?? undefined);
+        await get().selectSession(targetSession.place, activeSoulId ?? undefined, true);
       } else if (activeSoulId) {
         persistActiveSelection(activeSoulId, null);
         set({ activeSoulId, activePlace: null });
@@ -1099,7 +1177,8 @@ export const useStore = create<State>((set, get) => ({
     }
   },
 
-  selectSession: async (place, soulId) => {
+  selectSession: async (place, soulId, keepPage) => {
+    if (!keepPage) set({ scheduledPage: null });
     const state = get();
     const resolvedSoulId = soulId ?? state.activeSoulId;
     const alreadyLoaded = state.messages.length > 0 || state.loadedSessionPlace === place;
@@ -1163,6 +1242,7 @@ export const useStore = create<State>((set, get) => ({
         ...(s.activePlace === place ? {} : closePreview(s)),
       };
     });
+    void get().loadContexts();
     try {
       const messages = await api.listMessages(place);
       const hydrated = messages;
@@ -1285,6 +1365,7 @@ export const useStore = create<State>((set, get) => ({
     const soulEffort = soul?.effort?.trim();
     set((s) => ({
       ...closePreview(s),
+      scheduledPage: null,
       activeSoulId: target,
       activePlace: null,
       loadingSessionPlace: null,
@@ -1378,8 +1459,6 @@ export const useStore = create<State>((set, get) => ({
         placeAssistantCache.delete(place);
         const drafts = { ...s.drafts };
         delete drafts[place];
-        const queueByPlace = { ...s.queueByPlace };
-        delete queueByPlace[place];
         persistDrafts(drafts);
         const nextPlace = s.activePlace === place ? null : s.activePlace;
         if (s.activePlace === place) persistActiveSelection(s.activeSoulId, null);
@@ -1390,7 +1469,6 @@ export const useStore = create<State>((set, get) => ({
           loadedSessionPlace: s.activePlace === place ? null : s.loadedSessionPlace,
           messagesByPlace: nextByPlace,
           drafts,
-          queueByPlace,
           messages: s.activePlace === place ? [] : s.messages,
           unreadPlaces: nextUnread,
           processingPlaces: nextProc,
@@ -1494,22 +1572,13 @@ export const useStore = create<State>((set, get) => ({
     const [request] = requestsOf(approvals, place);
     if (request) {
       await get().resolveApproval(request.id, "denied", trimmed);
-    } else if (place && selectIsPlaceStreaming(get(), place)) {
-      const message = { id: nextMsgId("user"), text: trimmed, attachments: pendingAttachments.flatMap((p) => p.attachment ?? []) };
-      set((s) => ({ pendingAttachments: [], queueByPlace: { ...s.queueByPlace, [place]: [...(s.queueByPlace[place] ?? []), message] } }));
+    } else if (place && abortControllersByPlace.has(place)) {
+      set({ pendingAttachments: [] });
+      await sendToOpenTurn(place, trimmed, pendingAttachments.flatMap((p) => p.attachment ?? []), set, get);
     } else {
       await get().sendMessage(trimmed);
     }
   },
-  sendNow: async (place, id) => {
-    if (selectIsPlaceStreaming(get(), place)) await get().cancelStream();
-    await sendQueued(place, id, get);
-  },
-  unqueue: (place, id) => set((s) => {
-    const { [place]: queue = [], ...others } = s.queueByPlace;
-    const left = queue.filter((m) => m.id !== id);
-    return { queueByPlace: left.length > 0 ? { ...others, [place]: left } : others };
-  }),
   sendMessage: async (text, opts) => {
     const trimmed = text.trim();
     if (!trimmed) return;
@@ -1544,6 +1613,7 @@ export const useStore = create<State>((set, get) => ({
       id: userId,
       role: "user",
       text: trimmed,
+      sent_at: Date.now(),
       attachments: uploaded.length ? uploaded : undefined,
     };
     const assistantMsg: UiMessage = { id: assistantId, role: "assistant", text: "", pending: true, started_at: new Date().toISOString() };
@@ -1721,13 +1791,12 @@ export const useStore = create<State>((set, get) => ({
       get().toast("err", e instanceof Error ? e.message : "Failed to skip question");
     }
   },
-  loadJobs: async () => {
+  loadSchedules: async () => {
     try {
-      if (typeof api.listJobs !== "function") return;
-      const jobs = await api.listJobs();
-      set({ jobs });
-    } catch { /* noop */ }
+      set({ schedules: await api.listSchedules() });
+    } catch { /* the list on screen stays */ }
   },
+  openScheduled: (scheduledPage) => set({ scheduledPage, ...(scheduledPage ? { panel: null, settingsOpen: false, mobileSidebarOpen: false } : {}) }),
   loadProviders: async () => {
     try {
       const providers = await api.listProviders();

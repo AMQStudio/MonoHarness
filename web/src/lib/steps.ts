@@ -1,5 +1,5 @@
 /** What a turn did, as steps a person can read. Built only from action kinds, manifest text, subjects, exit codes and counts. */
-import type { ActionText, TurnPart, UiMessage } from "../api/types";
+import type { ActionText, DisplayItem, TurnPart, UiMessage } from "../api/types";
 import type { Dictionary } from "../i18n";
 import { isTerminalStatus, isVisibleSpeech, runningPartOf } from "./turnParts";
 import { formatElapsedShort } from "./utils";
@@ -24,6 +24,7 @@ export interface Step {
   reason?: string;
   input?: unknown;
   output?: unknown;
+  display?: DisplayItem[];
 }
 
 const KIND_SENTENCES = {
@@ -84,7 +85,7 @@ function stepOf(part: StepPart, approvals: ReadonlyMap<string, PartOf<"approval"
       return {
         part, outcome, icon: part.action?.kind ?? "other", ms: outcome === "denied" || outcome === "blocked" ? 0 : Math.max(0, ms - waited),
         sentence: actionSentence(part.action, outcome === "running" ? "running" : "done", locale, t),
-        exitCode: exitCodeOf(part.result), reason: approval?.reason, input: part.args, output: part.result,
+        exitCode: exitCodeOf(part.result), reason: approval?.reason, input: part.args, output: part.result, display: part.display,
       };
     }
     case "approval": {
@@ -236,15 +237,4 @@ export function statusOf(message: UiMessage, locale: string, t: Dictionary): Sta
   if (running?.kind === "tool") return line("work", actionSentence(running.action, "running", locale, t));
   if (message.preview_text) return line("work", fill(t.statusWriting, undefined));
   return line("work", fill(t.thinking, undefined), running?.kind === "reasoning" ? running.text : undefined);
-}
-
-/** Paths a turn changed, in the order they were first touched. */
-export function changedPaths(parts: readonly TurnPart[]): string[] {
-  const out = new Set<string>();
-  for (const p of parts) {
-    if (p.kind !== "tool" || p.action?.kind !== "write" || p.state !== "completed" || p.is_error) continue;
-    const path = (p.args as { path?: unknown } | undefined)?.path;
-    if (typeof path === "string" && path.trim()) out.add(path.trim());
-  }
-  return [...out];
 }

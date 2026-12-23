@@ -3,7 +3,7 @@ import { THEME } from "./tokens";
 import { useMonoApi } from "./MonoClientProvider";
 import { useStore } from "../store";
 import { DICTS } from "../i18n";
-import type { PluginContribution } from "../api/types";
+import type { PluginContext, PluginContribution } from "../api/types";
 import type { FilePreview } from "../store";
 import { cn } from "../lib/utils";
 import { findPanel, panelKey } from "./SidePanel";
@@ -114,7 +114,8 @@ export interface PluginPreviewRequest {
 }
 
 interface PluginBridgeMessage {
-  type: "mono:invoke" | "mono:open_panel" | "mono:insert_ref" | "mono:preview" | "mono:download";
+  type: "mono:invoke" | "mono:open_panel" | "mono:insert_ref" | "mono:preview" | "mono:download" | "mono:set_context";
+  context?: PluginContext | null;
   reqId?: string;
   handle?: string;
   name?: string;
@@ -148,14 +149,18 @@ function postToOpaqueSandbox(target: Window | null | undefined, message: unknown
  * `{type:"mono:insert_ref"}`, and `{type:"mono:preview"}`.
  */
 export function PluginWebviewHost({
-  contribution, embedded = false, onInsertRef, onPreview, lastEvent, part,
+  contribution, embedded = false, tall = false, onInsertRef, onPreview, onContextSet, lastEvent, part,
 }: {
   contribution: PluginContribution;
   /** Inline in a turn, a menu or a settings page; otherwise it fills its container. */
   embedded?: boolean;
+  /** Room for a view with a list to choose from. */
+  tall?: boolean;
   onInsertRef?: (ref: PluginRefPayload) => void;
   /** Replaces the side panel as the place where `mono:preview` files open. */
   onPreview?: (preview: FilePreview) => void;
+  /** Called after the plugin attached something to the conversation, or removed it. */
+  onContextSet?: () => void;
   lastEvent?: { event: string; payload?: unknown } | null;
   part?: unknown;
 }) {
@@ -182,11 +187,23 @@ export function PluginWebviewHost({
     });
   }
 
+  // What this plugin attached to the conversation; undefined until it is known.
+  const attached = useStore((s) => s.contexts.find((c) => c.plugin_id === pluginId)?.label);
+  const [context, setContext] = useState<PluginContext | null | undefined>(undefined);
+  useEffect(() => {
+    let stale = false;
+    const load = activePlace ? api.getContext(pluginId, activePlace).catch(() => null) : Promise.resolve(null);
+    void load.then((value) => { if (!stale) setContext(value); });
+    return () => { stale = true; };
+  }, [api, pluginId, activePlace, attached]);
+
   function postContext() {
+    if (context === undefined) return;
     postToOpaqueSandbox(frameRef.current?.contentWindow, {
       type: "mono:context",
       soul_id: activeSoulId,
       session_place: activePlace,
+      context,
       locale: resolvedLocale,
       theme: dark ? "dark" : "light",
       ...(part !== undefined ? { part } : {}),
@@ -194,7 +211,7 @@ export function PluginWebviewHost({
   }
 
   useEffect(() => { postTheme(); }, [pluginId, entry, dark]);
-  useEffect(() => { postContext(); }, [pluginId, entry, activeSoulId, activePlace, resolvedLocale, dark, part]);
+  useEffect(() => { postContext(); }, [pluginId, entry, activeSoulId, activePlace, resolvedLocale, dark, part, context]);
   useEffect(() => {
     if (!lastEvent) return;
     postToOpaqueSandbox(frameRef.current?.contentWindow, {
@@ -237,9 +254,17 @@ export function PluginWebviewHost({
         });
         return;
       }
+      if (data.type === "mono:set_context") {
+        // Only a person can attach something: the click in the frame counts for this page as well.
+        if (navigator.userActivation && !navigator.userActivation.isActive) return;
+        const next = data.context;
+        if (next !== null && (typeof next?.id !== "string" || typeof next.label !== "string")) return;
+        void useStore.getState().setContext(pluginId, next).then((done) => { if (done) onContextSet?.(); });
+        return;
+      }
       if (data.type !== "mono:invoke") return;
       const reqId = data.reqId;
-      void api.pluginUiInvoke(pluginId, data.capability ?? "", data.payload)
+      void api.pluginUiInvoke(pluginId, data.capability ?? "", data.payload, activeSoulId ?? undefined, activePlace ?? undefined)
         .then((envelope) => {
           // The HTTP envelope is {ok, result, receipt}; the frame gets only the result.
           const res = (envelope ?? {}) as { ok?: boolean; result?: unknown; error?: unknown; detail?: unknown };
@@ -262,11 +287,11 @@ export function PluginWebviewHost({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [api, pluginId, onInsertRef, onPreview]);
+  }, [api, pluginId, activeSoulId, activePlace, onInsertRef, onPreview, onContextSet]);
 
   return (
     <div
-      className={cn("relative overflow-hidden", embedded ? "h-48 rounded-xl border border-border" : "h-full")}
+      className={cn("relative overflow-hidden", embedded ? cn("rounded-xl border border-border", tall ? "h-80" : "h-48") : "h-full")}
       data-testid={embedded ? "plugin-webview-embedded" : undefined}
     >
       {loaded ? null : <p role="status" className="absolute inset-0 grid place-items-center text-xs text-mutedfg">{t.loading}</p>}

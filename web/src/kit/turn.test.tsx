@@ -20,7 +20,7 @@ const { regenerate, sendMessage, resolveApproval } = useStore.getState();
 beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("mono_mock_api", "1");
-  useStore.setState({ drafts: {}, queueByPlace: {}, deploymentMode: "local", connectModelOpen: false, providers: [], regenerate, sendMessage, resolveApproval });
+  useStore.setState({ drafts: {}, deploymentMode: "local", connectModelOpen: false, providers: [], regenerate, sendMessage, resolveApproval });
 });
 afterEach(() => { vi.restoreAllMocks(); });
 

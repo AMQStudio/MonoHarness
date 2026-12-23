@@ -1191,7 +1191,7 @@ async fn run_once(
 
     inner
         .router
-        .plugin_connected(&inner.instance(id), &body_id, &contributes.capabilities);
+        .plugin_connected(&inner.instance(id), &body_id, contributes);
     inner.set_state(
         id,
         PluginState::Running,

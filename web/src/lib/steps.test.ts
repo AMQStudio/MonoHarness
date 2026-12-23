@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { ActionText, UiMessage } from "../api/types";
 import { DICTS } from "../i18n";
 import { asstMsg, ev, part } from "../test-utils/turnFrames";
-import { actionSentence, changedPaths, hasChanges, sentenceText, statusOf, summaryOf, turnBlocks } from "./steps";
+import { actionSentence, hasChanges, sentenceText, statusOf, summaryOf, turnBlocks } from "./steps";
+import { fileChanges } from "./display";
 
 const t = DICTS.en;
 const RUN: ActionText = {
@@ -95,9 +96,9 @@ describe("what a turn changed", () => {
     expect(hasChanges(parts([ev.tool("1", "x", "completed", { action: RUN })]))).toBe(true);
   });
   it("lists written paths once, in order, and only those that worked", () => {
-    expect(changedPaths(parts([
+    expect(fileChanges(parts([
       ev.tool("1", "x", "completed", { action: WRITE, args: { path: "b.md" } }), ev.tool("2", "x", "completed", { action: READ, args: { path: "a.md" } }),
       ev.tool("3", "x", "error", { action: WRITE, args: { path: "c.md" }, is_error: true }), ev.tool("4", "x", "completed", { action: WRITE, args: { path: "b.md" } }),
-    ]))).toEqual(["b.md"]);
+    ]))).toEqual([{ path: "b.md", edits: [], added: 0, removed: 0 }]);
   });
 });

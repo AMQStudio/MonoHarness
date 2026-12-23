@@ -46,7 +46,19 @@ The composer SHALL show each plugin context of the conversation as a chip that n
 - **WHEN** the same entry opens on a hosted server
 - **THEN** it lists folders inside the tenant workspace and shows no server path
 
+### Requirement: A message can be sent while Mono works
+While a turn is open the composer SHALL stay usable and sending SHALL reach the server at once. A message the turn takes in SHALL appear once, as the user's own message at its place in the turn. A message the turn does not take SHALL get its own answer after the turn. A message that could not be sent SHALL return to the field.
+
+#### Scenario: Correct a running task
+- **WHEN** the user writes "use the other file" while Mono works
+- **THEN** the message appears inside the running turn, before and after a reload
+
 ## REMOVED Requirements
+
+### Requirement: Messages can be queued while Mono works
+**Reason**: The server takes messages during a turn, so the page keeps no queue of its own.
+**Migration**: Send the message; it joins the turn or is answered after it.
+
 
 ### Requirement: Unified Workspace pane for multi-file Artifacts and File Manager
 **Reason**: Files and artifacts belong to the plugin that contributes those panels; the shell provides only the side panel and typed results.

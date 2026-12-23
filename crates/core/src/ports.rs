@@ -361,6 +361,10 @@ pub trait Doors {
     /// Default: ignored.
     fn observe_destination(&mut self, _action_id: &ActionId, _readers: Option<Audience>) {}
 
+    /// Tells the action door, right before it judges `action_id`, which conversation the action
+    /// came from; `None` when that is unknown. Default: ignored.
+    fn observe_conversation(&mut self, _action_id: &ActionId, _place: Option<&PlaceId>) {}
+
     /// Feeds authoritative `(event id, audience)` facts for the items of a plan that is about to
     /// pass the context door. Events appended earlier in the same Core step (for example a tool
     /// receipt that triggers a follow-up wake) are otherwise unknown to a door that only learns

@@ -1612,6 +1612,7 @@ impl GatewayRuntime {
         );
         if let Some(dir) = config.data_dir.as_ref() {
             router.set_background_origins_path(dir.join("background_origins.json"));
+            router.open_contexts(dir.join("plugin_contexts.json"));
         }
         model_exec.attach_router(router.clone());
         if let Some(dir) = config.data_dir.as_ref()
@@ -1668,6 +1669,8 @@ impl GatewayRuntime {
         > = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
         let (souls_changed, _) = tokio::sync::watch::channel(0u64);
 
+        let mut doors = doors;
+        doors.attach_router(router.clone());
         let owner_ctx = OwnerTaskContext {
             doors: DoorsSlot::Global(doors),
             ingress: ingress.clone(),
@@ -2616,6 +2619,16 @@ impl<D: DoorController> Doors for DoorsSlot<D> {
             DoorsSlot::Extra(d) => d.observe_item_audiences(items),
         }
     }
+    fn observe_conversation(
+        &mut self,
+        action_id: &ActionId,
+        place: Option<&monoharness_protocol::PlaceId>,
+    ) {
+        match self {
+            DoorsSlot::Global(d) => d.observe_conversation(action_id, place),
+            DoorsSlot::Extra(d) => d.observe_conversation(action_id, place),
+        }
+    }
     fn observe_destination(&mut self, action_id: &ActionId, readers: Option<Audience>) {
         match self {
             DoorsSlot::Global(d) => d.observe_destination(action_id, readers),
@@ -3461,6 +3474,7 @@ async fn ensure_soul_bundle<S: Store>(
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())?;
     let mut doors = crate::seams::ValveDoorController::new(valve);
+    doors.attach_router(args.router.clone());
     let existing_events = core
         .store()
         .read_in_order(None, usize::MAX)

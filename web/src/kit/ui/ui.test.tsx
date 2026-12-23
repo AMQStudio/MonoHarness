@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { phoneMatchMedia } from "../../test-utils/render";
 import { Button, IconButton } from "./button";
 import { Dialog } from "./dialog";
 import { Field, Input } from "./field";
@@ -68,7 +69,11 @@ describe("Segmented and Tabs", () => {
 
 describe("Popover, Row, Dialog", () => {
   it("a menu moves with arrows, closes with Escape and gives focus back", async () => {
-    render(<Popover trigger={<Row>Open</Row>}><MenuItem>One</MenuItem><MenuItem danger>Two</MenuItem></Popover>);
+    function Menu() {
+      const [open, setOpen] = useState(false);
+      return <Popover open={open} onOpenChange={setOpen} trigger={<Row>Open</Row>}><MenuItem>One</MenuItem><MenuItem danger>Two</MenuItem></Popover>;
+    }
+    render(<Menu />);
     const trigger = screen.getByRole("button", { name: "Open" });
     fireEvent.click(trigger);
     const menu = await screen.findByRole("menu");
@@ -78,6 +83,20 @@ describe("Popover, Row, Dialog", () => {
     expect(screen.getByRole("menuitem", { name: "One" })).toHaveFocus();
     fireEvent.keyDown(menu, { key: "Escape" });
     await waitFor(() => expect(trigger).toHaveFocus());
+  });
+
+  it("a dialog on a phone follows the finger down and closes", async () => {
+    vi.stubGlobal("matchMedia", phoneMatchMedia);
+    const close = vi.fn();
+    render(<Dialog open title="Delete chat?" onClose={close}><p>Sure?</p></Dialog>);
+    const sheet = await screen.findByRole("dialog");
+    const at = (clientY: number) => ({ touches: [{ clientX: 100, clientY }], changedTouches: [{ clientX: 100, clientY }] });
+    fireEvent.touchStart(sheet, at(500));
+    fireEvent.touchMove(sheet, at(560));
+    expect(sheet.style.translate).toBe("0 60px");
+    fireEvent.touchEnd(sheet, { touches: [], changedTouches: [{ clientX: 100, clientY: 560 }] });
+    expect(close).toHaveBeenCalledOnce();
+    vi.unstubAllGlobals();
   });
 
   it("a dialog focuses its first field and closes with Escape", async () => {

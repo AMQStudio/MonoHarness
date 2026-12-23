@@ -16,6 +16,7 @@ activation_events = ["on_startup", "on_place:demo:", "on_capability:demo.read", 
 [[contributes.ui.sidebar_views]]
 id = "explorer"
 title = "Explorer"
+titles.id = "Penjelajah"   # optional, by language
 entry = "ui/explorer.html"
 
 [[contributes.ui.chat_panels]]
@@ -87,13 +88,15 @@ incoming message.
 
 Host to plugin:
 - `mono:theme`: `{ type, mode, tokens }` (`tokens` are hex colours: `canvas`, `sidebar`, `surface`, `surface2`, `hover`, `fg`, `fg2`, `mutedfg`, `border`, `borderstrong`, `control`, `accent`, `accentfg`, `ok`, `warn`, `err`, `diffadd`, `diffremove`)
-- `mono:context`: `{ type, soulId, place, locale, theme, part? }` (`part` carries `data` for `message_parts` renderers)
+- `mono:context`: `{ type, soulId, place, locale, theme, context, part? }` (`context` is what this plugin attached to the conversation, or `null`; `part` carries `data` for `message_parts` renderers)
 - `mono:event`: `{ type, event, payload }`
 - `mono:invoke_result`: `{ type, reqId, ok, result?, error? }`
 
 Plugin to host:
 - `mono:invoke`: `{ type, reqId, capability, payload }`
 - `mono:open_panel`: `{ type, panelId }`
+- `mono:set_context`: `{ type, context: { id, label, value? } | null }`: attaches something to the
+  conversation, or removes it. See "Context of a conversation".
 - `mono:insert_ref`: `{ type, ref: { label?, kind?, value?, id?, title?, text? } }`
 - `mono:preview`: `{ type, preview: { name?, mime?, handle?, text? } }`: the host renders the plugin's own blob `/api/plugins/{id}/blob/{handle}` (or the inline `text`) in `UniversalFilePreview`. A plugin cannot pass a URL.
 - `mono:download`: `{ type, handle, name? }`: the host saves `/api/plugins/{id}/blob/{handle}` from its own authenticated origin (a sandboxed frame has no session, so it must not fetch blobs itself).
@@ -133,6 +136,51 @@ MonoHarness copies each entry into the turn as a `plugin_part` with `part_type` 
 `[[contributes.ui.message_parts]]` entry (passing `data` as `part` in `mono:context`), or shows a
 host fallback card with `data.title`/`data.name`, `data.mime`, and an Open/Download link when
 `data.blob_handle` is present.
+
+## Typed results (`display`)
+
+A capability can return `display` beside its result: a list of items the host draws in the turn.
+
+```json
+{ "ok": true, "display": [
+  { "type": "diff", "path": "src/a.ts", "change": "modified", "patch": "@@ -1 +1 @@\n-one\n+two\n" },
+  { "type": "terminal", "command": "npm test", "exit_code": 1, "output": "…" },
+  { "type": "file", "name": "report.pdf", "mime": "application/pdf", "handle": "…" }
+] }
+```
+
+- `diff`: `change` is `created`, `modified` or `deleted`; `patch` is a unified diff without file
+  headers. The turn ends with a card of all changed files.
+- `terminal`: `exit_code` is left out while unknown. Colour codes are removed when it is drawn.
+- `file`: `handle` is a blob of the plugin.
+- `truncated: true` on a diff or terminal says that the plugin left something out.
+- One result holds at most 64 items and 2 MiB of text. The host drops items that break the shape and
+  writes a warning to the log. Text of more than 256 KiB is stored and loaded when the person asks.
+- The text is data: it is never drawn as markup. `display` is removed from what the model reads, so
+  the result itself must still say what happened.
+
+## Context of a conversation
+
+A plugin can keep one thing with a conversation, for example the folder it works in.
+
+- Its view sends `mono:set_context`. The host accepts it only shortly after the person clicked or
+  pressed a key; the model cannot set it. `id` and `label` name it, `value` is any JSON of at most
+  4 KiB for the plugin itself.
+- The composer shows `label` as a chip that can be removed, and an approval says "In `label`". Without
+  a context the approval uses `[contributes.context].default_label`, if the manifest has one.
+- Every call from that conversation carries it in `_meta.context` as `{ id, value, set_by }`. `set_by`
+  is the person who chose it. **Check it against the audience before you rely on it**: other people can
+  be in the conversation.
+- It is part of what a person approves. When it changes, waiting approvals of the plugin end.
+- Calls that a view makes with `mono:invoke` have `_meta.from = "view"`, so a capability can refuse to
+  work for the model.
+- It stays through a reload, is copied when the conversation is forked, and goes with the conversation.
+
+```toml
+[contributes.context]
+default_label.en = "the shared folder"
+default_label.id = "folder bersama"
+```
 
 ## Lifecycle Events & Hooks
 

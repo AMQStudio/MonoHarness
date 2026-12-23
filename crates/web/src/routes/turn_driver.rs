@@ -1,5 +1,7 @@
 //! The turn driver: follows one running turn's gateway events and publishes them as parts to the turn registry.
 use super::*;
+use crate::turn_fold::ShownItem;
+use monoharness_protocol::DisplayItem;
 
 /// Deduplicates final `chat.speak` texts against already-streamed draft text
 /// so `PreviewEvent::Draft` followed by `PreviewEvent::End` never re-emits
@@ -98,6 +100,7 @@ pub(super) struct TurnDriver {
     turn_id: String,
     owner: Arc<GatewayOwner>,
     data_dir: std::path::PathBuf,
+    attachments: Arc<std::sync::Mutex<monoharness_gateway::AttachmentStore>>,
     soul_id: String,
     place: String,
     user_prompt: String,
@@ -150,6 +153,7 @@ impl TurnDriver {
         let ended_rx = state.turns.subscribe_turn_ended(&turn_id);
         Self {
             turns: Arc::clone(&state.turns),
+            attachments: Arc::clone(&state.attachments),
             sessions: Arc::clone(&state.sessions),
             turn_id,
             owner: Arc::clone(&state.owner),
@@ -304,12 +308,21 @@ impl TurnDriver {
         self.publish(TurnEvent::Part(Part::new(id, status, body)));
     }
 
-    fn set_tool_state(&self, call_id: &str, state: ToolState, result: Option<Value>) {
+    fn set_tool_state(
+        &self,
+        call_id: &str,
+        state: ToolState,
+        result: Option<Value>,
+        display: Vec<ShownItem>,
+        plugin_id: Option<String>,
+    ) {
         self.publish(TurnEvent::ToolUpdate {
             call_id: call_id.to_owned(),
             state,
             result,
             is_error: matches!(state, ToolState::Error | ToolState::Denied),
+            display,
+            plugin_id,
         });
     }
 
@@ -421,6 +434,8 @@ impl TurnDriver {
             is_error: false,
             approval_id: (held || self.held_tool_ids.contains(aid)).then(|| aid.to_owned()),
             action: Some(Box::new(action)),
+            display: Vec::new(),
+            plugin_id: None,
         };
         self.part(format!("tool:{aid}"), PartStatus::Running, body);
         if !held {
@@ -450,6 +465,72 @@ impl TurnDriver {
     // credentials, interaction values or binary content into public traces.
     fn safe_detail(&self, raw: Option<Value>) -> Option<Value> {
         project_safe_detail(raw, |s| self.owner.runlog().mask(s))
+    }
+
+    /// The plugin whose body offers `cap`. An assistant's own instance is named `<plugin>@<soul>`.
+    fn plugin_of(&self, cap: &str) -> Option<String> {
+        let bodies = self.owner.handle().router().capabilities_by_body();
+        let (body, _) = bodies
+            .iter()
+            .find(|(_, caps)| caps.iter().any(|c| c.id.as_str() == cap))?;
+        let shared = self.owner.body_to_plugin_map().remove(body.as_str());
+        Some(shared.unwrap_or_else(|| {
+            let id = body.as_str();
+            id.split_once('@')
+                .map_or(id, |(plugin, _)| plugin)
+                .to_owned()
+        }))
+    }
+
+    /// The typed results of a receipt, masked. Long text goes to the attachment store.
+    fn shown_items(&self, result: &Value) -> Vec<ShownItem> {
+        let items = result
+            .get("display")
+            .and_then(|v| serde_json::from_value::<Vec<DisplayItem>>(v.clone()).ok())
+            .unwrap_or_default();
+        let mask = |s: &mut String| *s = self.owner.runlog().mask(s);
+        items
+            .into_iter()
+            .map(|mut item| {
+                let text = match &mut item {
+                    DisplayItem::Diff { path, patch, .. } => {
+                        mask(path);
+                        mask(patch);
+                        Some(&*patch)
+                    }
+                    DisplayItem::Terminal {
+                        command, output, ..
+                    } => {
+                        mask(command);
+                        mask(output);
+                        Some(&*output)
+                    }
+                    DisplayItem::File { name, .. } => {
+                        mask(name);
+                        None
+                    }
+                };
+                let full = text
+                    .filter(|t| t.len() > MAX_INLINE_ATTACHMENT_BYTES)
+                    .and_then(|t| self.store_text(t));
+                item.cut(MAX_INLINE_ATTACHMENT_BYTES);
+                ShownItem { item, full }
+            })
+            .collect()
+    }
+
+    fn store_text(&self, text: &str) -> Option<String> {
+        super::attachments::store_web_file(
+            &self.attachments,
+            self.owner.owner_actor(),
+            self.owner.handle().clock().now(),
+            monoharness_protocol::ModalitySlot::SensorBlob,
+            text.as_bytes(),
+            "output.txt",
+            "text/plain; charset=utf-8",
+        )
+        .ok()
+        .map(|handle| handle.handle_id)
     }
 
     fn media(&mut self, result: &Value) {
@@ -549,56 +630,53 @@ impl TurnDriver {
             &cap,
             safe,
         );
-        self.set_tool_state(aid, tool_state_for_outcome(&outcome), result);
+        let data = raw.as_ref().and_then(parse_value_json);
+        let display = data.as_ref().map_or_else(Vec::new, |d| self.shown_items(d));
+        let holds_file = display
+            .iter()
+            .any(|shown| matches!(shown.item, DisplayItem::File { .. }));
+        let plugin_id = holds_file.then(|| self.plugin_of(&cap)).flatten();
+        self.set_tool_state(
+            aid,
+            tool_state_for_outcome(&outcome),
+            result,
+            display,
+            plugin_id,
+        );
         self.phase("waiting_model", None);
         if !matches!(outcome.as_str(), "ok" | "done") {
             return;
         }
-        let Some(data) = raw.as_ref().and_then(parse_value_json) else {
+        let Some(data) = data else {
             return;
         };
         if cap == "chat.send_media" {
             self.media(&data);
         }
-        if let Some(ui_parts) = data["ui_parts"].as_array() {
-            let b2p = self.owner.body_to_plugin_map();
-            let plugin_id = self
-                .owner
-                .handle()
-                .router()
-                .capabilities_by_body()
-                .iter()
-                .find_map(|(body_id, caps)| {
-                    caps.iter().any(|c| c.id.as_str() == cap).then(|| {
-                        b2p.get(body_id.as_str())
-                            .cloned()
-                            .unwrap_or_else(|| body_id.as_str().to_owned())
-                    })
-                })
-                .unwrap_or_default();
-            if !plugin_id.is_empty() {
-                for (idx, entry) in ui_parts.iter().enumerate() {
-                    let Some(kind) = entry
-                        .get("kind")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    else {
-                        continue;
-                    };
-                    let part_data = entry.get("data").cloned().unwrap_or(Value::Null);
-                    let part_type = format!("plugin:{plugin_id}/{kind}");
-                    self.part(
-                        format!("{part_type}:{aid}:{idx}"),
-                        PartStatus::Done,
-                        PartBody::PluginPart {
-                            part_type,
-                            plugin_id: plugin_id.clone(),
-                            part_kind: kind.to_owned(),
-                            data: part_data,
-                        },
-                    );
-                }
+        if let Some(ui_parts) = data["ui_parts"].as_array()
+            && let Some(plugin_id) = self.plugin_of(&cap)
+        {
+            for (idx, entry) in ui_parts.iter().enumerate() {
+                let Some(kind) = entry
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let part_data = entry.get("data").cloned().unwrap_or(Value::Null);
+                let part_type = format!("plugin:{plugin_id}/{kind}");
+                self.part(
+                    format!("{part_type}:{aid}:{idx}"),
+                    PartStatus::Done,
+                    PartBody::PluginPart {
+                        part_type,
+                        plugin_id: plugin_id.clone(),
+                        part_kind: kind.to_owned(),
+                        data: part_data,
+                    },
+                );
             }
         }
         if let Some(part_type) = data["part_type"]

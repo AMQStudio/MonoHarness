@@ -108,7 +108,7 @@ export function Plugins() {
   const managed = useManaged();
   const item = useStore((s) => s.settingsItem);
   const souls = useStore((s) => s.souls);
-  const loadContributions = useStore((s) => s.loadAllContributions);
+  const loadContributions = useStore((s) => s.loadContributions);
   const [tab, setTab] = useState<Tab>("plugins");
   const [query, setQuery] = useState("");
   const [plugins, setPlugins] = useState<PluginInfo[] | null>(null);

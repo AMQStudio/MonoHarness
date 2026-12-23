@@ -10,7 +10,6 @@ import { useStore } from "../store";
 import { asstMsg, completedTurn, ev, frames } from "../test-utils/turnFrames";
 import { Chat } from "./ChatCanvas";
 import { Sidebar } from "./Sidebar";
-import { SchedulesButton } from "./SchedulesMenu";
 import { UniversalFilePreview } from "./UniversalFilePreview";
 import { evaluateFormulaExpression } from "./viewers/SpreadsheetViewer";
 import { defaultApiClient } from "./client";
@@ -58,7 +57,7 @@ beforeEach(() => {
     composerModel: "",
     composerEffort: "medium",
     composerEffortTouched: false,
-    jobs: [],
+    schedules: [],
     approvals: [],
     auth: { registered: true, authenticated: true, username: "Owner" },
     status: {
@@ -291,65 +290,17 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
   });
 
   describe("Wave 2 (Post-Hunter Critical Fixes & Owner UX Refinements)", () => {
-    it("2. renders solid bell for promise alerts, outline bell for scheduled chats, dot only for normal replies, and opens Schedules menu", async () => {
-      mockApi({
-        getPromises: [
-          { id: "frag-1", text: "effect", status: "open" },
-          { id: "frag-2", text: "response", status: "open" },
-          { id: "pr-real", text: "Weekly summary", due_ms: 1797472800000, status: "open", place: "web:sched" },
-        ],
-        listJobs: [
-          {
-            id: "job-1",
-            label: "Evaluasi Mono",
-            prompt: "Ingatkan bahwa ada Evaluasi Mono.",
-            place: "web:sched",
-            soul_id: "soul",
-            cron: "0 9 * * *",
-            next_due_ms: 1797472800000,
-            status: "active",
-          },
-        ],
-      });
-
+    it("2. marks chats a schedule wrote in like any other new reply", () => {
+      const chat = (place: string) => ({ place, soul_id: "soul", title: place, last_activity_ms: 1 });
       useStore.setState({
-        sessionsBySoul: {
-          soul: [
-            { place: "web:recent", soul_id: "soul", title: "Current", last_activity_ms: 5000 },
-            { place: "web:sched", soul_id: "soul", title: "Scheduled chat", last_activity_ms: 4000, active_schedule_count: 1 },
-            { place: "web:alert", soul_id: "soul", title: "Fired promise", last_activity_ms: 3000, has_promise_alert: true, active_schedule_count: 1 },
-            { place: "web:normal", soul_id: "soul", title: "Normal unread", last_activity_ms: 2000, unread_count: 1 },
-          ],
-        },
+        sessionsBySoul: { soul: [chat("web:sched"), chat("web:alert"), chat("web:normal")] },
         promiseAlertsByPlace: { "web:alert": true },
         unreadPlaces: { "web:normal": 1 },
-        jobs: [
-          {
-            id: "job-1",
-            label: "Evaluasi Mono",
-            prompt: "Ingatkan bahwa ada Evaluasi Mono.",
-            place: "web:sched",
-            soul_id: "soul",
-            cron: "0 9 * * *",
-            next_due_ms: 1797472800000,
-            status: "active",
-          },
-        ],
       });
-
-      const chats = renderWithStore(<Sidebar />);
+      renderWithStore(<Sidebar />);
       expect(within(screen.getByTestId("session-row-web:alert")).getByText("New reply")).toBeInTheDocument();
       expect(within(screen.getByTestId("session-row-web:normal")).getByText("New reply")).toBeInTheDocument();
       expect(within(screen.getByTestId("session-row-web:sched")).queryByText("New reply")).toBeNull();
-      chats.unmount();
-
-      const { unmount } = renderWithStore(<Chat />, { activeSoulId: "soul", activePlace: "web:sched" });
-      fireEvent.click(screen.getByTestId("session-schedules-trigger"));
-      const menu = await screen.findByTestId("session-schedules-menu");
-      expect(menu).toHaveTextContent("Evaluasi Mono");
-      expect(menu).toHaveTextContent("0 9 * * *");
-      expect(menu).not.toHaveTextContent("1797472800000");
-      unmount();
     });
 
     it("3. deduplicates adjacent reasoning chunks and preserves the trace on Stop", async () => {
@@ -544,7 +495,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     it("the list puts pinned chats before the others, newest first; opening a chat clears its alert; pins persist", async () => {
       mockApi({
         listMessages: [],
-        listJobs: [],
       });
       useStore.setState({
         pinnedPlaces: {},
@@ -553,7 +503,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           soul: [
             { place: "web:soul-normal", soul_id: "soul", title: "Normal Recent", last_activity_ms: 5000 },
             { place: "web:soul-pin", soul_id: "soul", title: "Pinned Plan", last_activity_ms: 1000 },
-            { place: "web:soul-sched", soul_id: "soul", title: "Scheduled Sync", last_activity_ms: 2000, active_schedule_count: 1 },
+            { place: "web:soul-sched", soul_id: "soul", title: "Scheduled Sync", last_activity_ms: 2000 },
             { place: "web:soul-alert", soul_id: "soul", title: "Fired Alert", last_activity_ms: 500, has_promise_alert: true },
           ],
         },
@@ -931,7 +881,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       }).forkSession;
       mockApi({
         listMessages: [],
-        listJobs: [],
       });
       const shareHandler = vi.fn().mockResolvedValue({ url: "https://mono.example/s/1" });
 
@@ -1020,7 +969,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         listSouls: [{ id: "soul", name: "Mono", instructions: "", is_default: true }],
         listSessions: sessions,
         listApprovals: [],
-        listJobs: [],
         listProviders: [],
         listModels: [],
         listPlugins: [],
@@ -1043,7 +991,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       return () => emitGlobalEvent;
     }
 
-    it("triggers deduplicated native Browser Notifications on promise/hidden SSE events, and offers to turn them on in the schedules menu", async () => {
+    it("triggers deduplicated native Browser Notifications on promise/hidden SSE events", async () => {
       const notifInstances: Array<{ title: string; body?: string; onclick: null | (() => void); close: ReturnType<typeof vi.fn> }> = [];
       class MockNotification {
         static permission: NotificationPermission = "granted";
@@ -1092,21 +1040,14 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           });
         });
 
+        await waitFor(() => expect(notifInstances.length).toBeGreaterThan(0));
+        await act(() => new Promise((done) => { setTimeout(done, 20); }));
         expect(notifInstances).toHaveLength(1);
         expect(notifInstances[0].body).toBe("Review PRs");
 
         notifInstances[0].onclick?.();
         expect(focusSpy).toHaveBeenCalled();
         expect(useStore.getState().activePlace).toBe("web:soul-2");
-
-        // SchedulesMenu shows Enable desktop alerts when permission is default & enabled is false
-        MockNotification.permission = "default";
-        useStore.getState().setNotification("scheduled", false);
-        const schedMount = renderWithStore(<SchedulesButton place="web:soul-2" soulId="soul" scheduleCount={1} />);
-        fireEvent.click(screen.getByTestId("session-schedules-trigger"));
-        fireEvent.click(await screen.findByTestId("schedules-enable-notifications"));
-        await waitFor(() => expect(MockNotification.requestPermission).toHaveBeenCalled());
-        schedMount.unmount();
       } finally {
         focusSpy.mockRestore();
         if (origNotification) {

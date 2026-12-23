@@ -184,3 +184,42 @@ pub async fn jobs_handler(State(s): State<AppState>, Query(q): Query<Value>) -> 
     let schedules = monoharness_gateway::list_schedules(&s.owner, soul_id.as_deref()).await;
     ok_json(json!({ "jobs": jobs, "reminders": jobs, "schedules": schedules }))
 }
+
+pub async fn schedules_handler(State(s): State<AppState>) -> Response {
+    ok_json(json!({ "schedules": monoharness_gateway::list_schedules(&s.owner, None).await }))
+}
+
+/// Body: `{action: "pause" | "resume"}` or `{action: "update", label, prompt, cron | run_at_ms}`.
+pub async fn schedule_change_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    if !matches!(body["action"].as_str(), Some("pause" | "resume" | "update")) {
+        return err_code_json(StatusCode::BAD_REQUEST, "INVALID_ACTION", "unknown action");
+    }
+    change(&s, id, body).await
+}
+
+pub async fn schedule_delete_handler(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    change(&s, id, json!({ "action": "delete" })).await
+}
+
+async fn change(s: &AppState, id: String, mut args: Value) -> Response {
+    args["schedule_id"] = json!(id);
+    match monoharness_gateway::change_schedule(&s.owner, &args).await {
+        Ok(done) => ok_json(done),
+        Err(error) => {
+            let code = error["code"].as_str().unwrap_or("STORE_ERROR");
+            let status = match code {
+                "SCHEDULE_NOT_FOUND" => StatusCode::NOT_FOUND,
+                "STORE_ERROR" => StatusCode::INTERNAL_SERVER_ERROR,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            err_code_json(status, code, error["message"].as_str().unwrap_or(code))
+        }
+    }
+}

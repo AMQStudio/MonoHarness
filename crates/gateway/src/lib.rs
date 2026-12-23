@@ -29,6 +29,7 @@ pub mod model_registry;
 pub mod notices;
 pub mod owner;
 pub mod percept_commands;
+pub mod plugin_context;
 pub mod plugins;
 pub mod prequeue;
 pub mod preview;
@@ -65,8 +66,8 @@ pub use concierge::{
     CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_INTERACTION_REQUEST, CAP_PEOPLE_MANAGE,
     CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_SCHEDULE_MANAGE,
     CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID,
-    CONCIERGE_PLACE_ID, ConciergeBody, concierge_capabilities, execute_concierge_action,
-    list_schedules,
+    CONCIERGE_PLACE_ID, ConciergeBody, change_schedule, concierge_capabilities,
+    execute_concierge_action, fired_schedule, list_schedules,
 };
 pub use config::{
     BodyPluginConfig, BodyTransportConfig, CONFIG_FILENAME, CURRENT_CONFIG_VERSION, ConfigError,

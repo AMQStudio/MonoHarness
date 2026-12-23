@@ -31,6 +31,7 @@ export { BotAvatar, resizeAvatar } from "./BotAvatar";
 export { SchemaForm, fuzzyScore } from "./settings/SchemaForm";
 export { Toasts } from "./Toasts";
 export { Dialog } from "./ui/dialog";
+export { Stay } from "./ui/stay";
 export { BrandLockup, BrandSymbol, useIsDark } from "./Brand";
 export { ProviderLogo, ProviderSelect, formatProviderName, formatModelName, inferBrandKey } from "./ProviderBrand";
 export { TimezonePicker, detectBrowserTimezone, formatTimezoneTime } from "./TimezonePicker";

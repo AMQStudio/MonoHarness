@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { TurnTaskInfo } from "../api/types";
 import { PHONE, useMedia } from "../lib/useMedia";
 import { cn, focusRing } from "../lib/utils";
+import { Reveal } from "./ui/stay";
 import { useT } from "./useT";
 
 type TaskState = "done" | "now" | "next" | "ended";
@@ -38,7 +39,7 @@ export function Plan({ tasks, halted = false, attached = false }: { tasks: TurnT
           <ChevronDown className={cn("size-4 shrink-0 transition-transform", open && "rotate-180")} aria-hidden="true" />
         </button>
       ) : <p>{title}</p>}
-      {open ? (
+      <Reveal>{open ? (
         <ul className={cn("space-y-2", attached ? "thin-scroll max-h-48 overflow-y-auto px-3.5 pb-3" : "mt-2")}>
           {rows.map(({ task, state }) => {
             const Icon = ICONS[state];
@@ -54,7 +55,7 @@ export function Plan({ tasks, halted = false, attached = false }: { tasks: TurnT
             );
           })}
         </ul>
-      ) : null}
+      ) : null}</Reveal>
     </section>
   );
 }

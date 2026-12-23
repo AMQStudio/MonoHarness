@@ -105,7 +105,7 @@ const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
         className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-mutedfg transition-colors hover:bg-hover hover:text-fg"
         aria-label="Copy code"
       >
-        {isCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+        {isCopied ? <Check className="mono-swap size-3.5" /> : <Copy className="size-3.5" />}
         {isCopied ? "Copied" : "Copy"}
       </button>
     </div>

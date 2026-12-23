@@ -1,0 +1,129 @@
+{
+  "envelopes": [
+    {
+      "v": 2,
+      "turn_id": "turn-typed-results",
+      "seq": 1,
+      "ts": 1010,
+      "ev": {
+        "type": "turn.status",
+        "status": "running"
+      }
+    },
+    {
+      "v": 2,
+      "turn_id": "turn-typed-results",
+      "seq": 2,
+      "ts": 1020,
+      "ev": {
+        "type": "part.upsert",
+        "part": {
+          "id": "tool:c1",
+          "kind": "tool",
+          "call_id": "c1",
+          "name": "files.edit",
+          "state": "running",
+          "status": "running",
+          "step": 1,
+          "seq": 0,
+          "t0": 1020
+        }
+      }
+    },
+    {
+      "v": 2,
+      "turn_id": "turn-typed-results",
+      "seq": 3,
+      "ts": 1030,
+      "ev": {
+        "type": "part.upsert",
+        "part": {
+          "id": "tool:c1",
+          "kind": "tool",
+          "call_id": "c1",
+          "name": "files.edit",
+          "state": "completed",
+          "status": "done",
+          "step": 1,
+          "seq": 0,
+          "t0": 1020,
+          "t1": 1030,
+          "display": [
+            {
+              "type": "diff",
+              "path": "src/a.ts",
+              "change": "modified",
+              "patch": "@@ -1 +1 @@\n-one\n+two\n"
+            },
+            {
+              "type": "terminal",
+              "command": "npm test",
+              "exit_code": 1,
+              "output": "<b>failed</b>\n",
+              "truncated": true,
+              "full": "att:web:abc"
+            },
+            {
+              "type": "file",
+              "name": "r.pdf",
+              "mime": "application/pdf",
+              "handle": "h1"
+            }
+          ],
+          "plugin_id": "files"
+        }
+      }
+    },
+    {
+      "v": 2,
+      "turn_id": "turn-typed-results",
+      "seq": 4,
+      "ts": 1040,
+      "ev": {
+        "type": "turn.status",
+        "status": "completed"
+      }
+    }
+  ],
+  "expected_view": {
+    "last_seq": 4,
+    "parts": [
+      {
+        "id": "tool:c1",
+        "kind": "tool",
+        "call_id": "c1",
+        "name": "files.edit",
+        "state": "completed",
+        "status": "done",
+        "step": 1,
+        "seq": 2,
+        "t0": 1020,
+        "t1": 1030,
+        "display": [
+          {
+            "type": "diff",
+            "path": "src/a.ts",
+            "change": "modified",
+            "patch": "@@ -1 +1 @@\n-one\n+two\n"
+          },
+          {
+            "type": "terminal",
+            "command": "npm test",
+            "exit_code": 1,
+            "output": "<b>failed</b>\n",
+            "truncated": true,
+            "full": "att:web:abc"
+          },
+          {
+            "type": "file",
+            "name": "r.pdf",
+            "mime": "application/pdf",
+            "handle": "h1"
+          }
+        ],
+        "plugin_id": "files"
+      }
+    ],
+    "status": "completed"
+  }
+}
