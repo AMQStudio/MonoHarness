@@ -1422,3 +1422,20 @@ fn first_run_writes_registry_once() {
         custom_models
     );
 }
+
+#[test]
+fn config_that_names_no_registry_uses_the_models_file_beside_it() {
+    let tmp = TempDir::new().expect("tempdir");
+    let cfg_path = tmp.path().join("monoharness.toml");
+    std::fs::write(&cfg_path, "version = 1\n").expect("write config");
+
+    let env = monoharness_gateway::load_or_init_gateway_env(Some(&cfg_path), |_| None)
+        .expect("load config");
+
+    let models_path = tmp.path().join("models.toml");
+    assert_eq!(
+        env.config.registry.path.as_deref(),
+        Some(models_path.as_path())
+    );
+    assert!(models_path.exists());
+}
