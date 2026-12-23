@@ -38,6 +38,40 @@ describe("a turn that waits for approval", () => {
   });
 });
 
+describe("a chat opened with a turn that waits beside one that works", () => {
+  it("follows both, each in its own message", async () => {
+    const user = (turn: string, text: string) => normMessage({ id: turn, role: "user", text, turn_id: turn });
+    const held = frames("turn-1", [ev.status("running"), ev.approval("a1", "pending"), ev.status("requires_action", "approval")]);
+    const active = (turn_id: string, status: "requires_action" | "running", started_at_ms: number) => ({ turn_id, soul_id: "soul", place: PLACE, started_at_ms, status });
+    let approve: () => void = () => undefined;
+    const approved = new Promise<void>((resolve) => { approve = resolve; });
+    setMonoApiClient({
+      listApprovals: async () => [],
+      listMessages: async () => [
+        user("turn-1", "first"),
+        normMessage({ id: "a-1", role: "assistant", turn_id: "turn-1", events: held }),
+        user("turn-2", "second"),
+      ],
+      getActiveTurns: async () => [active("turn-1", "requires_action", 1), active("turn-2", "running", 2)],
+      streamTurn: async function* (turn: string) {
+        if (turn === "turn-2") {
+          yield* frames("turn-2", [ev.status("running"), ev.speech("s2", "Second answer."), ev.status("completed")]);
+          return;
+        }
+        yield* held;
+        await approved;
+        yield* frames("turn-1", [ev.approval("a1", "approved"), ev.speech("s1", "First answer."), ev.status("completed")], 5);
+      },
+    } as unknown as MonoApiClient);
+    useStore.setState({ activeSoulId: null, activePlace: null, messagesByPlace: {}, messages: [], pendingAttachments: [], isStreaming: false, streamingByPlace: {}, processingPlaces: { [PLACE]: true } });
+    await useStore.getState().selectSession(PLACE);
+    const answers = () => useStore.getState().messages.filter((m) => m.role === "assistant").map((m) => [m.turn_id, m.status, m.text]);
+    await waitFor(() => expect(answers()).toEqual([["turn-1", "requires_action", ""], ["turn-2", "completed", "Second answer."]]));
+    approve();
+    await waitFor(() => expect(answers()).toEqual([["turn-1", "completed", "First answer."], ["turn-2", "completed", "Second answer."]]));
+  });
+});
+
 describe("Regenerate", () => {
   it("names the turn it replaces, so a reload does not bring the old reply back", async () => {
     const bodies: unknown[] = [];

@@ -512,6 +512,11 @@ pub(crate) enum ControlCommand {
         soul_id: String,
         reply: oneshot::Sender<Result<Option<bool>, GatewayError>>,
     },
+    /// Markers that started the turns of a live soul which have not ended.
+    OpenTurns {
+        soul_id: String,
+        reply: oneshot::Sender<Vec<EventId>>,
+    },
     NextDue {
         reply: oneshot::Sender<Option<Time>>,
     },
@@ -866,6 +871,19 @@ impl GatewayHandle {
             .await
             .map_err(|_| GatewayError::OwnerExited)?;
         rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Markers that started the turns of `soul_id` which have not ended.
+    pub(crate) async fn open_turns(&self, soul_id: &str) -> Result<Vec<EventId>, GatewayError> {
+        let (reply, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::OpenTurns {
+                soul_id: soul_id.to_owned(),
+                reply,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)
     }
 
     /// Subscribes to notifications emitted when a new soul starts recording events.
@@ -3949,6 +3967,14 @@ async fn handle_control_routed<S: Store, D: DoorController>(
             let _ = reply.send(Ok(res));
             false
         }
+        ControlCommand::OpenTurns { soul_id, reply } => {
+            let open = bundles.get(&soul_id).map(|b| match b {
+                SoulBundle::Default(c) => c.open_turns(),
+                SoulBundle::Extra(c, _, _) => c.open_turns(),
+            });
+            let _ = reply.send(open.unwrap_or_default());
+            false
+        }
         ControlCommand::ListPromisesForSoul { soul_id, reply } => {
             let res = list_promises_for_soul_inner(bundles, ctx, &soul_id);
             let _ = reply.send(res);
@@ -4931,6 +4957,10 @@ fn handle_control_command<S: Store, D: DoorController>(
         }
         ControlCommand::HasUnfinishedWork { soul_id: _, reply } => {
             let _ = reply.send(Ok(Some(core.has_unfinished_work())));
+            false
+        }
+        ControlCommand::OpenTurns { soul_id: _, reply } => {
+            let _ = reply.send(core.open_turns());
             false
         }
         ControlCommand::ListPromisesForSoul { soul_id: _, reply } => {

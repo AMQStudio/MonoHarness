@@ -623,6 +623,18 @@ async function reattachActiveTurn(
   );
 }
 
+/** Attaches the open place to all its turns: the ones that wait, then the one that works. */
+function reattachActiveTurns(
+  turns: ActiveTurn[],
+  place: string | null,
+  set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
+  get: () => State,
+) {
+  const active = turns.filter((t) => t.place === place && isActiveTurn(t));
+  const waits = (t: ActiveTurn) => t.status === "requires_action";
+  for (const turn of [...active.filter(waits), ...active.filter((t) => !waits(t))]) void reattachActiveTurn(turn, set, get);
+}
+
 /** "New chat" was pressed before the assistants were loaded: open the draft, not the last chat. */
 let draftWhenLoaded = false;
 
@@ -644,7 +656,7 @@ function attachFollowUpToTurn(
   get: () => State,
 ) {
   if (!place || get().activePlace !== place || typeof api.getActiveTurns !== "function") return;
-  if ((turnId && openTurnStreams.has(turnId)) || placeHasOpenStream(get, place)) return;
+  if (turnId ? openTurnStreams.has(turnId) : placeHasOpenStream(get, place)) return;
   void api.getActiveTurns().then((turns) => {
     const running = turns.find((t) => t.place === place && (turnId ? t.turn_id === turnId : isActiveTurn(t)));
     if (running && get().activePlace === place && !openTurnStreams.has(running.turn_id)) {
@@ -888,10 +900,7 @@ export const useStore = create<State>((set, get) => ({
           const waitingPlaces = Object.fromEntries(running.filter(waitsForUser).map((t) => [t.place, true]));
           return { processingPlaces: nextProc, waitingPlaces };
         });
-        const activeTurn = running.find((t) => t.place === get().activePlace);
-        if (activeTurn) {
-          void reattachActiveTurn(activeTurn, set, get);
-        }
+        reattachActiveTurns(running, get().activePlace, set, get);
       }
     }
     // One subscription for the lifetime of the page.
@@ -1209,7 +1218,7 @@ export const useStore = create<State>((set, get) => ({
               return;
             }
             if (get().activePlace === place && !selectIsPlaceStreaming(get(), place)) {
-              void reattachActiveTurn(running, set, get);
+              reattachActiveTurns(turns, place, set, get);
             }
           }).catch(() => undefined);
         }

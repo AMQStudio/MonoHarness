@@ -53,12 +53,20 @@ impl GatewayOwner {
         };
         self.handle.submit_and_wait_to_soul(soul_id, input).await?;
         let cursor = (before_seq > 0).then(|| monoharness_core::LogSeq::new(before_seq));
-        let (_, new_events) = self
+        let (_, mut markers) = self
             .handle
             .read_events_after_seq(Some(soul_id), cursor, usize::MAX)
             .await?;
-        let mut restarted = Vec::new();
-        for marker in &new_events {
+        // A turn that only waits for an answer has nothing new, and still has to be shown.
+        for started in self.handle.open_turns(soul_id).await? {
+            markers.extend(
+                self.handle
+                    .get_event_for_soul(Some(soul_id), started)
+                    .await?,
+            );
+        }
+        let mut restarted: Vec<UnseenTurn> = Vec::new();
+        for marker in &markers {
             let Some(EventDetail::Verdict { label, .. }) = &marker.detail else {
                 continue;
             };
@@ -79,6 +87,9 @@ impl GatewayOwner {
             let Some(turn_id) = data["turn_id"].as_str() else {
                 continue;
             };
+            if restarted.iter().any(|t| t.turn_id == turn_id) {
+                continue;
+            }
             let Some(message) = self
                 .handle
                 .get_event_for_soul(Some(soul_id), monoharness_protocol::EventId::new(root))

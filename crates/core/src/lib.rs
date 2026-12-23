@@ -587,6 +587,13 @@ impl<S: Store> Core<S> {
         !self.recovery_report.interrupted.is_empty()
     }
 
+    /// The markers that started the turns which have not ended.
+    #[must_use]
+    pub fn open_turns(&self) -> Vec<EventId> {
+        let turns = self.state.turns.values();
+        turns.filter(|t| t.open).map(|t| t.started).collect()
+    }
+
     /// Appends a `context.compacted` marker covering `source_event_ids` with the exact
     /// intersection audience and lowest (`Taint::join_min`) taint of its sources.
     ///

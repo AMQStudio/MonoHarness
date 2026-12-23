@@ -2139,13 +2139,6 @@ async fn a_second_message_joins_the_running_turn() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmation_and_updates_bells()
  {
-    use monoharness_gateway::governance::{build_valve_config, build_valve_snapshot};
-    use monoharness_gateway::{
-        Clock, ValveDoorController, load_approval_secrets, resolve_approval_mac_key,
-    };
-    use monoharness_protocol::ActorId;
-    use monoharness_valve::Valve;
-
     let place = "web:soul";
     // Step 1: schedule_manage (Held by Valve) + natural awaiting-approval note.
     // Hold the original turn open. Approval must not produce a second assistant.
@@ -2193,57 +2186,12 @@ async fn wave2_approval_resolve_completes_held_turn_without_premature_confirmati
         monoharness_reason::ScriptedReply::text(step1_reply),
         monoharness_reason::ScriptedReply::text(step2_reply),
     ]));
-    let base = serve_fake();
-    let text = format!(
-        "{}\n[valve]\nmode = \"enforcing\"\npending_approval = true\n",
-        ollama_config(&base, "")
-    );
-    let dir = tempfile::Builder::new()
-        .prefix("web-wave2-approval-")
-        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
-        .expect("tempdir");
-    let config_path = dir.path().join("monoharness.toml");
-    let secrets_path = dir.path().join("secrets.toml");
-    std::fs::write(&config_path, &text).unwrap();
-    std::fs::write(
-        &secrets_path,
-        "approval_attestation_key = \"test-wave2-mac\"\n",
-    )
-    .unwrap();
-    let cfg: GatewayConfig = parse_config_str(&text, &config_path, &secrets_path).expect("parse");
-    let clock = Arc::new(monoharness_gateway::SystemClock::new());
-    let now = clock.now();
-    let owner_actor = ActorId::new("per_owner");
-    let approval_secrets =
-        load_approval_secrets(Some(&secrets_path), |_| None).expect("approval secrets");
-    let mac_key = resolve_approval_mac_key(&approval_secrets);
-    let valve_cfg = build_valve_config(cfg.policy_sections());
-    let mut snap = build_valve_snapshot(cfg.policy_sections(), &owner_actor, now);
-    snap.known_actors.insert(ActorId::new("soul"));
-    let mut valve = tokio::task::block_in_place(|| Valve::with_default_policies(valve_cfg, snap))
-        .expect("build valve");
-    valve.set_approval_attestation_key(mac_key);
-
-    let (rt, state, app) = common::boot_on_dir_with(
-        dir.path(),
-        cfg,
-        4173,
-        clock,
-        Some(scripted),
-        ValveDoorController::new(valve),
-        || Ok(monoharness_core::MemStore::new()),
+    let env = common::boot_with_approvals(
+        common::test_dir("web-wave2-approval-"),
+        Vec::new(),
+        scripted,
     )
     .await;
-    let csrf = state.auth.csrf_token().to_owned();
-    let cookie = format!("mono_session={}", state.auth.session_id());
-    let env = Env {
-        rt,
-        state,
-        app,
-        dir,
-        cookie,
-        csrf,
-    };
 
     let chat_req = json_req(
         "POST",

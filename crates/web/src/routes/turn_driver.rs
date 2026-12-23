@@ -116,6 +116,8 @@ pub(super) struct TurnDriver {
     speeches: BTreeMap<String, String>,
     spoken: std::collections::HashSet<String>,
     causal_ids: std::collections::HashSet<u64>,
+    /// The turn that an event belongs to, for the events looked up so far.
+    turns_by_event: HashMap<u64, Option<String>>,
     final_spoken: bool,
     completed: bool,
     failure: Option<TurnError>,
@@ -126,7 +128,9 @@ pub(super) struct TurnDriver {
     emitted_media_keys: std::collections::HashSet<String>,
     media_parts: usize,
     working: crate::working_context::WorkingContext,
-    _place_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+    /// Keeps the next turn of this chat waiting while this one works. A turn that waits for a
+    /// person or a job gives it back.
+    place_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
     started_at: std::time::Instant,
     last_activity_at: std::time::Instant,
     flushing_started_at: Option<std::time::Instant>,
@@ -168,6 +172,7 @@ impl TurnDriver {
             speeches: Default::default(),
             spoken: Default::default(),
             causal_ids: Default::default(),
+            turns_by_event: HashMap::new(),
             final_spoken: false,
             completed: false,
             failure: None,
@@ -175,7 +180,7 @@ impl TurnDriver {
             emitted_media_keys: Default::default(),
             media_parts: 0,
             working: crate::working_context::WorkingContext::default(),
-            _place_guard: None,
+            place_guard: None,
             started_at: now,
             last_activity_at: now,
             flushing_started_at: None,
@@ -261,7 +266,13 @@ impl TurnDriver {
     /// final call is shown before its terminal status.
     async fn drain_model_calls(&mut self) {
         while let Some(preview) = self.preview.as_mut() {
-            match tokio::time::timeout(Duration::from_millis(2), preview.recv()).await {
+            let next = tokio::time::timeout(Duration::from_millis(2), preview.recv()).await;
+            if let Ok(Some(event)) = &next
+                && !self.is_own_request(event.request_id()).await
+            {
+                continue;
+            }
+            match next {
                 Ok(Some(call @ PreviewEvent::ModelCall { .. })) => self.record_model_call(&call),
                 Ok(Some(PreviewEvent::Reasoning { text, .. })) if !text.is_empty() => {
                     self.publish(TurnEvent::Thinking { text });
@@ -509,7 +520,18 @@ impl TurnDriver {
             return;
         };
         self.pending_tool_ids.remove(aid);
-        self.held_tool_ids.remove(aid);
+        // The owner may have answered elsewhere.
+        if self.held_tool_ids.remove(aid)
+            && self
+                .turns
+                .pending_origin(&self.soul_id, "approval", aid)
+                .is_some()
+        {
+            let approved = tool_state_for_outcome(&outcome) != ToolState::Denied;
+            let now = now_ms(&self.owner);
+            self.turns
+                .approval_resolved(&self.turn_id, aid, approved, None, now);
+        }
         if cap == "chat.speak" {
             return;
         }
@@ -640,6 +662,55 @@ impl TurnDriver {
         let handle = self.owner.handle();
         let found = handle.get_event_for_soul(Some(&self.soul_id), id).await;
         serde_json::to_value(found.ok()??).ok()
+    }
+
+    /// The turn that `ev` names itself.
+    fn turn_named_by(ev: &Value) -> Option<String> {
+        if let Some(id) = detail_field(ev, "correlation_id").and_then(Value::as_str) {
+            return Some(id.to_owned());
+        }
+        let label = detail_field(ev, "label")?.as_str()?;
+        if !label.starts_with("turn.") {
+            return None;
+        }
+        let data = parse_value_json(&decode_payload_value(ev.get("payload")?.clone()))?;
+        data["turn_id"].as_str().map(str::to_owned)
+    }
+
+    /// The turn that `ev` belongs to: the one it names, or the one its nearest cause names.
+    async fn turn_of(&mut self, ev: &Value) -> Option<String> {
+        if let Some(turn) = Self::turn_named_by(ev) {
+            return Some(turn);
+        }
+        for cause in event_caused_by(ev) {
+            if let Some(turn) = self.turn_named_by_event(cause).await {
+                return Some(turn);
+            }
+        }
+        None
+    }
+
+    async fn turn_named_by_event(&mut self, id: u64) -> Option<String> {
+        if let Some(known) = self.turns_by_event.get(&id) {
+            return known.clone();
+        }
+        let turn = Self::turn_named_by(&self.event(id).await?);
+        self.turns_by_event.insert(id, turn.clone());
+        turn
+    }
+
+    /// Whether the model call `request` works for this turn. It has the id of the event that
+    /// woke the model.
+    async fn is_own_request(&mut self, request: u64) -> bool {
+        if let Some(known) = self.turns_by_event.get(&request) {
+            return known.as_ref().is_none_or(|turn| *turn == self.turn_id);
+        }
+        let Some(event) = self.event(request).await else {
+            return true;
+        };
+        let turn = self.turn_of(&event).await;
+        self.turns_by_event.insert(request, turn.clone());
+        turn.is_none_or(|turn| turn == self.turn_id)
     }
 
     /// Shows a message that joined the running turn.
@@ -826,13 +897,16 @@ impl TurnDriver {
                     }
                     continue;
                 }
-                let scoped = detail_field(ev, "correlation_id").and_then(Value::as_str);
-                let belongs = scoped == Some(self.turn_id.as_str())
-                    || (!aid.is_empty() && self.action_caps_by_id.contains_key(aid))
-                    || (scoped.is_none() && event_place(ev) == self.place)
-                    || event_caused_by(ev)
-                        .iter()
-                        .any(|id| self.causal_ids.contains(id));
+                let belongs = (!aid.is_empty() && self.action_caps_by_id.contains_key(aid))
+                    || match self.turn_of(ev).await {
+                        Some(turn) => turn == self.turn_id,
+                        None => {
+                            event_place(ev) == self.place
+                                || event_caused_by(ev)
+                                    .iter()
+                                    .any(|id| self.causal_ids.contains(id))
+                        }
+                    };
                 if !belongs {
                     continue;
                 }
@@ -1017,6 +1091,9 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
             break;
         }
         drv.turns.heartbeat(&drv.turn_id, now_ms(&drv.owner));
+        if drv.turns.is_parked(&drv.turn_id) {
+            drv.place_guard = None;
+        }
 
         // 1. Check if submission result already arrived.
         if let Some(rx) = drv.result_rx.as_mut()
@@ -1187,6 +1264,11 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
             }
         };
 
+        if let Wake::Preview(Some(event)) = &wake
+            && !drv.is_own_request(event.request_id()).await
+        {
+            continue;
+        }
         match wake {
             Wake::Preview(Some(PreviewEvent::Draft { text, .. })) => {
                 let is_fresh_step_draft = drv.current_draft.is_empty();
@@ -1288,15 +1370,18 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
         }
     }
     // Before the next turn of this place may start: keep what was shown, so a reload shows it.
-    if let Some(view) = drv.turns.ended_view(&drv.turn_id)
-        && let Err(e) = drv
+    if let Some(view) = drv.turns.ended_view(&drv.turn_id) {
+        let recorded = drv
             .owner
             .turn_view_record(&drv.soul_id, &drv.turn_id, &view)
-            .await
-    {
-        drv.owner
-            .runlog()
-            .warn("turn", &format!("turn view was not stored: {}", e.message));
+            .await;
+        match recorded {
+            Ok(()) => drv.turns.mark_stored(&drv.turn_id),
+            Err(e) => drv
+                .owner
+                .runlog()
+                .warn("turn", &format!("turn view was not stored: {}", e.message)),
+        }
     }
 }
 
@@ -1346,7 +1431,7 @@ pub(super) async fn spawn_queued_or_immediate_turn(
     driver.result_rx = Some(result_rx);
     driver.cursor_seq = start_seq;
     driver.seq_rx = seq_rx;
-    driver._place_guard = Some(place_guard);
+    driver.place_guard = Some(place_guard);
     tokio::spawn(run_turn_driver(driver));
     (turn_id, rx)
 }
@@ -1386,7 +1471,7 @@ fn drive_from_log(
     driver.cursor_seq = turn.first_event as u64;
     driver.seq_rx = seq_rx;
     driver.flushing_started_at = Some(std::time::Instant::now());
-    driver._place_guard = Some(place_guard);
+    driver.place_guard = Some(place_guard);
     (driver, rx)
 }
 
@@ -1398,8 +1483,8 @@ enum Sent {
     Started(monoharness_gateway::UnseenTurn),
 }
 
-/// Sends `text` to the runtime while `running` works at `place`. The runtime decides which turn
-/// takes it; a question that is open there is answered with it.
+/// Sends `text` to the runtime while `running` works or waits at `place`. The runtime decides
+/// which turn takes it; a question that is open there is answered with it.
 async fn send_during_turn(
     state: &AppState,
     running: &str,
@@ -1456,6 +1541,8 @@ pub(super) async fn join_or_follow_turn(
     ),
     TurnError,
 > {
+    // Before the message is sent, so that no draft of its answer is missed.
+    let preview = state.owner.handle().preview().subscribe_for_place(place);
     let sent =
         send_during_turn(state, running, soul_id, place, text, attachment_handle_ids).await?;
     match sent {
@@ -1465,7 +1552,6 @@ pub(super) async fn join_or_follow_turn(
             Ok((turn_id, initial, rx))
         }
         Sent::Started(turn) => {
-            let preview = state.owner.handle().preview().subscribe_for_place(place);
             let turn_id = turn.turn_id.clone();
             let place_guard = gate.lock_owned().await;
             let (driver, rx) = drive_from_log(state, turn, preview, place_guard);

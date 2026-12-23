@@ -318,17 +318,8 @@ pub async fn approval_resolve_handler(
             if let Some(tid) = &followup_turn_id
                 && v["applied"].as_bool().unwrap_or(true)
             {
-                s.turns.publish(
-                    tid,
-                    TurnEvent::ApprovalResolved {
-                        action_id: id.clone(),
-                        approved,
-                        reason,
-                    },
-                    now_ms(&s.owner),
-                );
                 s.turns
-                    .notify_approval_resolved(&soul_id, &place, approved, now_ms(&s.owner));
+                    .approval_resolved(tid, &id, approved, reason, now_ms(&s.owner));
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert("turn_id".into(), json!(tid));
                     obj.insert("place".into(), json!(place));

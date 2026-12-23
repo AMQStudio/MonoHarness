@@ -251,6 +251,10 @@ struct TurnRecord {
     speech_draft: String,
     pending_error: Option<TurnErrorInfo>,
     park_since: Option<(u64, ParkReason)>,
+    /// It has waited for something, so another turn of its chat may run beside it.
+    waited: bool,
+    /// Its view is in the event log.
+    stored: bool,
     waiting_user_ms: u64,
     waiting_background_ms: u64,
     calls: Vec<ModelCallSample>,
@@ -385,6 +389,7 @@ impl TurnRecord {
             }
             self.park_since = None;
         }
+        self.waited |= status == TurnStatus::RequiresAction;
         if status == TurnStatus::RequiresAction
             && self.park_since.is_none()
             && let Some(r) = reason
@@ -526,6 +531,21 @@ impl TurnRecord {
         }
     }
 
+    fn waits_for_a_person(&self) -> bool {
+        self.latest_parts().iter().any(|part| {
+            matches!(
+                &part.body,
+                PartBody::Approval {
+                    decision: ApprovalDecision::Pending,
+                    ..
+                } | PartBody::Question {
+                    state: QuestionState::Pending,
+                    ..
+                }
+            )
+        })
+    }
+
     fn on_phase(
         &mut self,
         phase: &str,
@@ -539,6 +559,8 @@ impl TurnRecord {
         if let Some(reason) = park {
             self.flush_reasoning(now, out);
             self.set_status(TurnStatus::RequiresAction, Some(reason), None, now, out);
+        } else if self.waits_for_a_person() {
+            return;
         } else {
             if self.status == TurnStatus::RequiresAction || self.status == TurnStatus::Queued {
                 self.set_status(TurnStatus::Running, None, None, now, out);
@@ -1058,8 +1080,8 @@ const fn job_status(state: JobState) -> PartStatus {
 }
 
 struct RegistryInner {
-    turns: HashMap<(String, String), TurnRecord>,
-    by_id: HashMap<String, (String, String)>,
+    /// By turn id. A turn that waits for something stays beside the next one of its chat.
+    turns: HashMap<String, TurnRecord>,
     last_turn_by_place: BTreeMap<String, String>,
     next_seq: u64,
 }
@@ -1069,13 +1091,29 @@ impl RegistryInner {
         self.next_seq = self.next_seq.saturating_add(1);
         format!("turn-{now_ms}-{}", self.next_seq)
     }
+
+    /// The turns of one chat, oldest first.
+    fn at_place(&self, soul_id: &str, place: &str) -> Vec<&TurnRecord> {
+        let mut turns: Vec<_> = self
+            .turns
+            .values()
+            .filter(|r| r.soul_id == soul_id && r.place == place)
+            .collect();
+        turns.sort_by(|a, b| (a.started_at_ms, &a.turn_id).cmp(&(b.started_at_ms, &b.turn_id)));
+        turns
+    }
+
+    fn remove(&mut self, turn_id: &str) {
+        if let Some(removed) = self.turns.remove(turn_id) {
+            let _ = removed.ended_tx.send_replace(true);
+        }
+    }
 }
 
 type PlaceGate = Arc<tokio::sync::Mutex<()>>;
 type PlaceGateMap = HashMap<(String, String), PlaceGate>;
 
-/// In-memory registry of active (and recently finished tombstone) chat turns
-/// keyed by `(soul_id, place)`. Streams and replays durable envelopes only.
+/// In-memory registry of active (and recently finished tombstone) chat turns. Streams and replays durable envelopes only.
 pub struct ActiveTurnRegistry {
     inner: Mutex<RegistryInner>,
     place_gates: Mutex<PlaceGateMap>,
@@ -1100,7 +1138,6 @@ impl ActiveTurnRegistry {
         Self {
             inner: Mutex::new(RegistryInner {
                 turns: HashMap::new(),
-                by_id: HashMap::new(),
                 last_turn_by_place: BTreeMap::new(),
                 next_seq: 0,
             }),
@@ -1126,20 +1163,14 @@ impl ActiveTurnRegistry {
     }
 
     fn prune_expired(inner: &mut RegistryInner, ttl: Duration) {
-        let expired_keys: Vec<(String, String)> = inner
+        let expired: Vec<String> = inner
             .turns
             .iter()
-            .filter_map(|(k, rec)| {
-                rec.finished_at
-                    .filter(|t| t.elapsed() >= ttl)
-                    .map(|_| k.clone())
-            })
+            .filter(|(_, rec)| rec.finished_at.is_some_and(|t| t.elapsed() >= ttl))
+            .map(|(id, _)| id.clone())
             .collect();
-        for key in expired_keys {
-            if let Some(removed) = inner.turns.remove(&key) {
-                let _ = removed.ended_tx.send_replace(true);
-                inner.by_id.remove(&removed.turn_id);
-            }
+        for id in expired {
+            inner.remove(&id);
         }
     }
 
@@ -1197,11 +1228,16 @@ impl ActiveTurnRegistry {
         Self::prune_expired(&mut inner, self.tombstone_ttl);
 
         let turn_id = known.unwrap_or_else(|| inner.new_turn_id(started_at_ms));
-        let key = (soul_id.clone(), place.clone());
-
-        if let Some(prev) = inner.turns.remove(&key) {
-            let _ = prev.ended_tx.send_replace(true);
-            inner.by_id.remove(&prev.turn_id);
+        // A turn that waited does not end with the next message, and what it showed is needed
+        // until it is stored.
+        let replaced: Vec<String> = inner
+            .at_place(&soul_id, &place)
+            .into_iter()
+            .filter(|prev| !prev.waited || prev.stored)
+            .map(|prev| prev.turn_id.clone())
+            .collect();
+        for prev in replaced {
+            inner.remove(&prev);
         }
 
         let (tx, rx) = broadcast::channel(TURN_CHANNEL_CAPACITY);
@@ -1225,6 +1261,8 @@ impl ActiveTurnRegistry {
             speech_draft: String::new(),
             pending_error: None,
             park_since: None,
+            waited: false,
+            stored: false,
             waiting_user_ms: 0,
             waiting_background_ms: 0,
             calls: Vec::new(),
@@ -1249,11 +1287,10 @@ impl ActiveTurnRegistry {
         for env in applied.envelopes {
             let _ = record.tx.send(env);
         }
-        inner.by_id.insert(turn_id.clone(), key.clone());
         inner
             .last_turn_by_place
             .insert(place.clone(), turn_id.clone());
-        inner.turns.insert(key, record);
+        inner.turns.insert(turn_id.clone(), record);
         drop(inner);
 
         let _ = self.global_tx.send(json!({
@@ -1270,41 +1307,46 @@ impl ActiveTurnRegistry {
     /// Returns `true` while `turn_id` is still registered and not terminal.
     #[must_use]
     pub fn contains_running(&self, turn_id: &str) -> bool {
-        let inner = self.lock();
-        inner
-            .by_id
+        self.lock()
+            .turns
             .get(turn_id)
-            .and_then(|k| inner.turns.get(k))
             .is_some_and(|r| !r.status.is_terminal())
     }
 
-    /// Notifies any active running turn at `(soul_id, place)` that a held approval was resolved
-    /// so the UI immediately transitions from `approval_wait` to `tool_call` / `waiting_model`.
-    pub fn notify_approval_resolved(
+    /// Shows the owner's answer to the held action `action_id` in `turn_id`, which goes on unless
+    /// it waits for another answer.
+    pub fn approval_resolved(
         &self,
-        soul_id: &str,
-        place: &str,
+        turn_id: &str,
+        action_id: &str,
         approved: bool,
+        reason: Option<String>,
         now_ms: u64,
     ) {
+        self.publish(
+            turn_id,
+            TurnEvent::ApprovalResolved {
+                action_id: action_id.to_owned(),
+                approved,
+                reason,
+            },
+            now_ms,
+        );
         let (phase, detail) = if approved {
             ("tool_call", "Approval granted; executing action")
         } else {
             ("waiting_model", "Approval denied; resuming reply")
         };
-        let turn_id = self.active_turn_id_for_place(soul_id, place);
-        if let Some(tid) = turn_id {
-            self.publish(
-                &tid,
-                TurnEvent::Phase {
-                    phase: phase.to_owned(),
-                    tool_name: None,
-                    attempt: None,
-                    detail: Some(detail.to_owned()),
-                },
-                now_ms,
-            );
-        }
+        self.publish(
+            turn_id,
+            TurnEvent::Phase {
+                phase: phase.to_owned(),
+                tool_name: None,
+                attempt: None,
+                detail: Some(detail.to_owned()),
+            },
+            now_ms,
+        );
     }
 
     fn pending_origin_where(
@@ -1353,11 +1395,9 @@ impl ActiveTurnRegistry {
     /// Returns the park reason when `turn_id` waits on approval, a question answer, or background work.
     #[must_use]
     pub fn parked_reason(&self, turn_id: &str) -> Option<ParkReason> {
-        let inner = self.lock();
-        inner
-            .by_id
+        self.lock()
+            .turns
             .get(turn_id)
-            .and_then(|key| inner.turns.get(key))
             .filter(|r| r.status == TurnStatus::RequiresAction)
             .and_then(|r| r.reason)
     }
@@ -1369,28 +1409,38 @@ impl ActiveTurnRegistry {
         let inner = self.lock();
         inner
             .turns
-            .iter()
-            .filter(|(_, record)| !record.status.is_terminal())
-            .find(|(_, record)| {
+            .values()
+            .filter(|record| !record.status.is_terminal())
+            .find(|record| {
                 record.latest_parts().iter().any(|part| {
                     matches!(&part.body, PartBody::Approval { action_id: held, .. } if held == action_id)
                 })
             })
-            .map(|((_, place), _)| place.clone())
+            .map(|record| record.place.clone())
     }
 
-    /// Returns the non-terminal turn id for `(soul_id, place)`, if any.
+    /// The turn that works on this chat, or else the newest one that waits there.
     #[must_use]
     pub fn active_turn_id_for_place(&self, soul_id: &str, place: &str) -> Option<String> {
         let inner = self.lock();
-        inner
-            .turns
-            .get(&(soul_id.to_owned(), place.to_owned()))
-            .filter(|r| !r.status.is_terminal())
+        let mut active = inner.at_place(soul_id, place);
+        active.retain(|r| !r.status.is_terminal());
+        active
+            .iter()
+            .rfind(|r| r.status != TurnStatus::RequiresAction)
+            .or(active.last())
             .map(|r| r.turn_id.clone())
     }
 
-    /// Interrupts and settles any still-running turn on `(soul_id, place)`: pending question and
+    /// All turns of this chat that are known here, oldest first.
+    #[must_use]
+    pub fn turn_ids_at_place(&self, soul_id: &str, place: &str) -> Vec<String> {
+        let inner = self.lock();
+        let turns = inner.at_place(soul_id, place);
+        turns.into_iter().map(|r| r.turn_id.clone()).collect()
+    }
+
+    /// Interrupts and settles the active turn on `(soul_id, place)`: pending question and
     /// approval parts become `cancelled`/`expired`, the trace persists, and the record stays
     /// as a tombstone so reload/reattach observe the same terminal view.
     pub fn cancel_active_for_place(&self, soul_id: &str, place: &str, now_ms: u64) -> bool {
@@ -1454,11 +1504,9 @@ impl ActiveTurnRegistry {
     /// The server does not fold `TurnView`; the client folds these envelopes.
     #[must_use]
     pub fn live_events(&self, turn_id: &str) -> Option<(Vec<TurnEnvelope>, TurnStatus, u64)> {
-        let inner = self.lock();
-        let key = inner.by_id.get(turn_id)?;
-        inner
+        self.lock()
             .turns
-            .get(key)
+            .get(turn_id)
             .map(|r| (r.log.iter().cloned().collect(), r.status, r.started_at_ms))
     }
 
@@ -1466,7 +1514,7 @@ impl ActiveTurnRegistry {
     #[must_use]
     pub fn ended_view(&self, turn_id: &str) -> Option<Value> {
         let inner = self.lock();
-        let rec = inner.turns.get(inner.by_id.get(turn_id)?)?;
+        let rec = inner.turns.get(turn_id)?;
         rec.status.is_terminal().then(|| {
             json!({
                 "started_at_ms": rec.started_at_ms,
@@ -1476,15 +1524,25 @@ impl ActiveTurnRegistry {
         })
     }
 
+    /// The view of `turn_id` is in the event log now.
+    pub fn mark_stored(&self, turn_id: &str) {
+        if let Some(rec) = self.lock().turns.get_mut(turn_id) {
+            rec.stored = true;
+        }
+    }
+
+    /// Stops showing `turn_id`, and keeps its view from being stored.
+    pub fn forget(&self, turn_id: &str) {
+        self.lock().remove(turn_id);
+    }
+
     /// Subscribes to a one-shot wake signal fired when `turn_id` becomes terminal, is
     /// replaced, or is removed from the registry. Returns an already-signalled receiver
     /// when `turn_id` is absent or already terminal.
     #[must_use]
     pub fn subscribe_turn_ended(&self, turn_id: &str) -> tokio::sync::watch::Receiver<bool> {
         let inner = self.lock();
-        if let Some(key) = inner.by_id.get(turn_id)
-            && let Some(rec) = inner.turns.get(key)
-        {
+        if let Some(rec) = inner.turns.get(turn_id) {
             if rec.status.is_terminal() {
                 let (_, rx) = tokio::sync::watch::channel(true);
                 return rx;
@@ -1500,10 +1558,7 @@ impl ActiveTurnRegistry {
     pub fn publish(&self, turn_id: &str, event: TurnEvent, now_ms: u64) {
         let global = {
             let mut inner = self.lock();
-            let Some(key) = inner.by_id.get(turn_id).cloned() else {
-                return;
-            };
-            let Some(rec) = inner.turns.get_mut(&key) else {
+            let Some(rec) = inner.turns.get_mut(turn_id) else {
                 return;
             };
             let applied = rec.apply(event, now_ms);
@@ -1524,10 +1579,7 @@ impl ActiveTurnRegistry {
     /// [`ACTIVITY_HEARTBEAT_MS`]. The heartbeat keeps `last_event_ms` at the last real event.
     pub fn heartbeat(&self, turn_id: &str, now_ms: u64) {
         let mut inner = self.lock();
-        let Some(key) = inner.by_id.get(turn_id).cloned() else {
-            return;
-        };
-        let Some(rec) = inner.turns.get_mut(&key) else {
+        let Some(rec) = inner.turns.get_mut(turn_id) else {
             return;
         };
         if rec.status.is_terminal()
@@ -1601,8 +1653,7 @@ impl ActiveTurnRegistry {
     pub fn reattach(&self, turn_id: &str, after: Option<u64>, _now_ms: u64) -> Option<TurnAttach> {
         let mut inner = self.lock();
         Self::prune_expired(&mut inner, self.tombstone_ttl);
-        let key = inner.by_id.get(turn_id)?.clone();
-        let rec = inner.turns.get(&key)?;
+        let rec = inner.turns.get(turn_id)?;
         let rx = (!rec.status.is_terminal()).then(|| rec.tx.subscribe());
         let cursor = after.unwrap_or(0);
         let initial: Vec<TurnEnvelope> =

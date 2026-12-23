@@ -447,6 +447,20 @@ pub enum PreviewEvent {
     },
 }
 
+impl PreviewEvent {
+    /// The model call that this is about, named by the event that woke the model.
+    #[must_use]
+    pub const fn request_id(&self) -> u64 {
+        match self {
+            Self::Draft { request_id, .. }
+            | Self::Reasoning { request_id, .. }
+            | Self::Phase { request_id, .. }
+            | Self::ModelCall { request_id, .. }
+            | Self::End { request_id, .. } => *request_id,
+        }
+    }
+}
+
 struct HubInner {
     place: String,
     next: AtomicU64,

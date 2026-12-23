@@ -175,7 +175,11 @@ async fn chat_sse_response(
         return turn_event_sse_stream(state, frames, None);
     }
     let gate = state.turns.place_gate(&soul_id, &place);
-    if let Ok(place_guard) = gate.clone().try_lock_owned() {
+    let is_idle =
+        |turns: &ActiveTurnRegistry| turns.active_turn_id_for_place(&soul_id, &place).is_none();
+    if is_idle(&state.turns)
+        && let Ok(place_guard) = gate.clone().try_lock_owned()
+    {
         let (_, rx) = spawn_queued_or_immediate_turn(
             state.clone(),
             place,
@@ -189,8 +193,8 @@ async fn chat_sse_response(
         return turn_event_sse_stream(state, Vec::new(), Some(rx));
     }
 
-    // A turn is running here. The runtime takes the message into it; a turn that is only being
-    // stored makes the message wait for its end.
+    // A turn works or waits here. The runtime takes the message into it or starts the next turn
+    // beside it; a turn that is only being stored makes the message wait for its end.
     let (queue_tx, queue_rx) = tokio::sync::broadcast::channel(128);
     let now = now_ms(&state.owner);
     let _ = queue_tx.send(TurnEnvelope::new(
@@ -210,8 +214,16 @@ async fn chat_sse_response(
     ));
     let state_q = state.clone();
     tokio::spawn(async move {
-        let running = state_q.turns.active_turn_id_for_place(&soul_id, &place);
+        let active = || state_q.turns.active_turn_id_for_place(&soul_id, &place);
+        let mut running = active();
+        let mut free = None;
+        if running.is_none() {
+            // The turn that has the place is only starting, or being stored.
+            free = Some(gate.clone().lock_owned().await);
+            running = active();
+        }
         let (turn_id, initial, rx) = if let Some(running) = running {
+            drop(free);
             let taken = join_or_follow_turn(
                 &state_q,
                 gate,
@@ -234,7 +246,10 @@ async fn chat_sse_response(
                 }
             }
         } else {
-            let place_guard = gate.lock_owned().await;
+            let place_guard = match free {
+                Some(guard) => guard,
+                None => gate.lock_owned().await,
+            };
             let (turn_id, rx) = spawn_queued_or_immediate_turn(
                 state_q.clone(),
                 place,
@@ -595,13 +610,12 @@ pub async fn regenerate_handler(State(s): State<AppState>, Path(place): Path<Str
 /// Once the turn that asks the same question again has started, the history shows it instead of
 /// the turn it replaces.
 async fn mark_replaced_turn(s: &AppState, soul_id: &str, turn_id: Option<&str>, started: bool) {
-    if let Some(turn_id) = turn_id
-        && started
-        && let Err(e) = s
-            .owner
-            .turn_view_record(soul_id, turn_id, &crate::sse::replaced_turn_view())
-            .await
-    {
+    let Some(turn_id) = turn_id.filter(|_| started) else {
+        return;
+    };
+    s.turns.forget(turn_id);
+    let view = crate::sse::replaced_turn_view();
+    if let Err(e) = s.owner.turn_view_record(soul_id, turn_id, &view).await {
         s.owner.runlog().warn(
             "turn",
             &format!("replaced turn was not marked: {}", e.message),

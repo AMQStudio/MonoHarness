@@ -94,6 +94,9 @@
   `kind = "message"` (`text`, `attachments`).
 - **Breaking:** `Core::refresh_place_tail` is replaced by `Core::refresh_waiting_plan`, and
   `ContextSections` has `turn_note`.
+- A turn that waits for an approval, an answer or a background job no longer holds up its chat: the
+  next message is answered live beside it, and neither shows the text of the other. It waits
+  without a time limit, also after a reload or a restart.
 
 ### Cheaper short messages (`prompt-cost`)
 

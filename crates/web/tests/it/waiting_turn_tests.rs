@@ -1,0 +1,282 @@
+//! A turn that waits for a person does not stand in the way of the conversation.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use monoharness_reason::{
+    ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ScriptedModelProvider,
+    ScriptedReply,
+};
+use serde_json::{Value, json};
+
+use crate::common::{
+    self, Env, LiveSse, call_with_headers, json_req, parts_and_status, sse_envelopes,
+    terminal_status,
+};
+
+const PLACE: &str = "web:soul:waits";
+const ASKED: &str = "I need your permission for that.";
+const SECOND: &str = "Here is the answer to your second message.";
+const AFTER: &str = "The schedule is there now.";
+
+/// Streams the scripted replies in order; chat titles do not use them up.
+struct Conversation(ScriptedModelProvider);
+
+impl Conversation {
+    fn new<const N: usize>(replies: [String; N], delay_ms: u64) -> Arc<Self> {
+        let replies = replies.map(ScriptedReply::text);
+        Arc::new(Self(
+            ScriptedModelProvider::from_replies(replies).with_stream_pacing(8, delay_ms),
+        ))
+    }
+
+    fn is_title(request: &ModelRequest) -> bool {
+        request.purpose != monoharness_core::ModelPurpose::Reason
+    }
+}
+
+impl ModelProvider for Conversation {
+    fn provider_name(&self) -> &str {
+        self.0.provider_name()
+    }
+    fn invoke(&self, request: &ModelRequest) -> Result<ModelCallSuccess, ModelCallFailure> {
+        if Self::is_title(request) {
+            return ScriptedModelProvider::from_replies([ScriptedReply::text("Title")])
+                .invoke(request);
+        }
+        self.0.invoke(request)
+    }
+    fn invoke_streaming(
+        &self,
+        request: &ModelRequest,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<ModelCallSuccess, ModelCallFailure> {
+        if Self::is_title(request) {
+            return self.invoke(request);
+        }
+        self.0.invoke_streaming(request, on_text)
+    }
+}
+
+fn act(capability: &str, place: &str, payload: &str) -> Value {
+    json!({"act": "act", "capability_id": capability, "places": [place], "people": [],
+        "motivation": 5, "confidence_0_20": 18, "used_ids": [], "payload": payload})
+}
+
+fn speak(text: &str) -> String {
+    json!({"acts": [act("chat.speak", PLACE, text)]}).to_string()
+}
+
+/// Asks for an action that the guardrails hold.
+fn held() -> String {
+    let schedule = json!({"action": "create", "label": "Check-in", "prompt": "Check status",
+        "delay_secs": 600, "place": PLACE});
+    json!({"acts": [
+        act("system.schedule_manage", "system:gateway", &schedule.to_string()),
+        act("chat.speak", PLACE, ASKED),
+    ]})
+    .to_string()
+}
+
+async fn say(env: &Env, text: &str) -> LiveSse {
+    let path = format!("/api/sessions/{PLACE}/chat");
+    let live = LiveSse::open(
+        &env.app,
+        json_req("POST", &path, &json!({ "text": text }), env, true),
+    )
+    .await;
+    assert_eq!(live.status, StatusCode::OK);
+    live
+}
+
+async fn get(env: &Env, path: &str) -> Value {
+    let (status, _, body) =
+        call_with_headers(&env.app, json_req("GET", path, &json!({}), env, false)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    serde_json::from_str(&body).expect("json")
+}
+
+fn waits(body: &str) -> bool {
+    parts_and_status(&sse_envelopes(body)).1["status"] == "requires_action"
+}
+
+fn ended(body: &str) -> bool {
+    matches!(
+        terminal_status(body).as_deref(),
+        Some("completed" | "failed" | "interrupted")
+    )
+}
+
+fn turn_of(body: &str) -> String {
+    sse_envelopes(body)
+        .iter()
+        .filter_map(|e| e["turn_id"].as_str())
+        .find(|id| !id.is_empty())
+        .expect("a turn")
+        .to_owned()
+}
+
+/// Everything a turn said, its drafts included, and its statuses in order.
+fn said_and_statuses(events: &[Value]) -> (String, Vec<String>) {
+    let mut said = String::new();
+    let mut statuses = Vec::new();
+    for ev in events.iter().map(|e| &e["ev"]) {
+        for text in [&ev["part"]["text"], &ev["delta"]] {
+            said.push_str(text.as_str().unwrap_or_default());
+            said.push('\n');
+        }
+        if let Some(status) = ev["status"].as_str() {
+            statuses.push(status.to_owned());
+        }
+    }
+    (said, statuses)
+}
+
+/// What a reload shows: the role, the turn and the status of each message.
+async fn reloaded(env: &Env) -> Vec<(String, String, String)> {
+    let history = get(env, &format!("/api/sessions/{PLACE}/messages")).await;
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    history["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .map(|m| {
+            let events = m["events"].as_array().cloned().unwrap_or_default();
+            let status = text(&parts_and_status(&events).1["status"]);
+            (text(&m["role"]), text(&m["turn_id"]), status)
+        })
+        .collect()
+}
+
+async fn reloads_as(env: &Env, turns: [(&str, &str); 2]) {
+    let expected: Vec<_> = turns
+        .into_iter()
+        .flat_map(|(turn, status)| [("user", turn, ""), ("assistant", turn, status)])
+        .map(|(role, turn, status)| (role.to_owned(), turn.to_owned(), status.to_owned()))
+        .collect();
+    let mut shown = Vec::new();
+    for _ in 0..200 {
+        shown = reloaded(env).await;
+        if shown == expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(shown, expected);
+}
+
+async fn approve(env: &Env) {
+    let list = get(env, "/api/approvals").await;
+    let id = list["approvals"][0]["action_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a pending approval: {list}"));
+    let path = format!("/api/approvals/{id}/resolve");
+    let request = json_req("POST", &path, &json!({ "approved": true }), env, true);
+    let (status, _, body) = call_with_headers(&env.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// The whole stream of `turn`, as a browser gets it that opens the chat later.
+async fn follow(env: &Env, turn: &str) -> LiveSse {
+    let path = format!("/api/turns/{turn}/stream");
+    LiveSse::open(&env.app, json_req("GET", &path, &json!({}), env, false)).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_beside_a_turn_that_waits_for_approval_is_answered_at_once() {
+    for browser_left in [false, true] {
+        let replies = Conversation::new([held(), speak(SECOND), speak(AFTER)], 1);
+        let dir = common::test_dir("web-waits-");
+        let env = common::boot_with_approvals(dir, Vec::new(), replies).await;
+        let first = say(&env, "Remind me every day").await;
+        let turn = turn_of(&first.wait_for("a held action", waits).await);
+        if browser_left {
+            first.close();
+        }
+
+        let second = say(&env, "And what is new?").await;
+        let answered = second.wait_for("the second answer", ended).await;
+        assert_eq!(terminal_status(&answered).as_deref(), Some("completed"));
+        assert!(answered.contains(SECOND), "{answered}");
+        assert!(!answered.contains(ASKED), "{answered}");
+        let beside = turn_of(&answered);
+        assert_ne!(beside, turn);
+
+        // The first one still waits, also for a browser that loads the page now.
+        let first = follow(&env, &turn).await;
+        let body = first.wait_for("the waiting turn", waits).await;
+        let (said, statuses) = said_and_statuses(&sse_envelopes(&body));
+        assert!(!said.contains("second message"), "{said}");
+        assert_eq!(statuses.last().map(String::as_str), Some("requires_action"));
+        assert_eq!(
+            statuses.iter().filter(|s| *s == "requires_action").count(),
+            1,
+            "it never stopped waiting: {statuses:?}"
+        );
+        let now = [(turn.as_str(), "requires_action"), (&beside, "completed")];
+        reloads_as(&env, now).await;
+
+        approve(&env).await;
+        let body = first.wait_for("the first answer", ended).await;
+        assert_eq!(terminal_status(&body).as_deref(), Some("completed"));
+        assert!(body.contains(AFTER), "{body}");
+        let now = [(turn.as_str(), "completed"), (&beside, "completed")];
+        reloads_as(&env, now).await;
+        env.rt.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn turns_beside_each_other_do_not_show_each_others_drafts() {
+    let replies = Conversation::new([held(), speak(SECOND), speak(AFTER)], 15);
+    let dir = common::test_dir("web-beside-");
+    let env = common::boot_with_approvals(dir, Vec::new(), replies).await;
+    let first = say(&env, "Remind me every day").await;
+    first.wait_for("a held action", waits).await;
+    let second = say(&env, "And what is new?").await;
+    second
+        .wait_for("a draft of the second answer", |b| b.contains("part.delta"))
+        .await;
+    approve(&env).await;
+
+    let second = second.wait_for("the second answer", ended).await;
+    let first = first.wait_for("the first answer", ended).await;
+    for (body, own, other) in [(&first, AFTER, SECOND), (&second, SECOND, AFTER)] {
+        assert_eq!(terminal_status(body).as_deref(), Some("completed"));
+        let parts = parts_and_status(&sse_envelopes(body)).0;
+        let spoken: Vec<_> = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+        assert!(spoken.contains(&own), "{spoken:?}");
+        let drafts: String = sse_envelopes(body)
+            .iter()
+            .filter_map(|e| e["ev"]["delta"].as_str().map(str::to_owned))
+            .collect();
+        assert!(!spoken.contains(&other), "{spoken:?}");
+        assert!(drafts.contains(own), "{drafts}");
+        assert!(!drafts.contains(&other[..12]), "{drafts}");
+    }
+    env.rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_that_waits_for_approval_waits_on_after_a_restart() {
+    let replies = Conversation::new([held(), speak(SECOND)], 1);
+    let env = common::boot_with_approvals(common::test_dir("web-kept-"), Vec::new(), replies).await;
+    let first = say(&env, "Remind me every day").await;
+    let turn = turn_of(&first.wait_for("a held action", waits).await);
+    let second = say(&env, "And what is new?").await;
+    let answered = second.wait_for("the second answer", ended).await;
+    let beside = turn_of(&answered);
+    let now = [(turn.as_str(), "requires_action"), (&beside, "completed")];
+    reloads_as(&env, now).await;
+    let log = env.rt.handle().read_events().await.expect("events");
+    env.rt.shutdown().await;
+
+    let env = common::boot_with_approvals(env.dir, log, Conversation::new([speak(AFTER)], 1)).await;
+    monoharness_web::routes::resume_interrupted_turns(env.state.clone()).await;
+    reloads_as(&env, now).await;
+    approve(&env).await;
+    let now = [(turn.as_str(), "completed"), (&beside, "completed")];
+    reloads_as(&env, now).await;
+    env.rt.shutdown().await;
+}

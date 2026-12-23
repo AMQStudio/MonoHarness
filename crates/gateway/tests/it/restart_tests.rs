@@ -270,7 +270,9 @@ async fn restart_keeps_an_action_that_waits_for_approval() {
 
     let (rt, owner) = boot_live_valve_on_disk(left.path(), provider()).await;
     let handle = rt.handle();
-    assert!(owner.resume_turns().await.is_empty());
+    let resumed = owner.resume_turns().await;
+    let shown: Vec<_> = resumed.iter().map(|t| t.turn_id.as_str()).collect();
+    assert_eq!(shown, [TURN], "the chat shows that it still waits");
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(waiting(&handle).await, held);
     let events = handle.read_events().await.expect("events");
