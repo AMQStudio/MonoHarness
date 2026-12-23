@@ -1,6 +1,6 @@
-import { ArrowUp, CornerDownRight, FileText, Mic, Plus, Settings, Square, WifiOff, X } from "lucide-react";
+import { ArrowUp, FileText, Mic, Plus, Settings, Square, WifiOff, X } from "lucide-react";
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
-import type { PluginContribution } from "../api/types";
+import type { PluginContribution, UiMessage } from "../api/types";
 import { requestsAt, requestsOf } from "../lib/requests";
 import { activeTurnTasks } from "../lib/turnParts";
 import { PHONE } from "../lib/useMedia";
@@ -18,14 +18,21 @@ import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { PluginWebviewHost } from "./PluginWebviewHost";
 import { useConfig } from "./useConfig";
 import { useDictation } from "./useDictation";
+import { Reveal } from "./ui/stay";
 import { useT } from "./useT";
 import { Button, IconButton } from "./ui/button";
 import { Popover } from "./ui/popover";
 import { MenuItem, Shortcut } from "./ui/row";
 
+/** Whether the open turn only waits for a job in the background. */
+function inBackground(messages: readonly UiMessage[]): boolean {
+  const last = messages.findLast((m) => m.role === "assistant");
+  return last?.status === "requires_action" && last.park_reason === "background_job";
+}
+
 export type ComposerPopover = null | "add" | "model" | "permission";
 
-/** The message field with everything that belongs to it: plan, queue, request and settings of the next message. */
+/** The message field with everything that belongs to it: plan, request and settings of the next message. */
 export function Composer({ popover, setPopover }: { popover: ComposerPopover; setPopover: Dispatch<SetStateAction<ComposerPopover>> }) {
   const t = useT();
   const locale = useStore((s) => s.resolvedLocale);
@@ -33,7 +40,8 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
   const text = useStore((s) => s.drafts[draftKey(s.activePlace)] ?? "");
   const setDraft = useStore((s) => s.setDraft);
   const submit = useStore((s) => s.submit);
-  const working = useStore((s) => selectIsPlaceStreaming(s, s.activePlace));
+  const background = useStore((s) => inBackground(s.messages));
+  const working = useStore((s) => selectIsPlaceStreaming(s, s.activePlace)) || background;
   const cancelStream = useStore((s) => s.cancelStream);
   const messages = useStore((s) => s.messages);
   const approvals = useStore((s) => s.approvals);
@@ -93,12 +101,13 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
       ) : null}
       {needsModel ? <ConnectCard onConnect={() => setConnectModelOpen(true)} /> : null}
       <div className="mx-3 divide-y divide-border rounded-t-xl border-border bg-surface2 [&:not(:empty)]:border [&:not(:empty)]:border-b-0" data-testid="composer-attached">
-        {tasks ? <Plan tasks={tasks} attached /> : null}
-        <Queue />
+        <Reveal>{tasks ? <Plan tasks={tasks} attached /> : null}</Reveal>
+        <NotifyOffer />
       </div>
       <div className={cn("relative rounded-xl border border-control transition-colors focus-within:border-fg", requests.length > 0 ? "bg-surface2" : "bg-surface")} data-testid="composer">
-        {requests.length > 0 ? <div className="rounded-t-[11px] border-b border-control bg-surface"><ApprovalCard key={requests[0].id} approval={requests[0]} waiting={requests.length} /></div> : null}
+        <Reveal>{requests.length > 0 ? <div className="rounded-t-[11px] border-b border-control bg-surface"><ApprovalCard key={requests[0].id} approval={requests[0]} waiting={requests.length} /></div> : null}</Reveal>
         <ComposerSuggestions {...suggestions} />
+        <Contexts />
         <PendingAttachments />
         <input ref={files} type="file" multiple hidden aria-label={t.attach} onChange={(e) => { addPendingFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
         <textarea
@@ -141,42 +150,58 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
             ><Mic aria-hidden="true" /></IconButton>
           ) : null}
           {working && !text.trim()
-            ? <IconButton variant="default" label={t.stop} onClick={() => void cancelStream()}><Square className="size-3.5 fill-current" aria-hidden="true" /></IconButton>
-            : <IconButton variant="default" label={answering ? t.sendInstead : working ? t.queueMessage : t.send} disabled={!canSend} onClick={send}><ArrowUp aria-hidden="true" /></IconButton>}
+            ? <IconButton variant="default" label={t.stop} onClick={() => void cancelStream()}><Square className="mono-swap size-3.5 fill-current" aria-hidden="true" /></IconButton>
+            : <IconButton variant="default" label={answering ? t.sendInstead : t.send} disabled={!canSend} onClick={send}><ArrowUp className="mono-swap" aria-hidden="true" /></IconButton>}
         </div>
       </div>
     </>
   );
 }
 
-/** Messages that wait for the turn to end. */
-function Queue() {
+/** What plugins attached to this chat, such as the folder they work in. */
+function Contexts() {
   const t = useT();
-  const place = useStore((s) => s.activePlace);
-  const queued = useStore((s) => (place ? s.queueByPlace[place] : undefined));
-  const waiting = useStore((s) => Object.keys(s.queueByPlace).length > 0);
-  const sendNow = useStore((s) => s.sendNow);
-  const unqueue = useStore((s) => s.unqueue);
-  useEffect(() => {
-    if (!waiting) return;
-    // The queue lives in this page only: the browser asks before it is lost.
-    const ask = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", ask);
-    return () => window.removeEventListener("beforeunload", ask);
-  }, [waiting]);
-  if (!place || !queued) return null;
+  const contexts = useStore((s) => s.contexts);
+  const setContext = useStore((s) => s.setContext);
+  const plugins = useStore((s) => s.plugins);
+  if (contexts.length === 0) return null;
   return (
-    <ul aria-label={t.queueTitle} data-testid="composer-queue" className="thin-scroll max-h-36 overflow-y-auto">
-      {queued.map((message) => (
-        <li key={message.id} className="flex items-center gap-2 py-1 pr-1.5 pl-3.5 text-sm text-fg2">
-          <CornerDownRight className="size-4 shrink-0 text-mutedfg" aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate" title={message.text}>{message.text}</span>
-          <Button size="sm" variant="ghost" className="text-fg" onClick={() => void sendNow(place, message.id)}>{t.sendNow}</Button>
-          <IconButton size="icon-sm" label={t.unqueue} onClick={() => unqueue(place, message.id)}><X aria-hidden="true" /></IconButton>
-        </li>
-      ))}
+    <ul aria-label={t.contextsLabel} data-testid="composer-contexts" className="flex flex-wrap gap-1.5 px-2.5 pt-2.5">
+      {contexts.map((c) => {
+        const plugin = plugins.find((p) => p.id === c.plugin_id);
+        const name = plugin ? getPluginDisplayName(plugin) : c.plugin_id;
+        return (
+          <li key={c.plugin_id} className="flex max-w-full min-w-0 items-center gap-1.5 rounded-md border border-border bg-surface2 pl-2 text-xs text-fg2">
+            <PluginIcon id={c.plugin_id} name={name} displayName={name} iconUrl={plugin?.icon_url} iconSvg={plugin?.icon_svg} size={14} />
+            <span className="min-w-0 truncate" title={c.label}><span className="sr-only">{name}: </span>{c.label}</span>
+            <IconButton size="icon-sm" label={t.removeContext.replace("{label}", c.label)} onClick={() => void setContext(c.plugin_id, null)}><X aria-hidden="true" /></IconButton>
+          </li>
+        );
+      })}
     </ul>
   );
+}
+
+const OFFERED_KEY = "mono_notifications_offered";
+
+/** Offers browser notifications once, when work first goes on in the background. */
+function NotifyOffer() {
+  const t = useT();
+  const background = useStore((s) => inBackground(s.messages));
+  const [offered, setOffered] = useState(() => localStorage.getItem(OFFERED_KEY) !== null);
+  const offer = background && !offered && typeof Notification !== "undefined" && Notification.permission === "default";
+  const answer = (accepted: boolean) => {
+    localStorage.setItem(OFFERED_KEY, "1");
+    setOffered(true);
+    if (accepted) void Notification.requestPermission();
+  };
+  return <Reveal>{offer ? (
+    <div role="group" aria-label={t.notifyOffer} data-testid="notify-offer" className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3.5 py-2 text-sm text-fg2">
+      <span className="min-w-0 flex-1 basis-60">{t.notifyOffer}</span>
+      <Button size="sm" variant="ghost" onClick={() => answer(false)}>{t.notifyDecline}</Button>
+      <Button size="sm" variant="outline" onClick={() => answer(true)}>{t.notifyAccept}</Button>
+    </div>
+  ) : null}</Reveal>;
 }
 
 function AddMenu({ open, onOpenChange, chooseFiles, input }: { open: boolean; onOpenChange: (open: boolean) => void; chooseFiles: () => void; input: RefObject<HTMLTextAreaElement | null> }) {
@@ -206,6 +231,8 @@ function AddMenu({ open, onOpenChange, chooseFiles, input }: { open: boolean; on
         <PluginWebviewHost
           contribution={action}
           embedded
+          tall
+          onContextSet={() => { change(false); input.current?.focus(); }}
           onInsertRef={(ref) => {
             const token = [ref.value, ref.text, ref.label, ref.title, ref.id].find((x) => x?.trim())?.trim();
             const { drafts, activePlace, setDraft } = useStore.getState();

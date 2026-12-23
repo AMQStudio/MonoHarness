@@ -45,6 +45,8 @@ pub struct CapabilityText {
     /// Name of the argument that says what the action works on.
     pub subject: Option<String>,
     pub activity: BTreeMap<String, ActivityText>,
+    /// Where the plugin works when the conversation has no context, by language.
+    pub context_default: BTreeMap<String, String>,
 }
 
 impl CapabilityText {
@@ -53,12 +55,14 @@ impl CapabilityText {
         kind: Option<CapabilityKind>,
         advertised_label: Option<&str>,
         manifest: PluginCapabilityMeta,
+        context_default: BTreeMap<String, String>,
     ) -> Self {
         let reads = matches!(
             id,
             "skill.read" | "receipt.read" | "tool.describe" | "task.start" | "task.report"
         );
         Self {
+            context_default,
             kind: kind.or(reads.then_some(CapabilityKind::Read)),
             label: friendly_capability_label_with_declared(
                 id,

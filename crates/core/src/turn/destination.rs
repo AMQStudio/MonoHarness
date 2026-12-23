@@ -1,4 +1,4 @@
-//! Tells the action door who reads the place an action speaks to.
+//! Tells the action door where an action comes from and who reads the place it speaks to.
 
 use std::collections::BTreeSet;
 
@@ -13,16 +13,17 @@ use super::actions::is_communicative_capability;
 /// The name adapters give the assistant in an audience, whichever soul answers.
 const ASSISTANT: &str = "soul";
 
-/// Asks the action door about `action`, after telling it who reads the destination when the
-/// message leaves its conversation. `source` is the event `action.audience` was taken from.
+/// Asks the action door about `action`, after telling it which conversation it came from and, when
+/// the message leaves that conversation, who reads the destination. `source` is the event `action.audience` was taken from.
 pub(super) fn ask_action_door<S: Store>(
     core: &Core<S>,
     action: &mut Action,
     source: &EventRecord,
     doors: &mut dyn Doors,
 ) -> Result<DoorDecision, CoreError> {
+    let home = conversation_of(core, source)?;
+    doors.observe_conversation(&action.action_id, home.as_ref());
     if is_communicative_capability(core.state(), &action.capability_id) {
-        let home = conversation_of(core, source)?;
         let fallback = [source.place.clone()];
         let places = if action.places.is_empty() {
             &fallback[..]

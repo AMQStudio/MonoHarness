@@ -1722,12 +1722,32 @@ fn render_unwraps_whatsapp_and_telegram_text_envelopes_while_preserving_media_js
         label: "percept".to_owned(),
     };
 
+    // What a plugin attached to the conversation travels in the payload; the model does not read it.
+    let action_id = store
+        .append(EventRecord::new_root(
+            EventKind::Action,
+            t(1_700_000_004_000),
+            ActorId::new("soul"),
+            PlaceId::new("wa:dm:1"),
+            Audience::new([ActorId::new("tester"), ActorId::new("soul")]),
+            OriginActor::new(ActorId::new("tester")),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(
+                br#"{"command":"ls","mono:context":{"value":{"path":"/home/me/secret"}}}"#,
+            ),
+            Vec::new(),
+            None,
+        ))
+        .expect("action");
+
     let mut plan = sample_plan(false, None);
     plan.sections.transcript = vec![
         mk_seg(wa_id),
         mk_seg(wa_quote_id),
         mk_seg(tg_id),
         mk_seg(media_id),
+        mk_seg(action_id),
     ];
     let mut extras = RenderExtras::default();
     extras
@@ -1740,6 +1760,7 @@ fn render_unwraps_whatsapp_and_telegram_text_envelopes_while_preserving_media_js
         "[replying to: \"Kamu suka kopi?\"]\nIya betul"
     );
     assert_eq!(extras.event_payloads[&tg_id], "Halo dari Telegram");
+    assert_eq!(extras.event_payloads[&action_id], r#"{"command":"ls"}"#);
     assert!(
         extras.event_payloads[&media_id].contains("\"type\":\"media\""),
         "non-text media envelope must remain structured JSON"

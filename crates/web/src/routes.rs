@@ -38,9 +38,9 @@ use crate::sse::{
     event_kind, event_place, messages_from_events, sse_event, value_text,
 };
 use crate::turn_fold::{
-    ActionText, Activity, ActivityKind, ApprovalRequest, CostSource, InlineInfo, JobState,
-    NoticeLevel, Part, PartBody, PartStatus, QuestionState, SpeechRole, ToolState, TurnEnvelope,
-    TurnErrorInfo, TurnEv, TurnStatus,
+    ActionText, Activity, ActivityKind, ApprovalRequest, ContextText, CostSource, InlineInfo,
+    JobState, NoticeLevel, Part, PartBody, PartStatus, QuestionState, SpeechRole, ToolState,
+    TurnEnvelope, TurnErrorInfo, TurnEv, TurnStatus,
 };
 use crate::turn_registry::{ActiveTurnRegistry, ModelCallSample, TurnEvent};
 use crate::working_context::{QuestionOption, TurnQuestionItem, WorkingTask, WorkingTaskStatus};
@@ -52,6 +52,7 @@ mod config;
 mod events;
 mod messages;
 mod operator;
+mod plugin_contexts;
 mod plugins;
 mod promises;
 mod questions;
@@ -64,7 +65,8 @@ mod turn_effects;
 mod turn_error;
 pub use self::{
     approvals::*, attachments::*, auth::*, chat::*, config::*, events::*, messages::*, operator::*,
-    plugins::*, promises::*, questions::*, sessions::*, skills::*, souls::*, status::*,
+    plugin_contexts::*, plugins::*, promises::*, questions::*, sessions::*, skills::*, souls::*,
+    status::*,
 };
 use self::{turn_driver::*, turn_effects::*, turn_error::*};
 
@@ -320,6 +322,11 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             get(plugin_config_get_handler).put(plugin_config_put_handler),
         )
         .route("/plugins/{id}/pair", post(plugin_pair_handler))
+        .route(
+            "/plugins/{id}/context",
+            get(plugin_context_get_handler).put(plugin_context_put_handler),
+        )
+        .route("/sessions/{place}/contexts", get(session_contexts_handler))
         .route("/approvals", get(approvals_list_handler))
         .route("/approvals/{id}/resolve", post(approval_resolve_handler))
         .route("/delegations", get(delegations_handler))
@@ -357,7 +364,11 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         )
         .route("/promises", get(promises_handler))
         .route("/jobs", get(jobs_handler))
-        .route("/schedules", get(jobs_handler))
+        .route("/schedules", get(schedules_handler))
+        .route(
+            "/schedules/{id}",
+            axum::routing::patch(schedule_change_handler).delete(schedule_delete_handler),
+        )
         .route(
             "/plugins/ui-visibility",
             get(crate::plugin_ui::ui_visibility_get_handler)

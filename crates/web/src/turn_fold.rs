@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use monoharness_protocol::DisplayItem;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -209,6 +210,27 @@ pub struct ApprovalRequest {
     #[serde(flatten)]
     pub action: ActionText,
     pub arguments: Value,
+    /// The context of the plugin it runs in, such as a folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextText>,
+}
+
+/// The label a person chose, or the plugin's own words for when nothing is chosen, by language.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ContextText {
+    Chosen(String),
+    Default(BTreeMap<String, String>),
+}
+
+/// A typed result with its secrets masked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShownItem {
+    #[serde(flatten)]
+    pub item: DisplayItem,
+    /// Attachment that holds the whole text, when the item shows only a part of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<String>,
 }
 
 /// Kind-specific content of a part (closed union).
@@ -247,6 +269,12 @@ pub enum PartBody {
         approval_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<Box<ActionText>>,
+        /// Typed results. Their text is untrusted.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        display: Vec<ShownItem>,
+        /// The plugin that ran it, when `display` names a file this plugin holds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plugin_id: Option<String>,
     },
     Tasks {
         tasks: Vec<WorkingTask>,

@@ -25,7 +25,7 @@ function open(section: (typeof SETTINGS_SECTIONS)[number], item?: string, manage
     ...base,
     souls: [...(base.souls ?? []), { id: "work", name: "Work", instructions: "", is_default: false }],
     providers: [openai, local], deploymentMode: managed ? "managed" : "local",
-    loadProviders: async () => undefined, loadModels: async () => undefined, loadAllContributions: async () => undefined,
+    loadProviders: async () => undefined, loadModels: async () => undefined, loadContributions: async () => undefined,
   });
   act(() => useStore.getState().setSettings(true, section, item));
   return view;

@@ -3,7 +3,8 @@ import { Check, ChevronRight, Copy, FilePlus2, FileText, Globe, Info, Lightbulb,
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { TurnPart, UiMessage } from "../api/types";
-import { changedPaths, outcomeText, plural, statusOf, summaryOf, turnBlocks, type Sentence, type Step, type StepIcon } from "../lib/steps";
+import { fileChanges } from "../lib/display";
+import { outcomeText, sentenceText, statusOf, summaryOf, turnBlocks, type Sentence, type Step, type StepIcon } from "../lib/steps";
 import { isTurnActive, isTurnHalted, questionOf } from "../lib/turnParts";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { cn, focusRing, formatElapsedShort, normalizeReasoningSpacing } from "../lib/utils";
@@ -11,10 +12,12 @@ import { useStore } from "../store";
 import { MarkdownText } from "./assistant-ui/markdown-text";
 import { AssistantMediaList } from "./AssistantMedia";
 import { BrandSymbol } from "./Brand";
+import { ChangesCard, DisplayItems } from "./DisplayItems";
 import { Plan } from "./Plan";
 import { PluginMessagePartCard } from "./PluginWebviewHost";
 import { TurnQuestionCard } from "./TurnQuestionCard";
 import { IconButton } from "./ui/button";
+import { UserAttachmentView, UserText } from "./UserMessageParts";
 import { useT } from "./useT";
 
 const LINE = "flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-md text-sm text-mutedfg hover:text-fg [&::-webkit-details-marker]:hidden";
@@ -53,7 +56,7 @@ function Raw({ title, text: whole, plain }: { title: string; text: string; plain
       <div className="flex min-h-7 items-center justify-between gap-2 text-xs text-mutedfg">
         <span>{title}</span>
         <IconButton size="icon-sm" label={isCopied ? t.copied : t.copy} onClick={() => copyToClipboard(text)}>
-          {isCopied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+          {isCopied ? <Check className="mono-swap" aria-hidden="true" /> : <Copy aria-hidden="true" />}
         </IconButton>
       </div>
       <pre
@@ -72,8 +75,10 @@ function StepRow({ step, alone }: { step: Step; alone: boolean }) {
   const Icon = STEP_ICONS[step.icon];
   const outcome = outcomeText(step, t);
   const thought = step.icon === "thought";
-  const input = rawText(step.input);
-  const output = rawText(typeof step.output === "string" && thought ? normalizeReasoningSpacing(step.output) : step.output);
+  const shown = step.display?.length ? step.display : undefined;
+  // A diff or a terminal already says what was asked for.
+  const input = shown?.some((x) => x.type !== "file") ? "" : rawText(step.input);
+  const output = shown ? "" : rawText(typeof step.output === "string" && thought ? normalizeReasoningSpacing(step.output) : step.output);
   const head = (
     <>
       <Icon className={cn("size-4 shrink-0", step.outcome === "failed" ? "text-err" : "text-mutedfg")} aria-hidden="true" />
@@ -99,12 +104,13 @@ function StepRow({ step, alone }: { step: Step; alone: boolean }) {
     </>
   );
   const row = "flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm";
-  if (!input && !output) return <div data-testid="turn-step" {...partAttrs(step.part)} className={row}>{head}</div>;
+  if (!input && !output && !shown) return <div data-testid="turn-step" {...partAttrs(step.part)} className={row}>{head}</div>;
   return (
     <details data-testid="turn-step" open={alone} {...partAttrs(step.part)}>
       <summary className={cn(focusRing, row, "cursor-pointer list-none hover:bg-hover [&::-webkit-details-marker]:hidden")}>{head}</summary>
       <div className="divide-y divide-border border-t border-border">
         {input ? <Raw title={t.toolInput} text={input} /> : null}
+        {shown ? <DisplayItems items={shown} pluginId={step.part.kind === "tool" ? step.part.plugin_id : undefined} /> : null}
         {output ? (
           <Raw
             plain={thought}
@@ -121,7 +127,7 @@ function StepGroup({ steps }: { steps: Step[] }) {
   const t = useT();
   const summary = <span className="min-w-0 break-words"><SentenceText sentence={summaryOf(steps, t)} /></span>;
   const alone = steps.length === 1;
-  if (alone && !steps[0].reason && !rawText(steps[0].input) && !rawText(steps[0].output)) {
+  if (alone && !steps[0].reason && !rawText(steps[0].input) && !rawText(steps[0].output) && !steps[0].display?.length) {
     return <div data-testid="turn-steps" className="text-sm text-mutedfg"><div data-testid="turn-step" {...partAttrs(steps[0].part)}>{summary}</div></div>;
   }
   return (
@@ -158,7 +164,7 @@ function StatusLine({ message }: { message: UiMessage }) {
       {status.mark === "you"
         ? <Shield className="size-4 shrink-0 text-warn" aria-hidden="true" />
         : <span data-testid="working-mark" aria-hidden="true" className="mono-working flex w-6 shrink-0 justify-center"><BrandSymbol size={22} /></span>}
-      <span className="min-w-0 truncate"><SentenceText sentence={status.sentence} /></span>
+      <span key={sentenceText(status.sentence)} className="mono-swap min-w-0 origin-left truncate"><SentenceText sentence={status.sentence} /></span>
       {status.mark === "work" ? <Elapsed since={status.since} /> : null}
     </>
   );
@@ -171,25 +177,6 @@ function StatusLine({ message }: { message: UiMessage }) {
       </summary>
       <p data-testid="live-reasoning" className="thin-scroll mt-2 max-h-64 overflow-auto text-sm whitespace-pre-wrap break-words text-mutedfg">{normalizeReasoningSpacing(status.reasoning)}</p>
     </details>
-  );
-}
-
-function Changes({ paths }: { paths: readonly string[] }) {
-  const t = useT();
-  if (paths.length === 0) return null;
-  const title = plural(t.changedCount, paths.length);
-  return (
-    <div role="group" aria-label={title} data-testid="turn-changes" className={cn(CARD, "divide-y divide-border bg-surface text-sm")}>
-      <p className="px-3 py-2 font-medium text-fg">{title}</p>
-      <ul className="divide-y divide-border">
-        {paths.map((path) => (
-          <li key={path} className="flex items-center gap-2.5 px-3 py-2 text-fg2">
-            <FileText className="size-4 shrink-0" aria-hidden="true" />
-            <span className="min-w-0 truncate" title={path}>{path}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
   );
 }
 
@@ -215,6 +202,12 @@ export function Turn({ message, contentLength, isInlineHtmlActive }: {
   const card = (part: TurnPart): ReactNode => {
     switch (part.kind) {
       case "speech": return prose(textIndex++, part.text);
+      case "message": return (
+        <div className="flex flex-col items-end gap-1.5" data-testid="joined-message">
+          {part.attachments?.map((a) => <UserAttachmentView key={a.handle} att={a} />)}
+          <div className="max-w-[85%] rounded-xl bg-surface2 px-3.5 py-2.5 sm:max-w-[75%]"><UserText type="text" text={part.text} status={{ type: "complete" }} /></div>
+        </div>
+      );
       case "media": return <AssistantMediaList messageId={message.id} items={part.items} isInlineHtmlActive={isInlineHtmlActive} />;
       case "plugin_part": return <PluginMessagePartCard partType={part.part_type} pluginId={part.plugin_id} partKind={part.part_kind} data={part.data} />;
       case "question": return <TurnQuestionCard messageId={message.id} item={questionOf(part)} />;
@@ -227,19 +220,21 @@ export function Turn({ message, contentLength, isInlineHtmlActive }: {
       default: return null;
     }
   };
+  const blocks = turnBlocks(shown, locale, t);
   return (
     <div className="min-w-0 space-y-3 text-base leading-relaxed text-fg" data-testid="turn">
-      {turnBlocks(shown, locale, t).map((block) => block.type === "steps"
+      {blocks.map((block) => block.type === "steps"
         ? <StepGroup key={block.key} steps={block.steps} />
-        : <div key={block.part.id} {...partAttrs(block.part)} className={cn(block.part.kind === "speech" && "mono-committed-speech")}>{card(block.part)}</div>)}
+        : <div key={block.part.id} {...partAttrs(block.part)} className={cn(block.part.kind === "speech" && "mono-committed-speech", active && block.part.kind !== "speech" && "mono-swap origin-left")}>{card(block.part)}</div>)}
       {message.pending && message.preview_text ? (
         <div data-streaming="true">{prose(textIndex, message.preview_text)}</div>
       ) : null}
-      {active ? <StatusLine message={message} /> : (
+      {/* A finished step takes the place of the line that announced it; the next line starts below. */}
+      {active ? <StatusLine key={blocks.length} message={message} /> : (
         <>
           {/* While the turn works its plan is attached to the composer. */}
           {plan ? <div {...partAttrs(plan)}><Plan tasks={plan.tasks} halted={isTurnHalted(message)} /></div> : null}
-          <Changes paths={changedPaths(parts)} />
+          <ChangesCard messageId={message.id} files={fileChanges(parts)} />
         </>
       )}
     </div>

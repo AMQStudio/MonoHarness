@@ -261,7 +261,7 @@ export const InlineDiagram = memo(function InlineDiagram({
             className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-2xs text-fg2 transition-colors hover:bg-surface hover:text-fg"
             aria-label={isCopied ? t.copied : t.copy}
           >
-            {isCopied ? <Check className="size-3 text-ok" aria-hidden="true" /> : <Copy className="size-3" aria-hidden="true" />}
+            {isCopied ? <Check className="mono-swap size-3 text-ok" aria-hidden="true" /> : <Copy className="size-3" aria-hidden="true" />}
             <span>{isCopied ? t.copied : t.copy}</span>
           </button>
         </div>

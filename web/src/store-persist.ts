@@ -1,5 +1,6 @@
 // Browser persistence for store settings: theme, locale, sidebar, setup flag and the active soul/place selection.
 import type { LocaleSetting, ThemeSetting } from "./api/types";
+import type { PaneWidths } from "./store-types";
 
 export function storedTheme(): ThemeSetting {
   try {
@@ -22,6 +23,22 @@ export function storedSidebarCollapsed(): boolean {
   } catch {
     return false;
   }
+}
+
+const PANE_WIDTHS_KEY = "mono_pane_widths";
+
+export function storedPaneWidths(): PaneWidths {
+  const width = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
+  try {
+    const v = JSON.parse(localStorage.getItem(PANE_WIDTHS_KEY) ?? "{}") as Partial<PaneWidths>;
+    return { sidebar: width(v.sidebar), panel: width(v.panel) };
+  } catch {
+    return { sidebar: null, panel: null };
+  }
+}
+
+export function storePaneWidths(widths: PaneWidths): void {
+  try { localStorage.setItem(PANE_WIDTHS_KEY, JSON.stringify(widths)); } catch { /* noop */ }
 }
 
 export function isSetupSkipped(): boolean {

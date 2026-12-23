@@ -114,6 +114,7 @@ pub use replay::{
     replay_log,
 };
 pub use rng::{GateDraw, SeededRng};
+pub use state::without_member;
 pub use state::{
     ARTIFACT_READ_MAX_BYTES, ActorFactsEntry, CoreState, InFlightAction,
     MAX_RECEIPT_ARTIFACT_BYTES, MAX_RECEIPT_ARTIFACTS, MAX_RECENT_TOOL_FINGERPRINTS,

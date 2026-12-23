@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod display;
 pub mod facts;
 pub mod ids;
 pub mod message;
@@ -14,6 +15,11 @@ pub mod schema;
 pub mod thought;
 pub mod version;
 pub mod waist2;
+
+pub use display::{DisplayItem, FileChange, MAX_DISPLAY_ITEMS, MAX_DISPLAY_TEXT_BYTES};
+
+/// Payload member that holds the context until the action is sent. A plugin or model cannot set it.
+pub const CONTEXT_MEMBER: &str = "mono:context";
 
 pub use facts::{
     ActionCanonicalInput, ActionHash, Audience, CapabilityDescriptor, CapabilityFlags,

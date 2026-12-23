@@ -1,15 +1,21 @@
-import { ArrowLeft, FileText, X } from "lucide-react";
-import { Suspense, lazy, memo, useEffect, useRef } from "react";
+import { ArrowLeft, FileDiff, FileText, X } from "lucide-react";
+import { Suspense, lazy, memo, useEffect, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import type { PluginContribution, PluginContributions } from "../api/types";
 import { PHONE, WIDE, useMedia } from "../lib/useMedia";
-import { PREVIEW_TAB, useStore } from "../store";
+import { CHANGES_TAB, PREVIEW_TAB, useStore } from "../store";
+import { ChangesPanel, useOpenChanges } from "./DisplayItems";
 import { PluginIcon } from "./PluginIcon";
+import { ResizeHandle } from "./ResizeHandle";
 import { UniversalFilePreview } from "./UniversalFilePreview";
 import { IconButton } from "./ui/button";
+import { useStay } from "./ui/stay";
 import { Tabs } from "./ui/tabs";
 import { useT } from "./useT";
 
 const PluginWebviewHost = lazy(() => import("./PluginWebviewHost").then((m) => ({ default: m.PluginWebviewHost })));
+
+/** Width the chat keeps beside the panel; the same number is in the class of the panel. */
+const CHAT_MIN = 400;
 
 /** The `panel` value that shows this plugin view. */
 export function panelKey(c: Pick<PluginContribution, "plugin_id" | "id">): string {
@@ -25,7 +31,7 @@ export function findPanel(contributions: PluginContributions | null, key: string
 
 /** Whether the side panel has something to show in this chat. */
 export function usePanelAvailable(): boolean {
-  return useStore((s) => Boolean(s.panel || s.pluginPreview || s.contributions?.chat_panels.length));
+  return useStore((s) => Boolean(s.panel || s.pluginPreview || s.changes || s.contributions?.chat_panels.length));
 }
 
 /**
@@ -38,45 +44,71 @@ export const SidePanel = memo(function SidePanel() {
   const preview = useStore((s) => s.pluginPreview);
   const contributions = useStore((s) => s.contributions);
   const openPanel = useStore((s) => s.openPanel);
+  const hasChanges = useOpenChanges().length > 0;
+  const width = useStore((s) => s.paneWidths.panel);
+  const setPaneWidth = useStore((s) => s.setPaneWidth);
   const covers = !useMedia(WIDE);
   const phone = useMedia(PHONE);
   const ref = useRef<HTMLElement | null>(null);
 
-  const view = panel && panel !== PREVIEW_TAB ? findPanel(contributions, panel) : undefined;
-  const missing = panel === PREVIEW_TAB ? !preview : Boolean(panel && contributions && !view);
+  const view = panel && panel !== PREVIEW_TAB && panel !== CHANGES_TAB ? findPanel(contributions, panel) : undefined;
+  const missing = panel === PREVIEW_TAB ? !preview : panel === CHANGES_TAB ? !hasChanges : Boolean(panel && contributions && !view);
   // A link can name a plugin that is gone, or a file from an earlier visit.
   useEffect(() => { if (missing) openPanel(null); }, [missing, openPanel]);
 
   const open = Boolean(panel) && !missing;
-  useEffect(() => {
-    if (!open || !covers) return;
+  // Before the content of the panel can take the focus.
+  useLayoutEffect(() => {
+    if (!open) return;
     const opener = document.activeElement;
-    ref.current?.querySelector<HTMLElement>("button")?.focus();
-    return () => { if (opener instanceof HTMLElement) requestAnimationFrame(() => opener.focus()); };
+    const pane = ref.current;
+    return () => {
+      const at = document.activeElement;
+      if (opener instanceof HTMLElement && opener.isConnected && (at === document.body || pane?.contains(at))) opener.focus({ preventScroll: true });
+    };
+  }, [open]);
+  useEffect(() => {
+    if (open && covers && !ref.current?.contains(document.activeElement)) ref.current?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
   }, [open, covers]);
+  const { shown, leaving, still } = useStay(open, ref);
+  // What the panel showed last, while it leaves.
+  const last = useRef<ReactNode>(null);
 
-  if (!open || !panel) return null;
+  if (!shown) return null;
+  const frame = (content: ReactNode) => (
+    <aside
+      ref={ref}
+      inert={leaving}
+      data-side="right"
+      data-leaving={leaving}
+      data-still={still}
+      aria-label={t.sidePanel}
+      data-testid="side-panel"
+      onKeyDown={(e) => { if (e.key === "Escape") openPanel(null); }}
+      className="mono-pane absolute inset-0 z-20 flex min-w-0 flex-col border-l border-border bg-canvas max-md:fixed max-md:z-40 max-md:border-l-0 min-[1200px]:relative min-[1200px]:inset-auto min-[1200px]:w-[var(--pane-width,min(46%,680px))] min-[1200px]:max-w-[calc(100%-400px)] min-[1200px]:shrink-0"
+      style={width ? { "--pane-width": `${width}px` } as CSSProperties : undefined}
+    >
+      {content}
+    </aside>
+  );
+  if (!open || !panel) return frame(last.current);
   const views = contributions?.chat_panels ?? [];
   const listed = view && !views.some((c) => panelKey(c) === panelKey(view)) ? [...views, view] : views;
   const tabs = [
     ...listed.map((c) => ({ id: panelKey(c), label: c.title, icon: <PluginIcon id={c.plugin_id} name={c.plugin_name} size={16} /> })),
+    ...(hasChanges ? [{ id: CHANGES_TAB, label: t.changes, icon: <FileDiff className="size-4 shrink-0" aria-hidden="true" /> }] : []),
     ...(preview ? [{ id: PREVIEW_TAB, label: preview.name ?? t.preview, icon: <FileText className="size-4 shrink-0" aria-hidden="true" /> }] : []),
   ];
-  return (
-    <aside
-      ref={ref}
-      aria-label={t.sidePanel}
-      data-testid="side-panel"
-      onKeyDown={(e) => { if (e.key === "Escape") openPanel(null); }}
-      className="mono-slide-in absolute inset-0 z-20 flex min-w-0 flex-col border-l border-border bg-canvas max-md:fixed max-md:z-40 max-md:border-l-0 min-[1200px]:static min-[1200px]:w-[46%] min-[1200px]:max-w-[680px] min-[1200px]:shrink-0"
-    >
+  last.current = (
+    <>
+      {covers ? null : <ResizeHandle edge="left" label={t.resizePanel} min={320} keep={CHAT_MIN} onResize={(w) => setPaneWidth("panel", w)} className="top-[52px] bottom-0" />}
       <div className="flex h-[52px] shrink-0 items-center gap-1 border-b border-border px-2.5 max-md:h-14">
         {phone ? <IconButton label={t.backToChat} onClick={() => openPanel(null)}><ArrowLeft /></IconButton> : null}
         <Tabs className="flex-1" label={t.sidePanel} value={view ? panelKey(view) : panel} onChange={openPanel} items={tabs} />
         {phone ? null : <IconButton label={t.closePanel} onClick={() => openPanel(null)}><X /></IconButton>}
       </div>
       <div role="tabpanel" aria-label={tabs.find((x) => x.id === (view ? panelKey(view) : panel))?.label} className="min-h-0 flex-1 overflow-auto">
-        {panel === PREVIEW_TAB && preview ? (
+        {panel === CHANGES_TAB ? <ChangesPanel /> : panel === PREVIEW_TAB && preview ? (
           <div className="p-3">
             <UniversalFilePreview name={preview.name ?? "file"} mime={preview.mime} streamUrl={preview.streamUrl} textContent={preview.text} />
           </div>
@@ -84,6 +116,7 @@ export const SidePanel = memo(function SidePanel() {
           <Suspense fallback={null}><PluginWebviewHost key={panelKey(view)} contribution={view} /></Suspense>
         ) : null}
       </div>
-    </aside>
+    </>
   );
+  return frame(last.current);
 });

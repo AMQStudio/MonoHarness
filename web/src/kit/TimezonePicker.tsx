@@ -190,7 +190,7 @@ export function TimezonePicker({
         <span className="shrink-0 text-xs tabular-nums text-mutedfg" data-testid="timezone-live-preview">
           {activePreview.time}{activePreview.offset ? ` · ${activePreview.offset}` : ""}
         </span>
-        <ChevronDown className={cn("size-4 shrink-0 text-mutedfg transition-transform duration-150", open && "rotate-180")} aria-hidden="true" />
+        <ChevronDown className={cn("size-4 shrink-0 text-mutedfg transition-transform", open && "rotate-180")} aria-hidden="true" />
       </button>
         }
       >

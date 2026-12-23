@@ -4,7 +4,7 @@ import type { TurnEnvelope } from "../api/types";
 import { effortInUse, modelInUse } from "../lib/models";
 import { useStore } from "../store";
 import { chatStoreState, renderWithStore } from "../test-utils/render";
-import { ev, frames } from "../test-utils/turnFrames";
+import { ev, frames, part } from "../test-utils/turnFrames";
 import { Chat } from "./ChatCanvas";
 import { defaultApiClient, setMonoApiClient, type MonoApiClient } from "./client";
 
@@ -12,17 +12,16 @@ const PLACE = "web:soul:1";
 const { sendMessage } = useStore.getState();
 const field = () => screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
 const type = (value: string) => fireEvent.change(field(), { target: { value, selectionStart: value.length } });
-const queue = () => (useStore.getState().queueByPlace[PLACE] ?? []).map((m) => m.text);
 
 beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("mono_mock_api", "1");
-  useStore.setState({ ...chatStoreState([]), activePlace: PLACE, sessionsBySoul: { soul: [{ place: PLACE, soul_id: "soul", title: "Recent" }] }, drafts: {}, queueByPlace: {}, messagesByPlace: {}, deploymentMode: "local", sendMessage, contributions: null });
+  useStore.setState({ ...chatStoreState([]), activePlace: PLACE, sessionsBySoul: { soul: [{ place: PLACE, soul_id: "soul", title: "Recent" }] }, drafts: {}, messagesByPlace: {}, deploymentMode: "local", sendMessage, contributions: null });
 });
 afterEach(() => { setMonoApiClient(null); vi.restoreAllMocks(); });
 
 /** Turns that stay open until the test ends them. */
-function openTurns() {
+function openTurns({ joins = false, refuses = false } = {}) {
   const sent: { text: string; model?: string; effort?: string; attachments?: string[]; place: string }[] = [];
   const ends: ((last: TurnEnvelope[]) => void)[] = [];
   setMonoApiClient(Object.assign(Object.create(defaultApiClient) as MonoApiClient, {
@@ -30,13 +29,14 @@ function openTurns() {
     cancelChat: async () => { ends.at(-1)?.(frames(`turn-${ends.length}`, [ev.status("interrupted")], 2)); },
     streamChat: async function* (place: string, body: { text: string }) {
       const n = sent.push({ ...body, place });
+      if (n > 1 && refuses) throw new Error("offline");
+      if (n > 1 && joins) { yield* frames("turn-1", [ev.status("running")]); return; }
       yield* frames(`turn-${n}`, [ev.status("running")]);
       yield* await new Promise<TurnEnvelope[]>((resolve) => { ends.push(resolve); });
     },
   }));
-  const end = (status: "completed" | "failed") => act(async () => {
-    const n = ends.length;
-    ends[n - 1](frames(`turn-${n}`, [ev.speech("s", "ok"), ev.status(status, undefined, status === "failed" ? { code: "upstream_error", message: "x" } : undefined)], 2));
+  const end = (status: "completed" | "failed", more: TurnEnvelope["ev"][] = [], n = ends.length) => act(async () => {
+    ends[n - 1](frames(`turn-${n}`, [...more, ev.speech("s", "ok"), ev.status(status, undefined, status === "failed" ? { code: "upstream_error", message: "x" } : undefined)], 2));
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
   return { sent, end };
@@ -56,25 +56,23 @@ describe("sending", () => {
     expect(field()).toHaveValue("");
   });
 
-  it("while a turn works, Enter queues; the queue goes on by itself after an answer, one message per turn", async () => {
-    const { sent, end } = openTurns();
+  it("a message sent while a turn works joins it: it is shown once, at its place in the turn", async () => {
+    const { sent, end } = openTurns({ joins: true });
     renderWithStore(<Chat />);
     type("one");
     fireEvent.keyDown(field(), { key: "Enter" });
     await screen.findByRole("button", { name: "Stop" });
-    for (const text of ["two", "three"]) {
-      type(text);
-      expect(screen.getByRole("button", { name: "Send when this is finished" })).toBeEnabled();
-      fireEvent.keyDown(field(), { key: "Enter" });
-    }
-    expect(within(screen.getByRole("list", { name: "Waiting to be sent" })).getAllByRole("listitem").map((x) => x.textContent)).toEqual([expect.stringContaining("two"), expect.stringContaining("three")]);
-    expect(sent.map((m) => m.text)).toEqual(["one"]);
-    await end("completed");
+    type("two");
+    fireEvent.keyDown(field(), { key: "Enter" });
     await waitFor(() => expect(sent.map((m) => m.text)).toEqual(["one", "two"]));
-    expect(queue()).toEqual(["three"]);
+    expect(screen.getAllByText("two")).toHaveLength(1);
+    await end("completed", [part("message:m", "done", { kind: "message", text: "two" })]);
+    expect(within(await screen.findByTestId("joined-message")).getByText("two")).toBeInTheDocument();
+    expect(screen.getAllByText("two")).toHaveLength(1);
+    expect(useStore.getState().messages.map((m) => m.role)).toEqual(["user", "assistant"]);
   });
 
-  it("the queue waits after a failure, and after Stop; a message can be removed", async () => {
+  it("a message the turn does not take gets its own answer after it", async () => {
     const { sent, end } = openTurns();
     renderWithStore(<Chat />);
     type("one");
@@ -82,32 +80,23 @@ describe("sending", () => {
     await screen.findByRole("button", { name: "Stop" });
     type("two");
     fireEvent.keyDown(field(), { key: "Enter" });
-    await end("failed");
-    expect(sent).toHaveLength(1);
-    expect(queue()).toEqual(["two"]);
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
-    expect(queue()).toEqual([]);
+    await waitFor(() => expect(sent).toHaveLength(2));
+    await end("completed", [], 1);
+    await waitFor(() => expect(useStore.getState().messages.map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant"]));
+    await end("completed", [], 2);
+    await waitFor(() => expect(useStore.getState().messages.at(-1)).toMatchObject({ text: "ok", status: "completed", turn_id: "turn-2" }));
   });
 
-  it("Send now stops the turn and sends that message to the chat it was written in", async () => {
-    const { sent } = openTurns();
+  it("a message that could not be sent goes back into the field", async () => {
+    openTurns({ refuses: true });
     renderWithStore(<Chat />);
     type("one");
     fireEvent.keyDown(field(), { key: "Enter" });
     await screen.findByRole("button", { name: "Stop" });
     type("two");
     fireEvent.keyDown(field(), { key: "Enter" });
-    fireEvent.click(screen.getByRole("button", { name: "Send now" }));
-    await waitFor(() => expect(sent.map((m) => [m.text, m.place])).toEqual([["one", PLACE], ["two", PLACE]]));
-    expect(useStore.getState().messages.find((m) => m.role === "assistant")?.status).toBe("interrupted");
-  });
-
-  it("asks before the page closes only while something is queued", () => {
-    renderWithStore(<Chat />);
-    const closing = () => { const e = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; };
-    expect(closing()).toBe(false);
-    act(() => useStore.setState({ queueByPlace: { "web:other": [{ id: "q", text: "later", attachments: [] }] } }));
-    expect(closing()).toBe(true);
+    await waitFor(() => expect(field()).toHaveValue("two"));
+    expect(useStore.getState().messages).toHaveLength(2);
   });
 });
 
@@ -126,13 +115,12 @@ describe("drafts", () => {
   });
 });
 
-it("deleting a chat drops its draft and its queue", async () => {
+it("deleting a chat drops its draft", async () => {
   vi.spyOn(defaultApiClient, "deleteSession").mockResolvedValue();
-  useStore.setState({ drafts: { [PLACE]: "a", "web:other": "b" }, queueByPlace: { [PLACE]: [{ id: "q", text: "later", attachments: [] }] } });
+  useStore.setState({ drafts: { [PLACE]: "a", "web:other": "b" } });
   await useStore.getState().deleteSession(PLACE, "soul");
   expect(useStore.getState().drafts).toEqual({ "web:other": "b" });
   expect(JSON.parse(localStorage.getItem("mono_drafts") ?? "{}")).toEqual({ "web:other": "b" });
-  expect(useStore.getState().queueByPlace).toEqual({});
 });
 
 describe("model and thinking level", () => {
@@ -213,14 +201,13 @@ describe("suggestions", () => {
   });
 });
 
-it("a queued message keeps its files", async () => {
-  const { sent, end } = openTurns();
+it("a message sent into a turn keeps its files", async () => {
+  const { sent } = openTurns();
   const attachment = { handle: "att:1", filename: "a.txt", mime_type: "text/plain", size_bytes: 1, kind: "file" as const };
   void useStore.getState().submit("one");
   await waitFor(() => expect(sent).toHaveLength(1));
   useStore.setState({ pendingAttachments: [{ file: new File(["x"], "a.txt"), handle: "att:1", attachment }] });
-  await useStore.getState().submit("two");
+  void useStore.getState().submit("two");
   expect(useStore.getState().pendingAttachments).toEqual([]);
-  await end("completed");
   await waitFor(() => expect(sent[1]?.attachments).toEqual(["att:1"]));
 });

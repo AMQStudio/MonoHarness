@@ -122,7 +122,7 @@ export function ComposerSuggestions({ items, at, choose, hover, listId, optionId
   useEffect(() => { current.current?.scrollIntoView?.({ block: "nearest" }); }, [at]);
   if (items.length === 0) return null;
   return (
-    <div id={listId} role="listbox" aria-label={label} data-testid={testId} className="mono-pop-in thin-scroll absolute inset-x-0 bottom-full z-40 mb-2 max-h-72 overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-overlay">
+    <div id={listId} role="listbox" aria-label={label} data-testid={testId} className="mono-float thin-scroll absolute inset-x-0 bottom-full z-40 mb-2 max-h-72 overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-overlay">
       {items.map((item, i) => (
         <div
           key={item.id}

@@ -32,7 +32,7 @@ pub(super) fn compute_session_bell_fields(
         let kind = event_kind(ev).to_ascii_lowercase();
         if kind == "percept" {
             let txt = ev.get("payload").map_or_else(String::new, value_text);
-            in_scheduled_turn = txt.trim_start().starts_with("[Scheduled:");
+            in_scheduled_turn = monoharness_gateway::fired_schedule(&txt).is_some();
         } else if kind == "action"
             && detail_field(ev, "capability_id").and_then(Value::as_str) == Some("chat.speak")
         {
@@ -138,10 +138,14 @@ pub async fn sessions_list_handler(
             continue;
         }
         // Hide empty untitled sessions (duplicate "New chat" rows after reload);
-        // keep the default place and any session that actually has events.
+        // keep the default place and any session that has events or something attached.
         let entry_title = entry.get("title").and_then(Value::as_str).unwrap_or("");
         let untitled = entry_title.is_empty() || entry_title == place.as_str();
-        if !latest_by_place.contains_key(place) && untitled && place != &default_place {
+        if !latest_by_place.contains_key(place)
+            && untitled
+            && place != &default_place
+            && s.owner.handle().router().contexts_at(place).is_empty()
+        {
             continue;
         }
         push(&mut places, place);
@@ -430,6 +434,10 @@ pub async fn session_fork_handler(
         return admin_err(&err);
     }
 
+    let router = s.owner.handle().router();
+    if let Err(e) = router.copy_contexts(&source_place, &new_place) {
+        return admin_err(&AdminError::server(e.to_string()));
+    }
     let entry = {
         let mut meta = session_meta(&s);
         let mut ent = meta.add_session(&soul_id, &new_place, Some(&fork_title));
@@ -605,6 +613,9 @@ pub async fn session_delete_handler(
         serde_json::from_slice::<SessionDeleteBody>(&body).is_ok_and(|b| b.delete_files);
     let delete_files = delete_files_query || delete_files_body;
     let soul = soul_from_place(&place);
+    if let Err(e) = s.owner.handle().router().forget_contexts(&place) {
+        return admin_err(&AdminError::server(e.to_string()));
+    }
     session_meta(&s).hide(&place);
     emit_plugin_event(
         &s,

@@ -5,7 +5,7 @@ import { dedupeMediaItems, normalizeMediaPresentation } from "../lib/utils";
 import { arr, prefixApiUrl, rec, str, type Raw } from "./http";
 import type {
   AliasModel, Approval, ApprovalRequest, AttachmentInfo, MediaDeliveryItem, ParkReason,
-  PluginConfigField, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul, TurnEnvelope, TurnPart, TurnQuestionItem, TurnQuestionOption,
+  PluginConfigField, PluginInfo, ProviderInfo, Session, Soul, TurnEnvelope, TurnPart, TurnQuestionItem, TurnQuestionOption,
   TurnStatus, UiMessage,
 } from "./types";
 
@@ -59,37 +59,6 @@ export function normSession(r: Raw): Session {
   };
 }
 
-export function isInternalExpectationFragment(item: Record<string, unknown>): boolean {
-  const rawText = str(item.text ?? item.summary ?? item.title ?? item.label).trim().toLowerCase();
-  const hasRealSchedule = Boolean(
-    str(item.prompt).trim() ||
-    str(item.label).trim() ||
-    str(item.cron).trim() ||
-    item.next_due_ms != null ||
-    item.due_ms != null ||
-    item.due_at != null,
-  );
-  if (hasRealSchedule) return false;
-  return rawText === "effect" || rawText === "response" || rawText === "";
-}
-
-export function normScheduleJob(r: Raw): ScheduleJob {
-  const nextDue = parseTimestampMs(r.next_due_ms ?? r.due_ms ?? r.due_at);
-  const lastRun = parseTimestampMs(r.last_run_ms ?? r.last_run_at);
-  return {
-    id: str(r.id ?? r.job_id ?? r.schedule_id ?? "job"),
-    ...(r.label ? { label: str(r.label) } : {}),
-    ...(r.title ? { title: str(r.title) } : {}),
-    ...(r.prompt || r.text || r.message ? { prompt: str(r.prompt ?? r.text ?? r.message) } : {}),
-    ...(r.place ? { place: str(r.place) } : {}),
-    ...(r.soul_id ? { soul_id: str(r.soul_id) } : {}),
-    ...(r.cron ? { cron: str(r.cron) } : {}),
-    ...(nextDue !== undefined ? { next_due_ms: nextDue } : {}),
-    ...(lastRun !== undefined ? { last_run_ms: lastRun } : {}),
-    ...(r.status ? { status: str(r.status) } : {}),
-    ...(r.due_at ? { due_at: str(r.due_at) } : {}),
-  };
-}
 export function parseEnvelope(r: Raw): TurnEnvelope | null {
   if (r.v !== 2 || typeof r.seq !== "number" || !r.ev || typeof r.ev !== "object") return null;
   const ev = r.ev as Raw;
@@ -120,6 +89,7 @@ export function normMessage(r: Raw): UiMessage {
     id: str(r.id ?? crypto.randomUUID?.() ?? "msg"),
     role: r.role === "assistant" ? "assistant" : "user",
     text: str(r.text ?? r.content ?? r.body),
+    ...(r.schedule ? { schedule: str(r.schedule) } : {}),
     ...(r.turn_id ? { turn_id: str(r.turn_id) } : {}),
     ...(events?.length ? { events } : {}),
     ...derived,
@@ -202,7 +172,7 @@ const PART_KINDS = new Set<string>([
 export function normTurnPart(r: Raw): TurnPart | null {
   if (!str(r.id) || typeof r.seq !== "number" || !PART_KINDS.has(str(r.kind))) return null;
   if (r.kind === "media") return { ...(r as unknown as TurnPart & { kind: "media" }), items: dedupeMediaItems(arr<Raw>(r.items).map(normMediaItem)) };
-  if (r.kind === "message") return { ...(r as unknown as TurnPart & { kind: "message" }), attachments: arr<Raw>(r.attachments).map(normAttachment) };
+  if (r.kind === "message") return { ...(r as unknown as TurnPart & { kind: "message" }), text: str(r.text), attachments: arr<Raw>(r.attachments).map(normAttachment) };
   if (r.kind === "question") {
     const question = normQuestionItem(rec(r.question));
     return question ? { ...(r as unknown as TurnPart & { kind: "question" }), question } : null;
@@ -339,6 +309,7 @@ export function normApproval(r: Raw): Approval {
             label: r.label,
             arguments: r.arguments,
             ...(typeof r.subject === "string" ? { subject: r.subject } : {}),
+            ...(r.context ? { context: r.context as ApprovalRequest["context"] } : {}),
             ...(typeof r.kind === "string" ? { kind: r.kind as ApprovalRequest["kind"] } : {}),
             ...(r.activity && typeof r.activity === "object" ? { activity: r.activity as ApprovalRequest["activity"] } : {}),
           },

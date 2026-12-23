@@ -468,7 +468,7 @@ export function UniversalFilePreview({
               src={mediaUrl}
               alt={name}
               style={{ transform: `scale(${zoom})`, transformOrigin: "center center" }}
-              className="max-h-[65vh] max-w-full rounded-lg border border-border object-contain transition-transform duration-150"
+              className="max-h-[65vh] max-w-full rounded-lg border border-border object-contain transition-transform"
             />
           ) : (
             fallbackCard

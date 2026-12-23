@@ -107,6 +107,9 @@ pub trait DoorController: Doors + Send {
     /// Drops the held request for an action that was cancelled, so it can no longer be approved.
     fn withdraw_approval(&mut self, _action_id: &ActionId) {}
 
+    /// Gives the door the router, which knows what plugins attached to a conversation.
+    fn attach_router(&mut self, _router: crate::waist2::BodyRouter) {}
+
     /// Snapshot of currently held approvals as `(action_id, h_act)` pairs, for
     /// rebuilding the dispatcher's cross-soul ownership index after replay.
     /// Default: empty (controllers without an approval manager).
@@ -165,6 +168,9 @@ pub struct ValveDoorController {
     approved_action_ids: Vec<ActionId>,
     held_actions: BTreeMap<ActionId, Action>,
     denial_receipts: BTreeMap<ActionId, Receipt>,
+    router: Option<crate::waist2::BodyRouter>,
+    /// Conversation of the action that is judged next.
+    conversation: Option<(ActionId, Option<PlaceId>)>,
     /// `[[person]]` actors last applied to the snapshot, so a removed person stops being known.
     config_persons: std::collections::BTreeSet<ActorId>,
 }
@@ -198,6 +204,8 @@ impl ValveDoorController {
             approved_actions: BTreeMap::new(),
             approved_action_ids: Vec::new(),
             held_actions: BTreeMap::new(),
+            router: None,
+            conversation: None,
             denial_receipts: BTreeMap::new(),
             config_persons,
         }
@@ -275,7 +283,30 @@ impl Doors for ValveDoorController {
         self.valve.context(plan)
     }
 
+    fn observe_conversation(&mut self, action_id: &ActionId, place: Option<&PlaceId>) {
+        self.conversation = Some((action_id.clone(), place.cloned()));
+    }
+
     fn action(&mut self, action: &mut Action) -> DoorDecision {
+        if let Some(router) = &self.router {
+            match self.conversation.take() {
+                Some((id, place)) if id == action.action_id => {
+                    if let Some(place) = &place {
+                        crate::concierge::fill_place(action, place);
+                    }
+                    router.attach_context(action, place.as_ref());
+                }
+                // An approved action is judged again without its conversation.
+                _ if !router.has_current_context(action) => {
+                    return DoorDecision::Refuse {
+                        rule: "plugin.context_changed".to_owned(),
+                        reason: "the context of the conversation changed after this was asked"
+                            .to_owned(),
+                    };
+                }
+                _ => {}
+            }
+        }
         let grants_before = self.valve.approval_manager().grants().len();
         let decision = self.valve.action(action);
         let grants_after = self.valve.approval_manager().grants().len();
@@ -353,6 +384,9 @@ impl Doors for ValveDoorController {
 impl DoorController for ValveDoorController {
     fn withdraw_approval(&mut self, action_id: &ActionId) {
         self.valve.withdraw_approval(action_id);
+    }
+    fn attach_router(&mut self, router: crate::waist2::BodyRouter) {
+        self.router = Some(router);
     }
     fn pending_approvals(&self) -> Vec<(ActionId, String)> {
         self.pending_approval_pairs()

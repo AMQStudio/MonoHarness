@@ -57,13 +57,15 @@ const MAX_DENIAL_REASON_CHARS: usize = 4000;
 fn shown_payload(
     payload_utf8: &str,
     subject_name: Option<&str>,
-) -> Option<(Option<String>, Value)> {
+) -> Option<(Option<String>, Value, Option<String>)> {
     if payload_utf8.trim().is_empty() || payload_utf8.contains(char::REPLACEMENT_CHARACTER) {
         return None;
     }
     let mut arguments = serde_json::from_str::<Value>(payload_utf8)
         .unwrap_or_else(|_| Value::String(payload_utf8.to_owned()));
+    let mut context = None;
     if let Some(fields) = arguments.as_object_mut() {
+        context = monoharness_gateway::plugin_context::take_label(fields);
         // The model's own sentence is not part of what runs.
         fields.remove("human_prompt");
     }
@@ -77,7 +79,7 @@ fn shown_payload(
     }
     .filter(|text| !text.trim().is_empty())
     .map(str::to_owned);
-    Some((subject, arguments))
+    Some((subject, arguments, context))
 }
 
 /// Describes a held action from the payload that will run; `None` as in [`shown_payload`].
@@ -87,7 +89,10 @@ pub(super) fn approval_request(
     payload_utf8: &str,
 ) -> Option<ApprovalRequest> {
     let text = owner.handle().router().capability_text(capability_id);
-    let (subject, arguments) = shown_payload(payload_utf8, text.subject.as_deref())?;
+    let (subject, arguments, chosen) = shown_payload(payload_utf8, text.subject.as_deref())?;
+    let context = chosen.map(ContextText::Chosen).or_else(|| {
+        (!text.context_default.is_empty()).then_some(ContextText::Default(text.context_default))
+    });
     Some(ApprovalRequest {
         action: ActionText {
             kind: text.kind,
@@ -96,6 +101,7 @@ pub(super) fn approval_request(
             activity: text.activity,
         },
         arguments,
+        context,
     })
 }
 
@@ -366,19 +372,20 @@ mod tests {
 
     #[test]
     fn a_request_shows_what_runs_or_cannot_be_shown_at_all() {
-        let (subject, arguments) = shown_payload(
-            r#"{"command":"rm -rf build","human_prompt":"May I clean up?"}"#,
+        let (subject, arguments, context) = shown_payload(
+            r#"{"command":"rm -rf build","human_prompt":"May I clean up?","mono:context":{"place":"p","id":"folder","label":"shop","value":{"secret":1},"set_by":"o"}}"#,
             None,
         )
         .expect("displayable");
         assert_eq!(subject.as_deref(), Some("rm -rf build"));
         assert_eq!(arguments, json!({ "command": "rm -rf build" }));
+        assert_eq!(context.as_deref(), Some("shop"));
 
         // Two texts: only the manifest can say which one the action works on.
         let two = r#"{"path":"a.txt","content":"x"}"#;
         let named = shown_payload(two, Some("path")).expect("displayable");
         assert_eq!(named.0.as_deref(), Some("a.txt"));
-        let (subject, arguments) = shown_payload(two, None).expect("displayable");
+        let (subject, arguments, _) = shown_payload(two, None).expect("displayable");
         assert_eq!(subject, None);
         assert_eq!(arguments, json!({ "path": "a.txt", "content": "x" }));
 

@@ -648,7 +648,12 @@ pub async fn ui_invoke_handler(
             };
             return match state
                 .owner
-                .invoke_body_capability(capability, cap_payload, soul_id.as_deref())
+                .invoke_body_capability(
+                    capability,
+                    cap_payload,
+                    soul_id.as_deref(),
+                    body.get("place").and_then(Value::as_str),
+                )
                 .await
             {
                 Ok(receipt) => {

@@ -1,6 +1,5 @@
 /** Rendering helpers shared by component tests: one way to mount UI with the app's providers. */
 import { render } from "@testing-library/react";
-import { MotionConfig } from "motion/react";
 import type { ReactNode } from "react";
 import { MonoClientProvider } from "../kit/MonoClientProvider";
 import { useStore } from "../store";
@@ -12,9 +11,9 @@ type StoreState = ReturnType<typeof useStore.getState>;
 export function renderWithStore(ui: ReactNode, state?: Partial<StoreState>) {
   if (state) useStore.setState(state);
   return render(
-    <MotionConfig reducedMotion="user">
+    <>
       <MonoClientProvider>{ui}</MonoClientProvider>
-    </MotionConfig>,
+    </>,
   );
 }
 

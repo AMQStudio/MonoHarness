@@ -1,15 +1,15 @@
 import { humanizePluginName } from "../kit/PluginIcon";
 import {
   mockActivity, mockApprovals, mockAuthState, mockConfig, mockConfigSchema,
-  mockContributionsGrouped, mockCustomSkills, mockDoctor, mockHiddenPluginUi, mockJobs, mockLearnedSkills, mockLogin, mockLogout, mockMarketplace, mockPluginSkills,
-  mockMessages, mockModels, mockPeople, mockPlugins, mockPolicy, mockPromises, mockProviders, mockAbilities, mockUsage,
+  mockContributionsGrouped, mockCustomSkills, mockDoctor, mockHiddenPluginUi, mockLearnedSkills, mockLogin, mockLogout, mockMarketplace, mockPluginSkills,
+  mockMessages, mockModels, mockPeople, mockPlugins, mockPolicy, mockProviders, mockAbilities, mockUsage,
   mockSessions, mockSouls, mockStatus, mockStreamChat, mockUpload,
   mockRegister as mockRegisterAuth,
 } from "./mock";
 import type {
   ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
-  GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContributions, PluginInfo,
-  AliasModel, ConnectModelRequest, DetectedAccess, ProviderInfo, ProviderModelInfo, ProviderPreset, PersonAbilities, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
+  GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContext, PluginContextLabel, PluginContributions, PluginInfo,
+  AliasModel, ConnectModelRequest, DetectedAccess, ProviderInfo, ProviderModelInfo, ProviderPreset, PersonAbilities, ResetMode, Schedule, ScheduleChange, Session, SetupStatus, SkillsState,
   ParkReason, Soul, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
@@ -18,15 +18,15 @@ import {
   ApiRequestError, type Raw,
 } from "./http";
 import {
-  isInternalExpectationFragment, normAliasModel, normApproval, normAttachment, normMessage,
-  normPlugin, normPluginConfigSchema, normProvider, normQuestionItem, normScheduleJob, normSession, normSoul,
+  normAliasModel, normApproval, normAttachment, normMessage,
+  normPlugin, normPluginConfigSchema, normProvider, normQuestionItem, normSession, normSoul,
   parseEnvelope, TURN_STATUSES,
 } from "./normalize";
 export { parseEnvelope };
 
 export { expandDottedPatch, flattenContributions };
 export { ApiRequestError, getMonoApiBasePrefix, isMockApi, readSseStream, setCsrfToken, setMonoApiBasePrefix } from "./http";
-export { isInternalExpectationFragment, normProvider } from "./normalize";
+export { normProvider } from "./normalize";
 
 async function request<T>(path: string, init: RequestInit = {}, _retriedCsrf = false): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
@@ -487,24 +487,15 @@ export const api = {
       };
     });
   },
-  async getPromises(): Promise<Record<string, unknown>[]> {
-    if (isMockApi()) return mockPromises.filter((p) => !isInternalExpectationFragment(p));
-    const r = await request<Raw | Raw[]>("/api/promises");
-    const items = arr<Raw>(Array.isArray(r) ? r : r.promises) as Record<string, unknown>[];
-    return items.filter((p) => !isInternalExpectationFragment(p));
+  async listSchedules(): Promise<Schedule[]> {
+    if (isMockApi()) return [];
+    return arr<Schedule>(rec(await request<Raw>("/api/schedules")).schedules).filter((s) => s.status !== "completed");
   },
-  async listJobs(soulId?: string): Promise<ScheduleJob[]> {
-    if (isMockApi()) {
-      return soulId ? mockJobs.filter((j) => !j.soul_id || j.soul_id === soulId) : [...mockJobs];
-    }
-    const q = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
-    try {
-      const r = await request<Raw | Raw[]>(`/api/jobs${q}`);
-      return arr<Raw>(Array.isArray(r) ? r : r.jobs ?? r.schedules ?? r.items).map(normScheduleJob);
-    } catch {
-      const r = await request<Raw | Raw[]>(`/api/schedules${q}`).catch(() => []);
-      return arr<Raw>(Array.isArray(r) ? r : r.schedules ?? r.jobs ?? r.items).map(normScheduleJob);
-    }
+  async changeSchedule(id: string, change: ScheduleChange): Promise<void> {
+    await request(`/api/schedules/${encodeURIComponent(id)}`, { method: "PATCH", ...json(change) });
+  },
+  async deleteSchedule(id: string): Promise<void> {
+    await request(`/api/schedules/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
   async getActivity(): Promise<Record<string, unknown>[]> {
     if (isMockApi()) return mockActivity;
@@ -532,12 +523,12 @@ export const api = {
     return rec(await request<Raw>("/api/update/check"));
   },
 
-  async listPluginContributions(all = false): Promise<PluginContributions> {
-    if (isMockApi()) return flattenContributions(mockContributionsGrouped as unknown as Raw);
+  async listPluginContributions(all = false, locale?: string): Promise<PluginContributions> {
+    if (isMockApi()) return flattenContributions(mockContributionsGrouped as unknown as Raw, locale);
     // Server returns grouped per-plugin rows; flattenContributions stamps
     // plugin_id/plugin_name per item (the flat read was the live bug).
     const path = all ? "/api/plugins/contributions?visibility=all" : "/api/plugins/contributions";
-    return flattenContributions(rec(await request<Raw>(path)));
+    return flattenContributions(rec(await request<Raw>(path)), locale);
   },
   async getPluginUiVisibility(): Promise<string[]> {
     if (isMockApi()) return [...mockHiddenPluginUi];
@@ -553,12 +544,26 @@ export const api = {
     const r = rec(await request<Raw>("/api/plugins/ui-visibility", { method: "PUT", ...json({ hidden }) }));
     return arr<string>(r.hidden);
   },
-  async pluginUiInvoke(pluginId: string, capability: string, payload: unknown, soulId?: string): Promise<unknown> {
+  async pluginUiInvoke(pluginId: string, capability: string, payload: unknown, soulId?: string, place?: string): Promise<unknown> {
     if (isMockApi()) return { ok: true, capability, payload };
     return request(
       `/api/plugins/${encodeURIComponent(pluginId)}/ui/invoke`,
-      post({ capability, payload, ...(soulId ? { soul_id: soulId } : {}) }),
+      post({ capability, payload, ...(soulId ? { soul_id: soulId } : {}), ...(place ? { place } : {}) }),
     );
+  },
+  async listContexts(place: string): Promise<PluginContextLabel[]> {
+    if (isMockApi()) return [];
+    return arr<PluginContextLabel>(rec(await request<Raw>(`/api/sessions/${encodeURIComponent(place)}/contexts`)).contexts);
+  },
+  async getContext(pluginId: string, place: string): Promise<PluginContext | null> {
+    if (isMockApi()) return null;
+    const r = rec(await request<Raw>(`/api/plugins/${encodeURIComponent(pluginId)}/context?place=${encodeURIComponent(place)}`));
+    return (r.context as PluginContext | null) ?? null;
+  },
+  /** `note` is what the assistant is told about a request that ends with the change. */
+  async setContext(pluginId: string, place: string, context: PluginContext | null, note: string): Promise<void> {
+    if (isMockApi()) return;
+    await request(`/api/plugins/${encodeURIComponent(pluginId)}/context`, { method: "PUT", ...json({ place, context, note }) });
   },
   async getConfig(soulId?: string): Promise<Record<string, unknown>> {
     if (isMockApi()) return { ...mockConfig };

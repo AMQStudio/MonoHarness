@@ -1174,6 +1174,11 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
         if !attachments.is_empty() {
             msg["attachments"] = Value::Array(attachments);
         }
+        if role == "user"
+            && let Some((name, _)) = monoharness_gateway::fired_schedule(&segment)
+        {
+            msg["schedule"] = json!(name);
+        }
         if role == "assistant" {
             group_trigger = trigger;
             last_speak_segment = Some(segment);

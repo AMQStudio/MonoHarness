@@ -1,5 +1,4 @@
 import { AssistantRuntimeProvider, ThreadPrimitive, fromThreadMessageLike, useExternalStoreRuntime } from "@assistant-ui/react";
-import { AnimatePresence, motion } from "motion/react";
 import { ArrowDown, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
@@ -10,10 +9,13 @@ import { BrandSymbol } from "./Brand";
 import { sentenceText, statusOf } from "../lib/steps";
 import { isVisibleSpeech } from "../lib/turnParts";
 import { ChatHeader } from "./ChatHeader";
+import { Scheduled } from "./Scheduled";
 import { SidePanel } from "./SidePanel";
 import { PHONE, WIDE, useMedia } from "../lib/useMedia";
 import { Skeleton } from "./ui/skeleton";
 import { ShareChatModal, type ShareRequest, type ShareResult } from "./ShareChatModal";
+import { useStay } from "./ui/stay";
+import { useGlide } from "./ui/useGlide";
 import { useT } from "./useT";
 import { isHtmlMedia } from "./AssistantMedia";
 import { Composer, type ComposerPopover } from "./Composer";
@@ -42,11 +44,8 @@ function EmptyStarterPrompts() {
   const t = useT();
   const setDraft = useStore((s) => s.setDraft);
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: 0.22, duration: 0.2 }}
-      className="mt-5 flex w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-center"
+    <div
+      className="mono-rise mt-5 flex w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-center"
       data-testid="empty-starter-prompts"
       aria-label={t.starterUsePrompt}
     >
@@ -64,11 +63,30 @@ function EmptyStarterPrompts() {
           <span className="truncate">{prompt}</span>
         </button>
       ))}
-    </motion.div>
+    </div>
   );
 }
 
-export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<ShareResult> } = {}) {
+function JumpToBottom({ shown: wanted, onClick }: { shown: boolean; onClick: () => void }) {
+  const t = useT();
+  const ref = useRef<HTMLDivElement | null>(null);
+  const { shown, leaving } = useStay(wanted, ref);
+  return shown ? (
+    <div ref={ref} inert={leaving} data-leaving={leaving} className="mono-rise pointer-events-none absolute inset-x-0 bottom-36 z-10 flex justify-center">
+      <button type="button" aria-label={t.jumpToBottom} onClick={onClick} className="pointer-events-auto flex items-center gap-1 rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-fg shadow-overlay hover:bg-hover">
+        <ArrowDown className="size-3.5" /> {t.jumpToBottom}
+      </button>
+    </div>
+  ) : null;
+}
+
+/** The open chat, or the page that takes its place. */
+export function Chat(props: { onShare?: (req: ShareRequest) => Promise<ShareResult> } = {}) {
+  const scheduled = useStore((s) => s.scheduledPage !== null);
+  return scheduled ? <Scheduled /> : <Conversation {...props} />;
+}
+
+function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<ShareResult> } = {}) {
   const t = useT();
   const messages = useStore((s) => s.messages);
   const isStreaming = useStore((s) => selectIsPlaceStreaming(s, s.activePlace));
@@ -80,6 +98,8 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   const announcement = status ? sentenceText(status.sentence) : lastAssistant?.text ? `${t.responseComplete} ${answer}` : "";
   const sendMessage = useStore((s) => s.sendMessage);
   const regenerate = useStore((s) => s.regenerate);
+  const mainRef = useRef<HTMLElement | null>(null);
+  useGlide(mainRef, "x", useStore((s) => `${s.sidebarCollapsed} ${s.panel !== null}`));
   const activeSoulId = useStore((s) => s.activeSoulId);
   const souls = useStore((s) => s.souls);
   const resolvedLocale = useStore((s) => s.resolvedLocale);
@@ -268,7 +288,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
     <AssistantRuntimeProvider runtime={runtime}>
       <ActionsCtx.Provider value={actions}>
         <div className="relative flex min-w-0 flex-1">
-        <main className="flex min-w-0 flex-1 flex-col bg-canvas" aria-label={activeSoul?.name ?? "Mono"} aria-busy={isStreaming} inert={covered}>
+        <main ref={mainRef} className="flex min-w-0 flex-1 flex-col bg-canvas" aria-label={activeSoul?.name ?? "Mono"} aria-busy={isStreaming} inert={covered}>
           <ChatHeader canShare={Boolean(onShare)} />
           {error ? (
             <div role="alert" className="shrink-0 border-b border-err/30 bg-err/10 px-4 py-2 text-sm text-err">
@@ -311,7 +331,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     handleFiles(droppedFiles);
                   }
                 }}
-                className="thin-scroll min-h-0 flex-1 overflow-y-auto"
+                className="thin-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
               >
                 {showChatSkeleton ? (
                   <div className="mx-auto w-full max-w-[720px] space-y-4 px-4 py-8" data-testid="chat-loading-skeleton" aria-label={t.loadingChats}>
@@ -324,52 +344,26 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                   </div>
                 ) : messages.length === 0 ? (
                   <div className="mx-auto flex max-w-xl flex-col items-center px-4 pt-[55px] text-center sm:pt-[89px]">
-                    <motion.div
-                      initial={{ opacity: 0, y: 10, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }}
-                      transition={{ type: "spring", stiffness: 260, damping: 26 }}
-                    >
-                      <BrandSymbol size={56} />
-                    </motion.div>
-                    <motion.h2
-                      initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.08, duration: 0.25 }}
-                      className="mt-5 text-balance text-2xl font-medium tracking-[-0.015em] text-fg"
-                    >
-                      {greeting}
-                    </motion.h2>
-                    <motion.p
-                      initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.16 }}
-                      className="mt-1.5 text-pretty text-sm text-mutedfg"
-                    >
-                      {activeSoul ? `${activeSoul.name} · ` : ""}{t.emptySubtitle}
-                    </motion.p>
+                    <BrandSymbol size={56} className="mono-rise" />
+                    <h2 className="mono-rise mt-5 text-balance text-2xl font-medium tracking-[-0.015em] text-fg">{greeting}</h2>
+                    <p className="mono-rise mt-1.5 text-pretty text-sm text-mutedfg">{activeSoul ? `${activeSoul.name} · ` : ""}{t.emptySubtitle}</p>
                     {needsModel ? null : <EmptyStarterPrompts />}
                   </div>
                 ) : (
-                  <div key={activePlace ?? "draft"} data-testid="chat-thread" className="mx-auto w-full max-w-[720px] py-[21px]">
+                  <div key={activePlace ?? "draft"} data-testid="chat-thread" data-glide="thread" className="mx-auto w-full max-w-[720px] py-[21px]">
                     <ThreadPrimitive.Messages components={{ Message: MessageItem }} />
                   </div>
                 )}
               </ThreadPrimitive.Viewport>
 
-              <AnimatePresence initial={false}>
-                {!nearBottom && messages.length > 0 ? (
-                  <motion.button
-                    type="button"
-                    aria-label={t.jumpToBottom}
-                    initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 6 }}
-                    onClick={() => scrollToBottom("smooth")}
-                    className="absolute bottom-36 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-fg shadow-overlay hover:bg-hover"
-                  >
-                    <ArrowDown className="size-3.5" /> {t.jumpToBottom}
-                  </motion.button>
-                ) : null}
-              </AnimatePresence>
+              <JumpToBottom shown={!nearBottom && messages.length > 0} onClick={() => scrollToBottom("smooth")} />
 
               <div className="shrink-0 px-2 pt-2 pb-3 sm:px-4 sm:pb-4">
                 <div
                   data-testid="chat-composer-dropzone"
+                  data-glide="composer"
                   className={cn(
-                    "mx-auto w-full max-w-[692px] rounded-xl border-2 border-dashed transition-[opacity,border-color] duration-150 ease-out",
+                    "mx-auto w-full max-w-[692px] rounded-xl border-2 border-dashed transition-[opacity,border-color]",
                     dragMode === "artifact" && "border-accent",
                     dragMode === "files" && "border-borderstrong",
                     !dragMode && "border-transparent",

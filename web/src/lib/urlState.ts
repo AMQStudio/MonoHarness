@@ -1,13 +1,13 @@
 /**
  * Keeps the address in step with the view: `place` (open chat), `soul` (assistant of a new chat),
- * `settings` + `item` (open settings section, and the one thing open in it) and `panel` (open side panel tab). Other parameters
+ * `settings` + `item` (open settings section, and the one thing open in it) `panel` (open side panel tab) and `page` (a page in place of the chat). Other parameters
  * are left alone. Opening something adds a history entry; closing it goes back when the entry
  * below is the same view without it.
  */
 import { SETTINGS_SECTIONS, useStore } from "../store";
 import type { State } from "../store-types";
 
-const KEYS = ["place", "soul", "settings", "item", "panel"] as const;
+const KEYS = ["place", "soul", "settings", "item", "panel", "page"] as const;
 type View = Partial<Record<(typeof KEYS)[number], string>>;
 
 function viewOfState(s: State): View {
@@ -16,6 +16,7 @@ function viewOfState(s: State): View {
     ...(s.activePlace ? { place: s.activePlace } : soul && !soul.is_default ? { soul: soul.id } : {}),
     ...(s.settingsOpen ? { settings: s.settingsSection, ...(s.settingsItem ? { item: s.settingsItem } : {}) } : {}),
     ...(s.panel ? { panel: s.panel } : {}),
+    ...(s.scheduledPage ? { page: "scheduled" } : {}),
   };
 }
 
@@ -39,6 +40,7 @@ function openOverlays(view: View): void {
   const section = SETTINGS_SECTIONS.find((x) => x === view.settings);
   if (section) s.setSettings(true, section, view.item);
   else if (s.settingsOpen) s.setSettings(false);
+  if ((view.page === "scheduled") !== (s.scheduledPage !== null)) s.openScheduled(view.page === "scheduled" ? {} : null);
   if ((view.panel ?? null) !== s.panel) s.openPanel(view.panel ?? null);
 }
 
@@ -68,13 +70,13 @@ export function syncUrlState(): () => void {
     if (url === here) return;
     const now = viewOfUrl();
     const below = (window.history.state as { below?: string } | null)?.below;
-    const closes = (now.settings && !next.settings) || (now.panel && !next.panel);
+    const closes = (now.settings && !next.settings) || (now.panel && !next.panel) || (now.page && !next.page);
     if (!first && closes && below === url) {
       goingBack = true;
       window.history.back();
       return;
     }
-    const opens = (next.settings && (now.settings !== next.settings || now.item !== next.item)) || (!now.panel && next.panel) || (now.place && now.place !== next.place);
+    const opens = (next.settings && (now.settings !== next.settings || now.item !== next.item)) || (!now.panel && next.panel) || (!now.page && next.page) || (now.place && now.place !== next.place);
     if (first || !opens) window.history.replaceState(window.history.state, "", url);
     else window.history.pushState({ ...window.history.state, below: here }, "", url);
   };

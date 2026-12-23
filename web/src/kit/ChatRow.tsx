@@ -54,6 +54,7 @@ export const ChatRow = memo(function ChatRow({ chat, waiting, soul, renaming, me
   return (
     <li
       data-testid={`session-row-${chat.place}`}
+      data-glide={chat.place}
       className="group relative flex items-center [contain-intrinsic-size:auto_34px] [content-visibility:auto]"
       onContextMenu={(e) => {
         const button = e.currentTarget.querySelector<HTMLElement>("[aria-haspopup]");

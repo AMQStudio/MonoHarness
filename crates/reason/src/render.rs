@@ -494,7 +494,8 @@ impl RenderExtras {
                             .and_then(|v| v["summary"].as_str().map(ToOwned::to_owned))
                             .unwrap_or_else(|| raw.into_owned())
                     } else {
-                        raw.into_owned()
+                        monoharness_core::without_member(&raw, monoharness_protocol::CONTEXT_MEMBER)
+                            .into_owned()
                     };
                     self.event_payloads.insert(eid, text);
                 } else if !self.event_payloads.contains_key(&eid)

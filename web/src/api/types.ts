@@ -54,7 +54,6 @@ export interface Session {
   created_at?: string;
   updated_at?: string;
   last_activity_ms?: number;
-  active_schedule_count?: number;
   has_promise_alert?: boolean;
   unread_count?: number;
   manual_title?: boolean;
@@ -94,19 +93,21 @@ export interface SkillsState {
   learned_skills: LearnedSkill[];
 }
 
-export interface ScheduleJob {
+/** Something Mono does at a set time, in the chat it was asked for. */
+export interface Schedule {
   id: string;
+  soul_id: string;
+  place: string;
+  prompt: string;
   label?: string;
-  title?: string;
-  prompt?: string;
-  place?: string;
-  soul_id?: string;
+  /** Absent when it runs once. */
   cron?: string;
-  next_due_ms?: number;
-  last_run_ms?: number;
-  status?: string;
-  due_at?: string;
+  timezone: string;
+  status: "active" | "paused" | "completed";
+  next_due_ms: number;
 }
+
+export type ScheduleChange = { action: "pause" | "resume" } | { action: "update"; label: string; prompt: string; cron?: string; run_at_ms?: number };
 
 export interface AttachmentInfo {
   handle: string;
@@ -208,6 +209,12 @@ interface PartBase {
   t1?: number;
 }
 
+/** A typed result. `full` is the attachment with the whole text when only a part came with the turn. */
+export type DisplayItem =
+  | { type: "diff"; path: string; change: "created" | "modified" | "deleted"; patch: string; truncated?: boolean; full?: string }
+  | { type: "terminal"; command: string; exit_code?: number; output: string; truncated?: boolean; full?: string }
+  | { type: "file"; name: string; mime: string; handle: string };
+
 type PartBody =
   | { kind: "speech"; role: "opening" | "progress" | "final"; text: string }
   | { kind: "reasoning"; text: string; model_ms?: number }
@@ -216,7 +223,7 @@ type PartBody =
   | { kind: "message"; text: string; attachments?: AttachmentInfo[] }
   | {
       kind: "tool"; call_id: string; name: string; state: ToolState; args?: unknown; result?: unknown;
-      is_error?: boolean; approval_id?: string; action?: ActionText;
+      is_error?: boolean; approval_id?: string; action?: ActionText; display?: DisplayItem[]; plugin_id?: string;
     }
   | { kind: "tasks"; tasks: TurnTaskInfo[] }
   | { kind: "job"; job_id: string; state: "running" | "exited" | "lost"; command?: string; exit_code?: number; output_preview?: string; place?: string; activity?: string }
@@ -227,6 +234,8 @@ type PartBody =
       inline?: { mime: string; eligible: boolean; bytes?: number };
     }
   | { kind: "media"; items: MediaDeliveryItem[] }
+  /** What the person wrote while the turn ran. */
+  | { kind: "message"; text: string; attachments?: AttachmentInfo[] }
   | { kind: "plugin_part"; part_type: string; plugin_id: string; part_kind: string; data: unknown }
   | { kind: "retry"; attempt: number; max?: number; reason: string; retry_at?: number; state: "waiting" | "resumed" | "exhausted" }
   | { kind: "notice"; level: "info" | "warn" | "error"; code?: string; text: string }
@@ -271,6 +280,12 @@ export interface TurnView {
 }
 
 export interface UiMessage {
+  /** Sent while a turn was open; the turn may take it in. */
+  joining?: boolean;
+  /** When this page sent it (ms); absent on a message that was loaded. */
+  sent_at?: number;
+  /** Name of the schedule that started this message instead of the person. */
+  schedule?: string;
   id: string;
   role: "user" | "assistant";
   text: string;
@@ -388,7 +403,7 @@ const asArr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
  * the legacy flat top-level shape. This is the one place the grouped →
  * flat contract lives; both the live client and the mock use it.
  */
-export function flattenContributions(r: RawRecord): PluginContributions {
+export function flattenContributions(r: RawRecord, locale = "en"): PluginContributions {
   const surfaces: ContributionSurface[] = [
     "sidebar_views",
     "chat_panels",
@@ -413,7 +428,7 @@ export function flattenContributions(r: RawRecord): PluginContributions {
         id: asStr(c.id),
         plugin_id: asStr(c.plugin_id ?? c.pluginId ?? pluginId),
         plugin_name: pluginName ? asStr(pluginName) : c.plugin_name ? asStr(c.plugin_name) : undefined,
-        title: asStr(c.title ?? c.id),
+        title: asStr((c.titles as RawRecord | undefined)?.[locale] ?? c.title ?? c.id),
         entry: c.entry ? asStr(c.entry) : undefined,
         icon: c.icon ? asStr(c.icon) : undefined,
       });
@@ -616,7 +631,15 @@ export interface ActionText {
 /** What a held action would run; `arguments` always has everything. */
 export interface ApprovalRequest extends ActionText {
   arguments: unknown;
+  /** Where the plugin works: what the person chose, or the plugin's own words by language. */
+  context?: string | Record<string, string>;
 }
+
+/** What a plugin attached to a conversation, such as the folder it works in. */
+export interface PluginContextLabel { plugin_id: string; id: string; label: string }
+
+/** The whole context; `value` is only for the plugin itself. */
+export interface PluginContext { id: string; label: string; value?: unknown }
 
 export interface Approval {
   id: string;

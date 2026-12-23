@@ -1,7 +1,7 @@
 // Settings sections and the shapes the app store holds: pending attachments, toasts and State.
 import type {
   AliasModel, Approval, AttachmentInfo, AuthState, LocaleSetting, MarketplaceEntry,
-  PluginContributions, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul, StatusResponse,
+  PluginContext, PluginContextLabel, PluginContributions, PluginInfo, ProviderInfo, Schedule, Session, Soul, StatusResponse,
   ThemeSetting, UiMessage,
 } from "./api/types";
 
@@ -10,13 +10,6 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 /** What this browser may show a notification for. */
 export type NotificationKind = "answer" | "done" | "scheduled";
-
-/** A message written while the assistant works. */
-export interface QueuedMessage {
-  id: string;
-  text: string;
-  attachments: AttachmentInfo[];
-}
 
 export type DeploymentMode = "local" | "managed";
 
@@ -38,12 +31,21 @@ export interface FilePreview {
 }
 
 export const PREVIEW_TAB = "preview";
+export const CHANGES_TAB = "changes";
+
+/** The file whose changes are open, and the turn that made them. */
+export interface OpenChanges { messageId: string; path: string }
+
+/** Widths the person chose, in pixels; `null` is the usual width. */
+export interface PaneWidths { sidebar: number | null; panel: number | null }
 
 export interface Toast {
   id: string;
   kind: "ok" | "err" | "info";
   text: string;
 }
+
+export interface ScheduledPage { place?: string; name?: string }
 
 export interface State {
   theme: ThemeSetting;
@@ -67,9 +69,13 @@ export interface State {
   allContributions: PluginContributions | null;
   /** Hidden plugin-UI contribution keys (`"<plugin>:<surface>:<id>"`). */
   hiddenPluginUi: string[];
-  /** Open tab of the side panel: `"<plugin>:<id>"` of a plugin view, `PREVIEW_TAB`, or null when closed. */
+  /** Open tab of the side panel: `"<plugin>:<id>"` of a plugin view, `PREVIEW_TAB`, `CHANGES_TAB`, or null when closed. */
   panel: string | null;
   pluginPreview: FilePreview | null;
+  changes: OpenChanges | null;
+  /** What plugins attached to the open conversation. */
+  contexts: PluginContextLabel[];
+  paneWidths: PaneWidths;
   souls: Soul[];
   sessionsBySoul: Record<string, Session[]>;
   activeSoulId: string | null;
@@ -88,7 +94,9 @@ export interface State {
   unreadPlaces: Record<string, number>;
   promiseAlertsByPlace: Record<string, boolean>;
   approvals: Approval[];
-  jobs: ScheduleJob[];
+  schedules: Schedule[];
+  /** The Scheduled page is open; `name` and `place` name the schedule to change at once. */
+  scheduledPage: ScheduledPage | null;
   providers: ProviderInfo[];
   /** Registry model aliases (`GET /api/models`), retired ones included and flagged. */
   models: AliasModel[];
@@ -107,8 +115,6 @@ export interface State {
   pendingAttachments: PendingAttachment[];
   /** Text not sent yet, by chat (`draftKey`). */
   drafts: Record<string, string>;
-  /** Messages that wait for the turn of their chat to end. */
-  queueByPlace: Record<string, QueuedMessage[]>;
   composerModel: string;
   composerEffort: string;
   composerEffortTouched: boolean;
@@ -123,19 +129,23 @@ export interface State {
   toggleSidebar: () => void;
   setMobileSidebarOpen: (open: boolean) => void;
   loadSoulsAndSessions: () => Promise<void>;
-  selectSession: (place: string, soulId?: string) => Promise<void>;
+  /** `keepPage`: the page that takes the place of the chat stays open. */
+  selectSession: (place: string, soulId?: string, keepPage?: boolean) => Promise<void>;
   createSoul: (body: { name: string; instructions?: string; bio?: string; avatar_url?: string; model?: string; effort?: string; timezone?: string }) => Promise<Soul | null>;
   login: (username: string, password: string) => Promise<boolean>;
   register: (username: string, password: string) => Promise<boolean>;
   logout: () => Promise<void>;
   setConnectModelOpen: (open: boolean | string) => void;
   loadContributions: () => Promise<void>;
-  loadAllContributions: () => Promise<void>;
   setPluginUiVisibility: (hidden: string[]) => Promise<void>;
   togglePluginUiVisibility: (key: string) => Promise<void>;
   openPanel: (panel: string | null) => void;
   /** Shows a file in the side panel; null closes it. */
   setPluginPreview: (p: FilePreview | null) => void;
+  openChanges: (changes: OpenChanges) => void;
+  loadContexts: () => Promise<void>;
+  setContext: (pluginId: string, context: PluginContext | null) => Promise<boolean>;
+  setPaneWidth: (pane: keyof PaneWidths, width: number | null) => void;
   updateSoul: (id: string, body: Partial<Soul>) => Promise<void>;
   deleteSoul: (id: string) => Promise<void>;
   startDraftSession: (soulId?: string) => void;
@@ -145,11 +155,8 @@ export interface State {
   togglePinSession: (place: string, soulId: string) => void;
   deleteSession: (place: string, soulId: string, options?: { deleteFiles?: boolean }) => Promise<void>;
   setDraft: (text: string) => void;
-  /** Sends what was written: as the answer to an open request, into the queue while a turn runs, or as a message. */
+  /** Sends what was written: as the answer to an open request, into the open turn, or as a new message. */
   submit: (text: string) => Promise<void>;
-  /** Stops the running turn, if any, and sends a queued message. */
-  sendNow: (place: string, id: string) => Promise<void>;
-  unqueue: (place: string, id: string) => void;
   /** `place` sends to that chat without the files waiting at the composer. */
   sendMessage: (text: string, opts?: { attachments?: AttachmentInfo[]; place?: string }) => Promise<void>;
   cancelStream: () => Promise<void>;
@@ -161,7 +168,8 @@ export interface State {
   resolveApproval: (id: string, decision: "approved" | "denied", reason?: string) => Promise<void>;
   replyQuestion: (messageId: string, questionId: string, answers: string[]) => Promise<void>;
   dismissQuestion: (messageId: string, questionId: string) => Promise<void>;
-  loadJobs: () => Promise<void>;
+  loadSchedules: () => Promise<void>;
+  openScheduled: (page: ScheduledPage | null) => void;
   loadProviders: () => Promise<void>;
   loadModels: () => Promise<void>;
   loadPlugins: (soulId?: string) => Promise<void>;

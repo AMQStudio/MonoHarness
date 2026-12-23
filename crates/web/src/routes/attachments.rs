@@ -131,6 +131,40 @@ pub(super) fn enrich_message_attachments(s: &AppState, messages: &mut [Value]) {
     }
 }
 
+/// Keeps `bytes` in the attachment store, where the WebUI can read them again.
+pub(super) fn store_web_file(
+    store: &std::sync::Mutex<monoharness_gateway::AttachmentStore>,
+    actor: &monoharness_protocol::ActorId,
+    now: monoharness_protocol::Time,
+    slot: ModalitySlot,
+    bytes: &[u8],
+    filename: &str,
+    mime: &str,
+) -> Result<monoharness_protocol::AttachmentHandle, String> {
+    let params = BlobPutParams {
+        headers: Waist2Headers::new("web-upload"),
+        sha256: sha256_hex(bytes),
+        byte_len: bytes.len() as u64,
+        inline_bytes: Some(OpaquePayload::from_bytes(bytes.to_vec())),
+    };
+    let mut store = store.lock().unwrap_or_else(|e| e.into_inner());
+    let staged = store
+        .put_staged_blob(Some("web"), params, now)
+        .map_err(|e| format!("custody_error:{e}"))?;
+    store
+        .promote_staged_blob_named(
+            &staged.blob_ref,
+            "web",
+            actor,
+            None,
+            slot,
+            now,
+            Some(filename),
+            Some(mime),
+        )
+        .map_err(|e| format!("custody_error:{e}"))
+}
+
 pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipart) -> Response {
     while let Some(field) = match mp.next_field().await {
         Ok(f) => f,
@@ -155,64 +189,7 @@ pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipar
         let actor = s.owner.owner_actor().clone();
         let size = bytes.len() as u64;
         let slot = upload_modality_slot_for_mime(&mime).unwrap_or(ModalitySlot::SensorBlob);
-        let result: Result<monoharness_protocol::AttachmentHandle, (StatusCode, String)> = {
-            let mut store = s.attachments.lock().unwrap_or_else(|e| e.into_inner());
-            if bytes.len() <= MAX_INLINE_ATTACHMENT_BYTES {
-                store
-                    .ingest_inline_bytes_named(
-                        "web",
-                        &actor,
-                        None,
-                        slot,
-                        &bytes,
-                        now,
-                        Some(&filename),
-                        Some(&mime),
-                    )
-                    .map_err(|e| match e {
-                        monoharness_gateway::AttachmentCustodyError::InlineLimitExceeded {
-                            ..
-                        } => (
-                            StatusCode::PAYLOAD_TOO_LARGE,
-                            "attachment_too_large".to_owned(),
-                        ),
-                        other => (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("custody_error:{other}"),
-                        ),
-                    })
-            } else {
-                let params = BlobPutParams {
-                    headers: Waist2Headers::new("web-upload"),
-                    sha256: sha256_hex(&bytes),
-                    byte_len: size,
-                    inline_bytes: Some(OpaquePayload::from_bytes(bytes.to_vec())),
-                };
-                match store.put_staged_blob(Some("web"), params, now) {
-                    Ok(staged) => store
-                        .promote_staged_blob_named(
-                            &staged.blob_ref,
-                            "web",
-                            &actor,
-                            None,
-                            slot,
-                            now,
-                            Some(&filename),
-                            Some(&mime),
-                        )
-                        .map_err(|e| {
-                            (
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                format!("custody_error:{e}"),
-                            )
-                        }),
-                    Err(e) => Err((
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("custody_error:{e}"),
-                    )),
-                }
-            }
-        };
+        let result = store_web_file(&s.attachments, &actor, now, slot, &bytes, &filename, &mime);
         return match result {
             Ok(handle) => {
                 let meta = json!({
@@ -232,7 +209,7 @@ pub async fn attachment_post_handler(State(s): State<AppState>, mut mp: Multipar
                     "url": format!("/api/attachments/{}", encode_attachment_handle_uri(&handle.handle_id)),
                 }))
             }
-            Err((status, msg)) => err_json(status, &msg),
+            Err(msg) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &msg),
         };
     }
     err_json(StatusCode::BAD_REQUEST, "missing_file_field")

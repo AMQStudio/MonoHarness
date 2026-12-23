@@ -2482,6 +2482,35 @@ async fn wave4_catalog_soul_schedule_subscription_and_managed_plugin_locks() {
     assert_eq!(outcome, ReceiptOutcome::Done, "{resumed}");
     assert_eq!(resumed["schedule"]["status"], json!("active"));
 
+    // The Scheduled page changes the name, the instruction and the time; a paused one stays paused.
+    let change = async |args: Value| monoharness_gateway::change_schedule(&h.owner, &args).await;
+    let pause = json!({ "action": "pause", "schedule_id": sched_id });
+    change(pause).await.expect("pause");
+    let update = json!({
+        "action": "update", "schedule_id": sched_id, "label": "Kitchen",
+        "prompt": "What is fresh today?", "cron": "30 7 * * 1",
+    });
+    change(update).await.expect("update");
+    let listed = monoharness_gateway::list_schedules(&h.owner, Some("sushi")).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    for (key, value) in [
+        ("id", sched_id.as_str()),
+        ("label", "Kitchen"),
+        ("prompt", "What is fresh today?"),
+        ("cron", "30 7 * * 1"),
+        ("status", "paused"),
+        ("place", "web:sushi:schedule"),
+    ] {
+        assert_eq!(listed[0][key], json!(value), "{listed:?}");
+    }
+    let wrong = json!({ "action": "update", "schedule_id": sched_id, "cron": "whenever" });
+    assert_eq!(change(wrong).await.unwrap_err()["code"], "INVALID_CRON");
+    let unknown = json!({ "action": "update", "schedule_id": "no-such", "run_at_ms": 1 });
+    assert_eq!(
+        change(unknown).await.unwrap_err()["code"],
+        "SCHEDULE_NOT_FOUND"
+    );
+
     h.clock.advance_by(3_600_000);
 
     let (outcome, _, deleted_sched) = h
