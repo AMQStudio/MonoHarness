@@ -210,11 +210,18 @@ In `monoharness-lab`, benchmark answer-format instructions (`LOCOMO_ANSWER_FORMA
 - **THEN** the probe percept stored in `Core` and passed to the embedder contains only the raw question, while the rendered `[TRIGGER]` sent to the model includes the answer-format instruction
 
 ### Requirement: Event-Sourced Structured Working Memory
-`monoharness-core` SHALL maintain a per-place, event-sourced `WorkingMemoryState` (`BTreeMap<PlaceId, WorkingMemoryState>` with `active_goal`, `constraints`, `plan_steps`, `touched_artifacts`, `verification_state`, `decisions`) updated via `EventKind::LearningChange` (`EventDetail::WorkingMemoryUpdated`) from `working_memory.update` acts and automatic tool-receipt extraction, persisted across snapshots and replay, dropped from state when empty or finished (all plan steps `Done`), and cleared on matching `HardForget` only in places whose audience or `last_event_id` matches. Long-term memory stays shared by the assistant.
+`monoharness-core` SHALL maintain a per-place, event-sourced `WorkingMemoryState` (`BTreeMap<PlaceId, WorkingMemoryState>` with `active_goal`, `constraints`, `plan_steps`, `touched_artifacts`, `verification_state`, `decisions`) updated from `working_memory.update` acts and tool receipts and persisted across snapshots and replay. Long-term memory stays shared by the assistant.
 
 #### Scenario: Multi-step coding session retains exact paths, error traces, and plan steps across >32 turns, compaction, and store reopen
 - **WHEN** a coding session runs across more than 32 turns involving `working_memory.update` and workspace/shell tool receipts (file edits and a failing test/lint command with error trace), undergoes sleep consolidation and snapshot/store reopen, and faces tight `max_context_bytes` eviction
 - **THEN** `[WORKING_MEMORY]` survives tail eviction and store reopen intact and preserves `active_goal`, `plan_steps` (`pending | in_progress | done | blocked`), `touched_artifacts` paths/symbols, `verification_state` command and error trace, and `decisions`
+
+### Requirement: Working memory ends with its work
+`monoharness-core` SHALL drop the working memory of a place from state when it is empty or all its plan steps are `Done`, and SHALL clear it on a matching `HardForget` only in places whose audience or `last_event_id` matches.
+
+#### Scenario: A finished plan leaves no working memory
+- **WHEN** the last open plan step of a place becomes `Done`
+- **THEN** the next prompt of that place has no `[WORKING_MEMORY]` section and the working memory of other places is unchanged
 
 ### Requirement: Pinned `[WORKING_MEMORY]` Context Slot
 When non-empty and allowed by `VisibleScope` (`Δ_NI = 0`), `ContextPlan` and `render_context_plan_with` SHALL emit `[WORKING_MEMORY]` ahead of rolling history (`[WORKING_SET]`, `[RECALLED]`, `[PLACE_TAIL]`), immune to `enforce_context_budget` tail eviction, and SHALL omit `[WORKING_MEMORY]` when empty or out of scope.
