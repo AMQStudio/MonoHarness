@@ -47,7 +47,7 @@ export function MessageToolbar({ text, createdAt, onEdit, onRegenerate, onShare,
   };
   const pick = (run: () => void) => () => { setMenuOpen(false); run(); };
   return (
-    <div className={cn("mt-1 flex items-center gap-0.5 text-mutedfg", align === "end" ? "justify-end" : "-ml-1.5", revealOnHover && "mono-hover-actions")} data-testid="message-toolbar">
+    <div className={cn("mt-1 flex items-center gap-0.5 text-mutedfg", align === "end" ? "justify-end" : "-ml-1.5", revealOnHover && cn("mono-hover-actions", align === "end" ? "right-0" : "left-0"))} data-testid="message-toolbar">
       {text.trim() ? (
         <IconButton size="icon-sm" label={isCopied ? t.copied : t.copy} onClick={() => copyToClipboard(text)}>
           {isCopied ? <Check className="mono-swap" aria-hidden="true" /> : <Copy aria-hidden="true" />}

@@ -19,6 +19,8 @@ export interface Soul {
   instructions: string;
   bio?: string;
   avatar_url?: string;
+  /** Icon and colour somebody chose for it. */
+  look?: { icon: string; color: string };
   is_default: boolean;
   model?: string;
   effort?: string;
@@ -49,18 +51,46 @@ export interface AuthResult {
   code?: string;
 }
 
-export interface Session {
-  place: string;
-  soul_id: string;
+/** Work beside the conversation: something handed over to an assistant, or a promise it still has to keep. */
+export interface Job {
+  id: string;
   title: string;
-  created_at?: string;
-  updated_at?: string;
-  last_activity_ms?: number;
-  has_promise_alert?: boolean;
-  unread_count?: number;
-  manual_title?: boolean;
-  pinned?: boolean;
+  state: "running" | "later" | "done" | "failed";
+  soul_id?: string;
+  place?: string;
+  /** What it does now, or what came out. */
+  step?: string;
 }
+
+export type ChatKind = "contact" | "channel" | "pair" | "other";
+
+/**
+ * A conversation: the one with an assistant (`contact`), one with several people of the house in
+ * it (`channel`), what two assistants say to each other (`pair`), or an earlier chat (`other`).
+ */
+export interface Conversation {
+  place: string;
+  kind: ChatKind;
+  title: string;
+  /** Ids of the assistants in it. */
+  members: string[];
+  /** The one who answers when nobody else is meant. */
+  main: string;
+  /** `from` is "person" or the id of an assistant. */
+  last_message: { text: string; from: string; timestamp_ms: number } | null;
+  unread_count: number;
+  active_schedule_count: number;
+  /** Assistants at work here now. */
+  running: string[];
+  /** How readily assistants speak without being called. */
+  level?: "called" | "important" | "active";
+  /** The model that finds out who is meant: "auto", "off" or a model. */
+  director?: string;
+  folder?: string;
+}
+
+/** What can be set on a channel. */
+export type ChannelBody = Partial<Pick<Conversation, "title" | "members" | "main" | "level" | "director" | "folder">>;
 
 export interface CustomSkill {
   slug: string;
@@ -288,6 +318,8 @@ export interface UiMessage {
   sent_at?: number;
   /** Name of the schedule that started this message instead of the person. */
   schedule?: string;
+  /** The assistant that said it. */
+  soul_id?: string;
   id: string;
   role: "user" | "assistant";
   text: string;

@@ -15,6 +15,9 @@ export const APPROVAL_PRESETS: Record<ApprovalPreset, ValvePresetPatch> = {
   strict: { mode: "enforcing", pending_approval: true, chain_brake: true },
 };
 
+/** The modes a person chooses from. */
+export const OFFERED_PRESETS = ["request", "auto", "never_ask"] as const;
+
 /** Reads one valve value from live config (nested `valve{}` or flat dotted). */
 export function valveValue(config: Record<string, unknown>, key: string): unknown {
   const nested = config.valve;

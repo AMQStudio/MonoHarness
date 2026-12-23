@@ -60,64 +60,15 @@ function urlSelectionParam(name: "soul" | "place"): string | null {
   }
 }
 
-export function storedActiveSoulId(): string | null {
-  const fromUrl = urlSelectionParam("soul");
-  if (fromUrl) return fromUrl;
-  try {
-    const v = sessionStorage.getItem("mono_active_soul_id");
-    return v && v.trim() ? v : null;
-  } catch {
-    return null;
-  }
-}
-
-export function storedActivePlace(soulId?: string | null): string | null {
+/** The conversation this tab was in: the link names it, else the tab remembers it. */
+export function storedActivePlace(): string | null {
   const fromUrl = urlSelectionParam("place");
   if (fromUrl) return fromUrl;
-  try {
-    if (soulId) {
-      if (sessionStorage.getItem(`mono_active_draft:${soulId}`) === "1") return null;
-      const bySoul = sessionStorage.getItem(`mono_active_place:${soulId}`);
-      if (bySoul && bySoul.trim()) return bySoul;
-    }
-    const v = sessionStorage.getItem("mono_active_place");
-    return v && v.trim() ? v : null;
-  } catch {
-    return null;
-  }
+  try { return sessionStorage.getItem("mono_active_place"); } catch { return null; }
 }
 
-/** The tab was last on a new, unsent chat with this assistant. */
-export function isStoredDraft(soulId: string | null): boolean {
-  try {
-    return Boolean(soulId) && !urlSelectionParam("place") && sessionStorage.getItem(`mono_active_draft:${soulId}`) === "1";
-  } catch {
-    return false;
-  }
-}
-
-export function persistActiveSelection(soulId: string | null, place: string | null, isDraft = false): void {
-  try {
-    // Active chat/soul selection is strictly per-tab (sessionStorage), never shared across tabs.
-    localStorage.removeItem("mono_active_soul_id");
-    localStorage.removeItem("mono_active_place");
-    if (soulId) sessionStorage.setItem("mono_active_soul_id", soulId);
-    else sessionStorage.removeItem("mono_active_soul_id");
-    if (place) {
-      sessionStorage.setItem("mono_active_place", place);
-      if (soulId) {
-        sessionStorage.setItem(`mono_active_place:${soulId}`, place);
-        sessionStorage.removeItem(`mono_active_draft:${soulId}`);
-      }
-    } else {
-      sessionStorage.removeItem("mono_active_place");
-      if (soulId) {
-        sessionStorage.removeItem(`mono_active_place:${soulId}`);
-        if (isDraft) sessionStorage.setItem(`mono_active_draft:${soulId}`, "1");
-        else sessionStorage.removeItem(`mono_active_draft:${soulId}`);
-      }
-    }
-  } catch { /* noop */ }
+export function persistActivePlace(place: string): void {
+  try { sessionStorage.setItem("mono_active_place", place); } catch { /* noop */ }
 }
 
 export function applyTheme(theme: ThemeSetting): void {
@@ -128,26 +79,17 @@ export function applyTheme(theme: ThemeSetting): void {
   document.documentElement.classList.toggle("dark", dark);
 }
 
-export function storedPinnedPlaces(): Record<string, string[]> {
+export function storedPinnedPlaces(): string[] {
   try {
-    const raw = localStorage.getItem("mono_pinned_places");
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object") return {};
-    const out: Record<string, string[]> = {};
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (Array.isArray(v)) out[k] = v.filter((x): x is string => typeof x === "string");
-    }
-    return out;
+    const raw: unknown = JSON.parse(localStorage.getItem("mono_pinned_places") ?? "[]");
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
   } catch {
-    return {};
+    return [];
   }
 }
 
-export function persistPinnedPlaces(pinned: Record<string, string[]>): void {
-  try {
-    localStorage.setItem("mono_pinned_places", JSON.stringify(pinned));
-  } catch { /* noop */ }
+export function persistPinnedPlaces(pinned: string[]): void {
+  try { localStorage.setItem("mono_pinned_places", JSON.stringify(pinned)); } catch { /* noop */ }
 }
 
 const DRAFTS_KEY = "mono_drafts";

@@ -1,18 +1,20 @@
-import { ArrowUp, FileText, Mic, Plus, Settings, Square, WifiOff, X } from "lucide-react";
+import { ArrowUp, AtSign, Check, FileText, Mic, Plus, Settings, Smile, Square, SquareSlash, UsersRound, WifiOff, X } from "lucide-react";
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
-import type { PluginContribution, UiMessage } from "../api/types";
+import { flushSync } from "react-dom";
+import type { Conversation, PluginContribution, UiMessage } from "../api/types";
 import { requestsAt, requestsOf } from "../lib/requests";
 import { activeTurnTasks } from "../lib/turnParts";
 import { PHONE } from "../lib/useMedia";
 import { cn } from "../lib/utils";
-import { draftKey, selectIsPlaceStreaming, useStore } from "../store";
+import { chatName } from "../lib/chats";
+import { chatAt, selectIsPlaceStreaming, useStore } from "../store";
 import { ApprovalCard } from "./ApprovalCard";
 import { ComposerSuggestions, useSuggestions } from "./ComposerSuggestions";
 import { ConnectCard } from "./ConnectModel";
-import { ModelPopover } from "./ModelPopover";
 import { useMonoApi } from "./MonoClientProvider";
 import { PendingAttachments } from "./PendingAttachments";
-import { PermissionPopover } from "./PermissionPopover";
+import { EmojiPicker } from "./EmojiPicker";
+import { BotAvatar } from "./BotAvatar";
 import { Plan } from "./Plan";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { PluginWebviewHost } from "./PluginWebviewHost";
@@ -30,14 +32,14 @@ function inBackground(messages: readonly UiMessage[]): boolean {
   return last?.status === "requires_action" && last.park_reason === "background_job";
 }
 
-export type ComposerPopover = null | "add" | "model" | "permission";
+export type ComposerPopover = null | "add" | "aim" | "emoji";
 
 /** The message field with everything that belongs to it: plan, request and settings of the next message. */
 export function Composer({ popover, setPopover }: { popover: ComposerPopover; setPopover: Dispatch<SetStateAction<ComposerPopover>> }) {
   const t = useT();
   const locale = useStore((s) => s.resolvedLocale);
   const place = useStore((s) => s.activePlace);
-  const text = useStore((s) => s.drafts[draftKey(s.activePlace)] ?? "");
+  const text = useStore((s) => s.drafts[s.activePlace ?? ""] ?? "");
   const setDraft = useStore((s) => s.setDraft);
   const submit = useStore((s) => s.submit);
   const background = useStore((s) => inBackground(s.messages));
@@ -45,7 +47,9 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
   const cancelStream = useStore((s) => s.cancelStream);
   const messages = useStore((s) => s.messages);
   const approvals = useStore((s) => s.approvals);
-  const sessions = useStore((s) => s.sessionsBySoul);
+  const conversations = useStore((s) => s.conversations);
+  const chat = useStore((s) => chatAt(s, s.activePlace));
+  const souls = useStore((s) => s.souls);
   const attachments = useStore((s) => s.pendingAttachments);
   const addPendingFiles = useStore((s) => s.addPendingFiles);
   const connectionLost = useStore((s) => s.connectionLost);
@@ -57,9 +61,9 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
   const input = useRef<HTMLTextAreaElement | null>(null);
   const files = useRef<HTMLInputElement | null>(null);
   const chooseFiles = () => files.current?.click();
-  const suggestions = useSuggestions({ text, setText: setDraft, input, chooseFiles, openModels: () => setPopover("model") });
+  const suggestions = useSuggestions({ text, setText: setDraft, input, chooseFiles });
 
-  const requests = requestsAt(approvals, place, sessions);
+  const requests = requestsAt(approvals, place, conversations);
   // Only a request of this chat takes the text as its answer.
   const answering = requestsOf(approvals, place).length > 0;
   const tasks = activeTurnTasks(messages);
@@ -89,9 +93,18 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
     open: popover === name,
     onOpenChange: (open: boolean) => setPopover((current) => (open ? name : current === name ? null : current)),
   });
+  const dictationShown = dictation.supported && dictationOn;
+  /** Puts something where the caret is. */
+  const insert = (what: string) => {
+    const at = input.current?.selectionStart ?? text.length;
+    flushSync(() => setDraft(text.slice(0, at) + what + text.slice(input.current?.selectionEnd ?? at)));
+    input.current?.setSelectionRange(at + what.length, at + what.length);
+    suggestions.moved();
+  };
   const send = () => { if (canSend) void submit(text); };
-  const placeholder = answering ? t.placeholderRequest : working ? t.placeholderWorking : t.placeholder;
+  const placeholder = answering ? t.placeholderRequest : working ? t.placeholderWorking : t.messageTo.replace("{name}", (chat?.kind === "channel" ? chatName(chat, souls, t) : souls.find((x) => x.id === chat?.main)?.name) || "Mono");
 
+  if (chat?.kind === "pair") return <PairFoot chat={chat} />;
   return (
     <>
       {connectionLost ? (
@@ -104,12 +117,15 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
         <Reveal>{tasks ? <Plan tasks={tasks} attached /> : null}</Reveal>
         <NotifyOffer />
       </div>
-      <div className={cn("relative rounded-xl border border-control transition-colors focus-within:border-fg", requests.length > 0 ? "bg-surface2" : "bg-surface")} data-testid="composer">
-        <Reveal>{requests.length > 0 ? <div className="rounded-t-[11px] border-b border-control bg-surface"><ApprovalCard key={requests[0].id} approval={requests[0]} waiting={requests.length} /></div> : null}</Reveal>
+      <div className={cn("relative rounded-3xl bg-surface2 transition-colors")} data-testid="composer">
+        <Reveal>{requests.length > 0 ? <div className="rounded-t-3xl border-b border-border"><ApprovalCard key={requests[0].id} approval={requests[0]} waiting={requests.length} /></div> : null}</Reveal>
         <ComposerSuggestions {...suggestions} />
         <Contexts />
         <PendingAttachments />
         <input ref={files} type="file" multiple hidden aria-label={t.attach} onChange={(e) => { addPendingFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
+        <div className="flex items-end gap-0.5 p-1.5">
+          <AddMenu {...popoverProps("add")} chooseFiles={chooseFiles} insert={insert} input={input} />
+          {chat?.kind === "channel" && chat.members.length > 1 ? <Aim chat={chat} {...popoverProps("aim")} /> : null}
         <textarea
           ref={input}
           id="message"
@@ -129,32 +145,77 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
             e.preventDefault();
             send();
           }}
-          className="no-scrollbar field-sizing-content block max-h-[250px] min-h-11 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-base text-fg outline-none placeholder:text-mutedfg max-md:text-[16px]"
+          className="no-scrollbar field-sizing-content block max-h-[180px] min-h-10 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-base leading-6 text-fg outline-none placeholder:text-mutedfg max-md:text-[16px]"
         />
-        <div className="flex items-center gap-1 p-2 pt-1">
-          <AddMenu {...popoverProps("add")} chooseFiles={chooseFiles} input={input} />
-          <PermissionPopover {...popoverProps("permission")} />
-          <div className="flex-1" />
-          <ModelPopover {...popoverProps("model")} />
-          {dictation.supported && dictationOn ? (
+          <Popover
+            open={popover === "emoji"} onOpenChange={popoverProps("emoji").onOpenChange} side="top" align="end" role="dialog" aria-label={t.emoji} data-testid="emoji-picker"
+            trigger={<IconButton label={t.emoji} aria-haspopup="dialog" className={ROUND}><Smile aria-hidden="true" /></IconButton>}
+          >
+            <EmojiPicker onPick={(emoji, done) => { insert(emoji); if (done) { setPopover(null); input.current?.focus(); } }} />
+          </Popover>
+          {canSend || (working && text.trim()) || !dictationShown || working ? (
+            working && !text.trim()
+              ? <IconButton variant="default" className={SEND} label={t.stop} onClick={() => void cancelStream()}><Square className="mono-swap size-3.5 fill-current" aria-hidden="true" /></IconButton>
+              : <IconButton variant="default" className={SEND} label={answering ? t.sendInstead : t.send} disabled={!canSend} onClick={send}><ArrowUp className="mono-swap" aria-hidden="true" /></IconButton>
+          ) : (
             <IconButton
               label={dictation.listening ? t.stopDictation : t.dictate}
               aria-pressed={dictation.listening}
               data-testid="composer-dictate"
-              className={dictation.listening ? "bg-hover text-err" : undefined}
+              className={cn(ROUND, dictation.listening && "bg-hover text-err")}
               onClick={() => {
                 if (dictation.listening) { dictation.stop(); return; }
                 spokenAfter.current = text;
                 dictation.start();
               }}
-            ><Mic aria-hidden="true" /></IconButton>
-          ) : null}
-          {working && !text.trim()
-            ? <IconButton variant="default" label={t.stop} onClick={() => void cancelStream()}><Square className="mono-swap size-3.5 fill-current" aria-hidden="true" /></IconButton>
-            : <IconButton variant="default" label={answering ? t.sendInstead : t.send} disabled={!canSend} onClick={send}><ArrowUp className="mono-swap" aria-hidden="true" /></IconButton>}
+            ><Mic className="mono-swap" aria-hidden="true" /></IconButton>
+          )}
         </div>
       </div>
     </>
+  );
+}
+
+const ROUND = "size-10 max-md:size-10 [&_svg]:size-5!";
+const SEND = cn(ROUND, "mono-who bg-who text-white hover:bg-who/85");
+
+/** Whom the next message is for: found out from what is written, unless the person says so. */
+function Aim({ chat, open, onOpenChange }: { chat: Conversation; open: boolean; onOpenChange: (open: boolean) => void }) {
+  const t = useT();
+  const souls = useStore((s) => s.souls);
+  const aim = useStore((s) => s.aim);
+  const setAim = useStore((s) => s.setAim);
+  const all = aim !== null && aim.length > 1;
+  const one = souls.find((x) => aim?.length === 1 && x.id === aim[0]);
+  const pick = (next: string[] | null) => () => { setAim(next); onOpenChange(false); };
+  const label = one?.name ?? (all ? t.aimAll : t.aimAuto);
+  return (
+    <Popover
+      open={open} onOpenChange={onOpenChange} side="top" align="start" className="w-64" aria-label={t.aimTitle}
+      trigger={<IconButton label={`${t.aimTitle}: ${label}`} aria-haspopup="menu" className={ROUND}>{one ? <BotAvatar key={one.id} soul={one} size={24} className="mono-swap [&>svg]:size-[58%]!" /> : all ? <AtSign key="all" className="mono-swap" /> : <UsersRound key="auto" className="mono-swap" />}</IconButton>}
+    >
+      <p className="px-2 pt-1.5 pb-1 text-xs text-mutedfg">{t.aimTitle}</p>
+      <MenuItem role="menuitemradio" aria-checked={aim === null} icon={<UsersRound />} trailing={aim === null ? <Check /> : null} onClick={pick(null)}>{t.aimAuto}<span className="block truncate text-xs text-mutedfg">{t.aimAutoHint}</span></MenuItem>
+      {chat.members.map((id) => souls.find((x) => x.id === id)).map((soul) => soul ? <MenuItem key={soul.id} role="menuitemradio" aria-checked={one?.id === soul.id} icon={<BotAvatar soul={soul} size={22} />} trailing={one?.id === soul.id ? <Check /> : null} onClick={pick([soul.id])}>{soul.name}</MenuItem> : null)}
+      <MenuItem role="menuitemradio" aria-checked={all} icon={<AtSign />} trailing={all ? <Check /> : null} onClick={pick(chat.members)}>{t.aimAll}</MenuItem>
+    </Popover>
+  );
+}
+
+/** Two assistants talk here; the person reads along and writes to either of them in their own conversation. */
+function PairFoot({ chat }: { chat: Conversation }) {
+  const t = useT();
+  const souls = useStore((s) => s.souls);
+  const selectSession = useStore((s) => s.selectSession);
+  const working = useStore((s) => Boolean(s.processingPlaces[chat.place]));
+  const cancelStream = useStore((s) => s.cancelStream);
+  const two = chat.members.flatMap((id) => souls.find((x) => x.id === id) ?? []);
+  return (
+    <div data-testid="pair-foot" className="flex flex-wrap items-center gap-2 rounded-3xl bg-surface2 px-4 py-3 text-sm text-mutedfg">
+      <span className="min-w-0 flex-1 basis-48">{t.readOnlyPair.replace("{a}", two[0]?.name ?? "").replace("{b}", two[1]?.name ?? "")}</span>
+      {working ? <Button size="sm" variant="outline" onClick={() => void cancelStream()}>{t.stop}</Button> : null}
+      {two.map((soul) => <Button key={soul.id} size="sm" variant="outline" onClick={() => void selectSession(`web:${soul.id}`)}><BotAvatar soul={soul} size={18} />{t.writeTo.replace("{name}", soul.name)}</Button>)}
+    </div>
   );
 }
 
@@ -205,7 +266,7 @@ function NotifyOffer() {
   ) : null}</Reveal>;
 }
 
-function AddMenu({ open, onOpenChange, chooseFiles, input }: { open: boolean; onOpenChange: (open: boolean) => void; chooseFiles: () => void; input: RefObject<HTMLTextAreaElement | null> }) {
+function AddMenu({ open, onOpenChange, chooseFiles, insert, input }: { open: boolean; onOpenChange: (open: boolean) => void; chooseFiles: () => void; insert: (what: string) => void; input: RefObject<HTMLTextAreaElement | null> }) {
   const t = useT();
   const api = useMonoApi();
   const plugins = useStore((s) => s.plugins);
@@ -216,6 +277,8 @@ function AddMenu({ open, onOpenChange, chooseFiles, input }: { open: boolean; on
   const managed = useStore((s) => s.deploymentMode) === "managed";
   const [action, setAction] = useState<PluginContribution | null>(null);
   const change = (next: boolean) => { onOpenChange(next); if (!next) setAction(null); };
+  // A name or a command starts a word.
+  const before = () => (/\S$/.test(input.current?.value.slice(0, input.current.selectionStart) ?? "") ? " " : "");
   return (
     <Popover
       open={open}
@@ -226,7 +289,7 @@ function AddMenu({ open, onOpenChange, chooseFiles, input }: { open: boolean; on
       role={action ? "dialog" : "menu"}
       data-testid="composer-plus-menu"
       className={cn("thin-scroll max-h-(--radix-popover-content-available-height) overflow-y-auto", action ? "w-80" : "w-64")}
-      trigger={<IconButton label={t.addMenu} aria-haspopup="menu"><Plus aria-hidden="true" /></IconButton>}
+      trigger={<IconButton label={t.addMenu} aria-haspopup="menu" className={ROUND}><Plus aria-hidden="true" /></IconButton>}
     >
       {action ? (
         <PluginWebviewHost
@@ -237,7 +300,7 @@ function AddMenu({ open, onOpenChange, chooseFiles, input }: { open: boolean; on
           onInsertRef={(ref) => {
             const token = [ref.value, ref.text, ref.label, ref.title, ref.id].find((x) => x?.trim())?.trim();
             const { drafts, activePlace, setDraft } = useStore.getState();
-            const before = drafts[draftKey(activePlace)] ?? "";
+            const before = drafts[activePlace ?? ""] ?? "";
             if (token) setDraft(`${before}${before && !before.endsWith(" ") ? " " : ""}${token}`);
             change(false);
             input.current?.focus();
@@ -246,6 +309,8 @@ function AddMenu({ open, onOpenChange, chooseFiles, input }: { open: boolean; on
       ) : (
         <>
           <MenuItem icon={<FileText />} trailing={<Shortcut>Ctrl U</Shortcut>} onClick={() => { change(false); chooseFiles(); }}>{t.upload}</MenuItem>
+          <MenuItem icon={<AtSign />} onClick={() => { change(false); input.current?.focus(); insert(before() + "@"); }}>{t.callSomebody}</MenuItem>
+          <MenuItem icon={<SquareSlash />} onClick={() => { change(false); input.current?.focus(); insert(before() + "/"); }}>{t.commandsMenu}</MenuItem>
           {actions.filter((a) => a.entry).map((a) => (
             <MenuItem key={`${a.plugin_id}:${a.id}`} icon={<Plus />} data-testid={`composer-action-${a.plugin_id}-${a.id}`} onClick={() => setAction(a)}>{a.title}</MenuItem>
           ))}

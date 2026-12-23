@@ -1,15 +1,17 @@
 import { MessagePrimitive, useAuiState } from "@assistant-ui/react";
 import { CalendarClock, FolderOpen } from "lucide-react";
-import { createContext, memo, useContext, useMemo, useState, type FC } from "react";
+import { createContext, memo, useContext, useMemo, useState, type FC, type ReactNode } from "react";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { hasChanges } from "../lib/steps";
 import { isTurnActive } from "../lib/turnParts";
-import { useStore } from "../store";
+import { tint } from "../lib/look";
+import { chatAt, useStore } from "../store";
 import { MarkdownText } from "./assistant-ui/markdown-text";
 import { AssistantMediaList } from "./AssistantMedia";
 import { extractAttachmentMarkers } from "./attachmentMarkers";
+import { BotAvatar } from "./BotAvatar";
 import { MessageToolbar } from "./MessageToolbar";
-import { Turn } from "./Turn";
+import { BUBBLE, Turn } from "./Turn";
 import { TurnFailure } from "./TurnFailure";
 import { Button } from "./ui/button";
 import { UserAttachmentView, UserEditBox, UserText } from "./UserMessageParts";
@@ -54,10 +56,26 @@ function ScheduleLine({ name }: { name: string }) {
   const place = useStore((s) => s.activePlace);
   const openScheduled = useStore((s) => s.openScheduled);
   return (
-    <div className="mono-msg flex w-full items-center gap-2 px-4 pt-4 text-xs text-mutedfg" data-testid="schedule-line">
+    <div className="mono-msg outline-none flex w-full items-center gap-2 px-4 pt-4 text-xs text-mutedfg" data-testid="schedule-line">
       <CalendarClock className="size-4 shrink-0" aria-hidden="true" />
       <span className="min-w-0 truncate" title={name}>{t.fromSchedule.replace("{name}", name)}</span>
       <Button variant="ghost" size="xs" onClick={() => openScheduled({ place: place ?? undefined, name })}>{t.scheduleChange}</Button>
+    </div>
+  );
+}
+
+/** What an assistant said. Where several can speak, its face and name say who it was. */
+function Spoken({ by, children }: { by?: string; children: ReactNode }) {
+  const chat = useStore((s) => chatAt(s, s.activePlace));
+  const soul = useStore((s) => s.souls.find((x) => x.id === (by ?? chat?.main)));
+  if (!soul || !chat || chat.kind === "contact" || chat.kind === "other") return <div tabIndex={-1} className="mono-msg outline-none w-full px-4 py-1.5"><div className="relative">{children}</div></div>;
+  return (
+    <div tabIndex={-1} className="mono-msg outline-none flex w-full items-start gap-2.5 px-4 py-1.5" style={tint(soul)}>
+      <BotAvatar soul={soul} size={30} className="mt-5.5" />
+      <div className="relative min-w-0 flex-1">
+        <p className="pb-1 pl-4 text-sm leading-none font-semibold text-whotext">{soul.name}</p>
+        {children}
+      </div>
     </div>
   );
 }
@@ -87,8 +105,8 @@ export const MessageItem: FC = memo(function MessageItem() {
     if (rawUser?.schedule) return <ScheduleLine name={rawUser.schedule} />;
     const artifactIds = rawUser?.artifact_ids ?? [];
     return (
-      <div className={cn("mono-msg flex w-full justify-end px-4 py-2", justSent && "mono-sent")}>
-        <div className="max-w-[85%] sm:max-w-[75%]">
+      <div tabIndex={-1} className={cn("mono-msg outline-none flex w-full justify-end px-4 py-1.5", justSent && "mono-sent")}>
+        <div className="relative max-w-[85%] sm:max-w-[76%]">
           {atts.length > 0 ? (
             <div className="mb-1.5 flex flex-wrap justify-end gap-1.5" data-testid="user-attachments">
               {atts.map((a) => (
@@ -103,7 +121,7 @@ export const MessageItem: FC = memo(function MessageItem() {
               onSend={(next) => { setEditing(false); actions.onEditSend(next, atts); }}
             />
           ) : markers.text.trim() || atts.length === 0 ? (
-            <div className="ms-auto w-fit rounded-xl bg-surface2 px-3.5 py-2.5 text-base leading-relaxed text-fg">
+            <div className="mono-who ms-auto w-fit rounded-2xl rounded-br-[7px] bg-who px-4 py-2.5 text-base text-white [&_a]:text-white [&_code]:bg-white/20">
               <MessagePrimitive.Parts components={{ Text: UserText }} />
             </div>
           ) : null}
@@ -135,7 +153,7 @@ export const MessageItem: FC = memo(function MessageItem() {
 
   const isLast = actions.isLastAssistant(String(message.id));
   return (
-    <div className="mono-msg w-full px-4 py-2">
+    <Spoken by={raw?.soul_id}>
       {raw?.parts || raw?.pending ? (
         <Turn
           message={raw}
@@ -145,7 +163,7 @@ export const MessageItem: FC = memo(function MessageItem() {
       ) : null}
       {!raw?.parts && text ? (
         <div
-          className="text-base leading-relaxed text-fg"
+          className={cn(BUBBLE, "text-base text-fg")}
           data-streaming={raw?.pending ? "true" : undefined}
         >
           <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
@@ -177,6 +195,6 @@ export const MessageItem: FC = memo(function MessageItem() {
           revealOnHover={!isLast}
         />
       ) : null}
-    </div>
+    </Spoken>
   );
 });

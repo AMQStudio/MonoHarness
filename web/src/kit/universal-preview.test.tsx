@@ -5,7 +5,7 @@ import { setMonoApiBasePrefix } from "../api/client";
 import { useStore } from "../store";
 import { MonoClientProvider } from "./MonoClientProvider";
 import { UniversalFilePreview, classifyPreviewKind, parseDelimitedTable } from "./UniversalFilePreview";
-import { renderWithStore } from "../test-utils/render";
+import { chat, renderWithStore } from "../test-utils/render";
 
 // Warm the lazy viewer chunks once so per-test findBy* never races cold dynamic imports under CI load.
 beforeAll(async () => {
@@ -69,7 +69,7 @@ beforeEach(() => {
   useStore.setState({
     deploymentMode: "local",
     souls: [{ id: "soul", name: "Mono", instructions: "", is_default: true }],
-    sessionsBySoul: { soul: [{ place: "web:recent", soul_id: "soul", title: "Recent", last_activity_ms: 1000 }] },
+    conversations: [chat({ kind: "other", place: "web:recent", title: "Recent", last_message: { text: "", from: "soul", timestamp_ms: 1000 } })],
     activeSoulId: "soul",
     activePlace: "web:recent",
     loadedSessionPlace: "web:recent",

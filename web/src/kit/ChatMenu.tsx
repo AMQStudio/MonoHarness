@@ -1,6 +1,6 @@
 import { Check, GitBranch, Pencil, Pin, PinOff, Share2, Trash2, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { useStore } from "../store";
+import { chatAt, useStore } from "../store";
 import { DeleteChatModal } from "./DeleteChatModal";
 import { IconButton } from "./ui/button";
 import { Input } from "./ui/field";
@@ -10,7 +10,6 @@ import { useT } from "./useT";
 
 export interface ChatRef {
   place: string;
-  soulId: string;
   title: string;
 }
 
@@ -29,8 +28,10 @@ export function useChatMenu(canShare: boolean): {
   const [open, setOpen] = useState<{ chat: ChatRef; anchor: HTMLElement } | null>(null);
   const [renaming, setRenaming] = useState<ChatRef | null>(null);
   const [deleting, setDeleting] = useState<{ chat: ChatRef; anchor: HTMLElement } | null>(null);
-  const pinned = useStore((s) => Boolean(open && s.pinnedPlaces[open.chat.soulId]?.includes(open.chat.place)));
-  const togglePinSession = useStore((s) => s.togglePinSession);
+  const chat = useStore((s) => chatAt(s, open?.chat.place ?? null));
+  const pinned = useStore((s) => Boolean(open && s.pinnedPlaces.includes(open.chat.place)));
+  const togglePin = useStore((s) => s.togglePin);
+  const setAssistantForm = useStore((s) => s.setAssistantForm);
   const forkSession = useStore((s) => s.forkSession);
   const setShareTarget = useStore((s) => s.setShareTarget);
   const deleteSession = useStore((s) => s.deleteSession);
@@ -56,17 +57,18 @@ export function useChatMenu(canShare: boolean): {
           // The rename field takes the focus itself.
           {...(renaming ? { onCloseAutoFocus: (e: Event) => e.preventDefault() } : {})}
         >
-          {item(pinned ? <PinOff /> : <Pin />, pinned ? t.unpinChat : t.pinChat, (c) => togglePinSession(c.place, c.soulId))}
-          {item(<Pencil />, t.renameSession, (c) => setRenaming(c))}
-          {item(<GitBranch />, t.forkChat, (c) => void forkSession(c.place, { soul_id: c.soulId }))}
+          {item(pinned ? <PinOff /> : <Pin />, pinned ? t.unpinChat : t.pinChat, (c) => togglePin(c.place))}
+          {chat?.kind === "contact" ? item(<Pencil />, t.editBot, () => setAssistantForm(chat.main))
+            : chat?.kind === "pair" ? null : item(<Pencil />, t.renameSession, (c) => setRenaming(c))}
+          {chat?.kind === "contact" || chat?.kind === "other" ? item(<GitBranch />, t.forkChat, (c) => void forkSession(c.place, { soul_id: chat.main })) : null}
           {canShare ? item(<Share2 />, t.shareChat, (c) => setShareTarget({ place: c.place })) : null}
-          {item(<Trash2 />, t.deleteSession, (chat, anchor) => setDeleting({ chat, anchor }), true)}
+          {chat?.kind === "channel" || chat?.kind === "other" ? item(<Trash2 />, chat.kind === "channel" ? t.channelDelete : t.deleteSession, (chat, anchor) => setDeleting({ chat, anchor }), true) : null}
         </Popover>
         <DeleteChatModal
           open={deleting !== null}
           sessionTitle={deleting?.chat.title}
           onClose={() => { const back = deleting?.anchor; setDeleting(null); requestAnimationFrame(() => back?.focus()); }}
-          onConfirm={async (deleteFiles) => { if (deleting) await deleteSession(deleting.chat.place, deleting.chat.soulId, { deleteFiles }); }}
+          onConfirm={async (deleteFiles) => { if (deleting) await deleteSession(deleting.chat.place, { deleteFiles }); }}
         />
       </>
     ),
@@ -84,7 +86,7 @@ export function RenameChat({ chat, onDone }: { chat: ChatRef; onDone: () => void
       onSubmit={(e) => {
         e.preventDefault();
         const next = title.trim();
-        if (next && next !== chat.title) void renameSession(chat.place, next, chat.soulId);
+        if (next && next !== chat.title) void renameSession(chat.place, next);
         onDone();
       }}
       onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onDone(); } }}

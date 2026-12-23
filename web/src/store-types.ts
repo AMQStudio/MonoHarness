@@ -1,7 +1,7 @@
 // Settings sections and the shapes the app store holds: pending attachments, toasts and State.
 import type {
-  AliasModel, Approval, AttachmentInfo, AuthState, LocaleSetting, MarketplaceEntry,
-  PluginContext, PluginContextLabel, PluginContributions, PluginInfo, ProviderInfo, Schedule, Session, Soul, StatusResponse,
+  AliasModel, Approval, AttachmentInfo, AuthState, ChannelBody, Conversation, LocaleSetting, MarketplaceEntry,
+  PluginContext, PluginContextLabel, PluginContributions, PluginInfo, ProviderInfo, Schedule, Soul, StatusResponse,
   ThemeSetting, UiMessage,
 } from "./api/types";
 
@@ -31,8 +31,10 @@ export interface FilePreview {
 }
 
 export const PREVIEW_TAB = "preview";
-/** The side panel when nothing has been opened in it yet. */
-export const EMPTY_TAB = "empty";
+/** The tabs every conversation has. */
+export const TASKS_TAB = "tasks";
+export const FILES_TAB = "files";
+export const PROFILE_TAB = "profile";
 export const CHANGES_TAB = "changes";
 
 /** The file whose changes are open, and the turn that made them. */
@@ -79,7 +81,8 @@ export interface State {
   contexts: PluginContextLabel[];
   paneWidths: PaneWidths;
   souls: Soul[];
-  sessionsBySoul: Record<string, Session[]>;
+  conversations: Conversation[];
+  /** The assistant of the open conversation; in a channel its main one. */
   activeSoulId: string | null;
   activePlace: string | null;
   messagesByPlace: Record<string, UiMessage[]>;
@@ -108,18 +111,19 @@ export interface State {
   settingsSection: SettingsSection;
   /** The one thing whose page is open in the section: an account, assistant, person or plugin. */
   settingsItem: string | null;
-  pinnedPlaces: Record<string, string[]>;
+  pinnedPlaces: string[];
   notifications: Record<NotificationKind, boolean>;
   shareTarget: { messageId?: string; place?: string } | null;
   quickSearchOpen: boolean;
   /** Assistant being edited: its id, `"new"`, or null when the form is closed. */
   assistantForm: string | null;
+  /** The form for a new channel is open. */
+  channelForm: boolean;
   pendingAttachments: PendingAttachment[];
-  /** Text not sent yet, by chat (`draftKey`). */
+  /** Whom the next message is for, when the person chose; else the harness finds out. */
+  aim: string[] | null;
+  /** Text not sent yet, by conversation. */
   drafts: Record<string, string>;
-  composerModel: string;
-  composerEffort: string;
-  composerEffortTouched: boolean;
   workspaceMutationSeq: number;
   toasts: Toast[];
   error: string | null;
@@ -130,9 +134,11 @@ export interface State {
   setDeploymentMode: (mode: DeploymentMode) => void;
   toggleSidebar: () => void;
   setMobileSidebarOpen: (open: boolean) => void;
-  loadSoulsAndSessions: () => Promise<void>;
+  /** Assistants and conversations; opens one when none is open. */
+  loadAssistants: () => Promise<void>;
+  loadConversations: () => Promise<void>;
   /** `keepPage`: the page that takes the place of the chat stays open. */
-  selectSession: (place: string, soulId?: string, keepPage?: boolean) => Promise<void>;
+  selectSession: (place: string, keepPage?: boolean) => Promise<void>;
   createSoul: (body: { name: string; instructions?: string; bio?: string; avatar_url?: string; model?: string; effort?: string; timezone?: string }) => Promise<Soul | null>;
   login: (username: string, password: string) => Promise<boolean>;
   register: (username: string, password: string) => Promise<boolean>;
@@ -150,13 +156,16 @@ export interface State {
   setPaneWidth: (pane: keyof PaneWidths, width: number | null) => void;
   updateSoul: (id: string, body: Partial<Soul>) => Promise<void>;
   deleteSoul: (id: string) => Promise<void>;
-  startDraftSession: (soulId?: string) => void;
-  createSession: (soulId?: string) => Promise<Session | null>;
-  renameSession: (place: string, title: string, soulId?: string) => Promise<void>;
-  forkSession: (place: string, options?: { up_to_message_id?: string; title?: string; soul_id?: string }) => Promise<Session | null>;
-  togglePinSession: (place: string, soulId: string) => void;
-  deleteSession: (place: string, soulId: string, options?: { deleteFiles?: boolean }) => Promise<void>;
+  renameSession: (place: string, title: string) => Promise<void>;
+  /** Changes a channel; without a place it makes one and opens it. */
+  saveChannel: (place: string | null, body: ChannelBody) => Promise<boolean>;
+  /** A new channel that begins with this message. */
+  channelFrom: (place: string, messageId: string) => Promise<void>;
+  forkSession: (place: string, options?: { up_to_message_id?: string; soul_id?: string }) => Promise<void>;
+  togglePin: (place: string) => void;
+  deleteSession: (place: string, options?: { deleteFiles?: boolean }) => Promise<void>;
   setDraft: (text: string) => void;
+  setAim: (aim: string[] | null) => void;
   /** Sends what was written: as the answer to an open request, into the open turn, or as a new message. */
   submit: (text: string) => Promise<void>;
   /** `place` sends to that chat without the files waiting at the composer. */
@@ -181,9 +190,7 @@ export interface State {
   setShareTarget: (target: { messageId?: string; place?: string } | null) => void;
   setQuickSearchOpen: (open: boolean) => void;
   setAssistantForm: (target: string | null) => void;
-  setComposerModel: (m: string) => void;
-  setComposerEffort: (e: string) => void;
-  syncComposerEffort: (e: string) => void;
+  setChannelForm: (open: boolean) => void;
   toast: (kind: Toast["kind"], text: string) => void;
   dismissToast: (id: string) => void;
   setNeedsSetup: (v: boolean) => void;

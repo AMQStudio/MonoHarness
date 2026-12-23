@@ -8,7 +8,7 @@ import { downloadPluginBlob } from "./PluginWebviewHost";
 import { QuickSearch } from "./QuickSearch";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
-import { renderWithStore } from "../test-utils/render";
+import { chat, renderWithStore } from "../test-utils/render";
 
 beforeEach(() => {
   localStorage.clear();
@@ -18,7 +18,7 @@ beforeEach(() => {
       { id: "soul", name: "Mono", instructions: "", is_default: true },
       { id: "sushi", name: "Sushi", instructions: "", is_default: false },
     ],
-    sessionsBySoul: { soul: [{ place: "cli:terminal", soul_id: "soul", title: "Welcome" }] },
+    conversations: [chat({ kind: "other", place: "cli:terminal", title: "Welcome" })],
     activeSoulId: "soul",
     activePlace: "cli:terminal",
     messages: [],
@@ -31,7 +31,6 @@ beforeEach(() => {
     quickSearchOpen: false,
     resolvedLocale: "en",
     localeSetting: "auto",
-    composerModel: "",
   });
   document.documentElement.classList.remove("dark");
 });
@@ -98,7 +97,7 @@ describe("model aliases (GET /api/models)", () => {
 });
 
 describe("composer popovers and mentions (audit #6, #8)", () => {
-  it("keeps Add and Model popovers mutually exclusive and closes on Escape", async () => {
+  it("keeps the menus of the message field mutually exclusive and closes on Escape", async () => {
     useStore.setState({
       models: [{ alias: "gpt-4o-2024", display_name: "GPT-4o", floating: false, retired: false, current: true }],
     });
@@ -108,10 +107,10 @@ describe("composer popovers and mentions (audit #6, #8)", () => {
     // A press outside closes the open menu, the click that follows opens the next one.
     fireEvent.pointerDown(document.body);
     await waitFor(() => expect(screen.queryByTestId("composer-plus-menu")).not.toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: /^Model:/i }));
-    expect(await screen.findByTestId("model-popover")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Emoji" }));
+    expect(await screen.findByTestId("emoji-picker")).toBeInTheDocument();
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByTestId("model-popover")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByTestId("emoji-picker")).not.toBeInTheDocument());
   });
 
   it("says in @ mentions which plugin needs attention", async () => {

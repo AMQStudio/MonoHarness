@@ -31,7 +31,7 @@ function Form({ editing, onClose }: { editing?: Soul; onClose: () => void }) {
   const createSoul = useStore((s) => s.createSoul);
   const updateSoul = useStore((s) => s.updateSoul);
   const deleteSoul = useStore((s) => s.deleteSoul);
-  const startDraftSession = useStore((s) => s.startDraftSession);
+  const selectSession = useStore((s) => s.selectSession);
   const toast = useStore((s) => s.toast);
   const models = useStore((s) => s.models);
   const setSettings = useStore((s) => s.setSettings);
@@ -75,7 +75,7 @@ function Form({ editing, onClose }: { editing?: Soul; onClose: () => void }) {
       const soul = await createSoul(body);
       setBusy(false);
       if (!soul) return;
-      startDraftSession(soul.id);
+      await selectSession(`web:${soul.id}`);
     }
     onClose();
   }

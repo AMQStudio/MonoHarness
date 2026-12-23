@@ -61,7 +61,7 @@ export type {
   AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, GlobalEvent, LocaleSetting,
   AliasModel, MarketplaceEntry, PluginConfigField, PluginContribution,
   PluginContributions, PluginInfo, ProviderInfo, ResetMode, ResolvedLocale,
-  Session, SettingDescriptor, SetupStatus, Soul, StatusResponse, ThemeSetting, UiMessage,
+  Conversation, SettingDescriptor, SetupStatus, Soul, StatusResponse, ThemeSetting, UiMessage,
 } from "../api/types";
 export { syncUrlState } from "../lib/urlState";
 export { SETTINGS_SECTIONS, type DeploymentMode } from "../store";

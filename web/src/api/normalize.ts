@@ -5,7 +5,7 @@ import { dedupeMediaItems, normalizeMediaPresentation } from "../lib/utils";
 import { arr, prefixApiUrl, rec, str, type Raw } from "./http";
 import type {
   AliasModel, Approval, ApprovalRequest, AttachmentInfo, MediaDeliveryItem, ParkReason,
-  PluginConfigField, PluginInfo, ProviderInfo, Session, Soul, TurnEnvelope, TurnPart, TurnQuestionItem, TurnQuestionOption,
+  PluginConfigField, PluginInfo, ProviderInfo, Conversation, Job, Soul, TurnEnvelope, TurnPart, TurnQuestionItem, TurnQuestionOption,
   TurnStatus, UiMessage,
 } from "./types";
 
@@ -22,6 +22,7 @@ export function normSoul(r: Raw): Soul {
     effort: r.effort ? str(r.effort) : cfgModel.reasoning_effort ? str(cfgModel.reasoning_effort) : undefined,
     bio: r.bio ? str(r.bio) : cfgSoul.bio ? str(cfgSoul.bio) : undefined,
     avatar_url: (r.avatar_url ?? r.avatarUrl) ? str(r.avatar_url ?? r.avatarUrl) : cfgSoul.avatar_url ? str(cfgSoul.avatar_url) : undefined,
+    ...(r.look && !rec(r.look).photo ? { look: { icon: str(rec(r.look).icon), color: str(rec(r.look).color) } } : {}),
     timezone: r.timezone ? str(r.timezone) : cfgSoul.timezone ? str(cfgSoul.timezone) : undefined,
     created_at: r.created_at ? str(r.created_at) : undefined,
     epoch: typeof r.epoch === "number" ? r.epoch : undefined,
@@ -38,24 +39,37 @@ function parseTimestampMs(v: unknown): number | undefined {
   }
   return undefined;
 }
-export function normSession(r: Raw): Session {
-  const lastActivity = parseTimestampMs(r.last_activity_ms) ?? parseTimestampMs(r.updated_at) ?? parseTimestampMs(r.created_at);
+export function normJob(r: Raw): Job {
+  const status = str(r.status ?? r.state);
+  const report = rec(r.report ?? rec(r.result).report);
+  const step = str(r.step ?? report.summary);
   return {
-    place: str(r.place ?? r.id),
-    soul_id: str(r.soul_id ?? r.soulId ?? r.bot_id),
-    title: str(r.title ?? r.place ?? "New chat"),
-    created_at: r.created_at ? str(r.created_at) : undefined,
-    updated_at: r.updated_at ? str(r.updated_at) : undefined,
-    ...(lastActivity !== undefined ? { last_activity_ms: lastActivity } : {}),
-    ...(typeof r.active_schedule_count === "number" && Number.isFinite(r.active_schedule_count)
-      ? { active_schedule_count: r.active_schedule_count }
-      : {}),
-    ...(typeof r.has_promise_alert === "boolean" ? { has_promise_alert: r.has_promise_alert } : {}),
-    ...(typeof r.unread_count === "number" && Number.isFinite(r.unread_count)
-      ? { unread_count: r.unread_count }
-      : {}),
-    ...(typeof r.manual_title === "boolean" ? { manual_title: r.manual_title } : {}),
-    ...(typeof r.pinned === "boolean" ? { pinned: r.pinned } : {}),
+    id: str(r.id),
+    title: str(r.title ?? r.label ?? r.task ?? r.text ?? r.id),
+    state: /fail|error|cancel|reject/.test(status) ? "failed" : /done|complete|finish|success/.test(status) ? "done" : "running",
+    ...(r.soul_id ?? r.to_soul ? { soul_id: str(r.soul_id ?? r.to_soul) } : {}),
+    ...(r.place ? { place: str(r.place) } : {}),
+    ...(step ? { step } : {}),
+  };
+}
+
+export function normConversation(r: Raw): Conversation {
+  const last = rec(r.last_message);
+  const ids = (v: unknown) => arr<unknown>(v).map((id) => str(id));
+  const members = ids(r.members);
+  return {
+    place: str(r.place),
+    kind: (["contact", "channel", "pair"] as const).find((k) => k === r.kind) ?? "other",
+    title: str(r.title),
+    members,
+    main: str(r.main ?? members[0]),
+    last_message: r.last_message ? { text: str(last.text), from: str(last.from), timestamp_ms: Number(last.timestamp_ms) || 0 } : null,
+    unread_count: Number(r.unread_count) || 0,
+    active_schedule_count: Number(r.active_schedule_count) || 0,
+    running: ids(r.running),
+    ...(r.level ? { level: str(r.level) as Conversation["level"] } : {}),
+    ...(r.director ? { director: str(r.director) } : {}),
+    ...(r.folder ? { folder: str(r.folder) } : {}),
   };
 }
 
@@ -90,6 +104,7 @@ export function normMessage(r: Raw): UiMessage {
     role: r.role === "assistant" ? "assistant" : "user",
     text: str(r.text ?? r.content ?? r.body),
     ...(r.schedule ? { schedule: str(r.schedule) } : {}),
+    ...(r.soul_id ? { soul_id: str(r.soul_id) } : {}),
     ...(r.turn_id ? { turn_id: str(r.turn_id) } : {}),
     ...(events?.length ? { events } : {}),
     ...derived,

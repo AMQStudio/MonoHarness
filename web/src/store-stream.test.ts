@@ -246,7 +246,7 @@ describe("cross-session isolation", () => {
       expect(pushA).not.toBeNull();
     });
 
-    await useStore.getState().selectSession("web:soul:b", "soul");
+    await useStore.getState().selectSession("web:soul:b");
     expect(useStore.getState().activePlace).toBe("web:soul:b");
     expect(useStore.getState().isStreaming).toBe(false);
 

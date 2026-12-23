@@ -1,7 +1,9 @@
-import { Cpu, Paperclip, Plug, Plus, Puzzle, RotateCcw, Settings, Terminal } from "lucide-react";
+import { CalendarClock, CircleStop, Cpu, Paperclip, Plug, Puzzle, RotateCcw, Search, Settings, Terminal, UserRound, UsersRound } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { flushSync } from "react-dom";
+import { EMOJI } from "../lib/emoji";
 import { cn } from "../lib/utils";
-import { useStore } from "../store";
+import { PROFILE_TAB, chatAt, useStore } from "../store";
 import { BotAvatar } from "./BotAvatar";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { panelKey } from "./SidePanel";
@@ -17,24 +19,28 @@ interface Suggestion {
   run?: () => void;
 }
 
-interface Token { mark: "/" | "@"; query: string; start: number; end: number }
+interface Token { mark: "/" | "@" | ":"; query: string; start: number; end: number }
 
-/** The "/command" or "@name" being typed at the caret. */
+/** The "/command", "@name" or ":emoji" being typed at the caret. */
 function tokenAt(text: string, caret: number): Token | null {
   const end = Math.min(caret, text.length);
   const start = Math.max(text.lastIndexOf(" ", end - 1), text.lastIndexOf("\n", end - 1)) + 1;
   const mark = text[start];
-  if (start >= end || (mark !== "/" && mark !== "@")) return null;
+  if (start >= end || (mark !== "/" && mark !== "@" && !(mark === ":" && end - start > 2))) return null;
   return { mark, query: text.slice(start + 1, end).toLowerCase(), start, end };
 }
 
+function findEmoji(query: string): Suggestion[] {
+  return EMOJI.flatMap((g) => g.list).filter(([, words]) => words.split(" ").some((w) => w.startsWith(query))).slice(0, 8)
+    .map(([emoji, words]) => ({ id: emoji, label: words.split(" ").find((w) => w.startsWith(query)) ?? "", icon: <span aria-hidden="true" className="text-lg leading-none">{emoji}</span>, insert: `${emoji} ` }));
+}
+
 /** Commands and names offered while typing. The field keeps the focus; the list follows its keys. */
-export function useSuggestions({ text, setText, input, chooseFiles, openModels }: {
+export function useSuggestions({ text, setText, input, chooseFiles }: {
   text: string;
   setText: (text: string) => void;
   input: RefObject<HTMLTextAreaElement | null>;
   chooseFiles: () => void;
-  openModels: () => void;
 }) {
   const t = useT();
   const listId = useId();
@@ -44,6 +50,7 @@ export function useSuggestions({ text, setText, input, chooseFiles, openModels }
   const souls = useStore((s) => s.souls);
   const plugins = useStore((s) => s.plugins);
   const commands = useStore((s) => s.contributions?.commands);
+  const chat = useStore((s) => chatAt(s, s.activePlace));
   const managed = useStore((s) => s.deploymentMode) === "managed";
 
   const token = tokenAt(text, caret);
@@ -51,8 +58,11 @@ export function useSuggestions({ text, setText, input, chooseFiles, openModels }
     const store = useStore.getState;
     return {
       "/": [
-        { id: "model", label: "/model", hint: t.model, icon: <Cpu />, run: openModels },
-        { id: "new", label: "/new", hint: t.newChat, icon: <Plus />, run: () => store().startDraftSession(store().activeSoulId ?? undefined) },
+        { id: "model", label: "/model", hint: t.model, icon: <Cpu />, run: () => store().openPanel(PROFILE_TAB) },
+        { id: "profile", label: "/profile", hint: t.profile, icon: <UserRound />, run: () => store().openPanel(PROFILE_TAB) },
+        { id: "schedule", label: "/schedule", hint: t.scheduled, icon: <CalendarClock />, run: () => store().openScheduled({}) },
+        { id: "search", label: "/search", hint: t.searchShort, icon: <Search />, run: () => store().setQuickSearchOpen(true) },
+        { id: "stop", label: "/stop", hint: t.stopWork, icon: <CircleStop />, run: () => void store().cancelStream() },
         { id: "settings", label: "/settings", hint: t.settings, icon: <Settings />, run: () => store().setSettings(true) },
         { id: "plugins", label: managed ? "/connectors" : "/plugins", hint: managed ? t.connectors : t.plugins, icon: <Puzzle />, run: () => store().setSettings(true, "plugins") },
         { id: "reset", label: "/reset", hint: t.resetSoulButton, icon: <RotateCcw />, run: () => store().setSettings(true, "assistants") },
@@ -64,18 +74,20 @@ export function useSuggestions({ text, setText, input, chooseFiles, openModels }
         }),
       ],
       "@": [
-        { id: "upload", label: t.upload, icon: <Paperclip />, run: chooseFiles },
-        ...souls.map((s): Suggestion => ({ id: `bot-${s.id}`, label: `@${s.name}`, hint: s.bio, icon: <BotAvatar soul={s} size={16} />, insert: `@${s.name} ` })),
+        ...(chat?.kind === "channel" && chat.members.length > 1 ? [{ id: "all", label: "@all", hint: t.assistantsCount.replace("{n}", String(chat.members.length)), icon: <UsersRound />, insert: "@all " }] : []),
+        ...souls.filter((s) => (chat?.kind === "channel" ? chat.members.includes(s.id) : s.id !== chat?.main)).map((s): Suggestion => ({ id: `bot-${s.id}`, label: `@${s.name}`, hint: s.bio, icon: <BotAvatar soul={s} size={16} />, insert: `@${s.name} ` })),
         ...plugins.map((p): Suggestion => {
           const name = getPluginDisplayName(p);
           return { id: `plugin-${p.id}`, label: name, hint: p.status === "error" ? t.needsAttention : p.enabled ? undefined : t.pluginOff, icon: <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={16} />, insert: `@${name} ` };
         }),
+        { id: "upload", label: t.upload, icon: <Paperclip />, run: chooseFiles },
       ],
+      ":": [],
     };
-  }, [t, managed, commands, souls, plugins]);
+  }, [t, managed, commands, souls, plugins, chat, chooseFiles]);
 
   const items = token && dismissed !== token.start
-    ? all[token.mark].filter((s) => [s.label, s.hint ?? ""].some((x) => x.toLowerCase().includes(token.query)))
+    ? token.mark === ":" ? findEmoji(token.query) : all[token.mark].filter((s) => [s.label, s.hint ?? ""].some((x) => x.toLowerCase().includes(token.query)))
     : [];
   const at = Math.min(index, items.length - 1);
   useEffect(() => { setIndex(0); }, [token?.mark, token?.query]);
@@ -85,18 +97,17 @@ export function useSuggestions({ text, setText, input, chooseFiles, openModels }
   const choose = (item: Suggestion) => {
     if (!token) return;
     const before = text.slice(0, token.start) + (item.insert ?? "");
-    setText(before + text.slice(token.end).trimStart());
+    // The caret is set together with the text; later, it would jump under somebody who types on.
+    flushSync(() => setText(before + text.slice(token.end).trimStart()));
     item.run?.();
     if (item.run) return;
-    requestAnimationFrame(() => {
-      input.current?.focus();
-      input.current?.setSelectionRange(before.length, before.length);
-      setCaret(before.length);
-    });
+    input.current?.focus();
+    input.current?.setSelectionRange(before.length, before.length);
+    setCaret(before.length);
   };
   const optionId = (i: number) => `${listId}-${i}`;
   return {
-    items, at, choose, listId, optionId, label: token?.mark === "@" ? t.suggestNames : t.suggestCommands,
+    items, at, choose, listId, optionId, label: token?.mark === "@" ? t.suggestNames : token?.mark === ":" ? t.emoji : t.suggestCommands,
     testId: token?.mark === "@" ? "composer-mention-popover" : "composer-slash-popover",
     hover: setIndex,
     moved: () => setCaret(input.current?.selectionStart ?? 0),
@@ -122,7 +133,7 @@ export function ComposerSuggestions({ items, at, choose, hover, listId, optionId
   useEffect(() => { current.current?.scrollIntoView?.({ block: "nearest" }); }, [at]);
   if (items.length === 0) return null;
   return (
-    <div id={listId} role="listbox" aria-label={label} data-testid={testId} className="mono-float thin-scroll absolute inset-x-0 bottom-full z-40 mb-2 max-h-72 overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-overlay">
+    <div id={listId} role="listbox" aria-label={label} data-testid={testId} className="mono-float thin-scroll absolute inset-x-0 bottom-full z-40 mb-2 max-h-72 overflow-y-auto rounded-2xl bg-surface p-1.5 shadow-overlay">
       {items.map((item, i) => (
         <div
           key={item.id}

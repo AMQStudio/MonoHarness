@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "./ChatCanvas";
 import { InlineDiagram, stripCodeFences } from "./InlineDiagram";
@@ -13,7 +13,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
-import { renderWithStore } from "../test-utils/render";
+import { chat, renderWithStore } from "../test-utils/render";
 import { mockApi } from "../test-utils/mockApi";
 
 beforeEach(() => {
@@ -24,10 +24,7 @@ beforeEach(() => {
       { id: "soul", name: "Mono", instructions: "", is_default: true, timezone: "Asia/Jakarta" },
       { id: "sushi", name: "Sushi", instructions: "", is_default: false, timezone: "Asia/Tokyo" },
     ],
-    sessionsBySoul: {
-      soul: [{ place: "web:recent", soul_id: "soul", title: "Recent thread", last_activity_ms: 5000 }],
-      sushi: [],
-    },
+    conversations: [chat({ kind: "other", place: "web:recent", title: "Recent thread", last_message: { text: "", from: "soul", timestamp_ms: 5000 } })],
     activeSoulId: "soul",
     activePlace: "web:recent",
     loadingSessionPlace: null,
@@ -43,8 +40,6 @@ beforeEach(() => {
     settingsOpen: false,
     resolvedLocale: "en",
     localeSetting: "en",
-    composerModel: "",
-    composerEffort: "medium",
     auth: { registered: true, authenticated: true, username: "Owner" },
     status: { version: "0.1.0", csrf_token: "tok", default_soul_id: "soul", needs_setup: false, gateway_online: true, pending_approvals: 0 },
   });
@@ -90,15 +85,6 @@ describe("Wave 3-5 WebUI features", () => {
 
     renderWithStore(<Sidebar />);
     expect(screen.queryByRole("button", { name: "Workspace" })).not.toBeInTheDocument();
-  });
-
-  it("Bug & Gap 3: New chat starts a draft with the current assistant even with existing chats", async () => {
-    renderWithStore(<Sidebar />);
-    expect(useStore.getState().activePlace).toBe("web:recent");
-    fireEvent.click(screen.getByRole("button", { name: "New chat: Mono" }));
-    expect(useStore.getState().activeSoulId).toBe("soul");
-    expect(useStore.getState().activePlace).toBeNull();
-
   });
 
   it("Bug & Gap 3: client request() handles non-JSON/empty responses, loadSession restores error/duration, and regenerate cancels lingering turn", async () => {
@@ -216,8 +202,8 @@ describe("Wave 3-5 WebUI features", () => {
     await waitFor(() => expect(screen.queryByTestId("composer-plus-menu")).not.toBeInTheDocument());
     unmount();
 
-    // 3. Concierge system.soul_manage tool result triggers loadSoulsAndSessions()
-    const loadSoulsSpy = vi.spyOn(useStore.getState(), "loadSoulsAndSessions").mockResolvedValue(undefined);
+    // 3. Concierge system.soul_manage tool result triggers loadAssistants()
+    const loadSoulsSpy = vi.spyOn(useStore.getState(), "loadAssistants").mockResolvedValue(undefined);
     const streamSpy = vi.spyOn(defaultApiClient, "streamChat").mockImplementationOnce(async function* () {
       yield* completedTurn("turn-soul", [
         ev.tool("tc-soul", "system.soul_manage", "completed", { result: { ok: true, action: "create", soul: { soul_id: "assistant-riset", routable: true } } }),
@@ -231,11 +217,8 @@ describe("Wave 3-5 WebUI features", () => {
     loadSoulsSpy.mockRestore();
   });
 
-  it("Live cross-check fixes: no duplicate Copy/model, no dropHint, full XHigh/Max efforts, Brandkit loader, no cross-soul session leak, and no chat ghosting", async () => {
-    // 1. ModelSelect deduplicates inheritedModel from grouped folder (no double Muse Ember entry)
+  it("Live cross-check fixes: no drop hint and no chat ghosting", async () => {
     useStore.setState({
-      composerModel: "",
-      composerEffort: "medium",
       models: [
         { alias: "muse-ember-1.1", display_name: "Muse Ember 1.1 (Free)", supports_reasoning: true, efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], floating: false, retired: false, current: true },
       ],
@@ -244,37 +227,7 @@ describe("Wave 3-5 WebUI features", () => {
     // Drop hint removed from composer bar
     expect(screen.queryByText(/Drop files to attach, or paste images/i)).not.toBeInTheDocument();
 
-    // Model selector shows Muse Ember strictly ONCE inside MONO folder
-    fireEvent.click(screen.getByRole("button", { name: /^Model/i }));
-    const listbox = await screen.findByTestId("model-popover");
-    expect(within(listbox).getAllByText(/Muse Ember/i)).toHaveLength(1);
-    expect(within(listbox).getByRole("radio", { name: "Extra high" })).toBeInTheDocument();
-    expect(within(listbox).getByRole("radio", { name: "Max" })).toBeInTheDocument();
-
     chatRender.unmount();
-
-    // 3. Cross-soul scoping & non-ghosting fallback when stream ends empty/aborted
-    const listSessionsSpy = vi.spyOn(defaultApiClient, "listSessions").mockImplementation(async (sid) => {
-      if (sid === "soul") {
-        return [
-          { place: "web:soul:s1", soul_id: "soul", title: "Mono chat" },
-          { place: "web:coding:leak", soul_id: "coding", title: "Edit html ini" },
-        ];
-      }
-      return [{ place: "web:coding:leak", soul_id: "coding", title: "Edit html ini" }];
-    });
-    const listSoulsSpy = mockApi({
-      listSouls: [
-        { id: "soul", name: "Mono", instructions: "", is_default: true },
-        { id: "coding", name: "Coding", instructions: "", is_default: false },
-      ],
-    }).listSouls;
-    mockApi({ listMessages: [] });
-    await useStore.getState().loadSoulsAndSessions();
-    expect(useStore.getState().sessionsBySoul.soul.map((s) => s.place)).toEqual(["web:soul:s1"]);
-    expect(useStore.getState().sessionsBySoul.coding.map((s) => s.place)).toEqual(["web:coding:leak"]);
-    listSessionsSpy.mockRestore();
-    listSoulsSpy.mockRestore();
 
     // Aborted/empty stream never leaves a blank ghost message
     const emptyStreamSpy = vi.spyOn(defaultApiClient, "streamChat").mockImplementationOnce(async function* () {

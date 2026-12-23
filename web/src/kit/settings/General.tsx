@@ -19,6 +19,8 @@ export function General() {
   const theme = useStore((s) => s.theme);
   const setTheme = useStore((s) => s.setTheme);
   const locale = useStore((s) => s.localeSetting);
+  const name = useStore((s) => s.auth?.username) ?? t.owner;
+  const logout = useStore((s) => s.logout);
   const setLocale = useStore((s) => s.setLocale);
   const notifications = useStore((s) => s.notifications);
   const setNotification = useStore((s) => s.setNotification);
@@ -62,6 +64,9 @@ export function General() {
         {KINDS.map((kind) => (
           <SwitchRow key={kind} label={labels[kind]} disabled={blocked !== undefined} checked={notifications[kind] && permission === "granted"} onSave={(next) => changeNotification(kind, next)} testId={`notify-${kind}`} />
         ))}
+      </Section>
+      <Section title={t.accountMenu}>
+        <SettingRow label={name}><Button size="sm" variant="outline" onClick={() => void logout()}>{t.logOut}</Button></SettingRow>
       </Section>
     </Page>
   );

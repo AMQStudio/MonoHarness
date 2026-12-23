@@ -1,7 +1,7 @@
 import type {
   Approval, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   AliasModel, LearnedSkill, MarketplaceEntry, PluginInfo,
-  ProviderInfo, PersonAbilities, Session, Soul, StatusResponse, TurnPart, UiMessage,
+  ProviderInfo, PersonAbilities, Conversation, Job, Soul, StatusResponse, TurnPart, UiMessage,
 } from "./types";
 
 /* -- local owner auth (mock) -------------------------------------------
@@ -161,18 +161,33 @@ export const mockSouls: Soul[] = [
   { id: "sushi", name: "Sushi", instructions: "Thoughtful food companion.", is_default: false, memory_events: 16, memory_facts: 5, memory_embeddings: 16 },
 ];
 
-export const mockSessions: Session[] = [
-  { place: "cli:terminal", soul_id: "soul", title: "Welcome", last_activity_ms: 1700000002000 },
-  { place: "web:sushi-1", soul_id: "sushi", title: "Dinner ideas", last_activity_ms: 1700000001000 },
+const ago = (minutes: number) => Date.now() - minutes * 60_000;
+export const mockConversations: Conversation[] = [
+  { place: "web:soul", kind: "contact", title: "Mono", members: ["soul"], main: "soul", last_message: { text: "Hello. How can I help today?", from: "soul", timestamp_ms: ago(4) }, unread_count: 0, active_schedule_count: 1, running: [] },
+  { place: "web:sushi", kind: "contact", title: "Sushi", members: ["sushi"], main: "sushi", last_message: { text: "Shall we plan dinner?", from: "sushi", timestamp_ms: ago(1500) }, unread_count: 2, active_schedule_count: 0, running: [] },
+  { place: "web:ch-home", kind: "channel", title: "Weekend at home", members: ["soul", "sushi"], main: "soul", last_message: { text: "Soup on Saturday, then.", from: "person", timestamp_ms: ago(90) }, unread_count: 0, active_schedule_count: 0, running: [], level: "called" },
+  { place: "web:pair-soul+sushi", kind: "pair", title: "", members: ["soul", "sushi"], main: "soul", last_message: { text: "Rice for four: 320 g.", from: "sushi", timestamp_ms: ago(95) }, unread_count: 0, active_schedule_count: 0, running: [] },
+];
+
+export const mockJobs: Job[] = [
+  { id: "job-1", title: "Compare three suppliers", state: "running", soul_id: "soul", place: "web:soul", step: "Reading the second offer" },
+  { id: "job-2", title: "Shopping list for Saturday", state: "done", soul_id: "sushi", place: "web:ch-home", step: "12 items" },
 ];
 
 export const mockMessages: Record<string, UiMessage[]> = {
-  "cli:terminal": [
+  "web:soul": [
     { id: "m1", role: "user", text: "Hello Mono" },
     { id: "m2", role: "assistant", text: "Hello. How can I help today?" },
   ],
-  "web:sushi-1": [{ id: "m3", role: "assistant", text: "Shall we plan dinner?" }],
+  "web:sushi": [{ id: "m3", role: "assistant", text: "Shall we plan dinner?" }],
+  "web:ch-home": [{ id: "m4", role: "user", text: "Soup on Saturday, then." }],
 };
+
+export function removeMockChat(place: string): void {
+  const i = mockConversations.findIndex((c) => c.place === place);
+  if (i >= 0) mockConversations.splice(i, 1);
+  delete mockMessages[place];
+}
 
 export const mockProviders: ProviderInfo[] = [
   { id: "openrouter", name: "openrouter", dialect: "openai", keyless: false, configured: true, key_source: "secrets", current: true },

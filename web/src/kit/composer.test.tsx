@@ -1,9 +1,9 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TurnEnvelope } from "../api/types";
-import { effortInUse, modelInUse } from "../lib/models";
+import { effortOf, modelInUse } from "../lib/models";
 import { useStore } from "../store";
-import { chatStoreState, renderWithStore } from "../test-utils/render";
+import { chat, chatStoreState, renderWithStore } from "../test-utils/render";
 import { ev, frames, part } from "../test-utils/turnFrames";
 import { Chat } from "./ChatCanvas";
 import { defaultApiClient, setMonoApiClient, type MonoApiClient } from "./client";
@@ -16,13 +16,13 @@ const type = (value: string) => fireEvent.change(field(), { target: { value, sel
 beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("mono_mock_api", "1");
-  useStore.setState({ ...chatStoreState([]), activePlace: PLACE, sessionsBySoul: { soul: [{ place: PLACE, soul_id: "soul", title: "Recent" }] }, drafts: {}, messagesByPlace: {}, deploymentMode: "local", sendMessage, contributions: null });
+  useStore.setState({ ...chatStoreState([]), activePlace: PLACE, conversations: [chat({ kind: "other", place: PLACE, title: "Recent" })], drafts: {}, messagesByPlace: {}, deploymentMode: "local", sendMessage, contributions: null });
 });
 afterEach(() => { setMonoApiClient(null); vi.restoreAllMocks(); });
 
 /** Turns that stay open until the test ends them. */
 function openTurns({ joins = false, refuses = false } = {}) {
-  const sent: { text: string; model?: string; effort?: string; attachments?: string[]; place: string }[] = [];
+  const sent: { text: string; model?: string; effort?: string; to?: string[]; attachments?: string[]; place: string }[] = [];
   const ends: ((last: TurnEnvelope[]) => void)[] = [];
   setMonoApiClient(Object.assign(Object.create(defaultApiClient) as MonoApiClient, {
     listApprovals: async () => [],
@@ -118,7 +118,7 @@ describe("drafts", () => {
 it("deleting a chat drops its draft", async () => {
   vi.spyOn(defaultApiClient, "deleteSession").mockResolvedValue();
   useStore.setState({ drafts: { [PLACE]: "a", "web:other": "b" } });
-  await useStore.getState().deleteSession(PLACE, "soul");
+  await useStore.getState().deleteSession(PLACE);
   expect(useStore.getState().drafts).toEqual({ "web:other": "b" });
   expect(JSON.parse(localStorage.getItem("mono_drafts") ?? "{}")).toEqual({ "web:other": "b" });
 });
@@ -130,55 +130,73 @@ describe("model and thinking level", () => {
     { alias: "old", display_name: "Old", provider: "ollama", floating: false, retired: true, current: false },
   ];
 
-  it("groups models by account, leaves out retired ones, and offers only levels the model declares", async () => {
-    useStore.setState({ models, souls: [], composerEffort: "medium" });
-    renderWithStore(<Chat />);
-    fireEvent.click(screen.getByRole("button", { name: "Model: Plain" }));
-    const menu = await screen.findByTestId("model-popover");
-    expect(within(menu).getAllByRole("group").map((g) => g.getAttribute("aria-label"))).toEqual(["Ollama", "DeepSeek"]);
-    expect(within(menu).queryByText("Old")).toBeNull();
-    expect(within(menu).queryByRole("radiogroup")).toBeNull();
-    fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Deep" }));
-    // "medium" is not one of its levels: the nearest is used, and named because it is not the usual one.
-    fireEvent.click(await screen.findByRole("button", { name: "Model: Deep, High" }));
-    expect(within(await screen.findByTestId("model-popover")).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Off", "Low", "High", "Max"]);
-  });
-
-  it("sends no level to a model that declares none", async () => {
+  it("a message carries the level of its assistant, but none to a model that declares none", async () => {
     const { sent } = openTurns();
-    useStore.setState({ models, composerModel: "plain", composerEffort: "high" });
+    useStore.setState({ models, souls: [{ id: "soul", name: "Mono", instructions: "", is_default: true, effort: "high" }] });
     void useStore.getState().sendMessage("hi");
     await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]).toMatchObject({ model: "plain" });
     expect(sent[0].effort).toBeUndefined();
   });
 
   it("a hosted account never gets a model it may not use", () => {
-    const state = { ...useStore.getState(), models, souls: [], composerModel: "old" };
+    const state = { ...useStore.getState(), models, souls: [{ id: "soul", name: "Mono", instructions: "", is_default: true, model: "old" }], activeSoulId: "soul" };
     expect(modelInUse({ ...state, deploymentMode: "managed" }).alias).toBe("plain");
     expect(modelInUse({ ...state, deploymentMode: "local" }).alias).toBe("old");
-    expect(effortInUse({ ...state, composerModel: "deep", composerEffort: "low" })).toBe("low");
+    // "medium" is not one of its levels: the nearest is used.
+    expect(effortOf(models[1], "medium")).toBe("high");
+    expect(effortOf(models[1], "low")).toBe("low");
   });
 });
 
-describe("permission", () => {
-  it("names what the server does in each mode and saves the choice", async () => {
+describe("the target of a message in a channel", () => {
+  const souls = [{ id: "soul", name: "Mono", instructions: "", is_default: true }, { id: "sushi", name: "Sushi", instructions: "", is_default: false }];
+  const channel = chat({ place: PLACE, kind: "channel", title: "Dinner", members: ["soul", "sushi"] });
+
+  it("is found out from the text unless the person chooses; the choice goes with one message", async () => {
+    const { sent } = openTurns();
+    renderWithStore(<Chat />, { souls, conversations: [channel] });
+    fireEvent.click(screen.getByRole("button", { name: "This message is for: Automatic" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Sushi" }));
+    expect(screen.getByRole("button", { name: "This message is for: Sushi" })).toBeInTheDocument();
+    type("Soup?");
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ to: ["sushi"] });
+    expect(useStore.getState().aim).toBeNull();
+  });
+
+  it("offers everybody and the members with @; a pair has no field, only the way to either of them", () => {
+    const shown = renderWithStore(<Chat />, { souls, conversations: [channel] });
+    type("@");
+    expect(screen.getAllByRole("option").slice(0, 4).map((o) => o.textContent)).toEqual(["@all2 assistants", "@Mono", "@Sushi", expect.stringContaining("Workspace")]);
+    shown.unmount();
+    renderWithStore(<Chat />, { souls, conversations: [chat({ place: PLACE, kind: "pair", members: ["soul", "sushi"] })] });
+    expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Write to Sushi" })).toBeInTheDocument();
+  });
+});
+
+describe("emoji", () => {
+  it("are found by a word and put where the caret is; typing : finds them too", async () => {
     renderWithStore(<Chat />);
-    fireEvent.click(await screen.findByRole("button", { name: /^When MonoHarness wants to do something: Approve for me/ }));
-    const menu = await screen.findByTestId("permission-popover");
-    const options = within(menu).getAllByRole("menuitemradio");
-    expect(options.map((o) => o.textContent)).toEqual([
-      expect.stringContaining("Strict"), expect.stringMatching(/Approve for me.*blocked/), expect.stringContaining("Always approve"),
-    ]);
-    fireEvent.click(options[0]);
-    expect(await screen.findByRole("button", { name: "When MonoHarness wants to do something: Strict" })).toBeInTheDocument();
+    type("ab");
+    field().setSelectionRange(1, 1);
+    fireEvent.click(screen.getByRole("button", { name: "Emoji" }));
+    const search = await screen.findByRole("textbox", { name: "Find an emoji" });
+    fireEvent.change(search, { target: { value: "coffee" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(field()).toHaveValue("a☕b");
+    await waitFor(() => expect(screen.queryByTestId("emoji-picker")).toBeNull());
+    type("nice :cof");
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(field()).toHaveValue("nice ☕ ");
   });
 });
 
 describe("suggestions", () => {
   it("run a command, insert a plugin command, and mention by keyboard; the field keeps the focus", async () => {
     useStore.setState({ contributions: { sidebar_views: [], status_bar: [], settings_sections: [], chat_panels: [], message_parts: [], composer_actions: [], commands: [{ id: "s", plugin_id: "acme", title: "Search files", entry: "search-files" }] } });
-    renderWithStore(<Chat />);
+    renderWithStore(<Chat />, { souls: [...useStore.getState().souls, { id: "sushi", name: "Sushi", instructions: "", is_default: false }] });
     field().focus();
     type("/sett");
     expect(screen.getByRole("listbox", { name: "Commands" })).toBeInTheDocument();
@@ -187,13 +205,14 @@ describe("suggestions", () => {
     expect(useStore.getState().settingsOpen).toBe(true);
     expect(field()).toHaveValue("");
     act(() => useStore.setState({ settingsOpen: false }));
-    type("/search");
+    type("/search-f");
     fireEvent.keyDown(field(), { key: "Tab" });
     expect(field()).toHaveValue("/search-files ");
     type("Ask @");
     fireEvent.keyDown(field(), { key: "ArrowDown" });
+    fireEvent.keyDown(field(), { key: "ArrowUp" });
     fireEvent.keyDown(field(), { key: "Enter" });
-    expect(field()).toHaveValue("Ask @Mono ");
+    expect(field()).toHaveValue("Ask @Sushi ");
     type("/");
     fireEvent.keyDown(field(), { key: "Escape" });
     expect(screen.queryByRole("listbox")).toBeNull();
@@ -201,13 +220,14 @@ describe("suggestions", () => {
   });
 });
 
-it("a message sent into a turn keeps its files", async () => {
+it("a message sent into a turn keeps its files and whom it is for", async () => {
   const { sent } = openTurns();
   const attachment = { handle: "att:1", filename: "a.txt", mime_type: "text/plain", size_bytes: 1, kind: "file" as const };
   void useStore.getState().submit("one");
   await waitFor(() => expect(sent).toHaveLength(1));
-  useStore.setState({ pendingAttachments: [{ file: new File(["x"], "a.txt"), handle: "att:1", attachment }] });
+  useStore.setState({ aim: ["sushi"], pendingAttachments: [{ file: new File(["x"], "a.txt"), handle: "att:1", attachment }] });
   void useStore.getState().submit("two");
   expect(useStore.getState().pendingAttachments).toEqual([]);
-  await waitFor(() => expect(sent[1]?.attachments).toEqual(["att:1"]));
+  await waitFor(() => expect(sent[1]).toMatchObject({ attachments: ["att:1"], to: ["sushi"] }));
+  expect(useStore.getState().aim).toBeNull();
 });

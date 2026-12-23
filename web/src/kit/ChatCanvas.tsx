@@ -2,12 +2,16 @@ import { AssistantRuntimeProvider, ThreadPrimitive, fromThreadMessageLike, useEx
 import { ArrowDown, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
-import { cn, displaySessionTitle, isArtifactPresentation, mediaFilePath } from "../lib/utils";
-import { selectIsPlaceStreaming, useStore } from "../store";
+import { cn, isArtifactPresentation, mediaFilePath } from "../lib/utils";
+import { PROFILE_TAB, selectIsPlaceStreaming, useStore } from "../store";
 import type { AttachmentInfo, UiMessage } from "../api/types";
+import { BotAvatar } from "./BotAvatar";
 import { BrandSymbol } from "./Brand";
+import { chatName } from "../lib/chats";
+import { tint } from "../lib/look";
 import { sentenceText, statusOf } from "../lib/steps";
 import { isVisibleSpeech } from "../lib/turnParts";
+import { ChatFace } from "./ChatRow";
 import { ChatHeader } from "./ChatHeader";
 import { Scheduled } from "./Scheduled";
 import { SidePanel } from "./SidePanel";
@@ -112,7 +116,8 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
   // The chat list and, below 1200 px, the side panel lie over the chat.
   const covered = useStore((s) => (phone && s.mobileSidebarOpen) || (!wide && s.panel !== null));
   const activePlace = useStore((s) => s.activePlace);
-  const sessionsBySoul = useStore((s) => s.sessionsBySoul);
+  const conversations = useStore((s) => s.conversations);
+  const chat = conversations.find((c) => c.place === activePlace);
   const forkSession = useStore((s) => s.forkSession);
   const shareTarget = useStore((s) => s.shareTarget);
   const setShareTarget = useStore((s) => s.setShareTarget);
@@ -129,7 +134,7 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
 
   const activeSoul = souls.find((s) => s.id === activeSoulId) ?? null;
   // Nobody has written here yet, so an everyday greeting would not make sense.
-  const newcomer = sessionsBySoul[activeSoulId ?? ""] !== undefined && Object.values(sessionsBySoul).flat().every((chat) => !displaySessionTitle(chat, ""));
+  const newcomer = conversations.every((c) => !c.last_message);
   const greeting = useMemo(
     () => greetingForDate(resolvedLocale, bucketForHour(new Date().getHours()), new Date()),
     [resolvedLocale],
@@ -146,12 +151,6 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
     for (const m of messages) out[m.id] = m;
     return out;
   }, [messages]);
-
-  const activeSessionTitle = useMemo(() => {
-    if (!activeSoulId || !activePlace) return null;
-    const session = (sessionsBySoul[activeSoulId] ?? []).find((s) => s.place === activePlace);
-    return session ? displaySessionTitle(session, t.untitledChat) : null;
-  }, [activeSoulId, activePlace, sessionsBySoul, t.newChat]);
 
   const lastAssistantId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -218,7 +217,7 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
           });
         }
       : undefined,
-    onSwitchModel: () => setOpenPopover("model"),
+    onSwitchModel: () => useStore.getState().openPanel(PROFILE_TAB),
     running: isStreaming,
   };
 
@@ -289,8 +288,8 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ActionsCtx.Provider value={actions}>
-        <div className="relative flex min-w-0 flex-1">
-        <main ref={mainRef} className="flex min-w-0 flex-1 flex-col bg-canvas" aria-label={activeSoul?.name ?? "Mono"} aria-busy={isStreaming} inert={covered}>
+        <div className="relative flex min-w-0 flex-1 md:gap-2.5">
+        <main ref={mainRef} style={tint(activeSoul)} className="mono-who relative flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas md:rounded-3xl" aria-label={activeSoul?.name ?? "Mono"} aria-busy={isStreaming} inert={covered}>
           <ChatHeader canShare={Boolean(onShare)} />
           {error ? (
             <div role="alert" className="shrink-0 border-b border-err/30 bg-err/10 px-4 py-2 text-sm text-err">
@@ -344,15 +343,21 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
                       <Skeleton className="h-4 w-5/6 rounded-md" />
                     </div>
                   </div>
+                ) : messages.length === 0 && chat && (chat.kind === "channel" || chat.kind === "pair") ? (
+                  <div className="mono-rise mx-auto flex max-w-sm flex-col items-center px-4 pt-[89px] text-center">
+                    <ChatFace chat={chat} souls={souls} size={64} />
+                    <h2 className="mt-5 text-2xl font-semibold">{chatName(chat, souls, t)}</h2>
+                    <p className="mt-1.5 text-pretty text-sm text-mutedfg">{chat.kind === "pair" ? t.pairAbout : t.channelEmpty}</p>
+                  </div>
                 ) : messages.length === 0 ? (
                   <div className="mx-auto flex max-w-xl flex-col items-center px-4 pt-[55px] text-center sm:pt-[89px]">
-                    <BrandSymbol size={56} className="mono-rise" />
+                    {activeSoul ? <BotAvatar soul={activeSoul} size={64} className="mono-rise" /> : <BrandSymbol size={56} className="mono-rise" />}
                     <h2 className="mono-rise mt-5 text-balance text-2xl font-medium tracking-[-0.015em] text-fg">{newcomer ? t.firstGreeting : greeting}</h2>
-                    <p className="mono-rise mt-1.5 text-pretty text-sm text-mutedfg">{activeSoul && souls.length > 1 ? `${activeSoul.name} · ` : ""}{t.emptySubtitle}</p>
+                    <p className="mono-rise mt-1.5 text-pretty text-sm text-mutedfg">{activeSoul?.bio || t.emptySubtitle}</p>
                     {needsModel ? null : <EmptyStarterPrompts />}
                   </div>
                 ) : (
-                  <div key={activePlace ?? "draft"} data-testid="chat-thread" data-glide="thread" className="mx-auto w-full max-w-[720px] py-[21px]">
+                  <div key={activePlace ?? "draft"} data-testid="chat-thread" data-glide="thread" className="mono-place mx-auto w-full max-w-[772px] px-2.5 py-[21px]">
                     <ThreadPrimitive.Messages components={{ Message: MessageItem }} />
                   </div>
                 )}
@@ -365,7 +370,7 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
                   data-testid="chat-composer-dropzone"
                   data-glide="composer"
                   className={cn(
-                    "mx-auto w-full max-w-[692px] rounded-xl border-2 border-dashed transition-[opacity,border-color]",
+                    "mx-auto w-full max-w-[744px] rounded-3xl border-2 border-dashed transition-[opacity,border-color]",
                     dragMode === "artifact" && "border-accent",
                     dragMode === "files" && "border-borderstrong",
                     !dragMode && "border-transparent",
@@ -414,17 +419,7 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
             targetPlace={shareTarget?.place}
             activePlace={activePlace}
             messages={messages}
-            sessionTitle={
-              (shareTarget?.place
-                ? (() => {
-                    const hit = Object.values(sessionsBySoul).flat().find((s) => s.place === shareTarget.place);
-                    return hit ? displaySessionTitle(hit, t.untitledChat) : null;
-                  })()
-                : null) ??
-              activeSessionTitle ??
-              activeSoul?.name ??
-              "Mono"
-            }
+            sessionTitle={chatName(shareTarget?.place ? conversations.find((c) => c.place === shareTarget.place) : chat, souls, t) || "Mono"}
             onShare={onShare}
             onClose={() => setShareTarget(null)}
           />

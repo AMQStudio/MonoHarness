@@ -48,8 +48,6 @@ beforeEach(() => {
     pendingAttachments: [],
     isStreaming: false,
     streamingByPlace: {},
-    composerEffort: "medium",
-    composerEffortTouched: false,
     resolvedLocale: "en",
     localeSetting: "en",
     toasts: [],
@@ -102,17 +100,6 @@ describe("Wave 5 #7: per-session concurrent streaming", () => {
     await pendingA;
     expect(useStore.getState().streamingByPlace).toEqual({});
     expect(useStore.getState().isStreaming).toBe(false);
-  });
-
-  it("preserves hydrated Max effort on new chats (draft + model clamp)", () => {
-    useStore.setState({
-      souls: [{ id: "soul", name: "Mono", instructions: "", is_default: true, effort: "max" }],
-      composerEffort: "medium",
-      composerEffortTouched: false,
-    });
-    useStore.getState().startDraftSession("soul");
-    expect(useStore.getState().composerEffort).toBe("max");
-    expect(useStore.getState().activePlace).toBeNull();
   });
 });
 

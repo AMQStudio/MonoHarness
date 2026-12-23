@@ -3,7 +3,7 @@ import { render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MonoClientProvider } from "../kit/MonoClientProvider";
 import { useStore } from "../store";
-import type { UiMessage } from "../api/types";
+import type { Conversation, UiMessage } from "../api/types";
 
 type StoreState = ReturnType<typeof useStore.getState>;
 
@@ -17,11 +17,17 @@ export function renderWithStore(ui: ReactNode, state?: Partial<StoreState>) {
   );
 }
 
+/** A conversation; by default the one with the assistant "soul". */
+export function chat(over: Partial<Conversation> = {}): Conversation {
+  const main = over.main ?? over.members?.[0] ?? "soul";
+  return { place: `web:${main}`, kind: "contact", title: "Mono", members: [main], main, last_message: null, unread_count: 0, active_schedule_count: 0, running: [], ...over };
+}
+
 /** A signed-in owner on soul "soul", session "web:recent", showing `messages`. */
 export function chatStoreState(messages: UiMessage[]): Partial<StoreState> {
   return {
     souls: [{ id: "soul", name: "Mono", instructions: "", is_default: true, timezone: "Asia/Jakarta", effort: "max" }],
-    sessionsBySoul: { soul: [{ place: "web:recent", soul_id: "soul", title: "Recent thread", last_activity_ms: 5000 }] },
+    conversations: [chat({ place: "web:recent", kind: "other", title: "Recent thread" })],
     activeSoulId: "soul",
     activePlace: "web:recent",
     loadingSessionPlace: null,
@@ -35,9 +41,6 @@ export function chatStoreState(messages: UiMessage[]): Partial<StoreState> {
     settingsOpen: false,
     resolvedLocale: "en",
     localeSetting: "en",
-    composerModel: "",
-    composerEffort: "medium",
-    composerEffortTouched: false,
     auth: { registered: true, authenticated: true, username: "Owner" },
     status: { version: "0.1.0", csrf_token: "tok", default_soul_id: "soul", needs_setup: false, gateway_online: true, pending_approvals: 0 },
     approvals: [],

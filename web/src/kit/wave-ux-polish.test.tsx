@@ -4,7 +4,7 @@ import { Chat } from "./ChatCanvas";
 import { InlineDiagram, buildSandboxedHtmlDoc } from "./InlineDiagram";
 import { Sidebar } from "./Sidebar";
 import { useStore } from "../store";
-import { renderWithStore, phoneMatchMedia } from "../test-utils/render";
+import { chat, renderWithStore, phoneMatchMedia } from "../test-utils/render";
 import { mockApi } from "../test-utils/mockApi";
 
 beforeEach(() => {
@@ -16,13 +16,7 @@ beforeEach(() => {
       { id: "soul", name: "Mono", instructions: "", is_default: true },
       { id: "sushi", name: "Sushi", instructions: "", is_default: false },
     ],
-    sessionsBySoul: {
-      soul: [
-        { place: "web:old", soul_id: "soul", title: "Old thread", last_activity_ms: 1000 },
-        { place: "web:recent", soul_id: "soul", title: "Recent thread", last_activity_ms: 5000 },
-      ],
-      sushi: [],
-    },
+    conversations: [chat({ kind: "other", place: "web:old", title: "Old thread", last_message: { text: "", from: "soul", timestamp_ms: 1000 } }), chat({ kind: "other", place: "web:recent", title: "Recent thread", last_message: { text: "", from: "soul", timestamp_ms: 5000 } })],
     activeSoulId: "soul",
     activePlace: "web:recent",
     loadingSessionPlace: null,
@@ -49,8 +43,6 @@ beforeEach(() => {
     settingsOpen: false,
     resolvedLocale: "en",
     localeSetting: "en",
-    composerModel: "",
-    composerEffort: "medium",
     error: null,
     auth: { registered: true, authenticated: true, username: "Owner" },
     status: { version: "0.1.0", csrf_token: "tok", default_soul_id: "soul", needs_setup: false, gateway_online: true, pending_approvals: 0 },
@@ -69,7 +61,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
       promiseAlertsByPlace: { "web:recent": true },
     });
 
-    await useStore.getState().selectSession("web:recent", "soul");
+    await useStore.getState().selectSession("web:recent");
 
     expect(spy).not.toHaveBeenCalled();
     expect(useStore.getState().messages).toHaveLength(1);
@@ -78,17 +70,9 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     expect(useStore.getState().promiseAlertsByPlace["web:recent"]).toBeUndefined();
 
     // Switching to another session still loads messages
-    await useStore.getState().selectSession("web:old", "soul");
+    await useStore.getState().selectSession("web:old");
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy).toHaveBeenCalledWith("web:old");
-  });
-
-  it("Item #2: the model picker lists registry aliases with their display names", async () => {
-    renderWithStore(<Chat />);
-    fireEvent.click(screen.getByRole("button", { name: /^Model/i }));
-    const listbox = await screen.findByTestId("model-popover");
-    expect(within(listbox).getByRole("menuitemradio", { name: "Mono Fast" })).toHaveAttribute("aria-checked", "true");
-    expect(listbox.querySelector(".lucide-folder")).toBeNull();
   });
 
   it("on phones the closed chat list is not on the page, also when the desktop list was hidden; choosing a chat closes it", async () => {
@@ -191,7 +175,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     expect(within(alert).getByRole("button", { name: "Try again" })).toBeInTheDocument();
 
     fireEvent.click(within(alert).getByRole("button", { name: "Change model" }));
-    expect(await screen.findByTestId("model-popover")).toBeInTheDocument();
+    expect(await screen.findByTestId("profile-model")).toBeInTheDocument();
 
     // Connectors live in the composer + menu (U11).
     fireEvent.click(screen.getByRole("button", { name: /^Add$/i }));
@@ -271,25 +255,6 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     await waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
     expect(sendSpy.mock.calls[0][0]).toBe("Describe it in detail");
     expect(sendSpy.mock.calls[0][1].attachments.map((a: { handle: string }) => a.handle)).toEqual(["att:web:img1"]);
-    chatRender.unmount();
-  });
-
-  it("ChatCanvas managed mode never shows an unentitled/retired alias and falls back to the current alias", async () => {
-    useStore.setState({
-      deploymentMode: "managed",
-      models: [
-        { alias: "qwen3-coder", display_name: "Qwen Coder", floating: false, retired: false, current: false },
-        { alias: "glm-5.3", display_name: "GLM 5.3", floating: false, retired: false, current: true },
-        { alias: "old-disabled-model", display_name: "Old Disabled Model", floating: false, retired: true, current: false },
-      ],
-      composerModel: "old-disabled-model",
-    });
-    const chatRender = renderWithStore(<Chat />);
-    const modelBtn = screen.getByRole("button", { name: /^Model/i });
-    fireEvent.click(modelBtn);
-    expect(screen.queryByText(/old-disabled-model/i)).not.toBeInTheDocument();
-    expect(screen.queryByText("Old Disabled Model")).not.toBeInTheDocument();
-    expect(modelBtn).toHaveTextContent(/GLM/i);
     chatRender.unmount();
   });
 });

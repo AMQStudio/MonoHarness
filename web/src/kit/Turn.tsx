@@ -21,6 +21,8 @@ import { UserAttachmentView, UserText } from "./UserMessageParts";
 import { useT } from "./useT";
 
 const LINE = "flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded-md text-sm text-mutedfg hover:text-fg [&::-webkit-details-marker]:hidden";
+/** What an assistant says. */
+export const BUBBLE = "w-fit max-w-full rounded-2xl rounded-bl-[7px] bg-surface2 px-4 py-2.5";
 const CARD = "overflow-hidden rounded-lg border border-border";
 const STEP_ICONS: Record<StepIcon, LucideIcon> = {
   read: FileText, write: FilePlus2, exec: SquareTerminal, network: Globe, other: Wrench, thought: Lightbulb, notice: Info,
@@ -209,7 +211,7 @@ export function Turn({ message, contentLength, isInlineHtmlActive }: {
       case "message": return (
         <div className="flex flex-col items-end gap-1.5" data-testid="joined-message">
           {part.attachments?.map((a) => <UserAttachmentView key={a.handle} att={a} />)}
-          <div className="max-w-[85%] rounded-xl bg-surface2 px-3.5 py-2.5 sm:max-w-[75%]"><UserText type="text" text={part.text} status={{ type: "complete" }} /></div>
+          <div className="max-w-[85%] rounded-2xl rounded-br-[7px] bg-who px-4 py-2.5 text-white sm:max-w-[75%]"><UserText type="text" text={part.text} status={{ type: "complete" }} /></div>
         </div>
       );
       case "media": return <AssistantMediaList messageId={message.id} items={part.items} isInlineHtmlActive={isInlineHtmlActive} />;
@@ -226,12 +228,12 @@ export function Turn({ message, contentLength, isInlineHtmlActive }: {
   };
   const blocks = turnBlocks(shown, locale, t);
   return (
-    <div className="min-w-0 space-y-3 text-base leading-relaxed text-fg" data-testid="turn">
+    <div className="min-w-0 space-y-2 text-base text-fg" data-testid="turn">
       {blocks.map((block) => block.type === "steps"
         ? <StepGroup key={block.key} steps={block.steps} />
-        : <div key={block.part.id} {...partAttrs(block.part)} className={cn(block.part.kind === "speech" && "mono-committed-speech", active && block.part.kind !== "speech" && "mono-swap origin-left")}>{card(block.part)}</div>)}
+        : <div key={block.part.id} {...partAttrs(block.part)} className={cn(block.part.kind === "speech" && cn(BUBBLE, "mono-committed-speech"), active && block.part.kind !== "speech" && "mono-swap origin-left")}>{card(block.part)}</div>)}
       {message.pending && message.preview_text ? (
-        <div data-streaming="true">{prose(textIndex, message.preview_text)}</div>
+        <div data-streaming="true" className={BUBBLE}>{prose(textIndex, message.preview_text)}</div>
       ) : null}
       {/* A finished step takes the place of the line that announced it; the next line starts below. */}
       {active ? <StatusLine key={blocks.length} message={message} /> : (

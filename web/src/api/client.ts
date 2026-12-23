@@ -3,13 +3,13 @@ import {
   mockActivity, mockApprovals, mockAuthState, mockConfig, mockConfigSchema,
   mockContributionsGrouped, mockCustomSkills, mockDoctor, mockHiddenPluginUi, mockLearnedSkills, mockLogin, mockLogout, mockMarketplace, mockPluginSkills,
   mockMessages, mockModels, mockPeople, mockPlugins, mockPolicy, mockProviders, mockAbilities, mockUsage,
-  mockSessions, mockSouls, mockStatus, mockStreamChat, mockUpload,
+  mockConversations, mockJobs, removeMockChat, mockSouls, mockStatus, mockStreamChat, mockUpload,
   mockRegister as mockRegisterAuth,
 } from "./mock";
 import type {
   ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContext, PluginContextLabel, PluginContributions, PluginInfo,
-  AliasModel, ConnectModelRequest, DetectedAccess, ProviderInfo, ProviderModelInfo, ProviderPreset, PersonAbilities, ResetMode, Schedule, ScheduleChange, Session, SetupStatus, SkillsState,
+  AliasModel, ConnectModelRequest, DetectedAccess, ProviderInfo, ProviderModelInfo, ProviderPreset, PersonAbilities, ResetMode, Schedule, ScheduleChange, ChannelBody, Conversation, Job, SetupStatus, SkillsState,
   ParkReason, Soul, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
@@ -19,7 +19,7 @@ import {
 } from "./http";
 import {
   normAliasModel, normApproval, normAttachment, normMessage,
-  normPlugin, normPluginConfigSchema, normProvider, normQuestionItem, normSession, normSoul,
+  normJob, normPlugin, normPluginConfigSchema, normProvider, normQuestionItem, normConversation, normSoul,
   parseEnvelope, TURN_STATUSES,
 } from "./normalize";
 export { parseEnvelope };
@@ -232,40 +232,54 @@ export const api = {
   async deleteSoul(id: string): Promise<void> {
     if (isMockApi()) {
       const i = mockSouls.findIndex((x) => x.id === id && !x.is_default);
-      if (i >= 0) mockSouls.splice(i, 1);
+      if (i < 0) return;
+      mockSouls.splice(i, 1);
+      for (const c of mockConversations.filter((c) => c.kind !== "channel" && c.members.includes(id))) removeMockChat(c.place);
       return;
     }
     await request(`/api/souls/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
 
-  async listSessions(soulId: string): Promise<Session[]> {
-    if (isMockApi()) return mockSessions.filter((s) => s.soul_id === soulId);
-    const r = await request<Raw | Raw[]>(`/api/souls/${encodeURIComponent(soulId)}/sessions`);
-    return arr<Raw>(Array.isArray(r) ? r : r.sessions).map(normSession);
+  async listConversations(): Promise<Conversation[]> {
+    if (isMockApi()) return mockConversations.map((c) => ({ ...c }));
+    const r = rec(await request<Raw>("/api/conversations"));
+    return [r.contacts, r.channels, r.pairs, r.other].flatMap((list) => arr<Raw>(list).map(normConversation));
   },
-  async createSession(soulId: string): Promise<Session> {
+  async createChannel(body: ChannelBody): Promise<{ place: string }> {
     if (isMockApi()) {
-      const s: Session = { place: `web:${soulId}-${Date.now()}`, soul_id: soulId, title: "New chat" };
-      mockSessions.push(s); mockMessages[s.place] = []; return s;
+      const place = `web:ch-${Date.now()}`;
+      mockConversations.push({ place, kind: "channel", title: body.title ?? "", members: body.members ?? [], main: body.main ?? body.members?.[0] ?? "", last_message: null, unread_count: 0, active_schedule_count: 0, running: [], level: body.level ?? "called" });
+      return { place };
     }
-    return normSession(rec(await request(`/api/souls/${encodeURIComponent(soulId)}/sessions`, post({}))));
+    return { place: str(rec(await request<Raw>("/api/channels", post(body))).place) };
   },
-  async renameSession(place: string, title: string, soulId?: string): Promise<void> {
+  async updateChannel(id: string, body: ChannelBody): Promise<{ place: string }> {
     if (isMockApi()) {
-      const s = mockSessions.find((x) => x.place === place && (!soulId || x.soul_id === soulId));
-      if (s) s.title = title;
+      const at = mockConversations.find((c) => c.place === `web:ch-${id}`);
+      if (at) Object.assign(at, body);
+      return { place: `web:ch-${id}` };
+    }
+    return { place: str(rec(await request<Raw>(`/api/channels/${encodeURIComponent(id)}`, { method: "PATCH", ...json(body) })).place) };
+  },
+  async deleteChannel(id: string): Promise<void> {
+    if (isMockApi()) { removeMockChat(`web:ch-${id}`); return; }
+    await request(`/api/channels/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+  /** A new channel that begins with one message of another conversation. */
+  async channelFromMessage(place: string, message_id: string): Promise<{ place: string }> {
+    return { place: str(rec(await request<Raw>("/api/channels/from-message", post({ place, message_id }))).place) };
+  },
+  async renameSession(place: string, title: string): Promise<void> {
+    if (isMockApi()) {
+      const at = mockConversations.find((x) => x.place === place);
+      if (at) at.title = title;
       return;
     }
-    await request(`/api/sessions/${encodeURIComponent(place)}`, {
-      method: "PATCH",
-      ...json(soulId ? { title, soul_id: soulId } : { title }),
-    });
+    await request(`/api/sessions/${encodeURIComponent(place)}`, { method: "PATCH", ...json({ title }) });
   },
   async deleteSession(place: string, options?: { deleteFiles?: boolean }): Promise<void> {
     if (isMockApi()) {
-      const i = mockSessions.findIndex((x) => x.place === place);
-      if (i >= 0) mockSessions.splice(i, 1);
-      delete mockMessages[place];
+      removeMockChat(place);
       return;
     }
     const q = options?.deleteFiles ? "?delete_files=1" : "";
@@ -274,31 +288,19 @@ export const api = {
       : { method: "DELETE" };
     await request(`/api/sessions/${encodeURIComponent(place)}${q}`, init);
   },
-  async forkSession(
-    place: string,
-    options?: { up_to_message_id?: string; title?: string; soul_id?: string },
-  ): Promise<Session> {
+  /** A copy of a conversation, up to a message or whole; it is listed among the other chats. */
+  async forkSession(place: string, options?: { up_to_message_id?: string; soul_id?: string }): Promise<{ place: string }> {
     if (isMockApi()) {
-      const src = mockSessions.find((x) => x.place === place);
-      const soulId = options?.soul_id || src?.soul_id || "soul";
-      const forkedPlace = `web:${soulId}-fork-${Date.now()}`;
-      const forkedTitle = options?.title || `${src?.title || "Chat"} (fork)`;
-      const forked: Session = {
-        place: forkedPlace,
-        soul_id: soulId,
-        title: forkedTitle,
-        last_activity_ms: Date.now(),
-      };
-      mockSessions.push(forked);
-      const srcMsgs = mockMessages[place] ?? [];
-      const idx = options?.up_to_message_id
-        ? srcMsgs.findIndex((m) => m.id === options.up_to_message_id)
-        : -1;
-      mockMessages[forkedPlace] = (idx >= 0 ? srcMsgs.slice(0, idx + 1) : srcMsgs).map((m) => ({ ...m }));
-      return forked;
+      const from = mockConversations.find((x) => x.place === place);
+      const made = `web:fork-${Date.now()}`;
+      if (from) mockConversations.push({ ...from, place: made, kind: "other", title: from.last_message?.text ?? from.title });
+      const all = mockMessages[place] ?? [];
+      const end = all.findIndex((m) => m.id === options?.up_to_message_id);
+      mockMessages[made] = (end >= 0 ? all.slice(0, end + 1) : all).map((m) => ({ ...m }));
+      return { place: made };
     }
     const r = rec(await request<Raw>(`/api/sessions/${encodeURIComponent(place)}/fork`, post(options ?? {})));
-    return normSession(rec(r.session ?? r));
+    return { place: str(rec(r.session ?? r).place) };
   },
 
   async listMessages(place: string): Promise<UiMessage[]> {
@@ -310,7 +312,7 @@ export const api = {
   async *streamChat(
     place: string,
     /** `replaces_turn`: the turn whose question this one asks again; the history drops it. */
-    body: { text: string; attachments?: string[]; model?: string; effort?: string; replaces_turn?: string },
+    body: { text: string; attachments?: string[]; model?: string; effort?: string; to?: string[]; replaces_turn?: string },
     signal?: AbortSignal,
   ): AsyncGenerator<ChatEvent> {
     if (isMockApi()) {
@@ -496,6 +498,13 @@ export const api = {
   },
   async deleteSchedule(id: string): Promise<void> {
     await request(`/api/schedules/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+  /** What these assistants promised and what was handed over to them. Schedules have their own list. */
+  async listJobs(soulIds: readonly string[]): Promise<Job[]> {
+    if (isMockApi()) return mockJobs.filter((j) => soulIds.includes(j.soul_id ?? ""));
+    const [promised, handed] = await Promise.all([request<Raw>("/api/promises"), request<Raw>("/api/delegations")]);
+    const promises = arr<Raw>(promised.promises).filter((p) => p.kind !== "schedule").map((p): Job => ({ ...normJob(p), state: "later" }));
+    return [...arr<Raw>(handed.delegations).map(normJob), ...promises].filter((j) => !j.soul_id || soulIds.includes(j.soul_id));
   },
   async getActivity(): Promise<Record<string, unknown>[]> {
     if (isMockApi()) return mockActivity;

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normApproval } from "../api/normalize";
 import type { ActionText, UiMessage } from "../api/types";
 import { useStore } from "../store";
-import { chatStoreState, renderWithStore } from "../test-utils/render";
+import { chat, chatStoreState, renderWithStore } from "../test-utils/render";
 import { asstMsg, ev, part } from "../test-utils/turnFrames";
 import { Chat } from "./ChatCanvas";
 import { defaultApiClient } from "./client";
@@ -235,11 +235,11 @@ describe("a request", () => {
   });
 
   it("shows in the chat that asked; one of no listed chat shows everywhere but never takes the text", () => {
-    const other = show(waiting, { approvals: [request({ chat: "web:other" })], sessionsBySoul: { soul: ["web:recent", "web:other"].map((place) => ({ place, soul_id: "soul", title: place })) } });
+    const other = show(waiting, { approvals: [request({ chat: "web:other" })], conversations: ["web:recent", "web:other"].map((place) => chat({ kind: "other", place, title: place })) });
     expect(screen.queryByTestId("approval-request")).toBeNull();
     other.unmount();
     show(waiting, { approvals: [request({ chat: undefined, places: ["cap:x"] })] });
     expect(screen.getByTestId("approval-request")).toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("placeholder", "Message MonoHarness…");
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("placeholder", "Message Mono…");
   });
 });

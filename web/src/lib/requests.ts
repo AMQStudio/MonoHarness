@@ -1,4 +1,4 @@
-import type { Approval, Session } from "../api/types";
+import type { Approval, Conversation } from "../api/types";
 
 /** Chats where an open request is shown and answered. */
 export function chatsOf(request: Approval): readonly string[] {
@@ -15,9 +15,9 @@ export function requestsOf(approvals: readonly Approval[], place: string | null)
  * Requests to show at the composer: those of the open chat, else the ones that belong to no
  * listed chat, which could not be answered anywhere else.
  */
-export function requestsAt(approvals: readonly Approval[], place: string | null, sessions: Record<string, readonly Session[]>): Approval[] {
+export function requestsAt(approvals: readonly Approval[], place: string | null, conversations: readonly Conversation[]): Approval[] {
   const here = requestsOf(approvals, place);
   if (here.length > 0) return here;
-  const listed = new Set(Object.values(sessions).flat().map((s) => s.place));
+  const listed = new Set(conversations.map((c) => c.place));
   return approvals.filter((a) => a.status === "pending" && !chatsOf(a).some((p) => listed.has(p)));
 }

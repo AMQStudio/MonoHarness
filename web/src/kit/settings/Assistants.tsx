@@ -16,7 +16,7 @@ function ClearMemory({ onClose }: { onClose: () => void }) {
   const t = useT();
   const api = useMonoApi();
   const toast = useStore((s) => s.toast);
-  const reload = useStore((s) => s.loadSoulsAndSessions);
+  const reload = useStore((s) => s.loadAssistants);
   const soul = useStore((s) => s.souls.find((x) => x.is_default) ?? s.souls[0]);
   const [mode, setMode] = useState<ResetMode>("soft");
   const [busy, setBusy] = useState(false);
@@ -61,7 +61,7 @@ function ClearMemory({ onClose }: { onClose: () => void }) {
   );
 }
 
-function AssistantPlugins({ soul }: { soul: Soul }) {
+export function AssistantPlugins({ soul }: { soul: Soul }) {
   const t = useT();
   const api = useMonoApi();
   const setSettings = useStore((s) => s.setSettings);

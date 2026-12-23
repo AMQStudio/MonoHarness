@@ -1,19 +1,20 @@
+import type { Conversation } from "../api/types";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   appendReasoningChunk,
   displaySessionTitle,
   formatBytes,
-  sortSessionsRecentFirst,
 } from "../lib/utils";
 import { useStore } from "../store";
 import { asstMsg, completedTurn, ev, frames } from "../test-utils/turnFrames";
+import { Profile } from "./panel/Profile";
 import { Chat } from "./ChatCanvas";
 import { Sidebar } from "./Sidebar";
 import { UniversalFilePreview } from "./UniversalFilePreview";
 import { evaluateFormulaExpression } from "./viewers/SpreadsheetViewer";
 import { defaultApiClient } from "./client";
-import { renderWithStore } from "../test-utils/render";
+import { chat, renderWithStore } from "../test-utils/render";
 import { mockApi } from "../test-utils/mockApi";
 
 const ORIGINAL_SEND_MESSAGE = useStore.getState().sendMessage;
@@ -29,12 +30,7 @@ beforeEach(() => {
     souls: [
       { id: "soul", name: "Mono", instructions: "", is_default: true },
     ],
-    sessionsBySoul: {
-      soul: [
-        { place: "web:old", soul_id: "soul", title: "Old thread", last_activity_ms: 1000 },
-        { place: "web:recent", soul_id: "soul", title: "Recent thread", last_activity_ms: 5000 },
-      ],
-    },
+    conversations: [chat({ kind: "other", place: "web:old", title: "Old thread", last_message: { text: "", from: "soul", timestamp_ms: 1000 } }), chat({ kind: "other", place: "web:recent", title: "Recent thread", last_message: { text: "", from: "soul", timestamp_ms: 5000 } })],
     activeSoulId: "soul",
     activePlace: "web:recent",
     loadedSessionPlace: "web:recent",
@@ -54,9 +50,6 @@ beforeEach(() => {
     settingsOpen: false,
     resolvedLocale: "en",
     localeSetting: "en",
-    composerModel: "",
-    composerEffort: "medium",
-    composerEffortTouched: false,
     schedules: [],
     approvals: [],
     auth: { registered: true, authenticated: true, username: "Owner" },
@@ -114,7 +107,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       vi.spyOn(defaultApiClient, "listMessages").mockRejectedValueOnce(new Error("boom"));
       useStore.setState({ isStreaming: false, activePlace: "web:recent", messages: [] });
-      await useStore.getState().selectSession("web:old", "soul");
+      await useStore.getState().selectSession("web:old");
       expect(useStore.getState().loadingSessionPlace).toBeNull();
     });
 
@@ -243,16 +236,9 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
     it("Appendix C #31: isolates active session selection per browser tab via sessionStorage rather than shared localStorage", async () => {
       mockApi({ listMessages: [] });
-      await useStore.getState().selectSession("web:old", "soul");
+      await useStore.getState().selectSession("web:old");
 
       expect(sessionStorage.getItem("mono_active_place")).toBe("web:old");
-      expect(sessionStorage.getItem("mono_active_place:soul")).toBe("web:old");
-      expect(localStorage.getItem("mono_active_place")).toBeNull();
-      expect(localStorage.getItem("mono_active_soul_id")).toBeNull();
-
-      useStore.getState().startDraftSession("soul");
-      expect(sessionStorage.getItem("mono_active_draft:soul")).toBe("1");
-      expect(sessionStorage.getItem("mono_active_place:soul")).toBeNull();
       expect(localStorage.getItem("mono_active_place")).toBeNull();
     });
   });
@@ -268,16 +254,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       );
     });
 
-    it("sortSessionsRecentFirst places newest activity first across last_activity_ms and ISO timestamps", () => {
-      const sorted = sortSessionsRecentFirst([
-        { place: "web:oldest", last_activity_ms: 1000 },
-        { place: "web:iso", updated_at: "2026-12-16T10:00:00Z" },
-        { place: "web:newest", last_activity_ms: Date.parse("2026-12-16T12:00:00Z") },
-      ]);
-
-      expect(sorted.map((s) => s.place)).toEqual(["web:newest", "web:iso", "web:oldest"]);
-    });
-
     it("formatBytes formats B, KiB, MiB, and large GB-scale values deterministically", () => {
       expect(formatBytes(-5)).toBe("0 B");
       expect(formatBytes(Number.NaN)).toBe("0 B");
@@ -291,9 +267,8 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
   describe("Wave 2 (Post-Hunter Critical Fixes & Owner UX Refinements)", () => {
     it("2. marks chats a schedule wrote in like any other new reply", () => {
-      const chat = (place: string) => ({ place, soul_id: "soul", title: place, last_activity_ms: 1 });
       useStore.setState({
-        sessionsBySoul: { soul: [chat("web:sched"), chat("web:alert"), chat("web:normal")] },
+        conversations: ["web:sched", "web:alert", "web:normal"].map((place) => chat({ kind: "other", place, title: place })),
         promiseAlertsByPlace: { "web:alert": true },
         unreadPlaces: { "web:normal": 1 },
       });
@@ -325,22 +300,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(stoppedMsg.pending).toBe(false);
       expect(stoppedMsg.exit_reason).toBe("stopped");
       expect(stoppedMsg.parts?.[0]).toMatchObject({ kind: "reasoning", text: "Partial reasoning trace" });
-    });
-
-    it("5. loadSoulsAndSessions hydrates composerEffort from active soul effort (max) instead of staying medium", async () => {
-      mockApi({
-        listSouls: [
-          { id: "soul", name: "Mono", instructions: "", is_default: true, model: "muse-ember-1.1", effort: "max" },
-        ],
-        listSessions: [
-          { place: "web:recent", soul_id: "soul", title: "Recent", last_activity_ms: 5000 },
-        ],
-        listMessages: [],
-      });
-
-      useStore.setState({ composerEffort: "medium", composerEffortTouched: false });
-      await useStore.getState().loadSoulsAndSessions();
-      expect(useStore.getState().composerEffort).toBe("max");
     });
 
   });
@@ -494,65 +453,14 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
     it("greets a newcomer as one, and later by the time of day", () => {
       const soul = { id: "s", name: "Mono", instructions: "" };
-      const at = { souls: [soul], activeSoulId: "s", activePlace: null, messages: [], resolvedLocale: "en" as const };
-      useStore.setState({ ...at, sessionsBySoul: { s: [{ place: "web:s:1", soul_id: "s", title: "New chat" }] } } as never);
+      const at = { souls: [soul], activeSoulId: "s", activePlace: "web:s:1", messages: [], resolvedLocale: "en" as const };
+      useStore.setState({ ...at, conversations: [chat({ kind: "other", main: "s", place: "web:s:1", title: "New chat" })] } as never);
       const first = renderWithStore(<Chat />);
       expect(screen.getByRole("heading", { name: "Hi! Where shall we start?" })).toBeInTheDocument();
       first.unmount();
-      useStore.setState({ ...at, sessionsBySoul: { s: [{ place: "web:s:1", soul_id: "s", title: "Trip" }] } } as never);
+      useStore.setState({ ...at, conversations: [chat({ kind: "other", main: "s", place: "web:s:1", title: "Trip", last_message: { text: "Hi", from: "s", timestamp_ms: 1 } })] } as never);
       renderWithStore(<Chat />);
       expect(screen.queryByRole("heading", { name: "Hi! Where shall we start?" })).toBeNull();
-    });
-
-    it("the list puts pinned chats before the others, newest first; opening a chat clears its alert; pins persist", async () => {
-      mockApi({
-        listMessages: [],
-      });
-      useStore.setState({
-        pinnedPlaces: {},
-        souls: [{ id: "soul", name: "Mono", instructions: "", is_default: true }],
-        sessionsBySoul: {
-          soul: [
-            { place: "web:soul-normal", soul_id: "soul", title: "Normal Recent", last_activity_ms: 5000 },
-            { place: "web:soul-pin", soul_id: "soul", title: "Pinned Plan", last_activity_ms: 1000 },
-            { place: "web:soul-sched", soul_id: "soul", title: "Scheduled Sync", last_activity_ms: 2000 },
-            { place: "web:soul-alert", soul_id: "soul", title: "Fired Alert", last_activity_ms: 500, has_promise_alert: true },
-          ],
-        },
-        promiseAlertsByPlace: { "web:soul-alert": true },
-        activeSoulId: "soul",
-        activePlace: "web:soul-normal",
-      });
-
-      renderWithStore(<Sidebar />);
-      fireEvent.click(screen.getByRole("button", { name: "More actions: Pinned Plan" }));
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Pin chat" }));
-
-      expect(JSON.parse(localStorage.getItem("mono_pinned_places") || "{}")).toEqual({
-        soul: ["web:soul-pin"],
-      });
-      expect(await screen.findByRole("img", { name: "Pinned" })).toBeInTheDocument();
-
-      const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-testid^='session-row-']"));
-      expect(rows.map((r) => r.getAttribute("data-testid"))).toEqual([
-        "session-row-web:soul-pin",
-        "session-row-web:soul-normal",
-        "session-row-web:soul-sched",
-        "session-row-web:soul-alert",
-      ]);
-
-      // Opening fired-alert chat clears its has_promise_alert state
-      fireEvent.click(within(rows[3]).getByText("Fired Alert"));
-      await waitFor(() => {
-        const updated = (useStore.getState().sessionsBySoul.soul ?? []).find((s) => s.place === "web:soul-alert");
-        expect(updated?.has_promise_alert).toBe(false);
-      });
-      expect(within(rows[3]).queryByText("New reply")).toBeNull();
-
-      // Unpin persists clean localStorage
-      fireEvent.click(screen.getByRole("button", { name: "More actions: Pinned Plan" }));
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Unpin chat" }));
-      expect(screen.queryByRole("img", { name: "Pinned" })).toBeNull();
     });
   });
 
@@ -695,66 +603,20 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         { id: "hist-1", role: "assistant", text: "Old deck", media: [{ kind: "document", filename: "old.pptx", path: "out/old.pptx", presentation: "artifact" }] },
       ]);
       useStore.setState({ activePlace: "web:other" });
-      await useStore.getState().selectSession("web:hist", "soul");
+      await useStore.getState().selectSession("web:hist");
     });
 
-    it("BUG-01: preserves full effort ladder (off..max) and hydrates composerEffort='max' from config without being blocked by auto-clamp", async () => {
-      mockApi({
-        listSouls: [
-          { id: "soul", name: "Mono", instructions: "", is_default: true },
-        ],
-        listSessions: [],
-        getConfig: {
-          model: { alias: "o3", reasoning_effort: "max" },
-        },
+    it("BUG-01: shows the full effort ladder with the level in force, also when it comes from the general settings", async () => {
+      mockApi({ getConfig: { model: { alias: "o3", reasoning_effort: "max" } }, listPlugins: [] });
+      renderWithStore(<Profile chat={chat()} />, {
+        models: [{ alias: "o3", display_name: "o3", supports_reasoning: true, efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], floating: false, retired: false, current: true }],
       });
-      useStore.setState({
-        composerEffort: "medium",
-        composerEffortTouched: false,
-        models: [
-          { alias: "o3", display_name: "o3", supports_reasoning: true, efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], floating: false, retired: false, current: true },
-        ],
-      });
-
-      await useStore.getState().loadSoulsAndSessions();
-      await waitFor(() => expect(useStore.getState().composerEffort).toBe("max"));
-
-      renderWithStore(<Chat />);
-      fireEvent.click(screen.getByRole("button", { name: "Model: o3, Max" }));
-      const levels = within(await screen.findByTestId("model-popover")).getAllByRole("radio");
+      const effort = await screen.findByTestId("profile-effort");
+      await waitFor(() => expect(effort).toHaveTextContent("Max"));
+      fireEvent.click(within(effort).getByRole("button"));
+      const levels = within(effort).getAllByRole("radio");
       expect(levels).toHaveLength(7);
       expect(levels[6]).toHaveAttribute("aria-checked", "true");
-    });
-
-    it("BUG-05: inline chat rename is strictly ID-scoped per (soulId, place) and never edits sibling New chat rows", async () => {
-      const renameSpy = mockApi({ renameSession: undefined }).renameSession;
-      useStore.setState({
-        souls: [
-          { id: "s1", name: "Bot One", instructions: "", is_default: true },
-          { id: "s2", name: "Bot Two", instructions: "", is_default: false },
-        ],
-        sessionsBySoul: {
-          s1: [{ place: "web:shared", soul_id: "s1", title: "New chat", last_activity_ms: 2000 }],
-          s2: [{ place: "web:shared", soul_id: "s2", title: "New chat", last_activity_ms: 1000 }],
-        },
-        activeSoulId: "s1",
-        activePlace: "web:shared",
-      });
-
-      renderWithStore(<Sidebar />);
-      const actionButtons = screen.getAllByRole("button", { name: "More actions: Untitled" });
-      expect(actionButtons).toHaveLength(2);
-      fireEvent.click(actionButtons[0]);
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Rename chat" }));
-
-      const renameInputs = screen.getAllByLabelText("Rename chat");
-      expect(renameInputs).toHaveLength(1);
-      fireEvent.change(renameInputs[0], { target: { value: "Bot One Topic" } });
-      fireEvent.submit(renameInputs[0].closest("form") as HTMLFormElement);
-
-      await waitFor(() => expect(renameSpy).toHaveBeenCalledWith("web:shared", "Bot One Topic", "s1"));
-      expect(useStore.getState().sessionsBySoul.s1[0].title).toBe("Bot One Topic");
-      expect(useStore.getState().sessionsBySoul.s2[0].title).toBe("New chat");
     });
 
     it("BUG-06 & BUG-07: live SSE marks the chat of a promise and refreshes new bots without reload", async () => {
@@ -771,9 +633,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           { id: "riset", name: "RisetBot", instructions: "", is_default: false },
         ]);
       mockApi({
-        listSessions: [
-          { place: "web:soul-1", soul_id: "soul", title: "Morning Briefing", last_activity_ms: 1000 },
-        ],
+        listConversations: [chat({ kind: "other", place: "web:soul-1", title: "Morning Briefing", last_message: { text: "", from: "soul", timestamp_ms: 1000 } })],
         getAuthState: { registered: true, authenticated: true },
         getStatus: {
           version: "0.1",
@@ -796,9 +656,10 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(await screen.findByText("New reply")).toBeInTheDocument();
 
       act(() => {
+        mockApi({ listConversations: [chat({ kind: "other", place: "web:soul-1", title: "Morning Briefing" }), chat({ main: "riset" })] });
         emitGlobal?.({ type: "soul_created", soul_id: "riset" });
       });
-      expect(await screen.findByRole("region", { name: "RisetBot" })).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: /RisetBot/ })).toBeInTheDocument();
       expect(soulsSpy).toHaveBeenCalledTimes(2);
     });
 
@@ -839,14 +700,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(evaluateFormulaExpression("=B2*2 + B3", getCell)).toBe(40);
     });
 
-    it("BUG-17 & Retry: + New chat stays lazy draft until first send, and Retry on error preserves attachments", async () => {
-      const createSpy = mockApi({
-        createSession: {
-          place: "web:soul-new",
-          soul_id: "soul",
-          title: "New chat",
-        },
-      }).createSession;
+    it("Retry on error preserves attachments", async () => {
       const streamSpy = vi
         .spyOn(defaultApiClient, "streamChat")
         .mockImplementationOnce(async function* () {
@@ -855,10 +709,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         .mockImplementationOnce(async function* () {
           yield* completedTurn("turn-ok", [ev.speech("s", "Recovered answer")]);
         });
-
-      renderWithStore(<Sidebar />);
-      fireEvent.click(screen.getByRole("button", { name: "New chat" }));
-      expect(createSpy).not.toHaveBeenCalled();
 
       useStore.setState({
         pendingAttachments: [
@@ -870,7 +720,6 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
       await useStore.getState().sendMessage("Analyze brief");
-      expect(createSpy).toHaveBeenCalledTimes(1);
 
       renderWithStore(<Chat />);
       const alert = await screen.findByTestId("turn-failure");
@@ -883,23 +732,15 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
   describe("Wave 3B #64: Unified Skills UI, Fork/Share, Saved/Auto Artifacts + BUG-12, Resizable Panel, Notifications & Polish", () => {
     it("supports Fork chat & SaaS-gated Share chat in Sidebar, and Share/Fork actions on user & assistant messages with <640px overflow", async () => {
       const forkSpy = mockApi({
-        forkSession: {
-          place: "web:soul-fork-1",
-          soul_id: "soul",
-          title: "Main Plan (Fork)",
-          last_activity_ms: 9999,
-        },
+        forkSession: { place: "web:soul-fork-1" },
       }).forkSession;
-      mockApi({
-        listMessages: [],
-      });
+      const plan = chat({ kind: "other", place: "web:soul-1", title: "Main Plan" });
+      mockApi({ listMessages: [], listConversations: [plan] });
       const shareHandler = vi.fn().mockResolvedValue({ url: "https://mono.example/s/1" });
 
       useStore.setState({
         souls: [{ id: "soul", name: "Mono", instructions: "", is_default: true }],
-        sessionsBySoul: {
-          soul: [{ place: "web:soul-1", soul_id: "soul", title: "Main Plan", last_activity_ms: 2000 }],
-        },
+        conversations: [plan],
         activeSoulId: "soul",
         activePlace: "web:soul-1",
         messages: [
@@ -910,7 +751,8 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       // Sidebar without canShare hides Share chat, shows Fork chat
       const firstSidebar = renderWithStore(<Sidebar />);
-      fireEvent.click(screen.getByRole("button", { name: "More actions: Main Plan" }));
+      fireEvent.contextMenu(screen.getByRole("button", { name: /Main Plan/ }));
+      await screen.findByRole("menu");
       expect(screen.queryByRole("menuitem", { name: /Share chat/i })).toBeNull();
       fireEvent.click(screen.getByRole("menuitem", { name: "Fork chat" }));
       await waitFor(() => expect(forkSpy).toHaveBeenCalledWith("web:soul-1", { soul_id: "soul" }));
@@ -918,7 +760,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       // Sidebar with canShare shows Share chat and sets shareTarget
       const secondSidebar = renderWithStore(<Sidebar canShare />);
-      fireEvent.click(screen.getByRole("button", { name: "More actions: Main Plan" }));
+      fireEvent.contextMenu(screen.getByRole("button", { name: /Main Plan/ }));
       fireEvent.click(await screen.findByRole("menuitem", { name: /share chat/i }));
       expect(useStore.getState().shareTarget).toEqual({ place: "web:soul-1" });
       useStore.setState({
@@ -971,14 +813,14 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
     });
 
     function setupBootstrapEventHarness(
-      sessions: Array<{ place: string; soul_id: string; title: string; manual_title?: boolean; last_activity_ms: number }>,
+      conversations: Conversation[],
     ) {
       let emitGlobalEvent: ((ev: { type: string; [k: string]: unknown }) => void) | null = null;
       mockApi({
         getAuthState: { registered: true, authenticated: true },
         getStatus: { ok: true, needs_setup: false } as never,
         listSouls: [{ id: "soul", name: "Mono", instructions: "", is_default: true }],
-        listSessions: sessions,
+        listConversations: conversations,
         listApprovals: [],
         listProviders: [],
         listModels: [],
@@ -1024,8 +866,8 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       Object.defineProperty(document, "hidden", { value: true, configurable: true });
 
       const getEmitter = setupBootstrapEventHarness([
-        { place: "web:soul-1", soul_id: "soul", title: "Current", last_activity_ms: 2000 },
-        { place: "web:soul-2", soul_id: "soul", title: "Morning Briefing", last_activity_ms: 1000 },
+        chat({ kind: "other", place: "web:soul-1", title: "Current", last_message: { text: "", from: "soul", timestamp_ms: 2000 } }),
+        chat({ kind: "other", place: "web:soul-2", title: "Morning Briefing", last_message: { text: "", from: "soul", timestamp_ms: 1000 } }),
       ]);
 
       try {
@@ -1070,11 +912,11 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       }
     });
 
-    it("marks an unread chat and preserves manual_title when live session_title SSE arrives", async () => {
+    it("marks an unread chat and shows the title the server sends for a chat", async () => {
       const getEmitter = setupBootstrapEventHarness([
-        { place: "web:soul-unread", soul_id: "soul", title: "Background Reply", last_activity_ms: 2000 },
-        { place: "web:soul-manual", soul_id: "soul", title: "Custom Title", manual_title: true, last_activity_ms: 3000 },
-        { place: "web:soul-auto", soul_id: "soul", title: "New chat", manual_title: false, last_activity_ms: 1000 },
+        chat({ kind: "other", place: "web:soul-unread", title: "Background Reply", last_message: { text: "", from: "soul", timestamp_ms: 2000 } }),
+        chat({ kind: "other", place: "web:soul-manual", title: "Custom Title", last_message: { text: "", from: "soul", timestamp_ms: 3000 } }),
+        chat({ kind: "other", place: "web:soul-auto", title: "New chat", last_message: { text: "", from: "soul", timestamp_ms: 1000 } }),
       ]);
 
       await useStore.getState().init();
@@ -1090,11 +932,9 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(within(unreadRow).getByTestId("chat-state-new")).toHaveTextContent("New reply");
 
       act(() => {
-        emit?.({ type: "session_title", place: "web:soul-manual", title: "LLM Override" });
         emit?.({ type: "session_title", place: "web:soul-auto", title: "Q3 Budget Summary" });
       });
       expect(within(screen.getByTestId("sidebar")).getByText("Custom Title")).toBeInTheDocument();
-      expect(screen.queryByText("LLM Override")).toBeNull();
       expect(within(screen.getByTestId("sidebar")).getByText("Q3 Budget Summary")).toBeInTheDocument();
     });
   });

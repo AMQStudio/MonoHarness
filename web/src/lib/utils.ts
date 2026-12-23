@@ -126,19 +126,6 @@ export function displaySessionTitle(
 
 export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 
-export function sortSessionsRecentFirst<T extends { last_activity_ms?: number; updated_at?: string; created_at?: string }>(
-  sessions: readonly T[],
-): T[] {
-  const ts = (s: T) => {
-    if (typeof s.last_activity_ms === "number" && Number.isFinite(s.last_activity_ms)) return s.last_activity_ms;
-    const u = s.updated_at ? Date.parse(s.updated_at) : Number.NaN;
-    if (Number.isFinite(u)) return u;
-    const c = s.created_at ? Date.parse(s.created_at) : Number.NaN;
-    return Number.isFinite(c) ? c : 0;
-  };
-  return [...sessions].sort((a, b) => ts(b) - ts(a));
-}
-
 export function trimSlashes(value: string): string {
   let start = 0;
   let end = value.length;

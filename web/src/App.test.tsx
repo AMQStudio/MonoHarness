@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import App from "./App";
+import { mockMessages } from "./api/mock";
 import { DICTS, resolveLocaleSetting, setBrand } from "./i18n";
 import { bucketForHour } from "./lib/greetings";
 import { useStore } from "./store";
@@ -20,7 +21,7 @@ beforeEach(() => {
   localStorage.setItem("mono_mock_api", "1");
   useStore.setState({
     souls: [],
-    sessionsBySoul: {},
+    conversations: [],
     activeSoulId: null,
     activePlace: null,
     messages: [],
@@ -48,32 +49,21 @@ beforeEach(() => {
   document.documentElement.classList.remove("dark");
 });
 
-describe("chat list with several assistants", () => {
-  it("lists the chats of every assistant in its own section", async () => {
+describe("several assistants", () => {
+  it("lists every assistant as a contact and opens the main one", async () => {
     renderApp();
-    const list = within(await screen.findByTestId("sidebar"));
-    expect(await list.findByText("Welcome")).toBeInTheDocument();
-    expect(list.getByText("Dinner ideas")).toBeInTheDocument();
-    const sushi = within(list.getByRole("region", { name: "Sushi" }));
-    expect(sushi.getByText("Dinner ideas")).toBeInTheDocument();
-    expect(sushi.queryByText("Welcome")).not.toBeInTheDocument();
+    const contacts = within(await screen.findByTestId("chats-contact"));
+    expect(contacts.getAllByRole("button").map((x) => x.getAttribute("aria-current"))).toEqual(["true", null]);
+    fireEvent.click(contacts.getByRole("button", { name: /Sushi/ }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Sushi" })).toBeInTheDocument();
+    expect(await screen.findByPlaceholderText("Message Sushi…")).toBeInTheDocument();
+    expect(new URLSearchParams(window.location.search).get("place")).toBe("web:sushi");
   });
 
-  it("a new chat asked for while the app still loads opens a new chat, not the last one", async () => {
-    renderApp();
-    act(() => useStore.setState({ souls: [], sessionsBySoul: {}, activeSoulId: null, activePlace: null }));
-    act(() => useStore.getState().startDraftSession());
-    await act(() => useStore.getState().loadSoulsAndSessions());
-    expect(useStore.getState()).toMatchObject({ activeSoulId: "soul", activePlace: null });
-    // Only once: the next refresh keeps the chat that is open by then.
-    await act(() => useStore.getState().selectSession("cli:terminal", "soul"));
-    await act(() => useStore.getState().loadSoulsAndSessions());
-    expect(useStore.getState().activePlace).toBe("cli:terminal");
-  });
 
   it("offers to delete an assistant, asks first, and never offers it for the main one", async () => {
     renderApp();
-    await within(await screen.findByTestId("sidebar")).findByText("Welcome");
+    await within(await screen.findByTestId("sidebar")).findByText("Weekend at home");
     act(() => useStore.getState().setAssistantForm("soul"));
     const main = await screen.findByRole("dialog", { name: "Edit assistant" });
     expect(within(main).queryByRole("button", { name: "Delete assistant" })).not.toBeInTheDocument();
@@ -81,18 +71,17 @@ describe("chat list with several assistants", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Delete assistant" }));
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete assistant" }));
     await waitFor(() => expect(useStore.getState().souls.map((x) => x.id)).not.toContain("sushi"));
-    await waitFor(() => expect(screen.queryByRole("region", { name: "Sushi" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByTestId("session-row-web:sushi")).not.toBeInTheDocument());
   });
 });
 
 describe("i18n EN/ID", () => {
   it("defaults to English and toggles to Indonesian", async () => {
     renderApp();
-    expect(await screen.findByPlaceholderText("Message MonoHarness…")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
-    fireEvent.click(screen.getByRole("radio", { name: /^ID$/i }));
-    expect(await screen.findByPlaceholderText("Kirim pesan ke MonoHarness…")).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: /^ID$/i })).toHaveAttribute("aria-checked", "true");
+    expect(await screen.findByPlaceholderText("Message Mono…")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.change(await screen.findByRole("combobox", { name: "Language" }), { target: { value: "id" } });
+    expect(await screen.findByPlaceholderText("Tulis ke Mono…")).toBeInTheDocument();
   });
 
   it("resolves auto locale from the browser language, defaulting to English", () => {
@@ -110,12 +99,12 @@ describe("i18n EN/ID", () => {
 });
 
 describe("settings", () => {
-  it("opens from the account menu over the chat and goes back to it", async () => {
+  it("opens over the chat, lets the person log out, and goes back", async () => {
     renderApp();
-    await within(await screen.findByTestId("sidebar")).findByText("Welcome");
-    fireEvent.click(screen.getByRole("button", { name: /Account menu/ }));
-    fireEvent.click(screen.getAllByRole("button", { name: "Settings" })[0]);
+    await within(await screen.findByTestId("sidebar")).findByText("Weekend at home");
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Log out" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
     expect(screen.queryByTestId("settings-page")).not.toBeInTheDocument();
   });
@@ -123,9 +112,9 @@ describe("settings", () => {
 
 describe("chat streaming + attachments", () => {
   it("streams a reply with collapsible thinking and tool receipt", async () => {
+    mockMessages["web:soul"].length = 0;
     renderApp();
-    await within(screen.getByTestId("sidebar")).findByText("Welcome");
-    fireEvent.click(within(screen.getByTestId("sidebar")).getByRole("button", { name: "New chat" }));
+    await within(screen.getByTestId("sidebar")).findByText("Weekend at home");
     fireEvent.click(await screen.findByText("Explain how AI works with a simple diagram"));
     const input = screen.getByRole("textbox");
     expect((input as HTMLTextAreaElement).value).toBe("Explain how AI works with a simple diagram");
@@ -139,7 +128,7 @@ describe("chat streaming + attachments", () => {
 
   it("adds a pending attachment chip from the file input", async () => {
     const { container } = renderApp();
-    await within(screen.getByTestId("sidebar")).findByText("Welcome");
+    await within(screen.getByTestId("sidebar")).findByText("Weekend at home");
     const input = container.querySelector<HTMLInputElement>('input[type="file"]');
     expect(input).not.toBeNull();
     const file = new File(["hello"], "notes.txt", { type: "text/plain" });
@@ -169,14 +158,17 @@ describe("setup without a model", () => {
 describe("side panel", () => {
   const openChat = async () => {
     renderApp();
-    await within(await screen.findByTestId("sidebar")).findByText("Welcome");
+    await within(await screen.findByTestId("sidebar")).findByText("Weekend at home");
     await screen.findByTestId("side-panel-button");
   };
 
-  it("opens the plugin's panel; the address names it and Back closes it", async () => {
+  it("opens on the tasks; a plugin's panel is a tab, the address names it and Back closes it", async () => {
     await openChat();
     fireEvent.click(screen.getByTestId("side-panel-button"));
     const panel = await screen.findByTestId("side-panel");
+    expect(await within(panel).findByText("Compare three suppliers")).toBeInTheDocument();
+    expect(within(panel).getAllByRole("tab").slice(0, 3).map((x) => x.textContent)).toEqual(["Tasks", "Files", "Profile"]);
+    fireEvent.click(within(panel).getByRole("tab", { name: "Workspace Preview" }));
     expect(within(panel).getByRole("tab", { name: "Workspace Preview" })).toHaveAttribute("aria-selected", "true");
     expect(new URLSearchParams(window.location.search).get("panel")).toBe("plugin-workspace:ws-preview");
     act(() => window.history.back());
@@ -193,7 +185,7 @@ describe("side panel", () => {
     expect(screen.queryByTestId("side-panel")).not.toBeInTheDocument();
     await waitFor(() => expect(window.location.search).not.toContain("panel"));
     act(() => useStore.getState().setPluginPreview({ name: "notes.txt", mime: "text/plain", text: "hello" }));
-    act(() => useStore.getState().startDraftSession());
+    await act(() => useStore.getState().selectSession("web:sushi"));
     expect(useStore.getState()).toMatchObject({ pluginPreview: null, panel: null });
   });
 
@@ -228,7 +220,7 @@ describe("side panel", () => {
 describe("lost connection", () => {
   it("says so above the composer and nothing when all is well", async () => {
     renderApp();
-    await within(await screen.findByTestId("sidebar")).findByText("Welcome");
+    await within(await screen.findByTestId("sidebar")).findByText("Weekend at home");
     expect(screen.queryByTestId("connection-lost")).not.toBeInTheDocument();
     act(() => useStore.setState({ connectionLost: true }));
     expect(screen.getByTestId("connection-lost")).toHaveTextContent("Connection lost");

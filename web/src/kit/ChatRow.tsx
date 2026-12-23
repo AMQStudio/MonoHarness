@@ -1,87 +1,94 @@
-import { MoreHorizontal, Pin } from "lucide-react";
+import { CalendarClock, Hash, Pin } from "lucide-react";
 import { memo } from "react";
-import type { Session } from "../api/types";
-import { cn, displaySessionTitle } from "../lib/utils";
+import type { Conversation, Soul } from "../api/types";
+import { chatName, shortWhen } from "../lib/chats";
+import { tint } from "../lib/look";
+import { cn } from "../lib/utils";
 import { useStore } from "../store";
+import { BotAvatar } from "./BotAvatar";
 import { RenameChat, type ChatRef } from "./ChatMenu";
-import { Button } from "./ui/button";
-import { rowClass } from "./ui/row";
 import { useT } from "./useT";
 
-type ChatState = "waiting" | "working" | "new" | null;
-
-/** One mark per row; its words are read out and shown as a tooltip. */
-function StateMark({ state }: { state: ChatState }) {
-  const t = useT();
-  if (!state) return null;
-  const label = { waiting: t.waitingForYou, working: t.chatWorking, new: t.unreadReply }[state];
-  return (
-    <span className="grid size-4 shrink-0 place-items-center" title={label} data-testid={`chat-state-${state}`}>
-      {state === "waiting" ? <span className="size-2.5 rounded-full border-2 border-fg" />
-        : state === "working" ? <span className="mono-working h-[3px] w-3 rounded-full bg-fg2" />
-        : <span className="size-[7px] rounded-full bg-fg" />}
-      <span className="sr-only">{label}</span>
-    </span>
-  );
+/** The picture of a conversation: its assistant, two of them, or the sign of a channel. */
+export function ChatFace({ chat, souls, size = 44 }: { chat: Conversation; souls: readonly Soul[]; size?: number }) {
+  const [first, second] = chat.members.map((id) => souls.find((x) => x.id === id));
+  if (chat.kind === "channel") {
+    return <span aria-hidden="true" className="grid shrink-0 place-items-center rounded-[32%] bg-fg/8 text-mutedfg [&>svg]:size-[46%]" style={{ width: size, height: size }}><Hash /></span>;
+  }
+  if (chat.kind === "pair" && first && second) {
+    return (
+      <span aria-hidden="true" className="relative shrink-0" style={{ width: size, height: size }}>
+        <BotAvatar soul={first} size={size * 0.68} className="absolute top-0 left-0" />
+        <BotAvatar soul={second} size={size * 0.68} className="absolute right-0 bottom-0" />
+      </span>
+    );
+  }
+  return first ? <BotAvatar soul={first} size={size} /> : <span className="shrink-0 rounded-[32%] bg-surface2" style={{ width: size, height: size }} />;
 }
 
-/** A chat in the list. It re-renders only when its own data or state changes. */
-export const ChatRow = memo(function ChatRow({ chat, waiting, pinned, renaming, menuOpen, onMenu, onRenamed }: {
-  chat: Session;
+/** A conversation in the list. It re-renders only when its own data or state changes. */
+export const ChatRow = memo(function ChatRow({ chat, souls, waiting, pinned, renaming, onMenu, onRenamed }: {
+  chat: Conversation;
+  souls: readonly Soul[];
   waiting: boolean;
   pinned: boolean;
   renaming: boolean;
-  menuOpen: boolean;
   onMenu: (chat: ChatRef, anchor: HTMLElement) => void;
   onRenamed: () => void;
 }) {
   const t = useT();
-  const active = useStore((s) => s.activePlace === chat.place && s.activeSoulId === chat.soul_id);
-  const state = useStore((s): ChatState => (
-    waiting ? "waiting"
-      : s.processingPlaces[chat.place] ? "working"
-      : !active && (s.unreadPlaces[chat.place] || s.promiseAlertsByPlace[chat.place]) ? "new"
-      : null
-  ));
+  const locale = useStore((s) => s.resolvedLocale);
+  const active = useStore((s) => s.activePlace === chat.place && !s.scheduledPage);
+  const working = useStore((s) => Boolean(s.processingPlaces[chat.place]));
+  const unread = useStore((s) => (active ? 0 : s.unreadPlaces[chat.place] ?? 0));
+  const promise = useStore((s) => !active && Boolean(s.promiseAlertsByPlace[chat.place]));
+  const draft = useStore((s) => (active ? "" : s.drafts[chat.place]?.trim() ?? ""));
   const selectSession = useStore((s) => s.selectSession);
-  const setMobileSidebarOpen = useStore((s) => s.setMobileSidebarOpen);
-  const title = displaySessionTitle(chat, t.untitledChat);
-  const ref = { place: chat.place, soulId: chat.soul_id, title };
+  const setLayerOpen = useStore((s) => s.setMobileSidebarOpen);
+  const name = chatName(chat, souls, t);
+  const ref = { place: chat.place, title: name };
+  const last = chat.last_message;
+  const speaker = last?.from === "person" ? t.you : chat.kind === "contact" || chat.kind === "other" ? "" : souls.find((x) => x.id === last?.from)?.name;
+  const coloured = active && chat.kind === "contact";
 
-  if (renaming) return <li className="py-0.5"><RenameChat chat={ref} onDone={onRenamed} /></li>;
+  if (renaming) return <li className="px-1 py-1.5"><RenameChat chat={ref} onDone={onRenamed} /></li>;
   return (
-    <li
-      data-testid={`session-row-${chat.place}`}
-      data-glide={chat.place}
-      className="group relative flex items-center [contain-intrinsic-size:auto_34px] [content-visibility:auto]"
-      onContextMenu={(e) => {
-        const button = e.currentTarget.querySelector<HTMLElement>("[aria-haspopup]");
-        if (button) { e.preventDefault(); onMenu(ref, button); }
-      }}
-    >
+    <li data-testid={`session-row-${chat.place}`} data-glide={chat.place}>
       <button
         type="button"
         aria-current={active ? "true" : undefined}
-        title={title}
-        onClick={() => { void selectSession(chat.place, chat.soul_id); setMobileSidebarOpen(false); }}
-        className={cn(rowClass, "-outline-offset-2 group-hover:bg-hover max-md:pr-11", active ? "bg-hover font-medium text-fg" : "text-fg2 group-hover:text-fg")}
+        onClick={() => { void selectSession(chat.place); setLayerOpen(false); }}
+        onContextMenu={(e) => { e.preventDefault(); onMenu(ref, e.currentTarget); }}
+        onKeyDown={(e) => { if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { e.preventDefault(); onMenu(ref, e.currentTarget); } }}
+        style={tint(souls.find((x) => x.id === chat.main))}
+        className={cn(
+          "group/row flex w-full min-w-0 items-center gap-3 rounded-xl px-2.5 py-2 text-left -outline-offset-2 transition-colors",
+          coloured ? "bg-who text-white" : active ? "bg-canvas" : "hover:bg-canvas active:bg-hover",
+        )}
       >
-        <span className="min-w-0 flex-1 truncate">{title}</span>
-        {/* The menu button takes this place while the row is pointed at. */}
-        <span className={cn("flex md:group-focus-within:invisible md:group-hover:invisible", menuOpen && "md:invisible")}>{pinned && !state ? <Pin className="size-3.5 text-mutedfg" role="img" aria-label={t.pinnedSection} /> : <StateMark state={state} />}</span>
+        <ChatFace chat={chat} souls={souls} />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-1.5">
+            <span className="min-w-0 flex-1 truncate text-base font-semibold">{name}</span>
+            {pinned ? <Pin className="size-3 shrink-0 rotate-45" role="img" aria-label={t.pinnedSection} /> : null}
+            {chat.active_schedule_count > 0 ? <CalendarClock className="size-3.5 shrink-0" role="img" aria-label={t.scheduled} /> : null}
+            {last ? <time className={cn("shrink-0 text-xs", coloured ? "text-white/85" : "text-mutedfg")}>{shortWhen(last.timestamp_ms, locale)}</time> : null}
+          </span>
+          <span className="flex min-h-5 items-center gap-2">
+            <span className={cn("min-w-0 flex-1 truncate text-sm", coloured ? "text-white/85" : waiting ? "font-medium text-warn" : "text-mutedfg")}>
+              {waiting ? <span data-testid="chat-state-waiting">{t.waitingForYou}</span>
+                : working ? <span data-testid="chat-state-working">{t.chatWorking}…</span>
+                : draft ? <><span className="text-err">{t.draft}: </span>{draft}</>
+                : last ? <>{speaker ? `${speaker}: ` : ""}{last.text}</> : chat.kind === "contact" ? souls.find((x) => x.id === chat.main)?.bio ?? t.noMessages : t.noMessages}
+            </span>
+            {unread > 0 || promise ? (
+              <span data-testid="chat-state-new" className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-accent px-1.5 text-xs font-semibold text-accentfg">
+                {unread > 0 ? unread : "!"}<span className="sr-only"> {t.unreadReply}</span>
+              </span>
+            ) : null}
+          </span>
+        </span>
       </button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-haspopup="menu"
-        aria-expanded={menuOpen}
-        aria-label={`${t.moreActions}: ${title}`}
-        title={t.moreActions}
-        onClick={(e) => onMenu(ref, e.currentTarget)}
-        className={cn("!absolute right-0.5 -outline-offset-2 max-md:size-10", menuOpen ? "" : "md:opacity-0 md:group-focus-within:opacity-100 md:group-hover:opacity-100")}
-      >
-        <MoreHorizontal />
-      </Button>
     </li>
   );
 });

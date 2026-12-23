@@ -6,7 +6,7 @@ import { nearestSupportedEffort } from "../../lib/utils";
 import { useStore } from "../../store";
 import { connectFailureText } from "../ConnectModel";
 import { ModelFileProblem } from "../ModelFileProblem";
-import { effortLabel } from "../ModelPopover";
+import { effortLabel } from "../../lib/models";
 import { useMonoApi } from "../MonoClientProvider";
 import { ProviderLogo, formatModelName, formatProviderName } from "../ProviderBrand";
 import { useConfig } from "../useConfig";

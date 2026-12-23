@@ -2,8 +2,9 @@ import { ArrowLeft, Pause, Pencil, Play, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import type { Schedule } from "../api/types";
 import { clock, cronOf, localInput, moment, repeatOf, weekday, type Repeat } from "../lib/schedules";
-import { displaySessionTitle } from "../lib/utils";
-import { useStore } from "../store";
+import { } from "../lib/utils";
+import { chatName } from "../lib/chats";
+import { chatAt, useStore } from "../store";
 import { useMonoApi } from "./MonoClientProvider";
 import { errorText } from "./settings/parts";
 import { Button, IconButton } from "./ui/button";
@@ -61,7 +62,8 @@ function ScheduleRow({ schedule, locale, onChange, onRemove }: { schedule: Sched
   const api = useMonoApi();
   const load = useStore((s) => s.loadSchedules);
   const selectSession = useStore((s) => s.selectSession);
-  const chat = useStore((s) => s.sessionsBySoul[schedule.soul_id]?.find((c) => c.place === schedule.place));
+  const souls = useStore((s) => s.souls);
+  const chat = useStore((s) => chatAt(s, schedule.place));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const paused = schedule.status === "paused";
@@ -87,7 +89,7 @@ function ScheduleRow({ schedule, locale, onChange, onRemove }: { schedule: Sched
         <p className="text-fg2">
           {[schedule.cron ? repeatText(repeatOf(schedule.cron), locale, t) : t.repeatOnce, paused ? t.schedulePaused : t.scheduleNext.replace("{time}", moment(schedule.next_due_ms, locale))].join(" · ")}
         </p>
-        {chat ? <Button variant="ghost" size="xs" className="-ml-2.5 max-w-full text-mutedfg" onClick={() => void selectSession(chat.place, chat.soul_id)}><span className="truncate">{t.scheduleIn.replace("{chat}", displaySessionTitle(chat, t.untitledChat))}</span></Button> : null}
+        {chat ? <Button variant="ghost" size="xs" className="-ml-2.5 max-w-full text-mutedfg" onClick={() => void selectSession(chat.place)}><span className="truncate">{t.scheduleIn.replace("{chat}", chatName(chat, souls, t))}</span></Button> : null}
         {error ? <p role="alert" className="text-xs text-err">{error}</p> : null}
       </div>
       <span className="flex shrink-0 items-center gap-1">

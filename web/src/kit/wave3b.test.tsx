@@ -1,7 +1,6 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthGate } from "./AuthGate";
-import { Chat } from "./ChatCanvas";
 import { Dialog } from "./ui/dialog";
 import { AssistantForm } from "./AssistantForm";
 import { Sidebar } from "./Sidebar";
@@ -11,7 +10,7 @@ import { ProviderLogo, formatModelName, formatProviderName } from "./ProviderBra
 import { QuickSearch } from "./QuickSearch";
 import { displaySessionTitle } from "../lib/utils";
 import { useStore } from "../store";
-import { renderWithStore } from "../test-utils/render";
+import { chat, renderWithStore } from "../test-utils/render";
 
 beforeEach(() => {
   localStorage.clear();
@@ -21,7 +20,7 @@ beforeEach(() => {
       { id: "soul", name: "Mono", instructions: "", is_default: true },
       { id: "sushi", name: "Sushi", instructions: "", is_default: false },
     ],
-    sessionsBySoul: { soul: [{ place: "cli:terminal", soul_id: "soul", title: "Welcome" }] },
+    conversations: [chat({ kind: "other", place: "cli:terminal", title: "Welcome" })],
     activeSoulId: "soul",
     activePlace: "cli:terminal",
     messages: [],
@@ -179,20 +178,6 @@ describe("settings parity pieces", () => {
     expect(container.textContent).toContain("C");
   });
 
-  it("a chat row opens one menu by its button and by right-click; Escape returns focus", async () => {
-    renderWithStore(<Sidebar />);
-    const more = await screen.findByRole("button", { name: "More actions: Welcome" });
-    fireEvent.contextMenu(screen.getByText("Welcome"));
-    const menu = await screen.findByRole("menu", { name: "More actions: Welcome" });
-    expect(menu.closest("aside")).toBeNull();
-    expect(screen.getAllByRole("menuitem").map((x) => x.textContent)).toEqual(["Pin chat", "Rename chat", "Fork chat", "Delete chat"]);
-    fireEvent.keyDown(menu, { key: "ArrowDown" });
-    expect(document.activeElement).toHaveAttribute("role", "menuitem");
-    fireEvent.keyDown(menu, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
-    expect(more).toHaveFocus();
-  });
-
 });
 
 describe("PluginWebviewHost", () => {
@@ -270,27 +255,12 @@ describe("PluginIcon and humanization", () => {
 });
 
 describe("waiting status, per-bot new chat, inherited model", () => {
-  it("New chat starts with the listed assistant; the header lets the person choose another one", async () => {
-    renderWithStore(<><Sidebar /><Chat /></>);
-    fireEvent.click(within(screen.getByTestId("sidebar")).getByRole("button", { name: "New chat: Mono" }));
-    fireEvent.click(screen.getByRole("button", { name: "Assistant for this chat: Mono" }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Sushi" }));
-    expect(useStore.getState()).toMatchObject({ activeSoulId: "sushi", activePlace: null });
-  });
-
   it("the search shortcut is plain text beside its action", () => {
     renderWithStore(<Sidebar />);
     const search = screen.getByRole("button", { name: "Search" });
     expect(search).toHaveTextContent(/Ctrl\+K/);
     fireEvent.mouseEnter(search);
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-  });
-
-  it("loadModels does not auto-pick a composer model override", async () => {
-    useStore.setState({ composerModel: "" });
-    await useStore.getState().loadModels();
-    expect(useStore.getState().composerModel).toBe("");
-    expect(useStore.getState().models.find((m) => m.current)?.alias).toBe("muse-ember-1.1");
   });
 
 });

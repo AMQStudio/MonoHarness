@@ -1,117 +1,165 @@
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Profiler } from "react";
-import { describe, expect, it, vi } from "vitest";
-import type { Session } from "../api/types";
-import { listChats } from "../lib/chatGroups";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultApiClient } from "./client";
+import { chatName, shortWhen, sortChats } from "../lib/chats";
+import { DICTS } from "../i18n";
 import { useStore } from "../store";
-import { chatStoreState, renderWithStore } from "../test-utils/render";
+import { mockApi } from "../test-utils/mockApi";
+import { chat, chatStoreState, renderWithStore } from "../test-utils/render";
 import { Chat } from "./ChatCanvas";
 import { Sidebar } from "./Sidebar";
 
-const NOW = new Date(2026, 5, 15, 12);
+const NOW = new Date(2026, 5, 15, 12).getTime();
 const HOUR = 3_600_000;
-const chat = (place: string, hoursAgo: number, soul_id = "soul"): Session =>
-  ({ place, soul_id, title: place, last_activity_ms: NOW.getTime() - hoursAgo * HOUR });
+const said = (hoursAgo: number, from = "soul", text = "Done.") => ({ text, from, timestamp_ms: NOW - hoursAgo * HOUR });
+const SOULS = [{ id: "soul", name: "Mono", instructions: "", is_default: true }, { id: "sushi", name: "Sushi", instructions: "", is_default: false, bio: "Cooks" }];
+const HOUSE = [
+  chat({ last_message: said(5) }),
+  chat({ main: "sushi", last_message: said(1, "sushi", "Soup?") }),
+  chat({ place: "web:ch-1", kind: "channel", title: "Dinner", members: ["soul", "sushi"], last_message: said(2, "person", "Saturday") }),
+  chat({ place: "web:pair-soul+sushi", kind: "pair", members: ["soul", "sushi"], last_message: said(3, "sushi", "320 g") }),
+  chat({ place: "web:soul:old", kind: "other", title: "Trip", last_message: said(90) }),
+];
+const show = (state = {}) => renderWithStore(<Sidebar />, { ...chatStoreState([]), souls: SOULS, conversations: HOUSE, activePlace: "web:soul", sidebarCollapsed: false, waitingPlaces: {}, processingPlaces: {}, unreadPlaces: {}, pinnedPlaces: [], approvals: [], drafts: {}, ...state });
+const places = (scope: HTMLElement = document.body) => within(scope).getAllByTestId(/^session-row-/).map((x) => x.dataset.testid?.replace("session-row-", ""));
+const row = (place: string) => within(screen.getByTestId(`session-row-${place}`));
 
-describe("the chats of one assistant", () => {
-  it("those that wait come first, then the pinned ones, then the newest; an unused first chat is left out", () => {
-    const sessions = [chat("old", 24 * 30), chat("new", 1), chat("asks", 24 * 40), chat("pin", 2), { place: "web:soul", soul_id: "soul", title: "web:soul" }];
-    const listed = listChats(sessions, { waiting: (c) => c.place === "asks", pinned: ["pin", "asks"] });
-    expect(listed.map((x) => x.chat.place)).toEqual(["asks", "pin", "new", "old"]);
-  });
-});
+beforeEach(() => localStorage.clear());
+afterEach(() => { vi.restoreAllMocks(); act(() => useStore.setState({ waitingPlaces: {}, processingPlaces: {}, unreadPlaces: {}, assistantForm: null, channelForm: false, settingsOpen: false, panel: null, contributions: null, pinnedPlaces: [], drafts: {} })); });
 
-const TWO = { souls: [{ id: "soul", name: "Mono", instructions: "", is_default: true }, { id: "sushi", name: "Sushi", instructions: "", is_default: false }], activeSoulId: "soul" };
-
-describe("chat list", () => {
-  it("a chat that asks something moves up and is marked, also when its section is closed", () => {
-    localStorage.clear();
-    renderWithStore(<Sidebar />, { ...chatStoreState([]), waitingPlaces: {}, sidebarCollapsed: false, sessionsBySoul: { soul: [chat("web:a", 1), chat("web:b", 2)] } });
-    const places = () => screen.getAllByTestId(/^session-row-/).map((x) => x.dataset.testid);
-    expect(places()).toEqual(["session-row-web:a", "session-row-web:b"]);
-    act(() => useStore.setState({ waitingPlaces: { "web:b": true }, processingPlaces: { "web:b": true } }));
-    expect(places()).toEqual(["session-row-web:b", "session-row-web:a"]);
-    const row = screen.getByTestId("session-row-web:b");
-    expect(within(row).getByTestId("chat-state-waiting")).toHaveTextContent("Waiting for you");
-    expect(within(row).queryByTestId("chat-state-working")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { expanded: true }));
-    expect(screen.queryByTestId("session-row-web:b")).toBeNull();
-    expect(screen.getByRole("img", { name: "Waiting for you" })).toBeInTheDocument();
-    act(() => useStore.setState({ waitingPlaces: {}, processingPlaces: {} }));
-    localStorage.clear();
+describe("the list of conversations", () => {
+  it("pinned ones come first, then the one with the newest message", () => {
+    expect(sortChats(HOUSE, ["web:soul:old"]).map((c) => c.place)).toEqual(["web:soul:old", "web:sushi", "web:ch-1", "web:pair-soul+sushi", "web:soul"]);
   });
 
-  it("every assistant is a section with its own chats and its own New chat", () => {
-    localStorage.clear();
-    renderWithStore(<Sidebar />, { ...chatStoreState([]), ...TWO, sidebarCollapsed: false, sessionsBySoul: { soul: [chat("web:a", 1)], sushi: [chat("web:s", 2, "sushi")] } });
-    const sushi = within(screen.getByRole("region", { name: "Sushi" }));
-    expect(sushi.getByTestId("session-row-web:s")).toBeInTheDocument();
-    expect(sushi.queryByTestId("session-row-web:a")).toBeNull();
-    fireEvent.click(sushi.getByRole("button", { name: "New chat: Sushi" }));
-    expect(useStore.getState()).toMatchObject({ activeSoulId: "sushi", activePlace: null });
-    fireEvent.click(sushi.getByRole("button", { name: "Edit assistant: Sushi" }));
-    expect(useStore.getState().assistantForm).toBe("sushi");
-    act(() => useStore.setState({ assistantForm: null }));
-    // A closed section stays closed after a reload, and closes no other.
-    fireEvent.click(sushi.getByRole("button", { expanded: true }));
-    expect(JSON.parse(localStorage.getItem("mono_closed_assistants") ?? "")).toEqual(["sushi"]);
-    expect(sushi.queryByTestId("session-row-web:s")).toBeNull();
-    expect(screen.getByTestId("session-row-web:a")).toBeInTheDocument();
-    localStorage.clear();
+  it("a contact is called like its assistant, a pair like both, a channel without a name like its members", () => {
+    expect(HOUSE.map((c) => chatName(c, SOULS, DICTS.en))).toEqual(["Mono", "Sushi", "Dinner", "Mono & Sushi", "Trip"]);
+    expect(chatName(chat({ kind: "channel", title: "", members: ["soul", "sushi"] }), SOULS, DICTS.en)).toBe("Mono, Sushi");
   });
 
-  it("a long section lists its newest chats and shows the rest on demand", () => {
-    renderWithStore(<Sidebar />, { ...chatStoreState([]), sidebarCollapsed: false, sessionsBySoul: { soul: Array.from({ length: 11 }, (_, i) => chat(`web:${i}`, i)) } });
-    expect(screen.getAllByTestId(/^session-row-/)).toHaveLength(8);
-    fireEvent.click(screen.getByRole("button", { name: "Show 3 more" }));
-    expect(screen.getAllByTestId(/^session-row-/)).toHaveLength(11);
+  it("the time gets coarser with age", () => {
+    expect(shortWhen(NOW - HOUR, "id", NOW)).toMatch(/^11[.:]00$/);
+    expect(shortWhen(NOW - 24 * HOUR, "id", NOW)).toBe("Kemarin");
+    expect(shortWhen(NOW - 72 * HOUR, "en", NOW)).toBe("Fri");
+    expect(shortWhen(NOW - 400 * HOUR, "en", NOW)).toMatch(/May/);
   });
 
-  it("a new assistant and Plugins are always one click away", () => {
-    renderWithStore(<Sidebar />, { ...chatStoreState([]), sidebarCollapsed: false, settingsOpen: false });
-    fireEvent.click(screen.getByRole("button", { name: "New assistant" }));
+  it("assistants, channels, pairs and earlier chats are sections of their own", () => {
+    show();
+    expect(places(screen.getByTestId("chats-contact"))).toEqual(["web:sushi", "web:soul"]);
+    expect(places(screen.getByTestId("chats-channel"))).toEqual(["web:ch-1"]);
+    expect(places(screen.getByTestId("chats-pair"))).toEqual(["web:pair-soul+sushi"]);
+    expect(places(screen.getByTestId("chats-other"))).toEqual(["web:soul:old"]);
+    expect(row("web:ch-1").getByText("You: Saturday")).toBeInTheDocument();
+    expect(row("web:pair-soul+sushi").getByText("Sushi: 320 g")).toBeInTheDocument();
+    expect(row("web:sushi").getByText("Soup?")).toBeInTheDocument();
+  });
+
+  it("offers no way to start a new topic with an assistant", () => {
+    show();
+    expect(screen.queryByRole("button", { name: /new chat/i })).toBeNull();
+  });
+
+  it("what waits is listed on top with its question, except the conversation that is open", () => {
+    show({ waitingPlaces: { "web:sushi": true, "web:soul": true }, approvals: [{ id: "a", status: "pending", soul_id: "sushi", chat: "web:sushi", summary: "Delete the old list?" }] });
+    const needs = within(screen.getByTestId("needs-you"));
+    expect(needs.getAllByRole("button")).toHaveLength(1);
+    expect(needs.getByText("Delete the old list?")).toBeInTheDocument();
+    expect(row("web:soul").getByTestId("chat-state-waiting")).toHaveTextContent("Waiting for you");
+    act(() => useStore.setState({ waitingPlaces: {}, approvals: [] }));
+    expect(screen.queryByTestId("needs-you")).toBeNull();
+  });
+
+  it("a row says that work goes on, how much is unread, and what was left unsent", () => {
+    show({ processingPlaces: { "web:sushi": true }, unreadPlaces: { "web:ch-1": 3, "web:soul": 2 }, drafts: { "web:soul:old": "and then" } });
+    expect(row("web:sushi").getByTestId("chat-state-working")).toHaveTextContent("Working");
+    expect(row("web:ch-1").getByTestId("chat-state-new")).toHaveTextContent("3 New reply");
+    // What is open is read.
+    expect(row("web:soul").queryByTestId("chat-state-new")).toBeNull();
+    expect(screen.getByTestId("session-row-web:soul:old")).toHaveTextContent("Draft: and then");
+  });
+
+  it("a right-click offers what fits: an assistant is edited, only a channel or an earlier chat is deleted", async () => {
+    show();
+    const actions = async (place: string) => {
+      const button = row(place).getByRole("button");
+      button.focus();
+      fireEvent.contextMenu(button);
+      const items = (await screen.findAllByRole("menuitem")).map((x) => x.textContent);
+      fireEvent.keyDown(screen.getByTestId("chat-menu"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      expect(button).toHaveFocus();
+      return items;
+    };
+    expect(await actions("web:soul")).toEqual(["Pin chat", "Edit assistant", "Fork chat"]);
+    expect(await actions("web:ch-1")).toEqual(["Pin chat", "Rename chat", "Delete channel"]);
+    expect(await actions("web:pair-soul+sushi")).toEqual(["Pin chat"]);
+    expect(await actions("web:soul:old")).toEqual(["Pin chat", "Rename chat", "Fork chat", "Delete chat"]);
+  });
+
+  it("a channel is renamed and deleted as a channel; a pin is kept", async () => {
+    const api = mockApi({ updateChannel: { place: "web:ch-1" }, deleteChannel: undefined });
+    show();
+    const choose = async (place: string, name: string) => { fireEvent.contextMenu(row(place).getByRole("button")); fireEvent.click(await screen.findByRole("menuitem", { name })); };
+    await choose("web:soul", "Pin chat");
+    expect(places(screen.getByTestId("chats-contact"))).toEqual(["web:soul", "web:sushi"]);
+    expect(JSON.parse(localStorage.getItem("mono_pinned_places") ?? "[]")).toEqual(["web:soul"]);
+    await choose("web:ch-1", "Rename chat");
+    fireEvent.change(screen.getByLabelText("Rename chat", { selector: "input" }), { target: { value: "Supper" } });
+    fireEvent.submit(screen.getByLabelText("Rename chat", { selector: "input" }));
+    await waitFor(() => expect(api.updateChannel).toHaveBeenCalledWith("1", { title: "Supper" }));
+    expect(await screen.findByText("Supper")).toBeInTheDocument();
+    await choose("web:ch-1", "Delete channel");
+    fireEvent.click(within(await screen.findByTestId("delete-chat-modal")).getByRole("button", { name: /Delete/ }));
+    await waitFor(() => expect(api.deleteChannel).toHaveBeenCalledWith("1"));
+    await waitFor(() => expect(screen.queryByTestId("session-row-web:ch-1")).toBeNull());
+  });
+
+  it("the plus makes an assistant or a channel; a channel opens at once", async () => {
+    const create = vi.spyOn(defaultApiClient, "createChannel").mockResolvedValue({ place: "web:ch-1" });
+    mockApi({ listConversations: HOUSE, listMessages: [] });
+    show();
+    fireEvent.click(screen.getByRole("button", { name: "New assistant or channel" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "New assistant" }));
     expect(useStore.getState().assistantForm).toBe("new");
     act(() => useStore.setState({ assistantForm: null }));
+    fireEvent.click(screen.getByRole("button", { name: "New assistant or channel" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "New channel" }));
+    const form = within(await screen.findByRole("dialog", { name: "New channel" }));
+    fireEvent.click(form.getByRole("checkbox", { name: "Sushi" }));
+    fireEvent.click(form.getByRole("button", { name: "Make main" }));
+    fireEvent.click(form.getByRole("button", { name: "Create" }));
+    // Without a name it is called like its members.
+    await waitFor(() => expect(create).toHaveBeenCalledWith({ title: "Mono, Sushi", members: ["soul", "sushi"], main: "sushi" }));
+    await waitFor(() => expect(useStore.getState()).toMatchObject({ activePlace: "web:ch-1", channelForm: false }));
+  });
+
+  it("schedules, plugins and settings are always one click away; views of plugins too", async () => {
+    const view = (i: number) => ({ id: `v${i}`, plugin_id: "demo", title: `View ${i}`, entry: "v.html" });
+    const contributions = { sidebar_views: [view(0)], chat_panels: [], message_parts: [], composer_actions: [], status_bar: [], settings_sections: [], commands: [] };
+    show({ contributions });
+    expect(screen.getByRole("button", { name: "Scheduled" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Plugins" }));
     expect(useStore.getState()).toMatchObject({ settingsOpen: true, settingsSection: "plugins" });
-    act(() => useStore.setState({ settingsOpen: false }));
-  });
-
-  it("at most four plugin views show; the rest are under More", async () => {
-    const views = Array.from({ length: 6 }, (_, i) => ({ id: `v${i}`, plugin_id: "demo", title: `View ${i}`, entry: "v.html" }));
-    renderWithStore(<Sidebar />, {
-      ...chatStoreState([]), panel: null, sidebarCollapsed: false,
-      contributions: { sidebar_views: views, chat_panels: [], message_parts: [], composer_actions: [], status_bar: [], settings_sections: [], commands: [] },
-    });
-    expect(screen.getAllByRole("button", { name: /^View/ })).toHaveLength(4);
+    fireEvent.click(screen.getByRole("button", { name: "View 0" }));
+    expect(useStore.getState().panel).toBe("demo:v0");
+    act(() => useStore.setState({ contributions: { ...contributions, chat_panels: [view(1)] } }));
     fireEvent.click(screen.getByRole("button", { name: "More" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "View 5" }));
-    expect(useStore.getState().panel).toBe("demo:v5");
-    act(() => useStore.setState({ panel: null, contributions: null }));
-  });
-
-  it("schedules and the panels of plugins are in the sidebar, also when they are empty", () => {
-    const files = { plugin_id: "work", plugin_name: "Work", id: "files", title: "Files", entry: "files.html" };
-    renderWithStore(<Sidebar />, {
-      ...chatStoreState([]), sidebarCollapsed: false, schedules: [], panel: null,
-      contributions: { sidebar_views: [], chat_panels: [files], message_parts: [], composer_actions: [], status_bar: [], settings_sections: [], commands: [] },
-    });
-    expect(screen.getByRole("button", { name: "Scheduled" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Files" }));
-    expect(useStore.getState().panel).toBe("work:files");
-    act(() => useStore.setState({ panel: null, contributions: null }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "View 1" }));
+    expect(useStore.getState().panel).toBe("demo:v1");
   });
 
   it("typing and streaming do not render a list of 500 chats", () => {
     const commit = vi.fn();
     renderWithStore(<><Profiler id="list" onRender={commit}><Sidebar /></Profiler><Chat /></>, {
-      ...chatStoreState([]), sidebarCollapsed: false,
-      sessionsBySoul: { soul: [{ place: "web:recent", soul_id: "soul", title: "Recent" }, ...Array.from({ length: 499 }, (_, i) => chat(`web:${i}`, i))] },
+      ...chatStoreState([]), sidebarCollapsed: false, activePlace: "web:soul",
+      conversations: [chat(), ...Array.from({ length: 499 }, (_, i) => chat({ place: `web:${i}`, kind: "other", title: `Chat ${i}` }))],
     });
-    fireEvent.click(screen.getByRole("button", { name: "Show 492 more" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show 494 more" }));
     expect(screen.getAllByTestId(/^session-row-/)).toHaveLength(500);
     commit.mockClear();
-    const box = screen.getByPlaceholderText(/Message Mono/);
+    const box = screen.getByRole("textbox", { name: "Message" });
     for (const value of ["H", "He", "Hel"]) fireEvent.change(box, { target: { value } });
     act(() => useStore.setState({ messages: [{ id: "a", role: "assistant", text: "part", pending: true }] }));
     expect(commit).not.toHaveBeenCalled();

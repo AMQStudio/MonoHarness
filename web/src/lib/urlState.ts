@@ -1,5 +1,5 @@
 /**
- * Keeps the address in step with the view: `place` (open chat), `soul` (assistant of a new chat),
+ * Keeps the address in step with the view: `place` (open conversation),
  * `settings` + `item` (open settings section, and the one thing open in it) `panel` (open side panel tab) and `page` (a page in place of the chat). Other parameters
  * are left alone. Opening something adds a history entry; closing it goes back when the entry
  * below is the same view without it.
@@ -7,13 +7,12 @@
 import { SETTINGS_SECTIONS, useStore } from "../store";
 import type { State } from "../store-types";
 
-const KEYS = ["place", "soul", "settings", "item", "panel", "page"] as const;
+const KEYS = ["place", "settings", "item", "panel", "page"] as const;
 type View = Partial<Record<(typeof KEYS)[number], string>>;
 
 function viewOfState(s: State): View {
-  const soul = s.souls.find((x) => x.id === s.activeSoulId);
   return {
-    ...(s.activePlace ? { place: s.activePlace } : soul && !soul.is_default ? { soul: soul.id } : {}),
+    ...(s.activePlace ? { place: s.activePlace } : {}),
     ...(s.settingsOpen ? { settings: s.settingsSection, ...(s.settingsItem ? { item: s.settingsItem } : {}) } : {}),
     ...(s.panel ? { panel: s.panel } : {}),
     ...(s.scheduledPage ? { page: "scheduled" } : {}),
@@ -47,10 +46,7 @@ function openOverlays(view: View): void {
 function openChat(view: View): void {
   const s = useStore.getState();
   if (view.place && view.place !== s.activePlace) {
-    const owner = s.souls.find((x) => s.sessionsBySoul[x.id]?.some((c) => c.place === view.place));
-    if (owner) void s.selectSession(view.place, owner.id);
-  } else if (!view.place && s.activePlace) {
-    s.startDraftSession(view.soul ?? s.souls.find((x) => x.is_default)?.id);
+    if (s.conversations.some((c) => c.place === view.place)) void s.selectSession(view.place);
   }
 }
 

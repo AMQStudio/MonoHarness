@@ -109,7 +109,7 @@ export default function App({
 
   return (
     <MonoClientProvider>
-      <div className="mono-page relative flex h-dvh w-full overflow-hidden bg-canvas text-fg" data-testid="app-shell" inert={covered}>
+      <div className="mono-page relative flex h-dvh w-full overflow-hidden bg-sidebar text-fg md:p-2.5 md:pl-0" data-testid="app-shell" inert={covered}>
         <button
           type="button"
           className="sr-only focus-visible:not-sr-only focus-visible:absolute focus-visible:top-2 focus-visible:left-2 focus-visible:z-50 focus-visible:rounded-md focus-visible:bg-accent focus-visible:px-3 focus-visible:py-2 focus-visible:text-sm focus-visible:font-medium focus-visible:text-accentfg"

@@ -1,3 +1,4 @@
+import { freeLook, lookOf } from "../lib/look";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BotAvatar } from "./BotAvatar";
@@ -5,10 +6,9 @@ import { Chat } from "./ChatCanvas";
 import { InlineDiagram } from "./InlineDiagram";
 import { Sidebar } from "./Sidebar";
 import { defaultApiClient } from "./client";
-import { MAX_ATTACHMENT_BYTES, sortSessionsRecentFirst } from "../lib/utils";
+import { MAX_ATTACHMENT_BYTES } from "../lib/utils";
 import { useStore } from "../store";
-import { renderWithStore } from "../test-utils/render";
-import { mockApi } from "../test-utils/mockApi";
+import { chat, renderWithStore } from "../test-utils/render";
 
 beforeEach(() => {
   localStorage.clear();
@@ -18,13 +18,7 @@ beforeEach(() => {
       { id: "soul", name: "Mono", instructions: "", is_default: true, memory_events: 128, memory_facts: 42, memory_embeddings: 96 },
       { id: "sushi", name: "Sushi", instructions: "", is_default: false, memory_events: 12, memory_facts: 4, memory_embeddings: 12 },
     ],
-    sessionsBySoul: {
-      soul: [
-        { place: "web:old", soul_id: "soul", title: "Old thread", last_activity_ms: 1000 },
-        { place: "web:recent", soul_id: "soul", title: "Recent thread", last_activity_ms: 5000 },
-      ],
-      sushi: [],
-    },
+    conversations: [chat({ kind: "other", place: "web:old", title: "Old thread", last_message: { text: "", from: "soul", timestamp_ms: 1000 } }), chat({ kind: "other", place: "web:recent", title: "Recent thread", last_message: { text: "", from: "soul", timestamp_ms: 5000 } })],
     activeSoulId: "soul",
     activePlace: "web:recent",
     loadingSessionPlace: null,
@@ -41,8 +35,6 @@ beforeEach(() => {
     settingsOpen: false,
     resolvedLocale: "en",
     localeSetting: "en",
-    composerModel: "",
-    composerEffort: "medium",
     auth: { registered: true, authenticated: true, username: "Pemilik" },
     status: { version: "0.1.0", csrf_token: "tok", default_soul_id: "soul", needs_setup: false, gateway_online: true, pending_approvals: 0 },
   });
@@ -60,7 +52,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       () => new Promise((r) => { resolveMessages = r; }),
     );
     renderWithStore(<Chat />);
-    const switchPromise = useStore.getState().selectSession("web:old", "soul");
+    const switchPromise = useStore.getState().selectSession("web:old");
     expect(await screen.findByTestId("chat-loading-skeleton")).toBeInTheDocument();
     expect(screen.queryByText("Help me plan my day")).not.toBeInTheDocument();
     resolveMessages([]);
@@ -84,21 +76,6 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     await waitFor(() => expect(spy).toHaveBeenCalledWith("web:recent", { deleteFiles: true }));
   });
 
-  it("A6 & B8: New chat of an assistant opens an ephemeral draft without persisting empty chats until first message", async () => {
-    const createSpy = mockApi({
-      createSession: {
-        place: "web:sushi-draft-1",
-        soul_id: "sushi",
-        title: "New chat",
-      },
-    }).createSession;
-    renderWithStore(<Sidebar />);
-    fireEvent.click(screen.getByRole("button", { name: "New chat: Sushi" }));
-    expect(createSpy).not.toHaveBeenCalled();
-    expect(useStore.getState().activeSoulId).toBe("sushi");
-    expect(useStore.getState().activePlace).toBeNull();
-  });
-
   it("A8: InlineDiagram renders sandboxed HTML iframe inline with strict CSP and no allow-same-origin", () => {
     renderWithStore(<InlineDiagram kind="html" code="<!doctype html><html><body><h1>Chart</h1></body></html>" />);
     const frame = screen.getByTestId("inline-html-iframe");
@@ -107,22 +84,6 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     expect(frame.getAttribute("srcdoc")).toContain("Content-Security-Policy");
     fireEvent.click(screen.getByRole("tab", { name: /Code/i }));
     expect(screen.getByText(/<h1>Chart<\/h1>/)).toBeInTheDocument();
-  });
-
-  it("A14 & A15: sorts sessions most-recent-first and shows background processing + promise alert indicators", () => {
-    const sorted = sortSessionsRecentFirst([
-      { place: "a", last_activity_ms: 100 },
-      { place: "b", last_activity_ms: 900 },
-    ]);
-    expect(sorted.map((s) => s.place)).toEqual(["b", "a"]);
-
-    useStore.setState({
-      processingPlaces: { "web:recent": true },
-      promiseAlertsByPlace: { "web:old": true },
-    });
-    renderWithStore(<Sidebar />);
-    expect(within(screen.getByTestId("session-row-web:recent")).getByText("Working")).toBeInTheDocument();
-    expect(within(screen.getByTestId("session-row-web:old")).getByText("New reply")).toBeInTheDocument();
   });
 
   it("a hidden chat list takes no space; the header brings it back", () => {
@@ -134,10 +95,15 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     expect(screen.getByTestId("consumer-footer")).toBeInTheDocument();
   });
 
-  it("B9: non-Mono bot without avatar renders deterministic GitHub-style identicon SVG", () => {
-    renderWithStore(<BotAvatar soul={{ id: "sushi", name: "Sushi", is_default: false }} size={32} />);
-    const svg = screen.getByTestId("bot-identicon");
-    expect(svg.querySelectorAll("rect").length).toBeGreaterThan(0);
+  it("an assistant without a photo always gets the same icon and colour, its own once chosen; the main one keeps Mono's", () => {
+    const sushi = { id: "sushi", name: "Sushi", is_default: false };
+    expect(lookOf(sushi)).toEqual(lookOf({ ...sushi, name: "Renamed" }));
+    expect(lookOf({ ...sushi, look: { icon: "book", color: "#c4412a" } })).toEqual({ icon: "book", color: "#c4412a" });
+    expect(lookOf({ ...sushi, look: { icon: "gone", color: "red" } })).toEqual(lookOf(sushi));
+    expect(lookOf({ id: "x", name: "Mono", is_default: true })).toEqual({ icon: "mono", color: "#0c7a5b" });
+    expect(freeLook([{ id: "x", name: "Mono", is_default: true }]).icon).not.toBe("mono");
+    renderWithStore(<BotAvatar soul={{ ...sushi, avatar_url: "/me.png" }} />);
+    expect(screen.getByTestId("bot-avatar").querySelector("img")).toHaveAttribute("src", "/me.png");
   });
 
   it("B11: enforces 50 MB limit, offers Retry on failed upload, and disables Send while upload failed or uploading", async () => {

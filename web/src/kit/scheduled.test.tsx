@@ -1,3 +1,4 @@
+import { chat } from "../test-utils/render";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Schedule, ScheduleChange } from "../api/types";
@@ -22,7 +23,7 @@ beforeEach(() => {
   remove.mockReset().mockResolvedValue();
   useStore.setState({
     resolvedLocale: "en", schedules: [row()], scheduledPage: {}, loadSchedules: async () => undefined,
-    sessionsBySoul: { soul: [{ place: "web:a", soul_id: "soul", title: "Mail", last_activity_ms: 1 }] },
+    conversations: [chat({ kind: "other", place: "web:a", title: "Mail", last_message: { text: "", from: "soul", timestamp_ms: 1 } })],
   });
 });
 

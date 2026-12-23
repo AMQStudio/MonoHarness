@@ -8,7 +8,8 @@ import { Dialog } from "./ui/dialog";
 import { useMonoApi } from "./MonoClientProvider";
 import { panelKey } from "./SidePanel";
 import { Input } from "./ui/field";
-import { cn, displaySessionTitle, modShiftHintCombo, sortSessionsRecentFirst } from "../lib/utils";
+import { chatName, sortChats } from "../lib/chats";
+import { cn, modShiftHintCombo } from "../lib/utils";
 
 interface PaletteEntry {
   section: "chats" | "assistants" | "settings" | "commands" | "plugins";
@@ -28,12 +29,11 @@ export function QuickSearch() {
   const open = useStore((s) => s.quickSearchOpen);
   const setOpen = useStore((s) => s.setQuickSearchOpen);
   const souls = useStore((s) => s.souls);
-  const sessionsBySoul = useStore((s) => s.sessionsBySoul);
+  const conversations = useStore((s) => s.conversations);
   const selectSession = useStore((s) => s.selectSession);
   const setAssistantForm = useStore((s) => s.setAssistantForm);
   const setSettings = useStore((s) => s.setSettings);
-  const startDraftSession = useStore((s) => s.startDraftSession);
-  const activeSoulId = useStore((s) => s.activeSoulId);
+  const setChannelForm = useStore((s) => s.setChannelForm);
   const contributions = useStore((s) => s.contributions);
   const openPanel = useStore((s) => s.openPanel);
   const setConnectModelOpen = useStore((s) => s.setConnectModelOpen);
@@ -64,11 +64,8 @@ export function QuickSearch() {
       (out[out.length - 1] as PaletteEntry & { score?: number }).score = score ?? 0;
     };
 
-    for (const soul of souls) {
-      push({ section: "assistants", label: soul.name, sub: t.botName, run: () => { startDraftSession(soul.id); close(); } });
-      for (const s of sortSessionsRecentFirst(sessionsBySoul[soul.id] ?? [])) {
-        push({ section: "chats", label: displaySessionTitle(s, t.untitledChat), sub: soul.name, run: () => { void selectSession(s.place, soul.id); close(); } });
-      }
+    for (const chat of sortChats(conversations, [])) {
+      push({ section: chat.kind === "contact" ? "assistants" : "chats", label: chatName(chat, souls, t), sub: chat.last_message?.text ?? "", run: () => { void selectSession(chat.place); close(); } });
     }
 
     const settingsSections = SETTINGS_SECTIONS.filter((id) => id !== "advanced" || !isManagedMode);
@@ -80,9 +77,9 @@ export function QuickSearch() {
 
     const cycleTheme = () => setTheme(theme === "light" ? "dark" : theme === "dark" ? "system" : "light");
     const builtins: PaletteEntry[] = [
-      { section: "commands", label: t.newChat, sub: "", run: () => { startDraftSession(activeSoulId ?? undefined); close(); } },
       { section: "commands", label: t.settings, sub: modShiftHintCombo(), run: () => { setSettings(true); close(); } },
       { section: "commands", label: t.newBot, sub: "", run: () => { setAssistantForm("new"); close(); } },
+      { section: "commands", label: t.newChannel, sub: "", run: () => { setChannelForm(true); close(); } },
       { section: "commands", label: isManagedMode ? t.connectors : t.plugins, sub: "", run: () => { setSettings(true, "plugins"); close(); } },
       { section: "commands", label: t.theme, sub: "", run: () => { cycleTheme(); close(); } },
       ...(isManagedMode ? [] : [{ section: "commands" as const, label: t.connectTitle, sub: "", run: () => { setConnectModelOpen(true); close(); } }]),
@@ -108,8 +105,8 @@ export function QuickSearch() {
     return out
       .sort((a, b) => order[a.section] - order[b.section] || (((b as PaletteEntry & { score?: number }).score ?? 0) - ((a as PaletteEntry & { score?: number }).score ?? 0)))
       .slice(0, 40);
-  }, [query, souls, sessionsBySoul, schemaRows, contributions, t, activeSoulId, theme,
-    setAssistantForm, selectSession, setSettings, startDraftSession,
+  }, [query, souls, conversations, schemaRows, contributions, t, theme,
+    setAssistantForm, selectSession, setSettings, setChannelForm,
     setTheme, setConnectModelOpen, isManagedMode, logout, openPanel, setOpen, api, toast]);
 
   const sectionLabel: Record<PaletteEntry["section"], string> = {
