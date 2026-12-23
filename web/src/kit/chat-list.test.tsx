@@ -49,7 +49,7 @@ describe("chat list", () => {
     renderWithStore(<Sidebar />, { ...chatStoreState([]), sidebarCollapsed: false, settingsOpen: false });
     const name = useStore.getState().souls[0].name;
     fireEvent.click(screen.getByRole("button", { name: `Assistant: ${name}` }));
-    expect(screen.queryByRole("menuitemradio")).toBeNull();
+    expect(screen.getAllByRole("menuitemradio").map((x) => x.textContent)).toEqual([name]);
     fireEvent.click(screen.getByRole("menuitem", { name: "New assistant" }));
     expect(useStore.getState().assistantForm).toBe("new");
     act(() => useStore.setState({ assistantForm: null }));

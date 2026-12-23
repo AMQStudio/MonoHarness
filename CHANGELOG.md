@@ -2,8 +2,15 @@
 
 ## v0.1.0-rc.2 (unreleased)
 
+### Tool calls in the conversation
+
+- A tool call is recorded in the conversation that made it, not at the place of the plugin that runs it. The model saw
+  results without the calls that led to them, and repeated calls it had already made. Existing logs are not rewritten.
+
 ### First visit
 
+- An account can be connected with any configuration: one that names no model registry uses `models.toml` beside it.
+- The assistant menu lists the assistants; choosing one shows its chats and makes it answer the next new chat.
 - The Web UI also works through a forwarded port (SSH, an editor): a request that changes something must come from
   the address it asks, and that address must be loopback.
 - An error on the sign-in page names its reason and no longer moves the button.

@@ -144,7 +144,6 @@ function AssistantPicker({ value, onChange }: { value: string | null; onChange: 
   const setAssistantForm = useStore((s) => s.setAssistantForm);
   const setSettings = useStore((s) => s.setSettings);
   const startDraftSession = useStore((s) => s.startDraftSession);
-  const atNewChat = useStore((s) => s.messages.length === 0);
   const [open, setOpen] = useState(false);
   const single = souls.length === 1;
   const chosen = single ? souls[0] : souls.find((x) => x.id === value);
@@ -152,7 +151,7 @@ function AssistantPicker({ value, onChange }: { value: string | null; onChange: 
   const pick = (soul: Soul) => choose(() => {
     if (single) return;
     onChange(soul.id);
-    if (atNewChat) startDraftSession(soul.id);
+    if (useStore.getState().messages.length === 0) startDraftSession(soul.id);
   });
   if (souls.length === 0) return null;
   return (
