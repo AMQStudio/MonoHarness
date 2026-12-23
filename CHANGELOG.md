@@ -2,6 +2,19 @@
 
 ## v0.1.0-rc.2 (unreleased)
 
+### Shutdown, plugin readiness, and notices
+
+- Open SSE streams (`/api/events/stream`, `/api/turns/{turn_id}/stream`) now close on a server
+  shutdown watch signal alongside graceful HTTP shutdown so stopping the web server ends streams
+  cleanly without waiting for timeouts.
+- Stdio capability plugins now run the same pre-start readiness check (`status --json` and
+  argument-based secret fallback) as adapters, waiting in `needs_setup` and reporting missing
+  required keys before starting.
+- `LICENSE` now lists all bundled web build font and icon licenses (Figtree, JetBrains Mono,
+  KaTeX, and Lucide).
+- `core::turn::actions::handle_model_result_input` is split into one handler function per
+  `ThoughtAct` arm with identical events and ordering.
+
 ### Short-lived workers (`ephemeral-workers`)
 
 - Added `task.start {title, goal, context, tools?}` and `task.report` so an assistant can hand a

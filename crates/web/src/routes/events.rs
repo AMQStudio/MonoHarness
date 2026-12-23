@@ -8,6 +8,7 @@ struct EventsStream {
     souls_rx: tokio::sync::watch::Receiver<u64>,
     seq_rxs: BTreeMap<String, tokio::sync::watch::Receiver<u64>>,
     cursors: BTreeMap<String, u64>,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
     started: bool,
     pending: VecDeque<Event>,
 }
@@ -81,6 +82,7 @@ async fn wait_any_seq_changed(
 pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
     let global_rx = s.turns.subscribe_global();
     let souls_rx = s.owner.handle().subscribe_souls_changed();
+    let shutdown_rx = s.shutdown.subscribe();
     let stream = futures_util::stream::unfold(
         EventsStream {
             owner: Arc::clone(&s.owner),
@@ -89,11 +91,15 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
             souls_rx,
             seq_rxs: BTreeMap::new(),
             cursors: BTreeMap::new(),
+            shutdown_rx,
             started: false,
             pending: VecDeque::new(),
         },
         |mut st| async move {
             loop {
+                if *st.shutdown_rx.borrow() {
+                    return None;
+                }
                 if let Some(ev) = st.pending.pop_front() {
                     return Some((Ok::<Event, Infallible>(ev), st));
                 }
@@ -290,6 +296,8 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
                     Closed,
                 }
                 let wake = tokio::select! {
+                    biased;
+                    _ = st.shutdown_rx.changed() => StreamWake::Closed,
                     recv = st.global_rx.recv() => match recv {
                         Ok(v) => StreamWake::Global(Some(v)),
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => StreamWake::Global(None),

@@ -8,9 +8,9 @@ MonoHarness runs multiple isolated souls inside a single Gateway process while p
 
 ## 1. Per-Soul Runtime, Model Routing & Shutdown
 
-- **Isolated Stores & Config (`ensure_soul_bundle`):** Each non-default soul (`SoulBundle::Extra`, up to `MAX_SOULS_PER_TENANT = 8`) opens its own `SegmentedStore` under `<data_dir>/souls/<soul_id>/`, honors its own `display_name`, `language` (`en`/`id`), `timezone`, `provider`, `model`, per-soul plugin allowlists/settings/secrets, and per-soul RBAC & Valve door state.
+- **Isolated Stores & Config (`ensure_soul_bundle`):** Each assistant runs through one unified `struct Soul` (up to `MAX_SOULS_PER_TENANT = 8`); secondary assistants open their own `SegmentedStore` under `<data_dir>/souls/<soul_id>/`, honor their own `display_name`, `language` (`en`/`id`), `timezone`, `provider`, `model`, per-assistant plugin allowlists/settings/secrets (`souls/<id>/secrets.toml`), and per-assistant RBAC & Valve door state.
 - **Per-Soul Differing Model Pins & `config.apply` Refresh (`provider` in `monoharness-gateway`):** `LiveModel::set_soul_routes` / `remove_soul_routes` route each soul to its pinned provider and model with strict credential checks (`require_soul_catalog_credentials`) and **zero silent fallback** to the default soul's provider. `LiveModel::replace` / `replace_with_souls` and `GatewayHandle::rebuild_model` re-derive or evict `soul_routes` cleanly on `config.apply`.
-- **Valve Reload & Clean Supervisor Shutdown:** `ControlCommand::ReloadValve` reloads doors across all live `SoulBundle::Extra` instances, and `ControlCommand::Shutdown` / `GatewayRuntime::shutdown` stops every per-soul supervisor in `soul_supervisors` cleanly.
+- **Valve Reload & Clean Supervisor Shutdown:** `ControlCommand::ReloadValve` reloads doors across all live `Soul` instances, and `ControlCommand::Shutdown` / `GatewayRuntime::shutdown` stops every per-soul supervisor in `soul_supervisors` cleanly.
 
 ---
 
@@ -20,7 +20,7 @@ MonoHarness runs multiple isolated souls inside a single Gateway process while p
 
 When `ControlCommand::HardForget`, `ListStoreActors`, or `MemoryInventory` runs via `handle_control_routed` in `runtime` in `monoharness-gateway`, erasure executes across:
 1. The default core store (`<data_dir>/`),
-2. All live `SoulBundle::Extra` stores,
+2. All live secondary `Soul` stores,
 3. All cold on-disk `<data_dir>/souls/<soul_id>/` stores, and
 4. `UserMemoryStore` (`<data_dir>/user_memory/`),
 

@@ -90,9 +90,20 @@ fn turn_event_sse_stream(
         last_durable_at: std::time::Instant::now(),
         done: false,
     };
-    let stream = futures_util::stream::unfold(st, |mut st| async move {
-        let env = st.next_frame().await?;
-        Some((Ok::<Event, Infallible>(crate::sse::sse_envelope(&env)), st))
+    let shutdown_rx = state.shutdown.subscribe();
+    let stream = futures_util::stream::unfold(st, move |mut st| {
+        let mut shutdown_rx = shutdown_rx.clone();
+        async move {
+            if *shutdown_rx.borrow() {
+                return None;
+            }
+            let env = tokio::select! {
+                biased;
+                _ = shutdown_rx.changed() => return None,
+                next = st.next_frame() => next?,
+            };
+            Some((Ok::<Event, Infallible>(crate::sse::sse_envelope(&env)), st))
+        }
     });
     let mut resp = Sse::new(stream.boxed())
         .keep_alive(
