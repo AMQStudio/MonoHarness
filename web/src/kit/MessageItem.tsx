@@ -10,6 +10,7 @@ import { MarkdownText } from "./assistant-ui/markdown-text";
 import { AssistantMediaList } from "./AssistantMedia";
 import { extractAttachmentMarkers } from "./attachmentMarkers";
 import { BotAvatar } from "./BotAvatar";
+import { AboutNote, AskedNote, KeptNote, ProposalCard, RouteNote } from "./MessageNotes";
 import { MessageToolbar } from "./MessageToolbar";
 import { BUBBLE, Turn } from "./Turn";
 import { TurnFailure } from "./TurnFailure";
@@ -64,6 +65,18 @@ function ScheduleLine({ name }: { name: string }) {
   );
 }
 
+/** What belongs to an answer besides its words: whom it asked, what it suggests to change, what it remembered. */
+function Notes({ message }: { message: UiMessage }) {
+  if (!message.asked && !message.proposal && !message.kept) return null;
+  return (
+    <div className="grid gap-1 pt-1.5 pl-1">
+      {message.asked?.map((a) => <AskedNote key={`${a.pair_place} ${a.message_ids[0]}`} asked={a} />)}
+      {message.proposal ? <ProposalCard messageId={message.id} proposal={message.proposal} /> : null}
+      <KeptNote message={message} />
+    </div>
+  );
+}
+
 /** Says that a message went on in another conversation, and leads there. */
 function LinkedLine({ text, linked }: { text: string; linked: { place: string; title: string } }) {
   const t = useT();
@@ -113,10 +126,13 @@ export const MessageItem: FC = memo(function MessageItem() {
     return [...known, ...extra];
   }, [actions.attachmentsByMessage, message.id, markers.handles]);
 
+  if (message.role === "system") {
+    if (raw?.linked) return <LinkedLine text={text} linked={raw.linked} />;
+    return raw ? <Spoken id={raw.id} by={raw.soul_id}><Notes message={raw} /></Spoken> : null;
+  }
   if (isUser) {
     const rawUser = actions.messageById[String(message.id)];
     if (rawUser?.schedule) return <ScheduleLine name={rawUser.schedule} />;
-    if (rawUser?.linked) return <LinkedLine text={text} linked={rawUser.linked} />;
     const artifactIds = rawUser?.artifact_ids ?? [];
     return (
       <div tabIndex={-1} data-message-id={message.id} className={cn("mono-msg outline-none flex w-full justify-end px-4 py-1.5", justSent && "mono-sent")}>
@@ -151,6 +167,7 @@ export const MessageItem: FC = memo(function MessageItem() {
               onMove={onMove}
             />
           )}
+          {rawUser && (rawUser.route !== undefined || rawUser.about) ? <div className="flex justify-end pt-1"><RouteNote message={rawUser} /><AboutNote message={rawUser} /></div> : null}
           {artifactIds.length > 0 ? (
             <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
               {artifactIds.map((id) => (
@@ -198,6 +215,7 @@ export const MessageItem: FC = memo(function MessageItem() {
           isInlineHtmlActive={actions.isInlineHtmlActive}
         />
       ) : null}
+      {raw ? <Notes message={raw} /> : null}
       {raw && (text || raw.parts) && !isTurnActive(raw) ? (
         <MessageToolbar
           text={text}

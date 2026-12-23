@@ -156,6 +156,8 @@ export interface State {
   setPaneWidth: (pane: keyof PaneWidths, width: number | null) => void;
   updateSoul: (id: string, body: SoulBody) => Promise<void>;
   deleteSoul: (id: string) => Promise<void>;
+  /** Changes one message of the open conversation, after the server took the change. */
+  patchMessage: (id: string, patch: Partial<UiMessage>) => void;
   renameSession: (place: string, title: string) => Promise<void>;
   /** Changes a channel; without a place it makes one and opens it. */
   saveChannel: (place: string | null, body: ChannelBody) => Promise<boolean>;

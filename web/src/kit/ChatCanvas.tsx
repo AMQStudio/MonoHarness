@@ -76,8 +76,8 @@ function JumpToBottom({ shown: wanted, onClick }: { shown: boolean; onClick: () 
   const ref = useRef<HTMLDivElement | null>(null);
   const { shown, leaving } = useStay(wanted, ref);
   return shown ? (
-    <div ref={ref} inert={leaving} data-leaving={leaving} className="mono-rise pointer-events-none absolute inset-x-0 bottom-36 z-10 flex justify-center">
-      <button type="button" aria-label={t.jumpToBottom} onClick={onClick} className="pointer-events-auto flex items-center gap-1 rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-fg shadow-overlay hover:bg-hover">
+    <div ref={ref} inert={leaving} data-leaving={leaving} className="mono-rise pointer-events-none absolute inset-x-0 bottom-full z-10 flex justify-center">
+      <button type="button" aria-label={t.jumpToBottom} onClick={onClick} className="pointer-events-auto flex items-center gap-1 rounded-full bg-surface2 px-3.5 py-2 text-xs font-medium text-fg shadow-overlay hover:bg-hover">
         <ArrowDown className="size-3.5" /> {t.jumpToBottom}
       </button>
     </div>
@@ -363,9 +363,8 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
                 )}
               </ThreadPrimitive.Viewport>
 
-              <JumpToBottom shown={!nearBottom && messages.length > 0} onClick={() => scrollToBottom("smooth")} />
-
-              <div className="shrink-0 px-2 pt-2 pb-3 sm:px-4 sm:pb-4">
+              <div className="relative shrink-0 px-2 pt-2 pb-3 sm:px-4 sm:pb-4">
+                <JumpToBottom shown={!nearBottom && messages.length > 0} onClick={() => scrollToBottom("smooth")} />
                 <div
                   data-testid="chat-composer-dropzone"
                   data-glide="composer"

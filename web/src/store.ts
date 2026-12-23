@@ -934,6 +934,11 @@ export const useStore = create<State>((set, get) => ({
       if (evType.includes("soul") || evType.includes("agent_created") || evType.includes("agent_deleted")) {
         void get().loadAssistants();
       }
+      if (evType === "channels_changed") void get().loadConversations();
+      if (evType === "message_changed" && ev.place === get().activePlace && !selectIsPlaceStreaming(get(), String(ev.place))) {
+        const place = String(ev.place);
+        void api.listMessages(place).then((msgs) => set((s) => (selectIsPlaceStreaming(s, place) ? {} : patchPlaceMessagesState(s, place, () => msgs)))).catch(() => undefined);
+      }
       if (evType.includes("approval") || evType.includes("status") || evType.includes("schedule") || evType.includes("promise") || evType.includes("reminder")) {
         void get().loadApprovals();
         void get().loadSchedules();
@@ -1209,6 +1214,10 @@ export const useStore = create<State>((set, get) => ({
     }
   },
 
+  patchMessage: (id, patch) => set((s) => {
+    const place = placeOfMessage(s, id);
+    return place ? patchPlaceMessagesState(s, place, (msgs) => msgs.map((m) => (m.id === id ? { ...m, ...patch } : m))) : {};
+  }),
   renameSession: async (place, title) => {
     try {
       await (chatAt(get(), place)?.kind === "channel" ? api.updateChannel(channelId(place), { title }) : api.renameSession(place, title));

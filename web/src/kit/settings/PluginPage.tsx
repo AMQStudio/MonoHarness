@@ -7,6 +7,7 @@ import { useMonoApi } from "../MonoClientProvider";
 import { PluginIcon, getPluginDisplayName } from "../PluginIcon";
 import { PluginWebviewHost } from "../PluginWebviewHost";
 import { Button } from "../ui/button";
+import { Textarea } from "../ui/field";
 import { Dialog } from "../ui/dialog";
 import { useT } from "../useT";
 import { Pairing } from "./Pairing";
@@ -49,6 +50,8 @@ function ConfigForm({ plugin, soulId, onSaved }: { plugin: PluginInfo; soulId?: 
   const [saved, setSaved] = useState<Record<string, unknown> | null>(null);
   const [schema, setSchema] = useState(plugin.config_schema ?? []);
   const [draft, setDraft] = useState<Record<string, unknown>>({});
+  const managed = useManaged();
+  const [asText, setAsText] = useState<string | null>(null);
   const { error, busy, run } = useChange<true>();
   const load = async () => {
     const res = await api.getPluginConfig(plugin.id, soulId);
@@ -57,7 +60,7 @@ function ConfigForm({ plugin, soulId, onSaved }: { plugin: PluginInfo; soulId?: 
   };
   useEffect(() => { void load().catch(() => setSaved({})); }, [api, plugin.id, soulId]);
   if (saved === null) return <Section title={t.settings}><Empty>{t.loading}</Empty></Section>;
-  if (schema.length === 0) return null;
+  if (schema.length === 0 && !asText) return null;
   const patch = Object.fromEntries(schema.filter((f) => f.key in draft).map((f) => [f.key, fieldValue(f, draft[f.key])]).filter(([, v]) => v !== undefined));
   const save = async () => {
     await api.savePluginConfig(plugin.id, patch, soulId);
@@ -66,9 +69,30 @@ function ConfigForm({ plugin, soulId, onSaved }: { plugin: PluginInfo; soulId?: 
     setDraft({});
     await Promise.all([load(), onSaved()]);
   };
+  const saveText = async () => {
+    let next: unknown;
+    try { next = JSON.parse(asText ?? ""); } catch { throw new Error(t.setNotJson); }
+    if (!next || typeof next !== "object" || Array.isArray(next)) throw new Error(t.setNotJson);
+    await api.savePluginConfig(plugin.id, next as Record<string, unknown>, soulId);
+    if (plugin.status === "running") await api.pluginAction(plugin.id, "restart", soulId);
+    setAsText(null);
+    await Promise.all([load(), onSaved()]);
+  };
+  const toggle = managed ? null : <Button size="sm" variant="ghost" aria-pressed={asText !== null} onClick={() => setAsText(asText === null ? JSON.stringify(saved, null, 2) : null)}>{asText === null ? t.setAsText : t.setAsForm}</Button>;
+  if (asText !== null) {
+    return (
+      <Section title={t.settings} testId="plugin-config" action={toggle}>
+        <form className="space-y-3 py-3" onSubmit={(e) => { e.preventDefault(); void run(true, saveText); }}>
+          <Textarea aria-label={t.setAsText} className="min-h-40 font-mono" spellCheck={false} value={asText} onChange={(e) => setAsText(e.target.value)} />
+          {error ? <p role="alert" className="text-xs text-err">{error}</p> : null}
+          <Button type="submit" disabled={busy}>{t.save}</Button>
+        </form>
+      </Section>
+    );
+  }
   return (
-    <Section title={t.settings} testId="plugin-config">
-      <form className="space-y-4 pt-2" onSubmit={(e) => { e.preventDefault(); void run(true, save); }}>
+    <Section title={t.settings} testId="plugin-config" action={toggle}>
+      <form className="space-y-4 py-3" onSubmit={(e) => { e.preventDefault(); void run(true, save); }}>
         {schema.map((f) => <PluginField key={f.key} field={f} locale={locale} value={f.key in draft ? draft[f.key] : saved[f.key]} onChange={(v) => setDraft((d) => ({ ...d, [f.key]: v }))} />)}
         {error ? <p role="alert" className="text-xs text-err">{error}</p> : null}
         <Button type="submit" disabled={busy || Object.keys(patch).length === 0}>{t.save}</Button>

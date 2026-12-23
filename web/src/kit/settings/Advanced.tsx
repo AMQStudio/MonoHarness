@@ -1,5 +1,6 @@
 import { Search } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
+import type { RoleRule } from "../../api/types";
 import { useStore } from "../../store";
 import { useMonoApi } from "../MonoClientProvider";
 import { Button } from "../ui/button";
@@ -7,7 +8,7 @@ import { Input } from "../ui/field";
 import { Tabs } from "../ui/tabs";
 import { useT } from "../useT";
 import { SchemaForm } from "./SchemaForm";
-import { Empty, Page, Section, SettingRow, errorText } from "./parts";
+import { Empty, Page, Section, SettingRow, errorText, useChange } from "./parts";
 
 type Tab = "keys" | "usage" | "health" | "activity" | "rules";
 type Data = Record<string, unknown>;
@@ -112,6 +113,10 @@ function Rules() {
   const t = useT();
   const api = useMonoApi();
   return (
+    <>
+    <Loaded load={() => api.getRoles()}>
+      {(roles) => <>{Object.entries(roles).map(([id, rule]) => <Role key={id} id={id} rule={rule} />)}</>}
+    </Loaded>
     <Loaded load={() => api.getPolicy()}>
       {(policy) => (
         <Section title={t.setRules} hint={t.setRulesHint} testId="rules">
@@ -119,6 +124,35 @@ function Rules() {
         </Section>
       )}
     </Loaded>
+    </>
+  );
+}
+
+/** What everybody with this role may do; each person can still differ under Permissions. */
+function Role({ id, rule }: { id: string; rule: RoleRule }) {
+  const t = useT();
+  const api = useMonoApi();
+  const [now, setNow] = useState(rule);
+  const list = (key: "allow" | "deny", label: string) => <Patterns key={key} label={label} value={now[key]} onSave={async (value) => { const next = { ...now, [key]: value }; await api.saveRole(id, next); setNow(next); }} />;
+  return (
+    <Section title={t.setRole.replace("{name}", rule.label || id)} hint={t.setRoleHint} testId={`role-${id}`}>
+      {list("allow", t.setRoleAllow)}
+      {list("deny", t.setRoleDeny)}
+    </Section>
+  );
+}
+
+function Patterns({ label, value, onSave }: { label: string; value: string[]; onSave: (value: string[]) => Promise<void> }) {
+  const { error, busy, run } = useChange<string>();
+  const shown = value.join(", ");
+  const save = (text: string) => {
+    const next = text.split(/[\s,]+/).filter(Boolean);
+    if (next.join(", ") !== shown) void run(text, () => onSave(next));
+  };
+  return (
+    <SettingRow label={label} error={error} stack>
+      <Input key={shown} aria-label={label} className="font-mono md:w-80" defaultValue={shown} disabled={busy} placeholder="files.*, memory.write" spellCheck={false} onBlur={(e) => save(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+    </SettingRow>
   );
 }
 

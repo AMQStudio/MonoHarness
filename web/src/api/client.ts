@@ -2,7 +2,7 @@ import { humanizePluginName } from "../kit/PluginIcon";
 import {
   mockActivity, mockApprovals, mockAuthState, mockConfig, mockConfigSchema,
   mockContributionsGrouped, mockCustomSkills, mockDoctor, mockHiddenPluginUi, mockLearnedSkills, mockLogin, mockLogout, mockMarketplace, mockPluginSkills,
-  mockMessages, mockModels, mockPeople, mockPlugins, mockPolicy, mockProviders, mockAbilities, mockUsage,
+  mockMessages, mockModels, mockPeople, mockPlugins, mockPolicy, mockRoles, mockProviders, mockAbilities, mockUsage,
   mockConversations, mockJobs, removeMockChat, mockSouls, mockStatus, mockStreamChat, mockUpload,
   mockRegister as mockRegisterAuth,
 } from "./mock";
@@ -10,7 +10,7 @@ import type {
   ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContext, PluginContextLabel, PluginContributions, PluginInfo,
   AliasModel, ConnectModelRequest, DetectedAccess, ProviderInfo, ProviderModelInfo, ProviderPreset, PersonAbilities, ResetMode, Schedule, ScheduleChange, ChannelBody, Conversation, Job, SetupStatus, SkillsState,
-  ParkReason, FoundMessage, Soul, SoulBody, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
+  ParkReason, FoundMessage, RoleRule, Soul, SoulBody, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
 import {
@@ -210,6 +210,7 @@ export const api = {
   async updateSoul(id: string, body: SoulBody): Promise<Soul> {
     if (isMockApi()) {
       const s = mockSouls.find((x) => x.id === id);
+      if (s && body.daily_limit !== undefined && s.usage) s.usage = { ...s.usage, limit: body.daily_limit };
       if (s) Object.assign(s, body, { epoch: (s.epoch ?? 1) + 1 });
       return s ?? normSoul({ id, ...body });
     }
@@ -244,6 +245,19 @@ export const api = {
     if (isMockApi()) return mockConversations.map((c) => ({ ...c }));
     const r = rec(await request<Raw>("/api/conversations"));
     return [r.contacts, r.channels, r.pairs, r.other].flatMap((list) => arr<Raw>(list).map(normConversation));
+  },
+  /** Says whom a message was for, or which work it belongs to (`null`: a new request). */
+  async routeMessage(id: string, body: { to?: string[]; task?: string | null }): Promise<void> {
+    if (isMockApi()) return;
+    await request(`/api/messages/${encodeURIComponent(id)}/route`, post(body));
+  },
+  async decideProposal(id: string, action: "apply" | "cancel" | "undo", secret?: string): Promise<void> {
+    if (isMockApi()) return;
+    await request(`/api/proposals/${encodeURIComponent(id)}`, post({ action, ...(secret ? { secret } : {}) }));
+  },
+  async forgetKept(messageId: string): Promise<void> {
+    if (isMockApi()) return;
+    await request(`/api/messages/${encodeURIComponent(messageId)}/kept`, { method: "DELETE" });
   },
   async searchMessages(q: string): Promise<FoundMessage[]> {
     if (isMockApi()) {
@@ -538,6 +552,16 @@ export const api = {
   async getPolicy(): Promise<Record<string, unknown>> {
     if (isMockApi()) return mockPolicy;
     return rec(await request<Raw>("/api/policy"));
+  },
+  async getRoles(): Promise<Record<string, RoleRule>> {
+    if (isMockApi()) return structuredClone(mockRoles);
+    const rbac = rec(rec(await request<Raw>("/api/rbac")).rbac);
+    const words = (v: unknown) => arr<unknown>(v).map((x) => str(x));
+    return Object.fromEntries(Object.entries(rec(rbac.roles)).map(([id, r]) => [id, { ...rec(r), base: str(rec(r).base), allow: words(rec(r).allow), deny: words(rec(r).deny) } as RoleRule]));
+  },
+  async saveRole(id: string, rule: RoleRule): Promise<void> {
+    if (isMockApi()) { mockRoles[id] = rule; return; }
+    await request("/api/rbac", { method: "PATCH", ...json({ roles: { [id]: rule } }) });
   },
   async checkUpdates(): Promise<Record<string, unknown>> {
     if (isMockApi()) return { ok: true, updates_available: 0, checked_at: new Date().toISOString() };

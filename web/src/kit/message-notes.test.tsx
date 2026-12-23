@@ -1,0 +1,143 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Proposal, UiMessage } from "../api/types";
+import { useStore } from "../store";
+import { mockApi } from "../test-utils/mockApi";
+import { chat, chatStoreState, renderWithStore } from "../test-utils/render";
+import { limitChoices, money, usedShare } from "../lib/money";
+import { Chat } from "./ChatCanvas";
+
+const SOULS = [{ id: "soul", name: "Mono", instructions: "", is_default: true }, { id: "sushi", name: "Sushi", instructions: "", is_default: false }];
+const channel = chat({ place: "web:ch-1", kind: "channel", title: "Dinner", members: ["soul", "sushi"] });
+const pair = chat({ place: "web:pair-soul+sushi", kind: "pair", members: ["soul", "sushi"] });
+const show = (messages: UiMessage[], state = {}) => renderWithStore(<Chat />, { ...chatStoreState(messages), souls: SOULS, conversations: [chat(), channel, pair], activePlace: "web:ch-1", messagesByPlace: {}, ...state });
+const mine = (route: UiMessage["route"]): UiMessage => ({ id: "u1", role: "user", text: "How much rice?", route });
+
+afterEach(() => vi.restoreAllMocks());
+
+describe("whom a message was for", () => {
+  it("says it is being found out, then who and why; one tap sends it to somebody else", async () => {
+    const api = mockApi({ routeMessage: undefined });
+    show([mine(null)]);
+    expect(screen.getByText("Finding out whom you mean")).toBeInTheDocument();
+    act(() => useStore.setState({ messages: [mine({ to: ["sushi"], in_turn: false, sure: true, why: "director" })] }));
+    fireEvent.click(screen.getByTitle("This fits what they do"));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Mono" }));
+    expect(api.routeMessage).toHaveBeenCalledWith("u1", { to: ["soul"] });
+    expect(await screen.findByTitle("You chose this")).toHaveTextContent("toMono");
+  });
+
+  it("asks when it is not sure, and keeps the question when the server refuses", async () => {
+    const api = mockApi({ routeMessage: undefined });
+    api.routeMessage.mockRejectedValueOnce(new Error("busy"));
+    show([mine({ to: ["soul"], in_turn: false, sure: false, why: "unsure" })]);
+    const ask = () => screen.getByRole("group", { name: "Who is this for?" });
+    fireEvent.click(within(ask()).getByRole("button", { name: "Sushi" }));
+    await waitFor(() => expect(useStore.getState().toasts.at(-1)?.text).toBe("busy"));
+    fireEvent.click(within(ask()).getByRole("button", { name: "Sushi" }));
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Who is this for?" })).toBeNull());
+  });
+
+  it("names several in their order and all of them as everybody", () => {
+    const both = (in_turn: boolean) => mine({ to: ["soul", "sushi"], in_turn, sure: true, why: "director" });
+    show([both(true)], { conversations: [{ ...channel, members: ["soul", "sushi", "x"] }] });
+    expect(screen.getByTitle("This fits what they do")).toHaveTextContent("Mono, then Sushi");
+    act(() => useStore.setState({ conversations: [channel], messages: [both(false)] }));
+    expect(screen.getByTitle("This fits what they do")).toHaveTextContent(/Everyone|everybody|All/i);
+  });
+});
+
+it("a message to one assistant says which work it was taken for, and can become a new request", async () => {
+  const api = mockApi({ routeMessage: undefined, listJobs: [{ id: "j1", title: "Compare offers", state: "running", soul_id: "soul" }] });
+  show([{ id: "u1", role: "user", text: "Also the third one", about: { task_id: "j1", title: "Compare offers" } }], { activePlace: "web:soul" });
+  fireEvent.click(screen.getByRole("button", { name: /Compare offers/ }));
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: "A new request" }));
+  expect(api.routeMessage).toHaveBeenCalledWith("u1", { task: null });
+  await waitFor(() => expect(screen.queryByText("Compare offers")).toBeNull());
+});
+
+it("a question to another assistant is one line; it opens to what was said and leads there", async () => {
+  mockApi({ listMessages: [{ id: "1", role: "assistant", soul_id: "soul", text: "Earlier" }, { id: "2", role: "assistant", soul_id: "sushi", text: "320 g" }] });
+  const open = vi.fn(async () => undefined);
+  const asked = { pair_place: pair.place, to: "sushi", message_ids: ["2"], reused: false, cost_usd: 0.002, state: "done" as const };
+  show([{ id: "a1", role: "assistant", soul_id: "soul", text: "320 g.", asked: [asked] }], { selectSession: open });
+  fireEvent.click(screen.getByRole("button", { name: "Asked Sushi, $0.002" }));
+  expect(await screen.findByText("320 g")).toBeInTheDocument();
+  expect(screen.queryByText("Earlier")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Open Mono & Sushi" }));
+  expect(open).toHaveBeenCalledWith(pair.place);
+  act(() => useStore.setState({ messages: [{ id: "a1", role: "assistant", soul_id: "soul", text: "320 g.", asked: [{ ...asked, reused: true, cost_usd: 0 }] }] }));
+  expect(screen.getByRole("button", { name: "Used what Sushi said earlier, at no cost" })).toBeInTheDocument();
+});
+
+it("what was remembered can be taken back", async () => {
+  const api = mockApi({ forgetKept: undefined });
+  show([{ id: "a1", role: "assistant", soul_id: "soul", text: "Noted.", kept: { id: "k", text: "Four people" } }]);
+  fireEvent.click(within(screen.getByTestId("kept-line")).getByRole("button", { name: "Take back" }));
+  expect(api.forgetKept).toHaveBeenCalledWith("a1");
+  await waitFor(() => expect(screen.queryByTestId("kept-line")).toBeNull());
+});
+
+describe("a suggested change", () => {
+  const proposal: Proposal = { proposal_id: "p", title: "Delete Sushi", risk: "risky", consequence: "Its memory goes too.", rows: [{ name: "Assistant", from: "Sushi", to: "none" }], state: "open" };
+  const item = (over: Partial<Proposal> = {}): UiMessage => ({ id: "s1", role: "system", soul_id: "soul", text: "", proposal: { ...proposal, ...over } });
+
+  it("shows what changes and what follows; the person applies it and can undo it", async () => {
+    const api = mockApi({ decideProposal: undefined });
+    show([item()], { loadAssistants: vi.fn(async () => undefined) });
+    const card = within(screen.getByTestId("proposal-card"));
+    expect(card.getByText("Its memory goes too.")).toBeInTheDocument();
+    fireEvent.click(card.getByRole("button", { name: "Apply" }));
+    expect(api.decideProposal).toHaveBeenCalledWith("p", "apply", "");
+    fireEvent.click(await card.findByRole("button", { name: "Undo" }));
+    expect(await card.findByText("Changed back")).toBeInTheDocument();
+    expect(api.decideProposal).toHaveBeenLastCalledWith("p", "undo", undefined);
+  });
+
+  it("a secret has its own field and goes only with the decision", async () => {
+    const api = mockApi({ decideProposal: undefined });
+    show([item({ secret: { name: "OpenRouter key", hint: "sk-…" } })], { loadAssistants: vi.fn(async () => undefined) });
+    const field = screen.getByLabelText(/OpenRouter key/);
+    expect(field).toHaveAttribute("type", "password");
+    fireEvent.change(field, { target: { value: "sk-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(api.decideProposal).toHaveBeenCalledWith("p", "apply", "sk-1"));
+    expect(JSON.stringify(useStore.getState().messages)).not.toContain("sk-1");
+  });
+
+  it("can be turned down", async () => {
+    const api = mockApi({ decideProposal: undefined });
+    show([item()]);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(api.decideProposal).toHaveBeenCalledWith("p", "cancel", undefined);
+    expect(await screen.findByText("Not changed")).toBeInTheDocument();
+  });
+});
+
+describe("the state of an assistant", () => {
+  const at = (over: object) => ({ activePlace: "web:soul", souls: [{ ...SOULS[0], ...over }] });
+
+  it("says why it cannot answer and leads to the account or to another model", () => {
+    show([], at({ trouble: { code: "key_refused", provider: "openrouter" } }));
+    const banner = within(screen.getByTestId("assistant-trouble"));
+    expect(banner.getByText("Mono cannot answer: OpenRouter did not accept the key.")).toBeInTheDocument();
+    fireEvent.click(banner.getByRole("button", { name: "Fix the account" }));
+    expect(useStore.getState().connectModelOpen).toBe("openrouter");
+    act(() => useStore.setState({ connectModelOpen: false }));
+  });
+
+  it("warns from 80% of the daily limit on, never without a limit", () => {
+    show([], at({ usage: { today: 0.79, month: 1, limit: 1 } }));
+    expect(screen.queryByTestId("usage-warning")).toBeNull();
+    act(() => useStore.setState(at({ usage: { today: 0.8, month: 1, limit: 1 } })));
+    expect(screen.getByTestId("usage-warning")).toHaveTextContent("80% of today’s limit is used: $0.80 of $1.00.");
+    act(() => useStore.setState(at({ usage: { today: 50, month: 90, limit: null } })));
+    expect(usedShare({ today: 50, limit: null })).toBeNull();
+  });
+
+  it("amounts are whole rupiah in Indonesian and survive being chosen", () => {
+    expect(limitChoices("id").map((x) => money(x, "id").replace(/\s/g, " "))).toEqual(["Rp 5.000", "Rp 10.000", "Rp 25.000", "Rp 50.000", "Rp 100.000"]);
+    expect(money(0.002, "en")).toBe("$0.002");
+    expect(money(2, "en")).toBe("$2.00");
+  });
+});

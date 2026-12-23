@@ -13,6 +13,21 @@ export interface SetupStatus {
   registry_error?: string;
 }
 
+/** Whom the harness took a message to be for, and why. `null` on a message while that is being found out. */
+export interface Route { to: string[]; in_turn: boolean; sure: boolean; why: string; note?: string }
+/** One assistant asked another while it answered. */
+export interface Asked { pair_place: string; to: string; message_ids: string[]; reused: boolean; cost_usd: number; state: "running" | "done" | "stopped" }
+/** A change an assistant suggests; only the person applies it. */
+export interface Proposal {
+  proposal_id: string;
+  title: string;
+  risk: "light" | "normal" | "risky";
+  consequence?: string;
+  rows: { name: string; from?: string; to: string }[];
+  secret?: { name: string; hint: string };
+  state: "open" | "applied" | "cancelled" | "undone";
+}
+
 export interface FoundMessage { place: string; message_id: string; soul_id: string; text: string; timestamp_ms: number }
 
 /** What a person writes about an assistant; `null` takes a value away. */
@@ -26,6 +41,13 @@ export interface Soul {
   avatar_url?: string;
   /** Icon and colour somebody chose for it. */
   look?: { icon: string; color: string };
+  /** Why it cannot answer at the moment. */
+  trouble?: { code: string; provider: string } | null;
+  /** What it cost, in dollars. */
+  usage?: { today: number; month: number; limit: number | null };
+  /** Whether it may ask other assistants, and be asked. */
+  peers?: boolean;
+  daily_limit?: number | null;
   is_default: boolean;
   model?: string;
   effort?: string;
@@ -65,7 +87,11 @@ export interface Job {
   place?: string;
   /** What it does now, or what came out. */
   step?: string;
+  ended_ms?: number;
 }
+
+/** What people with a role may do; the patterns name abilities, `*` stands for any ending. */
+export interface RoleRule { base: string; allow: string[]; deny: string[]; label?: string }
 
 export type ChatKind = "contact" | "channel" | "pair" | "other";
 
@@ -323,12 +349,19 @@ export interface UiMessage {
   sent_at?: number;
   /** Name of the schedule that started this message instead of the person. */
   schedule?: string;
+  route?: Route | null;
+  /** The running work a message in an assistant’s own chat was taken for. */
+  about?: { task_id: string; title: string } | null;
+  asked?: Asked[];
+  proposal?: Proposal;
+  /** What was remembered because of this message. */
+  kept?: { id: string; text: string };
   /** The other conversation, when this line says that a message went on there. */
   linked?: { place: string; title: string };
   /** The assistant that said it. */
   soul_id?: string;
   id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "system";
   text: string;
   turn_id?: string;
   /** Turn lifecycle status; `parts` are the single source of truth for rendering. */

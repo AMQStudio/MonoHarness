@@ -164,4 +164,27 @@ describe("the list of conversations", () => {
     act(() => useStore.setState({ messages: [{ id: "a", role: "assistant", text: "part", pending: true }] }));
     expect(commit).not.toHaveBeenCalled();
   });
+
+  it("says what was finished while the person was away, once", async () => {
+    localStorage.setItem("mono_seen_at", String(Date.now() - 3 * HOUR));
+    const now = Date.now();
+    mockApi({ listJobs: [
+      { id: "1", title: "Compared offers", state: "done", soul_id: "sushi", place: "web:ch-1", ended_ms: now - HOUR },
+      { id: "2", title: "Long ago", state: "done", soul_id: "soul", ended_ms: now - 9 * HOUR },
+      { id: "3", title: "Still busy", state: "running", soul_id: "soul" },
+    ] });
+    const select = vi.fn(async () => undefined);
+    show({ selectSession: select });
+    fireEvent.click(await screen.findByRole("button", { name: "1 finished while you were away" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Compared offers/ }));
+    expect(select).toHaveBeenCalledWith("web:ch-1");
+    expect(screen.queryByTestId("away-note")).toBeNull();
+  });
+
+  it("says nothing after a short absence", async () => {
+    localStorage.setItem("mono_seen_at", String(Date.now() - 60_000));
+    const api = mockApi({ listJobs: [] });
+    show();
+    expect(api.listJobs).not.toHaveBeenCalled();
+  });
 });

@@ -1,9 +1,11 @@
-import { Brain, CalendarClock, Clock, Cpu, MessageCircleQuestion, Pencil, ShieldCheck, Signpost, Sparkles, Star, Trash2, UserPlus, X } from "lucide-react";
+import { Brain, CalendarClock, Clock, Cpu, Gauge, MessageCircleQuestion, MessagesSquare, Pencil, ShieldCheck, Signpost, Sparkles, Star, Trash2, UserPlus, X } from "lucide-react";
 import { useState } from "react";
 import type { Conversation, Soul } from "../../api/types";
 import { chatName } from "../../lib/chats";
 import { effortLabel, effortOf, modelInUse } from "../../lib/models";
 import { tint } from "../../lib/look";
+import { limitChoices, money, usedShare } from "../../lib/money";
+import { cn } from "../../lib/utils";
 import { useStore } from "../../store";
 import { APPROVAL_PRESETS, OFFERED_PRESETS, detectPreset, presetText } from "../approvalMode";
 import { BotAvatar } from "../BotAvatar";
@@ -15,6 +17,7 @@ import { Button, IconButton } from "../ui/button";
 import { Popover } from "../ui/popover";
 import { Cell, Choice, List } from "../ui/list";
 import { MenuItem } from "../ui/row";
+import { Switch } from "../ui/switch";
 import { useConfig } from "../useConfig";
 import { useT } from "../useT";
 
@@ -52,6 +55,7 @@ function Assistant({ soul }: { soul: Soul }) {
         <Cell title={<span className="line-clamp-3">{soul.instructions || t.setNoInstructions}</span>} onClick={edit} label={t.editBot}><Pencil className="size-4 shrink-0 text-mutedfg" aria-hidden="true" /></Cell>
       </List>
       <Work soul={soul} />
+      <Usage soul={soul} />
       <AssistantPlugins soul={soul} />
       <List title={t.memoryStats}>
         <Cell icon={<Sparkles />} title={t.setRemembers.replace("{n}", (soul.memory_facts ?? 0).toLocaleString())} onClick={() => setSettings(true, "assistants")} />
@@ -89,6 +93,31 @@ function Work({ soul }: { soul: Soul }) {
       />
       {levels.length > 0 ? <Choice testId="profile-effort" icon={<Brain />} title={t.thinking} value={effort} options={levels.map((id) => ({ id, label: effortLabel(id, t) }))} onPick={(next) => void updateSoul(soul.id, { effort: next })} /> : null}
       <Choice testId="profile-approval" icon={<ShieldCheck />} title={t.approvals} value={OFFERED_PRESETS.find((id) => id === detectPreset(config)) ?? "request"} options={OFFERED_PRESETS.map((id) => ({ id, label: text[id].label, hint: text[id].hint }))} onPick={approve} />
+      <Cell icon={<MessagesSquare />} title={t.peers} hint={t.peersHint}><Switch checked={soul.peers !== false} label={t.peers} onChange={() => void updateSoul(soul.id, { peers: soul.peers === false })} /></Cell>
+    </List>
+  );
+}
+
+/** What it costs: today against its limit, or without one its part of what all of them cost. */
+function Usage({ soul }: { soul: Soul }) {
+  const t = useT();
+  const locale = useStore((s) => s.resolvedLocale);
+  const all = useStore((s) => s.souls.reduce((sum, x) => sum + (x.usage?.today ?? 0), 0));
+  const updateSoul = useStore((s) => s.updateSoul);
+  const { usage } = soul;
+  if (!usage) return null;
+  const share = usedShare(usage) ?? (all > 0 ? Math.round((usage.today / all) * 100) : 0);
+  const limits = [...new Set([...limitChoices(locale), ...(usage.limit ? [usage.limit] : [])])].sort((a, b) => a - b);
+  return (
+    <List title={t.usageTitle} testId="profile-usage">
+      <div className="px-4 pt-3 pb-2 text-sm">
+        <p className="flex items-baseline justify-between gap-2"><span>{t.today}</span><span className="tabular-nums"><b className="font-semibold">{share}%</b> <span className="text-mutedfg">{money(usage.today, locale)}</span></span></p>
+        <div role="meter" aria-label={usage.limit ? t.ofLimit : t.ofAll} aria-valuemin={0} aria-valuemax={100} aria-valuenow={share} className="mt-2 h-1.5 overflow-clip rounded-full bg-fg/10">
+          <div className={cn("h-full origin-left rounded-full transition-transform duration-500", usage.limit && share >= 80 ? "bg-warn" : "bg-who")} style={{ transform: `scaleX(${share / 100})` }} />
+        </div>
+        <p className="pt-1.5 text-xs text-mutedfg">{usage.limit ? t.ofLimit : t.ofAll} · {t.thisMonth} {money(usage.month, locale)}</p>
+      </div>
+      <Choice icon={<Gauge />} title={t.dailyLimit} value={usage.limit === null ? "none" : String(usage.limit)} onPick={(id) => void updateSoul(soul.id, { daily_limit: id === "none" ? null : Number(id) })} options={[{ id: "none", label: t.noLimit }, ...limits.map((x) => ({ id: String(x), label: money(x, locale) }))]} />
     </List>
   );
 }

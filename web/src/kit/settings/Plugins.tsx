@@ -25,7 +25,18 @@ function useWho() {
   };
 }
 
-function Installed({ plugins, reload, query }: { plugins: PluginInfo[]; reload: () => Promise<void>; query: string }) {
+/** Newer than what is installed, comparing the numbers of the two versions. */
+export function isNewer(offered: string | undefined, installed: string | undefined): boolean {
+  return Boolean(offered && installed) && new Intl.Collator("en", { numeric: true }).compare(offered ?? "", installed ?? "") > 0;
+}
+
+function UpdateButton({ name, version, onUpdate }: { name: string; version: string; onUpdate: () => Promise<void> }) {
+  const t = useT();
+  const { error, busy, run } = useChange<true>();
+  return <Button size="sm" variant="outline" disabled={busy} title={error ?? t.setVersion.replace("{version}", version)} aria-label={`${t.setUpdate} ${name}`} onClick={() => void run(true, onUpdate)}>{busy ? t.setInstalling : t.setUpdate}</Button>;
+}
+
+function Installed({ plugins, catalog, reload, query, onUpdate }: { plugins: PluginInfo[]; catalog: MarketplaceEntry[]; reload: () => Promise<void>; query: string; onUpdate: (id: string) => Promise<void> }) {
   const t = useT();
   const api = useMonoApi();
   const who = useWho();
@@ -39,7 +50,8 @@ function Installed({ plugins, reload, query }: { plugins: PluginInfo[]; reload: 
         const name = getPluginDisplayName(p);
         const state = pluginState(p, locale, t);
         const icon = <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={24} />;
-        const open = <Button size="sm" variant={state.problem ? "outline" : "ghost"} aria-label={`${state.problem ? t.setSetUp : t.setManage} ${name}`} onClick={() => setSettings(true, "plugins", p.id)}>{state.problem ? t.setSetUp : t.setManage}</Button>;
+        const offered = catalog.find((m) => m.id === p.id)?.version;
+        const open = <>{!p.managed && offered && isNewer(offered, p.version) ? <UpdateButton name={name} version={offered} onUpdate={() => onUpdate(p.id)} /> : null}<Button size="sm" variant={state.problem ? "outline" : "ghost"} aria-label={`${state.problem ? t.setSetUp : t.setManage} ${name}`} onClick={() => setSettings(true, "plugins", p.id)}>{state.problem ? t.setSetUp : t.setManage}</Button></>;
         const hint = state.problem ? <span className="text-err">{state.text}</span> : [state.text, p.enabled ? who(p) : ""].filter(Boolean).join(" · ");
         if (p.assistant_scope === "per_assistant") return <SettingRow key={p.id} icon={icon} label={name} hint={who(p)} testId={`plugin-${p.id}-row`}>{open}</SettingRow>;
         return (
@@ -115,7 +127,7 @@ export function Plugins() {
   const [tab, setTab] = useState<Tab>("plugins");
   const [query, setQuery] = useState("");
   const [plugins, setPlugins] = useState<PluginInfo[] | null>(null);
-  const [available, setAvailable] = useState<MarketplaceEntry[]>([]);
+  const [catalog, setCatalog] = useState<MarketplaceEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const at = item?.lastIndexOf("@") ?? -1;
@@ -126,7 +138,7 @@ export function Plugins() {
     try {
       const [list, catalog] = await Promise.all([api.listPlugins(soulId), api.listMarketplace().catch(() => [])]);
       setPlugins(list);
-      setAvailable(catalog.filter((m) => !m.installed && !list.some((p) => p.id === m.id)));
+      setCatalog(catalog);
       setError(null);
     } catch (e) {
       setError(errorText(e, t.errorGeneric));
@@ -140,7 +152,7 @@ export function Plugins() {
 
   const install = async (body: { id?: string; repo?: string }) => { await api.installPlugin(body); await reload(); };
   const needle = query.trim().toLowerCase();
-  const offered = available.filter((m) => `${getPluginDisplayName(m)} ${m.description ?? ""}`.toLowerCase().includes(needle));
+  const offered = catalog.filter((m) => !m.installed && !plugins?.some((p) => p.id === m.id)).filter((m) => `${getPluginDisplayName(m)} ${m.description ?? ""}`.toLowerCase().includes(needle));
   return (
     <Page title={t.plugins} lead={t.setPluginsLead}>
       <div className="space-y-4">
@@ -152,7 +164,7 @@ export function Plugins() {
       </div>
       {tab === "servers" ? <Servers query={needle} /> : tab === "skills" ? <Skills query={needle} /> : error ? <p role="alert" className="text-err">{error}</p> : plugins === null ? <Empty>{t.loading}</Empty> : (
         <>
-          <Installed plugins={plugins} reload={reload} query={needle} />
+          <Installed plugins={plugins} catalog={catalog} reload={reload} query={needle} onUpdate={(id) => install({ id })} />
           {offered.length > 0 ? (
             <Section title={t.setAvailable} testId="available-plugins">
               {offered.map((m) => <AvailableRow key={m.id} entry={m} onInstall={() => install({ id: m.id })} />)}

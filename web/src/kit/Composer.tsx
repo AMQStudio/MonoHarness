@@ -8,6 +8,7 @@ import { PHONE } from "../lib/useMedia";
 import { cn } from "../lib/utils";
 import { chatName } from "../lib/chats";
 import { chatAt, selectIsPlaceStreaming, useStore } from "../store";
+import { AssistantState } from "./AssistantState";
 import { ApprovalCard } from "./ApprovalCard";
 import { ComposerSuggestions, useSuggestions } from "./ComposerSuggestions";
 import { ConnectCard } from "./ConnectModel";
@@ -112,6 +113,7 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
           <WifiOff className="size-4 shrink-0 text-err" aria-hidden="true" /> {t.connectionLost}
         </p>
       ) : null}
+      <AssistantState />
       {needsModel ? <ConnectCard onConnect={() => setConnectModelOpen(true)} /> : null}
       <div className="mx-3 divide-y divide-border rounded-t-xl border-border bg-surface2 [&:not(:empty)]:border [&:not(:empty)]:border-b-0" data-testid="composer-attached">
         <Reveal>{tasks ? <Plan tasks={tasks} attached /> : null}</Reveal>

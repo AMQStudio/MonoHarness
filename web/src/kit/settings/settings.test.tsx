@@ -255,7 +255,43 @@ describe("Plugins", () => {
   });
 });
 
+describe("Plugins of another version, and settings as text", () => {
+  it("offers an update only for a newer version", async () => {
+    const api = mockApi({ listPlugins: [{ ...shared, needs: [], version: "0.9.0" }, { ...own, version: "1.2.0" }], listMarketplace: [{ id: "notes", name: "notes", version: "0.10.0", installed: true }, { id: "phone", name: "phone", version: "1.2.0", installed: true }], installPlugin: undefined });
+    open("plugins");
+    fireEvent.click(await screen.findByRole("button", { name: "Update Notes" }));
+    await waitFor(() => expect(api.installPlugin).toHaveBeenCalledWith({ id: "notes" }));
+    expect(screen.queryByRole("button", { name: "Update Phone" })).toBeNull();
+  });
+
+  it("text that is no JSON object is refused, a good one is saved", async () => {
+    const api = mockApi({ listPlugins: [{ ...shared, needs: [] }], listMarketplace: [], getPluginConfig: { config: { limit: 3 }, config_schema: shared.config_schema }, savePluginConfig: undefined });
+    open("plugins", "notes");
+    fireEvent.click(await screen.findByRole("button", { name: "Edit as text" }));
+    const box = screen.getByRole("textbox", { name: "Edit as text" });
+    expect(JSON.parse((box as HTMLTextAreaElement).value)).toEqual({ limit: 3 });
+    fireEvent.change(box, { target: { value: "[1]" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This is not a valid JSON object.");
+    expect(api.savePluginConfig).not.toHaveBeenCalled();
+    fireEvent.change(box, { target: { value: '{"limit": 5}' } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.savePluginConfig).toHaveBeenCalledWith("notes", { limit: 5 }, undefined));
+  });
+});
+
 describe("Advanced", () => {
+  it("changes what a role may do and sends the whole rule, as the server replaces it", async () => {
+    const api = mockApi({ getPolicy: {}, getRoles: { guest: { base: "guest", allow: ["chat.*"], deny: [], label: "Visitors" } }, saveRole: undefined });
+    open("advanced", "rules");
+    const role = within(await screen.findByTestId("role-guest"));
+    expect(role.getByRole("heading")).toHaveTextContent("Role: Visitors");
+    const deny = role.getByRole("textbox", { name: "May not" });
+    fireEvent.change(deny, { target: { value: "files.*  memory.write," } });
+    fireEvent.blur(deny);
+    await waitFor(() => expect(api.saveRole).toHaveBeenCalledWith("guest", { base: "guest", allow: ["chat.*"], deny: ["files.*", "memory.write"], label: "Visitors" }));
+  });
+
   it("finds every key the server describes, also one this page has never seen", async () => {
     const extra = { key: "future.brand_new", label: "Brand new", description: "", section: "future", subsection: "Future", kind: { type: "text" as const }, tier: "advanced", apply_mode: "live" };
     const settings = [...mockConfigSchema.settings, extra];

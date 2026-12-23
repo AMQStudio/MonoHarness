@@ -3,7 +3,7 @@ import { humanizePluginName } from "../kit/PluginIcon";
 import { deriveMessageFields, foldTurn } from "../lib/turnParts";
 import { dedupeMediaItems, normalizeMediaPresentation } from "../lib/utils";
 import { arr, prefixApiUrl, rec, str, type Raw } from "./http";
-import type {
+import type { Asked, Proposal, Route,
   AliasModel, Approval, ApprovalRequest, AttachmentInfo, MediaDeliveryItem, ParkReason,
   PluginConfigField, PluginInfo, ProviderInfo, Conversation, Job, Soul, TurnEnvelope, TurnPart, TurnQuestionItem, TurnQuestionOption,
   TurnStatus, UiMessage,
@@ -22,6 +22,9 @@ export function normSoul(r: Raw): Soul {
     effort: r.effort ? str(r.effort) : cfgModel.reasoning_effort ? str(cfgModel.reasoning_effort) : undefined,
     bio: r.bio ? str(r.bio) : cfgSoul.bio ? str(cfgSoul.bio) : undefined,
     avatar_url: (r.avatar_url ?? r.avatarUrl) ? str(r.avatar_url ?? r.avatarUrl) : cfgSoul.avatar_url ? str(cfgSoul.avatar_url) : undefined,
+    ...(r.trouble ? { trouble: { code: str(rec(r.trouble).code), provider: str(rec(r.trouble).provider) } } : {}),
+    ...(r.usage ? { usage: r.usage as unknown as NonNullable<Soul["usage"]> } : {}),
+    ...(typeof r.peers === "boolean" ? { peers: r.peers } : {}),
     ...(r.look && !rec(r.look).photo ? { look: { icon: str(rec(r.look).icon), color: str(rec(r.look).color) } } : {}),
     timezone: r.timezone ? str(r.timezone) : cfgSoul.timezone ? str(cfgSoul.timezone) : undefined,
     created_at: r.created_at ? str(r.created_at) : undefined,
@@ -39,17 +42,19 @@ function parseTimestampMs(v: unknown): number | undefined {
   }
   return undefined;
 }
+/** Work handed to an assistant (`GET /api/delegations`) or something it will come back to (`GET /api/promises`). */
 export function normJob(r: Raw): Job {
-  const status = str(r.status ?? r.state);
-  const report = rec(r.report ?? rec(r.result).report);
-  const step = str(r.step ?? report.summary);
+  const state = str(r.state ?? r.status);
+  const summary = str(rec(r.result).summary);
+  const ended = ["completed", "failed", "cancelled"].includes(state);
   return {
-    id: str(r.id),
-    title: str(r.title ?? r.label ?? r.task ?? r.text ?? r.id),
-    state: /fail|error|cancel|reject/.test(status) ? "failed" : /done|complete|finish|success/.test(status) ? "done" : "running",
-    ...(r.soul_id ?? r.to_soul ? { soul_id: str(r.soul_id ?? r.to_soul) } : {}),
+    id: str(r.task_id ?? r.id),
+    title: str(r.title || r.message || r.text || summary.split("\n")[0]).slice(0, 120),
+    state: state === "completed" ? "done" : ended ? "failed" : "running",
+    ...(r.receiver_soul_id ?? r.soul_id ? { soul_id: str(r.receiver_soul_id ?? r.soul_id) } : {}),
     ...(r.place ? { place: str(r.place) } : {}),
-    ...(step ? { step } : {}),
+    ...(ended && summary ? { step: summary.slice(0, 200) } : {}),
+    ...(ended && Number(r.updated_at_ms) ? { ended_ms: Number(r.updated_at_ms) } : {}),
   };
 }
 
@@ -101,9 +106,14 @@ export function normMessage(r: Raw): UiMessage {
   const derived = folded ? deriveMessageFields(folded) : undefined;
   return {
     id: str(r.id ?? crypto.randomUUID?.() ?? "msg"),
-    role: r.role === "assistant" ? "assistant" : "user",
+    role: r.role === "assistant" ? "assistant" : r.role === "system" ? "system" : "user",
     text: str(r.text ?? r.content ?? r.body),
     ...(r.schedule ? { schedule: str(r.schedule) } : {}),
+    ...(r.route === null ? { route: null } : r.route ? { route: r.route as unknown as Route } : {}),
+    ...(r.about ? { about: { task_id: str(rec(r.about).task_id), title: str(rec(r.about).title) } } : {}),
+    ...(r.asked ? { asked: (Array.isArray(r.asked) ? arr<Raw>(r.asked) : [rec(r.asked)]).map((a) => ({ ...(a as unknown as Asked), message_ids: arr<unknown>(a.message_ids).map((id) => str(id)) })) } : {}),
+    ...(r.proposal ? { proposal: r.proposal as unknown as Proposal } : {}),
+    ...(r.kept ? { kept: { id: str(rec(r.kept).id), text: str(rec(r.kept).text) } } : {}),
     ...(r.linked_place ? { linked: { place: str(r.linked_place), title: str(r.linked_title) } } : {}),
     ...(r.soul_id ? { soul_id: str(r.soul_id) } : {}),
     ...(r.turn_id ? { turn_id: str(r.turn_id) } : {}),

@@ -1,4 +1,4 @@
-import type {
+import type { RoleRule,
   Approval, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   AliasModel, LearnedSkill, MarketplaceEntry, PluginInfo,
   ProviderInfo, PersonAbilities, Conversation, Job, Soul, StatusResponse, TurnPart, UiMessage,
@@ -143,6 +143,11 @@ export const mockActivity: Record<string, unknown>[] = [
   { id: "ev-2", type: "approval.decided", summary: "workspace.write approved (R2)", created_at: "2026-12-14T09:06:00Z" },
 ];
 
+export const mockRoles: Record<string, RoleRule> = {
+  member: { base: "member", allow: [], deny: ["memory.write"] },
+  guest: { base: "guest", allow: ["chat.*"], deny: ["files.*"] },
+};
+
 export const mockPolicy: Record<string, unknown> = {
   engine: "cedar",
   policy_count: 3,
@@ -157,8 +162,8 @@ let counter = 100;
 const nextId = (p: string) => `${p}-${++counter}`;
 
 export const mockSouls: Soul[] = [
-  { id: "soul", name: "Mono", instructions: "You are Mono, the default soul.", is_default: true, model: "muse-ember-1.1", effort: "medium", memory_events: 128, memory_facts: 42, memory_embeddings: 128 },
-  { id: "sushi", name: "Sushi", instructions: "Thoughtful food companion.", is_default: false, memory_events: 16, memory_facts: 5, memory_embeddings: 16 },
+  { id: "soul", name: "Mono", instructions: "You are Mono, the default soul.", is_default: true, model: "muse-ember-1.1", effort: "medium", peers: true, usage: { today: 0.52, month: 6.1, limit: 0.6060606060606061 }, memory_events: 128, memory_facts: 42, memory_embeddings: 128 },
+  { id: "sushi", name: "Sushi", instructions: "Thoughtful food companion.", is_default: false, peers: true, usage: { today: 0.07, month: 0.9, limit: null }, trouble: { code: "key_refused", provider: "openrouter" }, memory_events: 16, memory_facts: 5, memory_embeddings: 16 },
 ];
 
 const ago = (minutes: number) => Date.now() - minutes * 60_000;
@@ -171,7 +176,7 @@ export const mockConversations: Conversation[] = [
 
 export const mockJobs: Job[] = [
   { id: "job-1", title: "Compare three suppliers", state: "running", soul_id: "soul", place: "web:soul", step: "Reading the second offer" },
-  { id: "job-2", title: "Shopping list for Saturday", state: "done", soul_id: "sushi", place: "web:ch-home", step: "12 items" },
+  { id: "job-2", title: "Shopping list for Saturday", state: "done", soul_id: "sushi", place: "web:ch-home", step: "12 items", ended_ms: ago(30) },
 ];
 
 export const mockMessages: Record<string, UiMessage[]> = {
@@ -180,7 +185,16 @@ export const mockMessages: Record<string, UiMessage[]> = {
     { id: "m2", role: "assistant", text: "Hello. How can I help today?" },
   ],
   "web:sushi": [{ id: "m3", role: "assistant", text: "Shall we plan dinner?" }],
-  "web:ch-home": [{ id: "m4", role: "user", text: "Soup on Saturday, then." }],
+  "web:ch-home": [
+    { id: "m4", role: "user", text: "How much rice for four people?", route: { to: ["sushi"], in_turn: false, sure: true, why: "director" } },
+    { id: "m5", role: "assistant", soul_id: "sushi", text: "320 g, or a little more if somebody is hungry.", asked: [{ pair_place: "web:pair-soul+sushi", to: "soul", message_ids: ["p1", "p2"], reused: false, cost_usd: 0.0021, state: "done" }], kept: { id: "k1", text: "Four people eat on Saturday" } },
+    { id: "m6", role: "assistant", soul_id: "soul", text: "Shall I tidy up here?", proposal: { proposal_id: "pr1", title: "Change this channel", risk: "normal", rows: [{ name: "Name", from: "Weekend at home", to: "Weekend" }, { name: "They speak", from: "Only when called", to: "When it matters" }], state: "open" } },
+    { id: "m7", role: "user", text: "Soup on Saturday, then.", route: { to: ["soul"], in_turn: false, sure: false, why: "unsure" } },
+  ],
+  "web:pair-soul+sushi": [
+    { id: "p1", role: "assistant", soul_id: "sushi", text: "How many people eat on Saturday?" },
+    { id: "p2", role: "assistant", soul_id: "soul", text: "Four." },
+  ],
 };
 
 export function removeMockChat(place: string): void {

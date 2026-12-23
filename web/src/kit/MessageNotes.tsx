@@ -1,0 +1,210 @@
+import { AtSign, Check, ChevronDown, CircleAlert, KeyRound, Loader2, Plus, Sparkles, Undo2 } from "lucide-react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import type { Asked, Job, Proposal, UiMessage } from "../api/types";
+import { chatName } from "../lib/chats";
+import { tint } from "../lib/look";
+import { money } from "../lib/money";
+import { cn, focusRing } from "../lib/utils";
+import { chatAt, useStore } from "../store";
+import { BotAvatar } from "./BotAvatar";
+import { useMonoApi } from "./MonoClientProvider";
+import { Button } from "./ui/button";
+import { Input } from "./ui/field";
+import { Popover } from "./ui/popover";
+import { MenuItem } from "./ui/row";
+import { Reveal } from "./ui/stay";
+import { useT } from "./useT";
+
+const NOTE = cn(focusRing, "inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-md text-xs text-mutedfg [&>svg]:size-3.5 [&>svg]:shrink-0");
+const TAP = cn(NOTE, "transition-colors hover:text-fg");
+
+/** Runs a change on the server; a refusal is said and changes nothing here. */
+function useTry() {
+  const t = useT();
+  const toast = useStore((s) => s.toast);
+  return async (run: () => Promise<unknown>) => {
+    try { await run(); return true; } catch (e) { toast("err", e instanceof Error && e.message ? e.message : t.errorGeneric); return false; }
+  };
+}
+
+/** Under a message of the person in a channel: whom the harness understood, why, and one tap to change it. */
+export function RouteNote({ message }: { message: UiMessage }) {
+  const t = useT();
+  const api = useMonoApi();
+  const attempt = useTry();
+  const chat = useStore((s) => chatAt(s, s.activePlace));
+  const souls = useStore((s) => s.souls);
+  const patch = useStore((s) => s.patchMessage);
+  const [open, setOpen] = useState(false);
+  const { route } = message;
+  if (route === undefined || !chat || chat.kind !== "channel") return null;
+  if (route === null) return <p className={cn(NOTE, "mono-late")}>{t.routeFinding}</p>;
+  const soulOf = (id: string) => souls.find((x) => x.id === id);
+  const everyone = route.to.length > 1 && route.to.length === chat.members.length;
+  const send = (to: string[]) => {
+    setOpen(false);
+    void attempt(() => api.routeMessage(message.id, { to })).then((ok) => { if (ok) patch(message.id, { route: { to, in_turn: false, sure: true, why: "chosen" } }); });
+  };
+  if (!route.sure) {
+    return (
+      <div role="group" aria-label={t.routeAsk} className="flex flex-wrap items-center justify-end gap-1.5 pt-1 text-xs text-mutedfg">
+        {t.routeAsk}
+        {chat.members.map(soulOf).map((x) => x ? <Button key={x.id} size="xs" variant="outline" aria-pressed={route.to.includes(x.id)} onClick={() => send([x.id])}><BotAvatar soul={x} size={16} />{x.name}</Button> : null)}
+      </div>
+    );
+  }
+  const why = route.note || (t as unknown as Record<string, string>)[`routeWhy_${route.why}`] || "";
+  const names = everyone ? t.aimAll : route.to.map((id) => soulOf(id)?.name ?? id).join(route.in_turn ? t.listThen : t.listAnd);
+  return (
+    <Popover
+      open={open} onOpenChange={setOpen} align="end" className="w-60" aria-label={why}
+      trigger={<button type="button" aria-haspopup="menu" title={why} className={TAP}>{t.routeTo}{route.to.map(soulOf).map((x) => x ? <BotAvatar key={x.id} soul={x} size={16} /> : null)}<span key={names} className="mono-swap truncate">{names}</span><ChevronDown aria-hidden="true" /></button>}
+    >
+      {why ? <p className="px-2 pt-1.5 pb-1 text-xs text-mutedfg">{why}</p> : null}
+      {chat.members.map(soulOf).map((x) => x ? <MenuItem key={x.id} role="menuitemradio" aria-checked={!everyone && route.to.includes(x.id)} icon={<BotAvatar soul={x} size={22} />} trailing={!everyone && route.to.includes(x.id) ? <Check /> : null} onClick={() => send([x.id])}>{x.name}</MenuItem> : null)}
+      {chat.members.length > 1 ? <MenuItem role="menuitemradio" aria-checked={everyone} icon={<AtSign />} trailing={everyone ? <Check /> : null} onClick={() => send(chat.members)}>{t.aimAll}</MenuItem> : null}
+    </Popover>
+  );
+}
+
+/** Under a message to one assistant: the running work it was taken for. */
+export function AboutNote({ message }: { message: UiMessage }) {
+  const t = useT();
+  const api = useMonoApi();
+  const attempt = useTry();
+  const main = useStore((s) => chatAt(s, s.activePlace)?.main);
+  const patch = useStore((s) => s.patchMessage);
+  const [open, setOpen] = useState(false);
+  const [jobs, setJobs] = useState<Job[]>([]);
+  useEffect(() => {
+    if (!open || !main) return;
+    let alive = true;
+    void api.listJobs([main]).then((found) => { if (alive) setJobs(found.filter((j) => j.state === "running")); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [open, main, api]);
+  const { about } = message;
+  if (!about) return null;
+  const move = (job: Job | null) => {
+    setOpen(false);
+    void attempt(() => api.routeMessage(message.id, { task: job?.id ?? null })).then((ok) => { if (ok) patch(message.id, { about: job ? { task_id: job.id, title: job.title } : null }); });
+  };
+  return (
+    <Popover
+      open={open} onOpenChange={setOpen} align="end" className="w-64" aria-label={t.aboutTask}
+      trigger={<button type="button" aria-haspopup="menu" className={TAP}>{t.aboutTask}<span key={about.task_id} className="mono-swap truncate text-fg2">{about.title}</span><ChevronDown aria-hidden="true" /></button>}
+    >
+      {jobs.map((j) => <MenuItem key={j.id} role="menuitemradio" aria-checked={j.id === about.task_id} icon={<Loader2 />} trailing={j.id === about.task_id ? <Check /> : null} onClick={() => move(j)}>{j.title}</MenuItem>)}
+      <MenuItem role="menuitemradio" aria-checked={false} icon={<Plus />} onClick={() => move(null)}>{t.aboutNew}</MenuItem>
+    </Popover>
+  );
+}
+
+/** An assistant asked another one. The line says it; a tap shows what was said, and the way there. */
+export function AskedNote({ asked }: { asked: Asked }) {
+  const t = useT();
+  const api = useMonoApi();
+  const locale = useStore((s) => s.resolvedLocale);
+  const souls = useStore((s) => s.souls);
+  const pair = useStore((s) => chatAt(s, asked.pair_place));
+  const selectSession = useStore((s) => s.selectSession);
+  const [open, setOpen] = useState(false);
+  const [said, setSaid] = useState<UiMessage[] | null>(null);
+  const ids = asked.message_ids.join();
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    void api.listMessages(asked.pair_place).then((list) => { if (alive) setSaid(list.filter((m) => ids.split(",").includes(m.id))); }).catch(() => { if (alive) setSaid([]); });
+    return () => { alive = false; };
+  }, [open, api, asked.pair_place, ids]);
+  const other = souls.find((x) => x.id === asked.to);
+  const name = other?.name ?? asked.to;
+  const line = (asked.state === "stopped" ? t.askedStopped : asked.state === "running" ? t.askedNow : asked.reused ? t.askedReused : t.askedDone).replace("{name}", name).replace("{cost}", money(asked.cost_usd, locale));
+  return (
+    <div data-testid="asked-line">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={TAP}>
+        {other ? <BotAvatar soul={other} size={18} /> : null}
+        <span key={line} className="mono-swap truncate">{line}</span>
+        {asked.state === "running" ? <span aria-hidden="true" className="mono-dots flex scale-75 gap-1"><i /><i /><i /></span> : <ChevronDown aria-hidden="true" className={cn("transition-transform duration-200", open && "rotate-180")} />}
+      </button>
+      <Reveal>{open && said ? (
+        <div className="my-1.5 grid max-w-[520px] gap-2.5 border-l-2 border-border py-1 pl-3.5 text-sm">
+          {said.map((m) => {
+            const by = souls.find((x) => x.id === m.soul_id);
+            return <div key={m.id} style={tint(by)}><b className="block text-xs font-semibold text-whotext">{by?.name}</b><p className="whitespace-pre-wrap text-fg2">{m.text}</p></div>;
+          })}
+          {pair ? <Button size="xs" variant="outline" className="justify-self-start" onClick={() => void selectSession(pair.place)}>{t.openChat.replace("{name}", chatName(pair, souls, t))}</Button> : null}
+        </div>
+      ) : null}</Reveal>
+    </div>
+  );
+}
+
+/** What was remembered because of a message, and the way to take it back. */
+export function KeptNote({ message }: { message: UiMessage }) {
+  const t = useT();
+  const api = useMonoApi();
+  const attempt = useTry();
+  const patch = useStore((s) => s.patchMessage);
+  if (!message.kept) return null;
+  return (
+    <p className={NOTE} data-testid="kept-line">
+      <Sparkles aria-hidden="true" /><span className="truncate">{t.keptLine.replace("{text}", message.kept.text)}</span>
+      <button type="button" className={cn(focusRing, "shrink-0 rounded-sm font-medium text-fg2 underline-offset-2 hover:underline")} onClick={() => void attempt(() => api.forgetKept(message.id)).then((ok) => { if (ok) patch(message.id, { kept: undefined }); })}>{t.takeBack}</button>
+    </p>
+  );
+}
+
+/** Settings asked for in words: what changes, before it changes. Only the person applies it. */
+export function ProposalCard({ messageId, proposal }: { messageId: string; proposal: Proposal }) {
+  const t = useT();
+  const api = useMonoApi();
+  const attempt = useTry();
+  const patch = useStore((s) => s.patchMessage);
+  const reload = useStore((s) => s.loadAssistants);
+  const [secret, setSecret] = useState("");
+  const [busy, setBusy] = useState(false);
+  const { state, risk } = proposal;
+  const open = state === "open";
+  const decide = async (action: "apply" | "cancel" | "undo") => {
+    setBusy(true);
+    const ok = await attempt(() => api.decideProposal(proposal.proposal_id, action, action === "apply" ? secret : undefined));
+    setBusy(false);
+    setSecret("");
+    if (!ok) return;
+    patch(messageId, { proposal: { ...proposal, state: action === "apply" ? "applied" : action === "undo" ? "undone" : "cancelled" } });
+    if (action !== "cancel") void reload();
+  };
+  const heading: Record<Proposal["state"], ReactNode> = { open: proposal.title, applied: <><Check aria-hidden="true" className="size-4 shrink-0 text-ok" />{proposal.title}</>, undone: t.proposalUndone, cancelled: t.proposalCancelled };
+  return (
+    <form data-testid="proposal-card" className="mt-1.5 w-full max-w-[440px] rounded-2xl bg-surface2 px-4 py-3.5 text-sm" onSubmit={(e: FormEvent) => { e.preventDefault(); void decide("apply"); }}>
+      <p key={state} className={cn("mono-swap flex origin-left items-center gap-2 font-semibold", !open && state !== "applied" && "font-normal text-mutedfg")}>{heading[state]}</p>
+      <Reveal>{open || state === "applied" ? (
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 pt-2.5">
+          {proposal.rows.map((r) => (
+            <div key={r.name} className="contents">
+              <dt className="text-mutedfg">{r.name}</dt>
+              <dd className="min-w-0 break-words">{r.from ? <><s className="text-mutedfg">{r.from}</s> → </> : null}<span className="font-medium">{r.to}</span></dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}</Reveal>
+      <Reveal>{open ? (
+        <div className="grid gap-3 pt-3">
+          {proposal.consequence ? <p className={cn("flex gap-2", risk === "risky" ? "text-err" : "text-fg2")}><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />{proposal.consequence}</p> : null}
+          {proposal.secret ? (
+            <label className="grid gap-1.5">
+              <span className="font-medium">{proposal.secret.name}</span>
+              <Input type="password" autoComplete="off" required value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={proposal.secret.hint} />
+              <span className="flex gap-1.5 text-xs text-mutedfg"><KeyRound aria-hidden="true" className="size-3.5 shrink-0" />{t.proposalSecret}</span>
+            </label>
+          ) : null}
+          <div className="flex gap-2">
+            <Button type="submit" size="sm" variant={risk === "risky" ? "destructive" : "default"} disabled={busy}>{t.applyChange}</Button>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void decide("cancel")}>{t.cancel}</Button>
+          </div>
+        </div>
+      ) : null}</Reveal>
+      <Reveal>{state === "applied" ? <div className="pt-3"><Button size="sm" variant="outline" disabled={busy} onClick={() => void decide("undo")}><Undo2 aria-hidden="true" />{t.undoChange}</Button></div> : null}</Reveal>
+    </form>
+  );
+}

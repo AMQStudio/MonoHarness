@@ -48,6 +48,7 @@ export const ChatRow = memo(function ChatRow({ chat, souls, waiting, pinned, ren
   const name = chatName(chat, souls, t);
   const ref = { place: chat.place, title: name };
   const last = chat.last_message;
+  const troubled = chat.kind === "contact" && Boolean(souls.find((x) => x.id === chat.main)?.trouble);
   const speaker = last?.from === "person" ? t.you : chat.kind === "contact" || chat.kind === "other" ? "" : souls.find((x) => x.id === last?.from)?.name;
   const coloured = active && chat.kind === "contact";
 
@@ -78,6 +79,7 @@ export const ChatRow = memo(function ChatRow({ chat, souls, waiting, pinned, ren
             <span className={cn("min-w-0 flex-1 truncate text-sm", coloured ? "text-white/85" : waiting ? "font-medium text-warn" : "text-mutedfg")}>
               {waiting ? <span data-testid="chat-state-waiting">{t.waitingForYou}</span>
                 : working ? <span data-testid="chat-state-working">{t.chatWorking}…</span>
+                : troubled ? <span className={coloured ? "" : "text-err"}>{t.cannotAnswer}</span>
                 : draft ? <><span className="text-err">{t.draft}: </span>{draft}</>
                 : last ? <>{speaker ? `${speaker}: ` : ""}{last.text}</> : chat.kind === "contact" ? souls.find((x) => x.id === chat.main)?.bio ?? t.noMessages : t.noMessages}
             </span>

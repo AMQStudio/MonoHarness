@@ -10,6 +10,7 @@ import { cn, modHintCombo } from "../lib/utils";
 import { chatsOf } from "../lib/requests";
 import { useStore } from "../store";
 import { AssistantForm } from "./AssistantForm";
+import { AwayNote } from "./AwayNote";
 import { BotAvatar } from "./BotAvatar";
 import { BrandLockup } from "./Brand";
 import { ChannelForm } from "./ChannelForm";
@@ -146,6 +147,7 @@ function Chats({ canShare }: { canShare: boolean }) {
         </div>
       ) : (
         <>
+          <AwayNote />
           <NeedsYou chats={chats.filter((c) => waiting.has(c.place))} />
           {SECTIONS.map(([kind, title]) => {
             const here = chats.filter((c) => c.kind === kind);
