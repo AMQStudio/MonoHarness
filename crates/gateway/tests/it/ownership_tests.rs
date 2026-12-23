@@ -53,6 +53,7 @@ fn plugin(id: &str, deps: &[&str], args: &[&str]) -> PluginConfig {
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     }
 }
 
@@ -1404,6 +1405,7 @@ async fn secret_named_by_arguments_gates_start_without_a_status_command() {
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     };
     let sup = supervisor(
         &booted.handle,

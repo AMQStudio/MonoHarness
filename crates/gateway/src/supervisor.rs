@@ -25,7 +25,10 @@ use tokio::task::JoinHandle;
 use crate::clock::Clock;
 use crate::config::{BodyTransportConfig, PluginConfig};
 use crate::lock::{FileLock, LockError, acquire_plugin_lock};
-use crate::plugins::{PluginEnvContext, build_plugin_env, resolve_plugin_boot_order};
+use crate::plugins::{
+    BuiltinExtension, PluginEnvContext, build_plugin_env, merge_builtin_plugins,
+    resolve_plugin_boot_order,
+};
 use crate::runlog::RunLog;
 use crate::runtime::GatewayHandle;
 use crate::waist2::BodyRouter;
@@ -231,6 +234,8 @@ struct SupInner {
     runlog: RunLog,
     policy: RestartPolicy,
     table: Mutex<Table>,
+    builtins: Mutex<Vec<BuiltinExtension>>,
+    warned_shadowed: Mutex<BTreeSet<String>>,
     events: broadcast::Sender<PluginStateEvent>,
     /// Soul this supervisor's instances are bound to (registered body ids
     /// `"{plugin}@{soul}"`); `None` for the default/global supervisor.
@@ -315,10 +320,130 @@ impl PluginSupervisor {
                 runlog,
                 policy,
                 table: Mutex::new(table),
+                builtins: Mutex::new(Vec::new()),
+                warned_shadowed: Mutex::new(BTreeSet::new()),
                 events,
                 soul_id,
             }),
         }
+    }
+
+    /// Registers built-in extensions on this supervisor, ignoring any configured duplicate IDs
+    /// and logging old installed copies once.
+    pub fn set_builtins(&self, builtins: Vec<BuiltinExtension>) {
+        if builtins.is_empty() {
+            return;
+        }
+        let data_dir = self.inner.env_ctx().data_dir;
+        for ext in &builtins {
+            if let Some(dir) = data_dir.as_deref() {
+                let legacy = crate::marketplace::plugin_install_root().join(&ext.id);
+                let data_legacy = dir.join("plugins").join(&ext.id);
+                for candidate in [legacy, data_legacy] {
+                    let has_manifest = candidate.join("mono.plugin.toml").is_file()
+                        || candidate.join("plugin.toml").is_file()
+                        || candidate.join("manifest.toml").is_file();
+                    if has_manifest {
+                        let key = format!("{}:{}", ext.id, candidate.display());
+                        let first = self
+                            .inner
+                            .warned_shadowed
+                            .lock_unpoisoned("supervisor warned shadowed lock")
+                            .insert(key);
+                        if first {
+                            self.inner.runlog.warn(
+                                "plugins",
+                                &format!(
+                                    "ignoring installed copy of built-in extension '{}' at '{}'; built-in version is used",
+                                    ext.id,
+                                    candidate.display()
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let ignored = {
+            let mut t = self.inner.table.lock_unpoisoned("supervisor table lock");
+            let existing: Vec<PluginConfig> = t
+                .order
+                .iter()
+                .filter_map(|id| t.slots.get(id).map(|s| s.config.clone()))
+                .collect();
+            let (merged, dup) = merge_builtin_plugins(&builtins, existing);
+            t.order.clear();
+            for cfg in merged {
+                let id = cfg.id.clone();
+                if let Some(slot) = t.slots.get_mut(&id) {
+                    slot.config = cfg;
+                } else {
+                    t.slots.insert(id.clone(), Slot::new(cfg));
+                }
+                t.order.push(id);
+            }
+            dup
+        };
+        for id in ignored {
+            let key = format!("cfg:{id}");
+            let first = self
+                .inner
+                .warned_shadowed
+                .lock_unpoisoned("supervisor warned shadowed lock")
+                .insert(key);
+            if first {
+                self.inner.runlog.warn(
+                    "plugins",
+                    &format!(
+                        "ignoring configured plugin '{id}' because it is built into MonoHarness"
+                    ),
+                );
+            }
+        }
+        *self
+            .inner
+            .builtins
+            .lock_unpoisoned("supervisor builtins lock") = builtins;
+    }
+
+    /// Returns all built-in extensions registered on this supervisor.
+    #[must_use]
+    pub fn builtins(&self) -> Vec<BuiltinExtension> {
+        self.inner
+            .builtins
+            .lock_unpoisoned("supervisor builtins lock")
+            .clone()
+    }
+
+    /// Looks up a registered built-in extension by plugin ID.
+    #[must_use]
+    pub fn builtin(&self, id: &str) -> Option<BuiltinExtension> {
+        self.inner
+            .builtins
+            .lock_unpoisoned("supervisor builtins lock")
+            .iter()
+            .find(|b| b.id == id)
+            .cloned()
+    }
+
+    /// Returns `true` when `id` is a built-in extension.
+    #[must_use]
+    pub fn is_builtin(&self, id: &str) -> bool {
+        self.inner
+            .builtins
+            .lock_unpoisoned("supervisor builtins lock")
+            .iter()
+            .any(|b| b.id == id)
+    }
+
+    fn contributes_for(
+        &self,
+        config: &PluginConfig,
+    ) -> Result<Option<crate::plugins::PluginContributes>, String> {
+        if let Some(ext) = self.builtin(&config.id) {
+            return ext.contributes();
+        }
+        plugin_contributes_for_config(config)
     }
 
     /// Subscribes to plugin state changes.
@@ -438,7 +563,7 @@ impl PluginSupervisor {
                 continue;
             }
             // A plugin that guards actions starts at once, whatever wakes it otherwise.
-            if let Ok(Some(c)) = plugin_contributes_for_config(&plugin)
+            if let Ok(Some(c)) = self.contributes_for(&plugin)
                 && !c.matches_activation("on_startup")
                 && c.events.hooks.is_empty()
             {
@@ -558,7 +683,7 @@ impl PluginSupervisor {
             .slots
             .get(id)
             .map(|s| s.config.clone());
-        match cfg.and_then(|c| plugin_contributes_for_config(&c).ok().flatten()) {
+        match cfg.and_then(|c| self.contributes_for(&c).ok().flatten()) {
             Some(c) => c.matches_activation(event),
             None => true,
         }
@@ -591,7 +716,7 @@ impl PluginSupervisor {
         };
         let mut activated = false;
         for (id, cfg) in candidates {
-            let Ok(Some(contributes)) = plugin_contributes_for_config(&cfg) else {
+            let Ok(Some(contributes)) = self.contributes_for(&cfg) else {
                 continue;
             };
             if contributes.activation_events.is_empty() {
@@ -622,7 +747,7 @@ impl PluginSupervisor {
                 if !slot.config.enabled {
                     return None;
                 }
-                let c = plugin_contributes_for_config(&slot.config).ok().flatten()?;
+                let c = self.contributes_for(&slot.config).ok().flatten()?;
                 c.events
                     .observe
                     .iter()
@@ -655,6 +780,28 @@ impl PluginSupervisor {
     /// ones restarted when they were running (or enabled), new enabled ones started. Returns
     /// the ids whose configuration changed.
     pub async fn reload(&self, new_configs: Vec<PluginConfig>) -> Vec<String> {
+        let builtins = self.builtins();
+        let (new_configs, ignored) = if builtins.is_empty() {
+            (new_configs, Vec::new())
+        } else {
+            merge_builtin_plugins(&builtins, new_configs)
+        };
+        for id in ignored {
+            let key = format!("cfg:{id}");
+            let first = self
+                .inner
+                .warned_shadowed
+                .lock_unpoisoned("supervisor warned shadowed lock")
+                .insert(key);
+            if first {
+                self.inner.runlog.warn(
+                    "plugins",
+                    &format!(
+                        "ignoring configured plugin '{id}' because it is built into MonoHarness"
+                    ),
+                );
+            }
+        }
         let mut changed = Vec::new();
         let current: Vec<(String, PluginConfig)> = {
             let t = self.inner.table.lock_unpoisoned("supervisor table lock");
@@ -836,13 +983,31 @@ async fn supervise(
     };
     let mut failures: VecDeque<u64> = VecDeque::new();
 
-    let contributes = match plugin_contributes_for_config(&config) {
-        Ok(contributes) => contributes.unwrap_or_default(),
-        Err(err) => {
-            let reason = format!("plugin manifest refused: {err}");
-            inner.set_state(&id, PluginState::Failed, Some(reason), None, None, None);
-            signal_first(&mut first, FirstOutcome::Failed);
-            return;
+    let contributes = if let Some(ext) = inner
+        .builtins
+        .lock_unpoisoned("supervisor builtins lock")
+        .iter()
+        .find(|b| b.id == config.id)
+        .cloned()
+    {
+        match ext.contributes() {
+            Ok(contributes) => contributes.unwrap_or_default(),
+            Err(err) => {
+                let reason = format!("built-in manifest refused: {err}");
+                inner.set_state(&id, PluginState::Failed, Some(reason), None, None, None);
+                signal_first(&mut first, FirstOutcome::Failed);
+                return;
+            }
+        }
+    } else {
+        match plugin_contributes_for_config(&config) {
+            Ok(contributes) => contributes.unwrap_or_default(),
+            Err(err) => {
+                let reason = format!("plugin manifest refused: {err}");
+                inner.set_state(&id, PluginState::Failed, Some(reason), None, None, None);
+                signal_first(&mut first, FirstOutcome::Failed);
+                return;
+            }
         }
     };
     inner

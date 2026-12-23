@@ -6,6 +6,7 @@ members = [
     "crates/store",
     "crates/reason",
     "crates/valve",
+    "crates/workspace",
     "crates/gateway",
     "crates/conformance",
     "crates/cli",

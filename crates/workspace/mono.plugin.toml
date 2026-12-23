@@ -1,0 +1,287 @@
+activation_events = ["on_startup"]
+
+[[contributes.ui.chat_panels]]
+id = "artifacts"
+title = "Artifacts"
+titles.id = "Artefak"
+entry = "artifacts.html"
+icon = "layers"
+
+[[contributes.ui.chat_panels]]
+id = "files"
+title = "Working folder"
+titles.id = "Folder kerja"
+entry = "files.html"
+icon = "folder"
+under = "files"
+
+[[contributes.ui.message_parts]]
+id = "artifact"
+title = "Artifact"
+entry = "artifact-card.html"
+icon = "file-code"
+
+[[contributes.ui.composer_actions]]
+id = "attach_artifact"
+title = "Attach Artifact"
+titles.id = "Lampirkan Artefak"
+entry = "attach-artifact.html"
+icon = "paperclip"
+
+[[contributes.ui.composer_actions]]
+id = "choose_folder"
+title = "Work in a folder"
+titles.id = "Kerja di folder"
+entry = "choose-folder.html"
+icon = "folder"
+
+[contributes.context]
+default_label.en = "its own folder"
+default_label.id = "foldernya sendiri"
+
+[contributes.events]
+observe = ["session.deleted"]
+
+[contributes.changes]
+preflight = "changes.preflight"
+list = "changes.list"
+restore = "changes.restore"
+reapply = "changes.reapply"
+
+[contributes.capabilities."workspace.read"]
+kind = "read"
+spill = true
+label = "Read Files"
+subject = "path"
+activity.en = { running = "Reading {subject}", done = "Read {subject}" }
+activity.id = { running = "Membaca {subject}", done = "Membaca {subject}" }
+
+[contributes.capabilities."workspace.write"]
+kind = "write"
+spill = false
+label = "Write Files"
+subject = "path"
+activity.en = { running = "Writing {subject}", done = "Wrote {subject}" }
+activity.id = { running = "Menulis {subject}", done = "Menulis {subject}" }
+
+[contributes.capabilities."workspace.edit"]
+kind = "write"
+spill = false
+label = "Edit Files"
+subject = "path"
+activity.en = { running = "Editing {subject}", done = "Edited {subject}" }
+activity.id = { running = "Mengedit {subject}", done = "Mengedit {subject}" }
+
+[contributes.capabilities."workspace.grep"]
+kind = "read"
+spill = true
+label = "Search File Contents"
+subject = "pattern"
+activity.en = { running = "Searching files for {subject}", done = "Searched files for {subject}" }
+activity.id = { running = "Mencari {subject} di dalam berkas", done = "Mencari {subject} di dalam berkas" }
+
+[contributes.capabilities."workspace.glob"]
+kind = "read"
+spill = true
+label = "Find Files"
+subject = "pattern"
+activity.en = { running = "Finding files named {subject}", done = "Found files named {subject}" }
+activity.id = { running = "Mencari berkas bernama {subject}", done = "Mencari berkas bernama {subject}" }
+
+[contributes.capabilities."workspace.run"]
+kind = "exec"
+spill = true
+label = "Run Commands"
+subject = "command"
+activity.en = { running = "Running {subject}", done = "Ran {subject}" }
+activity.id = { running = "Menjalankan {subject}", done = "Menjalankan {subject}" }
+
+[contributes.capabilities."workspace.bg_status"]
+kind = "read"
+spill = false
+label = "Background Command Status"
+activity.en = { running = "Checking background work", done = "Checked background work" }
+activity.id = { running = "Memeriksa pekerjaan latar belakang", done = "Memeriksa pekerjaan latar belakang" }
+
+[contributes.capabilities."workspace.bg_kill"]
+kind = "write"
+spill = false
+label = "Stop Background Command"
+activity.en = { running = "Stopping background work", done = "Stopped background work" }
+activity.id = { running = "Menghentikan pekerjaan latar belakang", done = "Menghentikan pekerjaan latar belakang" }
+
+[contributes.capabilities."workspace.env_info"]
+kind = "read"
+spill = false
+label = "Inspect Environment"
+activity.en = { running = "Looking at the workspace", done = "Looked at the workspace" }
+activity.id = { running = "Memeriksa ruang kerja", done = "Memeriksa ruang kerja" }
+
+[contributes.capabilities."workspace.folders"]
+kind = "read"
+label = "Browse Folders"
+subject = "path"
+spill = false
+activity.en = { running = "Looking at folders", done = "Looked at folders" }
+activity.id = { running = "Melihat folder", done = "Melihat folder" }
+
+[contributes.capabilities."workspace.list_dir"]
+kind = "read"
+spill = false
+label = "List Directory"
+subject = "path"
+activity.en = { running = "Looking in {subject}", done = "Looked in {subject}" }
+activity.id = { running = "Melihat isi {subject}", done = "Melihat isi {subject}" }
+
+[contributes.capabilities."workspace.mkdir"]
+kind = "write"
+spill = false
+label = "Create Directory"
+subject = "path"
+activity.en = { running = "Creating the folder {subject}", done = "Created the folder {subject}" }
+activity.id = { running = "Membuat folder {subject}", done = "Membuat folder {subject}" }
+
+[contributes.capabilities."workspace.rename"]
+kind = "write"
+spill = false
+label = "Rename or Move Files"
+subject = "from"
+activity.en = { running = "Moving {subject}", done = "Moved {subject}" }
+activity.id = { running = "Memindahkan {subject}", done = "Memindahkan {subject}" }
+
+[contributes.capabilities."workspace.delete"]
+kind = "write"
+spill = false
+label = "Delete Files or Directories"
+subject = "path"
+activity.en = { running = "Deleting {subject}", done = "Deleted {subject}" }
+activity.id = { running = "Menghapus {subject}", done = "Menghapus {subject}" }
+
+[contributes.capabilities."workspace.read_binary"]
+kind = "read"
+spill = true
+label = "Read Binary File"
+subject = "path"
+activity.en = { running = "Reading {subject}", done = "Read {subject}" }
+activity.id = { running = "Membaca {subject}", done = "Membaca {subject}" }
+
+[contributes.capabilities."workspace.write_binary"]
+kind = "write"
+spill = false
+label = "Write Binary File"
+subject = "path"
+activity.en = { running = "Writing {subject}", done = "Wrote {subject}" }
+activity.id = { running = "Menulis {subject}", done = "Menulis {subject}" }
+
+[contributes.capabilities."workspace.stage_blob"]
+kind = "write"
+spill = false
+label = "Stage Attachment Blob"
+activity.en = { running = "Preparing the attachment", done = "Prepared the attachment" }
+activity.id = { running = "Menyiapkan lampiran", done = "Menyiapkan lampiran" }
+
+[contributes.capabilities."workspace.export_blob"]
+kind = "write"
+spill = false
+label = "Export Attachment Blob"
+subject = "path"
+activity.en = { running = "Attaching {subject}", done = "Attached {subject}" }
+activity.id = { running = "Melampirkan {subject}", done = "Melampirkan {subject}" }
+
+[contributes.capabilities."pdf.index"]
+kind = "write"
+spill = false
+label = "Index PDFs"
+subject = "path"
+activity.en = { running = "Preparing {subject}", done = "Prepared {subject}" }
+activity.id = { running = "Menyiapkan {subject}", done = "Menyiapkan {subject}" }
+
+[contributes.capabilities."pdf.search"]
+kind = "read"
+spill = true
+label = "Search in PDFs"
+subject = "query"
+activity.en = { running = "Searching the PDF for {subject}", done = "Searched the PDF for {subject}" }
+activity.id = { running = "Mencari {subject} di PDF", done = "Mencari {subject} di PDF" }
+
+[contributes.capabilities."pdf.read_page"]
+kind = "read"
+spill = true
+label = "Read PDF Pages"
+activity.en = { running = "Reading PDF pages", done = "Read PDF pages" }
+activity.id = { running = "Membaca halaman PDF", done = "Membaca halaman PDF" }
+
+[contributes.capabilities."pdf.list"]
+kind = "read"
+spill = false
+label = "List PDFs"
+activity.en = { running = "Looking at the PDFs", done = "Looked at the PDFs" }
+activity.id = { running = "Melihat daftar PDF", done = "Melihat daftar PDF" }
+
+[contributes.capabilities."pdf.delete"]
+kind = "write"
+spill = false
+label = "Delete PDFs"
+subject = "doc_id"
+activity.en = { running = "Deleting the PDF {subject}", done = "Deleted the PDF {subject}" }
+activity.id = { running = "Menghapus PDF {subject}", done = "Menghapus PDF {subject}" }
+
+[contributes.capabilities."artifact.list"]
+kind = "read"
+spill = false
+label = "List Artifacts"
+activity.en = { running = "Looking at saved documents", done = "Looked at saved documents" }
+activity.id = { running = "Melihat dokumen tersimpan", done = "Melihat dokumen tersimpan" }
+
+[contributes.capabilities."artifact.get"]
+kind = "read"
+spill = true
+label = "Get Artifact"
+activity.en = { running = "Reading a saved document", done = "Read a saved document" }
+activity.id = { running = "Membaca dokumen tersimpan", done = "Membaca dokumen tersimpan" }
+
+[contributes.capabilities."artifact.write"]
+kind = "write"
+spill = false
+label = "Write Artifact"
+subject = "title"
+activity.en = { running = "Saving {subject}", done = "Saved {subject}" }
+activity.id = { running = "Menyimpan {subject}", done = "Menyimpan {subject}" }
+
+[contributes.capabilities."artifact.version"]
+kind = "write"
+spill = false
+label = "Add Artifact Version"
+subject = "title"
+activity.en = { running = "Updating {subject}", done = "Updated {subject}" }
+activity.id = { running = "Memperbarui {subject}", done = "Memperbarui {subject}" }
+
+[contributes.capabilities."artifact.rename"]
+kind = "write"
+spill = false
+label = "Rename Artifact"
+subject = "title"
+activity.en = { running = "Renaming a document to {subject}", done = "Renamed a document to {subject}" }
+activity.id = { running = "Mengganti nama dokumen menjadi {subject}", done = "Mengganti nama dokumen menjadi {subject}" }
+
+[contributes.capabilities."artifact.pin"]
+kind = "write"
+spill = false
+label = "Pin Artifact"
+activity.en = { running = "Pinning a document", done = "Pinned a document" }
+activity.id = { running = "Menyematkan dokumen", done = "Menyematkan dokumen" }
+
+[contributes.capabilities."artifact.delete"]
+kind = "write"
+spill = false
+label = "Delete Artifact"
+subject = "id"
+activity.en = { running = "Deleting the document {subject}", done = "Deleted the document {subject}" }
+activity.id = { running = "Menghapus dokumen {subject}", done = "Menghapus dokumen {subject}" }
+
+[contributes.capabilities."artifact.preview_info"]
+kind = "read"
+spill = false
+label = "Get Artifact Preview Info"
+activity.en = { running = "Preparing a preview", done = "Prepared a preview" }
+activity.id = { running = "Menyiapkan pratinjau", done = "Menyiapkan pratinjau" }

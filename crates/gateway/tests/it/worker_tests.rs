@@ -511,6 +511,7 @@ async fn worker_permissions_gets_only_plugins_of_its_assistant() {
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     };
     let sup = monoharness_gateway::PluginSupervisor::new(
         handle.clone(),

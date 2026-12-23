@@ -932,6 +932,7 @@ async fn config_inspect_and_status_diagnose_return_schema_readiness_and_zero_sec
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     };
 
     let h = ConciergeHarness::boot(cfg, Some(&secrets_toml), vec![unready_telegram]).await;
@@ -1269,6 +1270,7 @@ async fn end_to_end_valve_line1_taint_quarantine_and_mandatory_approval_settleme
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     };
 
     let h = ConciergeHarness::boot(cfg, None, vec![unready_telegram]).await;
@@ -2347,6 +2349,7 @@ async fn wave4_catalog_soul_schedule_subscription_and_managed_plugin_locks() {
         sandbox: false,
         managed: true,
         runtime_managed_lifecycle: true,
+        builtin: false,
     };
 
     let h = ConciergeHarness::boot(GatewayConfig::default(), None, vec![managed_plug]).await;

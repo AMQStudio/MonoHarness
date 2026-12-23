@@ -1060,6 +1060,7 @@ mod tests {
             sandbox: false,
             managed: false,
             runtime_managed_lifecycle: false,
+            builtin: false,
         }];
 
         // 1. Compact prompt index ONLY: must NOT leak full SOP body!

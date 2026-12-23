@@ -293,6 +293,30 @@ where
     })
 }
 
+/// Returns `true` when `id` matches a built-in extension compiled into this binary.
+pub(crate) fn is_builtin_extension(id: &str) -> bool {
+    let trimmed = id.trim();
+    builtin_extensions().iter().any(|b| b.id == trimmed)
+}
+
+/// Built-in extensions compiled into this binary and started over Waist-2 like any plugin.
+pub(crate) fn builtin_extensions() -> Vec<monoharness_gateway::BuiltinExtension> {
+    let Ok(exe) = std::env::current_exe() else {
+        return Vec::new();
+    };
+    vec![monoharness_gateway::BuiltinExtension {
+        id: "workspace".to_owned(),
+        display_name: "Workspace".to_owned(),
+        kind: monoharness_gateway::PluginKind::Capability,
+        manifest_toml: monoharness_workspace::MANIFEST_TOML,
+        metadata_json: monoharness_workspace::METADATA_JSON,
+        ui_files: monoharness_workspace::BUILTIN_UI_FILES,
+        skills: monoharness_workspace::BUILTIN_SKILLS,
+        command: exe,
+        args: vec!["__builtin-workspace".to_owned()],
+    }]
+}
+
 /// Starts the run log, the plugin supervisor for `plugins` and the gateway owner over a
 /// booted runtime.
 #[allow(clippy::too_many_arguments)]
@@ -320,6 +344,7 @@ pub(crate) fn start_owner(
         RestartPolicy::default(),
         plugins,
     );
+    supervisor.set_builtins(builtin_extensions());
     let owner = Arc::new(GatewayOwner::new(OwnerParams {
         handle: handle.clone(),
         supervisor: supervisor.clone(),

@@ -32,7 +32,7 @@ pub const STAGING_TTL_MS: u64 = 60_000;
 pub const DEFAULT_CUSTODY_TTL_MS: u64 = 365 * 24 * 3600 * 1_000;
 
 /// Maximum accepted owner-staged upload size (WebUI-first chat attachments: 50 MiB).
-pub const MAX_UPLOAD_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
+pub const MAX_UPLOAD_ATTACHMENT_BYTES: usize = monoharness_protocol::MAX_FILE_BYTES as usize;
 
 /// MIME types eligible for multimodal provider pass-through.
 pub const PASSTHROUGH_IMAGE_MIME_TYPES: [&str; 4] =

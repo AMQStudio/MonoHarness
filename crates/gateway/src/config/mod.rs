@@ -102,6 +102,8 @@ pub struct PluginConfig {
     pub managed: bool,
     /// Indicates the plugin process lifecycle is managed externally by the runtime host.
     pub runtime_managed_lifecycle: bool,
+    /// Indicates this extension is built into the MonoHarness binary (not removable/listed).
+    pub builtin: bool,
 }
 
 impl From<BodyPluginConfig> for PluginConfig {
@@ -117,6 +119,7 @@ impl From<BodyPluginConfig> for PluginConfig {
             sandbox: false,
             managed: false,
             runtime_managed_lifecycle: false,
+            builtin: false,
         }
     }
 }
@@ -134,6 +137,7 @@ impl From<&BodyPluginConfig> for PluginConfig {
             sandbox: false,
             managed: false,
             runtime_managed_lifecycle: false,
+            builtin: false,
         }
     }
 }

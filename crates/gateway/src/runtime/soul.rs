@@ -395,6 +395,7 @@ pub fn apply_soul_config_overlay(
                     sandbox: po.get("sandbox").and_then(|v| v.as_bool()).unwrap_or(false),
                     managed: false,
                     runtime_managed_lifecycle: false,
+                    builtin: false,
                 });
             }
             if let Some(perms) = po.get("permissions").and_then(|v| v.as_object()) {
@@ -443,6 +444,7 @@ fn soul_plugin_configs(
     rec: &crate::souls::SoulRecord,
     eff_cfg: &GatewayConfig,
 ) -> Vec<crate::config::PluginConfig> {
+    use crate::sync_util::UnpoisonedRwLockExt;
     let own = rec.config_redacted.get("plugins");
     let configs = if own.is_some_and(serde_json::Value::is_object) {
         eff_cfg.effective_plugins()
@@ -456,14 +458,26 @@ fn soul_plugin_configs(
         &rec.soul_id,
         own,
     );
-    configs
+    let filtered: Vec<crate::config::PluginConfig> = configs
         .into_iter()
         .filter(|c| {
             let general = args.plugin_configs.iter().find(|p| p.id == c.id);
             is_on(&c.id, general.map_or(c.enabled, |p| p.enabled))
         })
         .map(|c| crate::config::PluginConfig { enabled: true, ..c })
-        .collect()
+        .collect();
+    let builtins = args
+        .model_exec
+        .plugin_supervisor_handle()
+        .read_unpoisoned("plugin supervisor lock")
+        .as_ref()
+        .map(crate::supervisor::PluginSupervisor::builtins)
+        .unwrap_or_default();
+    if builtins.is_empty() {
+        filtered
+    } else {
+        crate::plugins::merge_builtin_plugins(&builtins, filtered).0
+    }
 }
 
 /// Answers "is this plugin on for `soul_id`", given the plugin and its general switch.
@@ -624,6 +638,18 @@ pub(super) async fn start_soul_plugins(
             target.to_owned(),
         ),
     );
+    let builtins = {
+        use crate::sync_util::UnpoisonedRwLockExt;
+        args.model_exec
+            .plugin_supervisor_handle()
+            .read_unpoisoned("plugin supervisor lock")
+            .as_ref()
+            .map(crate::supervisor::PluginSupervisor::builtins)
+            .unwrap_or_default()
+    };
+    if !builtins.is_empty() {
+        sup.set_builtins(builtins);
+    }
     args.supervisors
         .lock_unpoisoned("soul supervisors lock")
         .insert(target.to_owned(), Arc::clone(&sup));

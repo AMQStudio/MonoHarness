@@ -57,6 +57,8 @@ pub struct ApprovalPromptRequest {
     pub capability_id: CapabilityId,
     pub target_places: Vec<PlaceId>,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub expires_at_ms: Time,
 }
 
@@ -1621,6 +1623,70 @@ impl BodyRouter {
         let Some((conn, places)) = self.find_live_capability_body(capability_id, soul_id) else {
             return Ok(None);
         };
+        self.dispatch_direct_on_conn(conn, places, capability_id, payload, audience, context)
+            .await
+    }
+
+    /// Invokes a manifest-declared internal capability (not advertised in model tool schemas)
+    /// directly on the live connected body matching `body_id` (preferring soul-bound instance).
+    pub async fn invoke_internal_on_body(
+        &self,
+        body_id: &str,
+        capability_id: &str,
+        payload: Value,
+        audience: monoharness_protocol::Audience,
+        soul_id: Option<&str>,
+    ) -> Result<Option<Receipt>, BodyRpcError> {
+        let target_soul = soul_id.unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+        let found = {
+            let st = self.inner.lock_unpoisoned("router lock");
+            let mut bound: Option<(BodyConnection, Vec<PlaceId>)> = None;
+            let mut unbound: Option<(BodyConnection, Vec<PlaceId>)> = None;
+            for conn in st.bodies.values() {
+                if !conn.is_alive() {
+                    continue;
+                }
+                let bid = conn.body_id().as_str();
+                if bid != body_id && !bid.starts_with(&format!("{body_id}@")) {
+                    continue;
+                }
+                let places = if let Some(first) = conn.places().first() {
+                    vec![first.clone()]
+                } else {
+                    vec![PlaceId::new("gateway:capability")]
+                };
+                match st.body_soul.get(&conn.body_id) {
+                    Some(b) if b.as_str() == target_soul => {
+                        if bound.is_none() {
+                            bound = Some((conn.clone(), places));
+                        }
+                    }
+                    Some(_) => {}
+                    None => {
+                        if unbound.is_none() {
+                            unbound = Some((conn.clone(), places));
+                        }
+                    }
+                }
+            }
+            bound.or(unbound)
+        };
+        let Some((conn, places)) = found else {
+            return Ok(None);
+        };
+        self.dispatch_direct_on_conn(conn, places, capability_id, payload, audience, None)
+            .await
+    }
+
+    async fn dispatch_direct_on_conn(
+        &self,
+        conn: BodyConnection,
+        places: Vec<PlaceId>,
+        capability_id: &str,
+        payload: Value,
+        audience: monoharness_protocol::Audience,
+        context: Option<crate::plugin_context::PluginContext>,
+    ) -> Result<Option<Receipt>, BodyRpcError> {
         let n = self
             .next_capability_invoke_seq
             .fetch_add(1, Ordering::SeqCst);

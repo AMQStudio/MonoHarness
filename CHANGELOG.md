@@ -2,6 +2,25 @@
 
 ## v0.1.0-rc.2 (unreleased)
 
+### Built-in workspace, reversible file changes, and plugin kinds
+
+- `mono-workspace` is now built into `monoharness` as `crates/workspace` and started over Waist-2
+  stdio via a hidden subcommand (`__builtin-workspace`) with concurrent request dispatch. Old
+  installed copies matching a built-in id are ignored (logged once); installing, disabling, or
+  removing a built-in id is refused; `GET /api/plugins` and the catalog omit built-ins while all
+  manifest contributions remain active.
+- File-changing workspace tool steps and shell commands record reversible per-task change sets in a
+  content-addressed history store (default 500 MiB per assistant, oldest evicted first) with
+  `.gitignore`-aware shell diffing, move detection, atomic per-file restore/reapply, conflict
+  detection (`409 { conflicts }`), single-writer folder locking, and symlink/escape rejection.
+  Added `GET /api/tasks/{id}/changes`, `POST /api/tasks/{id}/restore`, and
+  `POST /api/tasks/{id}/reapply` routed generically through `[contributes.changes]`.
+- `GET /api/plugins` now includes `kind: "tool" | "link"`, `assistants_scope`, and per-assistant
+  config with `inherited: bool` per field (plus `account` and `answering_assistant` for links).
+  Connecting the same account to two assistants on a link plugin is refused.
+- Breaking: messages from non-owners refused by the inbound door through a link are now silently
+  ignored with no refusal notice reply sent (the setting stays, default refused).
+
 ### Tool calls in the conversation
 
 - A tool call is recorded in the conversation that made it, not at the place of the plugin that runs it. The model saw

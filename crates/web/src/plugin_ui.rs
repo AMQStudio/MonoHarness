@@ -337,10 +337,14 @@ pub async fn contributions_handler(
     };
     let mut contributions = Vec::new();
     for (plugin_id, plugin_name) in enabled_plugins(&state) {
-        let Some(dir) = resolve_plugin_dir(&state, &plugin_id) else {
-            continue;
+        let c = if let Some(ext) = state.owner.supervisor().builtin(&plugin_id) {
+            ext.ui_contributions()
+        } else if let Some(dir) = resolve_plugin_dir(&state, &plugin_id) {
+            load_plugin_ui_contributions(&dir)
+        } else {
+            None
         };
-        let Some(c) = load_plugin_ui_contributions(&dir) else {
+        let Some(c) = c else {
             continue;
         };
         let mut grouped = json!({
@@ -369,6 +373,26 @@ pub async fn ui_asset_handler(
     if !valid_plugin_id(&plugin_id) {
         return err_json(StatusCode::BAD_REQUEST, "invalid_plugin_id");
     }
+    if path.is_empty() || path.starts_with('/') || path.contains('\\') {
+        return err_json(StatusCode::BAD_REQUEST, "invalid_ui_path");
+    }
+    if let Some(ext) = state.owner.supervisor().builtin(&plugin_id) {
+        let Some(body) = ext.ui_asset(&path) else {
+            return err_json(StatusCode::NOT_FOUND, "ui_asset_not_found");
+        };
+        let bytes = body.as_bytes();
+        let mime = mime_guess::from_path(&path)
+            .first_or_octet_stream()
+            .to_string();
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, mime)
+            .header("x-content-type-options", "nosniff")
+            .header(header::CONTENT_SECURITY_POLICY, PLUGIN_UI_CSP)
+            .header(header::CONTENT_LENGTH, bytes.len().to_string())
+            .body(axum::body::Body::from(Bytes::from_static(bytes)))
+            .unwrap_or_else(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "internal"));
+    }
     if plugin_known(&state, &plugin_id).is_none()
         && resolve_plugin_dir(&state, &plugin_id).is_none()
     {
@@ -377,9 +401,6 @@ pub async fn ui_asset_handler(
     let Some(dir) = resolve_plugin_dir(&state, &plugin_id) else {
         return err_json(StatusCode::NOT_FOUND, "plugin_ui_not_found");
     };
-    if path.is_empty() || path.starts_with('/') || path.contains('\\') {
-        return err_json(StatusCode::BAD_REQUEST, "invalid_ui_path");
-    }
     let ui_root = dir.join("ui");
     let canonical_root = match ui_root.canonicalize() {
         Ok(p) => p,
@@ -584,8 +605,12 @@ pub async fn ui_invoke_handler(
     }
     // The capability must be declared by the plugin's [ui] commands or
     // exposed live for this plugin — arbitrary capabilities refuse.
-    let declared = resolve_plugin_dir(&state, &plugin_id)
-        .and_then(|dir| load_plugin_ui_contributions(&dir))
+    let ui_contribs = if let Some(ext) = state.owner.supervisor().builtin(&plugin_id) {
+        ext.ui_contributions()
+    } else {
+        resolve_plugin_dir(&state, &plugin_id).and_then(|dir| load_plugin_ui_contributions(&dir))
+    };
+    let declared = ui_contribs
         .is_some_and(|c: PluginUiContributions| c.command_ids().contains(&capability));
     let live_owned = live_capability_for_plugin(&state, &plugin_id, capability, soul_id.as_deref());
     if !declared && !live_owned {

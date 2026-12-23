@@ -27,6 +27,7 @@ impl GatewayOwner {
             .catalog
             .entries
             .iter()
+            .filter(|entry| !self.supervisor.is_builtin(&entry.id))
             .map(|entry| {
                 let mut val = entry.to_query_value(locale_opt);
                 let configured = declared.iter().any(|cp| cp.id == entry.id);
@@ -136,6 +137,11 @@ impl GatewayOwner {
                 .map_err(AdminError::server)?;
             (entry.id.clone(), spec, entry.kind.as_str().to_owned())
         };
+        if self.supervisor.is_builtin(&plugin_id) {
+            return Err(AdminError::invalid_params(format!(
+                "'{plugin_id}' is built into MonoHarness and cannot be replaced by an installed plugin"
+            )));
+        }
 
         let ver_owned = version.map(ToOwned::to_owned);
         let pid_clone = plugin_id.clone();

@@ -2,7 +2,6 @@
 
 use super::*;
 
-pub(super) const GUEST_REFUSAL_NOTICE_COOLDOWN_MS: u64 = 60_000;
 
 /// Data of `event` when it is the turn marker `expected`.
 pub(super) fn turn_marker(event: &EventRecord, expected: &str) -> Option<serde_json::Value> {
@@ -41,7 +40,7 @@ pub(super) fn maybe_send_user_visible_fallbacks(
     is_digest_turn: bool,
     new_events: &[EventRecord],
     effects: &[Effect],
-    now: Time,
+    _now: Time,
 ) {
     use monoharness_core::{DoorKind, EventDetail, EventKind};
     use monoharness_protocol::ReceiptOutcome;
@@ -83,24 +82,8 @@ pub(super) fn maybe_send_user_visible_fallbacks(
                 || verdict == "refuse: agent_not_permitted")
                 && !ev.place.as_str().contains(":group:") =>
             {
-                let key = (ev.place.clone(), target_actor.clone());
-                let on_cooldown = ctx.guest_notice_cooldown.get(&key).is_some_and(|last| {
-                    now.saturating_sub_ms(*last) < GUEST_REFUSAL_NOTICE_COOLDOWN_MS
-                });
-                if !on_cooldown && notified_places.insert(ev.place.clone()) {
-                    ctx.guest_notice_cooldown.insert(key, now);
-                    let kind = if verdict == "refuse: unknown_audience" {
-                        crate::notices::GatewayNoticeKind::GuestDisabled
-                    } else {
-                        crate::notices::GatewayNoticeKind::GuestNotPermitted
-                    };
-                    let notice = crate::notices::render_notice(soul_language, kind);
-                    ctx.router.spawn_direct_reply(
-                        ev.place.clone(),
-                        target_actor,
-                        notice.to_owned(),
-                    );
-                }
+                // Non-owner messages through a link are silently ignored with no reply sent.
+                let _ = (&mut ctx.guest_notice_cooldown, soul_language);
             }
             (EventKind::Failure, Some(EventDetail::Failure { detail, .. }))
                 if !dispatched_speak

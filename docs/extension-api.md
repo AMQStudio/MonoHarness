@@ -71,7 +71,7 @@ A manifest without `[contributes]` remains valid and runs with no UI contributio
 | UI surface | Where it appears |
 |---|---|
 | `sidebar_views` | Entry in the sidebar (four, the rest under "More"); opens as a tab of the side panel |
-| `chat_panels` | Tab of the side panel next to the chat |
+| `chat_panels` | Tab of the side panel next to the chat (set `under = "files"` to place the panel inside the File tab instead of as its own tab) |
 | `message_parts` | Card inside an answer |
 | `composer_actions` | Item in the add menu of the composer |
 | `status_bar` | Short text in the chat header |

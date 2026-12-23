@@ -189,6 +189,7 @@ fn dummy_plugin(id: &str, enabled: bool, deps: &[&str], opt_deps: &[&str]) -> Pl
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     }
 }
 
@@ -270,6 +271,7 @@ sleep 2"#;
             sandbox: false,
             managed: false,
             runtime_managed_lifecycle: false,
+            builtin: false,
         },
         PluginConfig {
             id: "echo-plugin".to_owned(),
@@ -285,6 +287,7 @@ sleep 2"#;
             sandbox: false,
             managed: false,
             runtime_managed_lifecycle: false,
+            builtin: false,
         },
     ];
 
@@ -625,6 +628,7 @@ sleep 2"#;
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     }];
 
     let runlog = monoharness_gateway::RunLog::new(
@@ -1003,6 +1007,7 @@ account_id = "tg:user:123"
             capability_id: CapabilityId::new("wallet.pay"),
             target_places: vec![PlaceId::new("tg:chat:1")],
             summary: "Approve wallet.pay?".to_owned(),
+            warning: None,
             expires_at_ms: Time::from_millis(5_300_000),
         };
 
@@ -1265,6 +1270,7 @@ done
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     }
 }
 
@@ -1542,6 +1548,7 @@ async fn plugin_starts_on_demand_ignores_disabled_unmatched_and_crashed() {
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     };
     let (rt, clock, diag) = start_test_gateway().await;
     let handle = rt.handle();
@@ -1664,6 +1671,7 @@ async fn plugin_starts_on_demand_fail_refuses_once() {
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     };
 
     let (rt, clock, diag) = start_test_gateway().await;
