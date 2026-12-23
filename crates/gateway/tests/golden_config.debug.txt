@@ -208,6 +208,7 @@ GatewayConfig {
             sandbox: true,
             managed: true,
             runtime_managed_lifecycle: true,
+            builtin: false,
         },
         PluginConfig {
             id: "workspace",
@@ -222,6 +223,7 @@ GatewayConfig {
             sandbox: false,
             managed: false,
             runtime_managed_lifecycle: false,
+            builtin: false,
         },
     ],
     mcp_servers: [],

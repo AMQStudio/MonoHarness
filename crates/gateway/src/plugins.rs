@@ -51,6 +51,123 @@ pub struct PluginStartupReport {
     pub skipped: Vec<SkippedPlugin>,
 }
 
+/// Extension shipped inside the host binary and started over Waist-2 like any plugin.
+#[derive(Debug, Clone)]
+pub struct BuiltinExtension {
+    pub id: String,
+    pub display_name: String,
+    pub kind: crate::config::PluginKind,
+    pub manifest_toml: &'static str,
+    pub metadata_json: &'static str,
+    pub ui_files: &'static [(&'static str, &'static str)],
+    pub skills: &'static [(&'static str, &'static str)],
+    pub command: PathBuf,
+    pub args: Vec<String>,
+}
+
+impl BuiltinExtension {
+    /// Converts this built-in descriptor into a supervised [`PluginConfig`].
+    #[must_use]
+    pub fn to_plugin_config(&self) -> PluginConfig {
+        PluginConfig {
+            id: self.id.clone(),
+            display_name: Some(self.display_name.clone()),
+            enabled: true,
+            kind: self.kind,
+            transport: crate::config::BodyTransportConfig::Stdio {
+                command: self.command.display().to_string(),
+                args: self.args.clone(),
+            },
+            dependencies: Vec::new(),
+            optional_dependencies: Vec::new(),
+            sandbox: false,
+            managed: true,
+            runtime_managed_lifecycle: true,
+            builtin: true,
+        }
+    }
+
+    /// Parses `[contributes]` from the embedded manifest TOML.
+    pub fn contributes(&self) -> Result<Option<PluginContributes>, String> {
+        let parsed = parse_plugin_contributes(self.manifest_toml)?;
+        Ok((!parsed.is_empty()).then_some(parsed))
+    }
+
+    /// Parses `[contributes.ui]` from the embedded manifest TOML.
+    #[must_use]
+    pub fn ui_contributions(&self) -> Option<PluginUiContributions> {
+        self.contributes()
+            .ok()
+            .flatten()
+            .and_then(|c| (!c.ui.is_empty()).then_some(c.ui))
+    }
+
+    /// Parses visual/config metadata from the embedded `plugin-metadata.json`.
+    #[must_use]
+    pub fn visual_metadata(&self) -> Option<PluginVisualMetadata> {
+        parse_plugin_metadata_json(self.metadata_json)
+            .ok()
+            .map(|(_, visual)| visual)
+    }
+
+    /// Looks up a single embedded UI asset by normalized relative path.
+    #[must_use]
+    pub fn ui_asset(&self, path: &str) -> Option<&'static str> {
+        let rel = path.trim_start_matches('/');
+        if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
+            return None;
+        }
+        self.ui_files
+            .iter()
+            .find(|(name, _)| *name == rel)
+            .map(|(_, body)| *body)
+    }
+}
+
+/// Finds `[contributes.changes]` across enabled built-in and external plugins,
+/// returning `(plugin_id, changes)`.
+#[must_use]
+pub fn find_changes_provider(
+    plugins: &[PluginConfig],
+    builtins: &[BuiltinExtension],
+) -> Option<(String, PluginChangesContributes)> {
+    for plugin in plugins {
+        if !plugin.enabled {
+            continue;
+        }
+        let contrib = if let Some(ext) = builtins.iter().find(|b| b.id == plugin.id) {
+            ext.contributes().ok().flatten()
+        } else {
+            crate::supervisor::plugin_contributes_for_config(plugin)
+                .ok()
+                .flatten()
+        };
+        if let Some(changes) = contrib.and_then(|c| c.changes) {
+            return Some((plugin.id.clone(), changes));
+        }
+    }
+    None
+}
+
+/// Prepends built-in extensions to `configured`, returning ignored duplicate plugin IDs.
+#[must_use]
+pub fn merge_builtin_plugins(
+    builtins: &[BuiltinExtension],
+    configured: Vec<PluginConfig>,
+) -> (Vec<PluginConfig>, Vec<String>) {
+    let builtin_ids: BTreeSet<&str> = builtins.iter().map(|b| b.id.as_str()).collect();
+    let mut merged: Vec<PluginConfig> = builtins.iter().map(BuiltinExtension::to_plugin_config).collect();
+    let mut ignored = Vec::new();
+    for cfg in configured {
+        if builtin_ids.contains(cfg.id.as_str()) {
+            ignored.push(cfg.id);
+        } else {
+            merged.push(cfg);
+        }
+    }
+    (merged, ignored)
+}
+
 /// Builds the environment variable pairs injected into a spawned stdio plugin `<id>`.
 #[must_use]
 pub fn build_plugin_env(plugin_id: &str, ctx: &PluginEnvContext) -> Vec<(String, String)> {
@@ -436,6 +553,9 @@ pub struct PluginUiContribution {
     /// Optional icon name (`[a-zA-Z0-9._-]` plus `:` for namespaced icons).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// Optional placement inside an existing side-panel tab (`"files"` only, for `chat_panels`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under: Option<String>,
 }
 
 /// All VS Code-style UI contribution points declared by one plugin under `[contributes.ui]`.
@@ -460,6 +580,16 @@ pub struct PluginUiContributions {
 }
 
 /// Full `[contributes]` table parsed from a plugin manifest.
+/// Internal capability names declared by an extension that records reversible task changes.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PluginChangesContributes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight: Option<String>,
+    pub list: String,
+    pub restore: String,
+    pub reapply: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PluginContributes {
     #[serde(default)]
@@ -472,6 +602,8 @@ pub struct PluginContributes {
     pub context: PluginContextContributes,
     #[serde(default)]
     pub events: PluginEventsContributes,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<PluginChangesContributes>,
     #[serde(default)]
     pub activation_events: Vec<String>,
 }
@@ -485,6 +617,7 @@ impl PluginContributes {
             && self.channel.is_none()
             && self.events.observe.is_empty()
             && self.events.hooks.is_empty()
+            && self.changes.is_none()
             && self.activation_events.is_empty()
     }
 
@@ -599,6 +732,14 @@ impl PluginUiContributions {
                         }))
                 {
                     return Err(format!("{label} '{}': invalid icon", item.id));
+                }
+                if let Some(under) = &item.under
+                    && (label != "chat_panels" || under != "files")
+                {
+                    return Err(format!(
+                        "{label} '{}': unsupported under '{under}' (only 'files' is supported on chat_panels)",
+                        item.id
+                    ));
                 }
             }
             Ok(())
@@ -813,6 +954,10 @@ pub struct PluginConfigField {
     /// Whether the field holds a secret (API key, bot token) that must be masked in UIs.
     #[serde(default)]
     pub secret: bool,
+    /// Whether this field identifies the connected account for a link plugin
+    /// (enforced unique per assistant when connecting accounts).
+    #[serde(default)]
+    pub account: bool,
     /// Allowed choices when `field_type == "select"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<String>>,
@@ -828,6 +973,7 @@ impl Default for PluginConfigField {
             default: None,
             required: false,
             secret: false,
+            account: false,
             options: None,
         }
     }
@@ -1691,6 +1837,15 @@ icon = "lucide:bot"
         assert!(parse_plugin_ui_contributions(no_entry).is_err());
         let ok = "[[contributes.ui.status_bar]]\nid = \"s\"\n[[contributes.ui.commands]]\nid = \"c\"\n[[contributes.ui.composer_actions]]\nid = \"a\"\n";
         assert!(parse_plugin_ui_contributions(ok).is_ok());
+        let ok_under = "[[contributes.ui.chat_panels]]\nid = \"dir\"\nentry = \"dir.html\"\nunder = \"files\"\n";
+        assert_eq!(
+            parse_plugin_ui_contributions(ok_under).unwrap().chat_panels[0]
+                .under
+                .as_deref(),
+            Some("files")
+        );
+        let bad_under = "[[contributes.ui.chat_panels]]\nid = \"dir\"\nentry = \"dir.html\"\nunder = \"other\"\n";
+        assert!(parse_plugin_ui_contributions(bad_under).is_err());
     }
 
     #[test]

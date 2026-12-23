@@ -1040,6 +1040,7 @@ fn scoped_plugin(id: &str, scope: &str) -> PluginConfig {
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     }
 }
 
@@ -1165,6 +1166,77 @@ async fn a_plugin_works_for_the_assistants_it_is_on_for() {
     assert!(kept.expect("own secrets").contains("only-for-without"));
     let shared = std::fs::read_to_string(dir.path().join("secrets.toml")).unwrap_or_default();
     assert!(!shared.contains("only-for-without"));
+
+    // Stage 3: kind ("tool" vs "link"), inherited settings + override reset, unique link account.
+    let list_json = owner.plugins_list();
+    let plugins_arr = list_json["plugins"].as_array().expect("plugins array");
+    let scoped_row = plugins_arr.iter().find(|p| p["id"] == "scoped").unwrap();
+    assert_eq!(scoped_row["kind"], json!("link"));
+
+    // Common value inherited by `inherits`, overridden by `adds`, reverted via `null`.
+    let common_patch = json!({ "endpoint": "https://common.example" });
+    owner
+        .plugin_config_set("shared", common_patch.as_object().unwrap(), None)
+        .await
+        .expect("set common config");
+    let inh_cfg = owner
+        .plugin_config_get("shared", Some("inherits"))
+        .expect("get inherited config");
+    assert_eq!(inh_cfg["config"]["endpoint"], json!("https://common.example"));
+    assert_eq!(inh_cfg["fields"]["endpoint"]["inherited"], json!(true));
+
+    let own_patch = json!({ "endpoint": "https://adds.example" });
+    owner
+        .plugin_config_set("shared", own_patch.as_object().unwrap(), Some("adds"))
+        .await
+        .expect("set override");
+    let ovr_cfg = owner
+        .plugin_config_get("shared", Some("adds"))
+        .expect("get override config");
+    assert_eq!(ovr_cfg["config"]["endpoint"], json!("https://adds.example"));
+    assert_eq!(ovr_cfg["fields"]["endpoint"]["inherited"], json!(false));
+
+    let reset_patch = json!({ "endpoint": serde_json::Value::Null });
+    owner
+        .plugin_config_set("shared", reset_patch.as_object().unwrap(), Some("adds"))
+        .await
+        .expect("reset override");
+    let reset_cfg = owner
+        .plugin_config_get("shared", Some("adds"))
+        .expect("get reverted config");
+    assert_eq!(reset_cfg["config"]["endpoint"], json!("https://common.example"));
+    assert_eq!(reset_cfg["fields"]["endpoint"]["inherited"], json!(true));
+
+    // Link plugin: connecting the same account (marked `account: true` in config_schema)
+    // to two different assistants is refused.
+    let scoped_meta_dir = dir.path().join("plugins").join("scoped");
+    std::fs::create_dir_all(&scoped_meta_dir).unwrap();
+    std::fs::write(
+        scoped_meta_dir.join("plugin-metadata.json"),
+        serde_json::json!({
+            "schema": 2,
+            "assistant_scope": "per_assistant",
+            "config_schema": [
+                { "key": "handle", "type": "string", "account": true }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let acct_patch = json!({ "handle": "@shared_bot" });
+    owner
+        .plugin_config_set("scoped", acct_patch.as_object().unwrap(), Some("without"))
+        .await
+        .expect("first assistant claims account");
+    let dup_err = owner
+        .plugin_config_set("scoped", acct_patch.as_object().unwrap(), Some("adds"))
+        .await
+        .expect_err("duplicate account across assistants must be refused");
+    assert!(
+        dup_err.message.contains("already connected"),
+        "unexpected duplicate account error: {}",
+        dup_err.message
+    );
 }
 
 /// §13.4: a soul's plugin config spawns its own instance (bound body id,
@@ -1198,6 +1270,7 @@ async fn per_soul_plugin_instance_bound_and_dispatch_isolated() {
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     };
     let (rt, owner) = boot_inner_full(
         dir.path(),
@@ -1328,6 +1401,7 @@ async fn sandbox_plugin_mediated_or_fail_closed() {
         sandbox: true,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     };
     let (rt, owner) = boot_inner_full(
         dir.path(),

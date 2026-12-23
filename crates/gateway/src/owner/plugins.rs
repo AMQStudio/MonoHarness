@@ -10,6 +10,11 @@ impl GatewayOwner {
         plugin_id: &str,
         extra_dirs: &[PathBuf],
     ) -> crate::plugins::PluginVisualMetadata {
+        if let Some(ext) = self.supervisor.builtin(plugin_id)
+            && let Some(visual) = ext.visual_metadata()
+        {
+            return visual;
+        }
         let mut candidate_dirs =
             crate::plugins::default_plugin_candidate_dirs(&self.data_dir, plugin_id);
         for d in extra_dirs {
@@ -112,7 +117,12 @@ impl GatewayOwner {
                 }
             }
             let mut val = serde_json::to_value(&info).unwrap_or(Value::Null);
+            let plugin_kind_label = match cfg_entry.map(|p| p.kind) {
+                Some(crate::config::PluginKind::Capability) => "tool",
+                _ => "link",
+            };
             if let Value::Object(ref mut map) = val {
+                map.insert("kind".to_owned(), Value::String(plugin_kind_label.to_owned()));
                 map.insert("display_name".to_owned(), Value::String(display_name));
                 map.insert("has_icon".to_owned(), Value::Bool(has_icon));
                 map.insert("icon_svg".to_owned(), json!(visual.icon_svg));
@@ -133,15 +143,97 @@ impl GatewayOwner {
         out
     }
 
-    /// `plugins.list`: every plugin with its general switch, and `assistants`, the ones it is on for.
+    /// `plugins.list`: every non-built-in plugin with its general switch, `kind` (`"tool"|"link"`),
+    /// `assistants`, `assistants_scope`, and `per_assistant` settings/link details.
     #[must_use]
     pub fn plugins_list(&self) -> Value {
-        let mut plugins = self.enrich_plugin_list(self.supervisor.list());
-        let souls = self.souls.lock_unpoisoned("souls registry lock").soul_ids();
+        let visible: Vec<PluginInfo> = self
+            .supervisor
+            .list()
+            .into_iter()
+            .filter(|info| !self.supervisor.is_builtin(&info.id))
+            .collect();
+        let mut plugins = self.enrich_plugin_list(visible);
+        let cfg_dir = self
+            .plugin_env_context()
+            .config_dir
+            .unwrap_or_else(|| PathBuf::from("."));
+        let reg = self.souls.lock_unpoisoned("souls registry lock");
+        let souls = reg.soul_ids();
+        let soul_records: Vec<_> = souls
+            .iter()
+            .filter_map(|sid| reg.soul_record(sid))
+            .collect();
+        drop(reg);
+        let declared_cfg = self.effective_plugins();
         for item in &mut plugins {
             let id = item["id"].as_str().unwrap_or_default().to_owned();
+            let kind = item["kind"].as_str().unwrap_or("link").to_owned();
+            let general_on = declared_cfg.iter().any(|p| p.id == id && p.enabled);
+            let scope = self.plugin_assistant_scope(&id, &[]);
             let on: Vec<&String> = souls.iter().filter(|s| self.plugin_on(s, &id)).collect();
+            let scope_val = if kind == "tool"
+                && scope == crate::plugins::AssistantScope::AllAssistants
+                && general_on
+                && on.len() == souls.len()
+            {
+                json!("all")
+            } else {
+                json!(on)
+            };
+            let (_, common_cfg) =
+                crate::plugins::read_plugin_toml_config(&cfg_dir.join("plugins").join(format!("{id}.toml")));
+            let per_assistant: Vec<Value> = soul_records
+                .iter()
+                .map(|rec| {
+                    let is_main = rec.soul_id == crate::souls::DEFAULT_SOUL_ID;
+                    let enabled = self.plugin_on(&rec.soul_id, &id);
+                    let own_map = if is_main {
+                        serde_json::Map::new()
+                    } else {
+                        rec.plugin_config(&id)
+                            .and_then(|v| v.as_object().cloned())
+                            .unwrap_or_default()
+                    };
+                    let mut fields = serde_json::Map::new();
+                    let mut effective_cfg = common_cfg.clone();
+                    for (k, v) in &common_cfg {
+                        fields.insert(k.clone(), json!({ "value": v, "inherited": true }));
+                    }
+                    for (k, v) in &own_map {
+                        effective_cfg.insert(k.clone(), v.clone());
+                        fields.insert(k.clone(), json!({ "value": v, "inherited": false }));
+                    }
+                    let mut entry = json!({
+                        "soul_id": rec.soul_id,
+                        "enabled": enabled,
+                        "config": Value::Object(effective_cfg.clone()),
+                        "fields": Value::Object(fields),
+                    });
+                    if kind == "link" {
+                        let schema = item
+                            .get("config_schema")
+                            .and_then(|v| {
+                                serde_json::from_value::<Vec<crate::plugins::PluginConfigField>>(
+                                    v.clone(),
+                                )
+                                .ok()
+                            })
+                            .unwrap_or_default();
+                        let account = extract_link_account(&effective_cfg, &schema);
+                        entry["account"] = json!(account);
+                        entry["answering_assistant"] = if enabled && account.is_some() {
+                            json!(rec.soul_id)
+                        } else {
+                            Value::Null
+                        };
+                    }
+                    entry
+                })
+                .collect();
             item["assistants"] = json!(on);
+            item["assistants_scope"] = scope_val;
+            item["per_assistant"] = Value::Array(per_assistant);
         }
         json!({ "plugins": plugins })
     }
@@ -180,6 +272,9 @@ impl GatewayOwner {
             Vec::with_capacity(global_list.len().max(sup_list.len()));
         let mut seen = std::collections::BTreeSet::new();
         for g in &global_list {
+            if self.supervisor.is_builtin(&g.id) {
+                continue;
+            }
             seen.insert(g.id.clone());
             let mut info = g.clone();
             let main = Self::is_default_soul(soul_id);
@@ -199,6 +294,9 @@ impl GatewayOwner {
             merged_infos.push(info);
         }
         for s_info in sup_list {
+            if self.supervisor.is_builtin(&s_info.id) {
+                continue;
+            }
             if seen.insert(s_info.id.clone()) {
                 merged_infos.push(s_info);
             }
@@ -234,6 +332,14 @@ impl GatewayOwner {
         enabled: bool,
         soul_id: Option<&str>,
     ) -> Result<(), AdminError> {
+        if self.supervisor.is_builtin(id) {
+            if enabled {
+                return Ok(());
+            }
+            return Err(AdminError::invalid_params(format!(
+                "'{id}' is built into MonoHarness and cannot be disabled"
+            )));
+        }
         self.require_soul_known(soul_id)?;
         let per_assistant =
             self.plugin_assistant_scope(id, &[]) == crate::plugins::AssistantScope::PerAssistant;
@@ -437,14 +543,29 @@ impl GatewayOwner {
         let visual = self.plugin_visual_metadata(id, &[]);
         if !Self::is_default_soul(soul_id) {
             let sid = soul_id.unwrap_or_default();
+            let cfg_dir = env_ctx
+                .config_dir
+                .clone()
+                .unwrap_or_else(|| PathBuf::from("."));
+            let cfg_file = cfg_dir.join("plugins").join(format!("{id}.toml"));
+            let (_, common_cfg) = crate::plugins::read_plugin_toml_config(&cfg_file);
             let reg = self.souls.lock_unpoisoned("souls registry lock");
             let rec = reg
                 .soul_record(sid)
                 .ok_or_else(|| AdminError::invalid_params(format!("soul not found: {sid}")))?;
-            let mut cfg = rec
+            let own_cfg = rec
                 .plugin_config(id)
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
+            let mut cfg = common_cfg.clone();
+            let mut fields = serde_json::Map::new();
+            for (k, v) in &common_cfg {
+                fields.insert(k.clone(), json!({ "value": v, "inherited": true }));
+            }
+            for (k, v) in &own_cfg {
+                cfg.insert(k.clone(), v.clone());
+                fields.insert(k.clone(), json!({ "value": v, "inherited": false }));
+            }
             for field in &visual.config_schema {
                 if field.secret
                     && env_ctx
@@ -453,6 +574,11 @@ impl GatewayOwner {
                         .is_some_and(|s| !s.expose().trim().is_empty())
                 {
                     cfg.insert(field.key.clone(), json!("[REDACTED]"));
+                    let inherited = !own_cfg.contains_key(&field.key);
+                    fields.insert(
+                        field.key.clone(),
+                        json!({ "value": "[REDACTED]", "inherited": inherited }),
+                    );
                 }
             }
             return Ok(json!({
@@ -460,6 +586,7 @@ impl GatewayOwner {
                 "plugin_id": id,
                 "soul_id": sid,
                 "config": Value::Object(cfg),
+                "fields": Value::Object(fields),
                 "config_schema": visual.config_schema,
             }));
         }
@@ -543,6 +670,33 @@ impl GatewayOwner {
         if !Self::is_default_soul(soul_id) {
             if !non_secret_patch.is_empty() {
                 let sid = soul_id.unwrap_or_default();
+                let is_link = self
+                    .effective_plugins()
+                    .iter()
+                    .find(|p| p.id == id)
+                    .is_some_and(|p| p.kind == crate::config::PluginKind::Adapter);
+                if is_link
+                    && let Some(new_account) =
+                        extract_link_account(&non_secret_patch, &visual.config_schema)
+                {
+                    let reg = self.souls.lock_unpoisoned("souls registry lock");
+                    for other_id in reg.soul_ids() {
+                        if other_id == sid {
+                            continue;
+                        }
+                        if let Some(other_cfg) = reg
+                            .soul_record(&other_id)
+                            .and_then(|r| r.plugin_config(id))
+                            .and_then(|v| v.as_object().cloned())
+                            && extract_link_account(&other_cfg, &visual.config_schema).as_deref()
+                                == Some(new_account.as_str())
+                        {
+                            return Err(AdminError::invalid_params(format!(
+                                "account '{new_account}' is already connected to assistant '{other_id}'"
+                            )));
+                        }
+                    }
+                }
                 let (epoch, existing_plugins) = {
                     let reg = self.souls.lock_unpoisoned("souls registry lock");
                     let rec = reg.soul_record(sid).ok_or_else(|| {
@@ -558,11 +712,7 @@ impl GatewayOwner {
                     .cloned()
                     .unwrap_or_default();
                 for (k, v) in &non_secret_patch {
-                    if v.is_null() {
-                        merged_cfg.remove(k);
-                    } else {
-                        merged_cfg.insert(k.clone(), v.clone());
-                    }
+                    merged_cfg.insert(k.clone(), v.clone());
                 }
                 let plugins_patch = match existing_plugins {
                     Some(Value::Array(arr)) => {
@@ -615,6 +765,11 @@ impl GatewayOwner {
 
     /// Stops and removes `[plugins.<id>]` from `monoharness.toml`.
     pub async fn plugin_remove(&self, id: &str) -> Result<ReloadReport, AdminError> {
+        if self.supervisor.is_builtin(id) {
+            return Err(AdminError::invalid_params(format!(
+                "'{id}' is built into MonoHarness and cannot be removed"
+            )));
+        }
         let _ = self.plugins_stop(id).await;
         let patch = json!({ "plugins": { id: Value::Null } });
         self.config_apply(&patch).await
@@ -664,6 +819,28 @@ impl GatewayOwner {
         let outcome = self.supervisor.restart(id).await?;
         refuse_if_needs_setup(&self.supervisor, id, outcome)
     }
+}
+
+/// Extracts the connected-account identifier using fields marked `account: true`
+/// in the plugin's declared `config_schema` (never hardcoded plugin field names).
+fn extract_link_account(
+    cfg: &serde_json::Map<String, Value>,
+    schema: &[crate::plugins::PluginConfigField],
+) -> Option<String> {
+    for field in schema {
+        if !field.account {
+            continue;
+        }
+        if let Some(s) = cfg
+            .get(&field.key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "[REDACTED]")
+        {
+            return Some(s.to_owned());
+        }
+    }
+    None
 }
 
 /// Turns a `needs_setup` start into an error carrying the reason (`needs pairing`).

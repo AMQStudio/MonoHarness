@@ -70,6 +70,12 @@ pub enum Commands {
     Delegations(DelegationsArgs),
     /// Inspect, record, or forget shared user memory facts (`list`, `record`, `forget`).
     UserMemory(UserMemoryArgs),
+    /// Internal stdio entrypoint for the built-in workspace extension.
+    #[command(hide = true, name = "__builtin-workspace")]
+    BuiltinWorkspace {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
 }
 
 #[derive(Debug, Default, Args)]
@@ -671,6 +677,11 @@ pub enum UserMemorySubcommand {
 }
 
 /// Result returned by [`execute_cli`] indicating exit status (0 = success, non-zero = error).
+/// Runs the built-in workspace extension over stdio without holding a global stdout lock.
+pub fn run_builtin_workspace(args: &[String]) {
+    monoharness_workspace::stdio::run_stdio(args);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CliOutcome {
     pub exit_code: u8,
@@ -732,6 +743,10 @@ pub fn execute_cli(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> CliOut
         }
         Some(Commands::UserMemory(args)) => {
             commands::souls::cmd_user_memory(config_opt, json_mode, args, out)
+        }
+        Some(Commands::BuiltinWorkspace { args }) => {
+            monoharness_workspace::stdio::run_stdio(&args);
+            Ok(0)
         }
     };
 

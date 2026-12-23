@@ -250,6 +250,7 @@ mod tests {
             sandbox: false,
             managed: false,
             runtime_managed_lifecycle: false,
+            builtin: false,
         };
         let env_ctx = PluginEnvContext::default();
         let res = check_readiness(&cfg, &env_ctx).await;

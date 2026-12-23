@@ -185,8 +185,8 @@ async fn guest_commands_are_answered_without_the_model_and_halo_is_refused() {
     let texts = reply_texts(&executed);
     assert_eq!(
         texts.len(),
-        3,
-        "one reply per command plus concise refusal notice for blocked guest DM: {texts:?}"
+        2,
+        "one reply per command and no refusal notice for blocked guest DM: {texts:?}"
     );
     let whoami = texts
         .iter()
@@ -205,10 +205,10 @@ async fn guest_commands_are_answered_without_the_model_and_halo_is_refused() {
         "guests must not see admin commands: {help}"
     );
     assert!(
-        texts
+        !texts
             .iter()
             .any(|t| t.contains("not permitted") || t.contains("Guest access")),
-        "blocked guest DM should receive a concise access notice: {texts:?}"
+        "blocked guest DM must be ignored silently with no reply notice: {texts:?}"
     );
     assert!(
         executed
@@ -809,6 +809,7 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
             sandbox: false,
             managed: false,
             runtime_managed_lifecycle: false,
+            builtin: false,
         },
         PluginConfig {
             id: "telegram".to_owned(),
@@ -824,6 +825,7 @@ async fn capabilities_list_returns_core_connected_and_stopped_cached_plugins() {
             sandbox: false,
             managed: false,
             runtime_managed_lifecycle: false,
+            builtin: false,
         },
     ];
 
@@ -1210,10 +1212,10 @@ async fn whoami_reports_no_when_guest_access_is_false_and_skewed_timestamp_is_no
         "whoami must accurately reflect guest_access = false: {whoami}"
     );
     assert!(
-        texts
+        !texts
             .iter()
             .any(|t| t.contains("Guest access is currently disabled")),
-        "refused guest DM must receive a concise notice: {texts:?}"
+        "refused guest DM must be ignored silently with no reply notice: {texts:?}"
     );
 }
 
@@ -1630,6 +1632,7 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     };
     cfg.plugins.push(plugin_cfg.clone());
 

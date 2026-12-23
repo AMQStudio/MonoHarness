@@ -28,6 +28,9 @@ pub const JSONRPC_VERSION: &str = "2.0";
 /// Maximum inline media payload size (`256 KiB`) on `percept/emit` (`D4`).
 pub const MAX_INLINE_ATTACHMENT_BYTES: usize = 256 * 1024;
 
+/// Shared maximum file size for uploads and workspace reads/writes (50 MiB).
+pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+
 /// JSON value subset for reverse-DNS `_meta` extensions without tying `protocol` to `serde_json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

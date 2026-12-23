@@ -13,7 +13,17 @@ pub(super) fn persist_door_approval_events(
             serde_json::from_slice::<monoharness_valve::ApprovalLogRecord>(ev.payload.as_bytes())
                 .ok()
                 .and_then(|rec| match rec {
-                    monoharness_valve::ApprovalLogRecord::Held { pending, .. } => {
+                    monoharness_valve::ApprovalLogRecord::Held { pending, action, .. } => {
+                        let target_path = action.as_ref().and_then(|a| {
+                            serde_json::from_slice::<serde_json::Value>(a.payload.as_bytes())
+                                .ok()
+                                .and_then(|v| {
+                                    v.get("path")
+                                        .or_else(|| v.get("from"))
+                                        .and_then(serde_json::Value::as_str)
+                                        .map(ToOwned::to_owned)
+                                })
+                        });
                         let prompt_place = ctx
                             .model_exec
                             .last_wake_context_stats()
@@ -47,9 +57,10 @@ pub(super) fn persist_door_approval_events(
                             capability_id: pending.capability_id.clone(),
                             target_places: pending.places.clone(),
                             summary,
+                            warning: None,
                             expires_at_ms: pending.expires_at_ms,
                         };
-                        Some((prompt_place, ev.audience.clone(), req))
+                        Some((prompt_place, ev.audience.clone(), req, target_path))
                     }
                     _ => None,
                 });
@@ -75,17 +86,57 @@ pub(super) fn persist_door_approval_events(
             latest_seq,
         );
 
-        if let Some((prompt_place, audience, req)) = held_prompt {
+        if let Some((prompt_place, audience, mut req, target_path)) = held_prompt {
+            let soul_id_str = core.state().soul_actor_id.as_str().to_owned();
             index_insert(
                 &mut ctx.action_owners,
                 req.action_id.clone(),
-                core.state().soul_actor_id.as_str(),
+                &soul_id_str,
                 Some(req.h_act.as_str().to_owned()),
             );
             let router = ctx.router.clone();
             let diagnostics = ctx.diagnostics.clone();
             let clock = Arc::clone(&ctx.clock);
+            let preflight_target: Option<(String, String)> = {
+                use crate::sync_util::UnpoisonedRwLockExt;
+                let sup_handle = ctx.model_exec.plugin_supervisor_handle();
+                let sup_guard = sup_handle.read_unpoisoned("plugin supervisor lock");
+                let builtins = sup_guard
+                    .as_ref()
+                    .map(crate::supervisor::PluginSupervisor::builtins)
+                    .unwrap_or_default();
+                let merged = crate::plugins::merge_builtin_plugins(
+                    &builtins,
+                    ctx.plugin_configs.clone(),
+                )
+                .0;
+                crate::plugins::find_changes_provider(&merged, &builtins).and_then(|(pid, c)| {
+                    let body_id = sup_guard
+                        .as_ref()
+                        .and_then(|s| s.info(&pid))
+                        .and_then(|i| i.body_id)
+                        .unwrap_or(pid);
+                    c.preflight.map(|cap| (body_id, cap))
+                })
+            };
             tokio::spawn(async move {
+                if let (Some((body_id, cap)), Some(path)) = (preflight_target, target_path)
+                    && let Ok(Some(receipt)) = router
+                        .invoke_internal_on_body(
+                            &body_id,
+                            &cap,
+                            serde_json::json!({ "path": path }),
+                            audience.clone(),
+                            Some(&soul_id_str),
+                        )
+                        .await
+                    && let Some(detail) = receipt.detail.as_deref()
+                    && let Ok(val) = serde_json::from_str::<serde_json::Value>(detail)
+                    && val.get("restorable") == Some(&serde_json::Value::Bool(false))
+                    && let Some(reason) = val.get("reason").and_then(serde_json::Value::as_str)
+                {
+                    req.warning = Some(reason.to_owned());
+                }
                 if let Err(err) = router
                     .dispatch_approval_prompt(&prompt_place, audience, &req)
                     .await

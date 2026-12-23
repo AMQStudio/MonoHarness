@@ -101,6 +101,7 @@ pub(super) fn validate_bodies_and_plugins(
             sandbox: plugin.sandbox.unwrap_or(false),
             managed: plugin.managed.unwrap_or(false),
             runtime_managed_lifecycle: plugin.runtime_managed_lifecycle.unwrap_or(false),
+            builtin: false,
         });
     }
 

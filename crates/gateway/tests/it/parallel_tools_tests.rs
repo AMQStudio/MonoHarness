@@ -55,6 +55,7 @@ fn install(root: &Path, declares_concurrent: bool) -> PluginConfig {
         sandbox: false,
         managed: false,
         runtime_managed_lifecycle: false,
+        builtin: false,
     }
 }
 

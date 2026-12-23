@@ -578,6 +578,7 @@ async fn connect_configured_bodies_isolates_failing_plugin_from_valid_sibling() 
                 sandbox: false,
                 managed: false,
                 runtime_managed_lifecycle: false,
+                builtin: false,
             },
             monoharness_gateway::PluginConfig {
                 id: "valid-tg".to_owned(),
@@ -592,6 +593,7 @@ async fn connect_configured_bodies_isolates_failing_plugin_from_valid_sibling() 
                 sandbox: false,
                 managed: false,
                 runtime_managed_lifecycle: false,
+                builtin: false,
             },
         ],
     );

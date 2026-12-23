@@ -67,6 +67,7 @@ impl<'a> HookPlugin<'a> {
             sandbox: false,
             managed: false,
             runtime_managed_lifecycle: false,
+            builtin: false,
         }
     }
 }

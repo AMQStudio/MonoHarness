@@ -670,10 +670,80 @@ impl GatewayOwner {
         read(&self.config.lock_unpoisoned("owner config lock"))
     }
 
-    /// Plugins and bodies as configured now (see [`GatewayConfig::effective_plugins`]).
+    /// Plugins and bodies as configured now, plus registered built-in extensions.
     #[must_use]
     pub fn effective_plugins(&self) -> Vec<crate::config::PluginConfig> {
-        self.with_config(GatewayConfig::effective_plugins)
+        let configured = self.with_config(GatewayConfig::effective_plugins);
+        let builtins = self.supervisor.builtins();
+        if builtins.is_empty() {
+            configured
+        } else {
+            crate::plugins::merge_builtin_plugins(&builtins, configured).0
+        }
+    }
+
+    /// Resolves the `(plugin_id, [contributes.changes])` of the first enabled
+    /// extension (built-in or external) that supports reversible task changes.
+    #[must_use]
+    pub fn changes_provider(&self) -> Option<(String, crate::plugins::PluginChangesContributes)> {
+        let plugins = self.effective_plugins();
+        let builtins = self.supervisor.builtins();
+        crate::plugins::find_changes_provider(&plugins, &builtins)
+    }
+
+    /// Invokes a task-change operation (`list`, `restore`, `reapply`) against the active
+    /// extension declaring `[contributes.changes]`.
+    pub async fn task_changes_call(
+        &self,
+        op: &str,
+        task_id: &str,
+        force: &[String],
+        soul_id: Option<&str>,
+    ) -> Result<Value, (u16, Value)> {
+        let Some((plugin_id, provider)) = self.changes_provider() else {
+            return Err((404, json!({ "error": "changes_provider_unavailable" })));
+        };
+        let cap = match op {
+            "list" => provider.list,
+            "restore" => provider.restore,
+            "reapply" => provider.reapply,
+            _ => return Err((400, json!({ "error": "invalid_changes_op" }))),
+        };
+        let body_id = soul_id
+            .filter(|s| *s != crate::souls::DEFAULT_SOUL_ID)
+            .and_then(|sid| self.handle.soul_supervisor(sid))
+            .and_then(|sup| sup.info(&plugin_id))
+            .and_then(|i| i.body_id)
+            .or_else(|| self.supervisor.info(&plugin_id).and_then(|i| i.body_id))
+            .unwrap_or(plugin_id);
+        let audience =
+            monoharness_protocol::Audience::new(vec![self.owner_actor.clone()]);
+        let payload = if op == "list" {
+            json!({ "task_id": task_id })
+        } else {
+            json!({ "task_id": task_id, "force": force })
+        };
+        let receipt = self
+            .handle
+            .router()
+            .invoke_internal_on_body(&body_id, &cap, payload, audience, soul_id)
+            .await
+            .map_err(|e| (502, json!({ "error": "body_error", "message": e.to_string() })))?
+            .ok_or_else(|| (404, json!({ "error": "changes_provider_not_connected" })))?;
+        let detail_raw = receipt.detail.unwrap_or_else(|| "{}".to_owned());
+        let detail_val: Value =
+            serde_json::from_str(&detail_raw).unwrap_or_else(|_| json!({ "message": detail_raw }));
+        if receipt.outcome == monoharness_protocol::ReceiptOutcome::Done {
+            return Ok(detail_val);
+        }
+        match receipt.reason_code.as_deref() {
+            Some("ERR_CONFLICT") | Some("ERR_STILL_RUNNING") | Some("ERR_FOLDER_BUSY") => {
+                Err((409, detail_val))
+            }
+            Some("ERR_CHANGES_NOT_FOUND") => Err((404, detail_val)),
+            Some("ERR_NOT_RESTORABLE") | Some("ERR_PATH_REJECTED") => Err((400, detail_val)),
+            _ => Err((500, detail_val)),
+        }
     }
 
     /// `[plugins.<id>]` entries only, without `[[bodies]]`.

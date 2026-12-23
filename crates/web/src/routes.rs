@@ -58,13 +58,14 @@ mod sessions;
 mod skills;
 mod souls;
 mod status;
+mod tasks;
 mod turn_driver;
 mod turn_effects;
 mod turn_error;
 pub use self::{
     approvals::*, attachments::*, auth::*, chat::*, config::*, events::*, messages::*, operator::*,
     plugin_contexts::*, plugins::*, promises::*, questions::*, sessions::*, skills::*, souls::*,
-    status::*,
+    status::*, tasks::*,
 };
 use self::{turn_driver::*, turn_effects::*, turn_error::*};
 
@@ -267,6 +268,9 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/turns/active", get(active_turns_handler))
         .route("/turns/metrics", get(turn_metrics_export_handler))
         .route("/turns/{turn_id}/stream", get(turn_stream_handler))
+        .route("/tasks/{id}/changes", get(task_changes_handler))
+        .route("/tasks/{id}/restore", post(task_restore_handler))
+        .route("/tasks/{id}/reapply", post(task_reapply_handler))
         .route(
             "/attachments",
             post(attachment_post_handler).layer(DefaultBodyLimit::max(
