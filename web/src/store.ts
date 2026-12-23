@@ -609,7 +609,7 @@ export const useStore = create<State>((set, get) => ({
   loadedSessionPlace: null,
   auth: null,
   authError: null,
-  setupWizardOpen: false,
+  connectModelOpen: false,
   contributions: null,
   allContributions: null,
   hiddenPluginUi: [],
@@ -682,7 +682,7 @@ export const useStore = create<State>((set, get) => ({
   setMobileSidebarOpen: (open) => set({ mobileSidebarOpen: open }),
   setNeedsSetup: (v) => set({ needsSetup: v }),
 
-  setSetupWizardOpen: (setupWizardOpen) => set({ setupWizardOpen }),
+  setConnectModelOpen: (connectModelOpen) => set({ connectModelOpen }),
   setSettingsQuery: (settingsQuery) => set({ settingsQuery }),
   setActivePluginPanel: (activePluginPanel) => set({ activePluginPanel }),
   setPluginPreview: (pluginPreview) => set({ pluginPreview }),
@@ -767,6 +767,16 @@ export const useStore = create<State>((set, get) => ({
       set({ authError: code });
       return false;
     }
+  },
+  finishSetup: async () => {
+    try { localStorage.removeItem("mono_setup_skipped"); } catch { /* noop */ }
+    set((s) => ({ needsSetup: false, status: s.status && { ...s.status, needs_setup: false } }));
+    await get().init();
+  },
+  skipSetup: async () => {
+    try { localStorage.setItem("mono_setup_skipped", "1"); } catch { /* noop */ }
+    set({ needsSetup: false });
+    await get().init();
   },
   logout: async () => {
     await api.logout().catch(() => undefined);

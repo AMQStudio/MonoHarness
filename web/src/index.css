@@ -32,6 +32,10 @@
   --muted-fg: #6f6d66;
   --border: #d8d5cc;
   --border-strong: #bbb8b0;
+  /* Outline of inputs and switches: 3:1 on every surface. */
+  --control: #85827a;
+  /* Hovered and selected rows. */
+  --hover: #e9e6de;
   --ring: #41413e;
   --accent: #111111;
   --accent-fg: #faf9f6;
@@ -52,6 +56,8 @@
   --muted-fg: #a8a59c;
   --border: #2e2e2b;
   --border-strong: #41413e;
+  --control: #7d7b73;
+  --hover: #292926;
   --ring: #e7e5dd;
   --accent: #faf9f6;
   --accent-fg: #111111;
@@ -76,6 +82,8 @@
   --color-mutedfg: var(--muted-fg);
   --color-border: var(--border);
   --color-borderstrong: var(--border-strong);
+  --color-control: var(--control);
+  --color-hover: var(--hover);
   --color-ring: var(--ring);
   --color-accent: var(--accent);
   --color-accentfg: var(--accent-fg);

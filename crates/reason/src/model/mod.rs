@@ -31,7 +31,8 @@ pub use common::{
     validate_extra_header_name,
 };
 pub use discovery::{
-    DEFAULT_DISCOVERY_TIMEOUT, DiscoveredModel, DiscoveryCache, parse_models_response,
+    DEFAULT_DISCOVERY_TIMEOUT, DiscoveredModel, DiscoveryCache, ModelListError, list_models,
+    parse_models_response,
 };
 pub use genai_adapter::{
     GenAiDialect, GenAiModelConfig, GenAiModelProvider, GenAiTelemetrySnapshot, KeyLookup,

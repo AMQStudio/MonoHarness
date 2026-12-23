@@ -35,6 +35,8 @@ export interface AuthState {
   authenticated: boolean;
   username?: string;
   needs_setup?: boolean;
+  /** `false` when this browser did not come through the link printed in the terminal. */
+  can_register?: boolean;
 }
 
 export interface AuthResult {
@@ -518,6 +520,23 @@ export interface ProviderPreset {
   keyless: boolean;
   /** The preset's provider is already in the registry. */
   added: boolean;
+  /** Page where a person creates a key for this provider. */
+  key_url?: string;
+}
+
+/** Access that already exists on the server's computer (`GET /api/setup/detect`). */
+export interface DetectedAccess {
+  id: string;
+  display_name: string;
+  source: "saved" | "env" | "local";
+}
+
+/** `POST /api/setup/connect`: a provider by id, or an endpoint by address. */
+export interface ConnectModelRequest {
+  provider_id?: string;
+  base_url?: string;
+  api_key?: string;
+  model_id?: string;
 }
 
 /** A user-supplied custom provider (`POST /api/providers` `{custom}`). */

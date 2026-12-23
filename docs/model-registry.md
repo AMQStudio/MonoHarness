@@ -40,10 +40,22 @@ llama.cpp, vLLM) and Palepale. Each preset carries an id, a display name, `diale
 `api_key_env` (absent for keyless providers, written as `keyless = true`), the behavior flags
 and the retry policy a `[providers.<id>]` table needs; there is no provider-specific code.
 Discovery metadata from the old catalog (`discovery`, `key_header`, `extra_headers`,
-`discovery_url`, `model_id_prefix`, `default_model`) stays preset-only and is not written to
-the registry.
+`discovery_url`, `model_id_prefix`) and setup metadata (`recommended_models`, `local`, `key_url`)
+stay preset-only and are not written to the registry.
 
-- `GET /api/providers/presets` lists the presets (`id`, `display_name`, `dialect`, `keyless`, `added`).
+- `GET /api/providers/presets` lists the presets (`id`, `display_name`, `dialect`, `keyless`,
+  `key_url`, `added`).
+- `GET /api/setup/detect` lists access that already exists: `{detected: [{id, display_name, source}]}`
+  with `source` `saved`, `env` or `local`. Local servers are asked for their models only on the
+  loopback address of presets with `local = true`, and only while no model can answer.
+- `POST /api/setup/connect` with `{provider_id | base_url, api_key?, model_id?}` tests an account with
+  one completion of at most 16 output tokens. Models are tried in the order `recommended_models`,
+  then the provider's list, up to four. On success it saves the provider, the key and a model alias,
+  selects that alias and returns `{provider, model_id, alias}`. A completion without visible text
+  counts as success, because a reasoning model may use the limit for reasoning. On failure it returns
+  `422` with `{code, error, models}` and writes nothing. Hosted mode refuses both endpoints.
+  Other accounts that have no key any more are turned off (`enabled = false`), because the registry
+  does not load with an account in use that has no key. Connecting such an account turns it on again.
 - `POST /api/providers` with `{preset_id, api_key?}` writes `[providers.<id>]` from the preset
   into the live `models.toml` (existing content and comments are kept), stores `api_key` in
   `secrets.toml` through the usual key path, re-validates the registry and rebuilds the live

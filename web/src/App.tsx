@@ -11,8 +11,10 @@ const ScopedSettings = lazy(() => import("./kit/ScopedSettings").then((m) => ({ 
 const PluginsDirectoryPage = lazy(() => import("./kit/PluginsDirectoryPage").then((m) => ({ default: m.PluginsDirectoryPage })));
 const ApprovalsDrawer = lazy(() => import("./kit/Drawers").then((m) => ({ default: m.ApprovalsDrawer })));
 const DelegationsDrawer = lazy(() => import("./kit/Drawers").then((m) => ({ default: m.DelegationsDrawer })));
-const SetupWizard = lazy(() => import("./kit/SetupWizard").then((m) => ({ default: m.SetupWizard })));
+const ConnectModel = lazy(() => import("./kit/ConnectModel").then((m) => ({ default: m.ConnectModel })));
 const QuickSearch = lazy(() => import("./kit/QuickSearch").then((m) => ({ default: m.QuickSearch })));
+
+const ConnectDialog = lazy(() => import("./kit/ConnectModel").then((m) => ({ default: m.ConnectDialog })));
 
 /**
  * MonoHarness local app shell. All reusable UI lives in src/kit; this file
@@ -20,7 +22,7 @@ const QuickSearch = lazy(() => import("./kit/QuickSearch").then((m) => ({ defaul
  * global shortcuts, plugin panel host).
  */
 export default function App({
-  hideSetupWizard = false,
+  hideSetup = false,
   hideAuthGate = false,
   visibleSettingsTabs,
   deploymentMode = "local",
@@ -31,12 +33,14 @@ export default function App({
 }: MonoKitComposition = {}) {
   const needsSetup = useStore((s) => s.needsSetup);
   const bootReady = useStore((s) => s.bootReady);
-  const setupWizardOpen = useStore((s) => s.setupWizardOpen);
-  const setSetupWizardOpen = useStore((s) => s.setSetupWizardOpen);
+  const connectModelOpen = useStore((s) => s.connectModelOpen);
+  const setConnectModelOpen = useStore((s) => s.setConnectModelOpen);
   const theme = useStore((s) => s.theme);
   const setQuickSearchOpen = useStore((s) => s.setQuickSearchOpen);
   const auth = useStore((s) => s.auth);
   const setDeploymentMode = useStore((s) => s.setDeploymentMode);
+  const finishSetup = useStore((s) => s.finishSetup);
+  const skipSetup = useStore((s) => s.skipSetup);
 
   useEffect(() => {
     setDeploymentMode(deploymentMode);
@@ -87,15 +91,11 @@ export default function App({
     );
   }
 
-  if (needsSetup === true && !hideSetupWizard) {
+  if (needsSetup === true && !hideSetup) {
     return (
       <MonoClientProvider>
         <Suspense fallback={null}>
-          <SetupWizard
-            onComplete={() => {
-              void useStore.getState().init();
-            }}
-          />
+          <ConnectModel onConnected={() => void finishSetup()} onSkip={() => void skipSetup()} />
         </Suspense>
         <Toasts />
       </MonoClientProvider>
@@ -115,9 +115,9 @@ export default function App({
         <DelegationsDrawer />
         <QuickSearch />
       </Suspense>
-      {setupWizardOpen ? (
+      {connectModelOpen ? (
         <Suspense fallback={null}>
-          <SetupWizard onClose={() => setSetupWizardOpen(false)} />
+          <ConnectDialog onClose={() => setConnectModelOpen(false)} />
         </Suspense>
       ) : null}
       <PluginSurfaces />

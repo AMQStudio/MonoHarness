@@ -233,8 +233,8 @@ pub async fn doctor_handler(State(s): State<AppState>) -> Response {
                 checks.push(doctor_row(
                     "providers",
                     "fail",
-                    "no provider configured with credentials".to_owned(),
-                    "open Settings · Providers and add a key, or pick a keyless local provider",
+                    "no selected model can answer".to_owned(),
+                    "connect an account and select a model in Settings",
                 ));
             }
         }

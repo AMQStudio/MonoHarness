@@ -2,6 +2,34 @@
 
 ## v0.1.0-rc.2 (unreleased)
 
+### Connecting a model (`ui-onboarding`)
+
+- First run is one step after the account: the WebUI shows what already works on this computer (a
+  key in the server environment, an account saved earlier, or a local model server) and connects it
+  with one click, or asks for one key. The account is saved only after a real completion succeeds,
+  and the model that answered is selected, so the first message gets a reply.
+- Added `GET /api/setup/detect` and `POST /api/setup/connect`. A failed connection answers `422`
+  with a typed `code` (`key_missing`, `key_rejected`, `no_credit`, `rate_limited`, `unreachable`,
+  `timeout`, `no_models`), the models of the account and the provider's text without the key;
+  nothing is written. An account that lost its key is turned off when another one is connected, so it
+  no longer blocks the change. Detection never returns key material and asks only loopback addresses.
+- Fixed: adding the first provider to a fresh install failed with HTTP 500 because no model was
+  selected yet. The first enabled model is now selected.
+- Fixed: setup counted as finished, and the health check passed, as soon as any provider had a key.
+  Both now require a selected model that can answer.
+- Fixed: enabling a model failed when another account already had a model with the same name. The
+  second one is now shown as `name (account)`.
+- The account screen asks for the password once, with a button to show it. A browser that did not
+  come through the terminal link is told to open it instead of getting a form that cannot work
+  (`can_register` in `GET /api/auth/state`).
+- After "Skip for now" the chat shows a card to connect a model, and Send stays off until then.
+- **Breaking:** removed `POST /api/setup/complete`. Use `POST /api/setup/connect`.
+- **Breaking:** `@monoharness/kit` exports `ConnectModel` instead of `SetupWizard`; the prop
+  `hideSetupWizard` is `hideSetup`, and the store fields are `connectModelOpen` and
+  `setConnectModelOpen`. The welcome tour is gone.
+- **Breaking:** the preset field `default_model` is replaced by `recommended_models`; presets also
+  carry `local` and `key_url`.
+
 ### CI & Developer Experience (`line-budget-report`)
 
 - Turned `scripts/check-line-budget.py` into a non-blocking production line-count report comparing

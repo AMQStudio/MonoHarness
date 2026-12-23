@@ -2,7 +2,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { MotionConfig } from "motion/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import App from "./App";
-import { MonoClientProvider, SetupWizard } from "./kit";
 import { resolveLocaleSetting } from "./i18n";
 import { bucketForHour } from "./lib/greetings";
 import { useStore } from "./store";
@@ -35,7 +34,7 @@ beforeEach(() => {
     isStreaming: false,
     needsSetup: null,
     auth: { registered: true, authenticated: true, username: "owner" },
-    setupWizardOpen: false,
+    connectModelOpen: false,
     contributions: null,
     activePluginPanel: null,
     settingsQuery: "",
@@ -170,28 +169,21 @@ describe("chat streaming + attachments", () => {
   });
 });
 
-describe("setup wizard", () => {
-  it("shows the animated tour, then prefs, then provider catalog and write-only key field", async () => {
-    render(
-      <MotionConfig reducedMotion="user">
-        <MonoClientProvider>
-          <SetupWizard />
-        </MonoClientProvider>
-      </MotionConfig>,
-    );
-    expect(screen.getByTestId("setup-wizard")).toBeInTheDocument();
-    expect(screen.getByText(/Memory that stays with you/i)).toBeInTheDocument();
-    expect(screen.getByText(/Language & theme/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
-    const providerBtn = await screen.findByRole("button", { name: /Choose AI provider/i });
-    expect(providerBtn).toBeInTheDocument();
-    fireEvent.click(providerBtn);
-    await waitFor(() => {
-      expect(screen.getByRole("option", { name: /OpenRouter/i })).toBeInTheDocument();
-    });
-    const key = screen.getByPlaceholderText("sk-…");
-    expect(key).toHaveAttribute("type", "password");
+describe("setup without a model", () => {
+  it("opens on the connect screen; skipping leads to a chat that offers to connect", async () => {
+    localStorage.setItem("mono_mock_needs_setup", "1");
+    renderApp();
+    expect(await screen.findByTestId("connect-model")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Skip for now" }));
+    const card = await screen.findByTestId("connect-card");
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    fireEvent.click(within(card).getByRole("button", { name: "Connect" }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect a model" });
+    fireEvent.click(await within(dialog).findByRole("button", { name: "OpenAI" }));
+    fireEvent.change(within(dialog).getByLabelText("OpenAI key"), { target: { value: "sk-1" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(screen.queryByTestId("connect-card")).not.toBeInTheDocument());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });
 

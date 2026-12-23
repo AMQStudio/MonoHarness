@@ -33,6 +33,7 @@ use crate::runtime::GatewayHandle;
 use crate::supervisor::{PluginInfo, PluginState, PluginSupervisor, SupervisorError};
 use crate::waist2::CAPABILITY_APPROVAL_PROMPT;
 mod chat;
+mod connect;
 mod delegations;
 mod interactions;
 mod marketplace;
@@ -40,6 +41,8 @@ mod plugins;
 mod skills;
 mod souls;
 mod turns;
+
+pub use connect::{ConnectError, ConnectReason, ConnectRequest};
 
 /// JSON-RPC style error code: method not found.
 pub const ERR_METHOD_NOT_FOUND: i32 = -32601;
@@ -977,7 +980,7 @@ impl GatewayOwner {
         )
     }
 
-    /// `providers.list`: `{current:{provider,model}, providers:[{id,label,dialect,keyless,
+    /// `providers.list`: `{current:{provider,model,ready}, providers:[{id,label,dialect,keyless,
     /// key_set,key_source,logged_in,current}]}` from the registry and key state (secrets.toml
     /// or the provider's `api_key_env`). Never returns key material.
     pub fn providers_list(&self) -> Result<Value, AdminError> {
@@ -989,12 +992,32 @@ impl GatewayOwner {
             .and_then(|r| r.model(&model))
             .and_then(|m| m.routes.first())
             .map(|r| r.provider.clone());
-        let providers: Vec<Value> = registry.iter().flat_map(Registry::providers).map(|p| {
-            let from_secrets = secrets.provider_keys.get(&p.id).is_some_and(|k| !k.is_empty());
+        let key_state = |p: &monoharness_reason::model::registry::ProviderDef| {
+            let from_secrets = secrets
+                .provider_keys
+                .get(&p.id)
+                .is_some_and(|k| !k.is_empty());
             let from_env = p
                 .api_key_env
                 .as_deref()
                 .is_some_and(|n| std::env::var(n).is_ok_and(|v| !v.trim().is_empty()));
+            (from_secrets, from_env)
+        };
+        // A model can answer when it is selected, not retired, and one of its routes leads to
+        // an enabled provider that needs no key or has one.
+        let ready = registry.as_ref().is_some_and(|r| {
+            r.model(&model).is_some_and(|m| {
+                !m.retired()
+                    && m.routes.iter().any(|route| {
+                        r.provider(&route.provider).is_some_and(|p| {
+                            let (from_secrets, from_env) = key_state(p);
+                            p.enabled && (p.api_key_env.is_none() || from_secrets || from_env)
+                        })
+                    })
+            })
+        });
+        let providers: Vec<Value> = registry.iter().flat_map(Registry::providers).map(|p| {
+            let (from_secrets, from_env) = key_state(p);
             let key_set = from_secrets || from_env;
             let keyless = p.api_key_env.is_none();
             json!({
@@ -1009,7 +1032,9 @@ impl GatewayOwner {
                 "enabled": p.enabled,
             })
         }).collect();
-        Ok(json!({ "current": { "provider": current, "model": model }, "providers": providers }))
+        Ok(
+            json!({ "current": { "provider": current, "model": model, "ready": ready }, "providers": providers }),
+        )
     }
 
     /// `models.list`: the registry's aliases for pickers, retired ones included and flagged
@@ -1160,6 +1185,7 @@ impl GatewayOwner {
                     "display_name": p.display_name,
                     "dialect": p.dialect,
                     "keyless": p.keyless(),
+                    "key_url": p.key_url,
                     "added": added.contains(&p.id),
                 }))
                 .collect::<Vec<_>>()
@@ -1557,38 +1583,14 @@ impl GatewayOwner {
                 }));
             }
             (None, true) => {
-                let alias = crate::provider_presets::derive_model_alias(provider_id, model_id);
-                let disc = self.discovery_cache.get_cached(provider_id, model_id);
-                let meta = match disc {
+                let meta = match self.discovery_cache.get_cached(provider_id, model_id) {
                     Some(m) => Some(m),
                     None => self
                         .discovered_for_provider(provider)
                         .await
                         .remove(model_id),
                 };
-                let supports_reasoning = meta.as_ref().and_then(|d| d.supports_reasoning);
-                let efforts = if supports_reasoning == Some(false) {
-                    None
-                } else {
-                    monoharness_reason::normalize_efforts(
-                        model_id,
-                        meta.as_ref().and_then(|d| d.efforts.as_deref()),
-                    )
-                };
-                let max_output = meta
-                    .as_ref()
-                    .and_then(monoharness_reason::DiscoveredModel::effective_max_output_tokens);
-                crate::provider_presets::add_model_alias_to_document(
-                    &mut doc,
-                    &alias,
-                    model_id,
-                    provider_id,
-                    model_id,
-                    efforts.as_deref(),
-                    supports_reasoning,
-                    max_output,
-                )
-                .map_err(AdminError::invalid_params)?;
+                let alias = add_discovered_alias(&mut doc, provider_id, model_id, meta.as_ref())?;
                 (alias, true)
             }
         };
@@ -1618,6 +1620,10 @@ impl GatewayOwner {
             )?;
         }
         self.rebuild_routes().await?;
+        if enabled && self.model_settings().model.is_empty() {
+            self.config_apply(&json!({ "model": { "alias": alias } }))
+                .await?;
+        }
         Ok(json!({
             "ok": true,
             "provider": provider_id,
@@ -2323,6 +2329,46 @@ impl GatewayOwner {
         );
         Ok(report)
     }
+}
+
+/// Adds an alias for `model_id` to `doc` with what the provider's listing says about it, and
+/// returns the alias.
+fn add_discovered_alias(
+    doc: &mut toml_edit::DocumentMut,
+    provider_id: &str,
+    model_id: &str,
+    meta: Option<&monoharness_reason::DiscoveredModel>,
+) -> Result<String, AdminError> {
+    let alias = crate::provider_presets::derive_model_alias(provider_id, model_id);
+    let supports_reasoning = meta.and_then(|d| d.supports_reasoning);
+    let efforts = if supports_reasoning == Some(false) {
+        None
+    } else {
+        monoharness_reason::normalize_efforts(model_id, meta.and_then(|d| d.efforts.as_deref()))
+    };
+    // Names are unique in the registry, but two accounts may offer the same model.
+    let taken = Registry::parse(&doc.to_string()).is_ok_and(|registry| {
+        registry
+            .aliases()
+            .any(|m| m.alias == model_id || m.display_name == model_id)
+    });
+    let display_name = if taken {
+        format!("{model_id} ({provider_id})")
+    } else {
+        model_id.to_owned()
+    };
+    crate::provider_presets::add_model_alias_to_document(
+        doc,
+        &alias,
+        &display_name,
+        provider_id,
+        model_id,
+        efforts.as_deref(),
+        supports_reasoning,
+        meta.and_then(monoharness_reason::DiscoveredModel::effective_max_output_tokens),
+    )
+    .map_err(AdminError::invalid_params)?;
+    Ok(alias)
 }
 
 /// Extracts user-visible text from a chat event payload: speak-act payloads

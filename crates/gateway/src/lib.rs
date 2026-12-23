@@ -118,8 +118,9 @@ pub use notices::{
     render_notice,
 };
 pub use owner::{
-    AdminError, ERR_CAPABILITY_UNAVAILABLE, GatewayOwner, OwnerMode, OwnerParams, ReloadReport,
-    apply_config_patch_to_file, write_provider_key,
+    AdminError, ConnectError, ConnectReason, ConnectRequest, ERR_CAPABILITY_UNAVAILABLE,
+    GatewayOwner, OwnerMode, OwnerParams, ReloadReport, apply_config_patch_to_file,
+    write_provider_key,
 };
 pub use plugins::{
     AssistantScope, CapabilityKind, CapabilityUiMeta, ENV_BODY_STATE_DIR, ENV_PLUGIN_CONFIG,

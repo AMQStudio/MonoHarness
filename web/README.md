@@ -34,10 +34,10 @@ npm run build      # dist/index.html + fonts/ + brand/
 - `src/kit/` — reusable UI kit boundary (`MonoClientProvider` injecting the
   `MonoApiClient` interface, `MultiBotSidebar`, `ChatCanvas`,
   `ArtifactSplitPane`, `ScopedSettings`, `ApprovalsDrawer`,
-  `DelegationsDrawer`, `SetupWizard`, brand tokens, motion presets, ui
+  `DelegationsDrawer`, `ConnectModel`, brand tokens, motion presets, ui
   primitives, i18n helpers). Barrel: `src/kit/index.ts` (package export `./kit`).
   Composition props: `visibleSettingsTabs`, `sidebarHeaderActionsSlot`,
-  `sidebarFooterSlot`, `settingsHeaderSlot`, `hideSetupWizard`.
+  `sidebarFooterSlot`, `settingsHeaderSlot`, `hideSetup`.
 - `src/App.tsx` / `src/main.tsx` — MonoHarness local app shell only
   (provider wiring, layout, setup gate, Ctrl+K).
 - `src/api/` — typed HTTP/SSE client (`client.ts`, same-origin + `X-Mono-CSRF`

@@ -12,7 +12,6 @@ import { PluginWebviewHost } from "./PluginWebviewHost";
 import { ModelSelect, ProviderLogo, formatModelName, formatProviderName } from "./ProviderBrand";
 import { QuickSearch } from "./QuickSearch";
 import { ScopedSettings } from "./ScopedSettings";
-import { SetupWizard } from "./SetupWizard";
 import { defaultApiClient } from "./client";
 import { RuntimeHub } from "./settings/RuntimeHub";
 import { RbacMatrix } from "./settings/RbacMatrix";
@@ -56,7 +55,7 @@ beforeEach(() => {
 });
 
 describe("AuthGate register → login flow", () => {
-  it("first visit: creates the owner account (password >= 8 + confirm), then lands authenticated", async () => {
+  it("first visit: creates the owner account (password >= 8), then lands authenticated", async () => {
     localStorage.setItem("mono_mock_auth", JSON.stringify({ registered: false, authenticated: false }));
     useStore.setState({ auth: { registered: false, authenticated: false } });
     const onAuthenticated = vi.fn();
@@ -65,11 +64,9 @@ describe("AuthGate register → login flow", () => {
     expect(screen.getByRole("heading", { name: /Create owner account/i })).toBeInTheDocument();
     fireEvent.change(screen.getByTestId("auth-username"), { target: { value: "muqsith" } });
     fireEvent.change(screen.getByTestId("auth-password"), { target: { value: "short" } });
-    fireEvent.change(screen.getByTestId("auth-confirm"), { target: { value: "short" } });
     fireEvent.click(screen.getByTestId("auth-submit"));
     expect(await screen.findByRole("alert")).toHaveTextContent(/at least 8/i);
     fireEvent.change(screen.getByTestId("auth-password"), { target: { value: "correct horse battery" } });
-    fireEvent.change(screen.getByTestId("auth-confirm"), { target: { value: "correct horse battery" } });
     fireEvent.click(screen.getByTestId("auth-submit"));
     await waitFor(() => expect(onAuthenticated).toHaveBeenCalled());
     expect(useStore.getState().auth?.registered).toBe(true);
@@ -107,7 +104,6 @@ describe("AuthGate register → login flow", () => {
       renderWithStore(<AuthGate />);
       fireEvent.change(screen.getByTestId("auth-username"), { target: { value: "owner" } });
       fireEvent.change(screen.getByTestId("auth-password"), { target: { value: "password123" } });
-      fireEvent.change(screen.getByTestId("auth-confirm"), { target: { value: "password123" } });
       fireEvent.click(screen.getByTestId("auth-submit"));
       const enAlert = await screen.findByRole("alert");
       expect(enAlert).toHaveTextContent(/link printed in the terminal/i);
@@ -486,7 +482,7 @@ describe("Ctrl+K palette", () => {
   });
 });
 
-describe("PluginIcon, humanization, and SetupWizard carousel", () => {
+describe("PluginIcon and humanization", () => {
   it("humanizes kebab-case ids and falls back gracefully on image error", () => {
     expect(humanizePluginName("home-guard-prototype")).toBe("Home Guard Prototype");
     expect(humanizePluginName("Alpha Sensor Pro")).toBe("Alpha Sensor Pro");
@@ -560,19 +556,6 @@ describe("PluginIcon, humanization, and SetupWizard carousel", () => {
       spy.mockRestore();
       mktSpy.mockRestore();
     }
-  });
-
-  it("SetupWizard carousel updates visible slide and pagination pill dot in sync", async () => {
-    renderWithStore(<SetupWizard />);
-    const tabs = await screen.findAllByRole("tab");
-    expect(tabs).toHaveLength(4);
-    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
-    fireEvent.click(screen.getByRole("button", { name: /Next/i }));
-    expect(tabs[1]).toHaveAttribute("aria-selected", "true");
-    expect(await screen.findByText(/Multiple assistants, one workspace/i)).toBeInTheDocument();
-    fireEvent.click(tabs[3]);
-    expect(tabs[3]).toHaveAttribute("aria-selected", "true");
-    expect(await screen.findByText(/Plugins & artifacts/i)).toBeInTheDocument();
   });
 });
 

@@ -1,6 +1,6 @@
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowUp, Check, ChevronRight, Cpu, FileText, Gauge, HelpCircle, Mic, Paperclip, Plus, Puzzle, RotateCcw, Settings, ShieldAlert, Square, Terminal } from "lucide-react";
+import { ArrowUp, Check, ChevronRight, Cpu, FileText, Gauge, Plug, Mic, Paperclip, Plus, Puzzle, RotateCcw, Settings, ShieldAlert, Square, Terminal } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cn, modShiftHintCombo } from "../lib/utils";
 import { useStore } from "../store";
@@ -67,14 +67,14 @@ export function ComposerInputArea({
   openPopover,
   setOpenPopover,
   pluginsNeedAttention,
-  attachmentsBlocked,
+  sendBlocked,
 }: {
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   isStreaming: boolean;
   openPopover: ComposerPopoverKind;
   setOpenPopover: React.Dispatch<React.SetStateAction<ComposerPopoverKind>>;
   pluginsNeedAttention: boolean;
-  attachmentsBlocked: boolean;
+  sendBlocked: boolean;
 }) {
   const plusOpen = openPopover === "add";
   const t = useT();
@@ -92,7 +92,7 @@ export function ComposerInputArea({
   const startDraftSession = useStore((s) => s.startDraftSession);
   const setSettings = useStore((s) => s.setSettings);
   const setDrawer = useStore((s) => s.setDrawer);
-  const setSetupWizardOpen = useStore((s) => s.setSetupWizardOpen);
+  const setConnectModelOpen = useStore((s) => s.setConnectModelOpen);
   const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
   const toast = useStore((s) => s.toast);
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
@@ -184,13 +184,13 @@ export function ComposerInputArea({
           icon: <RotateCcw className="size-4" aria-hidden="true" />,
           onSelect: (replace) => { replace(""); setSettings(true, activeSoulId ?? "global", "soul"); },
         },
-        {
-          id: "cmd-help",
-          label: "/help",
-          description: t.gettingStarted,
-          icon: <HelpCircle className="size-4" aria-hidden="true" />,
-          onSelect: (replace) => { replace(""); setSetupWizardOpen(true); },
-        },
+        ...(isManagedMode ? [] : [{
+          id: "cmd-connect",
+          label: "/connect",
+          description: t.connectTitle,
+          icon: <Plug className="size-4" aria-hidden="true" />,
+          onSelect: (replace: (text: string) => void) => { replace(""); setConnectModelOpen(true); },
+        }]),
       ];
       const pluginCmds: AutocompleteItem[] = (contributions?.commands ?? []).map((c) => {
         const slug = (c.entry || c.id).replace(/^\/+/, "");
@@ -247,7 +247,7 @@ export function ComposerInputArea({
   }, [
     open, trigger, t, isManagedMode, composerModel, composerEffort, activeSoulId, contributions,
     souls, plugins, fileInputRef, setSettings, setComposerEffort, toast,
-    startDraftSession, setDrawer, setSetupWizardOpen, setActivePluginPanel,
+    startDraftSession, setDrawer, setConnectModelOpen, setActivePluginPanel,
   ]);
 
   const visibleItems = items;
@@ -367,7 +367,7 @@ export function ComposerInputArea({
             return;
           }
           if (!open || visibleItems.length === 0) {
-            if (e.key === "Enter" && !e.shiftKey && attachmentsBlocked) {
+            if (e.key === "Enter" && !e.shiftKey && sendBlocked) {
               e.preventDefault();
             }
             return;
@@ -542,7 +542,7 @@ export function ComposerInputArea({
           </ComposerPrimitive.Cancel>
         ) : (
           <ComposerPrimitive.Send asChild>
-            <Button type="submit" size="icon" disabled={attachmentsBlocked} aria-label={t.send} title={t.send} className="rounded-full transition-transform active:scale-90">
+            <Button type="submit" size="icon" disabled={sendBlocked} aria-label={t.send} title={t.send} className="rounded-full transition-transform active:scale-90">
               <ArrowUp className="size-4" />
             </Button>
           </ComposerPrimitive.Send>

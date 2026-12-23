@@ -22,7 +22,7 @@ export {
 export { ScopedSettings } from "./ScopedSettings";
 export { PluginsDirectoryPage } from "./PluginsDirectoryPage";
 export { ApprovalsDrawer, DelegationsDrawer } from "./Drawers";
-export { SetupWizard } from "./SetupWizard";
+export { ConnectModel } from "./ConnectModel";
 export { QuickSearch } from "./QuickSearch";
 export { AuthGate } from "./AuthGate";
 export { MessageToolbar, SourcePills, ContinuumLoader, sourceDomains, relativeTimeLabel, useElapsedSeconds } from "./ThinkingTimeline";
@@ -82,7 +82,7 @@ export interface MonoKitComposition {
   /** Optional SaaS share handler; enables the Share Modal when provided. */
   onShare?: (req: import("./ChatCanvas").ShareRequest) => Promise<import("./ChatCanvas").ShareResult>;
   /** Hide the first-run setup wizard (consumer owns onboarding). */
-  hideSetupWizard?: boolean;
+  hideSetup?: boolean;
   /** Hide the built-in local owner auth gate (consumer owns auth). */
   hideAuthGate?: boolean;
 }

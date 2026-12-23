@@ -34,9 +34,9 @@
       "types": "./kit/Drawers.tsx",
       "default": "./kit/Drawers.tsx"
     },
-    "./kit/SetupWizard": {
-      "types": "./kit/SetupWizard.tsx",
-      "default": "./kit/SetupWizard.tsx"
+    "./kit/ConnectModel": {
+      "types": "./kit/ConnectModel.tsx",
+      "default": "./kit/ConnectModel.tsx"
     },
     "./kit/QuickSearch": {
       "types": "./kit/QuickSearch.tsx",

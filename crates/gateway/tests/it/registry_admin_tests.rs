@@ -25,9 +25,9 @@ use tempfile::TempDir;
 
 use crate::fixtures;
 
-type Seen = Arc<Mutex<Vec<(String, Vec<(String, String)>, String)>>>;
+pub type Seen = Arc<Mutex<Vec<(String, Vec<(String, String)>, String)>>>;
 
-const CHAT_REPLY: &str = r#"{"model":"m","choices":[{"message":{"content":"{\"acts\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":50,"total_tokens":150}}"#;
+pub const CHAT_REPLY: &str = r#"{"model":"m","choices":[{"message":{"content":"{\"acts\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":50,"total_tokens":150}}"#;
 
 fn test_dir() -> TempDir {
     tempfile::Builder::new()
@@ -38,6 +38,14 @@ fn test_dir() -> TempDir {
 
 /// Fake provider server answering any number of requests with `chat` (`status`, body).
 fn serve(chat: (u16, &'static str)) -> (String, Seen) {
+    serve_with(move |_, _| chat)
+}
+
+/// Fake provider server whose answer depends on the request line and body.
+pub fn serve_with(
+    answer: impl Fn(&str, &str) -> (u16, &'static str) + Send + Sync + 'static,
+) -> (String, Seen) {
+    let answer = Arc::new(answer);
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
     let seen: Seen = Arc::default();
@@ -46,6 +54,7 @@ fn serve(chat: (u16, &'static str)) -> (String, Seen) {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
             let seen = Arc::clone(&seen_bg);
+            let answer = Arc::clone(&answer);
             thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().expect("clone"));
                 let mut line = String::new();
@@ -72,7 +81,7 @@ fn serve(chat: (u16, &'static str)) -> (String, Seen) {
                 let mut body = vec![0u8; len];
                 reader.read_exact(&mut body).expect("body");
                 let line = line.trim().to_owned();
-                let (status, reply) = chat;
+                let (status, reply) = answer(&line, &String::from_utf8_lossy(&body));
                 seen.lock().expect("lock").push((
                     line,
                     headers,
@@ -169,11 +178,11 @@ async fn wait_until<F: FnMut() -> bool>(what: &str, mut cond: F) {
     panic!("timed out waiting for {what}");
 }
 
-struct Env {
-    rt: GatewayRuntime,
-    owner: Arc<GatewayOwner>,
-    log: RunLog,
-    dir: TempDir,
+pub struct Env {
+    pub rt: GatewayRuntime,
+    pub owner: Arc<GatewayOwner>,
+    pub log: RunLog,
+    pub dir: TempDir,
 }
 
 async fn boot(base: &str, text: &str) -> Env {
@@ -185,6 +194,14 @@ async fn boot_with(base: &str, second: Option<&str>, text: &str) -> Env {
 }
 
 async fn boot_registry(registry: &str, text: &str) -> Env {
+    boot_registry_with(registry, text, None).await
+}
+
+async fn boot_registry_with(
+    registry: &str,
+    text: &str,
+    provider: Option<Arc<dyn monoharness_reason::ModelProvider>>,
+) -> Env {
     let dir = test_dir();
     std::fs::write(dir.path().join("models.toml"), registry).unwrap();
     let config_path = dir.path().join("monoharness.toml");
@@ -195,7 +212,7 @@ async fn boot_registry(registry: &str, text: &str) -> Env {
         cfg.clone(),
         &secrets,
         NoopDoors,
-        runtime_options(&secrets, Arc::new(SystemClock::new()), None),
+        runtime_options(&secrets, Arc::new(SystemClock::new()), provider),
     )
     .await;
     let handle = rt.handle();
@@ -238,7 +255,7 @@ async fn boot_registry(registry: &str, text: &str) -> Env {
 }
 
 /// Upstream `model` of every chat request a fake server saw.
-fn models_seen(seen: &Seen) -> Vec<String> {
+pub fn models_seen(seen: &Seen) -> Vec<String> {
     seen.lock()
         .unwrap()
         .iter()
@@ -1375,5 +1392,46 @@ model = "deepseek-reasoner"
     assert_eq!(re_enabled["enabled"], json!(true));
     assert_eq!(re_enabled["created"], json!(false));
 
+    env.rt.shutdown().await;
+}
+
+/// A fresh install: an empty registry, no selected alias and no provider.
+pub async fn boot_fresh() -> Env {
+    boot_registry_with(
+        "schema = 1\n",
+        "version = 1\n[registry]\npath = \"models.toml\"\n",
+        Some(Arc::new(monoharness_reason::ScriptedModelProvider::new())),
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn first_provider_and_first_model_succeed_without_a_selected_alias() {
+    let (base, _seen) = serve((200, CHAT_REPLY));
+    let env = boot_fresh().await;
+
+    env.owner
+        .provider_add_custom(
+            &serde_json::from_value(json!({
+                "id": "mine", "dialect": "openai_chat", "base_url": format!("{base}/v1")
+            }))
+            .expect("custom provider"),
+        )
+        .await
+        .expect("adding the first provider succeeds");
+    let ready = |env: &Env| env.owner.providers_list().expect("list")["current"]["ready"].clone();
+    assert_eq!(ready(&env), json!(false), "a provider alone cannot answer");
+
+    let enabled = env
+        .owner
+        .provider_set_model_enabled("mine", "m", true)
+        .await
+        .expect("enabling the first model succeeds");
+    assert_eq!(
+        json!(env.owner.model_settings().model),
+        enabled["alias"],
+        "the first enabled model is selected"
+    );
+    assert_eq!(ready(&env), json!(true));
     env.rt.shutdown().await;
 }

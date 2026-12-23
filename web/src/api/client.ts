@@ -9,7 +9,7 @@ import {
 import type {
   ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   Delegation, GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContributions, PluginInfo,
-  AliasModel, CustomProviderSpec, ProviderInfo, ProviderModelInfo, ProviderPreset, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
+  AliasModel, ConnectModelRequest, CustomProviderSpec, DetectedAccess, ProviderInfo, ProviderModelInfo, ProviderPreset, RbacState, ResetMode, ScheduleJob, Session, SetupStatus, SkillsState,
   ParkReason, Soul, StatusResponse, TurnActivity, TurnStatus, TurnQuestionItem, UiMessage,
 } from "./types";
 import { expandDottedPatch, flattenContributions } from "./types";
@@ -46,12 +46,13 @@ async function request<T>(path: string, init: RequestInit = {}, _retriedCsrf = f
     if (!res.ok) {
       let msg = `Request failed (${res.status})`;
       let code: string | undefined;
+      let data: Raw | undefined;
       try {
-        const data = (await res.json()) as Raw;
+        data = (await res.json()) as Raw;
         msg = str(data.error ?? data.message, msg);
         if (typeof data.code === "string" && data.code) code = data.code;
       } catch { /* keep status message */ }
-      throw new ApiRequestError(msg, res.status, code);
+      throw new ApiRequestError(msg, res.status, code, data);
     }
     return (await res.json()) as T;
   }
@@ -69,8 +70,9 @@ async function request<T>(path: string, init: RequestInit = {}, _retriedCsrf = f
     let msg = `Request failed (${res.status})`;
     let code: string | undefined;
     const parsed = parseJsonSafe();
+    let data: Raw | undefined;
     if (parsed && typeof parsed === "object") {
-      const data = parsed as Raw;
+      data = parsed as Raw;
       msg = str(data.error ?? data.message, msg);
       if (typeof data.code === "string" && data.code) code = data.code;
     } else if (trimmed && !trimmed.startsWith("<")) {
@@ -87,7 +89,7 @@ async function request<T>(path: string, init: RequestInit = {}, _retriedCsrf = f
       await api.getStatus().catch(() => undefined);
       return request<T>(path, init, true);
     }
-    throw new ApiRequestError(msg, res.status, code);
+    throw new ApiRequestError(msg, res.status, code, data);
   }
   if (!trimmed) return {} as T;
   if (!contentType.includes("json") && trimmed.startsWith("<")) {
@@ -144,6 +146,7 @@ export const api = {
       authenticated: Boolean(r.authenticated),
       username: r.username ? str(r.username) : undefined,
       needs_setup: r.needs_setup == null ? undefined : Boolean(r.needs_setup),
+      can_register: r.can_register == null ? undefined : Boolean(r.can_register),
     };
   },
   async register(username: string, password: string): Promise<AuthResult> {
@@ -166,9 +169,15 @@ export const api = {
     return request<SetupStatus>("/api/setup/status");
   },
 
-  async completeSetup(body: { locale?: string; theme?: string; provider_id?: string; api_key?: string }): Promise<void> {
+  async detectAccess(): Promise<DetectedAccess[]> {
+    if (isMockApi()) return [];
+    const r = rec(await request<Raw>("/api/setup/detect"));
+    return arr<DetectedAccess>(r.detected);
+  },
+  /** Tests an account and saves it only when a completion works. Rejects with a typed `code`. */
+  async connectModel(body: ConnectModelRequest): Promise<void> {
     if (isMockApi()) { try { localStorage.removeItem("mono_mock_needs_setup"); } catch { /* noop */ } return; }
-    await request("/api/setup/complete", post(body));
+    await request("/api/setup/connect", post(body));
   },
 
   async listSouls(): Promise<Soul[]> {
@@ -614,6 +623,7 @@ export const api = {
       dialect: p.dialect ? str(p.dialect) : undefined,
       keyless: Boolean(p.keyless),
       added: Boolean(p.added),
+      key_url: p.key_url ? str(p.key_url) : undefined,
     }));
   },
   async addProviderFromPreset(presetId: string, apiKey?: string): Promise<void> {

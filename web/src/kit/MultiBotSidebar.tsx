@@ -1,6 +1,6 @@
 import {
   Camera, Check, ChevronDown, FolderOpen, GitBranch, History, Loader2, LogOut, Moon, MoreHorizontal,
-  Pencil, Pin, Plus, Puzzle, Search, Settings as SettingsIcon, Settings2, Share2, ShieldAlert, Sparkles, Sun, Trash2, X,
+  Pencil, Pin, Plug, Plus, Puzzle, Search, Settings as SettingsIcon, Settings2, Share2, ShieldAlert, Sun, Trash2, X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
@@ -351,7 +351,7 @@ export function Sidebar({
   const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
   const authUsername = useStore((s) => s.auth?.username);
   const logout = useStore((s) => s.logout);
-  const setSetupWizardOpen = useStore((s) => s.setSetupWizardOpen);
+  const setConnectModelOpen = useStore((s) => s.setConnectModelOpen);
   const [portalMenu, setPortalMenu] = useState<PortalMenuState | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [ownerOpen, setOwnerOpen] = useState(false);
@@ -824,14 +824,16 @@ export function Sidebar({
                     ))}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
-                  onClick={() => { setOwnerOpen(false); setSetupWizardOpen(true); }}
-                >
-                  <Sparkles className="size-4" aria-hidden="true" /> {t.gettingStarted}
-                </button>
+                {isManagedMode ? null : (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                    onClick={() => { setOwnerOpen(false); setConnectModelOpen(true); }}
+                  >
+                    <Plug className="size-4" aria-hidden="true" /> {t.connectTitle}
+                  </button>
+                )}
                 <div className="mx-2.5 my-1.5 border-t border-border" role="separator" />
                 <button
                   type="button"

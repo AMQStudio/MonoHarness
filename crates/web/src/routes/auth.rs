@@ -153,6 +153,12 @@ pub async fn auth_state_handler(State(s): State<AppState>, headers: HeaderMap) -
         "authenticated": authenticated,
         "username": if authenticated { s.owner_auth.username() } else { None },
         "csrf_token": session.map(|(_, csrf)| csrf),
+        // `false`: this browser did not come through the boot link, so it cannot register.
+        "can_register": !s.owner_auth.is_registered()
+            && s.auth.proves_boot_link(
+                headers.get(header::COOKIE).and_then(|v| v.to_str().ok()),
+                None,
+            ),
     }))
 }
 

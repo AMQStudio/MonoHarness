@@ -49,7 +49,8 @@ export function QuickSearch() {
   const activeSoulId = useStore((s) => s.activeSoulId);
   const contributions = useStore((s) => s.contributions);
   const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
-  const setSetupWizardOpen = useStore((s) => s.setSetupWizardOpen);
+  const setConnectModelOpen = useStore((s) => s.setConnectModelOpen);
+  const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
   const logout = useStore((s) => s.logout);
   const setTheme = useStore((s) => s.setTheme);
   const theme = useStore((s) => s.theme);
@@ -110,7 +111,7 @@ export function QuickSearch() {
       { section: "commands", label: t.theme, sub: t.paletteCommands, run: () => { cycleTheme(); close(); } },
       { section: "commands", label: t.approvals, sub: t.paletteCommands, run: () => { setDrawer("approvals"); close(); } },
       { section: "commands", label: t.delegations, sub: t.paletteCommands, run: () => { setDrawer("delegations"); close(); } },
-      { section: "commands", label: t.gettingStarted, sub: t.paletteCommands, run: () => { setSetupWizardOpen(true); close(); } },
+      ...(isManagedMode ? [] : [{ section: "commands" as const, label: t.connectTitle, sub: t.paletteCommands, run: () => { setConnectModelOpen(true); close(); } }]),
       { section: "commands", label: t.logOut, sub: t.paletteCommands, run: () => { void logout(); close(); } },
     ];
     for (const b of builtins) push(b);
@@ -134,7 +135,7 @@ export function QuickSearch() {
       .slice(0, 40);
   }, [query, souls, sessionsBySoul, schemaRows, contributions, t, activeSoulId, theme,
     selectSoul, selectSession, setSettings, setSettingsQuery, setDrawer, startDraftSession,
-    setTheme, setSetupWizardOpen, logout, setActivePluginPanel, setOpen, api, toast]);
+    setTheme, setConnectModelOpen, isManagedMode, logout, setActivePluginPanel, setOpen, api, toast]);
 
   const sectionLabel: Record<PaletteEntry["section"], string> = {
     commands: t.paletteCommands,

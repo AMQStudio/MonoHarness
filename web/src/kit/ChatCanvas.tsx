@@ -13,6 +13,7 @@ import { DeleteChatModal } from "./DeleteChatModal";
 import { SchedulesButton } from "./SchedulesMenu";
 import { toolStepLabel, useElapsedSeconds } from "./ThinkingTimeline";
 import { activeTurnTasks, isVisibleSpeech, runningPartOf, toolCallOf } from "../lib/turnParts";
+import { ConnectCard } from "./ConnectModel";
 import { TurnTaskCard } from "./TurnActivity";
 import { ModelSelect } from "./ProviderBrand";
 import { Button } from "./ui/button";
@@ -147,6 +148,8 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   const [openPopover, setOpenPopover] = useState<ComposerPopoverKind>(null);
   const composerRootRef = useRef<HTMLDivElement | null>(null);
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
+  const setConnectModelOpen = useStore((s) => s.setConnectModelOpen);
+  const needsModel = useStore((s) => s.status?.needs_setup === true) && !isManagedMode;
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [nearBottom, setNearBottom] = useState(true);
@@ -615,7 +618,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     >
                       {activeSoul ? `${activeSoul.name} · ` : ""}{t.emptySubtitle}
                     </motion.p>
-                    <EmptyStarterPrompts />
+                    {needsModel ? null : <EmptyStarterPrompts />}
                   </div>
                 ) : (
                   <div key={activePlace ?? "draft"} data-testid="chat-thread" className="mx-auto w-full max-w-3xl py-[21px]">
@@ -678,6 +681,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     if (files.length) handleFiles(e.clipboardData.files);
                   }}
                 >
+                  {needsModel ? <ConnectCard onConnect={() => setConnectModelOpen(true)} /> : null}
                   {pinnedTasks ? <TurnTaskCard tasks={pinnedTasks} pinned /> : null}
                   {activeApproval ? (
                     <div
@@ -807,7 +811,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                       openPopover={openPopover}
                       setOpenPopover={setOpenPopover}
                       pluginsNeedAttention={pluginsNeedAttention}
-                      attachmentsBlocked={attachmentsBlocked}
+                      sendBlocked={attachmentsBlocked || needsModel}
                     />
                   </ComposerPrimitive.Root>
                   <div className="mt-1.5 flex flex-wrap items-center justify-end gap-x-1 gap-y-1 px-1" data-testid="composer-meta">

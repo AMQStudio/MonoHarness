@@ -45,7 +45,7 @@ export interface State {
   loadedSessionPlace: string | null;
   auth: AuthState | null;
   authError: string | null;
-  setupWizardOpen: boolean;
+  connectModelOpen: boolean;
   contributions: PluginContributions | null;
   /** All declared contributions incl. hidden ones (for the toggler UI). */
   allContributions: PluginContributions | null;
@@ -107,7 +107,7 @@ export interface State {
   login: (username: string, password: string) => Promise<boolean>;
   register: (username: string, password: string) => Promise<boolean>;
   logout: () => Promise<void>;
-  setSetupWizardOpen: (open: boolean) => void;
+  setConnectModelOpen: (open: boolean) => void;
   loadContributions: () => Promise<void>;
   loadAllContributions: () => Promise<void>;
   setPluginUiVisibility: (hidden: string[]) => Promise<void>;
@@ -151,4 +151,8 @@ export interface State {
   toast: (kind: Toast["kind"], text: string) => void;
   dismissToast: (id: string) => void;
   setNeedsSetup: (v: boolean) => void;
+  /** A model answered the connection test: leave setup and load the app. */
+  finishSetup: () => Promise<void>;
+  /** Leave setup without a model; the chat then offers to connect one. */
+  skipSetup: () => Promise<void>;
 }

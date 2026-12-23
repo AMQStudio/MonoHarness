@@ -1,5 +1,6 @@
 mod attachment_tests;
 mod concierge_tests;
+mod connect_tests;
 mod fixtures;
 mod gateway_tests;
 mod golden_config;

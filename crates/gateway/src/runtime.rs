@@ -1363,6 +1363,15 @@ impl GatewayHandle {
         secrets: &monoharness_reason::ProviderSecrets,
     ) -> Result<(), crate::provider::ProviderInitError> {
         self.set_provider_secrets(secrets);
+        if config.registry.path.is_some() && config.model.model.is_empty() {
+            // Nothing is selected yet (first setup): the registry must still be valid, but
+            // there is no route to build until a model is chosen.
+            return crate::model_registry::load_registry(&config.registry, secrets)
+                .map(|_| ())
+                .map_err(|e| crate::provider::ProviderInitError {
+                    detail: e.to_string(),
+                });
+        }
         let default_routes = build_model_routes_async(config, secrets, None).await?;
         let existing_souls = self.live_model.soul_route_ids();
         let mut refreshed_souls = std::collections::BTreeMap::new();

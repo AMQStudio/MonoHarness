@@ -19,8 +19,9 @@ use axum::{Router, extract::Request};
 use futures_util::StreamExt;
 use monoharness_gateway::interactions::{InteractionKind, InteractionSession, InteractionState};
 use monoharness_gateway::{
-    AdminError, AssistantScope, GatewayOwner, MAX_UPLOAD_ATTACHMENT_BYTES, PreviewEvent,
-    SoulMemoryStats, sha256_hex, upload_modality_slot_for_mime,
+    AdminError, AssistantScope, ConnectError, ConnectRequest, GatewayOwner,
+    MAX_UPLOAD_ATTACHMENT_BYTES, PreviewEvent, SoulMemoryStats, sha256_hex,
+    upload_modality_slot_for_mime,
 };
 use monoharness_protocol::{
     BlobPutParams, MAX_INLINE_ATTACHMENT_BYTES, ModalitySlot, OpaquePayload, Waist2Headers,
@@ -124,38 +125,15 @@ fn default_soul_id(owner: &GatewayOwner) -> String {
         .unwrap_or_else(|| DEFAULT_SOUL_ID.to_owned())
 }
 
-fn provider_has_credentials(provider: &Value) -> bool {
-    provider.get("key_set").and_then(Value::as_bool) == Some(true)
-        || provider.get("logged_in").and_then(Value::as_bool) == Some(true)
-}
-
-fn provider_is_ready(provider: &Value) -> bool {
-    provider.get("keyless").and_then(Value::as_bool) == Some(true)
-        || provider_has_credentials(provider)
-}
-
-/// Pure setup-readiness check from a `providers.list` payload (single source of
-/// truth for `/api/status`, `/api/setup/status`, chat gating, and `/api/doctor`).
+/// Setup-readiness from a `providers.list` payload (single source of truth for `/api/status`,
+/// `/api/setup/status`, chat gating, and `/api/doctor`): only a selected model that can
+/// answer counts.
 #[must_use]
 pub fn needs_setup_from_providers_list(list: &Value) -> bool {
-    let current = list
-        .get("current")
-        .and_then(|c| c.get("provider"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
-    let Some(providers) = list.get("providers").and_then(Value::as_array) else {
-        return true;
-    };
-    match current {
-        None => !providers.iter().any(provider_has_credentials),
-        Some(cur) => !providers
-            .iter()
-            .find(|p| p.get("id").and_then(Value::as_str) == Some(cur))
-            .is_some_and(provider_is_ready),
-    }
+    list.pointer("/current/ready").and_then(Value::as_bool) != Some(true)
 }
 
-/// Setup is needed when the current provider is not keyless and holds no key.
+/// Setup is needed while no selected model can answer.
 pub fn needs_setup(owner: &GatewayOwner) -> bool {
     owner
         .providers_list()
@@ -228,7 +206,8 @@ pub fn api_router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/status", get(status_handler))
         .route("/setup/status", get(setup_status_handler))
-        .route("/setup/complete", post(setup_complete_handler))
+        .route("/setup/detect", get(setup_detect_handler))
+        .route("/setup/connect", post(setup_connect_handler))
         .route("/souls", get(souls_list_handler).post(souls_create_handler))
         .route(
             "/souls/{id}",
@@ -525,73 +504,16 @@ mod tests {
     }
 
     #[test]
-    fn needs_setup_from_providers_list_recognizes_env_and_keyless_providers() {
-        // No current provider selected, no credentials anywhere -> needs setup
-        // even though keyless providers like ollama exist in the catalog.
-        let unconfigured = json!({
-            "current": { "provider": Value::Null, "model": "gpt-4o-mini" },
-            "providers": [
-                { "id": "openai", "keyless": false, "key_set": false, "logged_in": false },
-                { "id": "ollama", "keyless": true, "key_set": false, "logged_in": false }
-            ]
-        });
-        assert!(needs_setup_from_providers_list(&unconfigured));
-
-        // No current provider selected, but env-var provider key is reported -> ready.
-        let env_configured = json!({
-            "current": { "provider": Value::Null, "model": "gpt-4o-mini" },
-            "providers": [
-                { "id": "openai", "keyless": false, "key_set": true, "key_source": "env", "logged_in": true },
-                { "id": "ollama", "keyless": true, "key_set": false, "logged_in": false }
-            ]
-        });
-        assert!(!needs_setup_from_providers_list(&env_configured));
-
-        // No current provider selected, enabled keyless provider -> ready.
-        let enabled_keyless = json!({
-            "current": { "provider": Value::Null, "model": "llama3" },
-            "providers": [
-                { "id": "openai", "keyless": false, "key_set": false, "logged_in": false },
-                { "id": "ollama", "keyless": true, "key_set": false, "logged_in": true }
-            ]
-        });
-        assert!(!needs_setup_from_providers_list(&enabled_keyless));
-
-        // Current provider is openai with env key -> ready.
-        let current_env = json!({
-            "current": { "provider": "openai", "model": "gpt-4o" },
-            "providers": [
-                { "id": "openai", "keyless": false, "key_set": true, "key_source": "env", "logged_in": true }
-            ]
-        });
-        assert!(!needs_setup_from_providers_list(&current_env));
-
-        // Current provider is openai without key -> needs setup.
-        let current_missing_key = json!({
-            "current": { "provider": "openai", "model": "gpt-4o" },
-            "providers": [
-                { "id": "openai", "keyless": false, "key_set": false, "logged_in": false }
-            ]
-        });
-        assert!(needs_setup_from_providers_list(&current_missing_key));
-
-        // Current provider is keyless ollama -> ready.
-        let current_keyless = json!({
-            "current": { "provider": "ollama", "model": "alpha" },
-            "providers": [
-                { "id": "ollama", "keyless": true, "key_set": false, "logged_in": false }
-            ]
-        });
-        assert!(!needs_setup_from_providers_list(&current_keyless));
-
-        // Unknown current provider id -> needs setup.
-        let current_unknown = json!({
-            "current": { "provider": "missing-provider", "model": "m" },
-            "providers": [
-                { "id": "openai", "keyless": false, "key_set": true, "logged_in": true }
-            ]
-        });
-        assert!(needs_setup_from_providers_list(&current_unknown));
+    fn only_a_selected_model_that_can_answer_ends_setup() {
+        let list = |ready: bool| {
+            json!({
+                "current": { "provider": Value::Null, "model": "", "ready": ready },
+                "providers": [{ "id": "openai", "keyless": false, "key_set": true }]
+            })
+        };
+        assert!(needs_setup_from_providers_list(&list(false)));
+        assert!(!needs_setup_from_providers_list(&list(true)));
+        assert!(needs_setup_from_providers_list(&json!({})));
     }
 
     #[test]

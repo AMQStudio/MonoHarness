@@ -1228,8 +1228,15 @@ async fn status_and_setup_status_distinguish_owner_registration_and_provider_set
         .prefix("web-readiness-")
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
         .expect("tempdir under target");
-    // Use a keyed registry provider without a key in secrets.toml.
-    let cfg_toml = keyed_config();
+    // A keyed registry provider without a key, in a registry this test may change.
+    let shared = keyed_config();
+    let source = Path::new(env!("CARGO_TARGET_TMPDIR")).join("web-registry-keyed.toml");
+    let registry = dir.path().join("models.toml");
+    std::fs::copy(&source, &registry).expect("copy registry");
+    let cfg_toml = shared.replace(
+        &source.display().to_string(),
+        &registry.display().to_string(),
+    );
     let (rt, state, app) = boot_app_on_existing_dir(dir.path(), &cfg_toml, 4173).await;
     let boot_cookie = format!("mono_session={}", state.auth.session_id());
     let boot_csrf = state.auth.csrf_token().to_owned();
@@ -1282,24 +1289,48 @@ async fn status_and_setup_status_distinguish_owner_registration_and_provider_set
     assert_eq!(v["provider_configured"], json!(false));
     assert_eq!(v["needs_setup"], json!(true));
 
-    // After provider setup completes with a key.
+    // A provider that cannot be reached is reported with its reason, and setup stays open.
     let (status, _, body) = call(
         &app,
         cookie_req(
             "POST",
-            "/api/setup/complete",
+            "/api/setup/connect",
             &boot_cookie,
             Some(&boot_csrf),
             &json!({ "provider_id": "cerebras", "api_key": "sk-cerebras-test" }),
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let v: Value = serde_json::from_str(&body).expect("setup complete json");
-    assert_eq!(v["owner_registered"], json!(true));
-    assert_eq!(v["provider_configured"], json!(true));
-    assert_eq!(v["needs_setup"], json!(false));
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(v["code"], json!("unreachable"), "{body}");
+    assert!(!body.contains("sk-cerebras-test"), "{body}");
+    let (_, _, body) = call(
+        &app,
+        cookie_req("GET", "/api/doctor", &boot_cookie, None, &json!({})),
+    )
+    .await;
+    let v: Value = serde_json::from_str(&body).expect("json");
+    let row = v["checks"]
+        .as_array()
+        .and_then(|c| c.iter().find(|r| r["name"] == "providers"))
+        .expect("providers check");
+    assert_eq!(row["status"], json!("fail"), "{body}");
 
+    // A connection that passes the test ends setup.
+    let base = serve_fake();
+    let (status, _, body) = call(
+        &app,
+        cookie_req(
+            "POST",
+            "/api/setup/connect",
+            &boot_cookie,
+            Some(&boot_csrf),
+            &json!({ "base_url": format!("{base}/v1"), "api_key": "sk-test" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     for uri in ["/api/status", "/api/setup/status"] {
         let (status, _, body) =
             call(&app, cookie_req("GET", uri, &boot_cookie, None, &json!({}))).await;

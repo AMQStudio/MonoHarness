@@ -74,6 +74,17 @@ fn build_registry_provider(
         return Ok(None);
     };
     let handle = Arc::new(RegistryHandle::new(registry));
+    let provider = provider_for_registry(config, secrets, Arc::clone(&handle))?;
+    Ok(Some((Arc::new(provider), handle.snapshot())))
+}
+
+/// Registry-backed provider over `handle` with the wire settings of `config`. Blocking: call
+/// from `spawn_blocking`.
+pub(crate) fn provider_for_registry(
+    config: &GatewayConfig,
+    secrets: &ProviderSecrets,
+    handle: Arc<RegistryHandle>,
+) -> Result<GenAiModelProvider, ProviderInitError> {
     let mut cfg = GenAiModelConfig::new(GenAiDialect::OpenAiChat, "", None);
     cfg.default_timeout_ms = effective_model_timeout_ms(config.runtime.model_timeout_ms);
     cfg.max_retries = config.runtime.model_max_retries;
@@ -86,13 +97,8 @@ fn build_registry_provider(
         .iter()
         .map(|(k, v)| (k.clone(), monoharness_reason::ExtraHeaderValue::parse(v)))
         .collect();
-    let provider = GenAiModelProvider::with_registry(
-        cfg,
-        Arc::clone(&handle),
-        crate::model_registry::key_lookup(secrets),
-    )
-    .map_err(|detail| ProviderInitError { detail })?;
-    Ok(Some((Arc::new(provider), handle.snapshot())))
+    GenAiModelProvider::with_registry(cfg, handle, crate::model_registry::key_lookup(secrets))
+        .map_err(|detail| ProviderInitError { detail })
 }
 
 /// Model timeout used by the executor: the configured limit, or [`NO_TIME_LIMIT_MS`] when

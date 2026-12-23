@@ -132,7 +132,7 @@ This installs `monoharness` and its `mono` alias into `~/.local/bin` (`%LOCALAPP
 Then just run:
 
 ```bash
-mono              # Opens the interactive terminal UI + first-time Setup Wizard
+mono              # Starts the WebUI and prints its link; the first run connects a model
 mono update       # Upgrade to the latest version anytime
 ```
 
@@ -141,7 +141,7 @@ mono update       # Upgrade to the latest version anytime
 ## Getting Started
 
 ```bash
-mono                                      # Launch the terminal UI (chat, setup wizard, settings, /souls, /marketplace)
+mono                                      # Start the WebUI (chat, settings, plugins) and print its link
 mono update                               # Update to the latest GitHub Release (or --from-source)
 mono update --check                       # Check if a newer release is available
 mono serve                                # Run in the foreground for Telegram, WhatsApp, and plugins

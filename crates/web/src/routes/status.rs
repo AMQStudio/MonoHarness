@@ -111,63 +111,49 @@ pub async fn setup_status_handler(State(s): State<AppState>) -> Response {
     }))
 }
 
-pub async fn setup_complete_handler(
+/// Setup of model accounts belongs to the host app in hosted mode.
+fn reject_if_hosted(s: &AppState) -> Option<Response> {
+    s.hosted.is_some().then(|| {
+        err_code_json(
+            StatusCode::FORBIDDEN,
+            "hosted_mode",
+            "model accounts are managed by the host app",
+        )
+    })
+}
+
+/// `GET /api/setup/detect`: access that already exists on this computer (never key material).
+pub async fn setup_detect_handler(State(s): State<AppState>) -> Response {
+    if let Some(resp) = reject_if_hosted(&s) {
+        return resp;
+    }
+    match s.owner.setup_detect().await {
+        Ok(v) => ok_json(v),
+        Err(e) => admin_err(&e),
+    }
+}
+
+/// `POST /api/setup/connect` `{provider_id | base_url, api_key?, model_id?}`: test an account,
+/// then save it and select a model. A failed test answers `422` with a typed `code` and saves
+/// nothing.
+pub async fn setup_connect_handler(
     State(s): State<AppState>,
-    Json(body): Json<Value>,
+    Json(body): Json<ConnectRequest>,
 ) -> Response {
-    let provider = body
-        .get("provider_id")
-        .or_else(|| body.get("provider"))
-        .and_then(Value::as_str);
-    let api_key = body
-        .get("api_key")
-        .or_else(|| body.get("key"))
-        .and_then(Value::as_str);
-    if let (Some(p), Some(k)) = (provider, api_key)
-        && !k.trim().is_empty()
-        && let Err(e) = s.owner.secrets_set(p, k).await
-    {
-        return admin_err(&e);
+    if let Some(resp) = reject_if_hosted(&s) {
+        return resp;
     }
-    // Onboarding may detect the key from the environment
-    // (OPENROUTER_API_KEY) for display/test while the user never typed it.
-    // Persist that env key into the secret store now so the chat runtime —
-    // which reads secrets.toml — can use it without a manual re-save.
-    if let Some(p) = provider
-        && api_key.is_none_or(|k| k.trim().is_empty())
-        && let Some(env_key) = s.owner.env_api_key_for(p)
-    {
-        let _ = s.owner.secrets_set(p, &env_key).await;
+    match s.owner.provider_connect(&body).await {
+        Ok(v) => ok_json(v),
+        Err(ConnectError::Admin(e)) => admin_err(&e),
+        Err(ConnectError::Test {
+            reason,
+            detail,
+            models,
+        }) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "code": reason, "error": detail, "models": models })),
+        )
+            .into_response(),
     }
-    let mut patch = Map::new();
-    let mut soul_patch = Map::new();
-    if let Some(locale) = body.get("locale").and_then(Value::as_str)
-        && matches!(locale, "en" | "id")
-    {
-        soul_patch.insert("language".to_owned(), json!(locale));
-    }
-    if let Some(name) = body.get("display_name").and_then(Value::as_str) {
-        soul_patch.insert("name".to_owned(), json!(name));
-    }
-    if let Some(alias) = body.get("alias").and_then(Value::as_str)
-        && !alias.trim().is_empty()
-    {
-        patch.insert("model".to_owned(), json!({ "alias": alias.trim() }));
-    }
-    if !soul_patch.is_empty() {
-        patch.insert("soul".to_owned(), Value::Object(soul_patch));
-    }
-    if !patch.is_empty()
-        && let Err(e) = s.owner.config_apply(&Value::Object(patch)).await
-    {
-        return admin_err(&e);
-    }
-    let _ = s.owner.config_reload().await;
-    let readiness = readiness_status(&s);
-    ok_json(json!({
-        "ok": true,
-        "owner_registered": readiness.owner_registered,
-        "provider_configured": readiness.provider_configured,
-        "needs_setup": readiness.needs_setup,
-    }))
 }

@@ -54,7 +54,8 @@ pub struct PresetRetry {
 
 /// One provider preset: everything a `[providers.<id>]` table needs, plus
 /// preset-only fields (`display_name`, `discovery`, `key_header`,
-/// `extra_headers`, `discovery_url`, `model_id_prefix`, `default_model`)
+/// `extra_headers`, `discovery_url`, `model_id_prefix`, `recommended_models`,
+/// `local`, `key_url`)
 /// that are never written to the registry. `api_key_env: None` means the
 /// provider is keyless (`keyless = true` in the registry).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -85,8 +86,15 @@ pub struct ProviderPreset {
     pub discovery_url: Option<String>,
     #[serde(default)]
     pub model_id_prefix: Option<String>,
+    /// Models the connect step tries first, in order.
     #[serde(default)]
-    pub default_model: Option<String>,
+    pub recommended_models: Vec<String>,
+    /// A server on this computer that setup may look for on its loopback address.
+    #[serde(default)]
+    pub local: bool,
+    /// Page where a person creates a key.
+    #[serde(default)]
+    pub key_url: Option<String>,
 }
 
 impl ProviderPreset {
@@ -460,6 +468,8 @@ pub fn validate_custom_provider(spec: &CustomProvider) -> Result<ProviderPreset,
         extra_headers: None,
         discovery_url: None,
         model_id_prefix: None,
-        default_model: None,
+        recommended_models: Vec::new(),
+        local: false,
+        key_url: None,
     })
 }
