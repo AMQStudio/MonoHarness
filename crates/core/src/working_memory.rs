@@ -266,6 +266,16 @@ impl WorkingMemoryState {
             && self.decisions.is_empty()
     }
 
+    /// Returns `true` when the place's plan has steps and every step is marked `Done`.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        !self.plan_steps.is_empty()
+            && self
+                .plan_steps
+                .iter()
+                .all(|step| step.status == PlanStepStatus::Done)
+    }
+
     /// Estimates serialized/rendered footprint in bytes for `ContextSections` accounting.
     #[must_use]
     pub fn estimated_bytes(&self) -> usize {

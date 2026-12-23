@@ -206,13 +206,13 @@ fn validate_model(raw: RawModel, model: &mut ModelConfig) -> Result<(), ConfigEr
         model.model = alias.trim().to_owned();
     }
     if let Some(budget) = raw.daily_token_budget {
-        model.daily_token_budget = check_u64_range(
+        model.daily_token_budget = Some(check_u64_range(
             "model.daily_token_budget",
             budget,
             1,
             100_000_000,
             "1..=100000000",
-        )?;
+        )?);
     }
     if let Some(max_tok) = raw.max_output_tokens {
         let v = check_u64_range(

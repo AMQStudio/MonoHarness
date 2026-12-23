@@ -39,10 +39,23 @@ async fn merged_promises(
                 if text.is_empty() {
                     continue;
                 }
-                obj.insert("text".to_owned(), json!(text));
-                obj.insert("condition".to_owned(), json!(text));
-                obj.entry("status".to_owned())
-                    .or_insert_with(|| json!("open"));
+                if raw_cond.starts_with("digest:") {
+                    let reason = raw_cond.trim_start_matches("digest:");
+                    let label = match reason {
+                        "daily_cap_reached" => "Held message (daily limit)",
+                        "quiet_hours_digest" => "Held message (quiet hours)",
+                        _ => "Held message (scheduled digest)",
+                    };
+                    obj.insert("kind".to_owned(), json!("digest"));
+                    obj.insert("status".to_owned(), json!("held"));
+                    obj.insert("text".to_owned(), json!(label));
+                    obj.insert("condition".to_owned(), json!(label));
+                } else {
+                    obj.insert("text".to_owned(), json!(text));
+                    obj.insert("condition".to_owned(), json!(text));
+                    obj.entry("status".to_owned())
+                        .or_insert_with(|| json!("open"));
+                }
             }
             merged.push(row);
         }

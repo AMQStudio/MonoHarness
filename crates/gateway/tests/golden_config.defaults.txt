@@ -27,7 +27,7 @@ GatewayConfig {
     },
     model: ModelConfig {
         model: "",
-        daily_token_budget: 100000,
+        daily_token_budget: None,
         max_output_tokens: None,
         output_limits: OutputLimitProfile {
             reason: 16384,
@@ -166,7 +166,7 @@ GatewayConfig {
   },
   "model": {
     "alias": "",
-    "daily_token_budget": 100000,
+    "daily_token_budget": null,
     "temperature": null,
     "reasoning_effort": "auto",
     "max_output_tokens": null,

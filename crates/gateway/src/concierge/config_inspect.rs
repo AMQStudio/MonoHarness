@@ -388,7 +388,7 @@ pub(super) async fn handle_status_diagnose(
         "budget": {
             "daily_tokens_used": used,
             "daily_token_limit": limit,
-            "remaining": limit.saturating_sub(used),
+            "remaining": limit.map(|l| l.saturating_sub(used)),
         },
         "rbac": {
             "enabled": cfg.rbac.is_some(),

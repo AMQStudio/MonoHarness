@@ -318,6 +318,54 @@ pub(super) fn handle_receipt_input<S: Store>(
     }
 
     let logical_turn = super::logical::for_event(core, &stored)?;
+    if receipt.outcome == ReceiptOutcome::Done
+        && core
+            .state()
+            .capability_catalog
+            .get(&receipt.capability_id)
+            .is_some_and(|c| c.descriptor.flags.communicative)
+        && let Some(turn) = &logical_turn
+        && let Some(entry) = core.state().turns.get(&turn.id)
+        && entry.cause == crate::state::TurnCause::Digest
+    {
+        let digest_ids = entry.digest_ids.clone();
+        for exp_id in digest_ids {
+            if let Some(exp) = core
+                .state()
+                .expectation_book
+                .expectations
+                .get(&exp_id)
+                .filter(|e| e.is_active())
+                .cloned()
+            {
+                let place = exp
+                    .places
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| stored.place.clone());
+                let kept_rec = EventRecord::derived_from(
+                    &stored,
+                    EventKind::ExpectationChanged,
+                    now,
+                    ActorId::new("core"),
+                    place,
+                    exp.audience.clone(),
+                    None,
+                    NumericFeatures::default(),
+                    OpaquePayload::default(),
+                    Vec::new(),
+                    Some(EventDetail::ExpectationTransition {
+                        expectation_id: exp.expectation_id,
+                        action_id: Some(receipt.action_id.clone()),
+                        h_act: receipt.h_act.clone(),
+                        from_state: Some(exp.state),
+                        to_state: ExpectationLifecycleState::Kept,
+                    }),
+                );
+                append_and_apply(core, kept_rec)?;
+            }
+        }
+    }
     let mut effects =
         handle_receipt_expectations(core, &stored, &receipt, now, doors, logical_turn.is_none())?;
     if let Some(turn) = &logical_turn {
@@ -828,7 +876,12 @@ fn maybe_record_working_memory_from_receipt<S: Store>(
         return Ok(());
     };
 
-    let active_goal_if_unset = if core.state().working_memory.active_goal.is_none() {
+    let active_goal_if_unset = if core
+        .state()
+        .working_memory
+        .get(&stored_receipt.place)
+        .is_none_or(|wm| wm.active_goal.is_none())
+    {
         let soul_id = core.state().soul_actor_id.clone();
         action_ev
             .caused_by
@@ -859,7 +912,12 @@ fn maybe_record_working_memory_from_receipt<S: Store>(
         return Ok(());
     };
 
-    let mut preview = core.state().working_memory.clone();
+    let mut preview = core
+        .state()
+        .working_memory
+        .get(&stored_receipt.place)
+        .cloned()
+        .unwrap_or_default();
     preview.apply_update(
         &update,
         stored_receipt.id,

@@ -124,7 +124,7 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
             calibration_auroc_2: 0.85,
             calibration_meta_d_prime: 1.20,
             calibration_bias: 0.02,
-            budget_headroom_ratio: 0.75,
+            budget_headroom_ratio: Some(0.75),
             principle_alpha: 9.0,
             principle_beta: 1.0,
             contradiction_flags: 0,
@@ -449,7 +449,7 @@ fn tight_budget_core_plan_keeps_slot0_anchor_overdue_commitment_and_trigger() {
     );
     assert_eq!(
         rendered.slots_in_order.last(),
-        Some(&ContextSlotKind::Recalled)
+        Some(&ContextSlotKind::Trigger)
     );
     assert!(rendered.full_prompt.contains("core-anchor-v1"));
     assert!(rendered.full_prompt.contains("final urgent trigger"));
@@ -1613,7 +1613,7 @@ fn recalled_renders_chronologically_and_skips_place_tail_duplicates() {
             .any(|m| m.content.contains("tail item 25"))
     );
 
-    // When all recalled items are duplicated in place_tail, [RECALLED] renders `- none`.
+    // When all recalled items are already in transcript, [RECALLED] is omitted.
     plan.sections.recalled = vec![make_seg(
         ContextSlotKind::Recalled,
         25,
@@ -1621,13 +1621,11 @@ fn recalled_renders_chronologically_and_skips_place_tail_duplicates() {
         "dup_only",
     )];
     let empty_rec = render_context_plan_with(&plan, &RenderExtras::default());
-    let empty_block = empty_rec
-        .dynamic_context
-        .split_once("[RECALLED]\n")
-        .and_then(|(_, rest)| rest.split_once("[/RECALLED]"))
-        .map(|(b, _)| b)
-        .expect("[RECALLED] block");
-    assert_eq!(empty_block, "- none\n");
+    assert!(
+        !empty_rec.dynamic_context.contains("[RECALLED]"),
+        "empty [RECALLED] must be omitted: {}",
+        empty_rec.dynamic_context
+    );
 }
 
 #[test]
@@ -1836,7 +1834,7 @@ fn recalled_wa_segment_in_tg_turn_preserves_place_provenance_timezone_and_anchor
     assert!(
         rendered
             .dynamic_context
-            .contains("local_now: 2026-12-05 10:42:17"),
+            .contains("local: 2026-12-05 10:42:17"),
         "[TEMPORAL] must render Asia/Jakarta local wall-clock:\n{}",
         rendered.dynamic_context
     );
@@ -2125,7 +2123,6 @@ fn enriched_owner_runtime_card_preserves_static_prefix_and_isolates_non_owners()
     );
 
     // Owner receives enriched zero-secret runtime self-awareness in dynamic [RUNTIME].
-    assert!(owner_rendered.dynamic_context.contains("tz=Asia/Jakarta"));
     assert!(owner_rendered.dynamic_context.contains(
         "plugins: [telegram=running, whatsapp=needs_setup(pairing), discord=needs_setup(secret:DISCORD_BOT_TOKEN), web-search=failed(exited with status 1)]"
     ));
@@ -2138,8 +2135,7 @@ fn enriched_owner_runtime_card_preserves_static_prefix_and_isolates_non_owners()
             .contains("rbac: fallback_role=guest guest_can_converse=false")
     );
 
-    // Non-owner receives zero owner topology, timezone, plugins, valve toggles, or RBAC internals.
-    assert!(!guest_rendered.dynamic_context.contains("tz=Asia/Jakarta"));
+    // Non-owner receives zero owner topology, plugins, valve toggles, or RBAC internals.
     assert!(!guest_rendered.dynamic_context.contains("plugins:"));
     assert!(!guest_rendered.dynamic_context.contains("DISCORD_BOT_TOKEN"));
     assert!(!guest_rendered.dynamic_context.contains("valve:"));

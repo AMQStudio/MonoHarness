@@ -1873,7 +1873,7 @@ x-static-hdr = "secret-gw-hdr-val"
     let exec = GatewayModelExecutor::with_routes(
         monoharness_gateway::ModelRoutes::single(provider, &cfg),
         &cfg,
-        DailyBudgetTracker::new(Time::from_millis(1_000), 100_000),
+        DailyBudgetTracker::new(Time::from_millis(1_000), Some(100_000)),
         diagnostics.clone(),
         CueRecorder::new(),
         Arc::new(VirtualClock::new(Time::from_millis(1_000))),
@@ -2425,7 +2425,7 @@ fn schema_repair_retry_recovers_wrong_act_kind_once_and_stops_after_two_failures
         let exec = GatewayModelExecutor::with_routes(
             monoharness_gateway::ModelRoutes::single(provider1, &cfg),
             &cfg,
-            DailyBudgetTracker::new(clock.now(), 100_000),
+            DailyBudgetTracker::new(clock.now(), Some(100_000)),
             diag.clone(),
             CueRecorder::new(),
             Arc::clone(&clock) as Arc<dyn Clock>,
@@ -2484,7 +2484,7 @@ fn schema_repair_retry_recovers_wrong_act_kind_once_and_stops_after_two_failures
         let exec = GatewayModelExecutor::with_routes(
             monoharness_gateway::ModelRoutes::single(provider2, &cfg),
             &cfg,
-            DailyBudgetTracker::new(clock.now(), 100_000),
+            DailyBudgetTracker::new(clock.now(), Some(100_000)),
             diag.clone(),
             CueRecorder::new(),
             Arc::clone(&clock) as Arc<dyn Clock>,
@@ -2577,7 +2577,7 @@ fn schema_repair_retry_recovers_plain_text_once_and_fails_loudly_after_two_plain
         let exec = GatewayModelExecutor::with_routes(
             monoharness_gateway::ModelRoutes::single(provider1, &cfg),
             &cfg,
-            DailyBudgetTracker::new(clock.now(), 100_000),
+            DailyBudgetTracker::new(clock.now(), Some(100_000)),
             diag.clone(),
             CueRecorder::new(),
             Arc::clone(&clock) as Arc<dyn Clock>,
@@ -2638,7 +2638,7 @@ fn schema_repair_retry_recovers_plain_text_once_and_fails_loudly_after_two_plain
         let exec = GatewayModelExecutor::with_routes(
             monoharness_gateway::ModelRoutes::single(provider2, &cfg),
             &cfg,
-            DailyBudgetTracker::new(clock.now(), 100_000),
+            DailyBudgetTracker::new(clock.now(), Some(100_000)),
             diag.clone(),
             CueRecorder::new(),
             Arc::clone(&clock) as Arc<dyn Clock>,

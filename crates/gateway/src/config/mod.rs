@@ -199,7 +199,7 @@ impl Default for RuntimeConfig {
 pub struct ModelConfig {
     /// Main model alias (`[model] alias`); resolved through the registry. Empty = unset.
     pub model: String,
-    pub daily_token_budget: u64,
+    pub daily_token_budget: Option<u64>,
     pub max_output_tokens: Option<u32>,
     pub output_limits: monoharness_reason::OutputLimitProfile,
     pub output_limit_param: String,
@@ -276,7 +276,7 @@ impl Default for ModelConfig {
     fn default() -> Self {
         Self {
             model: String::new(),
-            daily_token_budget: 100_000,
+            daily_token_budget: None,
             max_output_tokens: None,
             output_limits: monoharness_reason::OutputLimitProfile::default(),
             output_limit_param: monoharness_reason::DEFAULT_OUTPUT_LIMIT_PARAM.to_owned(),
@@ -719,7 +719,7 @@ pub struct PolicySections<'a> {
     pub persons: &'a [PersonMappingConfig],
     pub soul: &'a SoulConfig,
     /// `[model] daily_token_budget`.
-    pub daily_token_budget: u64,
+    pub daily_token_budget: Option<u64>,
 }
 
 impl Default for GatewayConfig {
@@ -869,7 +869,7 @@ impl GatewayConfig {
     pub fn load_core_config(&self) -> Result<LoadedCoreConfig, ConfigLoadError> {
         let mut loaded = load_core_config_or_default(self.soul.core_config.as_deref())?;
         loaded.config.seed = self.soul.seed;
-        loaded.config.daily_budget_limit = self.model.daily_token_budget as f64;
+        loaded.config.daily_budget_limit = self.model.daily_token_budget.unwrap_or(0) as f64;
         loaded.config.validate()?;
         let digest = monoharness_store::compute_config_digest(&loaded.config)?;
         loaded.digest = digest;
@@ -1171,7 +1171,9 @@ pub fn default_config_document(cfg: &GatewayConfig) -> DocumentMut {
     if !cfg.model.model.is_empty() {
         model["alias"] = value(cfg.model.model.clone());
     }
-    model["daily_token_budget"] = value(cfg.model.daily_token_budget as i64);
+    if let Some(budget) = cfg.model.daily_token_budget {
+        model["daily_token_budget"] = value(budget as i64);
+    }
     doc["model"] = Item::Table(model);
 
     let mut valve = Table::new();

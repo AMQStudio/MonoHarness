@@ -583,11 +583,8 @@ impl PerceptionLedger {
         } else {
             (lat_sum / u128::from(lat_count)).min(u128::from(u64::MAX)) as u64
         };
-        let budget_headroom_ratio = if self.daily_budget_limit <= 0.0 {
-            1.0
-        } else {
-            (1.0 - (self.daily_budget_used / self.daily_budget_limit)).clamp(0.0, 1.0)
-        };
+        let budget_headroom_ratio = (self.daily_budget_limit > 0.0)
+            .then(|| (1.0 - (self.daily_budget_used / self.daily_budget_limit)).clamp(0.0, 1.0));
         CoreSelfCard {
             reliability_alpha: alpha_sum,
             reliability_beta: beta_sum,

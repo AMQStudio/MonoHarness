@@ -8,10 +8,9 @@ use monoharness_protocol::{
     PlaceId, Taint, Time, VisibleScope,
 };
 use monoharness_valve::{
-    AttestedPhysicalPresence, AttestedPlacePresence, DEFAULT_POLICY_RULES, Decision,
-    MemoryWriteRequest, PolicyBundle, PolicyEffect, Valve, ValveConfig, ValveMode, ValveReasonTag,
-    ValveRuleToggle, ValveSnapshot, WakeDispatchHint, compile_attested_roles, valve_guide_entry,
-    valve_guide_table,
+    AttestedPlacePresence, DEFAULT_POLICY_RULES, Decision, MemoryWriteRequest, PolicyBundle,
+    PolicyEffect, Valve, ValveConfig, ValveMode, ValveReasonTag, ValveRuleToggle, ValveSnapshot,
+    WakeDispatchHint, compile_attested_roles, valve_guide_entry, valve_guide_table,
 };
 
 fn t_ms(ms: u64) -> Time {
@@ -404,29 +403,9 @@ fn admin_text_spoof_denied_and_presence_ttl_enforced() {
         DoorDecision::Refuse { .. }
     ));
 
-    // Physical presence TTL = 15s (15_000ms) and radius = 4.0m
+    // Room presence cleared -> denied (physical presence has no producer and was removed).
     snap.t_now = t_ms(1_000_000);
     snap.place_presences.clear();
-    snap.physical_presences.push(AttestedPhysicalPresence {
-        actor: spoof_actor.clone(),
-        place: room.clone(),
-        distance_m: 3.5,
-        attested_at: t_ms(985_000), // exact 15s boundary
-    });
-    valve.update_snapshot(snap.clone());
-    assert_eq!(valve.inbound(&mut spoof_percept), DoorDecision::Allow);
-
-    // Distance > 4.0m -> denied
-    snap.physical_presences[0].distance_m = 4.1;
-    valve.update_snapshot(snap.clone());
-    assert!(matches!(
-        valve.inbound(&mut spoof_percept),
-        DoorDecision::Refuse { .. }
-    ));
-
-    // Physical presence expired (16s old) -> denied
-    snap.physical_presences[0].distance_m = 2.0;
-    snap.physical_presences[0].attested_at = t_ms(983_999);
     valve.update_snapshot(snap);
     assert!(matches!(
         valve.inbound(&mut spoof_percept),
@@ -438,7 +417,7 @@ fn admin_text_spoof_denied_and_presence_ttl_enforced() {
 fn budget_exhaustion_blocks_monitors_exempts_single_shot_promises_and_chain_brake_fires() {
     let mut snap = base_snapshot();
     let cfg = ValveConfig {
-        daily_token_budget: 1_000,
+        daily_token_budget: Some(1_000),
         chain_brake_enabled: true,
         max_chain_wakes: 3,
         ..ValveConfig::default()
@@ -734,4 +713,30 @@ fn core_step_integrates_valve_context_snapshot_and_records_door_verdicts() {
     let events = core.store().read_in_order(None, 100).expect("read");
     assert!(events.iter().any(|ev| ev.kind == EventKind::DoorVerdict
         && matches!(ev.detail, Some(EventDetail::DoorVerdict { .. }))));
+}
+
+#[test]
+fn no_default_daily_token_budget_allows_200_turns_of_5000_tokens() {
+    let mut snap = base_snapshot();
+    let cfg = ValveConfig::default();
+    let mut valve = Valve::with_default_policies(cfg, snap.clone()).expect("valve");
+    for turn in 0..200_u64 {
+        snap.daily_tokens_used = turn * 5_000;
+        valve.update_snapshot(snap.clone());
+        let mut plan = ContextPlan {
+            visible_scope: Some(VisibleScope {
+                audience: Audience::new([ActorId::new("person:alice"), ActorId::new("soul")]),
+                target_place: Some(PlaceId::new("room:main")),
+                declass_tokens: Vec::new(),
+                history_start: None,
+            }),
+            ..ContextPlan::default()
+        };
+        assert_eq!(
+            valve.context(&mut plan),
+            DoorDecision::Allow,
+            "turn {turn} ({} tokens used) must be allowed when no daily limit is set",
+            snap.daily_tokens_used
+        );
+    }
 }

@@ -68,20 +68,24 @@ fn slice_artifact(
     parsed: &ParsedArtifactReadPayload,
 ) -> (String, u64) {
     let max_bytes = crate::state::ARTIFACT_READ_MAX_BYTES;
+    let hard_cap = crate::state::MAX_RECEIPT_ARTIFACT_BYTES;
     let header_reserve = 260_usize;
     let body_budget = max_bytes.saturating_sub(header_reserve).max(256);
     let short_hash = &artifact.hash_hex[..16.min(artifact.hash_hex.len())];
     let content = artifact.content.as_str();
-    let finish = |header: String, body: &str, next: Option<String>| -> String {
+    let finish_capped = |header: String, body: &str, next: Option<String>, cap: usize| -> String {
         let mut out = format!("{header}\n{body}");
         if let Some(next) = next {
             out.push_str(&format!("\n[next_cursor: {next}]"));
         }
-        if out.len() > max_bytes {
-            let end = artifact_floor_char_boundary(&out, max_bytes);
+        if out.len() > cap {
+            let end = artifact_floor_char_boundary(&out, cap);
             out.truncate(end);
         }
         out
+    };
+    let finish = |header: String, body: &str, next: Option<String>| -> String {
+        finish_capped(header, body, next, max_bytes)
     };
 
     // Grep mode: case-insensitive substring match with line numbers.
@@ -133,10 +137,7 @@ fn slice_artifact(
             content,
             parsed.offset_bytes.unwrap_or(0).min(total_bytes),
         );
-        let limit = parsed
-            .limit_bytes
-            .unwrap_or(body_budget)
-            .clamp(1, body_budget);
+        let limit = parsed.limit_bytes.unwrap_or(body_budget).clamp(1, hard_cap);
         let end =
             artifact_floor_char_boundary(content, offset.saturating_add(limit).min(total_bytes));
         let body = &content[offset..end];
@@ -146,7 +147,10 @@ fn slice_artifact(
             artifact.total_lines
         );
         let units = body.lines().count().max(1) as u64;
-        return (finish(header, body, next), units);
+        return (
+            finish_capped(header, body, next, limit.saturating_add(header_reserve)),
+            units,
+        );
     }
 
     // Line-range mode (default, head, tail).
@@ -158,7 +162,7 @@ fn slice_artifact(
     } else {
         (
             parsed.offset_line.unwrap_or(1).max(1),
-            parsed.limit_lines.unwrap_or(120).clamp(1, 500),
+            parsed.limit_lines.map_or(usize::MAX, |n| n.clamp(1, 5_000)),
         )
     };
     let mut body = String::new();

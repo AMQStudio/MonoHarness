@@ -15,6 +15,7 @@ use crate::{Core, CoreError, Effect};
 
 use super::context_emit::{
     append_and_apply, dispatch_action_and_open_predictions, wake_reasoning_for_expectation,
+    wake_reasoning_for_expectations,
 };
 use super::sleep_and_beliefs::maybe_run_sleep_consolidation;
 
@@ -286,7 +287,31 @@ fn handle_due_expectations<S: Store>(
         .cloned()
         .collect();
 
+    let mut digest_groups: std::collections::BTreeMap<
+        (PlaceId, Vec<String>),
+        Vec<ExpectationRecord>,
+    > = std::collections::BTreeMap::new();
     for exp in due_items {
+        if exp
+            .condition
+            .starts_with(crate::expectations::DIGEST_CONDITION_PREFIX)
+            && !exp.due_woken
+            && exp.due_ms <= now
+        {
+            let place = exp
+                .places
+                .first()
+                .cloned()
+                .unwrap_or_else(|| tick_rec.place.clone());
+            let aud_key: Vec<String> = exp
+                .audience
+                .members
+                .iter()
+                .map(|a| a.as_str().to_owned())
+                .collect();
+            digest_groups.entry((place, aud_key)).or_default().push(exp);
+            continue;
+        }
         let place = exp
             .places
             .first()
@@ -549,6 +574,48 @@ fn handle_due_expectations<S: Store>(
             }
             ExpectKind::Wait | ExpectKind::PendingApproval => {}
         }
+    }
+
+    // Deliver each (place, audience) digest group as ONE wake and defer due_ms to the next
+    // digest slot. Items stay held until the digest's reply receipt succeeds (receipts.rs);
+    // a failed call, door refusal, or crash before the receipt retries at the next slot.
+    let next_slot_ms = crate::expectations::next_cron_due_ms_with_tz(
+        "0 8,13,19 * * *",
+        now,
+        &core.state().soul_timezone,
+        core.state().local_cron_mapper,
+    )
+    .unwrap_or_else(|_| Time::from_millis(now.as_millis().saturating_add(5 * 3_600_000)));
+    for ((place, _aud_key), group) in digest_groups {
+        let Some(first) = group.first().cloned() else {
+            continue;
+        };
+        for item in &group {
+            let defer_rec = EventRecord::derived_from(
+                tick_rec,
+                EventKind::ExpectationChanged,
+                now,
+                ActorId::new("core"),
+                place.clone(),
+                item.audience.clone(),
+                None,
+                NumericFeatures::default(),
+                OpaquePayload::default(),
+                Vec::new(),
+                Some(EventDetail::MonitorFired {
+                    expectation_id: item.expectation_id,
+                    fired_at_ms: now,
+                    next_due_ms: next_slot_ms,
+                    coalesced: false,
+                    skipped_slots: 0,
+                }),
+            );
+            append_and_apply(core, defer_rec)?;
+        }
+        let group_ids: Vec<EventId> = group.iter().map(|item| item.expectation_id).collect();
+        let mut wake_effects =
+            wake_reasoning_for_expectations(core, &first, &group_ids, now, doors)?;
+        effects.append(&mut wake_effects);
     }
 
     Ok(effects)

@@ -170,6 +170,8 @@ struct RouteSpec {
     upstream_model: String,
     /// Registry context window of the route's model, when declared.
     context_window: Option<u64>,
+    /// Reasoning effort levels declared for this model route (empty when unknown).
+    efforts: Vec<String>,
     fallbacks: Vec<RouteSpec>,
 }
 
@@ -192,6 +194,7 @@ impl ModelRoutes {
             label: SCRIPTED_LABEL.to_owned(),
             upstream_model: model.to_owned(),
             context_window: None,
+            efforts: Vec::new(),
             fallbacks: Vec::new(),
         };
         let purposes = config
@@ -256,6 +259,7 @@ fn alias_route(
                 label: r.provider,
                 upstream_model: r.upstream_model,
                 context_window: r.context_window,
+                efforts: r.efforts.unwrap_or_default(),
                 fallbacks: Vec::new(),
             })
         })
@@ -318,6 +322,7 @@ struct Route {
     label: String,
     upstream_model: String,
     context_window: Option<u64>,
+    efforts: Vec<String>,
     fallbacks: Vec<Route>,
 }
 
@@ -415,6 +420,7 @@ impl LiveRoutes {
                 label: r.label,
                 upstream_model: r.upstream_model,
                 context_window: r.context_window,
+                efforts: r.efforts,
                 fallbacks: r.fallbacks.into_iter().map(wrap).collect(),
             }
         }
@@ -518,6 +524,19 @@ impl LiveModel {
         let snap = self.snapshot();
         let routes = snap.soul_routes.get(soul_id).unwrap_or(&snap);
         routes.route(purpose).context_window
+    }
+
+    /// Returns the lowest reasoning effort level supported by the route for `(soul_id, purpose)`,
+    /// or `None` when the route does not declare supported levels (omit the wire field).
+    #[must_use]
+    pub fn lowest_side_call_effort_for_soul(
+        &self,
+        soul_id: &str,
+        purpose: ModelPurpose,
+    ) -> Option<monoharness_reason::ReasoningEffort> {
+        let snap = self.snapshot();
+        let routes = snap.soul_routes.get(soul_id).unwrap_or(&snap);
+        lowest_side_call_effort(&routes.route(purpose).efforts)
     }
 
     /// Provider label (registry provider id) currently used for `purpose`.
@@ -1831,7 +1850,7 @@ impl GatewayModelExecutor {
             rt_snap.reasoning_effort = rcfg.reasoning_effort.map(|e| e.as_str().to_owned());
             let (used, limit) = self.budget.snapshot(self.clock.now());
             rt_snap.daily_tokens_used = Some(used);
-            rt_snap.daily_token_limit = Some(limit);
+            rt_snap.daily_token_limit = limit;
             if let Some(router) = &self.router {
                 let body_display_names = router.body_display_names();
                 let mut labels: BTreeSet<String> = BTreeSet::new();
@@ -2808,6 +2827,26 @@ struct AttemptMeterCtx<'a> {
     diagnostics: &'a DiagnosticSink,
 }
 
+/// Selects the lowest reasoning effort level declared in `efforts`, or `None` when unknown.
+#[must_use]
+pub fn lowest_side_call_effort(efforts: &[String]) -> Option<monoharness_reason::ReasoningEffort> {
+    use monoharness_reason::ReasoningEffort;
+    const ORDER: [ReasoningEffort; 7] = [
+        ReasoningEffort::Off,
+        ReasoningEffort::Minimal,
+        ReasoningEffort::Low,
+        ReasoningEffort::Medium,
+        ReasoningEffort::High,
+        ReasoningEffort::XHigh,
+        ReasoningEffort::Max,
+    ];
+    ORDER.into_iter().find(|candidate| {
+        efforts
+            .iter()
+            .any(|declared| declared.trim().eq_ignore_ascii_case(candidate.as_str()))
+    })
+}
+
 /// Stable provider-visible conversation id for `key` (a place, or a TUI chat id): the value
 /// that fills `{conversation_id}` in `[model.extra_headers]` for every model request.
 #[must_use]
@@ -2923,7 +2962,7 @@ mod tests {
             total_tokens: 10,
         });
         let now = Time::from_millis(1_000);
-        let tracker = DailyBudgetTracker::new(now, 1_000);
+        let tracker = DailyBudgetTracker::new(now, Some(1_000));
         tracker.record_call(now, ModelPurpose::Reason, &used, usage);
         let rows = tracker.usage_snapshot(now);
         assert_eq!(rows.len(), 1);
@@ -3160,7 +3199,7 @@ mod tests {
     async fn a_reply_without_a_tool_is_one_model_call() {
         let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(10_000)));
         let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
-        let budget = DailyBudgetTracker::new(clock.now(), 100_000);
+        let budget = DailyBudgetTracker::new(clock.now(), Some(100_000));
         let provider = Arc::new(CountingTestProvider::new(
             "openai",
             [act_outcome(
@@ -3295,7 +3334,7 @@ mod tests {
         let exec = GatewayModelExecutor::with_routes(
             test_routes("gpt-4o"),
             &cfg,
-            DailyBudgetTracker::new(now, 100_000),
+            DailyBudgetTracker::new(now, Some(100_000)),
             DiagnosticSink::new(&ProviderSecrets::default()),
             CueRecorder::new(),
             Arc::clone(&clock) as Arc<dyn Clock>,
@@ -3369,7 +3408,7 @@ mod tests {
     async fn circuit_breaker_opens_on_transient_failures_fails_over_and_recovers_via_half_open() {
         let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(10_000)));
         let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
-        let budget = DailyBudgetTracker::new(clock.now(), 100_000);
+        let budget = DailyBudgetTracker::new(clock.now(), Some(100_000));
         let (usage_tx, mut usage_rx) = mpsc::channel(16);
 
         let primary = Arc::new(CountingTestProvider::new(
@@ -3402,6 +3441,7 @@ mod tests {
                     provider: Arc::clone(&fallback) as Arc<dyn ModelProvider>,
                     upstream_model: "model-backup".to_owned(),
                     context_window: None,
+                    efforts: Vec::new(),
                     model: "model-backup".to_owned(),
                     label: "backup-provider".to_owned(),
                     fallbacks: Vec::new(),
@@ -3488,7 +3528,7 @@ mod tests {
     async fn fallback_does_not_trip_on_non_transient_auth_errors() {
         let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(5_000)));
         let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
-        let budget = DailyBudgetTracker::new(clock.now(), 100_000);
+        let budget = DailyBudgetTracker::new(clock.now(), Some(100_000));
 
         let primary = Arc::new(CountingTestProvider::new(
             "openai",
@@ -3518,6 +3558,7 @@ mod tests {
                     provider: Arc::clone(&fallback) as Arc<dyn ModelProvider>,
                     upstream_model: "model-backup".to_owned(),
                     context_window: None,
+                    efforts: Vec::new(),
                     model: "model-backup".to_owned(),
                     label: "backup-provider".to_owned(),
                     fallbacks: Vec::new(),
@@ -3657,7 +3698,7 @@ mod tests {
             let transient = CircuitBreakerRegistry::is_transient_failure(class);
             let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(7_000)));
             let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
-            let budget = DailyBudgetTracker::new(clock.now(), 100_000);
+            let budget = DailyBudgetTracker::new(clock.now(), Some(100_000));
             let primary = Arc::new(CountingTestProvider::new(
                 "openai",
                 [err_outcome("openai", "gpt-4o", class, "boom")],
@@ -3680,6 +3721,7 @@ mod tests {
                         provider: Arc::clone(&fallback) as Arc<dyn ModelProvider>,
                         upstream_model: "model-backup".to_owned(),
                         context_window: None,
+                        efforts: Vec::new(),
                         model: "model-backup".to_owned(),
                         label: "backup-provider".to_owned(),
                         fallbacks: Vec::new(),
@@ -3826,7 +3868,7 @@ max_retries = 3
     async fn concurrency_limit_fails_closed_without_provider_invocation() {
         let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(10_000)));
         let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
-        let budget = DailyBudgetTracker::new(clock.now(), 100_000);
+        let budget = DailyBudgetTracker::new(clock.now(), Some(100_000));
         let provider = Arc::new(CountingTestProvider::new(
             "mock-provider",
             [ok_outcome("mock-provider", "mock-model", 10)],
@@ -4149,6 +4191,7 @@ max_retries = 3
             provider: Arc::clone(&provider) as Arc<dyn ModelProvider>,
             upstream_model: "m".to_owned(),
             context_window: Some(1_000),
+            efforts: Vec::new(),
             model: "m".to_owned(),
             label: "summary-counter".to_owned(),
             fallbacks: Vec::new(),
@@ -4159,7 +4202,7 @@ max_retries = 3
         };
         let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(10_000)));
         let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
-        let budget = DailyBudgetTracker::new(clock.now(), 100_000);
+        let budget = DailyBudgetTracker::new(clock.now(), Some(100_000));
         let exec = GatewayModelExecutor::with_routes(
             routes,
             &cfg,

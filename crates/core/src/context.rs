@@ -205,8 +205,8 @@ pub struct CoreSelfCard {
     pub calibration_auroc_2: f64,
     pub calibration_meta_d_prime: f64,
     pub calibration_bias: f64,
-    /// Pillar 3: operational budget headroom `(1 - used / limit)` in `[0, 1]`.
-    pub budget_headroom_ratio: f64,
+    /// Pillar 3: operational budget headroom `(1 - used / limit)` in `[0, 1]`, or `None` when no limit is set.
+    pub budget_headroom_ratio: Option<f64>,
     /// Pillar 4: claim/principle consistency Beta and recorded contradiction flags.
     pub principle_alpha: f64,
     pub principle_beta: f64,

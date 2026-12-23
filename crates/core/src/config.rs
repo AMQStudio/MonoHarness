@@ -95,7 +95,7 @@ impl Default for CoreConfig {
         Self {
             format_version: CURRENT_CORE_CONFIG_VERSION,
             seed: 1,
-            daily_budget_limit: 100_000.0,
+            daily_budget_limit: 0.0,
             max_queue_class_a: 1024,
             max_queue_class_b: 2048,
             max_queue_class_c: 4096,

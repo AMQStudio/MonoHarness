@@ -205,6 +205,11 @@ pub fn build_valve_snapshot(
         ..monoharness_valve::ValveSnapshot::default()
     };
     let tz = cfg.soul.timezone.trim();
+    snapshot.assistant_timezone = if tz.is_empty() {
+        "UTC".to_owned()
+    } else {
+        tz.to_owned()
+    };
     snapshot.known_actors.insert(owner_actor.clone());
     if !tz.is_empty() {
         snapshot

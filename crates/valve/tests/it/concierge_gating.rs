@@ -691,3 +691,71 @@ fn generic_plugin_lifecycle_config_and_interaction_valve_gating() {
         "tainted interaction_request MUST NOT allow automatically, got {dec:?}"
     );
 }
+
+#[test]
+fn manage_capabilities_allow_owner_list_keep_mutations_held_and_refuse_guests() {
+    let mut valve = make_valve(true, Taint::Trusted);
+    let manage_caps = [
+        "system.soul_manage",
+        "system.schedule_manage",
+        "system.people_manage",
+        "system.rbac_manage",
+    ];
+    for (i, cap) in manage_caps.iter().enumerate() {
+        let mut act = make_action(
+            &format!("list_owner_{i}"),
+            cap,
+            owner_actor(),
+            Taint::Trusted,
+            json!({"action": "list"}),
+        );
+        let dec = valve.action(&mut act);
+        assert_eq!(
+            dec,
+            DoorDecision::Allow,
+            "owner list on {cap} must not ask for approval, got {dec:?}"
+        );
+
+        let mut guest_act = make_action(
+            &format!("list_guest_{i}"),
+            cap,
+            guest_actor(),
+            Taint::Trusted,
+            json!({"action": "list"}),
+        );
+        let guest_dec = valve.action(&mut guest_act);
+        assert!(
+            matches!(
+                guest_dec,
+                DoorDecision::Refuse { ref reason, .. }
+                    if reason == ValveReasonTag::NonOwnerIdentityChange.as_str()
+            ),
+            "guest list on {cap} must remain hard-refused, got {guest_dec:?}"
+        );
+    }
+
+    for (cap, payload) in [
+        (
+            "system.people_manage",
+            json!({"action": "upsert_person", "actor_id": "per_alice"}),
+        ),
+        (
+            "system.people_manage",
+            json!({"action": "delete_person", "actor_id": "per_alice"}),
+        ),
+        (
+            "system.rbac_manage",
+            json!({"action": "upsert_role", "role": "helper", "allow": []}),
+        ),
+        ("system.people_manage", json!({"action": "mystery"})),
+        ("system.people_manage", json!({})),
+        ("system.rbac_manage", json!({"action": "mystery"})),
+        ("system.rbac_manage", json!({})),
+    ] {
+        assert!(
+            requires_mandatory_owner_approval(cap, &serde_json::to_vec(&payload).unwrap())
+                .is_some(),
+            "expected mandatory approval for {cap} payload {payload}"
+        );
+    }
+}

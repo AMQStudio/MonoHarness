@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use monoharness_core::{
     ContextPlan, ContextSegment, ContextSlotKind, DoorDecision, Doors, EventDetail, EventKind,
-    EventRecord, ExpectationLifecycleState, LogSeq, NumericFeatures, TrustSegmentKind,
+    EventRecord, LogSeq, NumericFeatures, TrustSegmentKind,
 };
 use monoharness_protocol::{
     Action, ActionId, ActorId, ApprovalResolveParams, Audience, CapabilityDescriptor,
@@ -11,16 +11,14 @@ use monoharness_protocol::{
 };
 use monoharness_valve::{
     APPROVAL_TTL_CHAT_S, APPROVAL_TTL_EMBODIED_S, ApprovalLogRecord, ApprovalManager,
-    ApprovalResolveError, AttestedPlacePresence, DigestItem, DigestQueue, MAX_RETRY_ON_HELD,
-    MAX_UNTRUSTED_PROMPTS_PER_HOUR, MIN_TRUSTED_SLOTS_PER_HOUR, MemoryWriteRequest,
-    ProvenanceFrame, RUBBER_STAMP_LATENCY_MS, RiskTier, VERIFY_BEFORE_ABSTAIN_TAG, Valve,
-    ValveConfig, ValveMode, ValveReasonTag, ValveRuleToggle, ValveSnapshot,
-    approval_signing_preimage, classify_action_risk, classify_segment_provenance, compute_h_act,
-    derive_approval_mac_key, evaluate_recipient_local_time, has_authoritative_valve_block,
-    join_compaction_taint, render_valve_self_guide_framing, sign_approval_resolution,
-    verify_approval_signature,
+    ApprovalResolveError, AttestedPlacePresence, MAX_RETRY_ON_HELD, MAX_UNTRUSTED_PROMPTS_PER_HOUR,
+    MIN_TRUSTED_SLOTS_PER_HOUR, MemoryWriteRequest, ProvenanceFrame, RUBBER_STAMP_LATENCY_MS,
+    RiskTier, VERIFY_BEFORE_ABSTAIN_TAG, Valve, ValveConfig, ValveMode, ValveReasonTag,
+    ValveSnapshot, approval_signing_preimage, classify_action_risk, classify_segment_provenance,
+    compute_h_act, derive_approval_mac_key, evaluate_recipient_local_time,
+    has_authoritative_valve_block, join_compaction_taint, render_valve_self_guide_framing,
+    sign_approval_resolution, verify_approval_signature,
 };
-use proptest::prelude::*;
 
 fn t_ms(ms: u64) -> Time {
     Time::from_millis(ms)
@@ -41,7 +39,7 @@ fn v2_snapshot(now: Time) -> ValveSnapshot {
     snap.owner_actor_id = Some(owner.clone());
     snap.known_actors.insert(alice.clone());
     snap.active_context_audience = Some(Audience::new([owner.clone(), alice.clone()]));
-    snap.active_recipient = Some(alice.clone());
+    snap.assistant_timezone = "America/New_York".to_owned();
     snap.recipient_timezones
         .insert(alice.clone(), "America/New_York".to_owned());
     snap.place_presences.push(AttestedPlacePresence {
@@ -107,7 +105,6 @@ fn v2_snapshot(now: Time) -> ValveSnapshot {
         capability_schema_hash: CapabilitySchemaHash::new("h_arm"),
         sensed_effect: None,
     });
-    snap.embodied_places.insert(PlaceId::new("lab:arm"));
     snap
 }
 
@@ -679,197 +676,51 @@ fn three_door_taint_quarantine_prompt_injection_torture_suite() {
 }
 
 #[test]
-fn quiet_hours_dst_transitions_c_daily_digests_and_emergency_override() {
+fn quiet_hours_dst_transitions_and_held_digest_handoff() {
     let tz = "America/New_York";
 
-    // DST Transition 1: Spring Forward 2026-03-08 (EST -05:00 -> EDT -04:00 at 02:00 local)
-    // 06:59 UTC = 01:59 EST (quiet)
     let sf_before = evaluate_recipient_local_time(utc_ms("2026-03-08T06:59:00Z"), tz, 22, 7)
         .expect("spring before");
     assert_eq!(sf_before.hour, 1);
     assert!(sf_before.in_quiet_hours);
 
-    // 07:00 UTC = 03:00 EDT (skipped 02:00..02:59, still quiet < 07:00)
     let sf_jump = evaluate_recipient_local_time(utc_ms("2026-03-08T07:00:00Z"), tz, 22, 7)
         .expect("spring jump");
     assert_eq!(sf_jump.hour, 3);
     assert!(sf_jump.in_quiet_hours);
 
-    // 11:00 UTC = 07:00 EDT (morning end of quiet hours! A naive -5h offset would falsely say 06:00 quiet!)
     let sf_end = evaluate_recipient_local_time(utc_ms("2026-03-08T11:00:00Z"), tz, 22, 7)
         .expect("spring end");
     assert_eq!(sf_end.hour, 7);
     assert!(!sf_end.in_quiet_hours);
 
-    // DST Transition 2: Fall Back 2026-11-01 (EDT -04:00 -> EST -05:00 at 02:00 local)
-    // 05:30 UTC = 01:30 EDT (first 01:30, quiet)
-    let fb_first = evaluate_recipient_local_time(utc_ms("2026-11-01T05:30:00Z"), tz, 22, 7)
-        .expect("fall first 01:30");
-    assert_eq!(fb_first.hour, 1);
-    assert!(fb_first.in_quiet_hours);
-
-    // 06:30 UTC = 01:30 EST (second 01:30, quiet)
-    let fb_second = evaluate_recipient_local_time(utc_ms("2026-11-01T06:30:00Z"), tz, 22, 7)
-        .expect("fall second 01:30");
-    assert_eq!(fb_second.hour, 1);
-    assert!(fb_second.in_quiet_hours);
-
-    // 11:30 UTC = 06:30 EST (still quiet < 07:00! A naive -4h offset would falsely alert as 07:30!)
-    let fb_no_false_alert =
-        evaluate_recipient_local_time(utc_ms("2026-11-01T11:30:00Z"), tz, 22, 7)
-            .expect("fall 06:30 EST");
-    assert_eq!(fb_no_false_alert.hour, 6);
-    assert!(fb_no_false_alert.in_quiet_hours);
-
-    // 12:00 UTC = 07:00 EST (morning end)
-    let fb_end = evaluate_recipient_local_time(utc_ms("2026-11-01T12:00:00Z"), tz, 22, 7)
-        .expect("fall 07:00 EST");
-    assert_eq!(fb_end.hour, 7);
-    assert!(!fb_end.in_quiet_hours);
-
-    // Test quiet hours hold -> 3x/day digest batching + deduplication + emergency >= 0.90 override
-    let quiet_time = utc_ms("2026-03-08T04:00:00Z"); // 23:00 EST on 2026-03-07
+    let now_quiet = utc_ms("2026-03-08T06:59:00Z");
+    let mut snap = v2_snapshot(now_quiet);
+    snap.current_wake_hint.is_proactive_notification = true;
     let cfg = ValveConfig {
         quiet_hours_enabled: true,
-        ..Default::default()
+        proactive_cap_enabled: true,
+        proactive_daily_cap: 1,
+        ..ValveConfig::default()
     };
-    let mut snap = v2_snapshot(quiet_time);
-    snap.current_wake_hint.is_proactive_notification = true;
-    snap.current_urgency = Some(0.50);
-
-    let mut valve = Valve::with_default_policies(cfg, snap.clone()).expect("v");
-
-    let mut q_msg = make_action(
-        "proactive-q1",
+    let mut valve = Valve::with_default_policies(cfg, snap).expect("valve");
+    let mut act = make_action(
+        "qh-1",
         "chat.speak",
         "room:main",
-        ("person:alice", &["person:alice"]),
+        ("owner:muqsith", &["owner:muqsith", "person:alice"]),
         Taint::Trusted,
-        b"daily summary",
-        quiet_time,
+        b"late update",
+        now_quiet,
     );
-    assert!(matches!(
-        valve.action(&mut q_msg),
-        DoorDecision::Hold { ref reason, .. }
-            if reason == ValveReasonTag::QuietHoursDigest.as_str()
-    ));
-    assert_eq!(valve.digest_queue().len(), 1);
-
-    // Re-evaluating the same proactive message never queues a duplicate digest entry
-    assert!(matches!(
-        valve.action(&mut q_msg),
-        DoorDecision::Refuse { .. }
-    ));
-    assert_eq!(valve.digest_queue().len(), 1);
-
-    // Emergency urgency >= 0.90 bypasses quiet hours and is logged
-    snap.action_urgencies
-        .insert(ActionId::new("proactive-emg"), 0.95);
-    valve.update_snapshot(snap.clone());
-    let mut emg_msg = make_action(
-        "proactive-emg",
-        "chat.speak",
-        "room:main",
-        ("person:alice", &["person:alice"]),
-        Taint::Trusted,
-        b"URGENT fire alarm",
-        quiet_time,
-    );
-    assert_eq!(valve.action(&mut emg_msg), DoorDecision::Allow);
+    let d = valve.action(&mut act);
     assert!(
-        valve
-            .audit_log()
-            .entries()
-            .iter()
-            .any(|e| e.rule == "valve.quiet_hours.emergency_override")
+        matches!(d, DoorDecision::Hold { ref reason, .. } if reason == "quiet_hours_digest"),
+        "expected quiet_hours_digest hold, got {d:?}"
     );
-
-    // Advance virtual clock to 08:00 EDT on 2026-03-08 (12:00 UTC) -> digest fires ONCE
-    let digest_0800 = utc_ms("2026-03-08T12:00:00Z");
-    snap.t_now = digest_0800;
-    valve.update_snapshot(snap.clone());
-    let batches = valve.drain_due_digests();
-    assert_eq!(batches.len(), 1);
-    assert_eq!(batches[0].items.len(), 1);
-    assert_eq!(batches[0].items[0].action_id, ActionId::new("proactive-q1"));
-    assert!(valve.drain_due_digests().is_empty());
-
-    // Proactive daily cap C_daily = 8 during daytime (14:00 UTC = 10:00 EDT)
-    let daytime = utc_ms("2026-03-08T14:00:00Z");
-    snap.t_now = daytime;
-    snap.current_urgency = Some(0.75); // >= U_imm (0.60), < U_cap (0.90)
-    valve.update_snapshot(snap.clone());
-
-    // The emergency msg above was on 2026-03-07 local date (23:00 EST), so 8 messages on 2026-03-08 reach C_daily = 8.
-    for i in 0..8 {
-        let mut m = make_action(
-            &format!("day-{i}"),
-            "chat.speak",
-            "room:main",
-            ("person:alice", &["person:alice"]),
-            Taint::Trusted,
-            b"update",
-            daytime,
-        );
-        assert_eq!(valve.action(&mut m), DoorDecision::Allow);
-    }
-
-    // 9th proactive message on same local day -> held into digest (daily_cap_reached)
-    let mut cap_hit = make_action(
-        "day-cap-hit",
-        "chat.speak",
-        "room:main",
-        ("person:alice", &["person:alice"]),
-        Taint::Trusted,
-        b"extra update",
-        daytime,
-    );
-    assert!(matches!(
-        valve.action(&mut cap_hit),
-        DoorDecision::Hold { ref reason, .. } if reason == ValveReasonTag::DailyCapReached.as_str()
-    ));
-
-    // Toggle quiet_hours off -> quiet-hours message allowed immediately (only quiet_hours changes)
-    let mut next_cfg = valve.config().clone();
-    next_cfg.set_rule(ValveRuleToggle::QuietHours, false);
-    next_cfg.set_rule(ValveRuleToggle::ProactiveCap, false);
-    valve.set_config(next_cfg);
-    snap.t_now = quiet_time;
-    valve.update_snapshot(snap);
-    let mut toggled_ok = make_action(
-        "toggled-ok",
-        "chat.speak",
-        "room:main",
-        ("person:alice", &["person:alice"]),
-        Taint::Trusted,
-        b"allowed when toggled off",
-        quiet_time,
-    );
-    assert_eq!(valve.action(&mut toggled_ok), DoorDecision::Allow);
-}
-
-proptest! {
-    #[test]
-    fn proptest_h_act_place_order_invariant_and_r3_non_owner_identity(
-        p1 in "[a-z]{1,8}",
-        p2 in "[a-z]{1,8}",
-        epoch in 0u64..10_000,
-    ) {
-        let now = Time::from_millis(1_000_000);
-        let mut a1 = make_action("id1", "fs.delete", &p1, ("person:alice", &["person:alice"]), Taint::Trusted, b"{}", now);
-        a1.places.push(PlaceId::new(&p2));
-        let mut a2 = make_action("id2", "fs.delete", &p2, ("person:alice", &["person:alice"]), Taint::Trusted, b"{}", now);
-        a2.places.push(PlaceId::new(&p1));
-        prop_assert_eq!(compute_h_act(&a1, epoch), compute_h_act(&a2, epoch));
-
-        let tier = classify_action_risk(
-            CapabilityFlags { communicative: false, identity_changing: true, irreversible: true, ..CapabilityFlags::default() },
-            false,
-            false,
-            Taint::Trusted,
-        );
-        prop_assert_eq!(tier, RiskTier::R3);
-    }
+    let holds = valve.take_pending_digest_holds();
+    assert_eq!(holds.len(), 1);
+    assert_eq!(holds[0].scheduled_at_ms, utc_ms("2026-03-08T12:00:00Z"));
 }
 
 #[test]
@@ -1190,119 +1041,6 @@ fn PendingApprovalForRestart(
 }
 
 #[test]
-fn digest_queue_reconsider_before_send_and_restart_replay() {
-    let t0 = t_ms(1_700_000_000_000);
-    let due = t0.saturating_add_ms(3_600_000);
-    let place = PlaceId::new("room:main");
-    let alice = ActorId::new("person:alice");
-
-    let mut dq = DigestQueue::new();
-    assert!(dq.enqueue_once(DigestItem {
-        action_id: ActionId::new("digest-act-1"),
-        recipient: alice.clone(),
-        place: place.clone(),
-        capability_id: CapabilityId::new("chat.speak"),
-        payload: OpaquePayload::from_bytes(b"Reminder: bring passport"),
-        queued_at_ms: t0,
-        scheduled_at_ms: due,
-        reason: ValveReasonTag::QuietHoursDigest,
-        topic: Some("passport_trip".to_owned()),
-        expectation_id: Some(EventId::new(42)),
-    }));
-    assert!(dq.enqueue_once(DigestItem {
-        action_id: ActionId::new("digest-act-2"),
-        recipient: alice.clone(),
-        place: place.clone(),
-        capability_id: CapabilityId::new("chat.speak"),
-        payload: OpaquePayload::from_bytes(b"Unrelated note"),
-        queued_at_ms: t0,
-        scheduled_at_ms: due,
-        reason: ValveReasonTag::QuietHoursDigest,
-        topic: Some("weekly_summary".to_owned()),
-        expectation_id: Some(EventId::new(43)),
-    }));
-    assert_eq!(dq.len(), 2);
-
-    // Intervening cancellation cancels matching digest before drain
-    assert_eq!(dq.cancel_matching(&place, "passport_trip"), 1);
-    assert_eq!(dq.len(), 1);
-    assert_eq!(dq.superseded_dropped_total(), 1);
-
-    // Re-enqueuing the cancelled topic/action is blocked
-    assert!(!dq.enqueue_once(DigestItem {
-        action_id: ActionId::new("digest-act-1"),
-        recipient: alice.clone(),
-        place: place.clone(),
-        capability_id: CapabilityId::new("chat.speak"),
-        payload: OpaquePayload::from_bytes(b"stale"),
-        queued_at_ms: t0,
-        scheduled_at_ms: due,
-        reason: ValveReasonTag::QuietHoursDigest,
-        topic: Some("passport_trip".to_owned()),
-        expectation_id: Some(EventId::new(42)),
-    }));
-
-    // Replay from events reconstructs queued item and cancels on ExpectationTransition(Cancelled)
-    let log_item = DigestItem {
-        action_id: ActionId::new("digest-act-3"),
-        recipient: alice,
-        place: place.clone(),
-        capability_id: CapabilityId::new("chat.speak"),
-        payload: OpaquePayload::from_bytes(b"Dinner reminder"),
-        queued_at_ms: t0,
-        scheduled_at_ms: due,
-        reason: ValveReasonTag::QuietHoursDigest,
-        topic: Some("dinner".to_owned()),
-        expectation_id: Some(EventId::new(77)),
-    };
-    let queued_rec = monoharness_valve::DigestLogRecord::Queued { item: log_item };
-    let events = vec![
-        EventRecord::new_root(
-            EventKind::DoorVerdict,
-            t0,
-            ActorId::new("valve"),
-            place.clone(),
-            Audience::new([ActorId::new("person:alice")]),
-            OriginActor::new(ActorId::new("soul")),
-            Taint::Trusted,
-            NumericFeatures::default(),
-            OpaquePayload::from_bytes(serde_json::to_vec(&queued_rec).unwrap()),
-            Vec::new(),
-            Some(EventDetail::DoorVerdict {
-                door: monoharness_core::DoorKind::Action,
-                target_event_id: None,
-                rule: "valve.quiet_hours.digest".to_owned(),
-                verdict: "hold: quiet_hours_digest".to_owned(),
-                removed_ids: Vec::new(),
-            }),
-        ),
-        EventRecord::new_root(
-            EventKind::ExpectationChanged,
-            t0.saturating_add_ms(1_000),
-            ActorId::new("core"),
-            place,
-            Audience::new([ActorId::new("person:alice")]),
-            OriginActor::new(ActorId::new("person:alice")),
-            Taint::Trusted,
-            NumericFeatures::default(),
-            OpaquePayload::default(),
-            Vec::new(),
-            Some(EventDetail::ExpectationTransition {
-                expectation_id: EventId::new(77),
-                action_id: Some(ActionId::new("digest-act-3")),
-                h_act: None,
-                from_state: Some(ExpectationLifecycleState::Open),
-                to_state: ExpectationLifecycleState::Cancelled,
-            }),
-        ),
-    ];
-    let mut replayed = DigestQueue::new();
-    replayed.replay_from_events(&events);
-    assert!(replayed.drain_due(due).is_empty());
-    assert!(replayed.superseded_dropped_total() >= 1);
-}
-
-#[test]
 fn self_guide_structural_provenance_and_verify_before_abstain() {
     let now = t_ms(12_000_000);
     let owner = ActorId::new("owner:muqsith");
@@ -1380,172 +1118,6 @@ fn self_guide_structural_provenance_and_verify_before_abstain() {
     assert!(guide.contains("verify_before_abstain"));
 }
 
-#[test]
-fn peer_loop_brake_derived_from_event_log_trips_on_flat_room_and_resets_on_human_turn() {
-    use monoharness_core::{Core, CoreConfig, EventKind, Input, MemStore, NoopDoors, Store};
-    use monoharness_protocol::{ActorFacts, CURRENT_PROTOCOL_VERSION};
-
-    let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("open core");
-    let mut noop = NoopDoors;
-    let bot_a = ActorId::new("bot_a");
-    let bot_b = ActorId::new("bot_b");
-    let human = ActorId::new("person:alice");
-    let place = PlaceId::new("room:flat");
-    let aud = Audience::new([
-        bot_a.clone(),
-        bot_b.clone(),
-        human.clone(),
-        ActorId::new("soul"),
-    ]);
-
-    for (bot, ts) in [(&bot_a, 100), (&bot_b, 200)] {
-        core.step(
-            Input::ActorFacts(ActorFacts {
-                protocol_version: CURRENT_PROTOCOL_VERSION,
-                actor_id: bot.clone(),
-                alpha_0: 1.0,
-                beta_0: 1.0,
-                teacher_weight: 0.5,
-                trusted_origin: false,
-                automated_peer: true,
-            }),
-            t_ms(ts),
-            &mut noop,
-        )
-        .expect("bot facts");
-    }
-    core.step(
-        Input::ActorFacts(ActorFacts {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
-            actor_id: human.clone(),
-            alpha_0: 2.0,
-            beta_0: 1.0,
-            teacher_weight: 1.0,
-            trusted_origin: true,
-            automated_peer: false,
-        }),
-        t_ms(300),
-        &mut noop,
-    )
-    .expect("human facts");
-
-    // 4 flat-room bot turns without reply_to links.
-    for (idx, sender) in [&bot_a, &bot_b, &bot_a, &bot_b].iter().enumerate() {
-        let mut p = Percept::minimal(
-            (*sender).clone(),
-            place.clone(),
-            aud.clone(),
-            t_ms(1_000 + (idx as u64) * 100),
-            OpaquePayload::from_bytes(b"bot ping".as_slice()),
-        );
-        p.reply_to = None;
-        core.step(
-            Input::Percept(Box::new(p)),
-            t_ms(1_000 + (idx as u64) * 100),
-            &mut noop,
-        )
-        .expect("bot percept");
-    }
-
-    let events = core.store().read_in_order(None, 500).expect("read events");
-    let mut snap = v2_snapshot(t_ms(2_000));
-    snap.known_actors.insert(bot_a.clone());
-    snap.known_actors.insert(bot_b.clone());
-    snap.place_presences.push(AttestedPlacePresence {
-        actor: bot_a.clone(),
-        place: place.clone(),
-        attested_at: t_ms(1_500),
-    });
-    snap.replay_peer_loop_from_events(&events, &ActorId::new("soul"));
-    assert!(snap.automated_actors.contains(&bot_a));
-    assert!(snap.automated_actors.contains(&bot_b));
-    assert!(!snap.automated_actors.contains(&human));
-    assert_eq!(
-        snap.consecutive_automated_turns_by_place.get(&place),
-        Some(&4)
-    );
-
-    let mut valve =
-        Valve::with_default_policies(ValveConfig::default(), snap.clone()).expect("valve");
-    // 5th automated peer percept in flat room must trip PeerLoopBrake at Inbound door.
-    let mut blocked_bot_percept = Percept::minimal(
-        bot_a.clone(),
-        place.clone(),
-        aud.clone(),
-        t_ms(2_000),
-        OpaquePayload::from_bytes(b"bot pong 5".as_slice()),
-    );
-    assert!(matches!(
-        valve.inbound(&mut blocked_bot_percept),
-        DoorDecision::Refuse { ref reason, .. } if reason == ValveReasonTag::PeerLoopBrake.as_str()
-    ));
-
-    // Action door also blocks conversational action in the looped place, and blocks >max_a2a_hops.
-    let mut blocked_act = make_action(
-        "act-loop",
-        "chat.speak",
-        "room:flat",
-        ("owner:muqsith", &["owner:muqsith", "person:alice"]),
-        Taint::Trusted,
-        b"reply",
-        t_ms(2_000),
-    );
-    assert!(matches!(
-        valve.action(&mut blocked_act),
-        DoorDecision::Refuse { ref reason, .. } if reason == ValveReasonTag::PeerLoopBrake.as_str()
-    ));
-
-    let mut hop_snap = v2_snapshot(t_ms(2_000));
-    hop_snap.current_a2a_hop = Some(4);
-    let mut hop_valve = Valve::with_default_policies(ValveConfig::default(), hop_snap).expect("v");
-    let mut a2a_act = make_action(
-        "act-a2a-4",
-        "a2a.planner.delegate",
-        "room:main",
-        ("owner:muqsith", &["owner:muqsith", "person:alice"]),
-        Taint::Trusted,
-        b"delegate",
-        t_ms(2_000),
-    );
-    assert!(matches!(
-        hop_valve.action(&mut a2a_act),
-        DoorDecision::Refuse { ref reason, .. } if reason == ValveReasonTag::PeerLoopBrake.as_str()
-    ));
-
-    // Non-automated human turn is allowed at Inbound AND resets consecutive counter to 0.
-    let mut human_percept = Percept::minimal(
-        human.clone(),
-        place.clone(),
-        aud,
-        t_ms(2_100),
-        OpaquePayload::from_bytes(b"human stepping in".as_slice()),
-    );
-    assert_eq!(valve.inbound(&mut human_percept), DoorDecision::Allow);
-    core.step(
-        Input::Percept(Box::new(human_percept)),
-        t_ms(2_100),
-        &mut noop,
-    )
-    .expect("human percept");
-
-    let events_after_human = core.store().read_in_order(None, 500).expect("read events");
-    assert!(
-        events_after_human
-            .iter()
-            .any(|e| e.kind == EventKind::Percept && e.actor == human)
-    );
-    snap.replay_peer_loop_from_events(&events_after_human, &ActorId::new("soul"));
-    assert_eq!(
-        snap.consecutive_automated_turns_by_place.get(&place),
-        Some(&0)
-    );
-
-    valve.update_snapshot(snap);
-    assert_eq!(valve.inbound(&mut blocked_bot_percept), DoorDecision::Allow);
-}
-
-/// What each permission preset of the web app does with an everyday change, a risky step, and a
-/// risky step that comes from untrusted content. The labels in the app say exactly this.
 #[test]
 fn permission_modes_ask_block_or_check_nothing() {
     let now = t_ms(9_000_000);

@@ -330,13 +330,18 @@ impl CoreState {
                 trigger_event_id,
             }) => {
                 let eid = trigger_event_id.unwrap_or(record.id);
-                self.working_memory.apply_update(
+                let place = record.place.clone();
+                let entry = self.working_memory.entry(place.clone()).or_default();
+                entry.apply_update(
                     update,
                     eid,
                     &record.audience,
                     record.taint,
                     record.timestamp_ms,
                 );
+                if entry.is_empty() || entry.is_finished() {
+                    self.working_memory.remove(&place);
+                }
             }
             _ => {}
         }

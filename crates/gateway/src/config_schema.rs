@@ -631,9 +631,9 @@ mod projection {
         #[schemars(extend("x-subsection" = "Provider & Model", "x-tier" = "primary", "x-apply" = "live"))]
         alias: String,
         /// # Daily Token Budget
-        /// UTC-day token budget cap enforced by Valve.
+        /// Optional UTC-day token budget cap enforced by Valve (omit for no limit).
         #[schemars(range(min = 1, max = 100_000_000), extend("x-subsection" = "Budget & Headers", "x-tier" = "primary", "x-apply" = "live"))]
-        daily_token_budget: u64,
+        daily_token_budget: Option<u64>,
         /// # Reasoning Effort
         /// Reasoning effort override (auto uses the provider default; or choose a level supported by the active model).
         #[schemars(extend(

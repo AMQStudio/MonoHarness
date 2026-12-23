@@ -230,11 +230,9 @@ pub fn build_valve_self_snapshot(
         };
     }
 
-    let local_view = snapshot.active_recipient.as_ref().and_then(|recipient| {
-        let tz = snapshot
-            .recipient_timezones
-            .get(recipient)
-            .map_or("UTC", String::as_str);
+    let local_view = {
+        let tz = snapshot.assistant_timezone.trim();
+        let tz = if tz.is_empty() { "UTC" } else { tz };
         evaluate_recipient_local_time(
             snapshot.t_now,
             tz,
@@ -242,8 +240,14 @@ pub fn build_valve_self_snapshot(
             config.quiet_end_hour,
         )
         .ok()
-        .map(|view| (recipient, view))
-    });
+        .map(|view| {
+            let key = snapshot
+                .owner_actor_id
+                .clone()
+                .unwrap_or_else(|| monoharness_protocol::ActorId::new("soul"));
+            (key, view)
+        })
+    };
 
     let quiet_hours_active = config.quiet_hours_enabled
         && (local_view
@@ -290,7 +294,11 @@ pub fn build_valve_self_snapshot(
     if config.proactive_cap_enabled && daily_cap_remaining == Some(0) {
         opaque_tags.push(ValveReasonTag::DailyCapReached.as_str().to_owned());
     }
-    if config.budget_guard_enabled && snapshot.daily_tokens_used >= config.daily_token_budget {
+    if config.budget_guard_enabled
+        && config
+            .daily_token_budget
+            .is_some_and(|limit| snapshot.daily_tokens_used >= limit)
+    {
         opaque_tags.push(ValveReasonTag::BudgetExhausted.as_str().to_owned());
     }
     if config.peer_loop_brake_enabled

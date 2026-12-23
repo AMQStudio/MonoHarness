@@ -2,6 +2,40 @@
 
 ## v0.1.0-rc.2 (unreleased)
 
+### Per-place working memory, proactive delivery, side calls, and hello budget
+
+- **Breaking:** `CoreState.working_memory` is now `BTreeMap<PlaceId, WorkingMemoryState>` (one active
+  plan per place instead of one per assistant), and `SNAPSHOT_VERSION` is bumped to `19` with no
+  migration. Empty or finished plans (all plan steps `Done`) are dropped from state; `HardForget`
+  clears only places whose audience or `last_event_id` matches. Long-term memory stays shared by the
+  assistant.
+- Proactive delivery (`proactive-delivery`): the gateway derives `WakeDispatchHint` strictly from
+  the turn's root cause (no wordlists) and syncs peer-loop state from `CoreState`. Held messages
+  under quiet hours or the daily cap are stored as `digest:` commitments in Core's commitment book
+  with DST-safe `jiff` scheduling in the assistant's timezone, delivered once per `(place, audience)`
+  group after restart or missed digest slots, and removed on `HardForget`. Removed the separate
+  `DigestQueue`, `replay_peer_loop_from_events`, and unused `ValveSnapshot` fields
+  (`physical_presences`, `embodied_places`, `current_urgency`, `action_urgencies`,
+  `active_recipient`).
+- Side calls (chat titles and non-`Reason` wakes) now use `lowest_side_call_effort_for_soul` (the
+  lowest effort level declared by the route, omitted when unknown), with no fixed `256`-token cap on
+  title generation. Failed titles are logged once and not retried.
+- **Breaking:** trimmed duplicate timezone/local-time lines in `[TEMPORAL]`/`[RUNTIME]` and omitted
+  empty `[PROCEDURES]`, `[COMMITMENTS]`, and `[RECALLED]` blocks to keep hello prompts under 4,500
+  tokens; golden prompts updated accordingly.
+- Read actions (`list`, `status`, `discover`, `inspect`) on any `*_manage` capability no longer
+  require mandatory owner approval (one shared rule in `valve::approvals`; missing/unknown actions
+  and mutations still hold, and non-owners remain hard-refused). Updated `system.people_manage`'s
+  catalogue description to state it is only for owner-requested account/link management.
+- **Breaking:** `model.daily_token_budget` is now `Option<u64>` with no default limit (absent/`null`
+  means unlimited; the `100_000` default is removed from `core`, `valve`, and `gateway`).
+  Status/config/settings APIs report `null` when unset, and the prompt omits `pillar_3_budget` when
+  there is no limit (`CoreSelfCard.budget_headroom_ratio` and
+  `SelfCardRecalibrated.budget_headroom_ratio` are now `Option<f64>`). Context-door refusals now
+  record the door's reason on `turn.failed` instead of `context_refused`, surfaced by web and chat
+  channels as the existing budget notice. `receipt.read` now defaults to 32 KB (larger on request)
+  and reads without an explicit 120-line cutoff.
+
 ### Settings and plugins (`ui-settings-and-plugins`)
 
 - Settings is one page with six sections: General, Models, Assistants, Permissions, Plugins and

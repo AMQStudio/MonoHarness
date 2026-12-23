@@ -33,7 +33,9 @@ GatewayConfig {
     },
     model: ModelConfig {
         model: "alpha",
-        daily_token_budget: 500000,
+        daily_token_budget: Some(
+            500000,
+        ),
         max_output_tokens: Some(
             4096,
         ),

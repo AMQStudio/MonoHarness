@@ -19,6 +19,8 @@ use crate::gate::{ExpectationCue, PromiseSummary, cosine_similarity};
 
 /// Fixed cosine similarity threshold for free-text condition classification wake-ups.
 pub const DEFAULT_WAKE_GATE_LO: f64 = 0.35;
+/// Prefix marking commitment-book entries created for proactive messages held until digest.
+pub const DIGEST_CONDITION_PREFIX: &str = "digest:";
 const DEFAULT_AGENCY_TOLERANCE_K: f64 = 2.5;
 
 /// Physical/sensor effect prediction metadata attached to an [`ExpectKind::Effect`] record (`R-09`).
@@ -932,6 +934,19 @@ const fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
     let year = y + if m <= 2 { 1 } else { 0 };
     (year, m, d)
+}
+
+/// Whether `schedule` names the hours it runs at (`0 7,23 * * *`). One that runs all the time
+/// (`*/15 * * * *`, every hour, every 10 minutes) names none.
+#[must_use]
+pub(crate) fn is_at_set_hours(schedule: &RecurrenceSchedule) -> bool {
+    let RecurrenceSchedule::Cron(expression) = schedule else {
+        return false;
+    };
+    let fields: Vec<&str> = expression.split_whitespace().collect();
+    // The hour comes before day, month and weekday, with or without a field for seconds.
+    let hour = fields.len().checked_sub(4).and_then(|at| fields.get(at));
+    hour.is_some_and(|hour| hour.split(',').all(|part| part.parse::<u8>().is_ok()))
 }
 
 #[cfg(test)]

@@ -436,6 +436,26 @@ pub(super) fn extract_turn_error(events: &[Value], place: &str) -> Option<TurnEr
                     None,
                 ));
             }
+            "verdict" if detail_str(ev, "label") == "turn.failed" => {
+                let reason = ev
+                    .get("payload")
+                    .and_then(|p| serde_json::from_str::<Value>(&value_text(p)).ok())
+                    .and_then(|v| {
+                        v.get("reason")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned)
+                    })
+                    .unwrap_or_default();
+                if reason == "daily_token_budget_exhausted" || reason == "budget_exhausted" {
+                    return Some(TurnError::new(
+                        "daily_token_budget_exhausted",
+                        "Daily token budget reached. Raise your daily budget in Settings or wait for the daily reset.",
+                        reason,
+                        None,
+                    ));
+                }
+                continue;
+            }
             "decision" => {
                 let outcome = detail_str(ev, "outcome");
                 if outcome.eq_ignore_ascii_case("silent") {

@@ -1,15 +1,16 @@
 use std::fmt::Write as _;
 
 use monoharness_core::{
-    CapabilityCatalogEntry, Core, CoreConfig, CoreError, Effect, Input, MAX_RECEIPT_ARTIFACTS,
-    MAX_SIM_ATTEMPTS_PER_PROBLEM, MAX_SIM_PROBLEMS, MemStore, ModelPurpose, NoopDoors,
-    RECEIPT_SPILLOVER_THRESHOLD_BYTES, RecordSimAttemptParams, SimAttemptOutcome,
-    SimModelCondition, SkillBook, Store,
+    CapabilityCatalogEntry, ContextPlan, Core, CoreConfig, CoreError, DoorDecision, Doors, Effect,
+    EventDetail, Input, MAX_RECEIPT_ARTIFACTS, MAX_SIM_ATTEMPTS_PER_PROBLEM, MAX_SIM_PROBLEMS,
+    MemStore, ModelPurpose, NoopDoors, RECEIPT_SPILLOVER_THRESHOLD_BYTES, RecordSimAttemptParams,
+    SimAttemptOutcome, SimModelCondition, SkillBook, Store,
 };
 use monoharness_protocol::{
-    ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash,
-    DomainId, EmbeddingTag, EventId, OpaquePayload, Percept, PlaceId, Receipt, ReceiptOutcome,
-    TaggedEmbedding, Taint, TerminationReason, ThoughtAct, Time, VisibleScope,
+    Action, ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
+    CapabilitySchemaHash, DomainId, EmbeddingTag, EventId, OpaquePayload, Percept, PlaceId,
+    Receipt, ReceiptOutcome, TaggedEmbedding, Taint, TerminationReason, ThoughtAct, Time,
+    VisibleScope,
 };
 
 fn t(ms: u64) -> Time {
@@ -1226,11 +1227,13 @@ fn artifact_read_supports_cat_grep_cursors_and_brakes_identical_loops() -> Resul
     assert!(text.contains("artifact_grep"), "{text}");
     assert!(text.contains("NEEDLE_150"), "{text}");
 
-    // 4. head on the single long line still yields a next cursor.
+    // 4. Explicit byte slice smaller than the single long line yields a next cursor.
     let eff = core.step(
         Input::ModelResult {
             request_id: req,
-            acts: vec![read_act(format!("{{\"hash\":\"{short}\",\"head\":1}}"))],
+            acts: vec![read_act(format!(
+                "{{\"hash\":\"{short}\",\"offset_bytes\":0,\"limit_bytes\":2000}}"
+            ))],
         },
         t(1_600),
         &mut doors,
@@ -1279,5 +1282,200 @@ fn artifact_read_supports_cat_grep_cursors_and_brakes_identical_loops() -> Resul
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn receipt_read_returns_20kb_result_whole_in_one_call() -> Result<(), Box<dyn std::error::Error>> {
+    let cfg = CoreConfig::default();
+    let mut core = Core::open(MemStore::new(), cfg)?;
+    let mut doors = NoopDoors;
+    core.register_capability_item(CapabilityCatalogEntry {
+        descriptor: CapabilityDescriptor {
+            id: CapabilityId::new("system.config_inspect"),
+            description: "Inspect configuration".to_owned(),
+            places: vec![PlaceId::new("room:owner")],
+            flags: CapabilityFlags {
+                kind: Some(monoharness_protocol::CapabilityKind::Read),
+                spill: true,
+                ..CapabilityFlags::default()
+            },
+            typical_latency_ms: 5,
+            capability_schema_hash: CapabilitySchemaHash::new("h-cfg"),
+            sensed_effect: None,
+        },
+        is_static_core: false,
+        owner_signed: true,
+        active: true,
+        audience: Audience::new([ActorId::new("owner"), ActorId::new("soul")]),
+        embedding: None,
+    });
+
+    // ~20 KB result spread across 400 lines (exceeds both 4 KB preview and old 120-line default).
+    let mut big = String::new();
+    for i in 1..=400 {
+        big.push_str(&format!(
+            "line_{i:03}_key=value_{i:03}_padding_0123456789abcdef0123456789abcdef\n"
+        ));
+    }
+    assert!(
+        big.len() > 20_000 && big.len() < 30_000,
+        "len={}",
+        big.len()
+    );
+
+    let mut p = Percept::minimal(
+        ActorId::new("owner"),
+        PlaceId::new("room:owner"),
+        Audience::new([ActorId::new("owner"), ActorId::new("soul")]),
+        t(1_000),
+        OpaquePayload::from_bytes(b"inspect config"),
+    );
+    p.addressees = vec![ActorId::new("soul")];
+    let eff = core.step(Input::Percept(Box::new(p)), t(1_000), &mut doors)?;
+    let req = extract_reason_plan(&eff)
+        .expect("wake")
+        .trigger_event_id
+        .expect("req");
+    let eff2 = core.step(
+        Input::ModelResult {
+            request_id: req,
+            acts: vec![ThoughtAct::Act {
+                capability_id: CapabilityId::new("system.config_inspect"),
+                places: vec![PlaceId::new("room:owner")],
+                people: Vec::new(),
+                payload: OpaquePayload::from_bytes(b"{}"),
+                motivation: 4,
+                confidence_0_20: 18,
+                used_ids: Vec::new(),
+                expected: None,
+                domain: None,
+            }],
+        },
+        t(1_100),
+        &mut doors,
+    )?;
+    let action_id = eff2
+        .iter()
+        .find_map(|e| match e {
+            Effect::Dispatch(a) if a.capability_id.as_str() == "system.config_inspect" => {
+                Some(a.action_id.clone())
+            }
+            _ => None,
+        })
+        .expect("dispatch");
+    let eff3 = core.step(
+        Input::Receipt(Receipt {
+            action_id,
+            capability_id: CapabilityId::new("system.config_inspect"),
+            outcome: ReceiptOutcome::Done,
+            reason_code: None,
+            detail: Some(big.clone()),
+            termination_reason: None,
+            progress: None,
+            delivered_units: None,
+            h_act: None,
+            timestamp_ms: t(1_200),
+        }),
+        t(1_200),
+        &mut doors,
+    )?;
+    let plan3 = extract_reason_plan(&eff3).expect("wake with spilled preview");
+    let hash_hex = core
+        .state()
+        .receipt_artifacts
+        .keys()
+        .next()
+        .expect("stored artifact")
+        .clone();
+    let short_hash = &hash_hex[..16];
+    let trig_rec = shown_result(&core, plan3);
+    let trig_text = String::from_utf8_lossy(trig_rec.payload.as_bytes()).to_string();
+    assert!(
+        !trig_text.contains("limit_bytes=4000"),
+        "preview pointer must not nudge the model to read in 4000-byte chunks: {trig_text}"
+    );
+    let req3 = plan3.trigger_event_id.expect("req3");
+    let eff4 = core.step(
+        Input::ModelResult {
+            request_id: req3,
+            acts: vec![ThoughtAct::Act {
+                capability_id: CapabilityId::new("receipt.read"),
+                places: vec![PlaceId::new("room:owner")],
+                people: Vec::new(),
+                payload: OpaquePayload::from_bytes(
+                    format!(r#"{{"hash":"{short_hash}"}}"#).as_bytes(),
+                ),
+                motivation: 4,
+                confidence_0_20: 18,
+                used_ids: Vec::new(),
+                expected: None,
+                domain: None,
+            }],
+        },
+        t(1_300),
+        &mut doors,
+    )?;
+    let read_plan = extract_reason_plan(&eff4).expect("wake after receipt.read");
+    let read_rec = shown_result(&core, read_plan);
+    let read_text = String::from_utf8_lossy(read_rec.payload.as_bytes());
+    assert!(read_text.contains("1: line_001_key="), "missing start");
+    assert!(
+        read_text.contains("400: line_400_key="),
+        "single receipt.read must return the entire 20 KB result whole; got len={}",
+        read_text.len()
+    );
+    assert!(
+        !read_text.contains("[next_cursor:"),
+        "single receipt.read must not paginate a 20 KB result"
+    );
+    Ok(())
+}
+
+#[test]
+fn context_door_refusal_records_door_reason_on_turn_failed()
+-> Result<(), Box<dyn std::error::Error>> {
+    struct RefuseBudgetContext;
+    impl Doors for RefuseBudgetContext {
+        fn inbound(&mut self, _p: &mut Percept) -> DoorDecision {
+            DoorDecision::Allow
+        }
+        fn context(&mut self, _plan: &mut ContextPlan) -> DoorDecision {
+            DoorDecision::Refuse {
+                rule: "valve.context.budget_guard".to_owned(),
+                reason: "budget_exhausted".to_owned(),
+            }
+        }
+        fn action(&mut self, _a: &mut Action) -> DoorDecision {
+            DoorDecision::Allow
+        }
+    }
+
+    let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
+    let mut doors = RefuseBudgetContext;
+    let mut p = Percept::minimal(
+        ActorId::new("owner"),
+        PlaceId::new("web:soul"),
+        Audience::new([ActorId::new("owner"), ActorId::new("soul")]),
+        t(1_000),
+        OpaquePayload::from_bytes(b"hello"),
+    );
+    p.addressees = vec![ActorId::new("soul")];
+    let _ = core.step(Input::Percept(Box::new(p)), t(1_000), &mut doors)?;
+    let events = core.store().read_in_order(None, 64)?;
+    let failed_payload = events
+        .iter()
+        .find_map(|ev| match &ev.detail {
+            Some(EventDetail::Verdict { label, .. }) if label == "turn.failed" => {
+                serde_json::from_slice::<serde_json::Value>(ev.payload.as_bytes()).ok()
+            }
+            _ => None,
+        })
+        .expect("turn.failed marker");
+    assert_eq!(
+        failed_payload["reason"].as_str(),
+        Some("budget_exhausted"),
+        "turn.failed must carry the door reason, got {failed_payload}"
+    );
     Ok(())
 }

@@ -727,7 +727,7 @@ pub enum EventDetail {
     SelfCardRecalibrated {
         degraded_capabilities: Vec<CapabilityId>,
         calibration_samples: u64,
-        budget_headroom_ratio: f64,
+        budget_headroom_ratio: Option<f64>,
         contradiction_flags: u64,
         reason: String,
     },

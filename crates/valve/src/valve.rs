@@ -21,8 +21,7 @@ use crate::approvals::{
 };
 use crate::config::{ValveConfig, ValveMode, ValveRuleToggle};
 use crate::quiet_hours::{
-    DigestBatch, DigestItem, DigestQueue, ProactiveCapTracker, ProactiveEvaluation,
-    evaluate_proactive_notification,
+    HeldDigestSchedule, ProactiveCapTracker, ProactiveEvaluation, evaluate_proactive_notification,
 };
 use crate::rbac::{RbacConfig, RbacDecision, agent_converse_permitted};
 use crate::reason_tags::{ValveReasonTag, build_valve_self_snapshot};
@@ -45,7 +44,7 @@ pub struct Valve {
     snapshot: ValveSnapshot,
     approvals: ApprovalManager,
     proactive_tracker: ProactiveCapTracker,
-    digest_queue: DigestQueue,
+    pending_digest_holds: Vec<HeldDigestSchedule>,
     context_turn_taint: Option<Taint>,
     audit_log: ValveAuditLog,
 }
@@ -60,7 +59,7 @@ impl Valve {
             snapshot,
             approvals: ApprovalManager::new(),
             proactive_tracker: ProactiveCapTracker::default(),
-            digest_queue: DigestQueue::new(),
+            pending_digest_holds: Vec::new(),
             context_turn_taint: None,
             audit_log: ValveAuditLog::new(),
         }
@@ -287,7 +286,6 @@ impl Valve {
             .map(|(aid, p)| (aid, p.pending))
             .collect();
         self.snapshot.state_epoch = self.snapshot.state_epoch.max(replayed_epoch);
-        self.digest_queue.replay_from_events(events);
         self.sync_event_audiences(events);
         self.snapshot
             .replay_guests_from_events(events, &ActorId::new("soul"));
@@ -323,110 +321,16 @@ impl Valve {
         &mut self.approvals
     }
 
-    /// Returns a shared reference to the [`DigestQueue`].
-    #[must_use]
-    pub fn digest_queue(&self) -> &DigestQueue {
-        &self.digest_queue
-    }
-
-    /// Returns a mutable reference to the [`DigestQueue`].
-    pub fn digest_queue_mut(&mut self) -> &mut DigestQueue {
-        &mut self.digest_queue
-    }
-
-    /// Cancels any queued digest items matching `(place, topic_or_expectation_id)` before dispatch.
-    pub fn cancel_queued_digests(
-        &mut self,
-        place: &PlaceId,
-        topic_or_expectation_id: &str,
-    ) -> usize {
-        let cancelled = self
-            .digest_queue
-            .cancel_matching(place, topic_or_expectation_id);
-        if cancelled > 0 {
-            self.audit_log.record_config_change(
-                self.snapshot.log_seq,
-                self.snapshot.t_now,
-                "valve.quiet_hours.digest_cancelled",
-                format!(
-                    "cancelled {cancelled} queued digest(s) in place={} key={topic_or_expectation_id}",
-                    place.as_str()
-                ),
-            );
-        }
-        cancelled
-    }
-
-    /// Applies intervening expectation cancellations/revisions from `events` to suppress stale digests.
-    pub fn reconsider_digests_from_events(&mut self, events: &[EventRecord]) -> usize {
-        let mut cancelled_total = 0usize;
-        for ev in events {
-            match (&ev.kind, &ev.detail) {
-                (
-                    monoharness_core::EventKind::ExpectationChanged,
-                    Some(monoharness_core::EventDetail::ExpectationTransition {
-                        expectation_id,
-                        action_id,
-                        to_state:
-                            monoharness_core::ExpectationLifecycleState::Kept
-                            | monoharness_core::ExpectationLifecycleState::KeptLate
-                            | monoharness_core::ExpectationLifecycleState::Cancelled
-                            | monoharness_core::ExpectationLifecycleState::Released
-                            | monoharness_core::ExpectationLifecycleState::Answered
-                            | monoharness_core::ExpectationLifecycleState::Reached
-                            | monoharness_core::ExpectationLifecycleState::Rejected
-                            | monoharness_core::ExpectationLifecycleState::Expired,
-                        ..
-                    }),
-                ) => {
-                    cancelled_total += self
-                        .digest_queue
-                        .cancel_for_expectation(&ev.place, *expectation_id);
-                    if let Some(aid) = action_id {
-                        cancelled_total +=
-                            self.digest_queue.cancel_matching(&ev.place, aid.as_str());
-                    }
-                }
-                (
-                    monoharness_core::EventKind::ExpectationChanged,
-                    Some(monoharness_core::EventDetail::ExpectationRevised {
-                        expectation_id, ..
-                    }),
-                ) => {
-                    cancelled_total += self
-                        .digest_queue
-                        .cancel_for_expectation(&ev.place, *expectation_id);
-                }
-                _ => {}
-            }
-        }
-        cancelled_total
+    /// Drains proactive notifications held during this step so the host persists them in
+    /// Core's commitment book for delivery at their next digest time.
+    pub fn take_pending_digest_holds(&mut self) -> Vec<HeldDigestSchedule> {
+        std::mem::take(&mut self.pending_digest_holds)
     }
 
     /// Returns a shared reference to the [`ProactiveCapTracker`].
     #[must_use]
     pub fn proactive_cap_tracker(&self) -> &ProactiveCapTracker {
         &self.proactive_tracker
-    }
-
-    /// Drains all due `3x/day` digest batches at `snapshot.t_now` after pre-send reconsideration
-    /// (never using wall clock).
-    pub fn drain_due_digests(&mut self) -> Vec<DigestBatch> {
-        let before = self.digest_queue.superseded_dropped_total();
-        let batches = self.digest_queue.drain_due(self.snapshot.t_now);
-        let dropped = self
-            .digest_queue
-            .superseded_dropped_total()
-            .saturating_sub(before);
-        if dropped > 0 {
-            self.audit_log.record_config_change(
-                self.snapshot.log_seq,
-                self.snapshot.t_now,
-                "valve.quiet_hours.digest_reconsidered",
-                format!("suppressed {dropped} stale/cancelled digest item(s) before drain"),
-            );
-        }
-        batches
     }
 
     /// Sets the [`ValveMode`] and logs the configuration change.
@@ -791,7 +695,10 @@ impl Valve {
         }
 
         if self.config.is_rule_active(ValveRuleToggle::BudgetGuard)
-            && self.snapshot.daily_tokens_used >= self.config.daily_token_budget
+            && self
+                .config
+                .daily_token_budget
+                .is_some_and(|limit| self.snapshot.daily_tokens_used >= limit)
         {
             let hint = self.snapshot.current_wake_hint;
             let single_shot_exempt = hint.is_single_shot_promise && !hint.is_recurrence_monitor;
@@ -923,7 +830,10 @@ impl Valve {
         }
 
         if self.config.is_rule_active(ValveRuleToggle::BudgetGuard)
-            && self.snapshot.daily_tokens_used >= self.config.daily_token_budget
+            && self
+                .config
+                .daily_token_budget
+                .is_some_and(|limit| self.snapshot.daily_tokens_used >= limit)
         {
             let single_shot_exempt = hint.is_single_shot_promise && !hint.is_recurrence_monitor;
             if !single_shot_exempt {
@@ -991,11 +901,7 @@ impl Valve {
             .snapshot
             .capabilities
             .get(&action.capability_id)
-            .is_some_and(|desc| desc.sensed_effect.is_some())
-            || action
-                .places
-                .iter()
-                .any(|p| self.snapshot.embodied_places.contains(p));
+            .is_some_and(|desc| desc.sensed_effect.is_some());
         let effective_taint = combine_taint(action.taint, self.effective_turn_taint());
         let elsewhere = self
             .snapshot
@@ -1278,54 +1184,34 @@ impl Valve {
             self.approvals.consume_grant(&computed_h_act);
         }
 
-        // 6.3 — Recipient-local quiet hours, proactive daily cap C_daily, emergency cutoffs, 3x/day digests.
+        // 6.3 — Assistant-timezone quiet hours, proactive daily cap C_daily, and 3x/day digests
+        // handed off to Core's commitment book.
         if hint.is_proactive_notification
             && (self.config.is_rule_active(ValveRuleToggle::QuietHours)
                 || self.config.is_rule_active(ValveRuleToggle::ProactiveCap))
         {
-            let recipient = self
-                .snapshot
-                .active_recipient
-                .clone()
-                .or_else(|| action.audience.members.iter().next().cloned())
+            let recipient = action
+                .audience
+                .members
+                .iter()
+                .find(|a| a.as_str() != "soul")
+                .cloned()
                 .unwrap_or_else(|| actor.clone());
-            let tz_name = self
-                .snapshot
-                .recipient_timezones
-                .get(&recipient)
-                .map_or("UTC", String::as_str);
-            let urgency = self
-                .snapshot
-                .action_urgencies
-                .get(&action.action_id)
-                .copied()
-                .or(self.snapshot.current_urgency);
+            let tz_name = {
+                let tz = self.snapshot.assistant_timezone.trim();
+                if tz.is_empty() { "UTC" } else { tz }
+            };
 
             match evaluate_proactive_notification(
                 &recipient,
                 tz_name,
                 self.snapshot.t_now,
-                urgency,
                 &self.proactive_tracker,
                 self.snapshot.proactive_sent_today,
                 &self.config,
             ) {
-                ProactiveEvaluation::AllowImmediate {
-                    emergency_override,
-                    local_date,
-                } => {
+                ProactiveEvaluation::AllowImmediate { local_date } => {
                     self.proactive_tracker.record_sent(&recipient, local_date);
-                    if emergency_override {
-                        self.audit_log.record_config_change(
-                            self.snapshot.log_seq,
-                            self.snapshot.t_now,
-                            "valve.quiet_hours.emergency_override",
-                            format!(
-                                "proactive notification {} bypassed quiet_hours/C_daily via emergency urgency",
-                                action.action_id
-                            ),
-                        );
-                    }
                 }
                 ProactiveEvaluation::HoldDigest {
                     reason,
@@ -1336,31 +1222,16 @@ impl Valve {
                         .first()
                         .cloned()
                         .unwrap_or_else(|| PlaceId::new("digest:default"));
-                    let inserted = self.digest_queue.enqueue_once(DigestItem {
+                    self.pending_digest_holds.push(HeldDigestSchedule {
                         action_id: action.action_id.clone(),
-                        recipient,
                         place,
+                        audience: action.audience.clone(),
                         capability_id: action.capability_id.clone(),
                         payload: action.payload.clone(),
-                        queued_at_ms: self.snapshot.t_now,
                         scheduled_at_ms,
                         reason,
-                        topic: action
-                            .correlation_id
-                            .as_ref()
-                            .map(|c| c.as_str().to_owned()),
-                        expectation_id: None,
+                        caused_by: Vec::new(),
                     });
-                    if !inserted {
-                        return (
-                            DoorDecision::Refuse {
-                                rule: "valve.quiet_hours.duplicate_digest".to_owned(),
-                                reason: reason.as_str().to_owned(),
-                            },
-                            Some(reason),
-                            "valve.quiet_hours.duplicate_digest".to_owned(),
-                        );
-                    }
                     return (
                         DoorDecision::Hold {
                             rule: "valve.quiet_hours.digest".to_owned(),

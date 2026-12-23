@@ -2,9 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use monoharness_core::{
-    DecisionOutcome, DecisionReason, EventDetail, EventKind, EventRecord, LogSeq,
-};
+use monoharness_core::{EventKind, EventRecord, LogSeq};
 use monoharness_protocol::{
     ActionId, ActorId, Audience, CapabilityDescriptor, CapabilityId, DeclassToken, EventId,
     OriginActor, OwnerSigned, PendingApproval, PlaceId, Taint, Time,
@@ -75,7 +73,6 @@ pub struct ValveSnapshot {
     pub guest_actors: BTreeSet<ActorId>,
     pub capabilities: BTreeMap<CapabilityId, CapabilityDescriptor>,
     pub place_presences: Vec<AttestedPlacePresence>,
-    pub physical_presences: Vec<AttestedPhysicalPresence>,
     pub item_audiences: BTreeMap<EventId, Audience>,
     pub logged_declass_tokens: Vec<OwnerSigned<DeclassToken>>,
     pub daily_tokens_used: u64,
@@ -87,22 +84,25 @@ pub struct ValveSnapshot {
     pub turn_taint: Taint,
     pub quiet_hours_active: bool,
 
-    // Risk, cross-audience, embodied, and quiet-hours timezone facts
+    // Risk, cross-audience, and quiet-hours timezone facts
     pub active_context_audience: Option<Audience>,
     /// The action that speaks outside its own conversation, set right before it is judged.
     #[serde(default)]
     pub speaks_elsewhere: Option<SpeaksElsewhere>,
-    pub embodied_places: BTreeSet<PlaceId>,
-    pub current_urgency: Option<f64>,
-    pub action_urgencies: BTreeMap<ActionId, f64>,
-    pub active_recipient: Option<ActorId>,
+    /// Assistant's configured IANA timezone used for quiet hours and digest slots.
+    #[serde(default = "default_utc_tz")]
+    pub assistant_timezone: String,
     pub recipient_timezones: BTreeMap<ActorId, String>,
 
-    // Event-sourced automated peer loop brake & A2A hop tracking
+    // Automated peer loop brake & A2A hop tracking (synced from CoreState)
     pub automated_actors: BTreeSet<ActorId>,
     pub consecutive_automated_turns_by_place: BTreeMap<PlaceId, u32>,
     pub current_a2a_hop: Option<u8>,
     pub action_a2a_hops: BTreeMap<ActionId, u8>,
+}
+
+fn default_utc_tz() -> String {
+    "UTC".to_owned()
 }
 
 impl Default for ValveSnapshot {
@@ -124,7 +124,6 @@ impl ValveSnapshot {
             guest_actors: BTreeSet::new(),
             capabilities: BTreeMap::new(),
             place_presences: Vec::new(),
-            physical_presences: Vec::new(),
             item_audiences: BTreeMap::new(),
             logged_declass_tokens: Vec::new(),
             daily_tokens_used: 0,
@@ -137,10 +136,7 @@ impl ValveSnapshot {
             quiet_hours_active: false,
             active_context_audience: None,
             speaks_elsewhere: None,
-            embodied_places: BTreeSet::new(),
-            current_urgency: None,
-            action_urgencies: BTreeMap::new(),
-            active_recipient: None,
+            assistant_timezone: default_utc_tz(),
             recipient_timezones: BTreeMap::new(),
             automated_actors: BTreeSet::new(),
             consecutive_automated_turns_by_place: BTreeMap::new(),
@@ -182,84 +178,13 @@ impl ValveSnapshot {
         }
     }
 
-    /// Derives `automated_actors` and `consecutive_automated_turns_by_place` purely from
-    /// the canonical event log (`ARCHITECTURE.md` event-sourced projection), resetting a place's
-    /// counter to `0` on any admitted non-automated turn.
-    pub fn replay_peer_loop_from_events(
+    /// Synchronizes automated peer loop state directly from Core's projection.
+    pub fn sync_peer_loop_state(
         &mut self,
-        events: &[EventRecord],
-        soul_actor_id: &ActorId,
+        automated_actors: BTreeSet<ActorId>,
+        consecutive_by_place: BTreeMap<PlaceId, u32>,
     ) {
-        self.automated_actors.clear();
-        self.consecutive_automated_turns_by_place.clear();
-
-        let mut self_caused_ids: BTreeSet<EventId> = BTreeSet::new();
-        let mut blocked_ids: BTreeSet<EventId> = BTreeSet::new();
-        for rec in events {
-            if rec.kind == EventKind::Decision
-                && let Some(EventDetail::Decision {
-                    target_event_id,
-                    outcome,
-                    reason,
-                    ..
-                }) = &rec.detail
-            {
-                if *reason == Some(DecisionReason::SelfCaused) {
-                    self_caused_ids.insert(*target_event_id);
-                }
-                if *outcome == DecisionOutcome::DoorBlocked {
-                    blocked_ids.insert(*target_event_id);
-                }
-            }
-        }
-
-        for rec in events {
-            match rec.kind {
-                EventKind::ActorFacts => {
-                    if let Ok(entry) =
-                        monoharness_core::state::decode_actor_facts_entry(rec.payload.as_bytes())
-                    {
-                        if entry.automated_peer {
-                            self.automated_actors.insert(rec.actor.clone());
-                        } else {
-                            self.automated_actors.remove(&rec.actor);
-                        }
-                    }
-                }
-                EventKind::HardForget => {
-                    if let Some(EventDetail::HardForget {
-                        target_actor_ids, ..
-                    }) = &rec.detail
-                    {
-                        for actor in target_actor_ids {
-                            self.automated_actors.remove(actor);
-                        }
-                    }
-                }
-                EventKind::Percept => {
-                    if self_caused_ids.contains(&rec.id) || blocked_ids.contains(&rec.id) {
-                        continue;
-                    }
-                    if self.automated_actors.contains(&rec.actor) || &rec.actor == soul_actor_id {
-                        let count = self
-                            .consecutive_automated_turns_by_place
-                            .entry(rec.place.clone())
-                            .or_insert(0);
-                        *count = count.saturating_add(1);
-                    } else {
-                        self.consecutive_automated_turns_by_place
-                            .insert(rec.place.clone(), 0);
-                    }
-                }
-                EventKind::Action => {
-                    let count = self
-                        .consecutive_automated_turns_by_place
-                        .entry(rec.place.clone())
-                        .or_insert(0);
-                    *count = count.saturating_add(1);
-                }
-                _ => {}
-            }
-        }
+        self.automated_actors = automated_actors;
+        self.consecutive_automated_turns_by_place = consecutive_by_place;
     }
 }

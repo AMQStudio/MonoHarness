@@ -2222,7 +2222,7 @@ async fn run_core_owner_task<S, F, D>(
     seed_budget_from_events(&ctx.budget, &startup_events, startup_now);
 
     let (used, limit) = ctx.budget.snapshot(startup_now);
-    core.set_daily_budget(used as f64, limit as f64);
+    core.set_daily_budget(used as f64, limit.unwrap_or(0) as f64);
 
     ctx.doors.replay_from_store_events(&startup_events);
     for (action_id, h_act) in ctx.doors.pending_approvals() {
@@ -2629,6 +2629,28 @@ impl<D: DoorController> DoorController for DoorsSlot<D> {
             DoorsSlot::Extra(d) => d.sync_state_epoch(state_epoch),
         }
     }
+    fn sync_peer_loop_state(
+        &mut self,
+        automated_actors: std::collections::BTreeSet<ActorId>,
+        consecutive_by_place: std::collections::BTreeMap<PlaceId, u32>,
+    ) {
+        match self {
+            DoorsSlot::Global(d) => d.sync_peer_loop_state(automated_actors, consecutive_by_place),
+            DoorsSlot::Extra(d) => d.sync_peer_loop_state(automated_actors, consecutive_by_place),
+        }
+    }
+    fn set_wake_hint(&mut self, hint: monoharness_valve::WakeDispatchHint) {
+        match self {
+            DoorsSlot::Global(d) => d.set_wake_hint(hint),
+            DoorsSlot::Extra(d) => d.set_wake_hint(hint),
+        }
+    }
+    fn take_pending_digest_holds(&mut self) -> Vec<monoharness_valve::HeldDigestSchedule> {
+        match self {
+            DoorsSlot::Global(d) => d.take_pending_digest_holds(),
+            DoorsSlot::Extra(d) => d.take_pending_digest_holds(),
+        }
+    }
     fn approved_action_ids(&self) -> Vec<ActionId> {
         match self {
             DoorsSlot::Global(d) => d.approved_action_ids(),
@@ -2957,8 +2979,8 @@ pub fn apply_soul_config_overlay(
         if let Some(m) = m_obj.get("alias").and_then(|v| v.as_str()) {
             cfg.model.model = m.to_owned();
         }
-        if let Some(b) = m_obj.get("daily_token_budget").and_then(|v| v.as_u64()) {
-            cfg.model.daily_token_budget = b;
+        if let Some(b) = m_obj.get("daily_token_budget") {
+            cfg.model.daily_token_budget = b.as_u64();
         }
         if let Some(mot) = m_obj.get("max_output_tokens") {
             cfg.model.max_output_tokens = mot.as_u64().map(|v| v as u32);
@@ -2992,7 +3014,8 @@ pub fn apply_soul_config_overlay(
 
     if let Some(limits) = c.get("limits").and_then(|v| v.as_object()) {
         if let Some(b) = limits.get("daily_token_budget").and_then(|v| v.as_u64()) {
-            cfg.model.daily_token_budget = cfg.model.daily_token_budget.min(b);
+            cfg.model.daily_token_budget =
+                Some(cfg.model.daily_token_budget.map_or(b, |cur| cur.min(b)));
         }
         if let Some(m) = limits.get("max_output_tokens").and_then(|v| v.as_u64()) {
             let capped = u32::try_from(m).unwrap_or(u32::MAX);
@@ -3420,7 +3443,7 @@ async fn ensure_soul_bundle<S: Store>(
         .map_err(|e| e.to_string())?;
     let mut cfg = args.template.clone();
     cfg.seed = eff_cfg.soul.seed;
-    cfg.daily_budget_limit = eff_cfg.model.daily_token_budget as f64;
+    cfg.daily_budget_limit = eff_cfg.model.daily_token_budget.unwrap_or(0) as f64;
     let mut core = Core::open(store, cfg).map_err(|e| e.to_string())?;
     core.set_soul_actor_id(monoharness_protocol::ActorId::new(target));
     core.set_soul_timezone(
@@ -3544,12 +3567,22 @@ fn process_one<S2: Store, D: DoorController>(
 ) {
     let now = ctx.clock.now();
     let (used, limit) = ctx.budget.snapshot(now);
-    core.set_daily_budget(used as f64, limit as f64);
+    core.set_daily_budget(used as f64, limit.unwrap_or(0) as f64);
     let (soul_caps, settled) = soul_capability_view(ctx, core.state().soul_actor_id.as_str());
     offer_capabilities(core, ctx, &soul_caps, settled);
     ctx.doors
         .sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
     ctx.doors.sync_state_epoch(core.state().epoch);
+    let automated_actors = core
+        .state()
+        .actor_facts
+        .iter()
+        .filter_map(|(actor, facts)| facts.automated_peer.then_some(actor.clone()))
+        .collect();
+    ctx.doors.sync_peer_loop_state(
+        automated_actors,
+        core.state().consecutive_automated_turns_by_place.clone(),
+    );
     core.set_model_context_window(
         ctx.model_exec
             .live_model()
@@ -3593,10 +3626,12 @@ fn process_one<S2: Store, D: DoorController>(
         )),
         _ => None,
     };
+    ctx.doors.set_wake_hint(derive_wake_hint(core, &env.input));
     ctx.stats.enter_step();
     let step_res = core.step(env.input, now, &mut ctx.doors);
     ctx.stats.exit_step();
     persist_door_approval_events(core, ctx);
+    let pending_digests = ctx.doors.take_pending_digest_holds();
     let new_events = if core.state().last_seq > prev_seq {
         let latest_seq = core
             .store()
@@ -3622,6 +3657,62 @@ fn process_one<S2: Store, D: DoorController>(
             core.state().soul_actor_id.as_str(),
             &new_events,
         );
+    }
+    if !pending_digests.is_empty() {
+        let mut recorded_any = false;
+        for hold in pending_digests {
+            let mut caused_by = hold.caused_by;
+            for ev in &new_events {
+                let matches_action = matches!(
+                    &ev.detail,
+                    Some(monoharness_core::EventDetail::Action { action_id, .. })
+                        | Some(monoharness_core::EventDetail::Receipt { action_id, .. })
+                        if action_id == &hold.action_id
+                );
+                if matches_action {
+                    for id in &ev.caused_by {
+                        if !caused_by.contains(id) {
+                            caused_by.push(*id);
+                        }
+                    }
+                    if !caused_by.contains(&ev.id) {
+                        caused_by.push(ev.id);
+                    }
+                }
+            }
+            match core.record_held_digest(
+                hold.action_id,
+                hold.place,
+                hold.audience,
+                hold.capability_id,
+                hold.payload,
+                hold.scheduled_at_ms,
+                hold.reason.as_str(),
+                caused_by,
+                now,
+            ) {
+                Ok(_) => recorded_any = true,
+                Err(err) => ctx.diagnostics.log(
+                    now,
+                    LogLevel::Warn,
+                    "valve",
+                    &format!("failed to persist held digest: {err}"),
+                ),
+            }
+        }
+        if recorded_any {
+            let latest_seq = core
+                .store()
+                .last_seq()
+                .unwrap_or(core.state().last_seq)
+                .as_u64();
+            publish_soul_seq(
+                &ctx.event_seqs,
+                &ctx.souls_changed,
+                core.state().soul_actor_id.as_str(),
+                latest_seq,
+            );
+        }
     }
     // Shared-user-memory promotion: structured belief/fact events about a
     // person are copied (with provenance) into the shared store when this
@@ -3679,9 +3770,17 @@ fn process_one<S2: Store, D: DoorController>(
                 }
             }
             let last_error = last_error_of_failed_turn(core, ctx, &new_events);
+            let is_digest_turn = new_events.iter().any(|ev| {
+                ev.kind == EventKind::Failure
+                    && ev.caused_by.iter().any(|id| {
+                        core.turn_cause_and_place_for_request(*id)
+                            .is_some_and(|(cause, _)| cause == monoharness_core::TurnCause::Digest)
+                    })
+            });
             maybe_send_user_visible_fallbacks(
                 &*ctx,
                 last_error.as_deref(),
+                is_digest_turn,
                 &new_events,
                 &effects,
                 now,
@@ -4752,6 +4851,16 @@ fn handle_resolve_approval_extra<S: Store, D: DoorController>(
     ctx.doors
         .sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
     ctx.doors.sync_state_epoch(core.state().epoch);
+    let automated_actors = core
+        .state()
+        .actor_facts
+        .iter()
+        .filter_map(|(actor, facts)| facts.automated_peer.then_some(actor.clone()))
+        .collect();
+    ctx.doors.sync_peer_loop_state(
+        automated_actors,
+        core.state().consecutive_automated_turns_by_place.clone(),
+    );
     core.set_model_context_window(
         ctx.model_exec
             .live_model()
@@ -5158,6 +5267,7 @@ fn last_error_of_failed_turn<S: Store, D: DoorController>(
 fn maybe_send_user_visible_fallbacks<D: DoorController>(
     ctx: &OwnerTaskContext<D>,
     last_error: Option<&str>,
+    is_digest_turn: bool,
     new_events: &[EventRecord],
     effects: &[Effect],
     now: Time,
@@ -5226,7 +5336,9 @@ fn maybe_send_user_visible_fallbacks<D: DoorController>(
                 }
             }
             (EventKind::Failure, Some(EventDetail::Failure { detail, .. }))
-                if !dispatched_speak && notified_places.insert(ev.place.clone()) =>
+                if !dispatched_speak
+                    && !is_digest_turn
+                    && notified_places.insert(ev.place.clone()) =>
             {
                 let kind = if detail.to_ascii_lowercase().contains("budget") {
                     crate::notices::GatewayNoticeKind::BudgetExhausted
@@ -5265,15 +5377,30 @@ fn maybe_send_user_visible_fallbacks<D: DoorController>(
                 if !dispatched_speak
                     && turn_marker(ev, "turn.failed").is_some_and(|data| {
                         let reason = data["reason"].as_str().unwrap_or_default();
-                        reason == "no_progress" || reason.starts_with("repeated_refusal")
+                        reason == "no_progress"
+                            || reason.starts_with("repeated_refusal")
+                            || reason == "budget_exhausted"
+                            || reason == "daily_token_budget_exhausted"
                     })
                     && notified_places.insert(ev.place.clone()) =>
             {
-                ctx.router.spawn_direct_reply(
-                    ev.place.clone(),
-                    target_actor,
-                    crate::notices::render_gave_up(&ctx.soul_language, last_error),
-                );
+                let is_budget = turn_marker(ev, "turn.failed").is_some_and(|data| {
+                    matches!(
+                        data["reason"].as_str(),
+                        Some("budget_exhausted" | "daily_token_budget_exhausted")
+                    )
+                });
+                let text = if is_budget {
+                    crate::notices::render_notice(
+                        &ctx.soul_language,
+                        crate::notices::GatewayNoticeKind::BudgetExhausted,
+                    )
+                    .to_owned()
+                } else {
+                    crate::notices::render_gave_up(&ctx.soul_language, last_error)
+                };
+                ctx.router
+                    .spawn_direct_reply(ev.place.clone(), target_actor, text);
             }
             _ => {}
         }
@@ -5817,6 +5944,74 @@ fn fail_request<D: DoorController>(
     }
 }
 
+fn derive_wake_hint<S: Store>(
+    core: &Core<S>,
+    input: &Input,
+) -> monoharness_valve::WakeDispatchHint {
+    use monoharness_core::TurnCause;
+    let state = core.state();
+    match input {
+        Input::Percept(percept) => {
+            let is_automated = state.is_automated_actor(&percept.actor);
+            let chain_wakes = if is_automated {
+                state
+                    .consecutive_automated_turns_by_place
+                    .get(&percept.place)
+                    .copied()
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            monoharness_valve::WakeDispatchHint {
+                is_proactive_notification: is_automated,
+                is_single_shot_promise: false,
+                is_recurrence_monitor: false,
+                chain_wakes,
+            }
+        }
+        Input::ModelResult { request_id, .. }
+        | Input::ClassifyResult { request_id, .. }
+        | Input::ModelFailure { request_id, .. } => {
+            match core.turn_cause_and_place_for_request(*request_id) {
+                Some((TurnCause::Proactive, _)) => monoharness_valve::WakeDispatchHint {
+                    is_proactive_notification: true,
+                    is_single_shot_promise: false,
+                    is_recurrence_monitor: true,
+                    chain_wakes: 0,
+                },
+                Some((TurnCause::AutomatedPeer, place)) => monoharness_valve::WakeDispatchHint {
+                    is_proactive_notification: true,
+                    is_single_shot_promise: false,
+                    is_recurrence_monitor: false,
+                    chain_wakes: state
+                        .consecutive_automated_turns_by_place
+                        .get(&place)
+                        .copied()
+                        .unwrap_or(0),
+                },
+                Some((TurnCause::Requested, _)) => monoharness_valve::WakeDispatchHint {
+                    is_proactive_notification: false,
+                    is_single_shot_promise: true,
+                    is_recurrence_monitor: false,
+                    chain_wakes: 0,
+                },
+                Some((TurnCause::Digest | TurnCause::Person, _)) | None => {
+                    monoharness_valve::WakeDispatchHint::default()
+                }
+            }
+        }
+        Input::Receipt(_)
+        | Input::CancelAction { .. }
+        | Input::CancelTurn { .. }
+        | Input::RecordTurnView { .. }
+        | Input::ResumeTurns { .. }
+        | Input::Tick
+        | Input::Identity(_)
+        | Input::BodyState(_)
+        | Input::ActorFacts(_) => monoharness_valve::WakeDispatchHint::default(),
+    }
+}
+
 fn spawn_model_effect<S: Store, D: DoorController>(
     core: &Core<S>,
     ctx: &OwnerTaskContext<D>,
@@ -5831,12 +6026,14 @@ fn spawn_model_effect<S: Store, D: DoorController>(
         fail_request(ctx, soul_id.as_str(), &plan, "soul model route unavailable");
         return;
     };
-    // Only Reason calls inherit the configured reasoning effort; small helper calls
-    // (classify/consolidate) run with reasoning off so they do not burn the budget.
+    // Only Reason calls inherit the configured reasoning effort; side calls
+    // (classify/consolidate) use the lowest level the route offers (omitted when unknown).
     req.reasoning_effort = if purpose == ModelPurpose::Reason {
         ctx.model_exec.configured_reasoning_effort()
     } else {
-        Some(monoharness_reason::ReasoningEffort::Off)
+        ctx.model_exec
+            .live_model()
+            .lowest_side_call_effort_for_soul(soul_id.as_str(), purpose)
     };
     let exec = ctx.model_exec.clone();
     let result_soul_id = core.state().soul_actor_id.clone();
@@ -6039,7 +6236,7 @@ mod tests {
     #[test]
     fn soul_limits_overlay_only_narrows() {
         let mut base = crate::config::GatewayConfig::default();
-        base.model.daily_token_budget = 1000;
+        base.model.daily_token_budget = Some(1000);
         base.model.max_output_tokens = Some(100);
         let (raised, _) = apply_soul_config_overlay(
             &base,
@@ -6049,7 +6246,8 @@ mod tests {
         )
         .expect("overlay");
         assert_eq!(
-            raised.model.daily_token_budget, 1000,
+            raised.model.daily_token_budget,
+            Some(1000),
             "soul limit must not raise budget"
         );
         assert_eq!(
@@ -6064,7 +6262,7 @@ mod tests {
             &serde_json::json!({"limits": {"daily_token_budget": 10, "max_output_tokens": 5}}),
         )
         .expect("overlay");
-        assert_eq!(lowered.model.daily_token_budget, 10);
+        assert_eq!(lowered.model.daily_token_budget, Some(10));
         assert_eq!(lowered.model.max_output_tokens, Some(5));
     }
 

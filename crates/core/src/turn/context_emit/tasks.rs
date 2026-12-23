@@ -214,7 +214,7 @@ pub(in crate::turn) fn build_consolidate_plan<S: Store>(
     items: Vec<EventId>,
 ) -> ContextPlan {
     let selected_tools = select_caps_for_scope(core, &scope, now);
-    let working_memory = visible_working_memory(core.state(), &scope, now);
+    let working_memory = visible_working_memory(core.state(), &place, &scope, now);
     let trigger_seg = Some(trigger_segment(core, trigger));
     let sections = ContextSections {
         slot_0_anchor: core.state().identity_anchor.clone(),
@@ -347,9 +347,16 @@ pub(in crate::turn) fn handle_classify_result<S: Store>(
                     maybe_extract_procedure_from_goal(core, &exp, &tr_cause_fallback(&exp), now)?;
                 }
                 if let Some(ev) = &trigger_ev {
+                    let cause = if exp.kind == ExpectKind::Monitor || exp.recurrence.is_some() {
+                        crate::state::TurnCause::Proactive
+                    } else {
+                        crate::state::TurnCause::Requested
+                    };
                     let mut wake_effects = super::super::logical::start_proactive(
                         core,
                         ev,
+                        cause,
+                        &[],
                         &[expectation_id],
                         now,
                         doors,
@@ -514,9 +521,16 @@ pub(in crate::turn) fn handle_classify_result<S: Store>(
                 if let Some(ev) = &trigger_ev {
                     let gate = core.state().appraise_percept_record(ev);
                     if gate.outcome == DecisionOutcome::Go {
+                        let cause = if exp.kind == ExpectKind::Monitor || exp.recurrence.is_some() {
+                            crate::state::TurnCause::Proactive
+                        } else {
+                            crate::state::TurnCause::Requested
+                        };
                         let mut wake_effects = super::super::logical::start_proactive(
                             core,
                             ev,
+                            cause,
+                            &[],
                             &[expectation_id],
                             now,
                             doors,
