@@ -36,8 +36,6 @@ pub use self::circuit::*;
 mod compaction;
 mod native_tools;
 use self::native_tools::*;
-mod speak_only;
-use self::speak_only::*;
 mod failover;
 use self::failover::*;
 
@@ -3159,51 +3157,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn speak_only_step_with_staged_work_continues_once_to_tool_act() {
-        // Direct predicate evidence.
-        let speak_only = act_outcome("openai", "gpt-4o", "chat.speak", "Siap, saya cek dulu.");
-        assert!(output_is_speak_only(
-            &speak_only.as_ref().expect("ok").output
-        ));
-        let mut staged_req = sample_request(90, "gpt-4o");
-        staged_req
-            .messages
-            .push(monoharness_reason::ModelMessage::text(
-                monoharness_reason::MessageRole::User,
-                "[staged_workspace_file: path=\".uploads/catatan.txt\" filename=\"catatan.txt\"]",
-            ));
-        assert!(request_has_untouched_work(&staged_req));
-        assert!(!request_has_untouched_work(&sample_request(91, "gpt-4o")));
-        // System instructions mentioning `.uploads/` and older conversation history
-        // before `[TRIGGER]` must NOT falsely flag untouched work.
-        let mut sys_only = sample_request(92, "gpt-4o");
-        sys_only.messages.insert(
-            0,
-            monoharness_reason::ModelMessage::text(
-                monoharness_reason::MessageRole::System,
-                "workspace_discipline: read staged files under .uploads/ before answering.",
-            ),
-        );
-        sys_only.messages.push(monoharness_reason::ModelMessage::text(
-            monoharness_reason::MessageRole::User,
-            "[RECENT_CONVERSATION]\nuser: uploaded .uploads/old.txt\n[TRIGGER]\nuser: halo apa kabar?",
-        ));
-        assert!(!request_has_untouched_work(&sys_only));
-
+    async fn a_reply_without_a_tool_is_one_model_call() {
         let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(10_000)));
         let diagnostics = DiagnosticSink::new(&ProviderSecrets::default());
         let budget = DailyBudgetTracker::new(clock.now(), 100_000);
         let provider = Arc::new(CountingTestProvider::new(
             "openai",
-            [
-                act_outcome("openai", "gpt-4o", "chat.speak", "Siap, saya cek dulu."),
-                act_outcome(
-                    "openai",
-                    "gpt-4o",
-                    "workspace.run",
-                    "{\"command\":\"cat .uploads/catatan.txt\"}",
-                ),
-            ],
+            [act_outcome(
+                "openai",
+                "gpt-4o",
+                "chat.speak",
+                "Siap, saya cek dulu.",
+            )],
         ));
         let mut cfg = GatewayConfig::default();
         cfg.model.model = "gpt-4o".to_owned();
@@ -3216,122 +3181,10 @@ mod tests {
             CueRecorder::new(),
             Arc::clone(&clock) as Arc<dyn Clock>,
         );
-        let out = exec
-            .execute_prepared_cancellable(staged_req)
+        exec.execute_prepared_cancellable(sample_request(90, "gpt-4o"))
             .await
-            .expect("continuation result");
-        assert_eq!(
-            provider.call_models().len(),
-            2,
-            "speak-only step must continue once, not close the turn"
-        );
-        match out {
-            Input::ModelResult { acts, .. } => {
-                assert_eq!(acts.len(), 1);
-                match &acts[0] {
-                    monoharness_protocol::ThoughtAct::Act { capability_id, .. } => {
-                        assert_eq!(
-                            capability_id.as_str(),
-                            "workspace.run",
-                            "continuation must reach the tool act"
-                        );
-                    }
-                    other => panic!("expected tool act after continuation, got {other:?}"),
-                }
-            }
-            other => panic!("expected ModelResult, got {other:?}"),
-        }
-
-        // Negative control: speak-only with no untouched work closes in one call.
-        let provider2 = Arc::new(CountingTestProvider::new(
-            "openai",
-            [act_outcome(
-                "openai",
-                "gpt-4o",
-                "chat.speak",
-                "Jawaban final.",
-            )],
-        ));
-        let routes2 = ModelRoutes::single(Arc::clone(&provider2) as Arc<dyn ModelProvider>, &cfg);
-        let exec2 = GatewayModelExecutor::with_routes(
-            routes2,
-            &cfg,
-            DailyBudgetTracker::new(clock.now(), 100_000),
-            DiagnosticSink::new(&ProviderSecrets::default()),
-            CueRecorder::new(),
-            Arc::clone(&clock) as Arc<dyn Clock>,
-        );
-        let out2 = exec2
-            .execute_prepared_cancellable(sample_request(92, "gpt-4o"))
-            .await
-            .expect("plain speak result");
-        assert_eq!(
-            provider2.call_models().len(),
-            1,
-            "no work signal must not trigger continuation"
-        );
-        assert!(matches!(out2, Input::ModelResult { .. }));
-
-        // Bounded second continuation: speak-only twice, then a tool act.
-        let provider3 = Arc::new(CountingTestProvider::new(
-            "openai",
-            [
-                act_outcome("openai", "gpt-4o", "chat.speak", "Siap, saya cek dulu ya."),
-                act_outcome(
-                    "openai",
-                    "gpt-4o",
-                    "chat.speak",
-                    "Saya periksa sekarang ya.",
-                ),
-                act_outcome(
-                    "openai",
-                    "gpt-4o",
-                    "workspace.run",
-                    "{\"command\":\"cat .uploads/catatan.txt\"}",
-                ),
-            ],
-        ));
-        let routes3 = ModelRoutes::single(Arc::clone(&provider3) as Arc<dyn ModelProvider>, &cfg);
-        let exec3 = GatewayModelExecutor::with_routes(
-            routes3,
-            &cfg,
-            DailyBudgetTracker::new(clock.now(), 100_000),
-            DiagnosticSink::new(&ProviderSecrets::default()),
-            CueRecorder::new(),
-            Arc::clone(&clock) as Arc<dyn Clock>,
-        );
-        let mut staged_req3 = sample_request(93, "gpt-4o");
-        staged_req3
-            .messages
-            .push(monoharness_reason::ModelMessage::text(
-                monoharness_reason::MessageRole::User,
-                "[staged_workspace_file: path=\".uploads/catatan.txt\" filename=\"catatan.txt\"]",
-            ));
-        let out3 = exec3
-            .execute_prepared_cancellable(staged_req3)
-            .await
-            .expect("second continuation result");
-        assert_eq!(
-            provider3.call_models().len(),
-            3,
-            "speak-only twice must continue a bounded second time"
-        );
-        match out3 {
-            Input::ModelResult { acts, .. } => {
-                assert_eq!(acts.len(), 1);
-                match &acts[0] {
-                    monoharness_protocol::ThoughtAct::Act { capability_id, .. } => {
-                        assert_eq!(
-                            capability_id.as_str(),
-                            "workspace.run",
-                            "second continuation must reach the tool act"
-                        );
-                    }
-                    other => panic!("expected tool act after second continuation, got {other:?}"),
-                }
-            }
-            other => panic!("expected ModelResult, got {other:?}"),
-        }
+            .expect("reply");
+        assert_eq!(provider.call_models().len(), 1);
     }
 
     #[test]
@@ -4175,34 +4028,6 @@ max_retries = 3
         assert!(last_msg.contains("native tool calling"));
         assert!(!last_msg.contains("{\"acts\":[...]}"));
     }
-
-    #[test]
-    fn speak_only_holding_preamble_triggers_continuation_when_tools_available() {
-        let mut req = monoharness_reason::ModelRequest::text(
-            EventId::new(88),
-            ModelPurpose::Reason,
-            "mock-model",
-            "sys",
-            "[TRIGGER]\nfrom=owner: Hai, buatkan esai dan simpan sebagai artifact.\n[/TRIGGER]",
-        );
-        req.native_tools.push(monoharness_reason::NativeToolDef {
-            name: "artifact__write".to_owned(),
-            capability_id: "artifact.write".to_owned(),
-            description: "Write artifact".to_owned(),
-            parameters: monoharness_reason::native_tool_parameters(),
-            places: vec!["web:soul".to_owned()],
-            default_place: Some("web:soul".to_owned()),
-        });
-        assert!(speak_only_requires_action_continuation(
-            &req,
-            &["Sebentar ya, sedang kubuatkan artifact-nya...".to_owned()]
-        ));
-        assert!(!speak_only_requires_action_continuation(
-            &req,
-            &["Halo! Ada yang bisa saya bantu hari ini?".to_owned()]
-        ));
-    }
-
     #[tokio::test]
     async fn compaction_persists_once_reuses_prefix_and_survives_reopen() {
         use monoharness_core::{Core, CoreConfig, Input, MemStore, NoopDoors};
@@ -4372,7 +4197,20 @@ max_retries = 3
         };
 
         let mut extras = RenderExtras::default();
+        // The model adds nothing, so the next message starts a turn of its own.
+        let end_turn = |core: &mut Core<MemStore>, ms: u64| {
+            let asked: Vec<_> = core.state().active_wake_snapshots.keys().copied().collect();
+            for request_id in asked {
+                let silence = Input::ModelResult {
+                    request_id,
+                    acts: Vec::new(),
+                };
+                core.step(silence, Time::from_millis(ms), &mut NoopDoors)
+                    .expect("silence");
+            }
+        };
         let mut run_turn = |core: &mut Core<MemStore>, text: &str, ms: u64| {
+            end_turn(core, ms);
             let eff = core
                 .step(
                     Input::Percept(Box::new(mk_percept(text, ms))),
@@ -4465,6 +4303,7 @@ max_retries = 3
         }
 
         // Turn 6 after reopen: summary is still loaded and reused with 0 new summary calls.
+        end_turn(&mut core, 5_500);
         let mut reopened = Core::open(core.store().clone(), CoreConfig::default()).expect("reopen");
         let (p6, mut r6) = run_turn(&mut reopened, "turn six", 6_000);
         assert!(

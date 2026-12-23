@@ -20,6 +20,10 @@
 //! | `FAKE_HOOK_ANSWER`       | `--hook-answer`    | `allow`, `deny`, or `silent` to never answer   |
 //! | `FAKE_HOOK_MEET`         | `--hook-meet`      | `mine,theirs`: create file `mine` when asked,  |
 //! |                          |                    | answer only once file `theirs` exists          |
+//! | `FAKE_WORK_MS`           | `--work-ms`        | declare `files.read` and `files.write`, which  |
+//! |                          |                    | take this long; start and end are recorded     |
+//! | `FAKE_CONCURRENT`        | `--concurrent`     | work on several calls at once; `true` also     |
+//! |                          |                    | declares it                                    |
 
 use std::io::{BufRead, Write};
 use std::time::Duration;
@@ -84,6 +88,75 @@ fn hook_answer() -> Option<Value> {
     }
 }
 
+fn capability(id: &str, place: String, communicative: bool) -> CapabilityDescriptor {
+    CapabilityDescriptor {
+        id: CapabilityId::new(id),
+        description: format!("Fake {id}"),
+        places: vec![PlaceId::new(place)],
+        flags: CapabilityFlags {
+            communicative,
+            pin_static_core: true,
+            ..CapabilityFlags::default()
+        },
+        typical_latency_ms: 0,
+        capability_schema_hash: CapabilitySchemaHash::new(format!("fake-{id}")),
+        sensed_effect: None,
+    }
+}
+
+fn record(path: Option<&str>, line: &str) {
+    if let Some(path) = path
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+    {
+        // One write per line, so that lines of several threads never mix.
+        let _ = file.write_all(format!("{line}\n").as_bytes());
+    }
+}
+
+fn respond(id: &Value, result: Option<Value>) {
+    let resp = match result {
+        Some(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
+        None => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32601, "message": "method not found" }
+        }),
+    };
+    let mut stdout = std::io::stdout().lock();
+    let _ = writeln!(stdout, "{resp}");
+    let _ = stdout.flush();
+}
+
+/// Works for `work_ms` on a call and answers it. The record gets `start` and `end` lines with
+/// the time in milliseconds, the capability and the payload.
+fn work(id: &Value, params: &Value, work_ms: u64, record_file: Option<&str>) {
+    let bytes: Vec<u8> = serde_json::from_value(params["payload"].clone()).unwrap_or_default();
+    let call = format!(
+        "{} {}",
+        params["capability_id"].as_str().unwrap_or_default(),
+        String::from_utf8_lossy(&bytes)
+    );
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis())
+    };
+    record(record_file, &format!("start {} {call}", now()));
+    std::thread::sleep(Duration::from_millis(work_ms));
+    record(record_file, &format!("end {} {call}", now()));
+    let receipt = json!({
+        "action_id": params["action_id"],
+        "capability_id": params["capability_id"],
+        "outcome": "done",
+        "detail": format!("did {call}"),
+        "timestamp_ms": 0,
+    });
+    respond(id, Some(json!({ "accepted": true, "receipt": receipt })));
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("status") {
         status_report();
@@ -120,8 +193,11 @@ fn main() {
         })
         .unwrap_or_default();
 
+    let work_ms = setting_u64("FAKE_WORK_MS", "--work-ms");
+    let concurrent = setting("FAKE_CONCURRENT", "--concurrent");
+    let declares_concurrent = concurrent.as_deref() == Some("true");
+
     let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout().lock();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         let Ok(req) = serde_json::from_str::<Value>(line.trim()) else {
@@ -137,63 +213,52 @@ fn main() {
                 let mut capabilities = Vec::new();
                 if let Some(place) = &chat_place {
                     places.push(PlaceId::new(place.clone()));
-                    capabilities.push(CapabilityDescriptor {
-                        id: CapabilityId::new("chat.speak"),
-                        description: "Speak in the fake chat".to_owned(),
-                        places: vec![PlaceId::new(place.clone())],
-                        flags: CapabilityFlags {
-                            communicative: true,
-                            identity_changing: false,
-                            irreversible: false,
-                            pin_static_core: true,
-                            gateway_internal: false,
-                            ..CapabilityFlags::default()
-                        },
-                        typical_latency_ms: 0,
-                        capability_schema_hash: CapabilitySchemaHash::new("fake-chat-speak"),
-                        sensed_effect: None,
-                    });
+                    capabilities.push(capability("chat.speak", place.clone(), true));
                 }
                 if let Some(id) = setting("FAKE_CAPABILITY", "--capability") {
-                    capabilities.push(CapabilityDescriptor {
-                        id: CapabilityId::new(id.clone()),
-                        description: format!("Looks something up with {id}"),
-                        places: vec![PlaceId::new(format!("fake:{body_id}"))],
-                        flags: CapabilityFlags {
-                            pin_static_core: true,
-                            ..CapabilityFlags::default()
-                        },
-                        typical_latency_ms: 0,
-                        capability_schema_hash: CapabilitySchemaHash::new(id),
-                        sensed_effect: None,
-                    });
+                    capabilities.push(capability(&id, format!("fake:{body_id}"), false));
                 }
-                let mut discovered = json!(BodyDiscoverResult {
+                if work_ms.is_some() {
+                    for id in ["files.read", "files.write"] {
+                        capabilities.push(capability(id, format!("fake:{body_id}"), false));
+                    }
+                }
+                let mut found = json!(BodyDiscoverResult {
                     body_id: BodyId::new(body_id.clone()),
                     protocol_version: CURRENT_PROTOCOL_VERSION,
                     capabilities,
                     places,
                 });
-                if let Some(scope) = setting("FAKE_ASSISTANT_SCOPE", "--assistant-scope") {
-                    discovered["_meta"] = json!({ "assistant_scope": scope });
+                let mut meta = serde_json::Map::new();
+                if declares_concurrent {
+                    meta.insert("concurrent".to_owned(), json!(true));
                 }
-                (Some(discovered), false)
+                if let Some(scope) = setting("FAKE_ASSISTANT_SCOPE", "--assistant-scope") {
+                    meta.insert("assistant_scope".to_owned(), json!(scope));
+                }
+                if !meta.is_empty() {
+                    found["_meta"] = Value::Object(meta);
+                }
+                (Some(found), false)
+            }
+            "action/execute" if work_ms.is_some() => {
+                let (params, record_file) = (req["params"].clone(), record_file.clone());
+                let work_ms = work_ms.unwrap_or_default();
+                let run = move || work(&id, &params, work_ms, record_file.as_deref());
+                if concurrent.is_some() {
+                    std::thread::spawn(run);
+                } else {
+                    run();
+                }
+                continue;
             }
             "action/execute" => {
-                if let Some(path) = &record_file {
-                    let text = req
-                        .get("params")
-                        .and_then(|p| p.get("payload"))
-                        .map(Value::to_string)
-                        .unwrap_or_default();
-                    if let Ok(mut f) = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(path)
-                    {
-                        let _ = writeln!(f, "{text}");
-                    }
-                }
+                let text = req
+                    .get("params")
+                    .and_then(|p| p.get("payload"))
+                    .map(Value::to_string)
+                    .unwrap_or_default();
+                record(record_file.as_deref(), &text);
                 (Some(json!({ "accepted": true, "receipt": null })), false)
             }
             "hook/decide" => match hook_answer() {
@@ -204,21 +269,13 @@ fn main() {
             "body/shutdown" => (Some(json!(BodyShutdownResult { accepted: true })), true),
             _ => (None, false),
         };
-        let resp = match result {
-            Some(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
-            None => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": { "code": -32601, "message": "method not found" }
-            }),
-        };
-        let _ = writeln!(stdout, "{resp}");
-        let _ = stdout.flush();
+        respond(&id, result);
         if method == "body/discover"
             && let Some(place) = &chat_place
         {
             // Let the gateway finish registering this body before the first message.
             std::thread::sleep(Duration::from_millis(800));
+            let mut stdout = std::io::stdout().lock();
             for (n, (actor, text)) in emits.iter().enumerate() {
                 let mut p = Percept::minimal(
                     ActorId::new(actor.clone()),

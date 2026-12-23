@@ -2023,7 +2023,7 @@ async fn cluster_b_sessions_place_alias_soul_provider_pin_models_and_concierge_n
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn pending_input_queue_serializes_same_place_turns_in_fifo_order() {
+async fn a_second_message_joins_the_running_turn() {
     struct SlowFirstProvider {
         inner: monoharness_reason::ScriptedModelProvider,
         calls: std::sync::atomic::AtomicUsize,
@@ -2099,14 +2099,39 @@ async fn pending_input_queue_serializes_same_place_turns_in_fifo_order() {
     let ((st1, _, b1), (st2, _, b2)) = tokio::join!(f1, f2);
     assert_eq!(st1, StatusCode::OK, "{b1}");
     assert_eq!(st2, StatusCode::OK, "{b2}");
-    assert!(b1.contains("first reply"), "turn 1 missing reply: {b1}");
-    assert!(!b1.contains("second reply"), "turn 1 leaked turn 2: {b1}");
-    assert!(
-        b2.contains("\"label_key\":\"activity.queued\""),
-        "turn 2 should queue behind active turn: {b2}"
-    );
-    assert!(b2.contains("second reply"), "turn 2 missing reply: {b2}");
-    assert!(!b2.contains("first reply"), "turn 2 leaked turn 1: {b2}");
+    // Both requests show the one turn, with the second message where it was said.
+    let views = [&b1, &b2].map(|body| {
+        let envelopes = sse_envelopes(body);
+        let turns: std::collections::BTreeSet<_> = envelopes
+            .iter()
+            .filter_map(|e| e["turn_id"].as_str().map(ToOwned::to_owned))
+            // The first frame of a message that waits belongs to no turn yet.
+            .filter(|turn_id| !turn_id.is_empty())
+            .collect();
+        assert_eq!(turns.len(), 1, "{body}");
+        let said: Vec<_> = common::parts_and_status(&envelopes)
+            .0
+            .iter()
+            .filter(|part| part["kind"] == "speech" || part["kind"] == "message")
+            .map(|part| part["text"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        (turns, said)
+    });
+    assert_eq!(views[0], views[1]);
+    assert_eq!(views[0].1, ["second prompt", "first reply", "second reply"]);
+
+    // After a reload the same turn is there, and the joined message is not shown twice.
+    let path = "/api/sessions/web%3Asoul%3Aqueue-test/messages";
+    let (_, _, body) = call(&env.app, json_req("GET", path, &json!({}), &env, false)).await;
+    let history: Value = serde_json::from_str(&body).expect("history");
+    let messages = history["messages"].as_array().expect("messages");
+    let roles: Vec<_> = messages.iter().map(|m| m["role"].as_str()).collect();
+    assert_eq!(roles, [Some("user"), Some("assistant")], "{body}");
+    let events = messages[1]["events"].as_array().expect("events");
+    let shown = common::parts_and_status(events).0;
+    let joined = shown.iter().filter(|part| part["kind"] == "message");
+    let joined: Vec<_> = joined.map(|part| part["text"].as_str()).collect();
+    assert_eq!(joined, [Some("second prompt")], "{body}");
 
     drop(env.rt);
 }

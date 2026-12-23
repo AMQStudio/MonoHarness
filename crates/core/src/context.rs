@@ -151,6 +151,36 @@ pub struct ContextSegment {
     pub label: String,
 }
 
+/// A capability that failed in a turn, with the receipt that holds the last error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailingCapability {
+    pub capability: CapabilityId,
+    pub failures: u32,
+    pub last_receipt: EventId,
+}
+
+/// What is unresolved at the moment the model wants to end its turn.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BeforeEnd {
+    /// Actions that failed last time, with nothing that succeeded on their target since.
+    pub failed: Vec<FailingCapability>,
+    pub plan_open: bool,
+    /// The reply announced work, but no tool was called.
+    pub announced: bool,
+    pub reply_held_back: bool,
+}
+
+/// What does not go well in a turn, taken from its recorded events. The core does not read
+/// content, so this names events and numbers; the renderer looks up the texts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnNote {
+    /// Capabilities that keep failing.
+    pub failing: Vec<FailingCapability>,
+    /// Answers in a row with neither a reply nor a tool call.
+    pub empty_answers: u32,
+    pub before_end: Option<BeforeEnd>,
+}
+
 /// Record of an item evicted from [`ContextSections`] due to byte/token budget constraints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DroppedContextItem {
@@ -816,6 +846,9 @@ pub struct ContextSections {
     /// The process restarted during the turn of this wake.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub turn_restarted: bool,
+    /// What does not go well in the turn of this wake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_note: Option<TurnNote>,
     pub trigger: Option<ContextSegment>,
     /// Additional coalesced trigger segments when multiple rapid messages are batched into one
     /// wake, ordered chronologically before `trigger`. Empty for single-message wakes.

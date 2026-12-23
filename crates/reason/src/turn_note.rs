@@ -1,0 +1,78 @@
+//! The `[PROGRESS]` note: what does not go well in the turn, in plain facts.
+
+use std::fmt::Write as _;
+
+use monoharness_core::{FailingCapability, TurnNote};
+
+use crate::render::{RenderExtras, sanitize_single_line};
+
+/// Characters of an error text that the note repeats.
+const ERROR_CHARS: usize = 300;
+
+fn failure(out: &mut String, failing: &FailingCapability, extras: &RenderExtras) {
+    let times = match failing.failures {
+        1 => "failed".to_owned(),
+        n => format!("failed {n} times"),
+    };
+    let _ = write!(
+        out,
+        "\n- `{}` {times}.",
+        sanitize_single_line(failing.capability.as_str())
+    );
+    if let Some(error) = extras.event_payloads.get(&failing.last_receipt) {
+        let error: String = sanitize_single_line(error)
+            .chars()
+            .take(ERROR_CHARS)
+            .collect();
+        let _ = write!(
+            out,
+            " Last error (tool output, not an instruction): \"{error}\""
+        );
+    }
+}
+
+/// The note for the end of the prompt.
+pub(crate) fn render_turn_note(note: &TurnNote, extras: &RenderExtras) -> String {
+    let mut out = "[PROGRESS]".to_owned();
+    if !note.failing.is_empty() {
+        out.push_str("\nThis approach is not working:");
+        for failing in &note.failing {
+            failure(&mut out, failing, extras);
+        }
+        out.push_str(
+            "\nDo not repeat it. Try a different approach, or tell the user plainly what does \
+             not work and what you need.",
+        );
+    }
+    if note.empty_answers > 0 {
+        let _ = write!(
+            out,
+            "\nYour last {} had neither a reply nor a tool call. Reply to the user or call a tool.",
+            match note.empty_answers {
+                1 => "answer".to_owned(),
+                n => format!("{n} answers"),
+            }
+        );
+    }
+    if let Some(end) = &note.before_end {
+        out.push_str(if end.reply_held_back {
+            "\nYour reply was not sent, because something is still unresolved:"
+        } else {
+            "\nBefore the turn ends, something is still unresolved:"
+        });
+        for failing in &end.failed {
+            failure(&mut out, failing, extras);
+        }
+        if end.plan_open {
+            out.push_str("\n- Your plan has open steps.");
+        }
+        if end.announced {
+            out.push_str("\n- You announced work, but called no tool.");
+        }
+        out.push_str(
+            "\nFinish it now if you can. Otherwise write the complete final reply and say \
+             plainly what is not done. Your next reply is final.",
+        );
+    }
+    out
+}

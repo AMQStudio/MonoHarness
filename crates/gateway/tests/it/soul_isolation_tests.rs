@@ -1694,7 +1694,8 @@ fn speak_reply_json(place: &str) -> String {
 async fn shared_body_receipts_settle_each_souls_own_action_once() {
     let dir = test_dir();
     let souls = ["soul", "bot-a"];
-    let replies = ["room:crash", "room:crash", "room:live", "room:live"];
+    // Every soul has its own conversation: messages to one conversation go out one by one.
+    let replies = ["crash:soul", "crash:bot-a", "live:soul", "live:bot-a"];
     let provider = ScriptedModelProvider::from_replies(
         replies.map(|place| ScriptedReply::text(speak_reply_json(place))),
     );
@@ -1707,7 +1708,7 @@ async fn shared_body_receipts_settle_each_souls_own_action_once() {
     let (crash_body, crash_ctrl) = spawn_ndjson_mock_body(
         &handle,
         "body-crash",
-        "room:crash",
+        "crash:system",
         "chat.speak",
         MockBodyBehavior::HangPastTimeout,
     );
@@ -1715,15 +1716,16 @@ async fn shared_body_receipts_settle_each_souls_own_action_once() {
     let (_live_body, live_ctrl) = spawn_ndjson_mock_body(
         &handle,
         "body-live",
-        "room:live",
+        "live:system",
         "chat.speak",
         MockBodyBehavior::HangPastTimeout,
     );
     let live_tx = live_ctrl.wait_connected().await;
 
     let mut ts = 1_700_000_500_000u64;
-    for place in ["room:crash", "room:live"] {
+    for room in ["crash", "live"] {
         for sid in souls {
+            let place = &format!("{room}:{sid}");
             ts += 1_000;
             let p = chat_percept(
                 place,
@@ -1749,7 +1751,7 @@ async fn shared_body_receipts_settle_each_souls_own_action_once() {
                 dir.path(),
                 &handle,
                 sid,
-                "room:crash",
+                &format!("crash:{sid}"),
                 &[ReceiptOutcome::Unknown],
             )
             .await,
@@ -1757,7 +1759,7 @@ async fn shared_body_receipts_settle_each_souls_own_action_once() {
     }
     let mut live = Vec::new();
     for sid in souls {
-        live.push(wait_for_outcomes(dir.path(), &handle, sid, "room:live", &[]).await);
+        live.push(wait_for_outcomes(dir.path(), &handle, sid, &format!("live:{sid}"), &[]).await);
     }
 
     // One first receipt per live action, then a duplicate of each, then a late one for each
@@ -1797,10 +1799,11 @@ async fn shared_body_receipts_settle_each_souls_own_action_once() {
     }
     assert_eq!(ignored(), 4, "two duplicates and two late receipts");
     for sid in souls {
-        for (place, outcome) in [
-            ("room:live", ReceiptOutcome::Done),
-            ("room:crash", ReceiptOutcome::Unknown),
+        for (room, outcome) in [
+            ("live", ReceiptOutcome::Done),
+            ("crash", ReceiptOutcome::Unknown),
         ] {
+            let place = &format!("{room}:{sid}");
             wait_for_outcomes(dir.path(), &handle, sid, place, &[outcome]).await;
         }
     }

@@ -58,13 +58,19 @@ Schema definitions: `Waist2Call` and `Waist2Method`.
 - The interrupted turn then goes on by itself, in the same conversation. A turn that waits for an approval or for the user's answer keeps waiting. A message that was recorded but not handled yet is handled now.
 - A turn that is interrupted a second time without a successful action, an answer or a finished background job in between ends as failed with reason `restart_loop`.
 - To give exact answers, a body has to keep its receipts on disk. A body that runs long work outside its own process should answer `in_flight` only while that work is still running.
-- Limits: background jobs that a body runs itself stop with it, and the turn goes on without their result. In conversations whose messages carry no turn id (messaging channels), interrupted actions are settled and answered, but a model call that was interrupted is not repeated.
+- Limits: background jobs that a body runs itself stop with it, and the turn goes on without their result.
 
 ### Stopping a turn (`action/cancel`)
 - When the user stops a turn, Core settles each unfinished action of that turn once, as `failed` with `canceled_by_core`, and Gateway sends `action/cancel` to the body that runs it. Actions of other turns and other souls are not touched. A request that still waits for approval is withdrawn.
 - Gateway does not wait for the body. A receipt that arrives after the stop is ignored, and a body that never answers only leaves a warning in the log.
-- A body has to read `action/cancel` while the action runs. A body that handles one request at a time sees it only when the action is over, so read stdin on its own thread and end the work from there. End child processes too.
+- A body has to read `action/cancel` while the action runs. Gateway sends it at once, also to a body that gets one action at a time, but a body that works on the thread that reads stdin sees it only when the action is over. The SDK reads on while actions run for bodies that declare `concurrent`. End child processes too.
 - `action/cancel` can also name an action that has already returned but left a background job the turn was waiting for. The body decides: end work that only moved to the background because it was slow, keep a job that was started in the background on purpose, and answer `cancelled: false` without a receipt for a job it keeps.
+
+### Several actions at once (`_meta.concurrent`)
+- A body that answers `body/discover` with `_meta: { "concurrent": true }` gets the next `action/execute` while earlier ones still run, and may answer them in any order (`B-MAY-03`). Without it, Gateway sends one action at a time and waits for the answer.
+- Which actions may overlap follows from the manifest. `read` and `network` capabilities run together. `write`, `exec` and capabilities without a `kind` run alone on their `resource`, and a read of that resource waits for them: the value that the JSON pointer finds in the payload, compared as written, or the whole body when none is declared. A messaging capability works on its conversation, so messages keep their order.
+- Actions start in the order in which the assistant called them, and the assistant sees each result as it arrives, with a reference to its call.
+- SDK: implement `ConcurrentBodyHandler` and call `run_stdio_concurrent` (Rust), or set `concurrent` on the handler (Python, TypeScript).
 
 ### Inline Media Strip (`<= 256 KiB`) & `blob/put` / `blob/get`
 - `MAX_INLINE_ATTACHMENT_BYTES` in `facts` in `monoharness-protocol` bounds inline payloads at `256 KiB` (`262_144` bytes).

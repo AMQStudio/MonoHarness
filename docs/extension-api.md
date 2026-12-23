@@ -38,6 +38,7 @@ title = "Open"
 
 [contributes.capabilities."demo.read"]
 kind = "read"        # "read" | "write" | "exec" | "network"; left out = changes state
+resource = "/path"   # JSON pointer to what a call works on in its payload; left out = the whole plugin
 spill = false
 label = "Read"
 subject = "path"     # the argument that says what the action is about

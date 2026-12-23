@@ -160,6 +160,8 @@ pub(crate) enum MockBodyBehavior {
     ImmediateDone,
     CrashMidAction,
     HangPastTimeout,
+    /// A tool, not a channel, whose every action fails with this error.
+    Fail(&'static str),
 }
 
 /// Spawns an in-memory Waist-2 NDJSON body over `tokio::io::duplex` implementing real JSON-RPC 2.0
@@ -225,7 +227,7 @@ pub(crate) fn spawn_ndjson_mock_body(
                                     description: format!("Capability on {bid}"),
                                     places: vec![pid.clone()],
                                     flags: CapabilityFlags {
-                                        communicative: true,
+                                        communicative: !matches!(behavior, MockBodyBehavior::Fail(_)),
                                         identity_changing: false,
                                         irreversible: false,
                                         pin_static_core: cid.as_str() == "chat.speak",
@@ -239,6 +241,9 @@ pub(crate) fn spawn_ndjson_mock_body(
                                 }],
                                 places: vec![pid.clone()],
                             };
+                            let mut res = json!(res);
+                            // It takes the next action while earlier ones wait for a receipt.
+                            res["_meta"] = json!({ "concurrent": true });
                             let resp = serde_json::to_string(&Waist2Response::ok(req.id, res)).unwrap();
                             let _ = body_write.write_all(resp.as_bytes()).await;
                             let _ = body_write.write_all(b"\n").await;
@@ -248,13 +253,17 @@ pub(crate) fn spawn_ndjson_mock_body(
                             let params: ActionExecuteParams = serde_json::from_value(req.params).expect("exec params");
                             executed.push(params.clone());
                             match behavior {
-                                MockBodyBehavior::ImmediateDone => {
+                                MockBodyBehavior::ImmediateDone | MockBodyBehavior::Fail(_) => {
+                                    let (outcome, detail) = match behavior {
+                                        MockBodyBehavior::Fail(error) => (ReceiptOutcome::Failed, error),
+                                        _ => (ReceiptOutcome::Done, "completed"),
+                                    };
                                     let receipt = Receipt {
                                         action_id: params.action_id.clone(),
                                         capability_id: params.capability_id.clone(),
-                                        outcome: ReceiptOutcome::Done,
+                                        outcome,
                                         reason_code: None,
-                                        detail: Some("completed".to_owned()),
+                                        detail: Some(detail.to_owned()),
                                         termination_reason: Some(TerminationReason::Normal),
                                         progress: Some(1.0),
                                         delivered_units: Some(1),

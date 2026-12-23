@@ -38,6 +38,10 @@ enum FixtureMode {
     AcceptUndeclaredAudience,
     DiscoverOnly,
     BadHookAnswer,
+    /// Answers actions later than other requests, and declares it.
+    Concurrent,
+    /// The same without declaring it.
+    OutOfOrder,
 }
 
 impl FixtureMode {
@@ -56,6 +60,8 @@ impl FixtureMode {
             "accept_undeclared_audience" => Ok(Self::AcceptUndeclaredAudience),
             "discover_only" => Ok(Self::DiscoverOnly),
             "bad_hook_answer" => Ok(Self::BadHookAnswer),
+            "concurrent" => Ok(Self::Concurrent),
+            "out_of_order" => Ok(Self::OutOfOrder),
             other => Err(format!("unknown fixture mode '{other}'")),
         }
     }
@@ -241,6 +247,12 @@ impl MockBodyServer {
                     protocol_version: CURRENT_PROTOCOL_VERSION,
                     capabilities: self.capabilities.clone(),
                     places: self.owned_places.clone(),
+                })
+                .map(|mut found| {
+                    if self.mode == FixtureMode::Concurrent {
+                        found["_meta"] = serde_json::json!({ "concurrent": true });
+                    }
+                    found
                 })
                 .map_err(|e| Waist2Error::invalid_receipt_transition(e.to_string()))
             }
@@ -738,7 +750,8 @@ fn main() {
     let mut server = MockBodyServer::new(mode, state_dir);
 
     let stdin = io::stdin();
-    let mut stdout = io::BufWriter::new(io::stdout().lock());
+    let mut stdout = io::BufWriter::new(io::stdout());
+    let late_actions = matches!(mode, FixtureMode::Concurrent | FixtureMode::OutOfOrder);
     for line_res in stdin.lock().lines() {
         let Ok(line) = line_res else {
             break;
@@ -752,6 +765,17 @@ fn main() {
             && (val.get("result").is_some() || val.get("error").is_some())
             && val.get("jsonrpc").and_then(Value::as_str) == Some(JSONRPC_VERSION)
         {
+            continue;
+        }
+        if late_actions && line.contains("\"action/execute\"") {
+            let mut reply = Vec::new();
+            server.handle_line(&line, &mut reply);
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let mut stdout = io::stdout().lock();
+                let _ = stdout.write_all(&reply);
+                let _ = stdout.flush();
+            });
             continue;
         }
         if !server.handle_line(&line, &mut stdout) {

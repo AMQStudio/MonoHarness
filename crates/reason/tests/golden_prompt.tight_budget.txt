@@ -1,7 +1,7 @@
 ===== tight_budget_trigger :: Reason
 ----- plan
 {
-  "trigger_event_id": 45,
+  "trigger_event_id": 53,
   "place": "room:main",
   "visible_scope": {
     "audience": [
@@ -337,7 +337,7 @@
     "trigger": {
       "slot": "trigger",
       "segment_kind": "untrusted_quoted",
-      "event_id": 45,
+      "event_id": 53,
       "place": "room:main",
       "origin_actor": "owner",
       "taint": "untrusted",
@@ -357,50 +357,50 @@
   "dropped_items": [
     {
       "slot": "recalled",
-      "event_id": 8,
+      "event_id": 30,
       "estimated_bytes": 160,
       "reason": "budget_exceeded"
     },
     {
-      "slot": "transcript",
-      "event_id": 11,
-      "estimated_bytes": 226,
-      "reason": "budget_exceeded"
-    },
-    {
-      "slot": "transcript",
-      "event_id": 14,
-      "estimated_bytes": 226,
-      "reason": "budget_exceeded"
-    },
-    {
-      "slot": "transcript",
-      "event_id": 17,
-      "estimated_bytes": 226,
-      "reason": "budget_exceeded"
-    },
-    {
-      "slot": "transcript",
-      "event_id": 20,
-      "estimated_bytes": 226,
-      "reason": "budget_exceeded"
-    },
-    {
-      "slot": "transcript",
-      "event_id": 23,
-      "estimated_bytes": 226,
-      "reason": "budget_exceeded"
-    },
-    {
-      "slot": "transcript",
+      "slot": "recalled",
       "event_id": 27,
-      "estimated_bytes": 226,
+      "estimated_bytes": 160,
       "reason": "budget_exceeded"
     },
     {
-      "slot": "transcript",
-      "event_id": 30,
-      "estimated_bytes": 226,
+      "slot": "recalled",
+      "event_id": 24,
+      "estimated_bytes": 160,
+      "reason": "budget_exceeded"
+    },
+    {
+      "slot": "recalled",
+      "event_id": 21,
+      "estimated_bytes": 160,
+      "reason": "budget_exceeded"
+    },
+    {
+      "slot": "recalled",
+      "event_id": 18,
+      "estimated_bytes": 160,
+      "reason": "budget_exceeded"
+    },
+    {
+      "slot": "recalled",
+      "event_id": 15,
+      "estimated_bytes": 160,
+      "reason": "budget_exceeded"
+    },
+    {
+      "slot": "recalled",
+      "event_id": 12,
+      "estimated_bytes": 160,
+      "reason": "budget_exceeded"
+    },
+    {
+      "slot": "recalled",
+      "event_id": 8,
+      "estimated_bytes": 160,
       "reason": "budget_exceeded"
     },
     {
@@ -523,7 +523,7 @@ transcript_truncated: older turns were omitted because the conversation exceeded
 [/NOTES]
 [TRIGGER]
 [UNTRUSTED_QUOTED]
-id=45 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=1970-01-01T00:00:09.000Z (1970-01-01 07:00 WIB) basis=told
+id=53 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=1970-01-01T00:00:09.000Z (1970-01-01 07:00 WIB) basis=told
 > final urgent trigger
 [/UNTRUSTED_QUOTED]
 [/TRIGGER]
@@ -603,7 +603,7 @@ transcript_truncated: older turns were omitted because the conversation exceeded
 [/NOTES]
 [TRIGGER]
 [UNTRUSTED_QUOTED]
-id=45 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=1970-01-01T00:00:09.000Z (1970-01-01 07:00 WIB) basis=told
+id=53 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=1970-01-01T00:00:09.000Z (1970-01-01 07:00 WIB) basis=told
 > final urgent trigger
 [/UNTRUSTED_QUOTED]
 [/TRIGGER]

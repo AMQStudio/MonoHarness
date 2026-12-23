@@ -20,8 +20,8 @@ use serde_json::{Value, json};
 
 use common::{
     Env, LiveSse, boot_from_toml, boot_on_dir_with, call_with_headers, json_req,
-    ollama_config as base_ollama_config, serve_fake as common_serve_fake, sse_envelopes,
-    terminal_status,
+    ollama_config as base_ollama_config, parts_and_status, serve_fake as common_serve_fake,
+    sse_envelopes, terminal_status,
 };
 
 const CHAT_REPLY: &str = r#"{"model":"m","choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
@@ -498,23 +498,6 @@ async fn reloaded_answer(app: &axum::Router, env: &Env, place: &str) -> Value {
         .collect();
     assert_eq!(answers.len(), 1, "{place}: {history}");
     answers[0].clone()
-}
-
-/// Last version of each part in first-seen order, and the last status.
-fn parts_and_status(envelopes: &[Value]) -> (Vec<Value>, Value) {
-    let mut parts: Vec<Value> = Vec::new();
-    let mut status = Value::Null;
-    for ev in envelopes.iter().map(|e| &e["ev"]) {
-        if ev["type"] == "turn.status" {
-            status = ev.clone();
-        } else if ev["type"] == "part.upsert" {
-            match parts.iter_mut().find(|p| p["id"] == ev["part"]["id"]) {
-                Some(part) => *part = ev["part"].clone(),
-                None => parts.push(ev["part"].clone()),
-            }
-        }
-    }
-    (parts, status)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

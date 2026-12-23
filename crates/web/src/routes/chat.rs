@@ -189,8 +189,8 @@ async fn chat_sse_response(
         return turn_event_sse_stream(state, Vec::new(), Some(rx));
     }
 
-    // Active turn is in progress at `(soul_id, place)`: enqueue cleanly in FIFO order without
-    // dropping input or clobbering the running turn (OpenCode v2 pending-input queue contract).
+    // A turn is running here. The runtime takes the message into it; a turn that is only being
+    // stored makes the message wait for its end.
     let (queue_tx, queue_rx) = tokio::sync::broadcast::channel(128);
     let now = now_ms(&state.owner);
     let _ = queue_tx.send(TurnEnvelope::new(
@@ -210,17 +210,49 @@ async fn chat_sse_response(
     ));
     let state_q = state.clone();
     tokio::spawn(async move {
-        let place_guard = gate.lock_owned().await;
-        let (turn_id, mut inner_rx) = spawn_queued_or_immediate_turn(
-            state_q.clone(),
-            place,
-            soul_id,
-            text,
-            auto_title,
-            attachment_handle_ids,
-            place_guard,
-        )
-        .await;
+        let running = state_q.turns.active_turn_id_for_place(&soul_id, &place);
+        let (turn_id, initial, rx) = if let Some(running) = running {
+            let taken = join_or_follow_turn(
+                &state_q,
+                gate,
+                &running,
+                &soul_id,
+                &place,
+                &text,
+                &attachment_handle_ids,
+            )
+            .await;
+            match taken {
+                Ok(taken) => taken,
+                Err(err) => {
+                    err.record(&state_q.owner, &place);
+                    let now = now_ms(&state_q.owner);
+                    for env in pre_turn_failure_frames(&place, auto_title, &err, now) {
+                        let _ = queue_tx.send(env);
+                    }
+                    return;
+                }
+            }
+        } else {
+            let place_guard = gate.lock_owned().await;
+            let (turn_id, rx) = spawn_queued_or_immediate_turn(
+                state_q.clone(),
+                place,
+                soul_id,
+                text,
+                auto_title,
+                attachment_handle_ids,
+                place_guard,
+            )
+            .await;
+            (turn_id, Vec::new(), Some(rx))
+        };
+        for env in initial {
+            let _ = queue_tx.send(env);
+        }
+        let Some(mut inner_rx) = rx else {
+            return;
+        };
         loop {
             match inner_rx.recv().await {
                 Ok(env) => {

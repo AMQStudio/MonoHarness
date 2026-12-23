@@ -339,6 +339,10 @@ pub struct PluginCapabilityMeta {
     /// Left out, the capability counts as changing state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<CapabilityKind>,
+    /// JSON pointer to what the capability works on in its payload, such as `/path`. Calls that
+    /// change the same resource run one after the other. Left out, it is the whole plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
     #[serde(default)]
     pub spill: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

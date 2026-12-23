@@ -39,6 +39,7 @@ monoharness-conformance core --target <cmd> [--target-arg <arg>...] [--level mus
 | `B-SHOULD-03` | `should` | `percept/emit` and `action/execute` reject omitted/empty audience with `-32006 ERR_UNDECLARED_AUDIENCE` |
 | `B-MAY-01` | `may` | Optional extended body hints (currently emits `skip`, non-failing at `--level may`) |
 | `B-MAY-02` | `may` | `hook/decide` answers `allow` or `deny` within 5000 ms (`skip` when the body does not implement it) |
+| `B-MAY-03` | `may` | Actions sent without waiting for replies are answered once each; a body that does not declare `_meta.concurrent` answers them in order |
 
 ### Core TCK (`monoharness-conformance core`)
 
@@ -96,6 +97,7 @@ The `mock_body` test fixture provides `good` plus 11 deliberately broken modes, 
 - `bad_delivery_delay` -> fails `B-SHOULD-02`
 - `accept_undeclared_audience` -> fails `B-SHOULD-03`
 - `bad_hook_answer` -> fails `B-MAY-02`
+- `out_of_order` -> fails `B-MAY-03`
 
 ---
 

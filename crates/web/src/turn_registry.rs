@@ -1064,6 +1064,13 @@ struct RegistryInner {
     next_seq: u64,
 }
 
+impl RegistryInner {
+    fn new_turn_id(&mut self, now_ms: u64) -> String {
+        self.next_seq = self.next_seq.saturating_add(1);
+        format!("turn-{now_ms}-{}", self.next_seq)
+    }
+}
+
 type PlaceGate = Arc<tokio::sync::Mutex<()>>;
 type PlaceGateMap = HashMap<(String, String), PlaceGate>;
 
@@ -1160,14 +1167,27 @@ impl ActiveTurnRegistry {
         self.register_turn(None, soul_id, place, started_at_ms, auto_title)
     }
 
-    /// Registers the turn `turn_id` of an earlier process as running again.
-    pub fn resume_turn(&self, turn_id: String, soul_id: String, place: String, started_at_ms: u64) {
-        self.register_turn(Some(turn_id), soul_id, place, started_at_ms, None);
+    /// Shows the turn `turn_id` as running that the runtime already works on.
+    pub fn resume_turn(
+        &self,
+        turn_id: String,
+        soul_id: String,
+        place: String,
+        started_at_ms: u64,
+    ) -> broadcast::Receiver<TurnEnvelope> {
+        self.register_turn(Some(turn_id), soul_id, place, started_at_ms, None)
+            .1
+    }
+
+    /// A name for a turn that is not registered yet.
+    #[must_use]
+    pub fn new_turn_id(&self, now_ms: u64) -> String {
+        self.lock().new_turn_id(now_ms)
     }
 
     fn register_turn(
         &self,
-        resumed: Option<String>,
+        known: Option<String>,
         soul_id: String,
         place: String,
         started_at_ms: u64,
@@ -1176,10 +1196,7 @@ impl ActiveTurnRegistry {
         let mut inner = self.lock();
         Self::prune_expired(&mut inner, self.tombstone_ttl);
 
-        let turn_id = resumed.unwrap_or_else(|| {
-            inner.next_seq = inner.next_seq.saturating_add(1);
-            format!("turn-{started_at_ms}-{}", inner.next_seq)
-        });
+        let turn_id = known.unwrap_or_else(|| inner.new_turn_id(started_at_ms));
         let key = (soul_id.clone(), place.clone());
 
         if let Some(prev) = inner.turns.remove(&key) {

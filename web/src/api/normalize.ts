@@ -195,13 +195,14 @@ export function normQuestionItem(r: Raw): TurnQuestionItem | null {
 }
 
 const PART_KINDS = new Set<string>([
-  "speech", "reasoning", "summary", "tool", "tasks", "job", "question", "approval", "artifact", "media", "retry", "notice", "metrics", "plugin_part",
+  "speech", "reasoning", "summary", "message", "tool", "tasks", "job", "question", "approval", "artifact", "media", "retry", "notice", "metrics", "plugin_part",
 ]);
 
 /** Validates the closed wire part shape; deep content is trusted from the typed server. */
 export function normTurnPart(r: Raw): TurnPart | null {
   if (!str(r.id) || typeof r.seq !== "number" || !PART_KINDS.has(str(r.kind))) return null;
   if (r.kind === "media") return { ...(r as unknown as TurnPart & { kind: "media" }), items: dedupeMediaItems(arr<Raw>(r.items).map(normMediaItem)) };
+  if (r.kind === "message") return { ...(r as unknown as TurnPart & { kind: "message" }), attachments: arr<Raw>(r.attachments).map(normAttachment) };
   if (r.kind === "question") {
     const question = normQuestionItem(rec(r.question));
     return question ? { ...(r as unknown as TurnPart & { kind: "question" }), question } : null;

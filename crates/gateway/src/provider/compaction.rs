@@ -187,7 +187,7 @@ fn split_inside_running_turn(
     let request_tokens = msg_tokens(&transcript[request]);
     let fits = |cut: usize| request_tokens + tokens_of(&transcript[cut..]) <= keep_recent_tokens;
     let cuts = || (request + 2..transcript.len()).filter(|&i| safe[i]);
-    let cut = cuts().find(|&i| fits(i)).or_else(|| cuts().last())?;
+    let cut = cuts().find(|&i| fits(i)).or_else(|| cuts().next_back())?;
     Some(TranscriptSplit {
         older: [&transcript[..request], &transcript[request + 1..cut]].concat(),
         kept: vec![transcript[request].clone()],

@@ -1513,6 +1513,24 @@ fn e2e_working_memory_persists_across_segmented_store_snapshot_and_reopen() {
         OpaquePayload::from_bytes(b"What failed?"),
     );
     p_post.addressees = vec![ActorId::new("soul")];
+    // The last message before the restart gets its answer first, or the next one would join it.
+    for _ in 0..12 {
+        let asked: Vec<_> = reopened
+            .state()
+            .active_wake_snapshots
+            .keys()
+            .copied()
+            .collect();
+        for request_id in asked {
+            let silence = Input::ModelResult {
+                request_id,
+                acts: Vec::new(),
+            };
+            reopened
+                .step(silence, Time::from_millis(80_000), &mut doors)
+                .unwrap();
+        }
+    }
     let eff_post = reopened
         .step(
             Input::Percept(Box::new(p_post)),

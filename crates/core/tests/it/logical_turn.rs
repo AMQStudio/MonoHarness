@@ -174,6 +174,57 @@ pub(crate) fn count_label(core: &Core<MemStore>, label: &str) -> usize {
     labels(core).iter().filter(|l| *l == label).count()
 }
 
+/// Finishes every open turn: delivers what is in flight and lets the model add nothing.
+pub(crate) fn finish_turns(core: &mut Core<MemStore>, ms: u64) -> Result<(), CoreError> {
+    for _ in 0..12 {
+        if !core.state().turns.values().any(|turn| turn.open) {
+            return Ok(());
+        }
+        let in_flight: Vec<_> = core.state().in_flight_actions.values().cloned().collect();
+        for action in in_flight {
+            let receipt = Receipt {
+                action_id: action.action_id,
+                capability_id: action.capability_id,
+                outcome: ReceiptOutcome::Done,
+                reason_code: None,
+                detail: None,
+                termination_reason: Some(TerminationReason::Normal),
+                progress: Some(1.0),
+                delivered_units: Some(1),
+                h_act: None,
+                timestamp_ms: t(ms),
+            };
+            core.step(Input::Receipt(receipt), t(ms), &mut NoopDoors)?;
+        }
+        let asked: Vec<_> = core.state().active_wake_snapshots.keys().copied().collect();
+        for request_id in asked {
+            let silence = Input::ModelResult {
+                request_id,
+                acts: Vec::new(),
+            };
+            core.step(silence, t(ms), &mut NoopDoors)?;
+        }
+    }
+    panic!("a turn is still open");
+}
+
+/// Finishes what is open and lets `actor` address the soul again. Returns the new request.
+pub(crate) fn next_wake(
+    core: &mut Core<MemStore>,
+    actor: &str,
+    place: &str,
+    ms: u64,
+) -> Result<monoharness_protocol::EventId, CoreError> {
+    finish_turns(core, ms)?;
+    let mut p = user_percept("go on", None, ms);
+    p.actor = ActorId::new(actor);
+    p.origin_actor = None;
+    p.place = PlaceId::new(place);
+    p.audience = Audience::new([ActorId::new(actor), ActorId::new("soul")]);
+    let effects = core.step(Input::Percept(Box::new(p)), t(ms), &mut NoopDoors)?;
+    Ok(wake_request(&effects).expect("a new turn"))
+}
+
 #[test]
 fn logical_turn_keeps_one_identity_through_tool_and_final_speech() -> Result<(), CoreError> {
     let mut core = boot(&[("chat.speak", true), ("workspace.read", false)])?;
@@ -645,7 +696,7 @@ fn background_completion_before_receipt_is_not_lost() -> Result<(), CoreError> {
 }
 
 #[test]
-fn non_logical_background_completion_wakes_conversation_place() -> Result<(), CoreError> {
+fn channel_background_completion_wakes_conversation_place() -> Result<(), CoreError> {
     let mut core = boot(&[("chat.speak", true), ("workspace.run", false)])?;
     let mut doors = NoopDoors;
     // No turn correlation id: simulates Telegram/WhatsApp/CLI turns.
@@ -667,6 +718,15 @@ fn non_logical_background_completion_wakes_conversation_place() -> Result<(), Co
     .next()
     .expect("tool dispatch");
     let action_id = tool.action_id.as_str().to_owned();
+    let running = serde_json::json!({
+        "origin_action_id": action_id, "job_id": "bg-cli", "running": true,
+    })
+    .to_string();
+    core.step(
+        Input::Receipt(done_receipt(&tool, Some(&running), 250)),
+        t(250),
+        &mut doors,
+    )?;
     let completion = serde_json::json!({
         "kind": "bg_job_completed",
         "origin_action_id": action_id,

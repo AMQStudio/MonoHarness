@@ -258,7 +258,9 @@ fn working_memory_survives_over_32_turns_compaction_and_replay() -> Result<(), C
                     capability_id: CapabilityId::new("chat.speak"),
                     places: vec![PlaceId::new("cli:terminal")],
                     people: Vec::new(),
-                    payload: OpaquePayload::from_bytes(b"Found E0308 on line 142; fixing now."),
+                    payload: OpaquePayload::from_bytes(
+                        br#"{"speech_role":"progress","text":"Found E0308 on line 142; fixing now."}"#,
+                    ),
                     motivation: 4,
                     confidence_0_20: 18,
                     used_ids: Vec::new(),
@@ -280,6 +282,7 @@ fn working_memory_survives_over_32_turns_compaction_and_replay() -> Result<(), C
     // Run 34 additional turns (past >32 turns, >16 place_tail limit, tight budget, and sleep compaction).
     for turn in 0..34u64 {
         let ts = 20_000 + turn * 20_000;
+        crate::logical_turn::finish_turns(&mut core, ts - 10)?;
         let msg = format!(
             "Follow-up iteration #{turn}: please verify status and edge cases {}",
             "x".repeat(80)
@@ -454,6 +457,7 @@ fn working_memory_enforces_visible_scope_and_hard_forget() -> Result<(), CoreErr
         "guest must not receive owner's [WORKING_MEMORY]"
     );
 
+    crate::logical_turn::finish_turns(&mut core, 2_900)?;
     // Owner wake still sees working memory.
     let eff_owner = core.step(
         Input::Percept(Box::new(owner_percept("Status?", 3_000))),

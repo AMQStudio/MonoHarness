@@ -160,3 +160,15 @@ fn hook_answer_is_checked_only_when_the_body_takes_part_in_decisions() {
     }
     assert_broken_fixture_fails("bad_hook_answer", "may", "B-MAY-02");
 }
+
+#[test]
+fn only_a_body_that_declares_concurrent_may_answer_out_of_order() {
+    let tmp = TempDir::new().expect("tempdir");
+    for mode in ["good", "concurrent"] {
+        let fixture = build_fixture(&tmp, mode);
+        let report_path = tmp.path().join(format!("{mode}.json"));
+        let (_, report, _) = run_conformance_cli(&fixture, "may", &report_path);
+        assert_eq!(check_status(&report, "B-MAY-03"), "pass", "{mode}");
+    }
+    assert_broken_fixture_fails("out_of_order", "may", "B-MAY-03");
+}

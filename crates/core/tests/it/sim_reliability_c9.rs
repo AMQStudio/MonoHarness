@@ -73,6 +73,21 @@ fn extract_dispatched(effects: &[Effect]) -> Vec<monoharness_protocol::Action> {
         .collect()
 }
 
+/// The newest tool result that `plan` shows.
+fn shown_result(
+    core: &Core<MemStore>,
+    plan: &monoharness_core::ContextPlan,
+) -> monoharness_core::EventRecord {
+    plan.sections
+        .transcript
+        .iter()
+        .chain(&plan.sections.trigger)
+        .filter_map(|segment| core.store().get(segment.event_id?).ok()?)
+        .filter(|event| event.kind == monoharness_core::EventKind::Receipt)
+        .max_by_key(|event| event.id)
+        .expect("a tool result in the prompt")
+}
+
 #[test]
 fn sim_skillbook_merges_root_cause_preserves_negative_carryover_and_scrubs_on_hard_forget()
 -> Result<(), CoreError> {
@@ -319,6 +334,7 @@ fn sim_skillbook_merges_root_cause_preserves_negative_carryover_and_scrubs_on_ha
     assert!(!entry.attempts[0].accepted);
     assert!(entry.attempts[1].accepted);
 
+    crate::logical_turn::finish_turns(&mut core, 1_990)?;
     // Next wake for owner retrieves the SIM lesson into ContextPlan!
     let eff_next = core.step(
         Input::Percept(Box::new(owner_percept(
@@ -545,8 +561,8 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
             .any(|c| c.id.as_str() == "receipt.read"),
         "receipt.read is disclosed to read the spilled receipt"
     );
-    let trig_id = wake_plan.trigger_event_id.expect("receipt trigger id");
-    let trig_rec = core.store().get(trig_id)?.expect("stored receipt event");
+    let trig_id = wake_plan.trigger_event_id.expect("request id");
+    let trig_rec = shown_result(&core, wake_plan);
     let trig_text = String::from_utf8_lossy(trig_rec.payload.as_bytes());
     assert!(trig_text.len() <= RECEIPT_SPILLOVER_THRESHOLD_BYTES);
     assert!(trig_text.contains(&format!("[artifact:blake3:{short_hash}")));
@@ -578,8 +594,7 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
         "artifact.read must execute internally without Effect::Dispatch"
     );
     let read_plan = extract_reason_plan(&eff_read).expect("artifact.read follow-up wake");
-    let read_receipt_id = read_plan.trigger_event_id.expect("read receipt id");
-    let read_rec = core.store().get(read_receipt_id)?.expect("read receipt");
+    let read_rec = shown_result(&core, read_plan);
     let read_text = String::from_utf8_lossy(read_rec.payload.as_bytes());
     assert!(read_text.len() <= 4_096);
     assert!(read_text.contains("40: LOG_LINE_040"));
@@ -627,8 +642,7 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
         &mut doors,
     )?;
     let guest_read_plan = extract_reason_plan(&eff_guest_read).expect("guest read follow-up");
-    let guest_rec_id = guest_read_plan.trigger_event_id.expect("guest receipt id");
-    let guest_rec = core.store().get(guest_rec_id)?.expect("guest receipt");
+    let guest_rec = shown_result(&core, guest_read_plan);
     let guest_rec_text = String::from_utf8_lossy(guest_rec.payload.as_bytes());
     assert!(guest_rec_text.contains("artifact not found or outside visible scope"));
     assert!(!guest_rec_text.contains("LOG_LINE_"));
@@ -644,6 +658,7 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
 
     // Verify LRU eviction cap (MAX_RECEIPT_ARTIFACTS = 64).
     for i in 0..(MAX_RECEIPT_ARTIFACTS + 5) {
+        crate::logical_turn::finish_turns(&mut core, 3_995 + (i as u64) * 10)?;
         let content = format!("artifact_{i}_padding_{}", "x".repeat(4_200));
         let eff_p = core.step(
             Input::Percept(Box::new(owner_percept(
@@ -786,6 +801,7 @@ fn tool_loop_brake_trips_on_identical_and_ping_pong_loops_and_resets_on_human_pe
         }
     }
 
+    crate::logical_turn::finish_turns(&mut core, 2_900)?;
     // 2. Non-automated human Percept resets the place's tool fingerprint ring.
     let eff_reset = core.step(
         Input::Percept(Box::new(owner_percept("Try again with fresh run", 3_000))),

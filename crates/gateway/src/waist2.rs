@@ -42,6 +42,7 @@ use crate::seams::GatewaySeams;
 mod connect;
 pub(crate) mod hooks;
 mod inbound;
+mod turnstile;
 
 /// Capability ID for generic adapter-rendered approval prompts (`approval.prompt` -> `approval/resolve`).
 pub const CAPABILITY_APPROVAL_PROMPT: &str = "approval.prompt";
@@ -330,6 +331,10 @@ pub struct BodyConnection {
     run_nonce: u64,
     places: Vec<PlaceId>,
     capabilities: Vec<CapabilityDescriptor>,
+    /// The plugin takes several requests at once.
+    concurrent: bool,
+    /// Per capability, the JSON pointer to what it works on in its payload.
+    resources: BTreeMap<String, String>,
     outbound_tx: mpsc::Sender<String>,
     pending_rpcs: PendingRpcMap,
     next_rpc_id: Arc<AtomicI64>,
@@ -489,6 +494,7 @@ pub struct BodyRouter {
     /// Starts stopped plugins on demand: one per assistant, and one (`None`) for shared plugins.
     activators: Arc<RwLock<BTreeMap<Option<String>, PluginActivator>>>,
     settlement: ActionSettlementTracker,
+    turnstile: turnstile::Turnstile,
     commands: Arc<Mutex<CommandRegistry>>,
     command_ctx: Arc<RwLock<CommandContext>>,
     command_runtime: Arc<Mutex<Option<CommandRuntimeHandles>>>,
@@ -650,6 +656,7 @@ impl BodyRouter {
             inner: Arc::new(Mutex::new(RouterState::default())),
             activators: Arc::default(),
             settlement: ActionSettlementTracker::new(),
+            turnstile: turnstile::Turnstile::default(),
             commands: Arc::new(Mutex::new(CommandRegistry::new())),
             command_ctx: Arc::new(RwLock::new(CommandContext::default())),
             command_runtime: Arc::new(Mutex::new(None)),
@@ -1227,9 +1234,10 @@ impl BodyRouter {
         let router = self.clone();
         let action_id = action.action_id.clone();
         self.settlement.queue(&action_id);
+        let ticket = self.enter(&action, soul_id.as_deref());
         tokio::spawn(async move {
             router
-                .dispatch_action_for_soul(action, soul_id.as_deref())
+                .dispatch_in_turn(action, soul_id.as_deref(), ticket)
                 .await;
             router.settlement.unqueue(&action_id);
         });
@@ -1637,11 +1645,23 @@ impl BodyRouter {
     }
 
     pub async fn dispatch_action_for_soul(&self, action: Action, soul_id: Option<&str>) {
+        let ticket = self.enter(&action, soul_id);
+        self.dispatch_in_turn(action, soul_id, ticket).await;
+    }
+
+    async fn dispatch_in_turn(
+        &self,
+        action: Action,
+        soul_id: Option<&str>,
+        mut ticket: turnstile::Ticket,
+    ) {
         if let Some(reason) = self.stopped_by_hook(&action, soul_id).await {
             self.refuse_action(&action, "plugin_hook_denied", reason, soul_id)
                 .await;
             return;
         }
+        // The plugin is chosen after the wait: it may have stopped meanwhile.
+        ticket.ready().await;
         let primary_place = action.places.first().cloned();
         let mut effective_places = action.places.clone();
         let find_target = |effective_places: &mut Vec<PlaceId>| {
@@ -1887,15 +1907,16 @@ impl BodyRouter {
         let started_at = self.clock.now();
         let deadline = started_at.saturating_add_ms(timeout_ms);
 
-        match conn
+        let answer = conn
             .call::<ActionExecuteParams, ActionExecuteResult>(
                 Waist2Method::ActionExecute,
                 params,
                 timeout_ms,
                 self.clock.as_ref(),
             )
-            .await
-        {
+            .await;
+        ticket.answered();
+        match answer {
             Ok(exec_res) => {
                 if let Some(receipt) = exec_res.receipt {
                     self.settle_and_submit(&action.action_id, receipt).await;

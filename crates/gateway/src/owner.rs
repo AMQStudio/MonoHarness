@@ -42,7 +42,7 @@ mod plugins;
 mod skills;
 mod souls;
 mod turns;
-pub use turns::RestartedTurn;
+pub use turns::UnseenTurn;
 
 pub use connect::{ConnectError, ConnectReason, ConnectRequest};
 pub(crate) use connect::{completed, completion_reason};

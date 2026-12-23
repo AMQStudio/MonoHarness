@@ -14,8 +14,7 @@ pub(super) fn execute_tool_describe_act<S: Store>(
     action: &Action,
     primary_place: &PlaceId,
     now: Time,
-    doors: &mut dyn Doors,
-) -> Result<Option<Effect>, CoreError> {
+) -> Result<(), CoreError> {
     let disclosed = causing_thought
         .caused_by
         .iter()
@@ -84,5 +83,5 @@ pub(super) fn execute_tool_describe_act<S: Store>(
     } else {
         Ok((text, found))
     };
-    finish_core_read(core, action_rec, action, primary_place, result, now, doors)
+    finish_core_read(core, action_rec, action, primary_place, result, now)
 }

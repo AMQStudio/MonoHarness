@@ -227,6 +227,12 @@ pub enum PartBody {
     Summary {
         text: String,
     },
+    /// What a person wrote while the turn was running.
+    Message {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Value>,
+    },
     Tool {
         call_id: String,
         name: String,

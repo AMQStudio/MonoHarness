@@ -160,7 +160,7 @@ fn conformance_runner_spawns_good_fixture_produces_deterministic_report_and_filt
     let parsed_may: Value =
         serde_json::from_slice(&fs::read(&may_path).expect("read may")).expect("parse");
     let may_checks = parsed_may["checks"].as_array().expect("checks");
-    assert_eq!(may_checks.len(), 12);
+    assert_eq!(may_checks.len(), 13);
     assert!(
         may_checks
             .iter()

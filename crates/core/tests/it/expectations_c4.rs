@@ -737,10 +737,11 @@ fn promise_meta_conflict_flags_reasoning_and_depends_on_orders_execution() {
         },
         &mut doors,
     );
+    let ask_c = crate::logical_turn::next_wake(&mut core, "per_alice", "room:2", 3_400).unwrap();
     let deferred = core
         .step(
             Input::ModelResult {
-                request_id: p_c,
+                request_id: ask_c,
                 acts: vec![ThoughtAct::Act {
                     capability_id: CapabilityId::new("chat.send"),
                     places: vec![PlaceId::new("room:2")],
@@ -763,10 +764,11 @@ fn promise_meta_conflict_flags_reasoning_and_depends_on_orders_execution() {
     );
 
     // Resolve p_a -> dependent act for p_c immediately unblocks and dispatches!
+    let ask_a = crate::logical_turn::next_wake(&mut core, "per_alice", "room:1", 3_900).unwrap();
     let unblocked = core
         .step(
             Input::ModelResult {
-                request_id: p_a,
+                request_id: ask_a,
                 acts: vec![ThoughtAct::Resolve {
                     expectation_id: p_a,
                     outcome: ResolveOutcome::Kept,
@@ -821,6 +823,7 @@ fn response_prediction_answered_expired_content_miss_and_slow_place_duration() {
     // Helper: send a prompt to soul, wake, dispatch act with embedding [1,0,0], then reply.
     let mut t = 1_000u64;
     for _ in 0..3 {
+        crate::logical_turn::finish_turns(&mut core, t).unwrap();
         let mut p = make_percept("per_alice", "room:slow", &["per_alice", "soul"], t);
         p.addressees = vec![ActorId::new("soul")];
         p.embeddings = vec![emb([1.0, 0.0, 0.0])];
@@ -886,6 +889,7 @@ fn response_prediction_answered_expired_content_miss_and_slow_place_duration() {
     }
 
     // Now dispatch one more act and get a far reply ([0.0, 1.0, 0.0], dist = 1.0) -> ContentMiss!
+    crate::logical_turn::finish_turns(&mut core, t).unwrap();
     let mut p_last = make_percept("per_alice", "room:slow", &["per_alice", "soul"], t);
     p_last.addressees = vec![ActorId::new("soul")];
     p_last.embeddings = vec![emb([1.0, 0.0, 0.0])];
@@ -1066,6 +1070,7 @@ fn agency_self_caused_echo_vs_person_reply_vs_unrelated_sensor_change() {
         "self-caused sensor effect must cause no reasoning: {sensor_eff:?}"
     );
 
+    crate::logical_turn::finish_turns(&mut core, 2_750).unwrap();
     // 4. Person replies in hall -> NEVER self_caused, wakes reasoning!
     let mut p_reply = make_percept("per_alice", "hall", &["per_alice", "soul"], 2_800);
     p_reply.addressees = vec![ActorId::new("soul")];
@@ -1506,6 +1511,7 @@ fn free_text_condition_bands_and_goal_reached_and_expiry() {
     let (goal_reach, goal_expire) = (goal_ids[0], goal_ids[1]);
 
     // Resolve goal_reach via Reached.
+    let req_g = crate::logical_turn::next_wake(&mut core, "per_alice", "room:2", 4_400).unwrap();
     core.step(
         Input::ModelResult {
             request_id: req_g,
@@ -1612,6 +1618,7 @@ fn classify_plans_carry_trigger_and_condition_across_silence_reask_goal_and_cond
         [Effect::Model { plan, .. }] => plan.trigger_event_id.unwrap(),
         _ => panic!("expected Reason wake"),
     };
+    crate::logical_turn::finish_turns(&mut core, 950).unwrap();
     let mut seed_p = make_percept("alice", "room:clf", &["alice", "soul"], 1_000);
     seed_p.addressees = vec![ActorId::new("soul")];
     seed_p.payload = OpaquePayload::from_bytes(b"seed turn");
@@ -1802,6 +1809,7 @@ fn classify_plan_refuses_when_condition_or_trigger_content_is_missing() {
     let mut core = Core::open(MemStore::new(), CoreConfig::default()).unwrap();
     let mut doors = NoopDoors;
 
+    crate::logical_turn::finish_turns(&mut core, 900).unwrap();
     let mut seed_p = make_percept("alice", "room:clf", &["alice", "soul"], 1_000);
     seed_p.addressees = vec![ActorId::new("soul")];
     seed_p.embeddings = vec![emb([1.0, 0.0, 0.0])];

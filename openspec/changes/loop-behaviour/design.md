@@ -30,7 +30,7 @@ own turn. Stop stays the way to interrupt. Several messages are taken together, 
 
 `Progress` already knows the failing capability, the count and the receipt. The marker payload carries them:
 
-    {"capability":"…","failures":3,"last_receipt":1234,"unchanged_steps":2}
+    {"capability":"…","failures":3,"last_receipt":1234}
 
 The core passes ids and numbers only, because it never reads content. The renderer looks up the error text of that
 receipt and writes a short `[PROGRESS]` note at the end of the prompt, in English. The note states facts
@@ -56,7 +56,7 @@ has a coding-only version of this check and leaves it off by default, because it
 
 The gateway keeps one lock per resource. A capability may declare `resource = "/path"`, a pointer into its
 payload; without it, the plugin itself is the resource. `kind = read` and `network` take the lock shared,
-`write` and `exec` exclusive. Results are returned in the order of the calls.
+`write` and `exec` exclusive. Results are returned as they arrive, each with a reference to its call.
 
 SDK: `run_stdio` handles each request in its own task and writes replies through one writer; `action/cancel` is
 handled at once. A plugin may declare `concurrent = false`; then the gateway sends one request at a time, but

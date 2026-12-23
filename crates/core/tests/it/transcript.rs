@@ -2,17 +2,17 @@
 
 use monoharness_core::context::compaction_summary_audience;
 use monoharness_core::{
-    Core, CoreConfig, CoreError, Input, MemStore, ModelPurpose, NoopDoors, Store,
+    Core, CoreConfig, CoreError, Effect, Input, MemStore, ModelPurpose, NoopDoors, Store,
 };
 use monoharness_protocol::{ActorId, Audience, OpaquePayload, Percept, PlaceId, Taint, Time};
 
-use crate::logical_turn::t;
+use crate::logical_turn::{finish_turns, t};
 
-fn reason_plan(effects: &[monoharness_core::Effect]) -> monoharness_core::ContextPlan {
+fn reason_plan(effects: &[Effect]) -> monoharness_core::ContextPlan {
     effects
         .iter()
         .find_map(|e| match e {
-            monoharness_core::Effect::Model {
+            Effect::Model {
                 purpose: ModelPurpose::Reason,
                 plan,
             } => Some(plan.clone()),
@@ -42,38 +42,42 @@ fn msg(
     p
 }
 
+/// Finishes what is open, so that the message starts a turn of its own, and sends it.
+fn ask(core: &mut Core<MemStore>, message: Percept) -> Result<Vec<Effect>, CoreError> {
+    let now = message.timestamp_ms;
+    finish_turns(core, now.as_millis())?;
+    core.step(Input::Percept(Box::new(message)), now, &mut NoopDoors)
+}
+
 #[test]
 fn transcript_visibility_excludes_prior_items_for_new_member() -> Result<(), CoreError> {
     let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
-    let mut doors = NoopDoors;
 
     // 1. Private message between owner and soul in room:team before Alice joins.
-    let e1 = core.step(
-        Input::Percept(Box::new(msg(
+    let e1 = ask(
+        &mut core,
+        msg(
             "owner",
             "room:team",
             &["owner", "soul"],
             "owner-only secret before alice joined",
             1_000,
             None,
-        ))),
-        t(1_000),
-        &mut doors,
+        ),
     )?;
     let secret_id = reason_plan(&e1).trigger_event_id.expect("trigger id");
 
     // 2. Public message after Alice joins room:team.
-    let e2 = core.step(
-        Input::Percept(Box::new(msg(
+    let e2 = ask(
+        &mut core,
+        msg(
             "alice",
             "room:team",
             &["owner", "alice", "soul"],
             "hello everyone, I just joined",
             2_000,
             None,
-        ))),
-        t(2_000),
-        &mut doors,
+        ),
     )?;
     let p2 = reason_plan(&e2);
     let transcript_ids: Vec<_> = p2
@@ -96,20 +100,18 @@ fn transcript_visibility_excludes_prior_items_for_new_member() -> Result<(), Cor
 #[test]
 fn transcript_visibility_excludes_items_before_linked_account() -> Result<(), CoreError> {
     let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
-    let mut doors = NoopDoors;
 
     // 1. Message in another place (web:dm) BEFORE the account on tg:dm was linked.
-    let e_other = core.step(
-        Input::Percept(Box::new(msg(
+    let e_other = ask(
+        &mut core,
+        msg(
             "owner",
             "web:dm",
             &["owner", "soul"],
             "secret in web:dm before account link",
             1_000,
             None,
-        ))),
-        t(1_000),
-        &mut doors,
+        ),
     )?;
     let before_other_id = reason_plan(&e_other)
         .trigger_event_id
@@ -128,17 +130,16 @@ fn transcript_visibility_excludes_items_before_linked_account() -> Result<(), Co
         .expect("summary recorded");
 
     // 2. First message from a newly linked account on tg:dm without prior cross-place history.
-    let e2 = core.step(
-        Input::Percept(Box::new(msg(
+    let e2 = ask(
+        &mut core,
+        msg(
             "owner",
             "tg:dm",
             &["owner", "soul"],
             "hello from linked account",
             2_000,
             Some(t(2_000)),
-        ))),
-        t(2_000),
-        &mut doors,
+        ),
     )?;
     let p2 = reason_plan(&e2);
     let after_id = p2.trigger_event_id.expect("after id");
@@ -162,17 +163,16 @@ fn transcript_visibility_excludes_items_before_linked_account() -> Result<(), Co
     );
 
     // 3. Subsequent message from the same linked account sees `after_id`, still not `before_other_id`.
-    let e3 = core.step(
-        Input::Percept(Box::new(msg(
+    let e3 = ask(
+        &mut core,
+        msg(
             "owner",
             "tg:dm",
             &["owner", "soul"],
             "second message after link",
             3_000,
             Some(t(2_000)),
-        ))),
-        t(3_000),
-        &mut doors,
+        ),
     )?;
     let p3 = reason_plan(&e3);
     let ids3: Vec<_> = p3
@@ -200,7 +200,6 @@ fn transcript_visibility_excludes_items_before_linked_account() -> Result<(), Co
 fn transcript_visibility_removes_compacted_summary_on_hard_forget_and_narrows_audience()
 -> Result<(), CoreError> {
     let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
-    let mut doors = NoopDoors;
 
     // Audience intersection helper check.
     let a1 = Audience::new([ActorId::new("owner"), ActorId::new("soul")]);
@@ -212,31 +211,29 @@ fn transcript_visibility_removes_compacted_summary_on_hard_forget_and_narrows_au
     assert_eq!(compaction_summary_audience([&a1, &a2]), a1);
 
     // 1. Two messages in the place before compaction.
-    let e1 = core.step(
-        Input::Percept(Box::new(msg(
+    let e1 = ask(
+        &mut core,
+        msg(
             "owner",
             "web:dm",
             &["owner", "soul"],
             "sensitive health note",
             1_000,
             None,
-        ))),
-        t(1_000),
-        &mut doors,
+        ),
     )?;
     let ev1_id = reason_plan(&e1).trigger_event_id.expect("ev1");
 
-    let e2 = core.step(
-        Input::Percept(Box::new(msg(
+    let e2 = ask(
+        &mut core,
+        msg(
             "owner",
             "web:dm",
             &["owner", "soul"],
             "unrelated follow-up",
             2_000,
             None,
-        ))),
-        t(2_000),
-        &mut doors,
+        ),
     )?;
     let ev2_id = reason_plan(&e2).trigger_event_id.expect("ev2");
 
@@ -252,17 +249,16 @@ fn transcript_visibility_removes_compacted_summary_on_hard_forget_and_narrows_au
         .expect("summary recorded");
 
     // 3. Owner + soul wake sees the summary at the front of the transcript (not ev1/ev2 raw).
-    let e3 = core.step(
-        Input::Percept(Box::new(msg(
+    let e3 = ask(
+        &mut core,
+        msg(
             "owner",
             "web:dm",
             &["owner", "soul"],
             "what did we talk about?",
             3_000,
             None,
-        ))),
-        t(3_000),
-        &mut doors,
+        ),
     )?;
     let p3 = reason_plan(&e3);
     assert!(
@@ -282,17 +278,16 @@ fn transcript_visibility_removes_compacted_summary_on_hard_forget_and_narrows_au
     );
 
     // 4. A wake with a broader audience (Alice joined) MUST NOT see the [owner, soul] summary.
-    let e4 = core.step(
-        Input::Percept(Box::new(msg(
+    let e4 = ask(
+        &mut core,
+        msg(
             "alice",
             "web:dm",
             &["owner", "alice", "soul"],
             "hi all!",
             3_500,
             None,
-        ))),
-        t(3_500),
-        &mut doors,
+        ),
     )?;
     let p4 = reason_plan(&e4);
     assert!(
@@ -310,17 +305,16 @@ fn transcript_visibility_removes_compacted_summary_on_hard_forget_and_narrows_au
         "user_request".to_owned(),
         t(4_000),
     )?;
-    let e5 = core.step(
-        Input::Percept(Box::new(msg(
+    let e5 = ask(
+        &mut core,
+        msg(
             "owner",
             "web:dm",
             &["owner", "soul"],
             "after forget",
             5_000,
             None,
-        ))),
-        t(5_000),
-        &mut doors,
+        ),
     )?;
     let p5 = reason_plan(&e5);
     assert!(
@@ -346,19 +340,10 @@ fn compacted_summary_inherits_untrusted_taint_and_missing_source_errors() -> Res
     use monoharness_protocol::{EventId, OriginActor, Taint};
 
     let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
-    let mut doors = NoopDoors;
 
-    let e1 = core.step(
-        Input::Percept(Box::new(msg(
-            "owner",
-            "web:dm",
-            &["owner", "soul"],
-            "hello",
-            1_000,
-            None,
-        ))),
-        t(1_000),
-        &mut doors,
+    let e1 = ask(
+        &mut core,
+        msg("owner", "web:dm", &["owner", "soul"], "hello", 1_000, None),
     )?;
     let ev1_id = reason_plan(&e1).trigger_event_id.expect("ev1");
 
@@ -422,22 +407,21 @@ fn transcript_keeps_entire_60_tool_call_turn_and_cuts_once_over_budget() -> Resu
     use monoharness_protocol::{ActionId, CapabilityId, OriginActor, ReceiptOutcome, Taint};
 
     let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
-    let mut doors = NoopDoors;
 
     // Initial user request starts the turn.
-    let e0 = core.step(
-        Input::Percept(Box::new(msg(
+    let e0 = ask(
+        &mut core,
+        msg(
             "owner",
             "web:dm",
             &["owner", "soul"],
             "refactor the whole module",
             1_000,
             None,
-        ))),
-        t(1_000),
-        &mut doors,
+        ),
     )?;
     let req_id = reason_plan(&e0).trigger_event_id.expect("request");
+    finish_turns(&mut core, 1_500)?;
 
     // Simulate 60 tool call + receipt pairs inside the same turn.
     let mut seq_time = 2_000u64;
@@ -492,17 +476,16 @@ fn transcript_keeps_entire_60_tool_call_turn_and_cuts_once_over_budget() -> Resu
     }
 
     let mut core = Core::open(core.store().clone(), CoreConfig::default())?;
-    let e_end = core.step(
-        Input::Percept(Box::new(msg(
+    let e_end = ask(
+        &mut core,
+        msg(
             "owner",
             "web:dm",
             &["owner", "soul"],
             "summarize what you found",
             seq_time + 100,
             None,
-        ))),
-        t(seq_time + 100),
-        &mut doors,
+        ),
     )?;
     let p_end = reason_plan(&e_end);
     assert!(
@@ -529,30 +512,28 @@ fn transcript_keeps_entire_60_tool_call_turn_and_cuts_once_over_budget() -> Resu
     let mut tight = Core::open(MemStore::new(), tight_cfg)?;
     for i in 0..5u64 {
         let text = format!("turn {i}: {}", "x".repeat(200));
-        let _ = tight.step(
-            Input::Percept(Box::new(msg(
+        let _ = ask(
+            &mut tight,
+            msg(
                 "owner",
                 "web:dm",
                 &["owner", "soul"],
                 &text,
                 1_000 + i * 1_000,
                 None,
-            ))),
-            t(1_000 + i * 1_000),
-            &mut doors,
+            ),
         )?;
     }
-    let e_next = tight.step(
-        Input::Percept(Box::new(msg(
+    let e_next = ask(
+        &mut tight,
+        msg(
             "owner",
             "web:dm",
             &["owner", "soul"],
             "follow up",
             8_000,
             None,
-        ))),
-        t(8_000),
-        &mut doors,
+        ),
     )?;
     let p_next = reason_plan(&e_next);
     assert!(
@@ -595,38 +576,33 @@ fn transcript_budget_uses_full_window_and_generous_default() {
     // 300 KB of chat on a 200k-token model must have NO cut and NO truncated note.
     let mut core = Core::open(MemStore::new(), CoreConfig::default()).expect("core");
     core.set_model_context_window(Some(200_000));
-    let mut doors = NoopDoors;
     let chunk = "a".repeat(30_000);
     for i in 0..10u64 {
-        let _ = core
-            .step(
-                Input::Percept(Box::new(msg(
-                    "owner",
-                    "web:dm",
-                    &["owner", "soul"],
-                    &format!("part {i}: {chunk}"),
-                    1_000 + i * 1_000,
-                    None,
-                ))),
-                t(1_000 + i * 1_000),
-                &mut doors,
-            )
-            .expect("step");
-    }
-    let e_last = core
-        .step(
-            Input::Percept(Box::new(msg(
+        let _ = ask(
+            &mut core,
+            msg(
                 "owner",
                 "web:dm",
                 &["owner", "soul"],
-                "still all there?",
-                20_000,
+                &format!("part {i}: {chunk}"),
+                1_000 + i * 1_000,
                 None,
-            ))),
-            t(20_000),
-            &mut doors,
+            ),
         )
         .expect("step");
+    }
+    let e_last = ask(
+        &mut core,
+        msg(
+            "owner",
+            "web:dm",
+            &["owner", "soul"],
+            "still all there?",
+            20_000,
+            None,
+        ),
+    )
+    .expect("step");
     let p_last = reason_plan(&e_last);
     assert_eq!(
         p_last.sections.transcript.len(),
@@ -648,21 +624,19 @@ fn transcript_budget_uses_full_window_and_generous_default() {
 fn second_compaction_uses_prior_marker_through_seq_so_later_events_stay_visible()
 -> Result<(), CoreError> {
     let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
-    let mut doors = NoopDoors;
 
     let mut ids = Vec::new();
     for i in 1..=4u64 {
-        let e = core.step(
-            Input::Percept(Box::new(msg(
+        let e = ask(
+            &mut core,
+            msg(
                 "owner",
                 "web:dm",
                 &["owner", "soul"],
                 &format!("message {i}"),
                 i * 1_000,
                 None,
-            ))),
-            t(i * 1_000),
-            &mut doors,
+            ),
         )?;
         ids.push(reason_plan(&e).trigger_event_id.expect("trigger"));
     }
@@ -707,17 +681,16 @@ fn second_compaction_uses_prior_marker_through_seq_so_later_events_stay_visible(
         "second compaction through_seq must use prior marker's through_seq (expected e3={e3_seq}, got {m2_through}, m1={m1_seq})"
     );
 
-    let e5 = core.step(
-        Input::Percept(Box::new(msg(
+    let e5 = ask(
+        &mut core,
+        msg(
             "owner",
             "web:dm",
             &["owner", "soul"],
             "check visibility",
             7_000,
             None,
-        ))),
-        t(7_000),
-        &mut doors,
+        ),
     )?;
     let p5 = reason_plan(&e5);
     assert!(

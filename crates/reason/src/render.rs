@@ -209,7 +209,7 @@ fn neutralize_control_tags(input: &str) -> String {
     out
 }
 
-fn sanitize_single_line(s: &str) -> String {
+pub(crate) fn sanitize_single_line(s: &str) -> String {
     let cleaned: String = s
         .chars()
         .map(|c| match c {
@@ -820,6 +820,10 @@ pub fn render_context_plan_for_purpose(
     if let Some(notes_block) = render_runtime_notes(sections, &working_set_cues) {
         dynamic_context.push('\n');
         dynamic_context.push_str(&notes_block);
+    }
+    if let Some(note) = &sections.turn_note {
+        dynamic_context.push('\n');
+        dynamic_context.push_str(&crate::turn_note::render_turn_note(note, extras));
     }
 
     // Triggering event

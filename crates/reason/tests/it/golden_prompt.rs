@@ -181,6 +181,23 @@ fn extras(native_tool_calling: bool) -> RenderExtras {
     }
 }
 
+/// Ends every open turn: the model adds nothing.
+pub(crate) fn finish_turns<S: monoharness_core::Store>(core: &mut Core<S>, ms: u64) {
+    let mut rounds = 0;
+    while core.state().turns.values().any(|turn| turn.open) {
+        let asked: Vec<_> = core.state().active_wake_snapshots.keys().copied().collect();
+        for request_id in asked {
+            let silence = Input::ModelResult {
+                request_id,
+                acts: Vec::new(),
+            };
+            core.step(silence, t(ms), &mut NoopDoors).expect("silence");
+        }
+        rounds += 1;
+        assert!(rounds < 12, "a turn is still open");
+    }
+}
+
 fn assert_golden(name: &str, actual: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -309,6 +326,7 @@ fn tight_budget_prompt_drops_are_golden() {
             &mut NoopDoors,
         );
     }
+    finish_turns(&mut core, 8_000);
     rec.step(
         &mut core,
         "tight_budget_trigger",

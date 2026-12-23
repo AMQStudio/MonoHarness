@@ -25,6 +25,16 @@ fn overlay_latest_turn(
     let Some((events, _status, started_at)) = turns.live_events(&turn_id) else {
         return messages;
     };
+    crate::sse::drop_joined_messages(&mut messages, &turn_id);
+    // The frames show everything the turn said, so one message is enough to carry them.
+    let of_turn = |m: &Value| m["role"] == "assistant" && m["turn_id"] == json!(turn_id);
+    let said = messages.iter().filter(|m| of_turn(m)).count();
+    let mut earlier = said.saturating_sub(1);
+    messages.retain(|m| {
+        let drop = earlier > 0 && of_turn(m);
+        earlier -= usize::from(drop);
+        !drop
+    });
     let existing = messages
         .iter_mut()
         .rev()

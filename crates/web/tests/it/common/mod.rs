@@ -711,3 +711,23 @@ impl LiveSse {
         panic!("timed out waiting for {what}: {}", self.body());
     }
 }
+
+/// Last version of each part in first-seen order, and the last status.
+pub fn parts_and_status(envelopes: &[Value]) -> (Vec<Value>, Value) {
+    let mut parts: Vec<Value> = Vec::new();
+    let mut status = Value::Null;
+    for ev in envelopes.iter().map(|e| &e["ev"]) {
+        if ev["type"] == "turn.status" {
+            status = ev.clone();
+        } else if ev["type"] == "resync" {
+            status = json!({ "status": ev["status"] });
+            parts = ev["parts"].as_array().cloned().unwrap_or_default();
+        } else if ev["type"] == "part.upsert" {
+            match parts.iter_mut().find(|p| p["id"] == ev["part"]["id"]) {
+                Some(part) => *part = ev["part"].clone(),
+                None => parts.push(ev["part"].clone()),
+            }
+        }
+    }
+    (parts, status)
+}

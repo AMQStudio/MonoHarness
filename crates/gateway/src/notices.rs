@@ -14,6 +14,22 @@ pub enum GatewayNoticeKind {
     ModelFailure,
     DeliveryFailure,
     BudgetExhausted,
+    /// The turn ended because nothing it tried worked.
+    GaveUp,
+}
+
+/// Renders the [`GatewayNoticeKind::GaveUp`] notice with the last error, when there is one.
+#[must_use]
+pub fn render_gave_up(language: &str, last_error: Option<&str>) -> String {
+    let notice = render_notice(language, GatewayNoticeKind::GaveUp);
+    let label = match normalize_soul_language(language) {
+        Some("id") => "Kesalahan terakhir",
+        _ => "Last error",
+    };
+    match last_error {
+        Some(error) => format!("{notice}\n{label}: {error}"),
+        None => notice.to_owned(),
+    }
 }
 
 /// Normalizes a configured language tag (`"en"` or `"id"`), returning `None` if unsupported.
@@ -47,6 +63,9 @@ pub fn render_notice(language: &str, kind: GatewayNoticeKind) -> &'static str {
         ("id", GatewayNoticeKind::BudgetExhausted) => {
             "Batas anggaran token harian sudah tercapai untuk hari ini. Silakan coba lagi besok atau minta pemilik menyesuaikan batasnya."
         }
+        ("id", GatewayNoticeKind::GaveUp) => {
+            "Maaf, saya berhenti karena cara yang saya coba terus gagal."
+        }
         (_, GatewayNoticeKind::GuestDisabled) => {
             "Guest access is currently disabled. Send /whoami or /link to request access from the owner."
         }
@@ -62,6 +81,7 @@ pub fn render_notice(language: &str, kind: GatewayNoticeKind) -> &'static str {
         (_, GatewayNoticeKind::BudgetExhausted) => {
             "Daily token budget has been reached for today. Please try again tomorrow or ask the owner to adjust the limit."
         }
+        (_, GatewayNoticeKind::GaveUp) => "Sorry, I stopped because what I tried kept failing.",
     }
 }
 

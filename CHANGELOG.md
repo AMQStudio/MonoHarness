@@ -66,6 +66,34 @@
   the oldest slice is omitted and `[NOTES]` reports `transcript_truncated`.
 - **Breaking:** `[WORKING_SET]` and `[PLACE_TAIL]` are replaced by the append-only transcript
   messages and `[NOTES]`. Golden prompts updated.
+### One turn that listens, checks itself and works in parallel (`loop-behaviour`)
+
+- A message sent while the assistant works joins the running turn: the model sees it in its next step.
+  A turn does not end while a message waits. In a group only the person who started the turn joins it.
+- Every channel uses the same turn. Several tool calls in one step lead to one next step on Telegram
+  and WhatsApp too, as in the WebUI. Opening and progress lines are sent there as well.
+- After three failures of one capability the prompt names it, the number of failures and the last
+  error, and asks for another approach. From the third identical call with an identical result, the
+  result says so; the call still runs, so polling keeps working.
+- When a turn is about to end and an action failed without a later success, the plan has open steps, or
+  the reply announced work without calling a tool, the model gets exactly one more step with these
+  facts. A final reply that ignored a failure is held back until then. The check uses recorded events
+  only, so it works in any language.
+- A turn that gives up tells the person so and names the last error, on every channel.
+- Reads of one step run at the same time. A capability can name what it works on with `resource`, a JSON
+  pointer into its payload; writes to the same resource run one after the other. Results are shown
+  as they arrive, each with a reference to its call. A plugin declares `_meta.concurrent = true` in `body/discover` to get
+  several requests at once. Others get the next request when they have answered the last one.
+- New conformance check `B-MAY-03` for requests that are sent without waiting.
+- Fixed: following a turn in the WebUI used a whole processor core without end when the gateway stopped during
+  the turn. The frames of a turn now always arrive in the order in which things happened.
+- **Breaking:** the gateway no longer retries a reply because of its wording; the English and
+  Indonesian phrase list is gone.
+- **Breaking:** the WebUI does not queue a second message. `POST /api/sessions/{place}/chat` during a
+  turn answers with the frames of the turn that takes the message, and that turn shows it as a new part
+  `kind = "message"` (`text`, `attachments`).
+- **Breaking:** `Core::refresh_place_tail` is replaced by `Core::refresh_waiting_plan`, and
+  `ContextSections` has `turn_note`.
 
 ### Cheaper short messages (`prompt-cost`)
 

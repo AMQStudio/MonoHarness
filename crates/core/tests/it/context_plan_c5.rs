@@ -324,6 +324,7 @@ fn static_prefix_digest_is_byte_identical_across_unrelated_wakes() -> Result<(),
         t(200),
         &mut doors,
     )?;
+    crate::logical_turn::finish_turns(&mut core, 9_000)?;
     let e2 = core.step(
         Input::Percept(Box::new(basic_percept(
             "alice",
@@ -701,6 +702,7 @@ fn pre_act_guards_block_anchor_principle_commit_citation_unknown_cap_and_immutab
         &mut doors,
     )?;
 
+    let wake_id = crate::logical_turn::next_wake(&mut core, "alice", "room:main", 65)?;
     // Attempt 5 forbidden actions + immutable Revise -> ALL must produce ZERO Effect::Dispatch!
     let effects = core.step(
         Input::ModelResult {
@@ -771,6 +773,7 @@ fn pre_act_guards_block_anchor_principle_commit_citation_unknown_cap_and_immutab
         "No forbidden act may ever dispatch"
     );
 
+    crate::logical_turn::finish_turns(&mut core, 72)?;
     // Separate wake attempts unlinked `chat.send` on room:main while exclusive promise is open -> CommitCheck blocks!
     let p_commit_conflict = basic_percept(
         "bob",
@@ -1510,6 +1513,7 @@ fn core_step_strips_place_id_from_act_people_preserving_actors_and_response_expe
         "place_id in people must be stripped from opened expectations"
     );
 
+    crate::logical_turn::finish_turns(&mut core, 1_900)?;
     // 2) `people: ["alice", "room_1", "unknown_actor"]` strips only `"room_1"`.
     let p2 = basic_percept(
         "alice",
@@ -2091,8 +2095,8 @@ fn mixed_tool_and_communicative_batch_dispatches_preamble_with_tool_until_receip
         b"The file says: actual note content"
     );
 
-    // Reversed order [chat.speak, workspace.read]: preamble is deferred after the
-    // tool act for ordering but still dispatches in the same batch (Wave 5).
+    crate::logical_turn::finish_turns(&mut core, 450)?;
+    // Reversed order [chat.speak, workspace.read]: both dispatch in the same batch.
     let eff2 = core.step(
         Input::Percept(Box::new(basic_percept(
             "owner",

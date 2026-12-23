@@ -27,7 +27,7 @@ use super::context_emit::{
     append_and_apply, build_task_plan, check_citation_lock, dispatch_action_and_open_predictions,
     find_linked_expectation_for_act, is_core_run_read, join_min_taint, record_act_refused,
     record_act_refused_with_reason, record_classify_refusal, record_withheld, task_segment_for,
-    wake_reasoning_for_event, wake_reasoning_for_event_with_extra,
+    wake_reasoning_for_event,
 };
 use super::sleep_and_beliefs::maybe_extract_procedure_from_goal;
 use super::wake::flush_deferred_dependents;
@@ -50,11 +50,18 @@ pub(super) fn handle_model_result_input<S: Store>(
         Some(cause) => super::logical::for_event(core, cause)?,
         None => None,
     };
-    if let Some(turn) = &logical_turn
-        && turn.read(core)?.terminal
-    {
+    let before = match &logical_turn {
+        Some(turn) => turn.read(core)?,
+        None => super::logical::Progress::default(),
+    };
+    if before.terminal {
         return Ok(Vec::new());
     }
+    // What a proactive turn is about, or the message that is being answered.
+    let subject_id = match &logical_turn {
+        Some(turn) if causing.as_ref().is_some_and(super::logical::is_start) => turn.root.id,
+        _ => request_id,
+    };
     let wake_snapshot = core.state().active_wake_snapshots.get(&request_id).cloned();
     let turn_allocated = wake_snapshot
         .as_ref()
@@ -136,27 +143,6 @@ pub(super) fn handle_model_result_input<S: Store>(
     turn_created_ids.insert(stored_thought.id);
     let mut last_think_stakes: Option<(Option<f32>, Option<f32>, Option<DomainId>)> = None;
 
-    let batch_has_tool_act = acts.iter().any(|a| match a {
-        ThoughtAct::Act { capability_id, .. } => {
-            capability_id.as_str() != "working_memory.update"
-                && !is_communicative_capability(core.state(), capability_id)
-                && (is_core_run_read(capability_id.as_str())
-                    || core.state().capability_descriptors.is_empty()
-                    || wake_snapshot.as_ref().map_or_else(
-                        || {
-                            core.state()
-                                .capability_descriptors
-                                .contains_key(capability_id)
-                        },
-                        |snap| snap.disclosed_capabilities.contains(capability_id),
-                    ))
-        }
-        _ => false,
-    });
-
-    // When a batch mixes non-communicative tool acts with communicative acts, run tool acts
-    // first so communicative acts are withheld ONLY if a tool act was actually dispatched
-    // (avoiding silent hangs when every tool act in the batch is Held or Refused by Valve).
     let batch_has_required_action = acts.iter().any(|act| {
         matches!(act,
             ThoughtAct::Act { capability_id, .. }
@@ -181,39 +167,11 @@ pub(super) fn handle_model_result_input<S: Store>(
         _ => false,
     });
     let batch_has_work = batch_has_required_action || batch_plan_pending;
-    let acts = if batch_has_tool_act && logical_turn.is_none() {
-        let mut ordered = Vec::with_capacity(acts.len());
-        let mut deferred_comm = Vec::new();
-        for act in acts {
-            let is_comm_act = matches!(
-                &act,
-                ThoughtAct::Act { capability_id, .. }
-                    if is_communicative_capability(core.state(), capability_id)
-            );
-            if is_comm_act {
-                deferred_comm.push(act);
-            } else {
-                ordered.push(act);
-            }
-        }
-        ordered.extend(deferred_comm);
-        ordered
-    } else {
-        acts
-    };
-
-    let batch_had_working_memory_update = acts.iter().any(|act| {
-        matches!(
-            act,
-            ThoughtAct::Act { capability_id, .. }
-                if capability_id.as_str() == "working_memory.update"
-        )
-    });
-    let batch_had_other_act = acts.iter().any(|act| match act {
-        ThoughtAct::Act { capability_id, .. } => capability_id.as_str() != "working_memory.update",
-        _ => false,
-    });
-    let before_acts_seq = core.state().last_seq;
+    let asked = acts
+        .iter()
+        .filter(|act| matches!(act, ThoughtAct::Act { .. }))
+        .count();
+    let mut deferred = 0;
     let mut effects = Vec::new();
     for act in acts {
         match act {
@@ -450,7 +408,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                 turn_created_ids.insert(next_exp_id);
                 open_rec.detail = Some(EventDetail::ExpectationRecordOpened {
                     expectation_id: next_exp_id,
-                    origin_event_id: request_id,
+                    origin_event_id: subject_id,
                     target_event_id: stored_thought.id,
                     kind: expect_kind,
                     places,
@@ -1008,6 +966,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                 let mut payload = payload;
                 let mut speech_role = None;
                 let mut question = None;
+                let mut announced = false;
                 if capability_id.as_str() == "chat.speak"
                     && let Some(turn) = &logical_turn
                 {
@@ -1017,7 +976,11 @@ pub(super) fn handle_model_result_input<S: Store>(
                     else {
                         continue;
                     };
+                    if speech.role == "final" && turn.hold_back_reply(core, &stored_thought, now)? {
+                        continue;
+                    }
                     speech_role = Some(speech.role);
+                    announced = speech.announced;
                     question = speech.question;
                     payload = OpaquePayload::from_bytes(speech.text.as_bytes());
                 }
@@ -1152,7 +1115,7 @@ pub(super) fn handle_model_result_input<S: Store>(
 
                 let linked_exp_id = find_linked_expectation_for_act(
                     core.state(),
-                    request_id,
+                    subject_id,
                     &used_ids,
                     &stored_thought,
                 );
@@ -1315,6 +1278,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                         }),
                     );
                     append_and_apply(core, dv)?;
+                    deferred += 1;
                     continue;
                 }
 
@@ -1368,6 +1332,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                 if tool_fp.is_some()
                     && let Some(err_code) = error_loop_code.as_deref()
                 {
+                    let before_refusal = core.state().last_seq;
                     let recovery_cue = format!(
                         "tool_loop_brake: [doom_loop] stopped '{}' after >= 5 repeated '{}' failures on target '{}' in place '{}'; re-read target or change approach instead of repeating failing edits.",
                         capability_id.as_str(),
@@ -1385,6 +1350,19 @@ pub(super) fn handle_model_result_input<S: Store>(
                         Some(recovery_cue),
                         now,
                     )?;
+                    if let Some(turn) = &logical_turn {
+                        super::logical::record_step_action(
+                            turn,
+                            core,
+                            &stored_thought,
+                            before_refusal,
+                            &action_id,
+                            capability_id.as_str(),
+                            None,
+                            false,
+                            now,
+                        )?;
+                    }
                     continue;
                 }
 
@@ -1414,21 +1392,18 @@ pub(super) fn handle_model_result_input<S: Store>(
                         Some(recovery_cue),
                         now,
                     )?;
-                    if let Some(refused_ev) = core
-                        .store()
-                        .read_after_seq(Some(before_refusal), 16)?
-                        .into_iter()
-                        .rev()
-                        .find(|e| matches!(e.kind, EventKind::Receipt))
-                    {
-                        let mut wake = wake_reasoning_for_event_with_extra(
+                    if let Some(turn) = &logical_turn {
+                        super::logical::record_step_action(
+                            turn,
                             core,
-                            &refused_ev,
-                            &[stored_thought.id],
+                            &stored_thought,
+                            before_refusal,
+                            &action_id,
+                            capability_id.as_str(),
+                            None,
+                            false,
                             now,
-                            doors,
                         )?;
-                        effects.append(&mut wake);
                     }
                     continue;
                 }
@@ -1463,6 +1438,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                         &action_id,
                         capability_id.as_str(),
                         speech_role,
+                        announced,
                         now,
                     )?;
                 }
@@ -1494,46 +1470,15 @@ pub(super) fn handle_model_result_input<S: Store>(
         }),
     );
     append_and_apply(core, dec)?;
-    if let Some(turn) = &logical_turn
-        && effects.is_empty()
-    {
-        effects.extend(turn.recover(core, &stored_thought, now, doors)?);
-    } else if effects.is_empty() && batch_had_working_memory_update && !batch_had_other_act {
-        // Non-logical wakes (scheduled reminders, adapter wakes) have no logical-turn
-        // recovery. A model step that only updates working memory must wake again with
-        // its receipt so it can produce the visible reply; bounded to avoid a loop.
-        let place = stored_thought.place.clone();
-        let streak = core
-            .state()
-            .working_memory_wake_streak
-            .get(&place)
-            .copied()
-            .unwrap_or(0);
-        if streak < 2
-            && let Some(receipt_ev) = core
-                .store()
-                .read_after_seq(Some(before_acts_seq), 64)?
-                .into_iter()
-                .rev()
-                .find(|e| e.kind == EventKind::Receipt)
-        {
-            core.state_mut()
-                .working_memory_wake_streak
-                .insert(place, streak + 1);
-            let mut wake = wake_reasoning_for_event_with_extra(
-                core,
-                &receipt_ev,
-                &[stored_thought.id],
-                now,
-                doors,
-            )?;
-            effects.append(&mut wake);
-        }
-    }
-    if !effects.is_empty() || batch_had_other_act {
-        core.state_mut()
-            .working_memory_wake_streak
-            .remove(&stored_thought.place);
+    if let Some(turn) = &logical_turn {
+        let answer = if !effects.is_empty() {
+            super::logical::Answer::Acts
+        } else if asked > deferred {
+            super::logical::Answer::NothingGoesOut
+        } else {
+            super::logical::Answer::Silence
+        };
+        effects.extend(turn.after_answer(core, &stored_thought, &before, answer, now, doors)?);
     }
     Ok(effects)
 }

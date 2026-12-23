@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use monoharness_core::{
-    ContextPlan, ContextSegment, Core, CoreConfig, CoreError, DoorDecision, Doors, Effect,
-    EventKind, EventRecord, ExpectationBook, Input, ModelPurpose, NumericFeatures, QueueClass,
-    QueueOverflow, Store, StoreError, ThreeClassQueue,
+    ContextPlan, Core, CoreConfig, CoreError, DoorDecision, Doors, Effect, EventKind, EventRecord,
+    ExpectationBook, Input, ModelPurpose, NumericFeatures, QueueClass, QueueOverflow, Store,
+    StoreError, ThreeClassQueue,
 };
 use monoharness_protocol::{
     ActionId, ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BodyId, EventId,
@@ -38,6 +38,8 @@ use crate::waist2::{BodyRouter, BodyRpcError};
 #[derive(Debug, Clone, PartialEq)]
 pub struct TurnOutcome {
     pub effects_spawned: usize,
+    /// The turn that a message started, joined or answered.
+    pub turn_id: Option<String>,
     pub next_due: Option<Time>,
 }
 
@@ -2023,23 +2025,39 @@ fn wake_key_for_plan(plan: &ContextPlan) -> Option<WakeKey> {
             .as_ref()
             .and_then(|s| s.target_place.clone())
     })?;
-    let mut members: Vec<ActorId> = plan
+    let members = plan
         .visible_scope
         .as_ref()
         .map(|s| s.audience.members.iter().cloned().collect())
         .unwrap_or_default();
+    Some(wake_key(place, members))
+}
+
+fn wake_key(place: PlaceId, mut members: Vec<ActorId>) -> WakeKey {
     members.sort();
     members.dedup();
-    Some((place, members))
+    (place, members)
+}
+
+/// The turn that the events of one step belong to.
+fn turn_of_step(events: &[EventRecord]) -> Option<String> {
+    events.iter().find_map(|event| match &event.detail {
+        Some(monoharness_core::EventDetail::Verdict { label, .. })
+            if label.starts_with("turn.") =>
+        {
+            let data: serde_json::Value = serde_json::from_slice(event.payload.as_bytes()).ok()?;
+            data["turn_id"].as_str().map(ToOwned::to_owned)
+        }
+        _ => None,
+    })
 }
 
 #[derive(Default)]
 struct WakeSlot {
     active_request_id: Option<EventId>,
-    pending_plan: Option<ContextPlan>,
-    /// Chronologically ordered trigger segments buffered for the pending wake (Level 1 in-flight
-    /// batching or Level 2 pre-wake debounce).
-    pending_triggers: Vec<ContextSegment>,
+    /// Plans that wait for the active call or for the pre-wake debounce, oldest first. Every one
+    /// belongs to another turn, so they are sent one after the other and never merged.
+    waiting: std::collections::VecDeque<ContextPlan>,
     /// Arrival timestamp of the first bubble in an idle pre-wake debounce batch.
     debounce_first_at: Option<Time>,
     /// Sliding deadline (`min(now + burst_debounce_ms, first_at + burst_max_wait_ms)`) for an
@@ -2048,45 +2066,16 @@ struct WakeSlot {
 }
 
 impl WakeSlot {
-    fn buffer_plan(&mut self, plan: ContextPlan) {
-        for seg in plan
-            .sections
-            .coalesced_triggers
-            .iter()
-            .chain(plan.sections.trigger.iter())
-        {
-            let already_buffered = seg.event_id.is_some_and(|eid| {
-                self.pending_triggers
-                    .iter()
-                    .any(|existing| existing.event_id == Some(eid))
-            });
-            if !already_buffered {
-                self.pending_triggers.push(seg.clone());
-            }
-        }
-        self.pending_plan = Some(plan);
-    }
-
-    fn take_batched_plan(&mut self) -> Option<ContextPlan> {
+    fn stop_debounce(&mut self) {
         self.debounce_first_at = None;
         self.debounce_deadline = None;
-        let mut plan = self.pending_plan.take()?;
-        let mut triggers = std::mem::take(&mut self.pending_triggers);
-        if let Some(last) = triggers.pop() {
-            if let Some(eid) = last.event_id {
-                plan.trigger_event_id = Some(eid);
-            }
-            plan.sections.coalesced_triggers = triggers;
-            plan.sections.trigger = Some(last);
-        }
-        Some(plan)
     }
 
-    fn clear_pending(&mut self) {
-        self.pending_plan = None;
-        self.pending_triggers.clear();
-        self.debounce_first_at = None;
-        self.debounce_deadline = None;
+    /// Waits a little longer for the next bubble of somebody who is still typing.
+    fn slide_debounce(&mut self, debounce_ms: u64, max_wait_ms: u64, now: Time) {
+        let first_at = *self.debounce_first_at.get_or_insert(now);
+        let cap = first_at.saturating_add_ms(max_wait_ms.max(debounce_ms));
+        self.debounce_deadline = Some(now.saturating_add_ms(debounce_ms).min(cap));
     }
 }
 
@@ -2124,31 +2113,44 @@ impl WakeCoordinator {
             .collect();
 
         for key in ready_keys {
-            let mut spawn_batched: Option<ContextPlan> = None;
-            let mut remove_slot = false;
-            if let Some(slot) = self.slots.get_mut(&key)
-                && slot.active_request_id.is_none()
-            {
-                if let Some(mut batched) = slot.take_batched_plan() {
-                    if refresh_coalesced_plan(core, ctx, &mut batched, now) {
-                        slot.active_request_id = batched.trigger_event_id;
-                        if let Some(rid) = batched.trigger_event_id {
-                            self.request_to_key.insert(rid, key.clone());
-                        }
-                        spawn_batched = Some(batched);
-                    } else if slot.pending_plan.is_none() {
-                        remove_slot = true;
-                    }
-                } else {
-                    remove_slot = true;
-                }
+            self.send_next(core, ctx, &key, now);
+        }
+    }
+
+    /// Sends the oldest waiting plan of an idle slot whose turn still runs, and forgets the slot
+    /// when there is none.
+    fn send_next<S: Store, D: DoorController>(
+        &mut self,
+        core: &mut Core<S>,
+        ctx: &mut OwnerTaskContext<D>,
+        key: &WakeKey,
+        now: Time,
+    ) {
+        let Some(slot) = self.slots.get_mut(key) else {
+            return;
+        };
+        slot.stop_debounce();
+        while let Some(mut plan) = slot.waiting.pop_front() {
+            if !refresh_waiting_plan(core, ctx, &mut plan, now) {
+                continue;
             }
-            if remove_slot {
-                self.slots.remove(&key);
+            slot.active_request_id = plan.trigger_event_id;
+            if let Some(rid) = plan.trigger_event_id {
+                self.request_to_key.insert(rid, key.clone());
             }
-            if let Some(plan) = spawn_batched {
-                spawn_model_effect(core, ctx, ModelPurpose::Reason, plan);
-            }
+            spawn_model_effect(core, ctx, ModelPurpose::Reason, plan);
+            return;
+        }
+        self.slots.remove(key);
+    }
+
+    /// A message joined a turn at `key`. When its first prompt still waits for the person to
+    /// finish typing, it waits a little longer.
+    fn slide_debounce(&mut self, key: &WakeKey, debounce_ms: u64, max_wait_ms: u64, now: Time) {
+        if let Some(slot) = self.slots.get_mut(key)
+            && slot.debounce_deadline.is_some()
+        {
+            slot.slide_debounce(debounce_ms, max_wait_ms, now);
         }
     }
 }
@@ -3560,13 +3562,12 @@ fn process_one<S2: Store, D: DoorController>(
     let is_tick = matches!(env.input, Input::Tick);
     let is_body_state = matches!(env.input, Input::BodyState(_));
     let finished_wake = match &env.input {
-        Input::ModelResult { request_id, .. } => Some((*request_id, false)),
-        Input::ModelFailure { request_id, reason } => {
-            Some((*request_id, reason == crate::provider::CANCELLED_BY_OWNER))
+        Input::ModelResult { request_id, .. } | Input::ModelFailure { request_id, .. } => {
+            Some(*request_id)
         }
         _ => None,
     };
-    if let Some((request_id, _)) = finished_wake
+    if let Some(request_id) = finished_wake
         && let Some(comp) = ctx
             .model_exec
             .take_compaction(core.state().soul_actor_id.as_str(), request_id)
@@ -3585,6 +3586,13 @@ fn process_one<S2: Store, D: DoorController>(
             &format!("failed to persist context.compacted marker: {err}"),
         );
     }
+    let message_key = match &env.input {
+        Input::Percept(message) => Some(wake_key(
+            message.place.clone(),
+            message.audience.members.iter().cloned().collect(),
+        )),
+        _ => None,
+    };
     ctx.stats.enter_step();
     let step_res = core.step(env.input, now, &mut ctx.doors);
     ctx.stats.exit_step();
@@ -3670,14 +3678,21 @@ fn process_one<S2: Store, D: DoorController>(
                     core.register_capability_item(entry);
                 }
             }
+            let last_error = last_error_of_failed_turn(core, ctx, &new_events);
             maybe_send_user_visible_fallbacks(
                 &*ctx,
+                last_error.as_deref(),
                 &new_events,
                 &effects,
                 now,
                 guest_notice_cooldown,
             );
             let effects_spawned = effects.len();
+            if let Some(key) = &message_key
+                && !effects.iter().any(|e| matches!(e, Effect::Model { .. }))
+            {
+                wake_coord.slide_debounce(key, ctx.burst_debounce_ms, ctx.burst_max_wait_ms, now);
+            }
             dispatch_step_effects(core, ctx, wake_coord, effects, finished_wake, now);
             if !is_tick {
                 *last_fired_due = None;
@@ -3689,6 +3704,7 @@ fn process_one<S2: Store, D: DoorController>(
             if let Some(ack) = env.ack {
                 let _ = ack.send(Ok(TurnOutcome {
                     effects_spawned,
+                    turn_id: message_key.and_then(|_| turn_of_step(&new_events)),
                     next_due: core.next_due(),
                 }));
             }
@@ -5109,11 +5125,39 @@ fn handle_control_command<S: Store, D: DoorController>(
 
 const GUEST_REFUSAL_NOTICE_COOLDOWN_MS: u64 = 60_000;
 
+/// Data of `event` when it is the turn marker `expected`.
+fn turn_marker(event: &EventRecord, expected: &str) -> Option<serde_json::Value> {
+    match &event.detail {
+        Some(monoharness_core::EventDetail::Verdict { label, .. }) if label == expected => {
+            serde_json::from_slice(event.payload.as_bytes()).ok()
+        }
+        _ => None,
+    }
+}
+
+/// The error that a turn names when it gives up in this step: one masked, short line.
+fn last_error_of_failed_turn<S: Store, D: DoorController>(
+    core: &Core<S>,
+    ctx: &OwnerTaskContext<D>,
+    new_events: &[EventRecord],
+) -> Option<String> {
+    let marker = new_events
+        .iter()
+        .find_map(|event| turn_marker(event, "turn.failed"))?;
+    let id = EventId::new(marker["last_receipt"].as_u64()?);
+    let receipt = core.store().get(id).ok()??;
+    let text = String::from_utf8_lossy(receipt.payload.as_bytes());
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = ctx.diagnostics.redact(&line);
+    (!line.is_empty()).then(|| line.chars().take(200).collect())
+}
+
 /// Delivers concise, rate-limited user-visible fallback notices on external messaging channels
 /// when a guest DM is refused at the inbound door, a model/turn `Failure` occurs, or a Core/Valve
 /// door refuses `chat.speak` without any reply being dispatched in that turn.
 fn maybe_send_user_visible_fallbacks<D: DoorController>(
     ctx: &OwnerTaskContext<D>,
+    last_error: Option<&str>,
     new_events: &[EventRecord],
     effects: &[Effect],
     now: Time,
@@ -5215,6 +5259,20 @@ fn maybe_send_user_visible_fallbacks<D: DoorController>(
                         crate::notices::GatewayNoticeKind::DeliveryFailure,
                     )
                     .to_owned(),
+                );
+            }
+            (EventKind::Verdict, _)
+                if !dispatched_speak
+                    && turn_marker(ev, "turn.failed").is_some_and(|data| {
+                        let reason = data["reason"].as_str().unwrap_or_default();
+                        reason == "no_progress" || reason.starts_with("repeated_refusal")
+                    })
+                    && notified_places.insert(ev.place.clone()) =>
+            {
+                ctx.router.spawn_direct_reply(
+                    ev.place.clone(),
+                    target_actor,
+                    crate::notices::render_gave_up(&ctx.soul_language, last_error),
                 );
             }
             _ => {}
@@ -5617,18 +5675,12 @@ fn dispatch_step_effects<S: Store, D: DoorController>(
     ctx: &mut OwnerTaskContext<D>,
     wake_coord: &mut WakeCoordinator,
     effects: Vec<Effect>,
-    finished_wake: Option<(EventId, bool)>,
+    finished_wake: Option<EventId>,
     now: Time,
 ) {
-    let finished_key = finished_wake.and_then(|(req_id, cancelled)| {
-        let key = wake_coord.request_to_key.remove(&req_id);
-        if cancelled
-            && let Some(ref k) = key
-            && let Some(slot) = wake_coord.slots.get_mut(k)
-        {
-            slot.clear_pending();
-        }
-        key.map(|k| (req_id, k))
+    let finished_key = finished_wake.and_then(|req_id| {
+        let key = wake_coord.request_to_key.remove(&req_id)?;
+        Some((req_id, key))
     });
 
     for effect in effects {
@@ -5651,43 +5703,26 @@ fn dispatch_step_effects<S: Store, D: DoorController>(
                         fin_key == &key && slot.active_request_id == Some(*fin_id)
                     });
                 if is_chain_continuation {
-                    slot.debounce_first_at = None;
-                    slot.debounce_deadline = None;
                     slot.active_request_id = plan.trigger_event_id;
                     if let Some(rid) = plan.trigger_event_id {
                         wake_coord.request_to_key.insert(rid, key);
                     }
                     spawn_model_effect(core, ctx, purpose, plan);
                 } else if slot.active_request_id.is_some() {
-                    // Level 1: another wake is already in-flight for this (place, audience).
-                    // Buffer every incoming bubble chronologically for one follow-up wake.
-                    slot.buffer_plan(plan);
-                    slot.debounce_first_at = None;
-                    slot.debounce_deadline = None;
+                    // One call at a time for a (place, audience).
+                    slot.waiting.push_back(plan);
                 } else if should_debounce {
-                    // Level 2: sliding pre-wake debounce on external chat adapters for multi-bubble typing.
-                    slot.buffer_plan(plan);
-                    let first_at = *slot.debounce_first_at.get_or_insert(now);
-                    let max_wait = ctx.burst_max_wait_ms.max(ctx.burst_debounce_ms);
-                    let sliding = now.saturating_add_ms(ctx.burst_debounce_ms);
-                    let cap = first_at.saturating_add_ms(max_wait);
-                    slot.debounce_deadline = Some(sliding.min(cap));
-                } else {
-                    let plan_to_spawn = if slot.pending_plan.is_some() {
-                        slot.buffer_plan(plan);
-                        slot.take_batched_plan().and_then(|mut merged| {
-                            refresh_coalesced_plan(core, ctx, &mut merged, now).then_some(merged)
-                        })
-                    } else {
-                        Some(plan)
-                    };
-                    if let Some(plan) = plan_to_spawn {
-                        slot.active_request_id = plan.trigger_event_id;
-                        if let Some(rid) = plan.trigger_event_id {
-                            wake_coord.request_to_key.insert(rid, key);
-                        }
-                        spawn_model_effect(core, ctx, purpose, plan);
+                    slot.waiting.push_back(plan);
+                    slot.slide_debounce(ctx.burst_debounce_ms, ctx.burst_max_wait_ms, now);
+                } else if slot.waiting.is_empty() {
+                    slot.active_request_id = plan.trigger_event_id;
+                    if let Some(rid) = plan.trigger_event_id {
+                        wake_coord.request_to_key.insert(rid, key);
                     }
+                    spawn_model_effect(core, ctx, purpose, plan);
+                } else {
+                    slot.waiting.push_back(plan);
+                    wake_coord.send_next(core, ctx, &key, now);
                 }
             }
             Effect::Dispatch(action) => {
@@ -5711,44 +5746,27 @@ fn dispatch_step_effects<S: Store, D: DoorController>(
         }
     }
 
-    if let Some((fin_id, key)) = finished_key {
-        let mut spawn_coalesced: Option<ContextPlan> = None;
-        let mut remove_slot = false;
-        if let Some(slot) = wake_coord.slots.get_mut(&key)
-            && slot.active_request_id == Some(fin_id)
-        {
-            slot.active_request_id = None;
-            if let Some(mut coalesced) = slot.take_batched_plan() {
-                if refresh_coalesced_plan(core, ctx, &mut coalesced, now) {
-                    slot.active_request_id = coalesced.trigger_event_id;
-                    if let Some(rid) = coalesced.trigger_event_id {
-                        wake_coord.request_to_key.insert(rid, key.clone());
-                    }
-                    spawn_coalesced = Some(coalesced);
-                } else if slot.pending_plan.is_none() {
-                    remove_slot = true;
-                }
-            } else {
-                remove_slot = true;
-            }
-        }
-        if remove_slot {
-            wake_coord.slots.remove(&key);
-        }
-        if let Some(plan) = spawn_coalesced {
-            spawn_model_effect(core, ctx, ModelPurpose::Reason, plan);
-        }
+    if let Some((fin_id, key)) = finished_key
+        && let Some(slot) = wake_coord.slots.get_mut(&key)
+        && slot.active_request_id == Some(fin_id)
+    {
+        slot.active_request_id = None;
+        wake_coord.send_next(core, ctx, &key, now);
     }
 }
 
-fn refresh_coalesced_plan<S: Store, D: DoorController>(
+/// Brings a plan up to date that had to wait. `false` when it must not be sent: its turn has
+/// ended, or the context door refuses it now, which ends the turn.
+fn refresh_waiting_plan<S: Store, D: DoorController>(
     core: &mut Core<S>,
     ctx: &mut OwnerTaskContext<D>,
     plan: &mut ContextPlan,
     now: Time,
 ) -> bool {
-    let Ok(item_audiences) = core.refresh_transcript(plan, now) else {
-        return true;
+    let item_audiences = match core.refresh_waiting_plan(plan, now) {
+        Ok(Some(audiences)) => audiences,
+        Ok(None) => return false,
+        Err(_) => return true,
     };
     ctx.doors.observe_item_audiences(&item_audiences);
     let door_decision = ctx.doors.context(plan);
@@ -5757,19 +5775,45 @@ fn refresh_coalesced_plan<S: Store, D: DoorController>(
         DoorDecision::Allow => true,
         DoorDecision::Strip { removed_ids, .. } => {
             plan.items.retain(|id| !removed_ids.contains(id));
-            plan.sections
-                .recalled
-                .retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
-            plan.sections
-                .transcript
-                .retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
-            plan.sections
-                .coalesced_triggers
-                .retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
+            for section in [
+                &mut plan.sections.recalled,
+                &mut plan.sections.transcript,
+                &mut plan.sections.coalesced_triggers,
+            ] {
+                section.retain(|s| s.event_id.is_none_or(|id| !removed_ids.contains(&id)));
+            }
             plan.refresh_static_prefix_digest();
             true
         }
-        DoorDecision::Hold { .. } | DoorDecision::Refuse { .. } => false,
+        DoorDecision::Hold { .. } | DoorDecision::Refuse { .. } => {
+            let soul_id = core.state().soul_actor_id.as_str().to_owned();
+            fail_request(ctx, &soul_id, plan, "context refused");
+            false
+        }
+    }
+}
+
+/// Tells the core that the model is not asked for `plan`.
+fn fail_request<D: DoorController>(
+    ctx: &OwnerTaskContext<D>,
+    soul_id: &str,
+    plan: &ContextPlan,
+    reason: &str,
+) {
+    let failure = Input::ModelFailure {
+        request_id: plan.trigger_event_id.unwrap_or(EventId::new(0)),
+        reason: reason.to_owned(),
+    };
+    if let Err(err) = ctx
+        .ingress
+        .try_submit_for_soul(Some(soul_id.to_owned()), failure, None)
+    {
+        ctx.diagnostics.log(
+            ctx.clock.now(),
+            LogLevel::Error,
+            "gateway.model",
+            &format!("failed to enqueue soul model failure into ingress: {err}"),
+        );
     }
 }
 
@@ -5784,21 +5828,7 @@ fn spawn_model_effect<S: Store, D: DoorController>(
         ctx.model_exec
             .prepare_request_for_soul(soul_id.as_str(), purpose, &plan, core.store());
     let Some(mut req) = prepared else {
-        let failure = Input::ModelFailure {
-            request_id: plan.trigger_event_id.unwrap_or(EventId::new(0)),
-            reason: "soul model route unavailable".to_owned(),
-        };
-        if let Err(err) =
-            ctx.ingress
-                .try_submit_for_soul(Some(soul_id.as_str().to_owned()), failure, None)
-        {
-            ctx.diagnostics.log(
-                ctx.clock.now(),
-                LogLevel::Error,
-                "gateway.model",
-                &format!("failed to enqueue soul model failure into ingress: {err}"),
-            );
-        }
+        fail_request(ctx, soul_id.as_str(), &plan, "soul model route unavailable");
         return;
     };
     // Only Reason calls inherit the configured reasoning effort; small helper calls

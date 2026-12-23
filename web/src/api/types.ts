@@ -212,6 +212,8 @@ type PartBody =
   | { kind: "speech"; role: "opening" | "progress" | "final"; text: string }
   | { kind: "reasoning"; text: string; model_ms?: number }
   | { kind: "summary"; text: string }
+  /** What the person wrote while the turn was running. */
+  | { kind: "message"; text: string; attachments?: AttachmentInfo[] }
   | {
       kind: "tool"; call_id: string; name: string; state: ToolState; args?: unknown; result?: unknown;
       is_error?: boolean; approval_id?: string; action?: ActionText;

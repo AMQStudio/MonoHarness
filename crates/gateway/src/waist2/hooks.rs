@@ -55,8 +55,8 @@ impl BodyRouter {
             .remove(instance);
     }
 
-    /// Links a started plugin to the body it connected as, and adds the capability kinds from
-    /// its manifest to what the body advertised.
+    /// Links a started plugin to the body it connected as, and adds the capability kinds and
+    /// resources from its manifest to what the body advertised.
     pub(crate) fn plugin_connected(
         &self,
         instance: &PluginInstance,
@@ -68,6 +68,10 @@ impl BodyRouter {
             declared.body_id = Some(body_id.clone());
         }
         if let Some(conn) = state.bodies.get_mut(body_id) {
+            conn.resources = capabilities
+                .iter()
+                .filter_map(|(id, meta)| Some((id.clone(), meta.resource.clone()?)))
+                .collect();
             for capability in &mut conn.capabilities {
                 if let Some(meta) = capabilities.get(capability.id.as_str()) {
                     capability.flags.kind = capability.flags.kind.max(meta.kind);

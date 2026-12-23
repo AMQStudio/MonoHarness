@@ -26,7 +26,8 @@ use crate::consolidation::{
     RecordSimAttemptParams, SimAttemptOutcome, SimModelCondition, SkillBook, TrackedProcedure,
 };
 use crate::context::{
-    CapabilityCatalogEntry, CoreSelfCard, IdentityAnchor, PrincipleDescriptor, ProcedureEntry,
+    BeforeEnd, CapabilityCatalogEntry, CoreSelfCard, FailingCapability, IdentityAnchor,
+    PrincipleDescriptor, ProcedureEntry,
 };
 use crate::event::{
     DecisionOutcome, EventDetail, EventKind, EventRecord, ExpectationLifecycleState, LogSeq,
@@ -170,6 +171,28 @@ pub struct TurnProgress {
     pub restarts: usize,
     /// The process stopped at least once during this turn.
     pub restarted: bool,
+    /// Messages and job results that no prompt of the turn has shown yet. The turn does not
+    /// complete while there are any.
+    pub pending_input: Vec<EventId>,
+    /// Messages that joined the turn and were shown.
+    pub messages: Vec<EventId>,
+    /// The turn works on a message while a background job of it still runs.
+    pub attending: bool,
+    /// The answer of the model that the last actions came from.
+    pub step: Option<EventId>,
+    /// Those actions only spoke to someone, and none of them failed.
+    pub step_only_spoke: bool,
+    /// Failures per capability since it last succeeded.
+    pub failing: BTreeMap<String, FailingCapability>,
+    /// The last failure on each capability and target that nothing has succeeded on since.
+    pub unresolved: BTreeMap<String, FailingCapability>,
+    /// Hash of the last result of each call, and how often it came in a row.
+    pub results: BTreeMap<String, (String, u32)>,
+    pub empty_answers: u32,
+    /// The one extra step before the end was used.
+    pub checked: bool,
+    /// The marker of that step and what it shows, until the model acts on it.
+    pub before_end: Option<(EventId, BeforeEnd)>,
     /// Door refusals in this turn as `(capability|rule, explanation)`.
     pub refusals: Vec<(String, String)>,
 }
@@ -303,11 +326,6 @@ pub struct CoreState {
     /// Per-place bounded list of consecutive identical tool errors (`>= 3` trips doom loop).
     #[serde(skip)]
     pub recent_tool_errors: BTreeMap<PlaceId, Vec<ToolErrorStreak>>,
-    /// Per-place consecutive non-logical model steps that emitted only a
-    /// `working_memory.update` (bounded follow-up wake so scheduled/adapter wakes
-    /// continue to a visible reply instead of stopping silently).
-    #[serde(default)]
-    pub working_memory_wake_streak: BTreeMap<PlaceId, u32>,
     /// Compacted transcript summaries keyed by their `Verdict` event id.
     #[serde(default)]
     pub compacted_summaries: BTreeMap<EventId, CompactedSummaryEntry>,
@@ -399,7 +417,6 @@ impl CoreState {
             receipt_artifacts: BTreeMap::new(),
             recent_tool_fingerprints: BTreeMap::new(),
             recent_tool_errors: BTreeMap::new(),
-            working_memory_wake_streak: BTreeMap::new(),
             compacted_summaries: BTreeMap::new(),
             erased_event_ids: BTreeSet::new(),
         }

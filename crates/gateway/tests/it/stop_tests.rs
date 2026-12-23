@@ -7,9 +7,9 @@ use monoharness_core::{EventDetail, Input};
 use monoharness_gateway::GatewayHandle;
 use monoharness_protocol::{
     ActionId, BodyDiscoverResult, BodyId, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor,
-    CapabilityFlags, CapabilityId, CapabilitySchemaHash, CorrelationId, PlaceId, Receipt,
-    ReceiptOutcome, StateQueryResult, StateQueryStatus, TerminationReason, Time, Waist2Method,
-    Waist2Request, Waist2Response,
+    CapabilityFlags, CapabilityId, CapabilityKind, CapabilitySchemaHash, CorrelationId, PlaceId,
+    Receipt, ReceiptOutcome, StateQueryResult, StateQueryStatus, TerminationReason, Time,
+    Waist2Method, Waist2Request, Waist2Response,
 };
 use monoharness_reason::{ScriptedModelProvider, ScriptedReply};
 use serde_json::{Value, json};
@@ -75,13 +75,20 @@ pub(crate) async fn connect_silent_body(
                             id: CapabilityId::new(CAPABILITY),
                             description: "Long work".to_owned(),
                             places: places.clone(),
-                            flags: CapabilityFlags::default(),
+                            // Reads run at the same time.
+                            flags: CapabilityFlags {
+                                kind: Some(CapabilityKind::Read),
+                                ..CapabilityFlags::default()
+                            },
                             typical_latency_ms: 10,
                             capability_schema_hash: CapabilitySchemaHash::new("h1"),
                             sensed_effect: None,
                         }],
                         places: places.clone(),
                     };
+                    let mut found = json!(found);
+                    // It keeps several actions running without answering any of them.
+                    found["_meta"] = json!({ "concurrent": true });
                     serde_json::to_string(&Waist2Response::ok(req.id, found)).expect("discover")
                 }
                 else => break,

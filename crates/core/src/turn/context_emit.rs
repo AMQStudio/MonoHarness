@@ -79,19 +79,7 @@ pub(super) fn wake_reasoning_for_event_with_extra<S: Store>(
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
-    wake_reasoning_for_event_inner(core, trigger, extra_items, true, now, doors)
-}
-
-/// Wakes reasoning for a continuation step after a tool receipt / background job result
-/// without re-running automatic memory recall within the same turn.
-pub(super) fn wake_reasoning_without_recall<S: Store>(
-    core: &mut Core<S>,
-    trigger: &EventRecord,
-    extra_items: &[EventId],
-    now: Time,
-    doors: &mut dyn Doors,
-) -> Result<Vec<Effect>, CoreError> {
-    wake_reasoning_for_event_inner(core, trigger, extra_items, false, now, doors)
+    wake_reasoning_about(core, &[trigger], trigger, extra_items, now, doors)
 }
 
 fn build_auto_recall_query_text(
@@ -114,14 +102,20 @@ fn build_auto_recall_query_text(
     }
 }
 
-fn wake_reasoning_for_event_inner<S: Store>(
+/// Asks the model about `triggers`, oldest first and never empty. The answer comes back under
+/// the id of `request`, an event that belongs to the turn.
+pub(super) fn wake_reasoning_about<S: Store>(
     core: &mut Core<S>,
-    trigger: &EventRecord,
+    triggers: &[&EventRecord],
+    request: &EventRecord,
     extra_items: &[EventId],
-    run_auto_recall: bool,
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
+    let [earlier @ .., trigger] = triggers else {
+        return Ok(Vec::new());
+    };
+    let trigger = *trigger;
     let scope =
         core.state()
             .visible_scope_for(trigger.audience.clone(), Some(trigger.place.clone()), now);
@@ -147,22 +141,21 @@ fn wake_reasoning_for_event_inner<S: Store>(
         core.config().max_recalled_memories,
     );
 
-    let recall =
-        if !run_auto_recall || !core.config().auto_recall_enabled || effective_recall_limit == 0 {
-            crate::recall::RecallResult::default()
-        } else {
-            let mut query = RecallQuery::new(scope.clone());
-            query.query_event_id = Some(trigger.id);
-            query.query_text = build_auto_recall_query_text(trigger, core.state(), &scope, now);
-            query.partition_tag = query_embeddings.first().map(|e| e.tag.clone());
-            query.query_embeddings = query_embeddings.clone();
-            query.wake_place = Some(trigger.place.clone());
-            query.wake_people = wake_people;
-            query.limit = effective_recall_limit;
-            query.record_uses = true;
-            query.time_mode = RecallTimeMode::CurrentOnly;
-            run_recall(core.store(), core.state(), &query, now, core.config())?
-        };
+    let recall = if !core.config().auto_recall_enabled || effective_recall_limit == 0 {
+        crate::recall::RecallResult::default()
+    } else {
+        let mut query = RecallQuery::new(scope.clone());
+        query.query_event_id = Some(trigger.id);
+        query.query_text = build_auto_recall_query_text(trigger, core.state(), &scope, now);
+        query.partition_tag = query_embeddings.first().map(|e| e.tag.clone());
+        query.query_embeddings = query_embeddings.clone();
+        query.wake_place = Some(trigger.place.clone());
+        query.wake_people = wake_people;
+        query.limit = effective_recall_limit;
+        query.record_uses = true;
+        query.time_mode = RecallTimeMode::CurrentOnly;
+        run_recall(core.store(), core.state(), &query, now, core.config())?
+    };
 
     let filtered_items: Vec<RecalledItem> = recall
         .items
@@ -173,7 +166,8 @@ fn wake_reasoning_for_event_inner<S: Store>(
     let (mut plan, known_audiences) = assemble_full_context_plan(
         core,
         trigger,
-        trigger.id,
+        earlier,
+        request,
         &trigger.place,
         scope,
         &query_embeddings,
@@ -189,7 +183,8 @@ fn wake_reasoning_for_event_inner<S: Store>(
 fn assemble_full_context_plan<S: Store>(
     core: &mut Core<S>,
     trigger: &EventRecord,
-    trigger_event_id: EventId,
+    earlier_triggers: &[&EventRecord],
+    request: &EventRecord,
     place: &PlaceId,
     scope: VisibleScope,
     query_embeddings: &[TaggedEmbedding],
@@ -198,10 +193,11 @@ fn assemble_full_context_plan<S: Store>(
     now: Time,
 ) -> Result<(ContextPlan, BTreeMap<EventId, Audience>), CoreError> {
     let soul_id = core.state().soul_actor_id.clone();
-    let logical_turn = super::logical::for_event(core, trigger)?;
-    let turn_restarted = match &logical_turn {
-        Some(turn) => turn.read(core)?.restarted,
-        None => false,
+    let trigger_event_id = request.id;
+    let logical_turn = super::logical::for_event(core, request)?;
+    let turn_progress = match &logical_turn {
+        Some(turn) => turn.read(core)?,
+        None => super::logical::Progress::default(),
     };
     let receipt_cues = if logical_turn.is_some() {
         Vec::new()
@@ -310,6 +306,7 @@ fn assemble_full_context_plan<S: Store>(
     let mut exclude_transcript: BTreeSet<EventId> = BTreeSet::new();
     exclude_transcript.insert(trigger.id);
     exclude_transcript.insert(trigger_event_id);
+    exclude_transcript.extend(earlier_triggers.iter().map(|event| event.id));
     let (transcript, mut known_audiences, mut notes) = collect_transcript(
         core,
         place,
@@ -322,6 +319,11 @@ fn assemble_full_context_plan<S: Store>(
     known_audiences
         .entry(trigger.id)
         .or_insert_with(|| trigger.audience.clone());
+    for event in earlier_triggers {
+        known_audiences
+            .entry(event.id)
+            .or_insert_with(|| event.audience.clone());
+    }
     notes.dedup();
 
     // 6. Recalled & Trigger segments (deduplicate against items already in transcript).
@@ -339,17 +341,11 @@ fn assemble_full_context_plan<S: Store>(
         .filter(|item| !already_in_context.contains(&item.event_id))
         .map(|item| segment_from_recalled(item, &soul_id))
         .collect();
-    let trigger_seg = Some(segment_from_event(
-        ContextSlotKind::Trigger,
-        trigger,
-        &soul_id,
-        core.state()
-            .memory_entries
-            .get(&trigger.id)
-            .map(|m| m.basis),
-        false,
-        "trigger",
-    ));
+    let trigger_seg = Some(trigger_segment(core, trigger));
+    let coalesced_triggers = earlier_triggers
+        .iter()
+        .map(|event| trigger_segment(core, event))
+        .collect();
 
     let working_memory = visible_working_memory(core.state(), &scope, now);
     let mut sim_query_parts = query_terms;
@@ -388,9 +384,10 @@ fn assemble_full_context_plan<S: Store>(
         now_ms: now,
         knowledge_cutoff: core.state().knowledge_cutoff.clone(),
         anchor_check_due,
-        turn_restarted,
+        turn_restarted: turn_progress.restarted,
+        turn_note: turn_progress.note(),
         trigger: trigger_seg,
-        coalesced_triggers: Vec::new(),
+        coalesced_triggers,
         task: None,
         budget_bytes: core.config().max_context_bytes,
         total_estimated_bytes: 0,
@@ -420,6 +417,7 @@ fn assemble_full_context_plan<S: Store>(
     if trigger.id.as_u64() != 0 {
         visible_ids.insert(trigger.id);
     }
+    visible_ids.extend(earlier_triggers.iter().map(|event| event.id));
     for &cid in &trigger.caused_by {
         visible_ids.insert(cid);
     }
@@ -467,6 +465,47 @@ fn assemble_full_context_plan<S: Store>(
     };
     plan.refresh_static_prefix_digest();
     Ok((plan, known_audiences))
+}
+
+fn trigger_segment<S: Store>(core: &Core<S>, event: &EventRecord) -> ContextSegment {
+    let state = core.state();
+    segment_from_event(
+        ContextSlotKind::Trigger,
+        event,
+        &state.soul_actor_id,
+        state.memory_entries.get(&event.id).map(|m| m.basis),
+        false,
+        "trigger",
+    )
+}
+
+/// Brings a plan up to date that had to wait before it is sent: it shows the messages that
+/// joined its turn since, and the newest events of its place. Returns the audiences of the
+/// events it shows, or `None` when the turn has ended and nothing is to be sent.
+pub(crate) fn refresh_waiting_plan<S: Store>(
+    core: &mut Core<S>,
+    plan: &mut ContextPlan,
+    now: Time,
+) -> Result<Option<Vec<(EventId, Audience)>>, CoreError> {
+    if let Some(request_id) = plan.trigger_event_id
+        && let Some(request) = core.store().get(request_id)?
+        && let Some(turn) = super::logical::for_event(core, &request)?
+    {
+        if turn.read(core)?.terminal {
+            return Ok(None);
+        }
+        for message in turn.take_input(core, &request, now)? {
+            if let Some(snapshot) = core.state_mut().active_wake_snapshots.get_mut(&request_id) {
+                snapshot.visible_ids.insert(message.id);
+            }
+            let earlier = plan
+                .sections
+                .trigger
+                .replace(trigger_segment(core, &message));
+            plan.sections.coalesced_triggers.extend(earlier);
+        }
+    }
+    refresh_transcript(core, plan, now).map(Some)
 }
 
 fn visible_working_memory(
@@ -1031,28 +1070,16 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                     now,
                 )?;
             } else if action.capability_id.as_str() == "receipt.read" {
-                if let Some(eff) = execute_artifact_read_act(
-                    core,
-                    &stored_action,
-                    &action,
-                    &primary_place,
-                    now,
-                    doors,
-                )? {
-                    effects.push(eff);
-                }
+                execute_artifact_read_act(core, &stored_action, &action, &primary_place, now)?;
             } else if action.capability_id.as_str() == "tool.describe" {
-                if let Some(eff) = execute_tool_describe_act(
+                execute_tool_describe_act(
                     core,
                     causing_thought,
                     &stored_action,
                     &action,
                     &primary_place,
                     now,
-                    doors,
-                )? {
-                    effects.push(eff);
-                }
+                )?;
             } else {
                 let cap_desc = core
                     .state()
@@ -1405,48 +1432,31 @@ pub(super) fn wake_reasoning_for_expectation<S: Store>(
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
-    if let Some(target_rec) = core.store().get(exp.target_event_id)? {
-        return wake_reasoning_for_event_with_extra(
-            core,
-            &target_rec,
-            &[exp.expectation_id],
-            now,
-            doors,
-        );
-    }
-    let place = exp
-        .places
-        .first()
-        .cloned()
-        .unwrap_or_else(|| PlaceId::new("core:expectation"));
-    let scope = core
-        .state()
-        .visible_scope_for(exp.audience.clone(), Some(place.clone()), now);
-    let synth = EventRecord::new_root(
-        EventKind::ExpectationChanged,
-        now,
-        ActorId::new("core"),
-        place.clone(),
-        exp.audience.clone(),
-        OriginActor::new(core.state().soul_actor_id.clone()),
-        Taint::Trusted,
-        NumericFeatures::default(),
-        OpaquePayload::default(),
-        Vec::new(),
-        None,
-    );
-    let (mut plan, known_audiences) = assemble_full_context_plan(
-        core,
-        &synth,
-        exp.expectation_id,
-        &place,
-        scope,
-        &exp.condition_embeddings,
-        &[],
-        &[exp.expectation_id],
-        now,
-    )?;
-    run_context_door_and_emit(core, &synth, &mut plan, &known_audiences, now, doors)
+    let subject = match core.store().get(exp.target_event_id)? {
+        Some(target) => target,
+        None => {
+            let place = exp
+                .places
+                .first()
+                .cloned()
+                .unwrap_or_else(|| PlaceId::new("core:expectation"));
+            let about = EventRecord::new_root(
+                EventKind::ExpectationChanged,
+                now,
+                ActorId::new("core"),
+                place,
+                exp.audience.clone(),
+                OriginActor::new(core.state().soul_actor_id.clone()),
+                Taint::Trusted,
+                NumericFeatures::default(),
+                OpaquePayload::default(),
+                Vec::new(),
+                None,
+            );
+            append_and_apply(core, about)?
+        }
+    };
+    super::logical::start_proactive(core, &subject, &[exp.expectation_id], now, doors)
 }
 
 const fn taint_rank(t: Taint) -> u8 {
@@ -2003,7 +2013,7 @@ fn collect_transcript<S: Store>(
 /// Rebuilds `plan.sections.transcript` from events after the latest visible compaction marker,
 /// records a cut-only marker when over budget without a summary, reapplies the context budget,
 /// and returns the audiences of all events remaining in `plan`.
-pub fn refresh_transcript<S: Store>(
+fn refresh_transcript<S: Store>(
     core: &mut Core<S>,
     plan: &mut ContextPlan,
     now: Time,

@@ -252,62 +252,6 @@ pub(super) fn invoke_target_with_repair(
                 "retrying structured output format",
             )
         }
-        Ok(first_ok)
-            if purpose == ModelPurpose::Reason
-                && output_is_speak_only(&first_ok.output)
-                && speak_only_requires_action_continuation(
-                    req,
-                    &output_speak_texts(&first_ok.output),
-                )
-                && !call_for_worker.is_claimed() =>
-        {
-            // Speak-only continuation guard: a preamble-only step
-            // must not close a turn that still has untouched attachments/staged files
-            // or returned an unfinished holding/unbacked-claim preamble without
-            // calling a tool. Reprompt at most twice; suppress duplicate drafts on retry.
-            let elapsed_ms = wall_start.elapsed().as_millis() as u64;
-            let remaining_ms = timeout_ms.saturating_sub(elapsed_ms);
-            return if remaining_ms > 500 {
-                let mut chosen: Option<ModelCallSuccess> = None;
-                for attempt in 2..=3u32 {
-                    let elapsed_ms = wall_start.elapsed().as_millis() as u64;
-                    let remaining_ms = timeout_ms.saturating_sub(elapsed_ms);
-                    if remaining_ms <= 500 {
-                        break;
-                    }
-                    publish_retry_phase(
-                        phase_hub,
-                        call_for_worker,
-                        attempt,
-                        "continuing turn: tool work pending".to_owned(),
-                    );
-                    let continuation_req =
-                        build_speak_only_continuation_request(req, &first_ok, remaining_ms);
-                    match invoke_once_with_preview(
-                        provider,
-                        &continuation_req,
-                        preview,
-                        phase_hub,
-                        stream_activity,
-                        preview_place,
-                        call_for_worker,
-                        false,
-                    ) {
-                        Ok(second)
-                            if !output_is_speak_only(&second.output)
-                                && !matches!(&second.output, ModelOutput::ThoughtActs(p) if p.fallback_plain_text) =>
-                        {
-                            chosen = Some(second);
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-                (None, Ok(chosen.unwrap_or(first_ok)))
-            } else {
-                (None, Ok(first_ok))
-            };
-        }
         other => return (None, other),
     };
     let elapsed_ms = wall_start.elapsed().as_millis() as u64;

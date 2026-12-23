@@ -173,7 +173,7 @@ pub(super) async fn settle_question_in_book(
 }
 
 /// Shared settlement + interaction sync + turn resume response for reply & dismiss routes.
-async fn finish_book_question(
+pub(super) async fn finish_book_question(
     s: &AppState,
     exp_id: u64,
     rec: BookQuestionRecord,

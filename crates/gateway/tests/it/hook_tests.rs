@@ -90,7 +90,11 @@ impl Doors for RefuseActions {
     }
 }
 
-fn supervisor(handle: &GatewayHandle, dir: &Path, configs: Vec<PluginConfig>) -> PluginSupervisor {
+pub(crate) fn supervisor(
+    handle: &GatewayHandle,
+    dir: &Path,
+    configs: Vec<PluginConfig>,
+) -> PluginSupervisor {
     let clock = Arc::new(SystemClock::new());
     PluginSupervisor::new(
         handle.clone(),
@@ -203,7 +207,7 @@ async fn receipt(handle: &GatewayHandle) -> (ReceiptOutcome, Option<String>, Opt
     panic!("the action never got a receipt");
 }
 
-fn plugin_root() -> TempDir {
+pub(crate) fn plugin_root() -> TempDir {
     tempfile::Builder::new()
         .prefix("hooks-")
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))

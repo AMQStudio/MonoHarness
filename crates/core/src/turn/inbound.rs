@@ -16,10 +16,7 @@ use crate::rng::SeededRng;
 use crate::state::{encode_actor_facts_from_msg, encode_body_status, encode_identity_payload};
 use crate::{Core, CoreError, Effect};
 
-use super::context_emit::{
-    append_and_apply, build_classify_plan, record_classify_refusal,
-    wake_reasoning_for_event_with_extra,
-};
+use super::context_emit::{append_and_apply, build_classify_plan, record_classify_refusal};
 use super::sleep_and_beliefs::flush_recalibration_if_pending;
 
 const DEFAULT_SILENCE_SAMPLE_RATE: f64 = 0.20;
@@ -146,9 +143,17 @@ pub(super) fn answer_recorded_percept<S: Store>(
     }
 
     use super::logical;
-    if let Some(turn) = logical::find_requested(core, stored)? {
+    let addressed = percept.addressees.contains(&core.state().soul_actor_id);
+    let named = logical::started_by(core, stored)?;
+    let is_named = named.is_some();
+    let running = match named {
+        Some(turn) => Some(turn),
+        None if addressed && !blocked => logical::running_for(core, stored)?,
+        None => None,
+    };
+    if let Some(turn) = running {
         let progress = turn.read(core)?;
-        if progress.terminal {
+        if progress.terminal || turn.root.id == stored.id {
             return Ok(Vec::new());
         }
         if !blocked && let Some(question_id) = progress.question {
@@ -170,14 +175,19 @@ pub(super) fn answer_recorded_percept<S: Store>(
             )?;
             return turn.wake(core, &marker, now, doors);
         }
-        return Ok(Vec::new());
+        if is_named {
+            return if blocked {
+                Ok(Vec::new())
+            } else {
+                turn.join(core, stored, now, doors)
+            };
+        }
     }
 
     // Cancel any matching open patience `wait`s if a third party answered first (A-08),
     // and check agency (`self_caused`), response predictions, judged silence, and free-text conditions.
     let mut extra_classify_effects: Vec<Effect> = Vec::new();
     let mut matched_resp_id: Option<EventId> = None;
-    let content_miss_event_id: Option<EventId> = None;
     if !blocked {
         // Agency check (R-09, R-36): self-caused match suppresses appraisal and reasoning.
         if let Some(eff_id) = core
@@ -622,24 +632,22 @@ pub(super) fn answer_recorded_percept<S: Store>(
                         .map(|o| o.score)
                 })
                 .unwrap_or(0.0);
-            let turn_allocated = (percept.addressees.contains(&core.state().soul_actor_id)
+            let turn_allocated = (addressed
                 || f64::from(deg_soul) >= crate::state::DEFAULT_DEG_ALLOC_THRESHOLD)
                 && !suppress_peer_turn_alloc;
             core.state_mut()
                 .turn_allocated_by_trigger
                 .insert(stored.id, turn_allocated);
 
-            if logical::requested_id(stored).is_some() {
-                logical::start(core, stored, now)?;
-            }
-
-            let mut wake_effects = wake_reasoning_for_event_with_extra(
-                core,
-                stored,
-                content_miss_event_id.as_slice(),
-                now,
-                doors,
-            )?;
+            let running = if addressed && !suppress_peer_turn_alloc {
+                logical::running_for(core, stored)?
+            } else {
+                None
+            };
+            let mut wake_effects = match running {
+                Some(turn) => turn.join(core, stored, now, doors)?,
+                None => logical::start(core, stored, now, doors)?,
+            };
             wake_effects.extend(extra_classify_effects);
             return Ok(wake_effects);
         }

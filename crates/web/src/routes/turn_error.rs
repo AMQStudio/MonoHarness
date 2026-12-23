@@ -25,6 +25,17 @@ impl TurnError {
         }
     }
 
+    /// Names the last error of the tools in the message for the user.
+    pub(super) fn with_last_error(mut self, error: &str) -> Self {
+        let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line: String = line.chars().take(200).collect();
+        if !line.is_empty() {
+            self.message = format!("{} Last error: {line}", self.message);
+            self.detail = format!("{}: {line}", self.detail);
+        }
+        self
+    }
+
     pub(super) fn empty_reply(place: String) -> Self {
         Self::new(
             "empty_reply",

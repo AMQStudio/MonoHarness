@@ -227,8 +227,7 @@ pub(super) fn execute_artifact_read_act<S: Store>(
     action: &Action,
     primary_place: &PlaceId,
     now: Time,
-    doors: &mut dyn Doors,
-) -> Result<Option<Effect>, CoreError> {
+) -> Result<(), CoreError> {
     let scope =
         core.state()
             .visible_scope_for(action.audience.clone(), Some(primary_place.clone()), now);
@@ -246,11 +245,11 @@ pub(super) fn execute_artifact_read_act<S: Store>(
                 "artifact not found or outside visible scope".to_owned(),
             )
         });
-    finish_core_read(core, action_rec, action, primary_place, result, now, doors)
+    finish_core_read(core, action_rec, action, primary_place, result, now)
 }
 
-/// Records the receipt of a read the core ran itself and wakes the model with it: the text and
-/// its line count, or the refusal code and message.
+/// Records the receipt of a read the core ran itself: the text and its line count, or the
+/// refusal code and message.
 pub(super) fn finish_core_read<S: Store>(
     core: &mut Core<S>,
     action_rec: &EventRecord,
@@ -258,8 +257,7 @@ pub(super) fn finish_core_read<S: Store>(
     primary_place: &PlaceId,
     result: Result<(String, u64), (&str, String)>,
     now: Time,
-    doors: &mut dyn Doors,
-) -> Result<Option<Effect>, CoreError> {
+) -> Result<(), CoreError> {
     let (outcome, reason_code, text, lines) = match result {
         Ok((text, lines)) => (ReceiptOutcome::Done, None, text, Some(lines)),
         Err((code, message)) => (
@@ -292,8 +290,6 @@ pub(super) fn finish_core_read<S: Store>(
             h_act: action.h_act.clone(),
         }),
     );
-    let stored_receipt = append_and_apply(core, receipt_rec)?;
-    let extra_ids = [stored_receipt.id, action_rec.id];
-    let mut effects = wake_reasoning_without_recall(core, &stored_receipt, &extra_ids, now, doors)?;
-    Ok(effects.pop())
+    append_and_apply(core, receipt_rec)?;
+    Ok(())
 }

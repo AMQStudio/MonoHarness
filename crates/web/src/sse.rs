@@ -662,6 +662,11 @@ fn encode_handle_uri(handle: &str) -> String {
     handle.replace('%', "%25").replace(':', "%3A")
 }
 
+/// Text and attachments of the message `ev`, as the person sees them.
+pub(crate) fn user_message(ev: &Value, place: &str) -> (String, Vec<Value>) {
+    extract_user_attachments_and_clean_text(&event_text(ev, place), ev.get("attachments"))
+}
+
 fn extract_user_attachments_and_clean_text(
     raw: &str,
     ev_attachments: Option<&Value>,
@@ -849,6 +854,11 @@ fn turn_marker_data(marker: &Value) -> (Value, Value) {
     (data, view)
 }
 
+/// Removes the messages that joined `turn_id`: the frames of the turn show them in their place.
+pub(crate) fn drop_joined_messages(messages: &mut Vec<Value>, turn_id: &str) {
+    messages.retain(|m| m["joined"] != true || m["turn_id"] != turn_id);
+}
+
 /// Puts the view of an ended turn on that turn's one assistant message, which is created with
 /// `id` after the user's message when the turn ended before it said anything.
 pub(crate) fn show_ended_turn(
@@ -861,6 +871,7 @@ pub(crate) fn show_ended_turn(
     let Some(events) = view["events"].as_array() else {
         return;
     };
+    drop_joined_messages(out, turn_id);
     let of_turn = |m: &Value, role: &str| m["role"] == role && m["turn_id"] == turn_id;
     let Some(asked) = out.iter().rposition(|m| of_turn(m, "user")) else {
         return;
@@ -944,6 +955,7 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
     let mut seen_turns = HashSet::new();
     let mut event_turns = HashMap::new();
     let mut replaced_turns = HashSet::new();
+    let mut joined = HashSet::new();
     for marker in events
         .iter()
         .filter(|e| event_kind(e) == "verdict" && event_place(e) == place)
@@ -963,6 +975,9 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
                 replaced_turns.insert(id.to_owned());
             }
             event_turns.insert(target, id.to_owned());
+            if label == "turn.input" {
+                joined.insert(target);
+            }
         }
     }
     let mut out: Vec<Value> = Vec::new();
@@ -987,16 +1002,15 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
                     .and_then(Value::as_str)
                     .filter(|id| id.starts_with("turn-"))
             });
+        let is_joined = joined.contains(&event_id_value(ev));
         let (text, role, attachments, trigger) = if kind == "percept" {
             if event_place(ev) != place {
                 continue;
             }
-            if turn_id.is_some_and(|id| !seen_turns.insert(id)) {
+            if turn_id.is_some_and(|id| !seen_turns.insert(id)) && !is_joined {
                 continue;
             }
-            let raw_text = event_text(ev, place);
-            let (clean_text, atts) =
-                extract_user_attachments_and_clean_text(&raw_text, ev.get("attachments"));
+            let (clean_text, atts) = user_message(ev, place);
             if clean_text.trim().is_empty() && atts.is_empty() {
                 continue;
             }
@@ -1153,6 +1167,9 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
         });
         if let Some(id) = turn_id {
             msg["turn_id"] = json!(id);
+        }
+        if is_joined {
+            msg["joined"] = json!(true);
         }
         if !attachments.is_empty() {
             msg["attachments"] = Value::Array(attachments);

@@ -347,7 +347,7 @@ pub(in crate::turn) fn handle_classify_result<S: Store>(
                     maybe_extract_procedure_from_goal(core, &exp, &tr_cause_fallback(&exp), now)?;
                 }
                 if let Some(ev) = &trigger_ev {
-                    let mut wake_effects = wake_reasoning_for_event_with_extra(
+                    let mut wake_effects = super::super::logical::start_proactive(
                         core,
                         ev,
                         &[expectation_id],
@@ -514,7 +514,7 @@ pub(in crate::turn) fn handle_classify_result<S: Store>(
                 if let Some(ev) = &trigger_ev {
                     let gate = core.state().appraise_percept_record(ev);
                     if gate.outcome == DecisionOutcome::Go {
-                        let mut wake_effects = wake_reasoning_for_event_with_extra(
+                        let mut wake_effects = super::super::logical::start_proactive(
                             core,
                             ev,
                             &[expectation_id],

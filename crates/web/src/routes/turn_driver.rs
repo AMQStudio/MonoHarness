@@ -118,7 +118,7 @@ pub(super) struct TurnDriver {
     causal_ids: std::collections::HashSet<u64>,
     final_spoken: bool,
     completed: bool,
-    failure: Option<String>,
+    failure: Option<TurnError>,
     /// The turn was cancelled in Core: it ends as interrupted, whatever the model call said.
     cancelled: bool,
     /// Media attachment keys (`path`/`handle`/`id`) already emitted this turn, so one
@@ -635,6 +635,29 @@ impl TurnDriver {
         });
     }
 
+    async fn event(&self, id: u64) -> Option<Value> {
+        let id = monoharness_protocol::EventId::new(id);
+        let handle = self.owner.handle();
+        let found = handle.get_event_for_soul(Some(&self.soul_id), id).await;
+        serde_json::to_value(found.ok()??).ok()
+    }
+
+    /// Shows a message that joined the running turn.
+    async fn message(&mut self, event_id: u64) {
+        let Some(event) = self.event(event_id).await else {
+            return;
+        };
+        if event_kind(&event) != "percept" {
+            return;
+        }
+        let (text, attachments) = crate::sse::user_message(&event, &self.place);
+        self.part(
+            format!("message:{event_id}"),
+            PartStatus::Done,
+            PartBody::Message { text, attachments },
+        );
+    }
+
     async fn observe_marker(&mut self, label: &str, data: &Value) {
         let aid = data["action_id"].as_str().unwrap_or_default();
         match label {
@@ -686,6 +709,20 @@ impl TurnDriver {
                 }
                 self.phase("waiting_for_question", None);
             }
+            // The reply that was streamed is held back: it is not part of the turn.
+            "turn.check" if data["reply_held_back"] == true => {
+                self.publish(TurnEvent::Phase {
+                    phase: "retry".to_owned(),
+                    tool_name: None,
+                    attempt: None,
+                    detail: Some("unresolved_work".to_owned()),
+                });
+            }
+            "turn.input" => {
+                if let Some(id) = data["event_id"].as_u64() {
+                    self.message(id).await;
+                }
+            }
             "turn.question_resolved" | "turn.recovery" => self.phase("waiting_model", None),
             "turn.background_completed" => {
                 if let Some(id) = data["job_id"].as_str() {
@@ -725,7 +762,15 @@ impl TurnDriver {
             }
             "turn.cancelled" => self.cancelled = true,
             "turn.failed" => {
-                self.failure = Some(data["reason"].as_str().unwrap_or("turn_failed").to_owned())
+                let reason = data["reason"].as_str().unwrap_or("turn_failed");
+                let mut failure = classify_turn_error(reason);
+                if let Some(id) = data["last_receipt"].as_u64()
+                    && let Some(event) = self.event(id).await
+                {
+                    let text = crate::sse::value_text(&event["payload"]);
+                    failure = failure.with_last_error(&self.owner.runlog().mask(&text));
+                }
+                self.failure = Some(failure);
             }
             _ => {}
         }
@@ -829,9 +874,9 @@ impl TurnDriver {
         // reason only when no structured error was found.
         let failure = self.failure.take();
         if error.is_none()
-            && let Some(reason) = failure
+            && let Some(failure) = failure
         {
-            error = Some(classify_turn_error(&reason));
+            error = Some(failure);
         }
         if !self.completed && error.is_none() {
             return false;
@@ -1235,11 +1280,7 @@ pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
                     needs_flush_read = true;
                 }
             }
-            Wake::SeqChanged(false) => {
-                if drv.flushing_started_at.is_some() {
-                    needs_flush_read = true;
-                }
-            }
+            Wake::SeqChanged(false) => drv.finished = true,
             Wake::Ended => {
                 drv.finished = true;
             }
@@ -1314,7 +1355,7 @@ pub(super) async fn spawn_queued_or_immediate_turn(
 /// come from the event log, from the turn's first event on.
 pub(super) async fn follow_restarted_turn(
     state: AppState,
-    turn: monoharness_gateway::RestartedTurn,
+    turn: monoharness_gateway::UnseenTurn,
     preview: monoharness_gateway::PreviewSubscription,
 ) {
     let place_guard = state
@@ -1322,18 +1363,114 @@ pub(super) async fn follow_restarted_turn(
         .place_gate(&turn.soul_id, &turn.place)
         .lock_owned()
         .await;
-    state.turns.resume_turn(
+    let (driver, _) = drive_from_log(&state, turn, preview, place_guard);
+    run_turn_driver(driver).await;
+}
+
+/// The driver of a turn that the runtime already works on, and the frames it will publish.
+fn drive_from_log(
+    state: &AppState,
+    turn: monoharness_gateway::UnseenTurn,
+    preview: monoharness_gateway::PreviewSubscription,
+    place_guard: tokio::sync::OwnedMutexGuard<()>,
+) -> (TurnDriver, tokio::sync::broadcast::Receiver<TurnEnvelope>) {
+    let rx = state.turns.resume_turn(
         turn.turn_id.clone(),
         turn.soul_id.clone(),
         turn.place.clone(),
         turn.started_at_ms,
     );
     let seq_rx = state.owner.handle().subscribe_soul_seq(&turn.soul_id);
-    let mut driver = TurnDriver::new(&state, turn.turn_id, turn.soul_id, turn.place, turn.prompt);
+    let mut driver = TurnDriver::new(state, turn.turn_id, turn.soul_id, turn.place, turn.prompt);
     driver.preview = Some(preview);
     driver.cursor_seq = turn.first_event as u64;
     driver.seq_rx = seq_rx;
     driver.flushing_started_at = Some(std::time::Instant::now());
     driver._place_guard = Some(place_guard);
-    run_turn_driver(driver).await;
+    (driver, rx)
+}
+
+/// Where a message went that was sent while a turn was running.
+enum Sent {
+    /// The running turn takes it.
+    Joined(String),
+    /// It started a turn of its own, which waits to be shown until the place is free.
+    Started(monoharness_gateway::UnseenTurn),
+}
+
+/// Sends `text` to the runtime while `running` works at `place`. The runtime decides which turn
+/// takes it; a question that is open there is answered with it.
+async fn send_during_turn(
+    state: &AppState,
+    running: &str,
+    soul_id: &str,
+    place: &str,
+    text: &str,
+    attachment_handle_ids: &[String],
+) -> Result<Sent, TurnError> {
+    if attachment_handle_ids.is_empty()
+        && let Some((exp_id, rec)) = list_questions_from_book(&state.owner, false)
+            .await
+            .into_iter()
+            .find(|(_, rec)| rec.turn_id == running)
+    {
+        finish_book_question(state, exp_id, rec, vec![text.to_owned()], false).await;
+        return Ok(Sent::Joined(running.to_owned()));
+    }
+    let owner = &state.owner;
+    let started_at_ms = now_ms(owner);
+    let own_id = state.turns.new_turn_id(started_at_ms);
+    let first_event = owner.last_seq_for_soul(Some(soul_id)).await.unwrap_or(0);
+    let sent = owner
+        .chat_turn_submit_with_id(soul_id, place, text, attachment_handle_ids, &own_id)
+        .await
+        .map_err(|e| turn_error_from_admin(&e))?;
+    match sent["turn_id"].as_str() {
+        Some(taken_by) if taken_by != own_id => Ok(Sent::Joined(taken_by.to_owned())),
+        _ => Ok(Sent::Started(monoharness_gateway::UnseenTurn {
+            soul_id: soul_id.to_owned(),
+            turn_id: own_id,
+            place: place.to_owned(),
+            prompt: text.to_owned(),
+            started_at_ms,
+            first_event: first_event as usize,
+        })),
+    }
+}
+
+/// Sends a message to a place where a turn is running and returns the turn that answers it, with
+/// the frames shown so far.
+pub(super) async fn join_or_follow_turn(
+    state: &AppState,
+    gate: Arc<tokio::sync::Mutex<()>>,
+    running: &str,
+    soul_id: &str,
+    place: &str,
+    text: &str,
+    attachment_handle_ids: &[String],
+) -> Result<
+    (
+        String,
+        Vec<TurnEnvelope>,
+        Option<tokio::sync::broadcast::Receiver<TurnEnvelope>>,
+    ),
+    TurnError,
+> {
+    let sent =
+        send_during_turn(state, running, soul_id, place, text, attachment_handle_ids).await?;
+    match sent {
+        Sent::Joined(turn_id) => {
+            let attach = state.turns.resubscribe(&turn_id, now_ms(&state.owner));
+            let (initial, rx) = attach.map_or((Vec::new(), None), |a| (a.initial, a.rx));
+            Ok((turn_id, initial, rx))
+        }
+        Sent::Started(turn) => {
+            let preview = state.owner.handle().preview().subscribe_for_place(place);
+            let turn_id = turn.turn_id.clone();
+            let place_guard = gate.lock_owned().await;
+            let (driver, rx) = drive_from_log(state, turn, preview, place_guard);
+            tokio::spawn(run_turn_driver(driver));
+            Ok((turn_id, Vec::new(), Some(rx)))
+        }
+    }
 }

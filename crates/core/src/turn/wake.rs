@@ -14,8 +14,7 @@ use crate::ports::{Doors, Store};
 use crate::{Core, CoreError, Effect};
 
 use super::context_emit::{
-    append_and_apply, dispatch_action_and_open_predictions, wake_reasoning_for_event,
-    wake_reasoning_for_expectation,
+    append_and_apply, dispatch_action_and_open_predictions, wake_reasoning_for_expectation,
 };
 use super::sleep_and_beliefs::maybe_run_sleep_consolidation;
 
@@ -214,7 +213,7 @@ pub(super) fn handle_tick_input<S: Store>(
         append_and_apply(core, reached_rec)?;
 
         if let Some(target_rec) = core.store().get(wait.target_event_id)? {
-            let mut wake_effects = wake_reasoning_for_event(core, &target_rec, now, doors)?;
+            let mut wake_effects = super::logical::start(core, &target_rec, now, doors)?;
             effects.append(&mut wake_effects);
         }
     }

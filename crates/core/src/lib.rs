@@ -60,14 +60,15 @@ pub use consolidation::{
     remaining_unconsolidated_episodes, schema_matches_catalog, select_fade_candidates,
 };
 pub use context::{
-    CapabilityCatalogEntry, CommitmentSlotItem, ContextSections, ContextSegment, ContextSlotKind,
-    CoreSelfCard, CoreSelfSnapshot, DroppedContextItem, IdentityAnchor, ModelTask,
-    PrincipleAuditVerdict, PrincipleDescriptor, PrincipleSeverity, ProcedureEntry, SelectedToolSet,
-    SelfGuideTemplateEntry, SimLessonContextItem, SourceLedgerCard, ToolSelectionBudget,
-    TrustSegmentKind, ValveSelfSnapshot, VisibleScopeSummary, calibrate_confidence_0_20,
-    classify_trust_segment, compute_report_threshold, compute_static_prefix_digest,
-    enforce_context_budget, estimate_record_bytes, segment_from_event, segment_from_recalled,
-    select_tools_for_context, self_guide_template_table,
+    BeforeEnd, CapabilityCatalogEntry, CommitmentSlotItem, ContextSections, ContextSegment,
+    ContextSlotKind, CoreSelfCard, CoreSelfSnapshot, DroppedContextItem, FailingCapability,
+    IdentityAnchor, ModelTask, PrincipleAuditVerdict, PrincipleDescriptor, PrincipleSeverity,
+    ProcedureEntry, SelectedToolSet, SelfGuideTemplateEntry, SimLessonContextItem,
+    SourceLedgerCard, ToolSelectionBudget, TrustSegmentKind, TurnNote, ValveSelfSnapshot,
+    VisibleScopeSummary, calibrate_confidence_0_20, classify_trust_segment,
+    compute_report_threshold, compute_static_prefix_digest, enforce_context_budget,
+    estimate_record_bytes, segment_from_event, segment_from_recalled, select_tools_for_context,
+    self_guide_template_table,
 };
 pub use event::{
     CredenceRebaseRecord, DecisionOutcome, DomainTransitionKind, DomainTransitionRecord, DoorKind,
@@ -586,17 +587,6 @@ impl<S: Store> Core<S> {
         !self.recovery_report.interrupted.is_empty()
     }
 
-    /// Rebuilds `plan.sections.transcript` from events after the latest visible compaction
-    /// marker, records a cut-only marker when over budget without a summary, reapplies the
-    /// context budget, and returns item audiences for the context door.
-    pub fn refresh_transcript(
-        &mut self,
-        plan: &mut ContextPlan,
-        now: Time,
-    ) -> Result<Vec<(EventId, Audience)>, CoreError> {
-        turn::refresh_transcript(self, plan, now)
-    }
-
     /// Appends a `context.compacted` marker covering `source_event_ids` with the exact
     /// intersection audience and lowest (`Taint::join_min`) taint of its sources.
     ///
@@ -705,6 +695,17 @@ impl<S: Store> Core<S> {
             self.state.apply_event(&stored);
         }
         Ok(Some(id))
+    }
+
+    /// Brings a plan up to date that the shell held back: messages that joined its turn since
+    /// and the newest events of its place. Returns item audiences for the context door, or
+    /// `None` when the turn has ended and the plan must not be sent.
+    pub fn refresh_waiting_plan(
+        &mut self,
+        plan: &mut ContextPlan,
+        now: Time,
+    ) -> Result<Option<Vec<(EventId, Audience)>>, CoreError> {
+        turn::refresh_waiting_plan(self, plan, now)
     }
 
     /// Configures the opaque [`ActorId`] representing the soul itself (default `"soul"`).

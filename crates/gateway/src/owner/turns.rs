@@ -1,10 +1,10 @@
 //! Submitting turns and percepts to an assistant, and cancelling them.
 use super::*;
 
-/// A turn that went on, or failed for good, after the process stopped in the middle of it, or
-/// that started for a message the stopped process had not handled.
+/// A turn the runtime works on that nobody shows yet: one that went on after a restart, or one
+/// that started while its place still showed another turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RestartedTurn {
+pub struct UnseenTurn {
     pub soul_id: String,
     pub turn_id: String,
     pub place: String,
@@ -18,7 +18,7 @@ pub struct RestartedTurn {
 impl GatewayOwner {
     /// Continues what the previous process left unfinished, for every soul. Call it once the
     /// plugins are started: they are asked about the actions they were running.
-    pub async fn resume_turns(&self) -> Vec<RestartedTurn> {
+    pub async fn resume_turns(&self) -> Vec<UnseenTurn> {
         let mut souls = self.souls.lock_unpoisoned("souls registry lock").soul_ids();
         souls.retain(|id| id != crate::souls::DEFAULT_SOUL_ID);
         souls.insert(0, crate::souls::DEFAULT_SOUL_ID.to_owned());
@@ -35,10 +35,7 @@ impl GatewayOwner {
         restarted
     }
 
-    async fn resume_turns_of(
-        &self,
-        soul_id: &str,
-    ) -> Result<Vec<RestartedTurn>, crate::GatewayError> {
+    async fn resume_turns_of(&self, soul_id: &str) -> Result<Vec<UnseenTurn>, crate::GatewayError> {
         let unfinished = match self.handle.has_unfinished_work_live(Some(soul_id)).await? {
             Some(live) => live,
             None => {
@@ -89,7 +86,16 @@ impl GatewayOwner {
             else {
                 continue;
             };
-            restarted.push(RestartedTurn {
+            // Only a client that named its turn waits to see it.
+            let named = matches!(
+                &message.detail,
+                Some(EventDetail::PerceptMeta { correlation_id: Some(id), .. })
+                    if id.as_str() == turn_id
+            );
+            if !named {
+                continue;
+            }
+            restarted.push(UnseenTurn {
                 soul_id: soul_id.to_owned(),
                 turn_id: turn_id.to_owned(),
                 place: message.place.as_str().to_owned(),
@@ -134,7 +140,11 @@ impl GatewayOwner {
             None => self.handle.submit_and_wait(input).await,
         }
         .map_err(|e| AdminError::server(e.to_string()))?;
-        Ok(json!({ "ok": true, "effects_spawned": outcome.effects_spawned }))
+        Ok(json!({
+            "ok": true,
+            "effects_spawned": outcome.effects_spawned,
+            "turn_id": outcome.turn_id,
+        }))
     }
 
     /// Delegation delivery: submits `text` to `receiver_soul_id` on behalf of the

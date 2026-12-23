@@ -165,7 +165,17 @@ fn restart_resumes_a_turn_with_one_of_two_tools_in_flight() -> Result<(), CoreEr
     let again = resume(&mut core, &[], 1_300)?;
     assert!(again.is_empty(), "a turn resumes once per restart");
 
+    // The tool with the unknown outcome gets one more step before the turn ends.
     let wake = wake_request(&settled).expect("wake");
+    let held_back = core.step(
+        Input::ModelResult {
+            request_id: wake,
+            acts: vec![act("chat.speak", b"Done.", &[wake])],
+        },
+        t(1_300),
+        &mut NoopDoors,
+    )?;
+    let wake = wake_request(&held_back).expect("one more step");
     let reply = answer(&mut core, wake, &[("chat.speak", b"Done.")], 1_400)?;
     core.step(
         Input::Receipt(done_receipt(&reply[0], None, 1_500)),

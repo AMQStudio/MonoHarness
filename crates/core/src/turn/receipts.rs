@@ -12,9 +12,7 @@ use crate::ports::{Doors, Store};
 use crate::working_memory::extract_working_memory_update_from_receipt;
 use crate::{Core, CoreError, Effect};
 
-use super::context_emit::{
-    append_and_apply, join_min_taint, wake_reasoning_for_expectation, wake_reasoning_without_recall,
-};
+use super::context_emit::{append_and_apply, join_min_taint, wake_reasoning_for_expectation};
 use super::sleep_and_beliefs::flush_recalibration_if_pending;
 
 const DEFAULT_PROMISE_RETRY_MAX: u32 = 3;
@@ -37,6 +35,26 @@ fn find_action_or_held_event_by_id<S: Store>(
         return Ok(Some(ev));
     }
     Ok(None)
+}
+
+/// Adds to a result how often the same call has given it, from the third time in a row.
+fn with_repeat_notice<S: Store>(
+    core: &Core<S>,
+    action_id: monoharness_protocol::EventId,
+    receipt: &monoharness_protocol::Receipt,
+    payload: OpaquePayload,
+) -> Result<OpaquePayload, CoreError> {
+    let times = match core.store().get(action_id)? {
+        Some(action) => super::logical::times_repeated(core, &action, receipt)?,
+        None => 1,
+    };
+    if times < 3 {
+        return Ok(payload);
+    }
+    let notice = format!("\nsame result as before ({times} times)");
+    Ok(OpaquePayload::from_bytes(
+        [payload.as_bytes(), notice.as_bytes()].concat(),
+    ))
 }
 
 pub(super) fn handle_receipt_input<S: Store>(
@@ -169,6 +187,12 @@ pub(super) fn handle_receipt_input<S: Store>(
         Some(txt) => OpaquePayload::from_bytes(txt.as_bytes()),
         None => OpaquePayload::default(),
     };
+    let receipt_payload = match cause_id {
+        Some(id) if receipt.outcome == ReceiptOutcome::Done && !receipt_payload.is_empty() => {
+            with_repeat_notice(core, id, &receipt, receipt_payload)?
+        }
+        _ => receipt_payload,
+    };
 
     let mut rec = EventRecord::new_root(
         EventKind::Receipt,
@@ -300,57 +324,7 @@ pub(super) fn handle_receipt_input<S: Store>(
         effects.extend(super::logical::settle(
             turn, core, &stored, &receipt, now, doors,
         )?);
-        return Ok(effects);
     }
-
-    // Wake follow-up reasoning for non-communicative tool receipts carrying output or
-    // refusal/failure diagnostics so the model can synthesize a reply or self-correct.
-    let has_actionable_feedback = match receipt.outcome {
-        ReceiptOutcome::Done => receipt_payload_text.is_some() || was_pending_approval,
-        ReceiptOutcome::Refused => true,
-        ReceiptOutcome::Failed => {
-            (!non_fault && receipt_payload_text.is_some()) || was_pending_approval
-        }
-        // Nobody else would tell the conversation that its action was interrupted.
-        ReceiptOutcome::Unknown => {
-            receipt.reason_code.as_deref() == Some(crate::OUTCOME_LOST_IN_RESTART)
-        }
-        ReceiptOutcome::Held => false,
-    };
-    if effects.is_empty()
-        && cause_id.is_some()
-        && (is_non_comm_tool
-            || was_pending_approval
-            || (receipt.capability_id.as_str() == "chat.send_media"
-                && receipt.outcome != ReceiptOutcome::Done))
-        && has_actionable_feedback
-    {
-        let mut wake_trigger = stored.clone();
-        let mut extra_ids = vec![stored.id];
-        if let Some(cid) = cause_id {
-            extra_ids.push(cid);
-        }
-        if let Some(action_eid) = cause_id
-            && let Ok(Some(action_ev)) = core.store().get(action_eid)
-        {
-            let conv_place = action_ev
-                .caused_by
-                .first()
-                .and_then(|tid| core.store().get(*tid).ok().flatten())
-                .map(|thought_ev| thought_ev.place)
-                .unwrap_or(action_ev.place);
-            wake_trigger.place = conv_place;
-            for ancestor_id in &action_ev.caused_by {
-                if !extra_ids.contains(ancestor_id) {
-                    extra_ids.push(*ancestor_id);
-                }
-            }
-        }
-        let mut follow_up =
-            wake_reasoning_without_recall(core, &wake_trigger, &extra_ids, now, doors)?;
-        effects.append(&mut follow_up);
-    }
-
     Ok(effects)
 }
 

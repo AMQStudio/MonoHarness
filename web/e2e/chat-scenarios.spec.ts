@@ -98,6 +98,16 @@ test.describe("chat turn tapes", () => {
     await expectLiveEqualsReload(page, backend);
   });
 
+  test("a message sent during the turn stays where it was said, live == reload", async ({ page }) => {
+    const tape = loadTape("steering");
+    const backend = await openChat(page, tape);
+    await sendPrompt(page, tape.userText);
+    const joined = page.getByTestId("joined-message");
+    await expect(joined).toHaveText("Use the staging notes, not production.");
+    await expectLiveEqualsReload(page, backend);
+    await expect(joined).toHaveCount(1);
+  });
+
   test("T34: waiting on a background job keeps the status line and its time visible", async ({ page }, testInfo) => {
     const tape = loadTape("background-wait-error");
     const backend = await openChat(page, tape);

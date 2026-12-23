@@ -48,7 +48,8 @@ recorded events only, never words in the reply. A turn without tools, plan or an
 
 ### Requirement: Independent reads run in parallel and conflicting writes do not
 Within a step the runtime SHALL run calls of `read` and `network` capabilities in parallel, and run `write` and `exec`
-calls on the same declared resource one after the other. Results SHALL be shown to the model in call order.
+calls on the same declared resource one after the other. Each result SHALL be shown to the model
+with a reference to its call.
 
 #### Scenario: Three slow reads
 - **WHEN** a step calls three independent reads on a plugin that supports concurrent requests

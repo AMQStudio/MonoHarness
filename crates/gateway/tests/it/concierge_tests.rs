@@ -487,7 +487,9 @@ impl ConciergeHarness {
         }
     }
 
+    /// Sends a message once no turn works any more: one sent earlier would join that turn.
     async fn submit_percept(&self, actor: &str, place: &str, taint: Taint, text: &str) {
+        crate::settled_events(self.owner.handle()).await;
         let actor_id = ActorId::new(actor);
         let mut p = Percept::minimal(
             actor_id.clone(),
@@ -559,13 +561,8 @@ impl ConciergeHarness {
             .filter(|e| e.kind == EventKind::Receipt)
             .count();
 
-        self.provider.when_prompt_emit_act(
-            prompt,
-            cap_id,
-            CONCIERGE_PLACE_ID,
-            &[OWNER_ID],
-            payload,
-        );
+        self.provider
+            .when_turn_emit_act(prompt, cap_id, CONCIERGE_PLACE_ID, &[OWNER_ID], payload);
         self.submit_percept(OWNER_ID, OWNER_PLACE, Taint::Trusted, prompt)
             .await;
 
@@ -2018,7 +2015,8 @@ exit 0
         .iter()
         .filter(|e| e.kind == EventKind::Receipt)
         .count();
-    h.provider.when_prompt_emit_act(
+    // The turn that asked for the secret still waits, and this message continues it.
+    h.provider.when_turn_emit_act(
         "unregister demo robot",
         CAP_PLUGIN_MANAGE,
         CONCIERGE_PLACE_ID,
