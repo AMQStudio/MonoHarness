@@ -44,6 +44,31 @@ impl GatewayOwner {
         attachment_handle_ids: &[String],
         turn_id: Option<&str>,
     ) -> Result<Value, AdminError> {
+        self.chat_turn_submit_with_addressing(
+            soul_id,
+            place,
+            text,
+            attachment_handle_ids,
+            turn_id,
+            true,
+            None,
+        )
+        .await
+    }
+
+    /// Records a person message into `soul_id`'s log at `place`. When `addressed` is false
+    /// (uncalled channel member), `percept.addressees` is empty so the member only reads it.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn chat_turn_submit_with_addressing(
+        &self,
+        soul_id: &str,
+        place: &str,
+        text: &str,
+        attachment_handle_ids: &[String],
+        turn_id: Option<&str>,
+        addressed: bool,
+        custom_timestamp_ms: Option<u64>,
+    ) -> Result<Value, AdminError> {
         self.require_soul_known(Some(soul_id))?;
         if !valid_chat_place_id(place) {
             return Err(AdminError::invalid_params(format!(
@@ -102,20 +127,68 @@ impl GatewayOwner {
         }
         let actor = self.owner_actor.clone();
         let target = ActorId::new(soul_id);
-        let now = self.handle.clock().now();
+        let now = custom_timestamp_ms
+            .map(monoharness_protocol::Time::from_millis)
+            .unwrap_or_else(|| self.handle.clock().now());
+        let mut aud = vec![actor.clone(), target.clone()];
+        if let Some(ch) = self.channel_by_place(place) {
+            for m in ch.members {
+                let ma = ActorId::new(m);
+                if !aud.contains(&ma) {
+                    aud.push(ma);
+                }
+            }
+        }
         let mut percept = Percept::minimal(
             actor.clone(),
             PlaceId::new(place),
-            Audience::new([actor.clone(), target.clone()]),
+            Audience::new(aud),
             now,
             OpaquePayload::from_bytes(text.as_bytes()),
         );
         percept.taint = Taint::Trusted;
-        percept.addressees = vec![target];
+        percept.addressees = if addressed { vec![target] } else { Vec::new() };
         percept.length = Some(text.len() as u64);
         percept.attachments = handles;
         percept.correlation_id = turn_id.map(monoharness_protocol::CorrelationId::new);
         self.turn_submit_percept_to_soul(percept, soul_id).await
+    }
+
+    /// Fans out a person message once to every member of a channel. Only members in
+    /// `addressed_members` receive `addressees` and start a turn.
+    pub async fn channel_submit_message(
+        &self,
+        place: &str,
+        text: &str,
+        attachment_handle_ids: &[String],
+        addressed_members: &[String],
+    ) -> Result<Vec<(String, Value)>, AdminError> {
+        let ch = self
+            .channel_by_place(place)
+            .ok_or_else(|| AdminError::invalid_params("channel_not_found"))?;
+        if ch.pair {
+            return Err(AdminError::invalid_params("read_only"));
+        }
+        let shared_ts = self.handle.clock().now().as_millis();
+        let mut results = Vec::new();
+        for member in &ch.members {
+            let addressed = addressed_members.iter().any(|m| m == member);
+            let res = self
+                .chat_turn_submit_with_addressing(
+                    member,
+                    place,
+                    text,
+                    attachment_handle_ids,
+                    None,
+                    addressed,
+                    Some(shared_ts),
+                )
+                .await?;
+            if addressed {
+                results.push((member.clone(), res));
+            }
+        }
+        Ok(results)
     }
 }
 

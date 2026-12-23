@@ -148,6 +148,13 @@ pub(super) fn answer_recorded_percept<S: Store>(
 
     use super::logical;
     let addressed = percept.addressees.contains(&core.state().soul_actor_id);
+    // In group channels and pairs, unaddressed messages are recorded for reading only:
+    // no gate decision, no jitter, no OpenWait, no judged silence.
+    let place_s = stored.place.as_str();
+    let is_group_place = place_s.starts_with("web:ch-") || place_s.starts_with("web:pair-");
+    if is_group_place && !addressed {
+        return Ok(Vec::new());
+    }
     let named = logical::started_by(core, stored)?;
     let is_named = named.is_some();
     let running = match named {

@@ -17,6 +17,12 @@ impl GatewayOwner {
 
     /// Whether `sid` names a registered, non-tombstoned soul the dispatcher
     /// will route turns to (default soul always known).
+    #[must_use]
+    pub fn soul_peers_enabled(&self, soul_id: &str) -> bool {
+        let reg = self.souls.lock_unpoisoned("souls registry lock");
+        reg.soul_record(soul_id).is_none_or(|r| r.peers_enabled())
+    }
+
     pub fn soul_routable_known(&self, sid: &str) -> bool {
         if sid == crate::souls::DEFAULT_SOUL_ID {
             return true;
@@ -296,11 +302,266 @@ impl GatewayOwner {
             .update_soul(params, "owner", true, now_ms)
     }
 
+    pub fn set_channels_changed_hook(&self, hook: OwnerLiveHook) {
+        *self
+            .channels_changed_hook
+            .lock_unpoisoned("channels changed hook lock") = Some(hook);
+    }
+
+    pub fn notify_channels_changed(&self) {
+        if let Some(hook) = self
+            .channels_changed_hook
+            .lock_unpoisoned("channels changed hook lock")
+            .clone()
+        {
+            hook(json!({ "type": "channels_changed" }));
+        }
+    }
+
+    /// Returns all gateway-owned channels and pairs.
+    #[must_use]
+    pub fn channels_list(&self) -> Vec<crate::channels::ChannelRecord> {
+        self.handle
+            .channels()
+            .lock_unpoisoned("channels store lock")
+            .list()
+    }
+
+    #[must_use]
+    pub fn channel_get(&self, id_or_place: &str) -> Option<crate::channels::ChannelRecord> {
+        self.handle
+            .channels()
+            .lock_unpoisoned("channels store lock")
+            .get(id_or_place)
+    }
+
+    #[must_use]
+    pub fn channel_by_place(&self, place: &str) -> Option<crate::channels::ChannelRecord> {
+        self.handle
+            .channels()
+            .lock_unpoisoned("channels store lock")
+            .get_by_place(place)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn channel_create(
+        &self,
+        title: &str,
+        members: &[String],
+        main: Option<&str>,
+        folder: Option<String>,
+        level: crate::channels::ChannelLevel,
+        director: Option<String>,
+    ) -> Result<crate::channels::ChannelRecord, crate::channels::ChannelError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        let rec = self
+            .handle
+            .channels()
+            .lock_unpoisoned("channels store lock")
+            .create(title, members, main, folder, level, director, now_ms)?;
+        self.notify_channels_changed();
+        Ok(rec)
+    }
+
+    pub fn channel_update(
+        &self,
+        id_or_place: &str,
+        patch: crate::channels::ChannelPatch,
+    ) -> Result<crate::channels::ChannelRecord, crate::channels::ChannelError> {
+        let rec = self
+            .handle
+            .channels()
+            .lock_unpoisoned("channels store lock")
+            .update(id_or_place, patch)?;
+        self.notify_channels_changed();
+        Ok(rec)
+    }
+
+    pub fn channel_delete(
+        &self,
+        id_or_place: &str,
+    ) -> Result<crate::channels::ChannelRecord, crate::channels::ChannelError> {
+        let rec = self
+            .handle
+            .channels()
+            .lock_unpoisoned("channels store lock")
+            .delete(id_or_place)?;
+        self.notify_channels_changed();
+        Ok(rec)
+    }
+
+    pub fn channel_ensure_pair(
+        &self,
+        a: &str,
+        b: &str,
+        title: String,
+    ) -> Result<crate::channels::ChannelRecord, crate::channels::ChannelError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        let existed = self
+            .handle
+            .channels()
+            .lock_unpoisoned("channels store lock")
+            .get(&crate::channels::pair_id(a, b))
+            .is_some();
+        let rec = self
+            .handle
+            .channels()
+            .lock_unpoisoned("channels store lock")
+            .ensure_pair(a, b, title, now_ms)?;
+        if !existed {
+            self.notify_channels_changed();
+        }
+        Ok(rec)
+    }
+
+    /// Runs the stateless harness director (`ModelPurpose::Classify`) to pick recipients and
+    /// optionally a running task id when steps 1–5 of deterministic routing do not settle it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_channel_director(
+        &self,
+        place: &str,
+        members: &[crate::channel_routing::RoutingMember],
+        main: &str,
+        director_setting: Option<&str>,
+        recent_messages: &[(String, String)],
+        user_text: &str,
+        running_tasks: &[(String, String)],
+    ) -> (crate::channel_routing::RouteInfo, Option<String>) {
+        let setting = director_setting
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("auto");
+        if setting.eq_ignore_ascii_case("off") {
+            return (
+                crate::channel_routing::RouteInfo {
+                    to: vec![main.to_owned()],
+                    in_turn: false,
+                    sure: false,
+                    why: crate::channel_routing::RouteWhy::Off,
+                    note: None,
+                },
+                None,
+            );
+        }
+        let (provider, default_model) = self.handle.metered_classify_route();
+        let model = if setting.eq_ignore_ascii_case("auto") {
+            default_model
+        } else {
+            setting.to_owned()
+        };
+        let mut req = crate::channel_routing::build_director_request(
+            &model,
+            members,
+            recent_messages,
+            user_text,
+            running_tasks,
+        );
+        req.reasoning_effort = self
+            .handle
+            .live_model()
+            .lowest_side_call_effort_for_soul(crate::souls::DEFAULT_SOUL_ID, ModelPurpose::Classify);
+        match provider.invoke(&req) {
+            Ok(success) => crate::channel_routing::parse_director_output(&success.raw_text, members, main),
+            Err(err) => {
+                self.runlog.warn(
+                    "director",
+                    &format!("channel director failed at {place}: {err}"),
+                );
+                (
+                    crate::channel_routing::RouteInfo {
+                        to: vec![main.to_owned()],
+                        in_turn: false,
+                        sure: false,
+                        why: crate::channel_routing::RouteWhy::Unsure,
+                        note: Some("director unavailable".to_owned()),
+                    },
+                    None,
+                )
+            }
+        }
+    }
+
+    pub fn notify_message_changed(&self, place: &str, message_id: &str) {
+        if let Some(hook) = self
+            .channels_changed_hook
+            .lock_unpoisoned("channels changed hook lock")
+            .clone()
+        {
+            let msg_val = message_id
+                .parse::<u64>()
+                .map_or_else(|_| json!(message_id), |n| json!(n));
+            hook(json!({
+                "type": "message_changed",
+                "place": place,
+                "message_id": msg_val,
+            }));
+        }
+    }
+
+    pub async fn retract_soul_events(
+        &self,
+        soul_id: &str,
+        place: &str,
+        event_ids: Vec<monoharness_protocol::EventId>,
+    ) -> Result<Option<monoharness_protocol::EventId>, AdminError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        self.handle
+            .retract_events(soul_id, place, self.owner_actor.clone(), event_ids, now_ms)
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
+    pub async fn messages_search(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::runtime::MessageSearchHit>, AdminError> {
+        self.handle
+            .search_messages(query, self.owner_actor.clone(), limit)
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
+    pub async fn channel_append_link(
+        &self,
+        soul_id: &str,
+        place: &str,
+        linked_place: &str,
+        linked_title: &str,
+        text: &str,
+    ) -> Result<u64, AdminError> {
+        let now_ms = self.handle.clock().now().as_millis();
+        self.handle
+            .append_channel_link(
+                soul_id,
+                place,
+                self.owner_actor.clone(),
+                linked_place,
+                linked_title,
+                text,
+                now_ms,
+            )
+            .await
+            .map_err(|e| AdminError::server(e.to_string()))
+    }
+
     pub fn souls_delete(&self, params: &Value) -> Result<Value, AdminError> {
         let now_ms = self.handle.clock().now().as_millis();
-        self.souls
+        let out = self
+            .souls
             .lock_unpoisoned("souls registry lock")
-            .delete_soul(params, "owner", true, now_ms)
+            .delete_soul(params, "owner", true, now_ms)?;
+        if let Some(sid) = params.get("soul_id").and_then(Value::as_str)
+            && let Ok(changed) = self
+                .handle
+                .channels()
+                .lock_unpoisoned("channels store lock")
+                .remove_member(sid)
+            && changed
+        {
+            self.notify_channels_changed();
+        }
+        Ok(out)
     }
 
     pub fn souls_grant(&self, params: &Value) -> Result<Value, AdminError> {

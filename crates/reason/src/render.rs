@@ -267,9 +267,9 @@ pub fn render_self_guide(guide: &CoreSelfSnapshot, valve: Option<&ValveSelfSnaps
         out.push('\n');
     }
 
-    out.push_str("- app_mono: \"App Mono\" (places web:*) is your active chat workspace right here; channel adapters bridge external chats\n");
+    out.push_str(&format!("- app_mono: \"{WEB_APP_NAME}\" (places web:*) is your active chat workspace right here; channel adapters bridge external chats\n"));
     out.push_str("- proactive_concierge: act proactively with available tools and system.* capabilities (settings, plugins, assistants, schedules, diagnostics) rather than passive refusals\n");
-    out.push_str("- subscription_readonly: explain plan/usage/quota read-only via system.subscription_info and direct users to Account/Usage in App Mono; never mutate billing or subscriptions\n");
+    out.push_str(&format!("- subscription_readonly: explain plan/usage/quota read-only via system.subscription_info and direct users to Account/Usage in {WEB_APP_NAME}; never mutate billing or subscriptions\n"));
 
     out.push_str("[/SELF_GUIDE]");
     out
@@ -378,6 +378,8 @@ pub struct RenderExtras {
     pub timezone: Option<String>,
     /// Per-wake RBAC-scoped runtime telemetry rendered in dynamic `[RUNTIME]`.
     pub runtime: Option<RuntimeRenderSnapshot>,
+    /// Optional volatile channel/pair description rendered only in dynamic `[RUNTIME]`.
+    pub channel_context: Option<String>,
     /// True when the routed provider executes in native function tool-calling mode
     /// (`tools[]` offered). Suppresses legacy `ThoughtBatch` / `act="act"` / `[ACT:...]`
     /// serialization rules in Slot 0 so the model never suffers split-brain JSON leaks.
@@ -1029,6 +1031,9 @@ fn render_dynamic_caps(caps: &[CapabilityDescriptor]) -> String {
     out.push_str("[/DYNAMIC_CAPABILITIES]");
     out
 }
+
+/// Canonical display name of the web application shown to models and receipts.
+pub const WEB_APP_NAME: &str = "MonoHarness";
 
 fn render_capability_discipline(
     static_core_caps: &[CapabilityDescriptor],
@@ -1798,8 +1803,9 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
     {
         if place == "web" || place.starts_with("web:") {
             lines.push(
-                "surface_style: channel=web depth=thorough surface=\"App Mono\"; you are chatting right here inside App Mono (never call it 'WebUI' or an external website); provide clear, structured, complete answers with markdown headings, bullet points, comparison tables, and examples (still obey explicit brief/single-option prompts); render architecture/workflow diagrams inline-first using fenced mermaid blocks or self-contained responsive html blocks; assist proactively with everyday tasks and Mono self-management (settings, plugins, assistants, schedules, diagnostics) using active tools."
-                    .to_owned(),
+                format!(
+                    "surface_style: channel=web depth=thorough surface=\"{WEB_APP_NAME}\"; you are chatting right here inside {WEB_APP_NAME} (never call it 'WebUI' or an external website); provide clear, structured, complete answers with markdown headings, bullet points, comparison tables, and examples (still obey explicit brief/single-option prompts); render architecture/workflow diagrams inline-first using fenced mermaid blocks or self-contained responsive html blocks; assist proactively with everyday tasks and Mono self-management (settings, plugins, assistants, schedules, diagnostics) using active tools."
+                ),
             );
         } else if place != "web" && !place.starts_with("web:") && place.contains(':') {
             lines.push(
@@ -1807,6 +1813,15 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
                     .to_owned(),
             );
         }
+    }
+
+    if let Some(ch_ctx) = extras
+        .channel_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(sanitize_single_line(ch_ctx));
     }
 
     // 2. Volatile Valve runtime flags (moved from static [SELF_GUIDE]; gated on self_guide_snapshot

@@ -718,6 +718,84 @@ impl<S: Store> Core<S> {
         Ok(Some(id))
     }
 
+    /// Appends a quiet `channel.link` verdict pointing `place` to another conversation.
+    pub fn record_channel_link(
+        &mut self,
+        place: PlaceId,
+        audience: Audience,
+        payload_json: &str,
+        now: Time,
+    ) -> Result<EventId, CoreError> {
+        let soul_actor = self.state().soul_actor_id.clone();
+        let rec = EventRecord::new_root(
+            EventKind::Verdict,
+            now,
+            soul_actor.clone(),
+            place,
+            audience,
+            OriginActor::new(soul_actor),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(payload_json.as_bytes()),
+            Vec::new(),
+            Some(EventDetail::Verdict {
+                target_event_id: EventId::new(0),
+                label: "channel.link".to_owned(),
+            }),
+        );
+        let id = self.store.append(rec)?;
+        if let Some(stored) = self.store.get(id)? {
+            self.state.apply_event(&stored);
+        }
+        Ok(id)
+    }
+
+    /// Marks `event_ids` as retracted (hidden from future prompts and replayable) without
+    /// deleting raw audit records. Used when the owner redirects a message to another assistant.
+    pub fn record_retracted_events(
+        &mut self,
+        place: PlaceId,
+        audience: Audience,
+        event_ids: Vec<EventId>,
+        now: Time,
+    ) -> Result<Option<EventId>, CoreError> {
+        if event_ids.is_empty() {
+            return Ok(None);
+        }
+        let target_event_id = event_ids[0];
+        let soul_actor = self.state().soul_actor_id.clone();
+        let payload = crate::mini_json::obj(vec![(
+            "event_ids".into(),
+            crate::mini_json::Value::Arr(
+                event_ids
+                    .iter()
+                    .map(|id| crate::mini_json::u(id.as_u64()))
+                    .collect(),
+            ),
+        )]);
+        let rec = EventRecord::new_root(
+            EventKind::Verdict,
+            now,
+            soul_actor.clone(),
+            place,
+            audience,
+            OriginActor::new(soul_actor),
+            Taint::Trusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(payload.to_string().as_bytes()),
+            Vec::new(),
+            Some(EventDetail::Verdict {
+                target_event_id,
+                label: "message.retracted".to_owned(),
+            }),
+        );
+        let id = self.store.append(rec)?;
+        if let Some(stored) = self.store.get(id)? {
+            self.state.apply_event(&stored);
+        }
+        Ok(Some(id))
+    }
+
     /// Persists a proactive message held for quiet hours or the daily cap inside Core's
     /// commitment book so restart recovery and the normal timer deliver it once at
     /// `scheduled_at_ms`, and `HardForget` of any source event removes it.

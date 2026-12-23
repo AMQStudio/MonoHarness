@@ -44,15 +44,16 @@ mod plugin_catalog;
 mod plugin_config;
 mod plugin_manage;
 mod rbac_manage;
+mod peer_contact;
 mod schedule_manage;
 mod soul_manage;
 mod subscription_info;
 pub(crate) use self::schedule_manage::fill_place;
 pub use self::schedule_manage::{change_schedule, fired_schedule, list_schedules};
 use self::{
-    config_inspect::*, config_set::*, interaction_request::*, people_manage::*, plugin_catalog::*,
-    plugin_config::*, plugin_manage::*, rbac_manage::*, schedule_manage::*, soul_manage::*,
-    subscription_info::*,
+    config_inspect::*, config_set::*, interaction_request::*, peer_contact::*, people_manage::*,
+    plugin_catalog::*, plugin_config::*, plugin_manage::*, rbac_manage::*, schedule_manage::*,
+    soul_manage::*, subscription_info::*,
 };
 
 /// Canonical Waist-2 `BodyId` for the built-in Gateway config concierge.
@@ -96,6 +97,12 @@ pub const CAP_SUBSCRIPTION_INFO: &str = "system.subscription_info";
 
 /// Read-only on-demand loader for enabled `SKILL.md` / learned SOP instructions.
 pub const CAP_SKILL_READ: &str = "skill.read";
+
+/// Ask another assistant one scoped question (checks reusable answers first, else delegates).
+pub const CAP_ASSISTANT_ASK: &str = "assistant.ask";
+
+/// Hand over a scoped task with explicit material to another assistant over the delegation queue.
+pub const CAP_ASSISTANT_HAND_OVER: &str = "assistant.hand_over";
 
 /// Built-in in-process Waist-2 capability body for Gateway configuration and diagnostics.
 pub struct ConciergeBody;
@@ -215,7 +222,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_SUBSCRIPTION_INFO,
-            "Strictly read-only plan, usage, and quota info. Explains current token usage, daily budget, and active model setup, and directs the user to Account / Usage in App Mono for any subscription or billing changes. JSON payload: {}.",
+            "Strictly read-only plan, usage, and quota info. Explains current token usage, daily budget, and active model setup, and directs the user to Account / Usage in MonoHarness for any subscription or billing changes. JSON payload: {}.",
             false,
             50,
         ),
@@ -224,6 +231,18 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             "Read the full SKILL.md procedure/SOP body for an enabled skill by slug. Call BEFORE executing whenever a task matches a skill in [SKILLS]. JSON payload: {\"slug\": string, \"soul_id\"?: string}.",
             false,
             60,
+        ),
+        make_descriptor(
+            CAP_ASSISTANT_ASK,
+            "Ask another assistant a scoped question in a pair or channel. Reuses still-valid prior answers before waking the other assistant. JSON payload: {\"to\": \"<soul_id>\", \"need\": \"...\", \"known\": \"...\", \"decision\": \"...\", \"place\"?: \"...\", \"from\"?: \"<soul_id>\"}.",
+            false,
+            120,
+        ),
+        make_descriptor(
+            CAP_ASSISTANT_HAND_OVER,
+            "Hand over a scoped task and explicit material to another assistant over the delegation queue. JSON payload: {\"to\": \"<soul_id>\", \"task\": \"...\", \"material\": \"...\", \"place\"?: \"...\", \"from\"?: \"<soul_id>\"}.",
+            false,
+            120,
         ),
     ];
     // Administration is rare: listed by name, so it does not cost every message.
@@ -437,6 +456,26 @@ pub async fn execute_concierge_action(
         CAP_SCHEDULE_MANAGE => handle_schedule_manage(owner, payload).await,
         CAP_SUBSCRIPTION_INFO => handle_subscription_info(owner).await,
         CAP_SKILL_READ => handle_skill_read(owner, payload).await,
+        CAP_ASSISTANT_ASK => {
+            let v: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
+            let sender = v
+                .get("from")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+            let place = v.get("place").and_then(Value::as_str).unwrap_or("");
+            handle_assistant_ask(owner, &v, sender, place).await
+        }
+        CAP_ASSISTANT_HAND_OVER => {
+            let v: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
+            let sender = v
+                .get("from")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(crate::souls::DEFAULT_SOUL_ID);
+            let place = v.get("place").and_then(Value::as_str).unwrap_or("");
+            handle_assistant_hand_over(owner, &v, sender, place).await
+        }
         other => refuse(
             "UNKNOWN_CAPABILITY",
             json!({

@@ -1001,6 +1001,23 @@ impl CoreState {
             return;
         }
 
+        if matches!(
+            &record.detail,
+            Some(EventDetail::Verdict { label, .. }) if label == "message.retracted"
+        ) {
+            if let Some(data) =
+                crate::mini_json::parse(&String::from_utf8_lossy(record.payload.as_bytes()))
+                && let Some(arr) = data.get("event_ids").and_then(crate::mini_json::Value::as_array)
+            {
+                for item in arr {
+                    if let Some(id) = item.as_u64() {
+                        self.erased_event_ids.insert(EventId::new(id));
+                    }
+                }
+            }
+            return;
+        }
+
         match record.kind {
             EventKind::Percept
             | EventKind::Receipt

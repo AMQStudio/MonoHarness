@@ -20,6 +20,27 @@
   Connecting the same account to two assistants on a link plugin is refused.
 - Breaking: messages from non-owners refused by the inbound door through a link are now silently
   ignored with no refusal notice reply sent (the setting stays, default refused).
+### Conversations: contacts, channels, pairs, routing, and proposals (breaking)
+
+- Added gateway-owned `channels.json` store (`ChannelStore`) for multi-assistant channels
+  (`web:ch-<id>`) and read-only assistant pairs (`web:pair-<a>+<b>`).
+- Added `GET /api/conversations` (`{contacts, channels, pairs, other}`), `POST/PATCH/DELETE /api/channels`,
+  `POST /api/channels/from-message`, `GET /api/search?q=&limit=` over hot + archived FTS5 shards,
+  `POST /api/messages/{id}/route`, `POST /api/proposals/{id}`, `DELETE /api/messages/{id}/kept`, and
+  `GET /api/places/{place}/quiet`.
+- Added deterministic + stateless `ModelPurpose::Classify` channel routing, structured
+  `MessageEnvelope`, autonomous peer exchange limits with main summary (no `chain_stopped` or
+  `/continue`), level-aware speak gating (no raising of hands or `/hand`), and event retraction
+  (`message.retracted` verdict).
+- Added built-in `assistant.ask` and `assistant.hand_over` capabilities over the delegation queue
+  with `peers` toggle (`peers_off`) and durable/`valid_until` pair reuse.
+- Added `action_registry` covering every `config_schema` key and domain action, non-`Light`
+  proposal enforcement, secret-store routing for proposal secrets, and `title`/`place` fields on
+  `GET /api/delegations` rows.
+- Breaking: deleting a contact (`web:<soul>`) returns `409 main_conversation`; posting to or
+  deleting a pair returns `409 read_only`; auto-title generation is skipped on contacts, channels,
+  and pairs; default assistant name changed from `"MonoHarness"` to `"Mono"`; web app display name
+  in prompts and receipts changed from `"App Mono"` to `"MonoHarness"` (`WEB_APP_NAME`).
 
 ### Tool calls in the conversation
 

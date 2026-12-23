@@ -452,6 +452,19 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
             for (k, val) in map {
                 let ok = match (k.as_str(), val) {
                     ("display_name", Value::String(s)) => wellformed(s, 64, " -_'"),
+                    ("bio", Value::Null) => true,
+                    ("bio", Value::String(s)) => s.len() <= 512 && !s.chars().any(char::is_control),
+                    ("avatar_url", Value::Null) => true,
+                    ("avatar_url", Value::String(s)) => {
+                        s.len() <= 512 && !s.chars().any(char::is_control)
+                    }
+                    ("peers", Value::Bool(_)) => true,
+                    ("daily_limit", Value::Null) => true,
+                    ("daily_limit", Value::Number(n)) => n.as_f64().is_some_and(|f| f >= 0.0),
+                    ("look", Value::Object(m)) => m.iter().all(|(lk, lv)| {
+                        matches!(lk.as_str(), "icon" | "color")
+                            && lv.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 64)
+                    }),
                     ("language", Value::String(s)) => s == "en" || s == "id",
                     ("timezone", Value::String(s)) => tz_ok(s),
                     ("model", Value::String(s)) => alias_ok(s),
@@ -634,6 +647,30 @@ impl SoulRecord {
             .and_then(Value::as_str)
             .map(ToOwned::to_owned)
     }
+
+    #[must_use]
+    pub fn peers_enabled(&self) -> bool {
+        self.config_redacted
+            .get("peers")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    }
+
+    #[must_use]
+    pub fn look(&self) -> Value {
+        self.config_redacted
+            .get("look")
+            .filter(|v| v.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({ "icon": "bot", "color": "#4f46e5" }))
+    }
+
+    #[must_use]
+    pub fn daily_limit_usd(&self) -> Option<f64> {
+        self.config_redacted
+            .get("daily_limit")
+            .and_then(Value::as_f64)
+    }
     /// Per-soul `limits` caps parsed from config; absent fields inherit global config.
     #[must_use]
     pub fn soul_limits(&self) -> SoulLimits {
@@ -745,17 +782,33 @@ impl DelegationTask {
     /// List projection: includes `result` (deterministic completion) but omits message text.
     pub fn view_list(&self) -> Value {
         let mut v = self.view(false);
-        if let Some(report) = &self.report
-            && let Some(obj) = v.as_object_mut()
-        {
+        if let Some(obj) = v.as_object_mut() {
+            let raw_task = self
+                .message_text
+                .as_deref()
+                .unwrap_or("")
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("");
+            let title: String = raw_task.chars().take(80).collect();
+            obj.insert("title".to_owned(), json!(title));
             obj.insert(
-                "report".to_owned(),
-                serde_json::to_value(report).unwrap_or(Value::Null),
+                "place".to_owned(),
+                json!(
+                    crate::channels::pair_place(&self.sender_soul_id, &self.receiver_soul_id)
+                ),
             );
-            obj.insert(
-                "result".to_owned(),
-                json!({ "summary": report.result, "status": report.status, "report": report }),
-            );
+            if let Some(report) = &self.report {
+                obj.insert(
+                    "report".to_owned(),
+                    serde_json::to_value(report).unwrap_or(Value::Null),
+                );
+                obj.insert(
+                    "result".to_owned(),
+                    json!({ "summary": report.result, "status": report.status, "report": report }),
+                );
+            }
         }
         v
     }
@@ -880,7 +933,7 @@ fn param_str(p: &Value, key: &str) -> Option<String> {
 
 impl SoulRegistry {
     pub fn load_readonly(data_dir: &std::path::Path) -> Self {
-        Self::load_inner(data_dir, "MonoHarness", "soul", 0, false)
+        Self::load_inner(data_dir, "Mono", "soul", 0, false)
     }
 
     pub fn load(
@@ -940,7 +993,7 @@ impl SoulRegistry {
             let soul = SoulRecord {
                 soul_id: DEFAULT_SOUL_ID.to_owned(),
                 display_name: if default_display.is_empty() {
-                    "MonoHarness".to_owned()
+                    "Mono".to_owned()
                 } else {
                     default_display.to_owned()
                 },

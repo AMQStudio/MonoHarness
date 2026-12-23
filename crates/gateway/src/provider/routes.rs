@@ -402,7 +402,11 @@ impl LiveRoutes {
 
     fn resolved_route(&self, purpose: ModelPurpose) -> Route {
         let mut r = self.route(purpose).clone();
-        if purpose == ModelPurpose::Consolidate && !self.purposes.contains_key(&purpose) {
+        if matches!(
+            purpose,
+            ModelPurpose::Consolidate | ModelPurpose::Classify
+        ) && !self.purposes.contains_key(&purpose)
+        {
             r.model = select_cheapest_model(&r.model, &self.prices);
         }
         r

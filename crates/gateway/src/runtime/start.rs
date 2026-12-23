@@ -133,6 +133,12 @@ impl GatewayRuntime {
             model_exec
                 .attach_user_memory(Arc::clone(um), config.data_dir.clone().unwrap_or_default());
         }
+        let channels: Arc<Mutex<crate::channels::ChannelStore>> =
+            Arc::new(Mutex::new(match &config.data_dir {
+                Some(dir) => crate::channels::ChannelStore::open(dir),
+                None => crate::channels::ChannelStore::in_memory(),
+            }));
+        model_exec.attach_channels(Arc::clone(&channels));
 
         let (control_tx, control_rx) = mpsc::channel(DEFAULT_BOUNDED_QUEUE_CAP);
         router.set_control_tx(control_tx.clone());
@@ -194,6 +200,8 @@ impl GatewayRuntime {
             soul_supervisors: Arc::clone(&soul_supervisors),
             event_seqs: Arc::clone(&event_seqs),
             souls_changed: souls_changed.clone(),
+            channels: Arc::clone(&channels),
+            pending_peer_forwards: Vec::new(),
         };
 
         let owner_join = tokio::spawn(async move {
@@ -242,6 +250,7 @@ impl GatewayRuntime {
             soul_budgets,
             event_seqs,
             souls_changed,
+            channels,
         };
 
         Ok(Self {

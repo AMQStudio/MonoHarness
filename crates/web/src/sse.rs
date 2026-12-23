@@ -924,6 +924,15 @@ pub(crate) fn show_ended_turn(
 }
 
 pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) -> Vec<Value> {
+    messages_from_events_for_soul(events, place, owner_actor, "")
+}
+
+pub fn messages_from_events_for_soul(
+    events: &[Value],
+    place: &str,
+    owner_actor: &str,
+    viewing_soul_id: &str,
+) -> Vec<Value> {
     // id -> (place, kind), for resolving a speak/send_media action recorded at a
     // model-addressed place (often the prompt-example `cli:terminal`)
     // back to the conversation that triggered it via `caused_by`.
@@ -994,6 +1003,44 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
             (group_trigger, last_speak_segment, group_preamble_thought) = (None, None, None);
             continue;
         }
+        if kind == "verdict"
+            && event_place(ev) == place
+            && detail_field(ev, "label").and_then(Value::as_str) == Some("channel.link")
+        {
+            let eid = event_id_value(ev);
+            let data = ev
+                .get("payload")
+                .map(value_text)
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .unwrap_or(Value::Null);
+            let linked_place = data
+                .get("linked_place")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let linked_title = data
+                .get("linked_title")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let text = data.get("text").and_then(Value::as_str).unwrap_or("");
+            let actor = if !viewing_soul_id.is_empty() {
+                viewing_soul_id.to_owned()
+            } else {
+                event_actor(ev)
+            };
+            out.push(json!({
+                "id": format!("ch-link-{eid}"),
+                "role": "system",
+                "soul_id": actor,
+                "kind": "channel_link",
+                "text": text,
+                "content": text,
+                "linked_place": linked_place,
+                "linked_title": linked_title,
+                "place": place,
+                "timestamp_ms": event_timestamp_ms(ev),
+            }));
+            continue;
+        }
         let turn_id = event_turns
             .get(&event_id_value(ev))
             .map(String::as_str)
@@ -1003,18 +1050,33 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
                     .filter(|id| id.starts_with("turn-"))
             });
         let is_joined = joined.contains(&event_id_value(ev));
-        let (text, role, attachments, trigger) = if kind == "percept" {
+        let (text, role, attachments, trigger, msg_soul_id) = if kind == "percept" {
             if event_place(ev) != place {
                 continue;
             }
-            if turn_id.is_some_and(|id| !seen_turns.insert(id)) && !is_joined {
+            let actor = event_actor(ev);
+            let is_peer = !actor.is_empty()
+                && actor != owner_actor
+                && (actor == viewing_soul_id
+                    || monoharness_gateway::is_group_place(place));
+            if !is_peer && turn_id.is_some_and(|id| !seen_turns.insert(id)) && !is_joined {
                 continue;
             }
             let (clean_text, atts) = user_message(ev, place);
             if clean_text.trim().is_empty() && atts.is_empty() {
                 continue;
             }
-            (clean_text, "user".to_owned(), atts, None)
+            if is_peer {
+                (clean_text, "assistant".to_owned(), atts, None, actor)
+            } else {
+                (
+                    clean_text,
+                    "user".to_owned(),
+                    atts,
+                    None,
+                    "person".to_owned(),
+                )
+            }
         } else if kind == "action"
             && detail_field(ev, "capability_id").and_then(Value::as_str) == Some("chat.send_media")
         {
@@ -1052,9 +1114,15 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
                 .find(|s| !s.is_empty())
                 .unwrap_or("")
                 .to_owned();
+            let media_soul = if !viewing_soul_id.is_empty() {
+                viewing_soul_id.to_owned()
+            } else {
+                event_actor(ev)
+            };
             let mut msg = json!({
                 "id": ev.get("seq").cloned().unwrap_or(Value::Null),
                 "role": "assistant",
+                "soul_id": media_soul,
                 "text": caption,
                 "content": caption,
                 "kind": kind,
@@ -1093,7 +1161,14 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
                 "assistant"
             };
             let trigger = trigger_percept_id(ev, &by_id);
-            (text, role.to_owned(), Vec::new(), trigger)
+            let msg_soul = if role == "user" {
+                "person".to_owned()
+            } else if !viewing_soul_id.is_empty() {
+                viewing_soul_id.to_owned()
+            } else {
+                event_actor(ev)
+            };
+            (text, role.to_owned(), Vec::new(), trigger, msg_soul)
         } else {
             // Thoughts (internal batch), failures, receipts, verdicts and
             // other records are not chat messages; a dispatched speak
@@ -1159,6 +1234,7 @@ pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) ->
         let mut msg = json!({
             "id": ev.get("seq").cloned().unwrap_or(Value::Null),
             "role": role,
+            "soul_id": msg_soul_id,
             "text": text,
             "content": text,
             "kind": kind,

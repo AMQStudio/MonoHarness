@@ -32,8 +32,9 @@ use crate::AppState;
 use crate::artifacts::derive_session_title;
 use crate::auth::{AuthError, CSRF_HEADER, ct_eq, is_loopback_host, is_own_origin, session_cookie};
 use crate::sse::{
-    decode_payload_value, detail_field, event_audience, event_caused_by, event_id_value,
-    event_kind, event_place, messages_from_events, sse_event, value_text,
+    decode_payload_value, detail_field, event_actor, event_audience, event_caused_by,
+    event_id_value, event_kind, event_place, messages_from_events, messages_from_events_for_soul,
+    sse_event, user_message, value_text,
 };
 use crate::turn_fold::{
     ActionText, Activity, ActivityKind, ApprovalRequest, ContextText, CostSource, InlineInfo,
@@ -199,6 +200,9 @@ fn resolve_soul_for_place(owner: &GatewayOwner, place: &str) -> Option<String> {
     if place == CONCIERGE_PLACE {
         return Some(default_soul_id(owner));
     }
+    if monoharness_gateway::is_group_place(place) {
+        return owner.channel_by_place(place).map(|ch| ch.main);
+    }
     let candidate = soul_from_place(place);
     if owner.soul_routable_known(&candidate) {
         return Some(candidate);
@@ -240,6 +244,14 @@ async fn resolve_soul_for_task_place(owner: &GatewayOwner, place: &str) -> Optio
 pub fn api_router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/status", get(status_handler))
+        .route("/conversations", get(conversations_handler))
+        .route("/search", get(search_handler))
+        .route("/channels", post(channels_create_handler))
+        .route("/channels/from-message", post(channels_from_message_handler))
+        .route(
+            "/channels/{id}",
+            patch(channels_patch_handler).delete(channels_delete_handler),
+        )
         .route("/setup/status", get(setup_status_handler))
         .route("/setup/detect", get(setup_detect_handler))
         .route("/setup/connect", post(setup_connect_handler))
@@ -261,6 +273,10 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         )
         .route("/sessions/{place}/fork", post(session_fork_handler))
         .route("/sessions/{place}/messages", get(messages_handler))
+        .route("/messages/{id}/route", post(message_route_handler))
+        .route("/messages/{id}/kept", delete(message_kept_delete_handler))
+        .route("/proposals/{id}", post(proposal_action_handler))
+        .route("/places/{place}/quiet", get(place_quiet_handler))
         .route("/sessions/{place}/chat", post(chat_handler))
         .route("/sessions/{place}/cancel", post(cancel_handler))
         .route("/sessions/{place}/regenerate", post(regenerate_handler))

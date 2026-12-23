@@ -43,6 +43,10 @@ mod start;
 mod wake;
 
 use self::approvals::{handle_resolve_approval, persist_door_approval_events};
+pub use self::handle::MessageSearchHit;
+use self::memory_admin::{
+    append_channel_link_inner, extract_plain_message_text, search_messages_inner,
+};
 use self::dispatch::{
     checkpoint_all_bundle_wals, derive_wake_hint, dispatch_step_effects, drain_pending_usage,
     last_error_of_failed_turn, maybe_send_user_visible_fallbacks, persist_usage_to_bundles,
@@ -151,6 +155,9 @@ struct OwnerTaskContext {
     soul_supervisors: SoulSupervisors,
     event_seqs: Arc<Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<u64>>>>,
     souls_changed: tokio::sync::watch::Sender<u64>,
+    channels: Arc<Mutex<crate::channels::ChannelStore>>,
+    /// Finished channel/pair speeches waiting to be delivered as peer percepts to other members.
+    pending_peer_forwards: Vec<(String, String, monoharness_protocol::Percept)>,
 }
 
 fn publish_soul_seq(
@@ -562,6 +569,14 @@ async fn run_core_owner_task<S, F>(
             );
             let lf = last_fired_by_soul.entry(target_id.clone()).or_insert(None);
             process_envelope(&mut souls, &target_id, &mut wake_by_soul, env, &mut ctx, lf);
+            drain_pending_peer_forwards(
+                &mut souls,
+                &mut wake_by_soul,
+                &mut ctx,
+                &mut last_fired_by_soul,
+                &core_config_template,
+            )
+            .await;
         }
 
         // 2. Drain pending model usage events, non-blocking control commands, and expired burst
@@ -586,6 +601,14 @@ async fn run_core_owner_task<S, F>(
                 coord.flush_expired_debounces(soul, &mut ctx, flush_now);
             }
         }
+        drain_pending_peer_forwards(
+            &mut souls,
+            &mut wake_by_soul,
+            &mut ctx,
+            &mut last_fired_by_soul,
+            &core_config_template,
+        )
+        .await;
 
         // 3. Compute nearest due time from Core, deferring overdue idle sleep consolidation
         //    until the freshly started daemon has been idle for `sleep_idle_ms`.
@@ -780,6 +803,7 @@ fn process_one(
             core.state().soul_actor_id.as_str(),
             &new_events,
         );
+        queue_channel_peer_forwards(core.state().soul_actor_id.as_str(), &new_events, ctx);
     }
     if !pending_digests.is_empty() {
         let mut recorded_any = false;
@@ -1127,6 +1151,70 @@ async fn handle_control_command(
             let _ = reply.send(res);
             false
         }
+        ControlCommand::SearchMessages {
+            query,
+            owner_actor,
+            limit,
+            reply,
+        } => {
+            let res = search_messages_inner(souls, ctx, &query, &owner_actor, limit);
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::RetractEvents {
+            soul_id,
+            place,
+            owner_actor,
+            event_ids,
+            timestamp_ms,
+            reply,
+        } => {
+            let res = match souls.get_mut(&soul_id) {
+                Some(soul) => {
+                    let soul_actor = soul.core.state().soul_actor_id.clone();
+                    soul.core
+                        .record_retracted_events(
+                            PlaceId::new(place),
+                            Audience::new([owner_actor, soul_actor]),
+                            event_ids,
+                            Time::from_millis(timestamp_ms),
+                        )
+                        .map_err(|e| GatewayError::Core(e.to_string()))
+                }
+                None => Err(GatewayError::Core(format!("unknown soul '{soul_id}'"))),
+            };
+            let _ = reply.send(res);
+            false
+        }
+        ControlCommand::AppendChannelLink {
+            soul_id,
+            place,
+            owner_actor,
+            linked_place,
+            linked_title,
+            text,
+            timestamp_ms,
+            reply,
+        } => {
+            let res = append_channel_link_inner(
+                souls,
+                &soul_id,
+                &place,
+                &owner_actor,
+                &linked_place,
+                &linked_title,
+                &text,
+                timestamp_ms,
+            );
+            if res.is_ok()
+                && let Some(soul) = souls.get(&soul_id)
+            {
+                let seq = soul.core.state().last_seq.as_u64();
+                publish_soul_seq(&ctx.event_seqs, &ctx.souls_changed, &soul_id, seq);
+            }
+            let _ = reply.send(res);
+            false
+        }
         ControlCommand::SeedSessionMessages {
             soul_id,
             place,
@@ -1134,6 +1222,10 @@ async fn handle_control_command(
             items,
             reply,
         } => {
+            if !souls.contains_key(&soul_id) {
+                let args = SoulBundleArgs::from_ctx(ctx, template);
+                let _ = ensure_soul_bundle(souls, &args, &soul_id).await;
+            }
             let res = seed_session_messages_inner(souls, &soul_id, &place, &owner_actor, &items);
             if let Ok(written) = &res
                 && *written > 0
@@ -1248,6 +1340,203 @@ async fn handle_control_command(
             let res = hard_forget_all_stores(souls, ctx, &actors, &reason);
             let _ = reply.send(res);
             false
+        }
+    }
+}
+
+/// Queues finished `chat.speak` actions in group channels/pairs for delivery to other members
+/// as edge-attested `automated_peer` percepts (never thinking, tool calls, results or memory).
+fn queue_channel_peer_forwards(
+    sender_soul_id: &str,
+    new_events: &[EventRecord],
+    ctx: &mut OwnerTaskContext,
+) {
+    for ev in new_events {
+        if ev.kind != EventKind::Action {
+            continue;
+        }
+        let Some(monoharness_core::EventDetail::Action { capability_id, .. }) = &ev.detail else {
+            continue;
+        };
+        if capability_id.as_str() != "chat.speak" {
+            continue;
+        }
+        let place = ev.place.as_str();
+        if !crate::channels::is_group_place(place) {
+            continue;
+        }
+        let text = extract_plain_message_text(ev.payload.as_bytes());
+        if text.is_empty() {
+            continue;
+        }
+        let Some(ch) = ctx
+            .channels
+            .lock_unpoisoned("channels store lock")
+            .get_by_place(place)
+        else {
+            continue;
+        };
+        let env = crate::channel_routing::parse_message_envelope(ev.payload.as_bytes());
+        let mut wake_targets: Vec<String> = Vec::new();
+        let mut summary_target: Option<(String, String)> = None;
+        {
+            let mut ch_store = ctx.channels.lock_unpoisoned("channels store lock");
+            let ex = ch_store.exchange_mut(place);
+            if let Some(ref e) = env {
+                if e.kind == crate::channel_routing::EnvelopeKind::Question {
+                    ex.last_asking_soul = Some(sender_soul_id.to_owned());
+                }
+                if !e.passed {
+                    ex.all_round_any_spoke = true;
+                }
+            }
+            if ex.all_round_remaining.remove(sender_soul_id)
+                && ex.all_round_remaining.is_empty()
+                && ex.all_round_any_spoke
+            {
+                ex.all_round_any_spoke = false;
+                summary_target = Some((
+                    ch.main.clone(),
+                    "Summarize the group responses concisely in one message for the person.".to_owned(),
+                ));
+            } else if let Some(next_soul) = ex.pending_sequential.pop_front() {
+                let prompt = ex
+                    .sequential_prompt
+                    .clone()
+                    .unwrap_or_else(|| text.clone());
+                summary_target = Some((next_soul, prompt));
+            } else if let Some(ref e) = env
+                && e.needs_reply
+            {
+                let max_answers = 12u32;
+                match ex.check_exchange_limits(&text, 0.0, max_answers, None) {
+                    crate::channel_routing::ExchangeAction::Continue => {
+                        for to_id in &e.to {
+                            if to_id != sender_soul_id && ch.members.iter().any(|m| m == to_id) {
+                                wake_targets.push(to_id.clone());
+                            }
+                        }
+                    }
+                    crate::channel_routing::ExchangeAction::SummarizeAndEnd(reason) => {
+                        summary_target = Some((
+                            ch.main.clone(),
+                            format!(
+                                "The assistant exchange ended ({reason}). Give the person one concise summary of what is settled and what remains open."
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        let sender_actor = ActorId::new(sender_soul_id);
+        for member in &ch.members {
+            if member == sender_soul_id {
+                continue;
+            }
+            let should_wake = wake_targets.iter().any(|w| w == member);
+            let mut members = ev.audience.members.clone();
+            members.insert(ActorId::new(member));
+            members.insert(sender_actor.clone());
+            let mut percept = monoharness_protocol::Percept::minimal(
+                sender_actor.clone(),
+                ev.place.clone(),
+                monoharness_protocol::Audience::new(members),
+                ev.timestamp_ms,
+                monoharness_protocol::OpaquePayload::from_bytes(text.as_bytes()),
+            );
+            // Peer-originated content is always untrusted; only explicit envelope `needs_reply` wakes.
+            percept.taint = monoharness_protocol::Taint::Untrusted;
+            percept.addressees = if should_wake {
+                vec![ActorId::new(member)]
+            } else {
+                Vec::new()
+            };
+            percept.length = Some(text.len() as u64);
+            ctx.pending_peer_forwards
+                .push((member.clone(), sender_soul_id.to_owned(), percept));
+        }
+        if let Some((target_soul, prompt_text)) = summary_target {
+            let mut members = ev.audience.members.clone();
+            members.insert(ActorId::new(&target_soul));
+            members.insert(sender_actor.clone());
+            let mut percept = monoharness_protocol::Percept::minimal(
+                sender_actor,
+                ev.place.clone(),
+                monoharness_protocol::Audience::new(members),
+                ev.timestamp_ms,
+                monoharness_protocol::OpaquePayload::from_bytes(prompt_text.as_bytes()),
+            );
+            percept.taint = monoharness_protocol::Taint::Untrusted;
+            percept.addressees = vec![ActorId::new(&target_soul)];
+            percept.length = Some(prompt_text.len() as u64);
+            ctx.pending_peer_forwards
+                .push((target_soul, sender_soul_id.to_owned(), percept));
+        }
+    }
+}
+
+async fn drain_pending_peer_forwards(
+    souls: &mut std::collections::BTreeMap<String, Soul>,
+    wake_by_soul: &mut std::collections::BTreeMap<String, WakeCoordinator>,
+    ctx: &mut OwnerTaskContext,
+    last_fired_by_soul: &mut std::collections::HashMap<String, Option<Time>>,
+    template: &CoreConfig,
+) {
+    while !ctx.pending_peer_forwards.is_empty() {
+        let batch = std::mem::take(&mut ctx.pending_peer_forwards);
+        for (target_id, sender_id, percept) in batch {
+            if !souls.contains_key(&target_id) {
+                let args = SoulBundleArgs::from_ctx(ctx, template);
+                if ensure_soul_bundle(souls, &args, &target_id).await.is_err() {
+                    continue;
+                }
+            }
+            let sender_actor = ActorId::new(&sender_id);
+            let needs_facts = souls
+                .get(&target_id)
+                .is_some_and(|s| {
+                    !s.core
+                        .state()
+                        .actor_facts
+                        .get(&sender_actor)
+                        .is_some_and(|f| f.automated_peer)
+                });
+            let lf = last_fired_by_soul.entry(target_id.clone()).or_insert(None);
+            if needs_facts {
+                let facts = monoharness_protocol::ActorFacts {
+                    protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
+                    actor_id: sender_actor,
+                    alpha_0: 1.0,
+                    beta_0: 1.0,
+                    teacher_weight: 0.0,
+                    trusted_origin: false,
+                    automated_peer: true,
+                };
+                process_envelope(
+                    souls,
+                    &target_id,
+                    wake_by_soul,
+                    IngressEnvelope {
+                        soul_id: Some(target_id.clone()),
+                        input: Input::ActorFacts(facts),
+                        ack: None,
+                    },
+                    ctx,
+                    lf,
+                );
+            }
+            process_envelope(
+                souls,
+                &target_id,
+                wake_by_soul,
+                IngressEnvelope {
+                    soul_id: Some(target_id.clone()),
+                    input: Input::Percept(Box::new(percept)),
+                    ack: None,
+                },
+                ctx,
+                lf,
+            );
         }
     }
 }
