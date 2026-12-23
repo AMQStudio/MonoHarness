@@ -16,20 +16,6 @@ export function storedLocale(): LocaleSetting {
   return "auto";
 }
 
-// Sidebar width bounds/default are literals here (288 mirrors GOLDEN.sidebarWidthPx in
-// kit/tokens.ts): the kit imports this store, so importing tokens back would cycle.
-export const SIDEBAR_MIN_WIDTH = 220;
-export const SIDEBAR_MAX_WIDTH = 420;
-const SIDEBAR_DEFAULT_WIDTH = 288;
-
-export function storedSidebarWidth(): number {
-  try {
-    const v = Number.parseInt(localStorage.getItem("mono_sidebar_width") ?? "", 10);
-    if (Number.isFinite(v)) return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, v));
-  } catch { /* noop */ }
-  return SIDEBAR_DEFAULT_WIDTH;
-}
-
 export function storedSidebarCollapsed(): boolean {
   try {
     return localStorage.getItem("mono_sidebar_collapsed") === "1";
@@ -81,6 +67,15 @@ export function storedActivePlace(soulId?: string | null): string | null {
     return v && v.trim() ? v : null;
   } catch {
     return null;
+  }
+}
+
+/** The tab was last on a new, unsent chat with this assistant. */
+export function isStoredDraft(soulId: string | null): boolean {
+  try {
+    return Boolean(soulId) && !urlSelectionParam("place") && sessionStorage.getItem(`mono_active_draft:${soulId}`) === "1";
+  } catch {
+    return false;
   }
 }
 

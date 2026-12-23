@@ -2,7 +2,7 @@ import { Bell, CalendarClock } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
-import { cn, focusRing } from "../lib/utils";
+import { cn } from "../lib/utils";
 import { isInternalExpectationFragment } from "../api/client";
 import { useMonoApi } from "./MonoClientProvider";
 import { Button } from "./ui/button";
@@ -40,17 +40,13 @@ function formatDueTimestamp(raw: unknown): string | null {
 export function SchedulesButton({
   place,
   soulId,
-  variant = "header",
   hasAlert = false,
   scheduleCount = 0,
-  align = "right",
 }: {
   place?: string | null;
   soulId?: string | null;
-  variant?: "header" | "bell-solid" | "bell-outline";
   hasAlert?: boolean;
   scheduleCount?: number;
-  align?: "left" | "right";
 }) {
   const t = DICTS[useStore((s) => s.resolvedLocale)];
   const api = useMonoApi();
@@ -117,12 +113,12 @@ export function SchedulesButton({
         open={open}
         onOpenChange={setOpen}
         side="bottom"
-        align={align === "left" ? "start" : "end"}
+        align="end"
         sideOffset={6}
         aria-label={t.schedulesMenuTitle}
         data-testid="session-schedules-menu"
-        className="mono-pop-in z-50 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-2 shadow-xl"
-        trigger={variant === "header" ? (
+        className="w-72"
+        trigger={(
         <Button
           type="button"
           variant="ghost"
@@ -135,32 +131,11 @@ export function SchedulesButton({
         >
           <Bell className={cn("size-4", hasAlert ? "fill-current text-ok" : "text-fg2")} aria-hidden="true" />
           {activeCount > 0 ? (
-            <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-1 text-[9px] font-semibold text-accentfg">
+            <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-md bg-accent px-1 text-2xs font-semibold text-accentfg">
               {activeCount}
             </span>
           ) : null}
         </Button>
-      ) : (
-        <button
-          type="button"
-          data-testid={variant === "bell-solid" ? "session-schedule-bell-solid" : "session-schedule-bell-outline"}
-          aria-haspopup="menu"
-          aria-label={variant === "bell-solid" ? t.promiseUpdate : t.schedulesMenuTitle}
-          title={variant === "bell-solid" ? t.promiseUpdate : t.schedulesMenuTitle}
-          onClick={(e) => e.stopPropagation()}
-          className={cn(
-            focusRing,
-            "inline-flex size-5 shrink-0 items-center justify-center rounded hover:bg-surface2",
-          )}
-        >
-          <Bell
-            className={cn(
-              "size-3.5",
-              variant === "bell-solid" ? "fill-current text-ok" : "text-mutedfg",
-            )}
-            aria-hidden="true"
-          />
-        </button>
       )}
       >
           <div className="mb-1.5 flex items-center gap-1.5 border-b border-border px-1.5 pb-1.5 text-xs font-semibold text-fg">
@@ -179,14 +154,14 @@ export function SchedulesButton({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <span className="font-medium text-fg">{item.title}</span>
-                    <span className="shrink-0 rounded-full border border-border bg-surface px-1.5 py-px text-[10px] font-medium text-fg2">
+                    <span className="shrink-0 rounded-md border border-border bg-surface px-1.5 py-px text-2xs font-medium text-fg2">
                       {item.status}
                     </span>
                   </div>
                   {item.prompt && item.prompt !== item.title ? (
-                    <p className="mt-0.5 line-clamp-2 text-[11px] text-fg2">{item.prompt}</p>
+                    <p className="mt-0.5 line-clamp-2 text-2xs text-fg2">{item.prompt}</p>
                   ) : null}
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-mutedfg">
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-2xs text-mutedfg">
                     {item.dueLabel ? <span>{t.scheduleDuePrefix}: {item.dueLabel}</span> : null}
                     {item.cron ? (
                       <span className="rounded bg-surface px-1 py-px font-mono text-fg2">{item.cron}</span>
@@ -199,7 +174,7 @@ export function SchedulesButton({
           {notifPerm !== "unsupported" && notifPerm !== "granted" ? (
             <div className="mt-2 border-t border-border pt-2">
               {notifPerm === "denied" ? (
-                <p className="px-1 text-[11px] text-mutedfg">{t.notificationsDeniedHint}</p>
+                <p className="px-1 text-2xs text-mutedfg">{t.notificationsDeniedHint}</p>
               ) : (
                 <Button
                   type="button"

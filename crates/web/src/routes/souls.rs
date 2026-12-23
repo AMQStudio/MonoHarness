@@ -188,10 +188,9 @@ pub async fn souls_delete_handler(State(s): State<AppState>, Path(id): Path<Stri
     if id == default_soul_id(&s.owner) {
         return err_json(StatusCode::BAD_REQUEST, "cannot_delete_default_soul");
     }
-    match s
-        .owner
-        .souls_delete(&with_idempotency(json!({ "soul_id": id })))
-    {
+    // An unknown assistant has no epoch; the registry then answers with its own error.
+    let params = json!({ "soul_id": id, "expected_epoch": soul_epoch(&s.owner, &id).unwrap_or(0) });
+    match s.owner.souls_delete(&with_idempotency(params)) {
         Ok(v) => {
             crate::routes::sessions::emit_plugin_event(
                 &s,

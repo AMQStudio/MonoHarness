@@ -14,15 +14,16 @@ import { PluginWebviewHost } from "./PluginWebviewHost";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { ProviderLogo, formatProviderName } from "./ProviderBrand";
 import { TimezonePicker } from "./TimezonePicker";
-import type { LocaleSetting, MarketplaceEntry, PluginConfigField, PluginInfo, ProviderModelInfo, ProviderPreset, SettingDescriptor, ThemeSetting } from "../api/types";
+import type { MarketplaceEntry, PluginConfigField, PluginInfo, ProviderModelInfo, ProviderPreset, SettingDescriptor } from "../api/types";
 import { contributionVisibilityKey } from "../api/types";
 import { APPROVAL_PRESETS, detectPreset, valveValue, type ApprovalPreset } from "./approvalMode";
 import { useConfig } from "./useConfig";
 import { useMonoApi } from "./MonoClientProvider";
 import { Button } from "./ui/button";
-import { Input } from "./ui/input";
+import { Field, Input, Select, Textarea } from "./ui/field";
+import { Switch } from "./ui/switch";
+import { Segmented } from "./ui/tabs";
 import { Separator } from "./ui/separator";
-import { Textarea } from "./ui/textarea";
 import { cn } from "../lib/utils";
 
 function useT() {
@@ -39,19 +40,6 @@ const ALL_TABS: { id: SettingsTab; labelKey: "tabAppearance" | "tabSoul" | "tabM
   { id: "plugins", labelKey: "tabPlugins", guideKey: "guidePlugins" },
   { id: "runtime", labelKey: "tabRuntime", guideKey: "guideRuntime" },
 ];
-
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return (
-    <label className="block space-y-1.5">
-      <span className="text-sm font-medium text-fg">{label}</span>
-      {children}
-      {hint ? <span className="block text-xs text-mutedfg">{hint}</span> : null}
-    </label>
-  );
-}
-
-const selectCls =
-  "h-8 w-full rounded-lg border border-border bg-surface px-2 text-sm text-fg outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring";
 
 /**
  * Scoped settings (Global vs per-Soul) with animated tab indicator.
@@ -72,6 +60,7 @@ export function ScopedSettings({
   const isManagedMode = (deploymentMode ?? storeDeploymentMode) === "managed";
   const open = useStore((s) => s.settingsOpen);
   const setSettings = useStore((s) => s.setSettings);
+  const setAssistantForm = useStore((s) => s.setAssistantForm);
   const scope = useStore((s) => s.settingsScope);
   const tab = useStore((s) => s.settingsTab);
   const souls = useStore((s) => s.souls);
@@ -163,13 +152,14 @@ export function ScopedSettings({
             className="h-8 text-xs"
           />
           <div>
-            <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-mutedfg">{t.scopeLabel}</p>
+            <p className="mb-1.5 text-2xs font-semibold text-mutedfg">{t.scopeLabel}</p>
             <div className="flex flex-wrap gap-1 rounded-xl border border-border bg-surface2 p-1" role="tablist" aria-label={t.scopeLabel}>
               <ScopePill active={scope === "global"} label={t.scopeGlobal} onClick={() => setSettings(true, "global", "appearance")} />
               {souls.map((s) => (
                 <ScopePill key={s.id} active={scope === s.id} label={s.name} onClick={() => setSettings(true, s.id, "soul")} />
               ))}
             </div>
+            <Button size="xs" variant="ghost" className="mt-1" onClick={() => setAssistantForm("new")}><Plus aria-hidden="true" /> {t.newBot}</Button>
           </div>
           {headerSlot}
         </div>
@@ -182,7 +172,7 @@ export function ScopedSettings({
           >
             {tabGroups.map((group) => (
               <div key={group.label} className="flex shrink-0 flex-row items-center gap-1 md:flex-col md:items-stretch md:gap-0.5">
-                <p className="hidden px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-mutedfg md:block">
+                <p className="hidden px-2.5 pb-1 text-2xs font-semibold text-mutedfg md:block">
                   {group.label}
                 </p>
                 {group.items.map((x) => {
@@ -195,10 +185,10 @@ export function ScopedSettings({
                       aria-selected={selected}
                       onClick={() => setSettings(true, scope, x.id)}
                       className={cn(
-                        "shrink-0 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors whitespace-nowrap",
+                        "shrink-0 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors whitespace-nowrap",
                         selected
-                          ? "bg-surface2 text-fg shadow-2xs"
-                          : "text-fg2 hover:bg-surface2/60 hover:text-fg",
+                          ? "bg-hover text-fg"
+                          : "text-fg2 hover:bg-hover hover:text-fg",
                       )}
                     >
                       {getTabLabel(x)}
@@ -224,10 +214,10 @@ export function ScopedSettings({
                       key={d.key}
                       type="button"
                       onClick={() => { setSettingsQuery(d.label); setSettings(true, scope, tab); }}
-                      className="flex w-full items-center gap-2 rounded-lg border border-border bg-surface2/40 px-3 py-2 text-left hover:bg-surface2"
+                      className="flex w-full items-center gap-2 rounded-lg border border-border bg-surface2/40 px-3 py-2 text-left hover:bg-hover"
                     >
                       <span className="min-w-0 flex-1 truncate text-sm text-fg">{d.label}</span>
-                      <span className="shrink-0 rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] text-mutedfg">
+                      <span className="shrink-0 rounded-md border border-border bg-surface px-2 py-0.5 text-2xs text-mutedfg">
                         {(() => {
                           const def = ALL_TABS.find((x) => x.id === tab) ?? ALL_TABS[0];
                           return getTabLabel(def);
@@ -300,8 +290,8 @@ function ScopePill({ active, label, onClick }: { active: boolean; label: string;
       aria-selected={active}
       onClick={onClick}
       className={cn(
-        "relative rounded-full px-3 py-1 text-[13px] font-medium transition-colors",
-        active ? "bg-accent text-accentfg shadow-2xs" : "text-fg2 hover:text-fg",
+        "relative rounded-md px-3 py-1 text-xs font-medium transition-colors",
+        active ? "bg-accent text-accentfg" : "text-fg2 hover:text-fg",
       )}
     >
       <span className="relative">{label}</span>
@@ -380,35 +370,19 @@ function AppearanceTab() {
     }
   }
 
-  const pillCls = (active: boolean) => cn(
-    "rounded-full px-3 py-1 text-[13px] font-medium transition-colors",
-    active ? "bg-accent text-accentfg shadow-2xs" : "text-fg2 hover:text-fg",
-  );
   return (
     <div className="divide-y divide-border/60">
-      <fieldset className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <legend className="text-sm font-medium text-fg">{t.theme}</legend>
-        <div className="inline-flex flex-wrap gap-1 rounded-full border border-border bg-surface2 p-1" role="radiogroup" aria-label={t.theme}>
-          {(["light", "dark", "system"] as ThemeSetting[]).map((v) => (
-            <button key={v} type="button" role="radio" aria-checked={theme === v} className={pillCls(theme === v)} onClick={() => setTheme(v)}>
-              {v === "light" ? t.light : v === "dark" ? t.dark : t.system}
-            </button>
-          ))}
-        </div>
-      </fieldset>
-      <fieldset className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <legend className="text-sm font-medium text-fg">{t.language}</legend>
-        <div className="inline-flex flex-wrap gap-1 rounded-full border border-border bg-surface2 p-1" role="radiogroup" aria-label={t.language}>
-          {(["auto", "en", "id"] as LocaleSetting[]).map((v) => (
-            <button key={v} type="button" role="radio" aria-checked={localeSetting === v} className={pillCls(localeSetting === v)} onClick={() => setLocale(v)}>
-              {v === "auto" ? `${t.auto}` : v.toUpperCase()}
-            </button>
-          ))}
-        </div>
-      </fieldset>
+      <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <span className="text-sm font-medium text-fg">{t.theme}</span>
+        <Segmented label={t.theme} value={theme} onChange={setTheme} items={[{ id: "light", label: t.light }, { id: "dark", label: t.dark }, { id: "system", label: t.system }]} />
+      </div>
+      <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <span className="text-sm font-medium text-fg">{t.language}</span>
+        <Segmented label={t.language} value={localeSetting} onChange={setLocale} items={[{ id: "auto", label: t.auto }, { id: "en", label: "EN" }, { id: "id", label: "ID" }]} />
+      </div>
       <div className="flex flex-col gap-2 py-4 sm:flex-row sm:items-center sm:justify-between">
         <span className="block text-sm font-medium text-fg">{t.timezone}</span>
-        <div className="w-full sm:w-72">
+        <div className="w-full sm:w-96">
           <TimezonePicker
             value={timezone || savedTimezone}
             onChange={(tz) => void handleTimezoneChange(tz)}
@@ -437,25 +411,7 @@ function AppearanceTab() {
               {t.enableDesktopNotifications}
             </Button>
           ) : null}
-          <button
-            type="button"
-            role="switch"
-            aria-checked={notificationsEnabled}
-            aria-label={t.notificationsLabel}
-            data-testid="settings-notifications-toggle"
-            onClick={() => setNotificationsEnabled(!notificationsEnabled)}
-            className={cn(
-              "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors",
-              notificationsEnabled ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
-            )}
-          >
-            <span
-              className={cn(
-                "block size-3.5 rounded-full shadow-xs transition-transform",
-                notificationsEnabled ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
-              )}
-            />
-          </button>
+          <Switch checked={notificationsEnabled} label={t.notificationsLabel} onChange={() => setNotificationsEnabled(!notificationsEnabled)} testId="settings-notifications-toggle" />
         </div>
       </div>
     </div>
@@ -466,6 +422,7 @@ function SoulTab({ soulId, soulName }: { soulId?: string; soulName?: string }) {
   const t = useT();
   const toast = useStore((s) => s.toast);
   const updateSoul = useStore((s) => s.updateSoul);
+  const setAssistantForm = useStore((s) => s.setAssistantForm);
   const souls = useStore((s) => s.souls);
   const soul = souls.find((s) => s.id === soulId);
   const { config, save } = useConfig(soulId);
@@ -513,6 +470,7 @@ function SoulTab({ soulId, soulName }: { soulId?: string; soulName?: string }) {
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" onClick={() => void onSave()}>{t.save}</Button>
+        {soul ? <Button size="sm" variant="outline" onClick={() => setAssistantForm(soul.id)}>{t.editBot}</Button> : null}
         <Separator orientation="vertical" className="h-6" />
         <Button size="sm" variant="destructive" onClick={() => setConfirmReset(true)}>{t.resetSoulButton}</Button>
       </div>
@@ -586,13 +544,13 @@ function ModelTab({ soulId }: { soulId?: string }) {
                   onClick={() => { if (!selected) void onSelectAlias(m.alias); }}
                   className={cn(
                     "flex w-full items-center gap-3 rounded-lg border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60",
-                    selected ? "border-fg/40 bg-surface2" : "border-border bg-surface hover:bg-surface2/60",
+                    selected ? "border-fg/40 bg-surface2" : "border-border bg-surface hover:bg-hover",
                   )}
                 >
                   <ProviderLogo id={m.alias} name={m.display_name} size={18} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-xs font-semibold text-fg">{m.display_name}</span>
-                    <span className="block truncate font-mono text-[10px] text-mutedfg">{m.alias}</span>
+                    <span className="block truncate font-mono text-2xs text-mutedfg">{m.alias}</span>
                   </span>
                   {m.floating ? <AliasBadge>{t.modelFloating}</AliasBadge> : null}
                   {m.retired ? <AliasBadge tone="err">{t.modelRetired}</AliasBadge> : null}
@@ -611,7 +569,7 @@ function AliasBadge({ tone, children }: { tone?: "ok" | "err" | "accent"; childr
   return (
     <span
       className={cn(
-        "shrink-0 rounded-full border px-2 py-0.5 text-[11px]",
+        "shrink-0 rounded-md border px-2 py-0.5 text-2xs",
         tone === "ok" && "border-ok/40 bg-ok/10 text-ok",
         tone === "err" && "border-err/40 bg-err/10 text-err",
         tone === "accent" && "border-accent/40 bg-accent/10 font-medium text-accent",
@@ -705,24 +663,24 @@ function ValveTab({ soulId, isManagedMode }: { soulId?: string; isManagedMode: b
                   data-testid={`approval-mode-${p.id}`}
                   onClick={() => void selectPreset(p.id)}
                   className={cn(
-                    "btn-press flex flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors",
+                    "flex flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors",
                     selected
                       ? "border-accent bg-accent/10 ring-2 ring-accent"
-                      : "border-border bg-surface hover:border-borderstrong hover:bg-surface2/60",
+                      : "border-border bg-surface hover:border-borderstrong hover:bg-hover",
                   )}
                 >
                   <div className="flex w-full items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-fg">{p.label}</span>
                     {selected ? <Check className="size-4 text-accent" aria-hidden="true" /> : null}
                     {p.badge ? (
-                      <span className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] font-medium text-fg2">
+                      <span className="rounded-md border border-border bg-surface2 px-2 py-0.5 text-2xs font-medium text-fg2">
                         {p.badge}
                       </span>
                     ) : null}
                   </div>
                   <p className="text-xs leading-relaxed text-fg2">{p.desc}</p>
                   {p.caution ? (
-                    <p className="text-[11px] leading-snug text-[#9A5B00] dark:text-warn">{p.caution}</p>
+                    <p className="text-2xs leading-snug text-warn">{p.caution}</p>
                   ) : null}
                 </button>
               );
@@ -733,24 +691,7 @@ function ValveTab({ soulId, isManagedMode }: { soulId?: string; isManagedMode: b
 
       <Field label={t.quietHours} hint={t.quietHoursHint}>
         <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={quietOn}
-            aria-label={t.quietHours}
-            onClick={() => setQuietOn((prev) => !prev)}
-            className={cn(
-              "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200",
-              quietOn ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
-            )}
-          >
-            <span
-              className={cn(
-                "block size-3.5 rounded-full shadow-xs transition-transform duration-200 ease-out",
-                quietOn ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
-              )}
-            />
-          </button>
+          <Switch checked={quietOn} label={t.quietHours} onChange={() => setQuietOn((prev) => !prev)} />
           <span className="text-xs font-medium text-fg2">{quietOn ? t.on : t.off}</span>
           <label className="flex items-center gap-1.5 text-xs text-mutedfg">
             {t.fromTime}
@@ -767,38 +708,6 @@ function ValveTab({ soulId, isManagedMode }: { soulId?: string; isManagedMode: b
       </Field>
       <Button size="sm" onClick={() => void onSave()}>{t.save}</Button>
     </div>
-  );
-}
-
-/** On/off switch used by the providers and plugin-menu settings rows. */
-function ToggleSwitch({ checked, label, testId, onToggle, className }: {
-  checked: boolean;
-  label: string;
-  testId: string;
-  onToggle: () => void;
-  className?: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      data-testid={testId}
-      onClick={() => void onToggle()}
-      className={cn(
-        "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200",
-        checked ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
-        className,
-      )}
-    >
-      <span
-        className={cn(
-          "block size-3.5 rounded-full shadow-xs transition-transform duration-200 ease-out",
-          checked ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
-        )}
-      />
-    </button>
   );
 }
 
@@ -952,7 +861,7 @@ function ProvidersTab() {
     <div key={preset.id} className="flex flex-wrap items-center gap-2" data-testid={`preset-row-${preset.id}`}>
       <ProviderLogo id={preset.id} name={preset.display_name} size={18} />
       <span className="text-sm font-medium text-fg">{preset.display_name}</span>
-      {preset.dialect ? <span className="font-mono text-[11px] text-mutedfg">{preset.dialect}</span> : null}
+      {preset.dialect ? <span className="font-mono text-2xs text-mutedfg">{preset.dialect}</span> : null}
       {preset.keyless ? null : (
         <Input
           type="password"
@@ -997,13 +906,13 @@ function ProvidersTab() {
             <>
               {cloudPresets.length > 0 ? (
                 <div className="space-y-2">
-                  <p className="text-[11px] font-semibold text-mutedfg">{t.presetGroupCloud}</p>
+                  <p className="text-2xs font-semibold text-mutedfg">{t.presetGroupCloud}</p>
                   {cloudPresets.map(presetRow)}
                 </div>
               ) : null}
               {localPresets.length > 0 ? (
                 <div className="space-y-2">
-                  <p className="text-[11px] font-semibold text-mutedfg">{t.presetGroupLocal}</p>
+                  <p className="text-2xs font-semibold text-mutedfg">{t.presetGroupLocal}</p>
                   {localPresets.map(presetRow)}
                 </div>
               ) : null}
@@ -1035,15 +944,14 @@ function ProvidersTab() {
                 />
               </Field>
               <Field label={t.dialect}>
-                <select
+                <Select
                   value={custom.dialect}
                   onChange={(e) => setCustom((prev) => ({ ...prev, dialect: e.target.value }))}
-                  className="h-9 w-full rounded-md border border-border bg-surface px-2 text-sm text-fg"
                 >
                   <option value="openai_chat">openai_chat</option>
                   <option value="messages_api">messages_api</option>
                   <option value="generate_content_api">generate_content_api</option>
-                </select>
+                </Select>
               </Field>
               <Field label={t.baseUrl}>
                 <Input
@@ -1116,18 +1024,18 @@ function ProvidersTab() {
                 )}
                 <ProviderLogo id={p.id} name={displayName} size={18} />
                 <span className="text-sm font-semibold text-fg">{displayName}</span>
-                {p.dialect ? <span className="font-mono text-[11px] text-mutedfg">{p.dialect}</span> : null}
+                {p.dialect ? <span className="font-mono text-2xs text-mutedfg">{p.dialect}</span> : null}
                 <AliasBadge tone={ready ? "ok" : undefined}>
                   {p.keyless ? t.providerKeyless : p.configured ? t.configured : t.notConfigured}
                 </AliasBadge>
-                {p.key_source === "env" ? <span className="text-[11px] text-mutedfg">{t.providerKeyFromEnv}</span> : null}
+                {p.key_source === "env" ? <span className="text-2xs text-mutedfg">{t.providerKeyFromEnv}</span> : null}
                 {p.current ? <AliasBadge tone="accent">{t.currentBadge}</AliasBadge> : null}
               </button>
-              <ToggleSwitch
+              <Switch
                 checked={enabled}
                 label={`${t.providerEnabled} — ${displayName}`}
                 testId={`provider-toggle-${p.id}`}
-                onToggle={() => void toggleProvider(p.id, !enabled)}
+                onChange={() => void toggleProvider(p.id, !enabled)}
                 className="ml-auto"
               />
             </div>
@@ -1151,7 +1059,7 @@ function ProvidersTab() {
               <div className="mt-3 space-y-2 border-t border-border pt-2.5" data-testid={`provider-models-${p.id}`}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-mutedfg">{t.providerModels}</span>
-                  <span className="text-[11px] text-mutedfg">{t.providerModelsHint}</span>
+                  <span className="text-2xs text-mutedfg">{t.providerModelsHint}</span>
                 </div>
                 {loadingModels ? (
                   <div className="flex items-center gap-1.5 text-xs text-mutedfg">
@@ -1174,9 +1082,9 @@ function ProvidersTab() {
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="truncate text-xs font-medium text-fg">{m.display_name}</span>
-                              {m.alias ? <span className="font-mono text-[11px] text-mutedfg">{m.alias}</span> : null}
+                              {m.alias ? <span className="font-mono text-2xs text-mutedfg">{m.alias}</span> : null}
                             </div>
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-mutedfg">
+                            <div className="flex flex-wrap items-center gap-1.5 text-2xs text-mutedfg">
                               {m.efforts && m.efforts.length > 0 ? (
                                 <span>{m.efforts.join(" · ")}</span>
                               ) : null}
@@ -1185,11 +1093,11 @@ function ProvidersTab() {
                               ) : null}
                             </div>
                           </div>
-                          <ToggleSwitch
+                          <Switch
                             checked={m.enabled}
                             label={`${t.providerModelEnabled} — ${m.display_name}`}
                             testId={`provider-model-toggle-${p.id}-${m.id}`}
-                            onToggle={() => {
+                            onChange={() => {
                               if (!modelBusy[busyKey]) void toggleProviderModel(p.id, m);
                             }}
                           />
@@ -1277,7 +1185,7 @@ function QrSvg({ value }: { value: string }) {
     }
   }
   return (
-    <div className="inline-block rounded-xl border border-borderstrong bg-paper p-3 shadow-xs">
+    <div className="inline-block rounded-xl border border-borderstrong bg-paper p-3">
       <svg
         viewBox={`-1 -1 ${size + 2} ${size + 2}`}
         width={168}
@@ -1303,7 +1211,9 @@ function PluginMenusSection({ pluginId }: { pluginId: string }) {
   const togglePluginUiVisibility = useStore((s) => s.togglePluginUiVisibility);
   const surfaceLabels: Record<string, string> = {
     sidebar_views: t.surfaceSidebarViews,
-    right_panels: t.surfaceRightPanels,
+    chat_panels: t.surfaceChatPanels,
+    message_parts: t.surfaceMessageParts,
+    composer_actions: t.surfaceComposerActions,
     status_bar: t.surfaceStatusBar,
     settings_sections: t.surfaceSettingsSections,
     commands: t.surfaceCommands,
@@ -1323,15 +1233,15 @@ function PluginMenusSection({ pluginId }: { pluginId: string }) {
           const visible = !hiddenPluginUi.includes(key);
           return (
             <div key={key} className="flex items-center gap-2">
-              <ToggleSwitch
+              <Switch
                 checked={visible}
                 label={`${surfaceLabels[surface]}: ${c.title}`}
                 testId={`menu-toggle-${key}`}
-                onToggle={() => void togglePluginUiVisibility(key)}
+                onChange={() => void togglePluginUiVisibility(key)}
               />
               <span className="min-w-0 flex-1 truncate text-xs text-fg">{c.title}</span>
-              <span className="shrink-0 text-[10px] text-mutedfg">{surfaceLabels[surface]}</span>
-              <span className="shrink-0 text-[10px] text-mutedfg">{visible ? t.menuShown : t.menuHidden}</span>
+              <span className="shrink-0 text-2xs text-mutedfg">{surfaceLabels[surface]}</span>
+              <span className="shrink-0 text-2xs text-mutedfg">{visible ? t.menuShown : t.menuHidden}</span>
             </div>
           );
         })}
@@ -1399,26 +1309,9 @@ function PluginSchemaFieldInput({
             {label}
             {field.required ? <span className="ml-1 text-err">*</span> : null}
           </p>
-          {description ? <p className="mt-0.5 text-[11px] text-mutedfg">{description}</p> : null}
+          {description ? <p className="mt-0.5 text-2xs text-mutedfg">{description}</p> : null}
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={checked}
-          aria-label={label}
-          onClick={() => onChange(!checked)}
-          className={cn(
-            "relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200",
-            checked ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
-          )}
-        >
-          <span
-            className={cn(
-              "block size-3.5 rounded-full shadow-xs transition-transform duration-200 ease-out",
-              checked ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
-            )}
-          />
-        </button>
+        <Switch checked={checked} label={label} onChange={() => onChange(!checked)} />
       </div>
     );
   }
@@ -1431,18 +1324,17 @@ function PluginSchemaFieldInput({
           {label}
           {field.required ? <span className="ml-1 text-err">*</span> : null}
         </span>
-        <select
+        <Select
           aria-label={label}
           value={strVal}
           onChange={(e) => onChange(e.target.value)}
-          className={selectCls}
         >
           {!field.required ? <option value="">—</option> : null}
           {field.options.map((opt) => (
             <option key={opt} value={opt}>{opt}</option>
           ))}
-        </select>
-        {description ? <span className="block text-[11px] text-mutedfg">{description}</span> : null}
+        </Select>
+        {description ? <span className="block text-2xs text-mutedfg">{description}</span> : null}
       </label>
     );
   }
@@ -1466,7 +1358,7 @@ function PluginSchemaFieldInput({
             {items.map((item, i) => (
               <span
                 key={`${item}-${i}`}
-                className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 font-mono text-[11px] text-fg"
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 font-mono text-2xs text-fg"
               >
                 {item}
                 <button
@@ -1499,7 +1391,7 @@ function PluginSchemaFieldInput({
             {t.addListItem}
           </Button>
         </div>
-        {description ? <span className="block text-[11px] text-mutedfg">{description}</span> : null}
+        {description ? <span className="block text-2xs text-mutedfg">{description}</span> : null}
       </div>
     );
   }
@@ -1533,7 +1425,7 @@ function PluginSchemaFieldInput({
             {revealed ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
           </Button>
         </div>
-        {description ? <span className="block text-[11px] text-mutedfg">{description}</span> : null}
+        {description ? <span className="block text-2xs text-mutedfg">{description}</span> : null}
       </label>
     );
   }
@@ -1552,7 +1444,7 @@ function PluginSchemaFieldInput({
           onChange={(e) => onChange(e.target.value === "" ? "" : Number(e.target.value))}
           className="h-8 font-mono text-xs"
         />
-        {description ? <span className="block text-[11px] text-mutedfg">{description}</span> : null}
+        {description ? <span className="block text-2xs text-mutedfg">{description}</span> : null}
       </label>
     );
   }
@@ -1570,7 +1462,7 @@ function PluginSchemaFieldInput({
         onChange={(e) => onChange(e.target.value)}
         className="h-8 text-xs"
       />
-      {description ? <span className="block text-[11px] text-mutedfg">{description}</span> : null}
+      {description ? <span className="block text-2xs text-mutedfg">{description}</span> : null}
     </label>
   );
 }
@@ -1807,10 +1699,10 @@ function PluginsTab({
               <div key={p.id} className="rounded-xl border border-border p-3" data-testid={`plugin-card-${p.id}`}>
                 <div className="flex flex-wrap items-center gap-2">
                   <PluginIcon id={p.id} name={p.name} displayName={p.display_name} iconUrl={p.icon_url} iconSvg={p.icon_svg} size={20} />
-                  <span className={cn("size-2 rounded-full", p.status === "running" ? "bg-ok" : p.status === "error" ? "bg-err" : "bg-silver")} aria-hidden="true" />
+                  <span className={cn("size-2 rounded-full", p.status === "running" ? "bg-ok" : p.status === "error" ? "bg-err" : "bg-borderstrong")} aria-hidden="true" />
                   <span className="text-sm font-semibold text-fg">{displayName}</span>
                   {!isManagedMode && (showIdSub || p.version) ? (
-                    <span className="font-mono text-[11px] text-mutedfg">
+                    <span className="font-mono text-2xs text-mutedfg">
                       {showIdSub ? p.id : ""}
                       {showIdSub && p.version ? " · " : ""}
                       {p.version ? `v${p.version}` : ""}
@@ -1822,13 +1714,13 @@ function PluginsTab({
                       : (isManagedMode ? t.inactiveStatus : t.stopped)}
                   </span>
                   {isManaged ? (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] font-medium text-fg2">
+                    <span className="inline-flex items-center gap-1 rounded-md border border-border bg-surface2 px-2 py-0.5 text-2xs font-medium text-fg2">
                       <Lock className="size-2.5" aria-hidden="true" />
                       {t.managedPluginBadge}
                     </span>
                   ) : null}
                   {isPerAssistantInGlobal ? (
-                    <span className="rounded-full border border-warn/40 bg-warn/10 px-2 py-0.5 text-[10px] font-medium text-warn">
+                    <span className="rounded-md border border-warn/40 bg-warn/10 px-2 py-0.5 text-2xs font-medium text-warn">
                       {t.configurePerAssistant}
                     </span>
                   ) : null}
@@ -1895,7 +1787,7 @@ function PluginsTab({
                 </div>
 
                 {isPerAssistantInGlobal ? (
-                  <p className="mt-1.5 text-[11px] text-mutedfg">{t.configurePerAssistantHint}</p>
+                  <p className="mt-1.5 text-2xs text-mutedfg">{t.configurePerAssistantHint}</p>
                 ) : null}
 
                 <div className="mt-2.5 space-y-2">
@@ -1946,27 +1838,10 @@ function PluginsTab({
                             <div key={`${entry.key}-${idx}`} className="flex flex-wrap items-center gap-2">
                               <span className="min-w-28 flex-1 truncate font-mono text-xs text-fg">{entry.key}</span>
                               {entry.type === "boolean" ? (
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={entry.value === "true"}
-                                  aria-label={entry.key}
-                                  onClick={() => {
+                                <Switch checked={entry.value === "true"} label={entry.key} onChange={() => {
                                     const next = entries.map((item, i) => (i === idx ? { ...item, value: item.value === "true" ? "false" : "true" } : item));
                                     updateEntries(p.id, next);
-                                  }}
-                                  className={cn(
-                                    "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200",
-                                    entry.value === "true" ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
-                                  )}
-                                >
-                                  <span
-                                    className={cn(
-                                      "block size-3.5 rounded-full shadow-xs transition-transform duration-200 ease-out",
-                                      entry.value === "true" ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
-                                    )}
-                                  />
-                                </button>
+                                  }} />
                               ) : (
                                 <Input
                                   type={entry.type === "number" ? "number" : "text"}
@@ -1998,16 +1873,16 @@ function PluginsTab({
                               aria-label={t.addSetting}
                               className="h-7 min-w-28 flex-1 font-mono text-xs"
                             />
-                            <select
+                            <Select
                               value={newType[p.id] ?? "string"}
                               onChange={(e) => setNewType((prev) => ({ ...prev, [p.id]: e.target.value as TomlEntryType }))}
                               aria-label={t.settingTypeText}
-                              className="h-7 rounded-md border border-border bg-surface px-1.5 text-xs text-fg"
+                              className="max-w-32"
                             >
                               <option value="string">{t.settingTypeText}</option>
                               <option value="boolean">{t.settingTypeBoolean}</option>
                               <option value="number">{t.settingTypeNumber}</option>
-                            </select>
+                            </Select>
                             <Input
                               value={newVal[p.id] ?? ""}
                               onChange={(e) => setNewVal((prev) => ({ ...prev, [p.id]: e.target.value }))}
@@ -2060,7 +1935,7 @@ function PluginsTab({
                           <button
                             type="button"
                             onClick={() => setRawTomlMode((prev) => ({ ...prev, [p.id]: !prev[p.id] }))}
-                            className="text-[11px] text-mutedfg underline-offset-2 hover:text-fg hover:underline"
+                            className="text-2xs text-mutedfg underline-offset-2 hover:text-fg hover:underline"
                           >
                             {isRaw ? t.visualSettings : t.advancedRawConfig}
                           </button>
@@ -2078,16 +1953,6 @@ function PluginsTab({
                     <PluginWebviewHost
                       contribution={c}
                       embedded
-                      onOpenPanel={(panelId) => {
-                        const all = [
-                          ...(contributions?.chat_panels ?? []),
-                          ...(contributions?.right_panels ?? []),
-                          ...(contributions?.sidebar_views ?? []),
-                        ];
-                        const match = all.find((x) => x.id === panelId || `${x.plugin_id}:${x.id}` === panelId);
-                        if (match) useStore.getState().setActivePluginPanel(match);
-                      }}
-                      onPreview={(preview) => useStore.getState().setPluginPreview(preview)}
                     />
                   </div>
                 ))}
@@ -2162,10 +2027,10 @@ function PluginsTab({
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium text-fg">{displayName}</p>
                   {m.description ? <p className="truncate text-xs text-mutedfg">{m.description}</p> : null}
-                  {!isManagedMode && m.repo ? <p className="font-mono text-[11px] text-mutedfg">{m.repo}</p> : null}
+                  {!isManagedMode && m.repo ? <p className="font-mono text-2xs text-mutedfg">{m.repo}</p> : null}
                 </div>
                 {isInstalledCatalog(m) ? (
-                  <span className="shrink-0 rounded-full border border-ok/40 bg-ok/10 px-2 py-0.5 text-[11px] font-medium text-ok">{t.installed}</span>
+                  <span className="shrink-0 rounded-md border border-ok/40 bg-ok/10 px-2 py-0.5 text-2xs font-medium text-ok">{t.installed}</span>
                 ) : (
                   <Button
                     size="xs"

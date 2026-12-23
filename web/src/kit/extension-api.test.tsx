@@ -17,7 +17,6 @@ describe("Extension API web shell wiring", () => {
       {
         contributions: {
           sidebar_views: [],
-          right_panels: [],
           chat_panels: [],
           message_parts: [
             { id: "card", plugin_id: "demo", title: "Card", entry: "card.html" },
@@ -46,7 +45,6 @@ describe("Extension API web shell wiring", () => {
       {
         contributions: {
           sidebar_views: [],
-          right_panels: [],
           chat_panels: [],
           message_parts: [],
           composer_actions: [],
@@ -68,7 +66,6 @@ describe("Extension API web shell wiring", () => {
   it("prefixes plugin iframe and blob URLs with the hosted API base path", () => {
     const contributions = {
       sidebar_views: [],
-      right_panels: [],
       chat_panels: [],
       message_parts: [{ id: "card", plugin_id: "demo", title: "Card", entry: "card.html" }],
       composer_actions: [],
@@ -109,7 +106,6 @@ describe("Extension API web shell wiring", () => {
     renderWithStore(
       <PluginWebviewHost
         contribution={{ id: "files", plugin_id: "demo", title: "Files", entry: "files.html" }}
-        open
         onPreview={onPreview}
       />,
     );
@@ -135,13 +131,12 @@ describe("Extension API web shell wiring", () => {
     });
   });
 
-  it("openPluginPanelById resolves declared panels and sets activePluginPanel", () => {
+  it("openPluginPanelById resolves declared panels and opens them in the side panel", () => {
     const panel = { id: "files", plugin_id: "demo", title: "Files", entry: "files.html" };
     useStore.setState({
-      activePluginPanel: null,
+      panel: null,
       contributions: {
         sidebar_views: [],
-        right_panels: [],
         chat_panels: [panel],
         message_parts: [],
         composer_actions: [],
@@ -151,7 +146,7 @@ describe("Extension API web shell wiring", () => {
       },
     });
     openPluginPanelById("files");
-    expect(useStore.getState().activePluginPanel).toEqual(panel);
+    expect(useStore.getState().panel).toBe("demo:files");
     vi.restoreAllMocks();
   });
 });

@@ -11,7 +11,8 @@ export {
 } from "./client";
 export { getMonoApiBasePrefix, setMonoApiBasePrefix } from "../api/client";
 
-export { Sidebar, NewBotModal, EditBotModal } from "./MultiBotSidebar";
+export { Sidebar } from "./Sidebar";
+export { AssistantForm } from "./AssistantForm";
 export { DeleteChatModal } from "./DeleteChatModal";
 export { InlineDiagram, SandboxedHtmlPreview, stripCodeFences } from "./InlineDiagram";
 export { Chat, type ShareRequest, type ShareResult } from "./ChatCanvas";
@@ -21,35 +22,37 @@ export {
 } from "./UniversalFilePreview";
 export { ScopedSettings } from "./ScopedSettings";
 export { PluginsDirectoryPage } from "./PluginsDirectoryPage";
-export { ApprovalsDrawer, DelegationsDrawer } from "./Drawers";
+export { ApprovalsDrawer } from "./Drawers";
 export { ConnectModel } from "./ConnectModel";
 export { QuickSearch } from "./QuickSearch";
 export { AuthGate } from "./AuthGate";
 export { MessageToolbar, SourcePills, ContinuumLoader, sourceDomains, relativeTimeLabel, useElapsedSeconds } from "./ThinkingTimeline";
 export { PluginWebviewHost } from "./PluginWebviewHost";
 export { PluginIcon, humanizePluginName, getPluginDisplayName, type PluginIconProps } from "./PluginIcon";
-export { BotAvatar, BotIdenticon, resizeAvatar } from "./BotAvatar";
+export { BotAvatar, resizeAvatar } from "./BotAvatar";
 export { LightbulbGuide } from "./settings/Lightbulb";
 export { SchemaForm, fuzzyScore } from "./settings/SchemaForm";
 export { RbacMatrix } from "./settings/RbacMatrix";
 export { RuntimeHub } from "./settings/RuntimeHub";
 export { ResetModal } from "./settings/ResetModal";
 export { Toasts } from "./Toasts";
-export { Modal } from "./Modal";
-export { BrandLockup, BrandSymbol, BrandSymbolForTheme, useIsDark } from "./Brand";
+export { Dialog } from "./ui/dialog";
+export { BrandLockup, BrandSymbol, useIsDark } from "./Brand";
 export { ProviderLogo, ProviderSelect, ModelSelect, formatProviderName, formatModelName, inferBrandKey } from "./ProviderBrand";
 export { TimezonePicker, detectBrowserTimezone, formatTimezoneTime } from "./TimezonePicker";
 
-export { Button, buttonVariants, type ButtonProps } from "./ui/button";
-export { Input } from "./ui/input";
-export { Textarea } from "./ui/textarea";
+export { Button, IconButton, buttonVariants, type ButtonProps } from "./ui/button";
+export { Field, Input, Select, Textarea } from "./ui/field";
+export { Popover } from "./ui/popover";
+export { MenuItem, Row, Shortcut } from "./ui/row";
+export { Segmented, Tabs } from "./ui/tabs";
+export { Switch } from "./ui/switch";
 export { Separator } from "./ui/separator";
 export { Skeleton } from "./ui/skeleton";
 
 export { MarkdownText } from "./assistant-ui/markdown-text";
 
-export { BRAND, BRAND_ASSETS, BRAND_RULES, GOLDEN } from "./tokens";
-export { MOTION, springSoft, springSnappy, easeCalm } from "./motion";
+export { THEME } from "./tokens";
 
 export { en, id, DICTS, resolveLocaleSetting, detectLocale, type Dictionary } from "../i18n";
 export {
@@ -64,6 +67,7 @@ export type {
   PluginContributions, PluginInfo, ProviderInfo, RbacState, ResetMode, ResolvedLocale,
   Session, SettingDescriptor, SetupStatus, Soul, StatusResponse, ThemeSetting, ToolCallInfo, UiMessage,
 } from "../api/types";
+export { syncUrlState } from "../lib/urlState";
 export { GLOBAL_SETTINGS_TABS, BOT_SETTINGS_TABS, type DeploymentMode } from "../store";
 
 import type { DeploymentMode, SettingsTab } from "../store";
@@ -74,7 +78,7 @@ export interface MonoKitComposition {
   visibleSettingsTabs?: SettingsTab[];
   /** "local" (default developer/daemon controls) or "managed" (consumer-friendly hosted UX). */
   deploymentMode?: DeploymentMode;
-  /** Sidebar wordmark lockup variant ("harness" default for MonoHarness, "mono" for consumer apps). */
+  /** Sidebar wordmark lockup variant ("mono" by default). */
   brandVariant?: "harness" | "mono";
   sidebarHeaderActionsSlot?: ReactNode;
   sidebarFooterSlot?: ReactNode;

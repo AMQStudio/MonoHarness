@@ -28,7 +28,7 @@ export function TurnQuestionCard({
         className="mt-2 rounded-xl border border-border bg-surface2/40 px-3 py-2 text-xs text-fg2"
       >
         <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-full border border-border bg-surface px-2 py-0.5 font-medium text-fg">
+          <span className="rounded-md border border-border bg-surface px-2 py-0.5 font-medium text-fg">
             {item.header}
           </span>
           <span className="text-mutedfg">
@@ -84,7 +84,7 @@ export function TurnQuestionCard({
       className="mt-2.5 space-y-2.5 rounded-xl border border-border bg-surface2/60 p-3 text-sm text-fg"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-xs font-semibold text-fg">
+        <span className="rounded-md border border-border bg-surface px-2 py-0.5 text-xs font-semibold text-fg">
           {item.header}
         </span>
         <span className="text-xs font-medium text-mutedfg">{t.phaseWaitingQuestion}</span>
@@ -106,13 +106,13 @@ export function TurnQuestionCard({
                   "flex w-full items-start gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors",
                   isSelected
                     ? "border-accent bg-surface font-medium text-fg"
-                    : "border-border bg-surface/60 text-fg2 hover:bg-surface2",
+                    : "border-border bg-surface/60 text-fg2 hover:bg-hover",
                 )}
               >
                 <span className="min-w-0 flex-1">
                   <span className="block text-xs font-medium text-fg">{opt.label}</span>
                   {opt.description ? (
-                    <span className="block text-[11px] leading-snug text-mutedfg">{opt.description}</span>
+                    <span className="block text-2xs leading-snug text-mutedfg">{opt.description}</span>
                   ) : null}
                 </span>
                 {isSelected ? <Check className="mt-0.5 size-3.5 shrink-0 text-accent" aria-hidden="true" /> : null}

@@ -31,27 +31,23 @@ export function SetupPage({
             aria-label={t.language}
             value={locale}
             onChange={(e) => setLocale(e.target.value === "id" ? "id" : "en")}
-            className="h-10 cursor-pointer rounded-[6px] bg-transparent px-2 text-sm text-fg hover:bg-hover sm:h-8"
+            className="h-10 cursor-pointer rounded-md bg-transparent px-2 text-sm text-fg hover:bg-hover md:h-8"
           >
             <option value="en" lang="en" className="bg-surface">English</option>
             <option value="id" lang="id" className="bg-surface">Bahasa Indonesia</option>
           </select>
           {onClose ? (
-            <Button variant="ghost" size="icon" className="size-10 sm:size-8" aria-label={t.close} title={t.close} onClick={onClose}>
+            <Button variant="ghost" size="icon" className="size-10 md:size-8" aria-label={t.close} title={t.close} onClick={onClose}>
               <X aria-hidden="true" />
             </Button>
           ) : null}
         </div>
       </header>
       <main className="mx-auto w-full max-w-[488px] px-4 pt-8 pb-12 sm:pt-16">
-        <h1 className="text-[28px] leading-9 font-medium tracking-tight">{title}</h1>
-        {lead ? <p className="mt-2 text-[15px] leading-6 text-fg2">{lead}</p> : null}
+        <h1 className="text-2xl font-medium tracking-[-0.015em]">{title}</h1>
+        {lead ? <p className="mt-2 text-base leading-6 text-fg2">{lead}</p> : null}
         <div className="mt-6">{children}</div>
       </main>
     </div>
   );
 }
-
-/** Class of the text fields on these screens: 3:1 border, 40 px high, clear error state. */
-export const SETUP_FIELD =
-  "h-10 rounded-[6px] border-control px-3 text-base sm:text-sm aria-invalid:border-err";

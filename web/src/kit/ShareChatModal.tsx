@@ -4,7 +4,7 @@ import { cn } from "../lib/utils";
 import { useStore } from "../store";
 import { api } from "../api/client";
 import { type UiMessage } from "../api/types";
-import { Modal } from "./Modal";
+import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { extractAttachmentMarkers } from "./attachmentMarkers";
 import { useT } from "./useT";
@@ -162,7 +162,7 @@ export function ShareChatModal({
     "inline-flex size-9 items-center justify-center rounded-full border border-border bg-surface text-fg2 transition-colors hover:bg-surface2 hover:text-fg disabled:opacity-50";
 
   return (
-    <Modal open={open} onClose={onClose} title={t.shareTitle}>
+    <Dialog open={open} onClose={onClose} title={t.shareTitle}>
       <div className="space-y-4 px-5 py-4" data-testid="share-chat-modal">
         <div className="max-h-44 overflow-y-auto rounded-xl border border-border bg-surface2/50 p-3 text-xs leading-relaxed text-fg2 whitespace-pre-wrap">
           {previewText}
@@ -243,6 +243,6 @@ export function ShareChatModal({
           </div>
         </div>
       </div>
-    </Modal>
+    </Dialog>
   );
 }

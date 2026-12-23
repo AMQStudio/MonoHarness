@@ -14,7 +14,7 @@ export function Toasts() {
             initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.18, ease: "easeOut" }}
             data-testid="toast"
-            className="pointer-events-auto flex w-full items-center gap-2 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-sm text-fg shadow-lg"
+            className="pointer-events-auto flex w-full items-center gap-2 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-sm text-fg shadow-overlay"
           >
             {t.kind === "ok" ? <CheckCircle2 className="size-4 shrink-0 text-ok" /> : t.kind === "err" ? <XCircle className="size-4 shrink-0 text-err" /> : <Info className="size-4 shrink-0 text-mutedfg" />}
             <span className="min-w-0 flex-1 break-words">{t.text}</span>

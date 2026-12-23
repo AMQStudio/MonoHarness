@@ -2,9 +2,9 @@ import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { DICTS } from "../i18n";
 import { useStore } from "../store";
-import { SETUP_FIELD, SetupPage } from "./SetupPage";
+import { SetupPage } from "./SetupPage";
 import { Button } from "./ui/button";
-import { Input } from "./ui/input";
+import { Input } from "./ui/field";
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
@@ -80,7 +80,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
   if (isRegister && auth?.can_register === false) {
     return (
       <SetupPage title={t.authLinkTitle} lead={t.authLinkBody} testId="auth-gate">
-        <p className="text-[13px] leading-[18px] text-mutedfg">{t.authLinkHint}</p>
+        <p className="text-xs leading-[18px] text-mutedfg">{t.authLinkHint}</p>
       </SetupPage>
     );
   }
@@ -103,7 +103,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
             spellCheck={false}
             autoFocus
             required
-            className={SETUP_FIELD}
+           
             data-testid="auth-username"
           />
         </label>
@@ -120,7 +120,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
               required
               minLength={isRegister ? 8 : undefined}
               aria-describedby={isRegister ? "auth-password-hint" : undefined}
-              className={`${SETUP_FIELD} pr-11`}
+              className="pr-11"
               data-testid="auth-password"
             />
             <Button
@@ -135,13 +135,13 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
             </Button>
           </div>
           {isRegister ? (
-            <span id="auth-password-hint" className="block text-[13px] leading-[18px] text-mutedfg">{t.passwordMin}</span>
+            <span id="auth-password-hint" className="block text-xs leading-[18px] text-mutedfg">{t.passwordMin}</span>
           ) : null}
         </div>
-        {error ? <p role="alert" className="text-[13px] leading-[18px] text-err">{error}</p> : null}
+        {error ? <p role="alert" className="text-xs leading-[18px] text-err">{error}</p> : null}
         <Button
           type="submit"
-          className="h-10 rounded-[6px] px-4 sm:h-9"
+          className="px-4"
           disabled={busy || !username.trim() || password.length === 0}
           data-testid="auth-submit"
         >

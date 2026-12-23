@@ -66,3 +66,5 @@ Nothing below may disappear without a line in the last table.
 | Theme step in setup | It follows the system and is in the account menu |
 | Approvals drawer and header bell | Requests appear where the work waits; schedules have a page |
 | Permanent status line at the bottom | Shown only when the connection is lost |
+| Resizing the sidebar and its icon rail | One width that fits the titles; hidden, the list takes no space |
+| Assistant tree with one New chat button each | One list with a filter; the assistant is chosen in the header of a new chat |

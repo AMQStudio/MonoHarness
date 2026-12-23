@@ -5,6 +5,7 @@ import { DICTS, type Dictionary } from "../i18n";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { api } from "../api/client";
 import type { PluginInfo, ToolCallInfo, TurnView, UiMessage } from "../api/types";
+import { PHONE, useMedia } from "../lib/useMedia";
 import { useStore } from "../store";
 import { cn, formatElapsedShort } from "../lib/utils";
 import { isTurnActive, runningPartOf, statusLine, toolCallOf, toolCallsOf, type StatusLine } from "../lib/turnParts";
@@ -80,7 +81,7 @@ export function ContinuumLoader({ className }: { className?: string }) {
         />
         <path
           d="M97.25 24.81C106.03 16.67 114.30 7.62 125.60 2.91C142.26 -4.03 158.39 2.09 167.26 17.55C179.67 39.16 178.08 76.99 153.09 89.15C144.81 93.18 135.74 93.54 126.98 90.83C111.53 86.07 99.50 73.02 88.86 61.45C85.21 57.48 81.98 53.40 77.50 50.31C74.79 53.47 71.96 56.52 69.25 59.69C56.82 74.27 35.45 99.62 13.91 87.40C8.50 84.33 4.39 79.44 2.16 73.65C-7.02 49.88 15.33 16.20 36.11 5.18C46.12 -0.13 58.60 -1.43 69.20 2.74C80.47 7.17 87.97 16.43 96.68 24.36Z"
-          stroke="var(--terra)"
+          stroke="var(--fg)"
           strokeWidth={10}
           strokeLinecap="round"
           strokeDasharray="110 380"
@@ -251,7 +252,7 @@ export function OrderedTurnThought({ message }: { message: UiMessage }) {
     const toolLabel = activeTool ? toolStepLabel(activeTool, plugins, locale) : undefined;
     const waiting = line.icon === "wait";
     return (
-      <div role="status" data-testid="ordered-turn-status" data-status-line={line.label_key} className="flex items-center gap-2 text-[13px] text-mutedfg">
+      <div role="status" data-testid="ordered-turn-status" data-status-line={line.label_key} className="flex items-center gap-2 text-xs text-mutedfg">
         {waiting ? <ContinuumStaticEmblem /> : <ContinuumLoader />}
         <span className={cn(!waiting && !reducedMotion && "mono-thinking-shimmer")}>{statusLabel(line, t, toolLabel)}</span>
         {waiting
@@ -261,26 +262,6 @@ export function OrderedTurnThought({ message }: { message: UiMessage }) {
     );
   }
   return null;
-}
-
-export function useIsMobileViewport(): boolean {
-  const [mobile, setMobile] = useState(() =>
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(max-width: 639px)").matches
-      : false,
-  );
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(max-width: 639px)");
-    setMobile(mq.matches);
-    const onChange = (e: MediaQueryListEvent) => setMobile(e.matches);
-    if (typeof mq.addEventListener === "function") {
-      mq.addEventListener("change", onChange);
-      return () => mq.removeEventListener("change", onChange);
-    }
-    return undefined;
-  }, []);
-  return mobile;
 }
 
 /**
@@ -303,7 +284,7 @@ export function MessageToolbar({
   const t = useT();
   const { isCopied, copyToClipboard } = useCopyToClipboard();
   const when = relativeTimeLabel(createdAt, t);
-  const mobile = useIsMobileViewport();
+  const mobile = useMedia(PHONE);
   const [feedback, setFeedback] = useState<"a" | "b" | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const vote = (choice: "a" | "b") => {
@@ -353,7 +334,7 @@ export function MessageToolbar({
           >
             <ThumbsDown className="size-3.5" aria-hidden="true" />
           </Button>
-          {feedback ? <span className="text-[11px]">{t.feedbackRecorded}</span> : null}
+          {feedback ? <span className="text-2xs">{t.feedbackRecorded}</span> : null}
         </>
       ) : null}
       {!mobile ? (
@@ -408,7 +389,7 @@ export function MessageToolbar({
             align="start"
             sideOffset={4}
             data-testid="message-toolbar-overflow-menu"
-            className="z-30 min-w-[164px] rounded-xl border border-border bg-surface p-1 shadow-xl"
+            className="min-w-[164px]"
             trigger={
               <Button variant="ghost" size="icon-sm" data-testid="message-toolbar-overflow" aria-haspopup="menu" aria-label={t.moreActions} title={t.moreActions}>
                 <MoreHorizontal className="size-3.5" aria-hidden="true" />
@@ -420,7 +401,7 @@ export function MessageToolbar({
                   type="button"
                   role="menuitem"
                   data-testid="message-share-btn"
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg hover:bg-surface2"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg hover:bg-hover"
                   onClick={() => { setMenuOpen(false); onShare(); }}
                 >
                   <Share2 className="size-3.5 text-mutedfg" aria-hidden="true" />
@@ -433,7 +414,7 @@ export function MessageToolbar({
                   role="menuitem"
                   data-testid="message-fork-btn"
                   disabled={running}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg hover:bg-surface2 disabled:opacity-40"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg hover:bg-hover disabled:opacity-40"
                   onClick={() => { setMenuOpen(false); onFork(); }}
                 >
                   <GitBranch className="size-3.5 text-mutedfg" aria-hidden="true" />
@@ -445,7 +426,7 @@ export function MessageToolbar({
                   type="button"
                   role="menuitem"
                   disabled={running}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg hover:bg-surface2 disabled:opacity-40"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg hover:bg-hover disabled:opacity-40"
                   onClick={() => { setMenuOpen(false); onRegenerate(); }}
                 >
                   <RotateCcw className="size-3.5 text-mutedfg" aria-hidden="true" />
@@ -455,7 +436,7 @@ export function MessageToolbar({
           </Popover>
         </div>
       ) : null}
-      {when ? <span className="ml-1 text-[11px]" title={createdAt}>{when}</span> : null}
+      {when ? <span className="ml-1 text-2xs" title={createdAt}>{when}</span> : null}
     </div>
   );
 }
@@ -467,7 +448,7 @@ export function SourcePills({ message }: { message: UiMessage }) {
   return (
     <div className="mb-1 flex flex-wrap gap-1.5" data-testid="source-pills" aria-label="sources">
       {domains.map((d) => (
-        <span key={d} className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] text-fg2">
+        <span key={d} className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-2xs text-fg2">
           <Globe className="size-3 text-mutedfg" aria-hidden="true" />
           {d}
         </span>

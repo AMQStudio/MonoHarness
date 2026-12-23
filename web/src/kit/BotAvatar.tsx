@@ -24,7 +24,7 @@ function hashSeed(seed: string): number {
 }
 
 /** Deterministic 5×5 GitHub-style symmetric identicon SVG for non-Mono bots without an uploaded photo. */
-export const BotIdenticon = memo(function BotIdenticon({
+const BotIdenticon = memo(function BotIdenticon({
   seed,
   size = 32,
   className,

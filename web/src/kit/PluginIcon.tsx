@@ -149,7 +149,7 @@ export function PluginIcon({
       data-testid="plugin-icon-fallback"
       className={cn(
         "inline-flex shrink-0 items-center justify-center rounded-[5px] border border-borderstrong bg-surface2 font-semibold leading-none text-fg2",
-        size <= 16 ? "text-[10px]" : "text-[11px]",
+        size <= 16 ? "text-2xs" : "text-2xs",
         className,
       )}
       aria-hidden="true"

@@ -784,6 +784,14 @@ impl TurnRecord {
                     _ => None,
                 };
                 self.upsert(part, now, &mut out);
+                if park == Some(ParkReason::Question) {
+                    out.global = Some(json!({
+                        "type": "question.created",
+                        "turn_id": self.turn_id,
+                        "soul_id": self.soul_id,
+                        "place": self.place,
+                    }));
+                }
                 if let Some(reason) = park {
                     self.set_status(
                         TurnStatus::RequiresAction,
@@ -1503,7 +1511,7 @@ impl ActiveTurnRegistry {
     }
 
     /// Subscribes to global lifecycle events (`turn.started`, `turn.completed`,
-    /// `approval.created`, `approval.resolved`).
+    /// `approval.created`, `approval.resolved`, `question.created`).
     #[must_use]
     pub fn subscribe_global(&self) -> broadcast::Receiver<Value> {
         self.global_tx.subscribe()
@@ -2123,6 +2131,18 @@ mod tests {
             upstream_model: "vendor/alpha-up".into(),
             effort: Some("high".into()),
         })
+    }
+
+    #[test]
+    fn a_question_announces_its_chat_on_the_global_stream() {
+        let reg = ActiveTurnRegistry::new();
+        let (tid, _rx) = start(&reg, 1000);
+        let mut global = reg.subscribe_global();
+        reg.publish(&tid, question("q1"), 1100);
+        let ev = global.try_recv().expect("global event");
+        assert_eq!(ev["type"], "question.created");
+        assert_eq!(ev["turn_id"], tid.as_str());
+        assert!(ev["place"].as_str().is_some_and(|p| !p.is_empty()));
     }
 
     #[test]

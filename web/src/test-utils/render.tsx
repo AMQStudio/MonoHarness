@@ -45,3 +45,13 @@ export function chatStoreState(messages: UiMessage[]): Partial<StoreState> {
     toasts: [],
   };
 }
+
+/** `window.matchMedia` of a 390 px wide window. */
+export const phoneMatchMedia = ((query: string) => ({
+  matches: Number(/max-width: (\d+)px/.exec(query)?.[1] ?? 0) >= 390,
+  media: query,
+  onchange: null,
+  addEventListener: () => undefined,
+  removeEventListener: () => undefined,
+  dispatchEvent: () => false,
+})) as unknown as typeof window.matchMedia;

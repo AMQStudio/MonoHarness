@@ -35,9 +35,8 @@ const PLUGIN_UI_CSP: &str =
 
 /// Contribution surfaces a user can hide/show independently (hide ≠ disable:
 /// the plugin's tools keep running; only its menus disappear).
-const UI_SURFACES: [&str; 8] = [
+const UI_SURFACES: [&str; 7] = [
     "sidebar_views",
-    "right_panels",
     "chat_panels",
     "message_parts",
     "composer_actions",
@@ -338,7 +337,6 @@ pub async fn contributions_handler(
             "plugin_id": plugin_id,
             "plugin_name": plugin_name,
             "sidebar_views": c.sidebar_views,
-            "right_panels": c.right_panels,
             "chat_panels": c.chat_panels,
             "message_parts": c.message_parts,
             "composer_actions": c.composer_actions,
@@ -883,7 +881,7 @@ mod tests {
         let mut grouped = json!({
             "plugin_id": "plugin-workspace",
             "sidebar_views": [{"id": "ws-explorer"}, {"id": "ws-other"}],
-            "right_panels": [{"id": "ws-preview"}],
+            "chat_panels": [{"id": "ws-preview"}],
             "status_bar": [],
             "settings_sections": [],
             "commands": [{"id": "ws-search"}],
@@ -892,7 +890,7 @@ mod tests {
             visibility_key("plugin-workspace", "sidebar_views", "ws-explorer"),
             visibility_key("plugin-workspace", "commands", "ws-search"),
             // A different plugin's key must not affect this plugin's rows.
-            visibility_key("other", "right_panels", "ws-preview"),
+            visibility_key("other", "chat_panels", "ws-preview"),
         ]
         .into_iter()
         .collect();
@@ -903,7 +901,7 @@ mod tests {
             "{grouped}"
         );
         assert_eq!(
-            grouped["right_panels"],
+            grouped["chat_panels"],
             json!([{"id": "ws-preview"}]),
             "{grouped}"
         );

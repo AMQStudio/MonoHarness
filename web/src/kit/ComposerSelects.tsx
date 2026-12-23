@@ -7,7 +7,7 @@ import { Popover } from "./ui/popover";
 import { useT } from "./useT";
 
 /** Quiet text trigger shared by the composer meta row (model · effort · approval). */
-const COMPOSER_META_BUTTON = "inline-flex h-7 items-center text-[12px] text-fg2 transition-colors hover:bg-surface2 hover:text-fg";
+const COMPOSER_META_BUTTON = "inline-flex h-7 items-center text-2xs text-fg2 transition-colors hover:bg-hover hover:text-fg";
 
 /** Composer approval-mode dropdown: the three non-strict presets with distinct icons + short descriptions. */
 export function ApprovalModeSelect({
@@ -64,14 +64,14 @@ export function ApprovalModeSelect({
         align="end"
         sideOffset={4}
         aria-label={t.approvalModeTitle}
-        className="mono-pop-in z-50 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-1 shadow-xl"
+        className="w-64"
         trigger={
           <button
             type="button"
             aria-haspopup="menu"
             aria-label={`${t.approvalModeTitle}: ${labels[activePreset]}`}
             title={t.approvalModeTitle}
-            className={cn(focusRing, COMPOSER_META_BUTTON, "gap-1 rounded-full border border-border px-2.5")}
+            className={cn(focusRing, COMPOSER_META_BUTTON, "gap-1 rounded-md border border-border px-2.5")}
           >
             {icons[activePreset]}
             <span>{labels[activePreset]}</span>
@@ -86,14 +86,14 @@ export function ApprovalModeSelect({
               aria-checked={activePreset === id}
               onClick={() => selectPreset(id)}
               className={cn(
-                "flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-surface2",
+                "flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-hover",
                 activePreset === id && "bg-surface2 font-medium",
               )}
             >
               <span className="mt-0.5 shrink-0">{icons[id]}</span>
               <span className="min-w-0 flex-1">
                 <span className="block text-xs font-medium text-fg">{labels[id]}</span>
-                <span className="block text-[11px] leading-snug text-mutedfg">{descriptions[id]}</span>
+                <span className="block text-2xs leading-snug text-mutedfg">{descriptions[id]}</span>
               </span>
               {activePreset === id ? <Check className="mt-0.5 size-3.5 shrink-0 text-accent" aria-hidden="true" /> : null}
             </button>
@@ -147,7 +147,7 @@ export function EffortSelect({
         align="end"
         sideOffset={4}
         aria-label={t.effort}
-        className="mono-pop-in thin-scroll z-50 max-h-72 w-64 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl"
+        className="thin-scroll max-h-72 w-64 overflow-y-auto"
         trigger={
           <button
             type="button"
@@ -173,14 +173,14 @@ export function EffortSelect({
                   onOpenChange(false);
                 }}
                 className={cn(
-                  "flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-surface2",
+                  "flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-hover",
                   selected && "bg-surface2 font-medium",
                 )}
               >
                 <span className="min-w-0 flex-1">
                   <span className="block text-xs font-medium text-fg">{labels[v] ?? v}</span>
                   {descriptions[v] ? (
-                    <span className="block text-[11px] leading-snug text-mutedfg">{descriptions[v]}</span>
+                    <span className="block text-2xs leading-snug text-mutedfg">{descriptions[v]}</span>
                   ) : null}
                 </span>
                 {selected ? <Check className="mt-0.5 size-3.5 shrink-0 text-accent" aria-hidden="true" /> : null}

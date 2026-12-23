@@ -85,13 +85,10 @@ test("3.3: provider folder expands discovered models and toggles a model on", as
     );
   });
 
-  // Open Settings -> AI Providers via the owner profile menu (opening the sidebar drawer on mobile).
-  const profileBtn = page.getByRole("button", { name: /Owner profile/i });
-  if (!(await profileBtn.isVisible())) {
-    await page.getByRole("button", { name: "Menu" }).click();
-  }
-  await profileBtn.click();
-  await page.getByRole("menuitem", { name: "Settings" }).or(page.getByRole("button", { name: "Settings" })).click();
+  // Settings opens from the chat list, which is a layer of its own on phones.
+  const showList = page.getByRole("button", { name: "Show chat list" });
+  if (await showList.isVisible()) await showList.click();
+  await page.getByTestId("sidebar").getByRole("button", { name: "Settings" }).click();
   await page.getByRole("button", { name: "AI Providers" }).or(page.getByRole("tab", { name: "AI Providers" })).click();
 
   const folder = page.getByTestId("provider-folder-deepseek");

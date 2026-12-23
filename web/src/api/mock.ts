@@ -116,7 +116,7 @@ export const mockContributionsGrouped = {
       plugin_id: "plugin-workspace",
       plugin_name: "Workspace",
       sidebar_views: [{ id: "ws-explorer", title: "Workspace Explorer", entry: "explorer.html" }],
-      right_panels: [{ id: "ws-preview", title: "Workspace Preview", entry: "preview.html" }],
+      chat_panels: [{ id: "ws-preview", title: "Workspace Preview", entry: "preview.html" }],
       status_bar: [{ id: "ws-status", title: "Workspace · 3 files" }],
       settings_sections: [{ id: "ws-settings", title: "Workspace storage", entry: "settings.html" }],
       commands: [{ id: "ws-search", title: "Workspace: Search files", entry: "search-files" }],

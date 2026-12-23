@@ -3,7 +3,8 @@ import {
   AuthGate, BrandSymbol, Chat, MonoClientProvider, Sidebar, Toasts,
   type MonoKitComposition,
 } from "./kit";
-import { PluginSurfaces } from "./kit/PluginSurfaces";
+import { syncUrlState } from "./lib/urlState";
+import { DICTS } from "./i18n";
 import { applyTheme, useStore } from "./store";
 
 // Heavy overlays are code-split so the initial entry chunk stays lean.
@@ -19,13 +20,14 @@ const ConnectDialog = lazy(() => import("./kit/ConnectModel").then((m) => ({ def
 /**
  * MonoHarness local app shell. All reusable UI lives in src/kit; this file
  * only wires composition (provider, layout, auth gate, setup gate,
- * global shortcuts, plugin panel host).
+ * global shortcuts, address).
  */
 export default function App({
   hideSetup = false,
   hideAuthGate = false,
   visibleSettingsTabs,
   deploymentMode = "local",
+  brandVariant,
   sidebarHeaderActionsSlot,
   sidebarFooterSlot,
   settingsHeaderSlot,
@@ -40,6 +42,7 @@ export default function App({
   const auth = useStore((s) => s.auth);
   const setDeploymentMode = useStore((s) => s.setDeploymentMode);
   const finishSetup = useStore((s) => s.finishSetup);
+  const t = DICTS[useStore((s) => s.resolvedLocale)];
   const skipSetup = useStore((s) => s.skipSetup);
 
   useEffect(() => {
@@ -74,6 +77,10 @@ export default function App({
     return () => window.removeEventListener("keydown", onKey);
   }, [setQuickSearchOpen]);
 
+  useEffect(() => syncUrlState(), []);
+  // Settings and plugins cover the whole window; nothing behind them may take focus.
+  const covered = useStore((s) => s.settingsOpen || s.pluginsDirectoryOpen);
+
   if (!bootReady) {
     return (
       <div className="flex h-dvh w-full items-center justify-center bg-canvas text-fg" data-testid="boot-splash">
@@ -104,8 +111,15 @@ export default function App({
 
   return (
     <MonoClientProvider>
-      <div className="flex h-dvh w-full overflow-hidden bg-canvas text-fg" data-testid="app-shell">
-        <Sidebar headerActionsSlot={sidebarHeaderActionsSlot} footerSlot={sidebarFooterSlot} canShare={Boolean(onShare)} />
+      <div className="flex h-dvh w-full overflow-hidden bg-canvas text-fg" data-testid="app-shell" inert={covered}>
+        <button
+          type="button"
+          className="sr-only focus-visible:not-sr-only focus-visible:absolute focus-visible:top-2 focus-visible:left-2 focus-visible:z-50 focus-visible:rounded-md focus-visible:bg-accent focus-visible:px-3 focus-visible:py-2 focus-visible:text-sm focus-visible:font-medium focus-visible:text-accentfg"
+          onClick={() => document.querySelector<HTMLElement>("main textarea")?.focus()}
+        >
+          {t.skipToMessage}
+        </button>
+        <Sidebar brandVariant={brandVariant} headerActionsSlot={sidebarHeaderActionsSlot} footerSlot={sidebarFooterSlot} canShare={Boolean(onShare)} />
         <Chat onShare={onShare} />
       </div>
       <Suspense fallback={null}>
@@ -120,7 +134,6 @@ export default function App({
           <ConnectDialog onClose={() => setConnectModelOpen(false)} />
         </Suspense>
       ) : null}
-      <PluginSurfaces />
       <Toasts />
     </MonoClientProvider>
   );

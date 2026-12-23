@@ -16,7 +16,25 @@
   font-style: italic;
   font-display: swap;
 }
+/* Code font. The browser fetches it the first time code is on the page. */
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Latin.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-LatinExt.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
 
+/* Values and roles: web/DESIGN.md. `kit/tokens.ts` mirrors them for plugin frames. */
 :root {
   --paper: #faf9f6;
   --ivory: #e7e5dd;
@@ -25,45 +43,51 @@
   --carbon: #111111;
   --canvas: #faf9f6;
   --surface: #ffffff;
-  --surface-2: #f1efe8;
-  --sidebar: #e7e5dd;
+  --surface-2: #f1efe9;
+  --sidebar: #f1efe9;
+  /* Hovered and selected rows. */
+  --hover: #e9e6de;
   --fg: #111111;
   --fg-2: #41413e;
-  --muted-fg: #6f6d66;
-  --border: #d8d5cc;
+  --muted-fg: #67655e;
+  --border: #e1ded5;
   --border-strong: #bbb8b0;
   /* Outline of inputs and switches: 3:1 on every surface. */
   --control: #85827a;
-  /* Hovered and selected rows. */
-  --hover: #e9e6de;
-  --ring: #41413e;
+  --ring: #111111;
   --accent: #111111;
   --accent-fg: #faf9f6;
   --ok: #2f6b4f;
-  --warn: #8a6d1d;
+  --warn: #7a5d10;
   --err: #9b3a32;
-  /* Warm terracotta accent (Continuum loader dot only; see DESIGN.md). */
-  --terra: #b06a4a;
+  --diff-add: #e4eee6;
+  --diff-remove: #f5e5e2;
+  --scrim: rgb(17 17 17 / 0.36);
+  --overlay-shadow: 0 8px 28px -6px rgb(17 17 17 / 0.18), 0 2px 6px -2px rgb(17 17 17 / 0.1);
   color-scheme: light;
 }
 .dark {
-  --canvas: #111111;
-  --surface: #1a1a19;
-  --surface-2: #222220;
-  --sidebar: #1a1a19;
-  --fg: #faf9f6;
-  --fg-2: #d8d5cc;
-  --muted-fg: #a8a59c;
-  --border: #2e2e2b;
-  --border-strong: #41413e;
-  --control: #7d7b73;
+  --canvas: #131312;
+  --surface: #1f1f1d;
+  --surface-2: #1a1a19;
+  --sidebar: #191918;
   --hover: #292926;
-  --ring: #e7e5dd;
+  --fg: #faf9f6;
+  --fg-2: #d3d0c7;
+  --muted-fg: #a19e95;
+  --border: #2d2d2a;
+  --border-strong: #4a4a46;
+  --control: #7d7b73;
+  --ring: #faf9f6;
   --accent: #faf9f6;
   --accent-fg: #111111;
-  --ok: #7fb99b;
+  --ok: #86bd9f;
   --warn: #d9b45b;
-  --err: #e08a80;
+  --err: #e5958b;
+  --diff-add: #1d2a22;
+  --diff-remove: #33211f;
+  --scrim: rgb(0 0 0 / 0.55);
+  --overlay-shadow: 0 12px 32px -6px rgb(0 0 0 / 0.6);
   color-scheme: dark;
 }
 
@@ -90,24 +114,37 @@
   --color-ok: var(--ok);
   --color-warn: var(--warn);
   --color-err: var(--err);
-  --color-terra: var(--terra);
+  --color-diffadd: var(--diff-add);
+  --color-diffremove: var(--diff-remove);
+  --color-scrim: var(--scrim);
   --font-sans: "Figtree", ui-sans-system, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
-  /* Type scale (Claude.ai density): xs 13 / sm 14 / base 15 / lg 16 / xl 20 */
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  /* Type scale: 12/16 13/18 14/20 15/22 18/24 22/28 28/36. */
+  --text-2xs: 0.75rem;
+  --text-2xs--line-height: 1rem;
   --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.125rem;
   --text-sm: 0.875rem;
-  --text-sm--line-height: 1.4286; /* 20px at 14px */
+  --text-sm--line-height: 1.25rem;
   --text-base: 0.9375rem;
-  --text-base--line-height: 1.4667; /* 22px at 15px */
-  --text-lg: 1rem;
-  --text-xl: 1.25rem;
-  /* Crisp radii: controls 6-8px, cards 12px, sheets 16px+ */
+  --text-base--line-height: 1.375rem;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.5rem;
+  --text-xl: 1.375rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl: 1.75rem;
+  --text-2xl--line-height: 2.25rem;
+  /* Three radii: controls and rows, cards and menus, composer and user message. */
   --radius-sm: 6px;
-  --radius-md: 7px;
-  --radius-lg: 8px;
-  --radius-xl: 12px;
-  /* 60ms press feedback (transform/opacity only, GPU-composited) */
-  --duration-press: 60ms;
+  --radius-md: 6px;
+  --radius-lg: 6px;
+  --radius-xl: 10px;
+  --radius-2xl: 14px;
+  --radius-3xl: 14px;
+  /* Only things above the page have a shadow. */
+  --shadow-overlay: var(--overlay-shadow);
+  --default-transition-duration: 140ms;
+  --default-transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
 }
 
 @layer base {
@@ -117,29 +154,30 @@
   body { @apply bg-canvas text-fg font-sans text-sm antialiased; line-height: 20px; font-optical-sizing: auto; }
   /* WCAG 2.2 AA focus visibility: every keyboard-focusable control gets a
      clear 2px ring offset (components may add richer rings on top). */
-  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 2px; }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  /* Code shows the characters that are in the file. */
+  code, pre, kbd, samp, .font-mono { font-variant-ligatures: none; }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
   }
-  ::selection { background: var(--ivory); }
-  .dark ::selection { background: var(--graphite); }
+  ::selection { background: var(--border-strong); color: var(--fg); }
 }
 
 /* Markdown prose (no typography plugin; brand-matched, readable column) */
-.md { @apply text-[15px] leading-[1.618] break-words; }
-.md p { @apply my-[13px] first:mt-0 last:mb-0; }
+.md { @apply text-[15px] leading-[25px] break-words; }
+.md p { @apply my-3 first:mt-0 last:mb-0; }
 .md ul { @apply my-3 list-disc pl-6 space-y-1; }
 .md ol { @apply my-3 list-decimal pl-6 space-y-1; }
 .md h1 { @apply text-xl font-semibold mt-5 mb-2; }
-.md h2 { @apply text-lg font-semibold mt-[21px] mb-2; }
+.md h2 { @apply text-lg font-semibold mt-5 mb-2; }
 .md h3 { @apply text-base font-semibold mt-4 mb-1.5; }
-.md a { @apply underline underline-offset-2 decoration-silver; }
-.md blockquote { @apply border-l-2 border-silver pl-4 my-3 text-fg2 italic; }
+.md a { @apply underline underline-offset-2 decoration-borderstrong; }
+.md blockquote { @apply border-l-2 border-borderstrong pl-4 my-3 text-fg2 italic; }
 .md table { @apply my-3 w-full border-collapse text-sm; }
 .md th, .md td { @apply border border-border px-2.5 py-1.5 text-left; }
 .md th { @apply bg-surface2 font-medium; }
-.md code { @apply font-mono text-[0.85em] bg-surface2 border border-border rounded px-1 py-0.5; }
-.md pre { @apply font-mono text-[13px] leading-relaxed bg-carbon text-paper dark:bg-carbon border border-border rounded-xl p-4 overflow-x-auto my-3; }
+.md code { @apply font-mono text-[0.87em] bg-surface2 rounded-[4px] px-[5px] py-px; }
+.md pre { @apply font-mono text-xs leading-5 bg-surface2 text-fg rounded-xl p-4 overflow-x-auto my-3; }
 .md pre code { @apply bg-transparent border-0 p-0 text-inherit; }
 .md hr { @apply my-4 border-border; }
 .md img { @apply rounded-lg max-w-full; }
@@ -259,12 +297,14 @@
   }
 }
 
-/* Pop-in entrance for menus/popovers/dialogs: fade + rise + settle scale. */
-@keyframes mono-pop-in {
-  from { opacity: 0; transform: translateY(4px) scale(.98); }
-  to { opacity: 1; transform: none; }
-}
-.mono-pop-in { animation: mono-pop-in .26s cubic-bezier(0.22,1,0.36,1); transform-origin: top left; }
+/* Menus and dialogs fade in; the side panel slides. */
+@keyframes mono-pop-in { from { opacity: 0; transform: translateY(4px); } }
+.mono-pop-in { animation: mono-pop-in 140ms ease-out; }
+@keyframes mono-slide-in { from { opacity: 0; transform: translateX(16px); } }
+/* A chat that is working: the only loop in the list. */
+@keyframes mono-working { 50% { opacity: .35; transform: scaleX(.6); } }
+.mono-working { animation: mono-working 1.8s ease-in-out infinite; }
+.mono-slide-in { animation: mono-slide-in 140ms ease-out; }
 
 .thin-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
 .thin-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
@@ -275,23 +315,9 @@
 .no-scrollbar::-webkit-scrollbar { display: none; }
 
 /* Message actions reveal on hover/focus on pointer desktops; always visible on touch/mobile (U12). */
-@media (hover: hover) and (min-width: 640px) {
+@media (hover: hover) and (min-width: 768px) {
   .mono-hover-actions { opacity: 0; transition: opacity 120ms ease; }
   .mono-msg:hover .mono-hover-actions,
   .mono-msg:focus-within .mono-hover-actions,
   .mono-hover-actions:has([aria-expanded="true"]) { opacity: 1; }
-}
-
-/* 60ms press feedback for icon buttons & pills (see DESIGN.md). */
-.btn-press { transition: transform var(--duration-press) ease-out, background-color 120ms ease, color 120ms ease; }
-.btn-press:active { transform: scale(0.96); }
-@media (prefers-reduced-motion: reduce) { .btn-press:active { transform: none; } }
-
-/* Smooth theme switching (light <-> dark) without jank; motion transforms unaffected. */
-@media (prefers-reduced-motion: no-preference) {
-  body, aside, main, section, header, footer, [data-slot] {
-    transition-property: background-color, border-color, color, fill, stroke;
-    transition-duration: 0.25s;
-    transition-timing-function: ease;
-  }
 }

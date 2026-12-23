@@ -8,9 +8,9 @@ import { cn } from "../lib/utils";
 import { useStore } from "../store";
 import { useMonoApi } from "./MonoClientProvider";
 import { ProviderLogo } from "./ProviderBrand";
-import { SETUP_FIELD, SetupPage } from "./SetupPage";
+import { SetupPage } from "./SetupPage";
 import { Button } from "./ui/button";
-import { Input } from "./ui/input";
+import { Input, Select } from "./ui/field";
 
 /** Providers shown before "More". The order is the server's. */
 const FIRST_CHOICES = 5;
@@ -150,12 +150,12 @@ export function ConnectModel({
     (choice?.kind === "custom" && !baseUrl.trim()) || (needsKey && !apiKey.trim() && !hasSavedKey);
   const keyFailed = failure?.code.startsWith("key_") ?? false;
   const skip = onSkip ? (
-    <Button variant="ghost" className={cn("h-10 px-3 sm:h-9", !choice && "-ml-3")} disabled={busy !== null} onClick={onSkip}>{t.skipForNow}</Button>
+    <Button variant="ghost" className={cn("h-10 px-3 md:h-9", !choice && "-ml-3")} disabled={busy !== null} onClick={onSkip}>{t.skipForNow}</Button>
   ) : null;
 
   const tile = (active: boolean) =>
     cn(
-      "flex h-11 min-w-0 items-center gap-1.5 rounded-[6px] border bg-canvas px-2.5 text-left text-sm font-medium transition-colors hover:bg-hover disabled:opacity-50",
+      "flex h-11 min-w-0 items-center gap-1.5 rounded-md border bg-canvas px-2.5 text-left text-sm font-medium transition-colors hover:bg-hover disabled:opacity-50",
       active ? "border-fg ring-1 ring-fg" : "border-borderstrong",
     );
 
@@ -168,7 +168,7 @@ export function ConnectModel({
     >
       <div aria-busy={!ready} className="space-y-6">
         {found.length > 0 ? (
-          <ul className="overflow-hidden rounded-[10px] border border-border bg-surface">
+          <ul className="overflow-hidden rounded-xl border border-border bg-surface">
             {found.map((d) => (
               <li key={d.id} className="border-t border-border first:border-t-0">
                 <button
@@ -180,7 +180,7 @@ export function ConnectModel({
                   <ProviderLogo id={d.id} name={d.display_name} size={24} />
                   <span className="min-w-0 flex-1">
                     <span className="block font-medium">{d.display_name}</span>
-                    <span className="block text-[13px] leading-5 text-mutedfg">
+                    <span className="block text-xs leading-5 text-mutedfg">
                       {busy === d.id ? t.connecting : detectedHint(d.source, t)}
                     </span>
                   </span>
@@ -224,8 +224,8 @@ export function ConnectModel({
                 {choice.kind === "custom" ? (
                   <label className="block space-y-1.5">
                     <span className="font-medium">{t.connectAddress}</span>
-                    <Input ref={urlRef} type="url" inputMode="url" autoComplete="off" spellCheck={false} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="http://127.0.0.1:8080/v1" className={SETUP_FIELD} />
-                    <span className="block text-[13px] leading-[18px] text-mutedfg">{t.connectAddressHint}</span>
+                    <Input ref={urlRef} type="url" inputMode="url" autoComplete="off" spellCheck={false} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="http://127.0.0.1:8080/v1" />
+                    <span className="block text-xs leading-[18px] text-mutedfg">{t.connectAddressHint}</span>
                   </label>
                 ) : null}
                 {needsKey || choice.kind === "custom" ? (
@@ -242,24 +242,24 @@ export function ConnectModel({
                       onChange={(e) => { setApiKey(e.target.value); if (keyFailed) setFailure(null); }}
                       aria-invalid={keyFailed || undefined}
                       aria-describedby={keyFailed ? errorId : undefined}
-                      className={SETUP_FIELD}
+                     
                       data-testid="connect-key"
                     />
                   </label>
                 ) : null}
                 {choice.kind === "preset" && choice.preset.keyless && !failure ? (
-                  <p className="text-[13px] leading-[18px] text-mutedfg">{t.connectStartLocal.replaceAll("{name}", choice.preset.display_name)}</p>
+                  <p className="text-xs leading-[18px] text-mutedfg">{t.connectStartLocal.replaceAll("{name}", choice.preset.display_name)}</p>
                 ) : null}
               </div>
             ) : null}
 
             {failure ? (
-              <div className="space-y-2 text-[13px] leading-[18px]">
+              <div className="space-y-2 text-xs leading-[18px]">
                 <p id={errorId} role="alert" className="text-err">{connectFailureText(failure.code, failure.name, t)}</p>
                 {failure.detail && failure.code !== "key_missing" ? (
                   <details className="text-mutedfg">
                     <summary className="w-fit cursor-pointer">{t.showDetails}</summary>
-                    <pre className="mt-1.5 max-h-40 overflow-auto rounded-[6px] bg-surface2 p-2.5 font-mono text-xs break-words whitespace-pre-wrap">{failure.detail}</pre>
+                    <pre className="mt-1.5 max-h-40 overflow-auto rounded-md bg-surface2 p-2.5 font-mono text-xs break-words whitespace-pre-wrap">{failure.detail}</pre>
                   </details>
                 ) : null}
               </div>
@@ -267,21 +267,21 @@ export function ConnectModel({
             {failure && failure.code === "no_models" && failure.models.length > 0 ? (
               <label className="block space-y-1.5">
                 <span className="font-medium">{t.model}</span>
-                <select value={modelId} onChange={(e) => setModelId(e.target.value)} className={cn(SETUP_FIELD, "block w-full border bg-surface")}>
+                <Select value={modelId} onChange={(e) => setModelId(e.target.value)}>
                   <option value="">{t.connectChooseModel}</option>
                   {failure.models.map((m) => <option key={m} value={m}>{m}</option>)}
-                </select>
+                </Select>
               </label>
             ) : null}
             {choice?.kind === "preset" && choice.preset.key_url ? (
-              <a href={choice.preset.key_url} target="_blank" rel="noreferrer" className="inline-block text-[13px] leading-6 underline underline-offset-2">
+              <a href={choice.preset.key_url} target="_blank" rel="noreferrer" className="inline-block text-xs leading-6 underline underline-offset-2">
                 {t.connectGetKey.replace("{name}", choice.preset.display_name)}
               </a>
             ) : null}
 
             <div className="flex items-center gap-2">
               {choice ? (
-                <Button type="submit" className="h-10 rounded-[6px] px-4 sm:h-9" disabled={busy !== null || blocked}>
+                <Button type="submit" className="px-4" disabled={busy !== null || blocked}>
                   {busy === "form" ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
                   {busy === "form" ? t.connecting : t.connect}
                 </Button>
@@ -316,12 +316,12 @@ export function ConnectDialog({ onClose }: { onClose: () => void }) {
 export function ConnectCard({ onConnect }: { onConnect: () => void }) {
   const t = DICTS[useStore((s) => s.resolvedLocale)];
   return (
-    <div role="region" aria-label={t.connectTitle} data-testid="connect-card" className="mb-2 flex flex-wrap items-center gap-3 rounded-[10px] border border-border bg-surface px-4 py-3">
+    <div role="region" aria-label={t.connectTitle} data-testid="connect-card" className="mb-2 flex flex-wrap items-center gap-3 rounded-xl border border-border bg-surface px-4 py-3">
       <div className="min-w-0 flex-1">
         <p className="font-medium text-fg">{t.connectCardTitle}</p>
-        <p className="text-[13px] leading-[18px] text-mutedfg">{t.connectCardBody}</p>
+        <p className="text-xs leading-[18px] text-mutedfg">{t.connectCardBody}</p>
       </div>
-      <Button className="h-10 rounded-[6px] px-4 sm:h-8" onClick={onConnect}>{t.connect}</Button>
+      <Button className="px-4" onClick={onConnect}>{t.connect}</Button>
     </div>
   );
 }

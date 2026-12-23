@@ -39,7 +39,7 @@ function DrawerCard({
   return (
     <div className="fixed inset-0 z-50" style={{ pointerEvents: isPresent ? undefined : "none" }}>
       <motion.button
-        type="button" aria-label={t.close} className="absolute inset-0 bg-carbon/40"
+        type="button" aria-label={t.close} className="absolute inset-0 bg-scrim"
         initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
         transition={{ duration: 0.24, ease: "easeOut" }}
         onClick={onClose}
@@ -49,10 +49,10 @@ function DrawerCard({
         role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
         initial={{ opacity: 0, scale: 0.98, x: 24 }} animate={{ opacity: 1, scale: 1, x: 0 }} exit={{ opacity: 0, scale: 0.98, x: 24 }}
         transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
-        className="absolute inset-y-0 right-0 flex w-full max-w-sm flex-col border-l border-border bg-surface shadow-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="absolute inset-y-0 right-0 flex w-full max-w-sm flex-col border-l border-border bg-surface shadow-overlay outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <h2 className="text-[15px] font-semibold text-fg">{title}</h2>
+          <h2 className="text-base font-semibold text-fg">{title}</h2>
           <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label={t.close}><X className="size-4" /></Button>
         </div>
         <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
@@ -141,14 +141,14 @@ export function ApprovalsDrawer() {
                 <div className="mb-2 flex flex-wrap items-center gap-2">
                   <span className="text-xs font-semibold text-fg">{approvalBotName(a)}</span>
                   {a.risk_tier ? (
-                    <span className={cn("rounded-full border px-2 py-0.5 text-[11px] font-semibold", riskClass(a.risk_tier))}>{a.risk_tier}</span>
+                    <span className={cn("rounded-md border px-2 py-0.5 text-2xs font-semibold", riskClass(a.risk_tier))}>{a.risk_tier}</span>
                   ) : null}
-                  <span className="text-[11px] uppercase tracking-wide text-mutedfg">{a.status}</span>
+                  <span className="text-2xs text-mutedfg">{a.status}</span>
                   {formattedTime ? (
-                    <span className="ml-auto text-[11px] text-mutedfg" title={a.created_at}>{formattedTime}</span>
+                    <span className="ml-auto text-2xs text-mutedfg" title={a.created_at}>{formattedTime}</span>
                   ) : null}
                 </div>
-                <p className="text-[15px] font-medium leading-relaxed text-fg">{headline}</p>
+                <p className="text-base font-medium leading-relaxed text-fg">{headline}</p>
                 {a.summary && a.summary !== headline ? <p className="mt-0.5 text-sm text-fg2">{a.summary}</p> : null}
                 <div className="mt-2"><ApprovalSubject approval={a} /></div>
                 <details className="mt-2">
@@ -156,20 +156,20 @@ export function ApprovalsDrawer() {
                   <div className="mt-2 space-y-2 rounded-lg border border-border bg-surface p-2.5">
                     {a.h_act ? (
                       <div>
-                        <p className="text-[11px] font-semibold uppercase tracking-wide text-mutedfg">H_act</p>
+                        <p className="text-2xs font-semibold text-mutedfg">H_act</p>
                         <p className="mt-0.5 break-all font-mono text-xs text-fg">{a.h_act}</p>
                       </div>
                     ) : null}
                     {a.action ? (
                       <div>
-                        <p className="text-[11px] font-semibold uppercase tracking-wide text-mutedfg">{t.capability}</p>
+                        <p className="text-2xs font-semibold text-mutedfg">{t.capability}</p>
                         <p className="mt-0.5 break-all font-mono text-xs text-fg">{a.action}</p>
                       </div>
                     ) : null}
                     {payloadText ? (
                       <div>
-                        <p className="text-[11px] font-semibold uppercase tracking-wide text-mutedfg">{t.payload}</p>
-                        <pre className="thin-scroll mt-0.5 max-h-44 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-fg2">{payloadText}</pre>
+                        <p className="text-2xs font-semibold text-mutedfg">{t.payload}</p>
+                        <pre className="thin-scroll mt-0.5 max-h-44 overflow-auto whitespace-pre-wrap break-all font-mono text-2xs leading-relaxed text-fg2">{payloadText}</pre>
                       </div>
                     ) : null}
                   </div>
@@ -210,19 +210,19 @@ export function DelegationsDrawer() {
         <ol className="relative space-y-4 border-l border-border pl-5">
           {delegations.map((d) => (
             <li key={d.id} className="relative">
-              <span className="absolute -left-[25px] top-1 size-2.5 rounded-full border-2 border-surface bg-silver" />
+              <span className="absolute -left-[25px] top-1 size-2.5 rounded-full border-2 border-surface bg-borderstrong" />
               <p className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-fg">
                 <span>{d.from_soul}</span>
                 <ArrowRight className="size-3.5 text-mutedfg" aria-label={t.delegationTo} />
                 <span>{d.to_soul}</span>
-                <span className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-fg2">{d.status}</span>
+                <span className="rounded-md border border-border bg-surface2 px-2 py-0.5 text-2xs text-fg2">{d.status}</span>
               </p>
               {d.report?.result ? (
                 <p className="mt-1 text-sm text-fg2">
                   <span className="text-mutedfg">{t.resultSummary}: </span>{d.report.result}
                 </p>
               ) : null}
-              {d.created_at ? <p className="mt-0.5 text-[11px] text-mutedfg">{d.created_at}</p> : null}
+              {d.created_at ? <p className="mt-0.5 text-2xs text-mutedfg">{d.created_at}</p> : null}
             </li>
           ))}
         </ol>

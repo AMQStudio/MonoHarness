@@ -4,10 +4,11 @@ import { createContext, memo, useContext, useMemo, useState, type FC } from "rea
 import { type Dictionary } from "../i18n";
 import { cn } from "../lib/utils";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
+import { PHONE, useMedia } from "../lib/useMedia";
 import { useStore } from "../store";
 import { type AttachmentInfo, type TurnPart, type UiMessage } from "../api/types";
 import { MarkdownText } from "./assistant-ui/markdown-text";
-import { MessageToolbar, OrderedTurnThought, SourcePills, useIsMobileViewport } from "./ThinkingTimeline";
+import { MessageToolbar, OrderedTurnThought, SourcePills } from "./ThinkingTimeline";
 import { changedFiles, isTurnActive, isTurnHalted, headerMode, segments, questionOf } from "../lib/turnParts";
 import { LinkedArtifactCard, TurnTaskCard, ActivityGroup, TurnChangesCard } from "./TurnActivity";
 import { Button } from "./ui/button";
@@ -60,9 +61,9 @@ function UserMessageActions({
 }) {
   const t = useT();
   const { isCopied, copyToClipboard } = useCopyToClipboard();
-  const mobile = useIsMobileViewport();
+  const mobile = useMedia(PHONE);
   const [menuOpen, setMenuOpen] = useState(false);
-  const btn = "inline-flex size-7 items-center justify-center rounded-full text-mutedfg transition-colors hover:bg-surface2 hover:text-fg";
+  const btn = "inline-flex size-7 items-center justify-center rounded-full text-mutedfg transition-colors hover:bg-hover hover:text-fg";
   const hasSecondary = Boolean(onShare || onFork);
   return (
     <div className="mono-hover-actions mt-1 flex justify-end gap-0.5" data-testid="user-message-actions">
@@ -111,7 +112,7 @@ function UserMessageActions({
             align="end"
             sideOffset={4}
             data-testid="user-toolbar-overflow-menu"
-            className="z-30 min-w-[164px] rounded-xl border border-border bg-surface p-1 shadow-xl"
+            className="min-w-[164px]"
             trigger={
               <button type="button" className={btn} data-testid="user-toolbar-overflow" aria-haspopup="menu" aria-label={t.moreActions} title={t.moreActions}>
                 <MoreHorizontal className="size-3.5" aria-hidden="true" />
@@ -123,7 +124,7 @@ function UserMessageActions({
                   type="button"
                   role="menuitem"
                   data-testid="user-share-btn"
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg hover:bg-surface2"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg hover:bg-hover"
                   onClick={() => { setMenuOpen(false); onShare(); }}
                 >
                   <Share2 className="size-3.5 text-mutedfg" aria-hidden="true" />
@@ -136,7 +137,7 @@ function UserMessageActions({
                   role="menuitem"
                   data-testid="user-fork-btn"
                   disabled={editDisabled}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg hover:bg-surface2 disabled:opacity-40"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg hover:bg-hover disabled:opacity-40"
                   onClick={() => { setMenuOpen(false); onFork(); }}
                 >
                   <GitBranch className="size-3.5 text-mutedfg" aria-hidden="true" />
@@ -205,7 +206,7 @@ function OrderedAssistantParts({
         // never index past the message content it currently exposes.
         const index = textIndex++;
         return (
-          <div key={part.id} {...partAttrs(part)} data-speech-role={part.role} className="mono-committed-speech text-[15px] leading-relaxed text-fg">
+          <div key={part.id} {...partAttrs(part)} data-speech-role={part.role} className="mono-committed-speech text-base leading-relaxed text-fg">
             {index < contentLength ? (
               <MessagePrimitive.PartByIndex index={index} components={{ Text: MarkdownText }} />
             ) : (
@@ -247,7 +248,7 @@ function OrderedAssistantParts({
     <div className="min-w-0 space-y-2" data-testid="ordered-turn-parts">
       {bodyNodes}
       {message.pending && message.preview_text ? (
-        <div className="text-[15px] leading-relaxed text-fg" data-streaming="true">
+        <div className="text-base leading-relaxed text-fg" data-streaming="true">
           {textIndex < contentLength ? (
             <MessagePrimitive.PartByIndex index={textIndex} components={{ Text: MarkdownText }} />
           ) : (
@@ -299,7 +300,7 @@ export const MessageItem: FC = memo(function MessageItem() {
               onSend={(next) => { setEditing(false); actions.onEditSend(next, atts); }}
             />
           ) : markers.text.trim() || atts.length === 0 ? (
-            <div className="inline-block rounded-3xl border border-border bg-surface2 px-4 py-2.5 text-[15px] leading-relaxed text-fg">
+            <div className="inline-block rounded-3xl border border-border bg-surface2 px-4 py-2.5 text-base leading-relaxed text-fg">
               <MessagePrimitive.Parts components={{ Text: UserText }} />
             </div>
           ) : null}
@@ -315,7 +316,7 @@ export const MessageItem: FC = memo(function MessageItem() {
           {artifactIds.length > 0 ? (
             <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
               {artifactIds.map((id) => (
-                <span key={id} className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2 py-0.5 text-xs text-mutedfg">
+                <span key={id} className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2 py-0.5 text-xs text-mutedfg">
                   <FolderOpen className="size-3" aria-hidden="true" />
                   {id}
                 </span>
@@ -342,7 +343,7 @@ export const MessageItem: FC = memo(function MessageItem() {
       ) : null}
       {!raw?.parts && text ? (
         <div
-          className="text-[15px] leading-relaxed text-fg"
+          className="text-base leading-relaxed text-fg"
           data-streaming={raw?.pending ? "true" : undefined}
         >
           <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
@@ -373,7 +374,7 @@ export const MessageItem: FC = memo(function MessageItem() {
             <AlertCircle className={cn("mt-0.5 size-4 shrink-0", hasRenderedText ? "text-warn" : "text-err")} aria-hidden="true" />
             <div className="min-w-0 flex-1 space-y-2">
               <p className="font-medium text-fg">{errorCardTitle(raw, hasRenderedText, t)}</p>
-              <p className="text-[13px] leading-relaxed text-fg2">
+              <p className="text-xs leading-relaxed text-fg2">
                 {friendlyUsageWindowMessage(raw, t) ?? (isManagedMode ? friendlyManagedError(raw, t) : raw.error)}
               </p>
               <div className="flex flex-wrap gap-2">
@@ -399,7 +400,7 @@ export const MessageItem: FC = memo(function MessageItem() {
               {!isManagedMode && (raw.error_detail || raw.error_code || raw.error_upstream_status !== undefined) ? (
                 <details className="mt-1">
                   <summary className="cursor-pointer text-xs font-medium text-fg2 hover:text-fg">{t.technicalDetails}</summary>
-                  <div className="mt-1.5 space-y-0.5 font-mono text-[11px] leading-relaxed text-fg2">
+                  <div className="mt-1.5 space-y-0.5 font-mono text-2xs leading-relaxed text-fg2">
                     {raw.error_code ? <p className="break-words">code: {raw.error_code}</p> : null}
                     {raw.error_upstream_status !== undefined ? <p>upstream_status: {raw.error_upstream_status}</p> : null}
                     {raw.error_detail ? <p className="whitespace-pre-wrap break-words">{raw.error_detail}</p> : null}

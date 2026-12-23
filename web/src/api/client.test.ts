@@ -10,7 +10,7 @@ const groupedFixture = {
       plugin_id: "e2eplug",
       plugin_name: "E2E Plug",
       sidebar_views: [{ id: "side-main", title: "Main", entry: "main.html" }],
-      right_panels: [{ id: "panel-preview", title: "Preview", entry: "preview.html" }],
+      chat_panels: [{ id: "panel-preview", title: "Preview", entry: "preview.html" }],
       status_bar: [{ id: "status-pill", title: "Ready" }],
       settings_sections: [{ id: "cfg-main", title: "Config", entry: "settings.html" }],
       commands: [{ id: "hello", title: "Hello" }],
@@ -19,7 +19,7 @@ const groupedFixture = {
       plugin_id: "plugin-workspace",
       plugin_name: "Workspace",
       sidebar_views: [{ id: "ws-explorer", title: "Workspace Explorer", entry: "explorer.html" }],
-      right_panels: [{ id: "ws-preview", title: "Workspace Preview", entry: "preview.html" }],
+      chat_panels: [{ id: "ws-preview", title: "Workspace Preview", entry: "preview.html" }],
       status_bar: [],
       settings_sections: [],
       commands: [{ id: "ws-search", title: "Workspace: Search files" }],
@@ -34,7 +34,7 @@ describe("flattenContributions (grouped server contract)", () => {
       { id: "side-main", plugin_id: "e2eplug", plugin_name: "E2E Plug", title: "Main", entry: "main.html", icon: undefined },
       { id: "ws-explorer", plugin_id: "plugin-workspace", plugin_name: "Workspace", title: "Workspace Explorer", entry: "explorer.html", icon: undefined },
     ]);
-    expect(flat.right_panels.map((c) => c.id)).toEqual(["panel-preview", "ws-preview"]);
+    expect(flat.chat_panels.map((c) => c.id)).toEqual(["panel-preview", "ws-preview"]);
     expect(flat.status_bar.map((c) => `${c.plugin_id}:${c.id}`)).toEqual(["e2eplug:status-pill"]);
     expect(flat.settings_sections).toHaveLength(1);
     expect(flat.commands.map((c) => c.id)).toEqual(["hello", "ws-search"]);
@@ -49,7 +49,7 @@ describe("flattenContributions (grouped server contract)", () => {
     const visible = filterHiddenContributions(flat, hidden);
     expect(visible.sidebar_views.map((c) => c.id)).toEqual(["side-main"]);
     expect(visible.commands.map((c) => c.id)).toEqual(["ws-search"]);
-    expect(visible.right_panels).toHaveLength(2);
+    expect(visible.chat_panels).toHaveLength(2);
   });
 });
 
@@ -128,5 +128,16 @@ describe("api.getPeople and api.resolveApproval contracts", () => {
       decision: "approve",
       status: "approved",
     });
+  });
+
+  it("does not list deleted assistants", async () => {
+    localStorage.removeItem("mono_mock_api");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ souls: [
+        { soul_id: "soul", display_name: "Mono", is_default: true, state: "active" },
+        { soul_id: "bot-2", display_name: "Travel", state: "tombstoned" },
+      ] }), { status: 200 }),
+    );
+    expect((await api.listSouls()).map((x) => x.id)).toEqual(["soul"]);
   });
 });

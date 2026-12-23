@@ -1,13 +1,11 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { MotionConfig } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "./ChatCanvas";
 import { InlineDiagram, buildSandboxedHtmlDoc } from "./InlineDiagram";
-import { MonoClientProvider } from "./MonoClientProvider";
-import { Sidebar } from "./MultiBotSidebar";
+import { Sidebar } from "./Sidebar";
 import { ScopedSettings } from "./ScopedSettings";
 import { useStore } from "../store";
-import { renderWithStore } from "../test-utils/render";
+import { renderWithStore, phoneMatchMedia } from "../test-utils/render";
 import { mockApi } from "../test-utils/mockApi";
 
 beforeEach(() => {
@@ -104,38 +102,29 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     expect(row.querySelector(".lucide-folder")).toBeNull();
   });
 
-  it("Item #4: mobile sidebar ignores desktop collapsed=true rail and hides cleanly when mobileOpen=false", () => {
+  it("on phones the closed chat list is not on the page, also when the desktop list was hidden; choosing a chat closes it", async () => {
     const originalMatchMedia = window.matchMedia;
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: query === "(max-width: 639px)",
-      media: query,
-      onchange: null,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    }));
+    window.matchMedia = phoneMatchMedia;
     try {
       useStore.setState({ sidebarCollapsed: true, mobileSidebarOpen: false });
-      const { rerender } = renderWithStore(<Sidebar />);
-      const aside = screen.getByTestId("sidebar");
-      expect(aside.style.width).toBe("min(85vw, 300px)");
-      expect(aside.className).toContain("-translate-x-full");
-      expect(aside.className).toContain("pointer-events-none");
-      expect(aside.className).toContain("invisible");
-      expect(aside).toHaveAttribute("aria-hidden", "true");
+      renderWithStore(<><Sidebar /><Chat /></>);
+      expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
 
-      useStore.setState({ mobileSidebarOpen: true });
-      rerender(
-        <MotionConfig reducedMotion="user">
-          <MonoClientProvider>
-            <Sidebar />
-          </MonoClientProvider>
-        </MotionConfig>,
-      );
-      expect(screen.getByText(/New assistant/i)).toBeInTheDocument();
-      expect(aside).not.toHaveAttribute("aria-hidden");
+      const opener = screen.getAllByRole("button", { name: "Show chat list" })[0];
+      opener.focus();
+      fireEvent.click(opener);
+      const list = screen.getByTestId("sidebar");
+      expect(within(list).getByRole("button", { name: "Close" })).toHaveFocus();
+      expect(screen.getByRole("main", { hidden: true })).toHaveAttribute("inert");
+
+      fireEvent.keyDown(list, { key: "Escape" });
+      expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
+      await waitFor(() => expect(opener).toHaveFocus());
+      expect(screen.getByRole("main")).not.toHaveAttribute("inert");
+
+      fireEvent.click(opener);
+      fireEvent.click(screen.getAllByTestId(/^session-row-/)[0].querySelector("button") as HTMLElement);
+      expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
     } finally {
       window.matchMedia = originalMatchMedia;
     }

@@ -57,6 +57,18 @@ on_failure = "allow" # "allow" (default) | "deny": what happens without an answe
 
 A manifest without `[contributes]` remains valid and runs with no UI contributions.
 
+| UI surface | Where it appears |
+|---|---|
+| `sidebar_views` | Entry in the sidebar (four, the rest under "More"); opens as a tab of the side panel |
+| `chat_panels` | Tab of the side panel next to the chat |
+| `message_parts` | Card inside an answer |
+| `composer_actions` | Item in the add menu of the composer |
+| `status_bar` | Short text in the chat header |
+| `settings_sections` | Section in Settings |
+| `commands` | Search (Ctrl or Cmd K) and `/` in the composer |
+
+Any other surface name makes the manifest invalid, and the error names it.
+
 ## UI Bridge (`postMessage`)
 
 Plugin UI panels run inside a sandboxed iframe (`sandbox="allow-scripts"`, without
@@ -64,7 +76,7 @@ Plugin UI panels run inside a sandboxed iframe (`sandbox="allow-scripts"`, witho
 incoming message.
 
 Host to plugin:
-- `mono:theme`: `{ type, mode, tokens }`
+- `mono:theme`: `{ type, mode, tokens }` (`tokens` are hex colours: `canvas`, `sidebar`, `surface`, `surface2`, `hover`, `fg`, `fg2`, `mutedfg`, `border`, `borderstrong`, `control`, `accent`, `accentfg`, `ok`, `warn`, `err`, `diffadd`, `diffremove`)
 - `mono:context`: `{ type, soulId, place, locale, theme, part? }` (`part` carries `data` for `message_parts` renderers)
 - `mono:event`: `{ type, event, payload }`
 - `mono:invoke_result`: `{ type, reqId, ok, result?, error? }`

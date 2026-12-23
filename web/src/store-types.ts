@@ -1,7 +1,7 @@
 // Settings tabs and the shapes the app store holds: pending attachments, toasts and State.
 import type {
   AliasModel, Approval, AttachmentInfo, AuthState, Delegation, LocaleSetting, MarketplaceEntry,
-  PluginContribution, PluginContributions, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul, StatusResponse,
+  PluginContributions, PluginInfo, ProviderInfo, ScheduleJob, Session, Soul, StatusResponse,
   ThemeSetting, UiMessage,
 } from "./api/types";
 
@@ -23,6 +23,16 @@ export interface PendingAttachment {
   error?: string;
 }
 
+/** A file shown in the side panel; `streamUrl` is always built by the host. */
+export interface FilePreview {
+  name?: string;
+  mime?: string;
+  streamUrl?: string;
+  text?: string;
+}
+
+export const PREVIEW_TAB = "preview";
+
 export interface Toast {
   id: string;
   kind: "ok" | "err" | "info";
@@ -35,7 +45,6 @@ export interface State {
   resolvedLocale: "en" | "id";
   deploymentMode: DeploymentMode;
   sidebarCollapsed: boolean;
-  sidebarWidth: number;
   mobileSidebarOpen: boolean;
   status: StatusResponse | null;
   needsSetup: boolean | null;
@@ -51,8 +60,9 @@ export interface State {
   allContributions: PluginContributions | null;
   /** Hidden plugin-UI contribution keys (`"<plugin>:<surface>:<id>"`). */
   hiddenPluginUi: string[];
-  activePluginPanel: PluginContribution | null;
-  pluginPreview: { name?: string; mime?: string; streamUrl?: string; text?: string } | null;
+  /** Open tab of the side panel: `"<plugin>:<id>"` of a plugin view, `PREVIEW_TAB`, or null when closed. */
+  panel: string | null;
+  pluginPreview: FilePreview | null;
   settingsQuery: string;
   souls: Soul[];
   sessionsBySoul: Record<string, Session[]>;
@@ -65,6 +75,10 @@ export interface State {
   /** Per-session streaming flags: Chat B stays sendable while Chat A streams. */
   streamingByPlace: Record<string, boolean>;
   processingPlaces: Record<string, boolean>;
+  /** Chats whose turn is parked on an approval or a question. */
+  waitingPlaces: Record<string, boolean>;
+  /** The event stream could not be reached at the last attempt. */
+  connectionLost: boolean;
   unreadPlaces: Record<string, number>;
   promiseAlertsByPlace: Record<string, boolean>;
   approvals: Approval[];
@@ -84,7 +98,8 @@ export interface State {
   shareTarget: { messageId?: string; place?: string } | null;
   drawer: DrawerKind;
   quickSearchOpen: boolean;
-  newBotOpen: boolean;
+  /** Assistant being edited: its id, `"new"`, or null when the form is closed. */
+  assistantForm: string | null;
   pendingAttachments: PendingAttachment[];
   composerModel: string;
   composerEffort: string;
@@ -98,10 +113,8 @@ export interface State {
   setLocale: (l: LocaleSetting) => void;
   setDeploymentMode: (mode: DeploymentMode) => void;
   toggleSidebar: () => void;
-  setSidebarWidth: (width: number) => void;
   setMobileSidebarOpen: (open: boolean) => void;
   loadSoulsAndSessions: () => Promise<void>;
-  selectSoul: (soulId: string) => Promise<void>;
   selectSession: (place: string, soulId?: string) => Promise<void>;
   createSoul: (body: { name: string; instructions?: string; bio?: string; avatar_url?: string; model?: string; effort?: string; timezone?: string }) => Promise<Soul | null>;
   login: (username: string, password: string) => Promise<boolean>;
@@ -112,8 +125,9 @@ export interface State {
   loadAllContributions: () => Promise<void>;
   setPluginUiVisibility: (hidden: string[]) => Promise<void>;
   togglePluginUiVisibility: (key: string) => Promise<void>;
-  setActivePluginPanel: (c: PluginContribution | null) => void;
-  setPluginPreview: (p: { name?: string; mime?: string; streamUrl?: string; text?: string } | null) => void;
+  openPanel: (panel: string | null) => void;
+  /** Shows a file in the side panel; null closes it. */
+  setPluginPreview: (p: FilePreview | null) => void;
   setSettingsQuery: (q: string) => void;
   updateSoul: (id: string, body: Partial<Soul>) => Promise<void>;
   deleteSoul: (id: string) => Promise<void>;
@@ -144,7 +158,7 @@ export interface State {
   setShareTarget: (target: { messageId?: string; place?: string } | null) => void;
   setDrawer: (d: DrawerKind) => void;
   setQuickSearchOpen: (open: boolean) => void;
-  setNewBotOpen: (open: boolean) => void;
+  setAssistantForm: (target: string | null) => void;
   setComposerModel: (m: string) => void;
   setComposerEffort: (e: string) => void;
   syncComposerEffort: (e: string) => void;

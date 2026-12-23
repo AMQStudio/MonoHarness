@@ -9,6 +9,7 @@ import { DICTS } from "../../i18n";
 import { useStore } from "../../store";
 import { useMonoApi } from "../MonoClientProvider";
 import { Button } from "../ui/button";
+import { Tabs } from "../ui/tabs";
 import { cn } from "../../lib/utils";
 
 function useT() {
@@ -248,22 +249,8 @@ export function RuntimeHub() {
 
   return (
     <div className="space-y-3" data-testid="runtime-hub">
-      <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label={t.tabRuntime}>
-        {tabs.map((x) => (
-          <button
-            key={x.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === x.id}
-            onClick={() => setTab(x.id)}
-            className={cn(
-              "rounded-full border px-2.5 py-1 text-[13px] font-medium transition-colors",
-              tab === x.id ? "border-accent bg-accent text-accentfg" : "border-border bg-surface2 text-fg2 hover:text-fg",
-            )}
-          >
-            {x.label}
-          </button>
-        ))}
+      <div className="flex items-center gap-2">
+        <Tabs className="flex-1" label={t.tabRuntime} value={tab} onChange={setTab} items={tabs} />
         <Button size="xs" variant="outline" className="ml-auto" disabled={loading} onClick={() => (tab === "updates" ? void checkUpdates() : setNonce((n) => n + 1))}>
           {loading ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="size-3.5" aria-hidden="true" />}
           {t.refresh}
@@ -322,7 +309,7 @@ export function RuntimeHub() {
                         </span>
                         <span
                           className={cn(
-                            "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                            "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-2xs font-medium",
                             status === "pass"
                               ? "border-ok/35 bg-ok/10 text-ok"
                               : status === "warn"
@@ -386,7 +373,7 @@ export function RuntimeHub() {
 
               {usageRows.length > 0 ? (
                 <div className="space-y-1.5">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-mutedfg">
+                  <p className="text-xs font-semibold text-mutedfg">
                     {t.modelBreakdown}
                   </p>
                   <ul className="space-y-1.5">
@@ -440,7 +427,7 @@ export function RuntimeHub() {
                         </span>
                         <span
                           className={cn(
-                            "rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                            "rounded-md border px-2 py-0.5 text-2xs font-medium",
                             linked ? "border-ok/35 bg-ok/10 text-ok" : "border-border bg-surface2 text-mutedfg",
                           )}
                         >
@@ -450,7 +437,7 @@ export function RuntimeHub() {
                       {places.length > 0 ? (
                         <div className="mt-1.5 flex flex-wrap gap-1">
                           {places.map((pl) => (
-                            <span key={pl} className="rounded-md border border-border bg-surface2 px-1.5 py-0.5 font-mono text-[11px] text-fg2">
+                            <span key={pl} className="rounded-md border border-border bg-surface2 px-1.5 py-0.5 font-mono text-2xs text-fg2">
                               {pl}
                             </span>
                           ))}
@@ -479,11 +466,11 @@ export function RuntimeHub() {
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       {item.cron ? (
-                        <span className="rounded-full border border-border bg-surface2 px-2 py-0.5 font-mono text-[10px] text-fg2">
+                        <span className="rounded-md border border-border bg-surface2 px-2 py-0.5 font-mono text-2xs text-fg2">
                           {item.cron}
                         </span>
                       ) : null}
-                      <span className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] font-medium text-fg2">
+                      <span className="rounded-md border border-border bg-surface2 px-2 py-0.5 text-2xs font-medium text-fg2">
                         {item.status}
                       </span>
                     </div>
@@ -557,7 +544,7 @@ export function RuntimeHub() {
                     <ShieldCheck className="size-3.5 text-accent" aria-hidden="true" />
                     {t.policyEngine}
                   </span>
-                  <span className="font-medium uppercase tracking-wide text-fg2">{policyEngineLabel}</span>
+                  <span className="font-medium text-fg2">{policyEngineLabel}</span>
                 </div>
               ) : null}
               {policyRbac ? (
@@ -566,7 +553,7 @@ export function RuntimeHub() {
                     <span>Roles: {(policyRbac.roles as unknown[]).map((r) => str(r)).filter(Boolean).join(", ")}</span>
                   ) : null}
                   {policyRbac.fallback_role ? (
-                    <span className="ml-auto font-mono text-[11px] text-mutedfg">
+                    <span className="ml-auto font-mono text-2xs text-mutedfg">
                       fallback: {str(policyRbac.fallback_role)}
                     </span>
                   ) : null}
@@ -585,7 +572,7 @@ export function RuntimeHub() {
                           {effect ? (
                             <span
                               className={cn(
-                                "rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                                "rounded-md border px-2 py-0.5 text-2xs font-medium",
                                 effect === "permit" || effect === "allow"
                                   ? "border-ok/35 bg-ok/10 text-ok"
                                   : "border-err/40 bg-err/10 text-err",
@@ -595,7 +582,7 @@ export function RuntimeHub() {
                             </span>
                           ) : null}
                         </div>
-                        {desc ? <p className="mt-1 whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-fg2">{desc}</p> : null}
+                        {desc ? <p className="mt-1 whitespace-pre-wrap font-mono text-2xs leading-relaxed text-fg2">{desc}</p> : null}
                       </li>
                     );
                   })}
@@ -618,7 +605,7 @@ export function RuntimeHub() {
                 </div>
                 <span
                   className={cn(
-                    "rounded-full border px-2.5 py-0.5 text-xs font-medium",
+                    "rounded-md border px-2.5 py-0.5 text-xs font-medium",
                     updates.update_available
                       ? "border-warn/40 bg-warn/10 text-warn"
                       : "border-ok/35 bg-ok/10 text-ok",

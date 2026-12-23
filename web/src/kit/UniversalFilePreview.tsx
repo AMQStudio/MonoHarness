@@ -362,7 +362,7 @@ export function UniversalFilePreview({
     return (
       <pre
         data-testid="universal-code-view"
-        className={cn("p-4 font-mono text-[13px] leading-relaxed text-fg whitespace-pre-wrap break-words", className)}
+        className={cn("p-4 font-mono text-xs leading-relaxed text-fg whitespace-pre-wrap break-words", className)}
       >
         {resolvedText}
       </pre>
@@ -428,7 +428,7 @@ export function UniversalFilePreview({
           </div>
           <div className="text-center">
             <p className="font-mono text-xs font-semibold text-fg">{name}</p>
-            <p className="text-[11px] text-mutedfg">
+            <p className="text-2xs text-mutedfg">
               {mime}
               {sizeBytes != null ? ` · ${formatBytes(sizeBytes)}` : ""}
             </p>
@@ -457,7 +457,7 @@ export function UniversalFilePreview({
           <Button type="button" size="xs" variant="outline" onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))} aria-label="Zoom out">
             <ZoomOut className="size-3.5" aria-hidden="true" />
           </Button>
-          <span className="min-w-10 text-center font-mono text-[11px] text-mutedfg">{Math.round(zoom * 100)}%</span>
+          <span className="min-w-10 text-center font-mono text-2xs text-mutedfg">{Math.round(zoom * 100)}%</span>
           <Button type="button" size="xs" variant="outline" onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))} aria-label="Zoom in">
             <ZoomIn className="size-3.5" aria-hidden="true" />
           </Button>
@@ -487,7 +487,7 @@ export function UniversalFilePreview({
               href={mediaUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-xs font-medium text-fg hover:bg-surface2"
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-xs font-medium text-fg hover:bg-hover"
             >
               <ExternalLink className="size-3" aria-hidden="true" />
               Open
@@ -552,7 +552,7 @@ export function UniversalFilePreview({
     return (
       <pre
         data-testid="universal-json-preview"
-        className={cn("p-4 font-mono text-[13px] leading-relaxed text-fg whitespace-pre-wrap break-words", className)}
+        className={cn("p-4 font-mono text-xs leading-relaxed text-fg whitespace-pre-wrap break-words", className)}
       >
         {formatted}
       </pre>
@@ -563,7 +563,7 @@ export function UniversalFilePreview({
     return (
       <pre
         data-testid="universal-code-view"
-        className={cn("p-4 font-mono text-[13px] leading-relaxed text-fg whitespace-pre-wrap break-words", className)}
+        className={cn("p-4 font-mono text-xs leading-relaxed text-fg whitespace-pre-wrap break-words", className)}
       >
         {resolvedText}
       </pre>

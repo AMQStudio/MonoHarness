@@ -196,6 +196,30 @@ async fn souls_sessions_chat_and_messages_roundtrip() {
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("second"), "{body}");
 
+    // Any other one can.
+    let r = json_req(
+        "POST",
+        "/api/souls",
+        &json!({ "soul_id": "third", "display_name": "Third" }),
+        &env,
+        true,
+    );
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let r = json_req("DELETE", "/api/souls/third", &json!({}), &env, true);
+    let (status, _, body) = call(&env.app, r).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let r = json_req("GET", "/api/souls", &json!({}), &env, false);
+    let (_, _, body) = call(&env.app, r).await;
+    let v: Value = serde_json::from_str(&body).expect("souls json");
+    let third = v["souls"]
+        .as_array()
+        .and_then(|l| l.iter().find(|x| x["soul_id"] == "third"));
+    assert_eq!(
+        third.expect("kept as a tombstone")["routable"],
+        json!(false)
+    );
+
     // Sessions: default place exists; create + rename a new one.
     let r = json_req("GET", "/api/souls/soul/sessions", &json!({}), &env, false);
     let (status, _, body) = call(&env.app, r).await;

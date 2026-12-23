@@ -5,7 +5,7 @@ import { BotAvatar } from "./BotAvatar";
 import { Chat } from "./ChatCanvas";
 import { InlineDiagram } from "./InlineDiagram";
 import { MonoClientProvider } from "./MonoClientProvider";
-import { Sidebar } from "./MultiBotSidebar";
+import { Sidebar } from "./Sidebar";
 import { ScopedSettings } from "./ScopedSettings";
 import { OrderedTurnThought } from "./ThinkingTimeline";
 import { asstMsg, ev } from "../test-utils/turnFrames";
@@ -109,9 +109,8 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
   it("A4-b: Delete chat uses a modal dialog with scheduled-task notice and delete-files checkbox", async () => {
     const spy = vi.spyOn(defaultApiClient, "deleteSession").mockResolvedValueOnce(undefined);
     renderWithStore(<Sidebar />);
-    const row = screen.getByText("Recent thread").closest("div") as HTMLElement;
-    fireEvent.contextMenu(row, { clientX: 80, clientY: 80 });
-    const menu = await screen.findByTestId("sidebar-context-menu");
+    fireEvent.contextMenu(screen.getByText("Recent thread"));
+    const menu = await screen.findByTestId("chat-menu");
     fireEvent.click(within(menu).getByRole("menuitem", { name: /Delete chat/i }));
 
     const modal = await screen.findByTestId("delete-chat-modal");
@@ -123,7 +122,7 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     await waitFor(() => expect(spy).toHaveBeenCalledWith("web:recent", { deleteFiles: true }));
   });
 
-  it("A6 & B8: per-bot + opens an ephemeral draft without persisting empty chats until first message", async () => {
+  it("A6 & B8: New chat for a filtered assistant opens an ephemeral draft without persisting empty chats until first message", async () => {
     const createSpy = mockApi({
       createSession: {
         place: "web:sushi-draft-1",
@@ -132,7 +131,9 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       },
     }).createSession;
     renderWithStore(<Sidebar />);
-    fireEvent.click(screen.getByRole("button", { name: /New chat with this assistant: Sushi/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Show chats of: All assistants" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Sushi" }));
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
     expect(createSpy).not.toHaveBeenCalled();
     expect(useStore.getState().activeSoulId).toBe("sushi");
     expect(useStore.getState().activePlace).toBeNull();
@@ -160,8 +161,8 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
       promiseAlertsByPlace: { "web:old": true },
     });
     renderWithStore(<Sidebar />);
-    expect(screen.getByLabelText("Processing in background")).toBeInTheDocument();
-    expect(screen.getByLabelText("Scheduled update")).toBeInTheDocument();
+    expect(within(screen.getByTestId("session-row-web:recent")).getByText("Working")).toBeInTheDocument();
+    expect(within(screen.getByTestId("session-row-web:old")).getByText("New reply")).toBeInTheDocument();
   });
 
   it("B2 & B3: Effort dropdown shows descriptions without icons filtered by model; Approval mode shows icons + descriptions", async () => {
@@ -178,12 +179,13 @@ describe("Wave 1 bug & gap regressions (Bug dan Gap.pdf)", () => {
     expect(within(approvalMenu).getByText(/Asks before risky actions/i)).toBeInTheDocument();
   });
 
-  it("B4: collapsed sidebar shows only Mono logo and expand chevron (hides footerSlot and P profile button)", () => {
+  it("a hidden chat list takes no space; the header brings it back", () => {
     useStore.setState({ sidebarCollapsed: true });
-    renderWithStore(<Sidebar footerSlot={<div data-testid="consumer-footer">Operator</div>} />);
-    expect(screen.getByRole("button", { name: /Expand sidebar/i })).toBeInTheDocument();
+    renderWithStore(<><Sidebar footerSlot={<div data-testid="consumer-footer">Operator</div>} /><Chat /></>);
+    expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
     expect(screen.queryByTestId("consumer-footer")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Owner profile/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "Show chat list" })[1]);
+    expect(screen.getByTestId("consumer-footer")).toBeInTheDocument();
   });
 
   it("B6 & B7: SoulTab renders real embeddings stats, ModelTab saves nested model section, and v0.1.0 icon uses text-fg", async () => {

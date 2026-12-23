@@ -1,12 +1,13 @@
 import { segments } from "../lib/turnParts";
 import { ActivityGroup } from "./TurnActivity";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthGate } from "./AuthGate";
 import { Chat } from "./ChatCanvas";
-import { Modal } from "./Modal";
-import { NewBotModal, Sidebar } from "./MultiBotSidebar";
+import { Dialog } from "./ui/dialog";
+import { AssistantForm } from "./AssistantForm";
+import { Sidebar } from "./Sidebar";
 import { PluginIcon, humanizePluginName } from "./PluginIcon";
 import { PluginWebviewHost } from "./PluginWebviewHost";
 import { ModelSelect, ProviderLogo, formatModelName, formatProviderName } from "./ProviderBrand";
@@ -48,6 +49,7 @@ beforeEach(() => {
     settingsQuery: "",
     quickSearchOpen: false,
     drawer: null,
+    assistantForm: null,
     resolvedLocale: "en",
     localeSetting: "auto",
   });
@@ -166,7 +168,7 @@ describe("portal Modal + EditBot avatar", () => {
     render(
       <MotionConfig reducedMotion="user">
         <aside data-testid="sidebar-shell">
-          <Modal open title="Settings" onClose={() => undefined}>Body</Modal>
+          <Dialog open title="Settings" onClose={() => undefined}>Body</Dialog>
         </aside>
       </MotionConfig>,
     );
@@ -175,10 +177,11 @@ describe("portal Modal + EditBot avatar", () => {
     expect(document.body.contains(dialog)).toBe(true);
   });
 
-  it("EditBotModal: photo upload shows Remove photo and the new avatar preview", async () => {
-    const { container } = renderWithStore(<aside>
-      <NewBotModal open editing={{ id: "sushi", name: "Sushi", instructions: "food", is_default: false }} onClose={() => undefined} />
-    </aside>);
+  it("assistant form: photo upload shows Remove photo and the new avatar preview", async () => {
+    const { container } = renderWithStore(<aside><AssistantForm /></aside>, {
+      souls: [{ id: "sushi", name: "Sushi", instructions: "food", is_default: false }],
+      assistantForm: "sushi",
+    });
     const dialog = await screen.findByRole("dialog", { name: /Edit assistant/i });
     expect(dialog.closest("aside")).toBeNull();
     const input = container.querySelector<HTMLInputElement>('[data-testid="bot-avatar-input"]')
@@ -304,25 +307,18 @@ describe("settings parity pieces", () => {
     expect(container.textContent).toContain("C");
   });
 
-  it("Sidebar opens session and bot context menus in a body portal on click and right-click", async () => {
+  it("a chat row opens one menu by its button and by right-click; Escape returns focus", async () => {
     renderWithStore(<Sidebar />);
-    const sessionBtn = await screen.findByText("Welcome");
-    const sessionRow = sessionBtn.closest("div") as HTMLElement;
-    fireEvent.contextMenu(sessionRow, { clientX: 120, clientY: 160 });
-    const menu = await screen.findByTestId("sidebar-context-menu");
+    const more = await screen.findByRole("button", { name: "More actions: Welcome" });
+    fireEvent.contextMenu(screen.getByText("Welcome"));
+    const menu = await screen.findByRole("menu", { name: "More actions: Welcome" });
     expect(menu.closest("aside")).toBeNull();
-    expect(document.body.contains(menu)).toBe(true);
-    expect(menu).toHaveTextContent(/Rename chat/i);
-    expect(menu).toHaveTextContent(/Delete chat/i);
-    fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByTestId("sidebar-context-menu")).not.toBeInTheDocument());
-
-    const moreBot = screen.getByRole("button", { name: /More actions: Sushi/i });
-    fireEvent.click(moreBot);
-    const botMenu = await screen.findByTestId("sidebar-context-menu");
-    expect(botMenu.closest("aside")).toBeNull();
-    expect(botMenu).toHaveTextContent(/Edit assistant/i);
-    expect(botMenu).toHaveTextContent(/Delete assistant/i);
+    expect(screen.getAllByRole("menuitem").map((x) => x.textContent)).toEqual(["Pin chat", "Rename chat", "Fork chat", "Delete chat"]);
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toHaveAttribute("role", "menuitem");
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    expect(more).toHaveFocus();
   });
 
   it("PluginsTab shows Start & Pair when a plugin needing pairing is stopped and visual settings toggles", async () => {
@@ -393,7 +389,6 @@ describe("settings parity pieces", () => {
     useStore.setState({
       contributions: {
         sidebar_views: [],
-        right_panels: [],
         status_bar: [],
         settings_sections: [],
         chat_panels: [],
@@ -560,14 +555,15 @@ describe("PluginIcon and humanization", () => {
 });
 
 describe("waiting status, per-bot new chat, inherited model", () => {
-  it("hides removed Concierge menu and renders per-bot + new-chat buttons", () => {
-    renderWithStore(<Sidebar />);
-    expect(screen.queryByRole("button", { name: /Concierge/i })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /New chat with this assistant: Mono/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /New chat with this assistant: Sushi/i })).toBeInTheDocument();
+  it("New chat starts with the listed assistant; the header lets the person choose another one", async () => {
+    renderWithStore(<><Sidebar /><Chat /></>);
+    fireEvent.click(within(screen.getByTestId("sidebar")).getByRole("button", { name: "New chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "Assistant for this chat: Mono" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Sushi" }));
+    expect(useStore.getState()).toMatchObject({ activeSoulId: "sushi", activePlace: null });
   });
 
-  it("shortcut hint stays a kbd chip without a tooltip bubble", () => {
+  it("the search shortcut is plain text beside its action", () => {
     renderWithStore(<Sidebar />);
     const search = screen.getByRole("button", { name: "Search" });
     expect(search).toHaveTextContent(/Ctrl\+K/);

@@ -12,7 +12,6 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { useCopyToClipboard } from "../../lib/useCopyToClipboard";
-import { cn } from "../../lib/utils";
 import { InlineDiagram } from "../InlineDiagram";
 
 /** Error boundary preventing malformed markdown or streaming syntax from crashing chat/previews. */
@@ -73,7 +72,7 @@ export const sharedMarkdownElements = {
   },
   a({ href, children }: { href?: string; children?: ReactNode }) {
     if (!isSafeHref(href)) {
-      return <span className="underline decoration-silver">{children}</span>;
+      return <span className="underline decoration-borderstrong">{children}</span>;
     }
     return (
       <a href={href} target="_blank" rel="noopener noreferrer">
@@ -98,12 +97,12 @@ export const sharedMarkdownElements = {
 const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
   const { isCopied, copyToClipboard } = useCopyToClipboard();
   return (
-    <div className="mb-0 flex items-center justify-between rounded-t-lg bg-carbon px-3 py-1.5 text-[11px] text-paper/80 dark:border-b dark:border-border">
+    <div className="mt-3 flex items-center justify-between rounded-t-xl border-b border-border bg-surface2 py-1 pr-1.5 pl-4 text-2xs text-mutedfg">
       <span className="font-mono">{language || "code"}</span>
       <button
         type="button"
         onClick={() => copyToClipboard(code)}
-        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-paper/80 transition-colors hover:bg-white/10 hover:text-paper"
+        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-mutedfg transition-colors hover:bg-hover hover:text-fg"
         aria-label="Copy code"
       >
         {isCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
@@ -123,13 +122,13 @@ const defaultComponents = memoizeMarkdownComponents({
     const isBlock = useIsMarkdownCodeBlock();
     if (isBlock) {
       return (
-        <pre className="overflow-x-auto rounded-b-lg bg-carbon p-4 font-mono text-[13px] leading-relaxed text-paper">
+        <pre tabIndex={0} className="!mt-0 !rounded-t-none">
           <code className={className}>{children}</code>
         </pre>
       );
     }
     return (
-      <code className={cn("rounded border border-border bg-surface2 px-1 py-0.5 font-mono text-[0.85em]")}>{children}</code>
+      <code>{children}</code>
     );
   },
 });

@@ -134,7 +134,7 @@ export function AssistantMediaList({
                     <a
                       href={downloadHref}
                       download={label}
-                      className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 text-xs text-fg2 hover:bg-surface2 hover:text-fg"
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 text-xs text-fg2 hover:bg-hover hover:text-fg"
                     >
                       <Download className="size-3" aria-hidden="true" />
                       {t.download}
@@ -193,7 +193,7 @@ export function AssistantMediaList({
             <AttachmentTypeBadge filename={label} mimeType={item.mime_type} />
             <div className="min-w-0 flex-1">
               <p className="truncate text-xs font-semibold text-fg">{item.title || label}</p>
-              <p className="truncate text-[11px] text-mutedfg">
+              <p className="truncate text-2xs text-mutedfg">
                 {item.caption || previewPath || label}
                 {item.size_bytes != null ? ` · ${formatBytes(item.size_bytes)}` : ""}
               </p>
@@ -210,7 +210,7 @@ export function AssistantMediaList({
                   href={downloadHref}
                   download={label}
                   aria-label={`${t.download}: ${label}`}
-                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 text-xs text-fg2 hover:bg-surface2 hover:text-fg"
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 text-xs text-fg2 hover:bg-hover hover:text-fg"
                 >
                   <Download className="size-3" aria-hidden="true" />
                   {t.download}
@@ -231,7 +231,7 @@ export function AssistantMediaList({
           <button type="button" aria-label={t.close} onClick={() => setLightboxItem(null)} className="fixed inset-0 cursor-default bg-black/70" />
           <div className="relative z-10 flex max-h-full max-w-full flex-col items-center gap-3">
             <img src={lightboxItem.src} alt={lightboxItem.label} className="max-h-[80vh] max-w-full rounded-xl object-contain" />
-            <Button type="button" size="sm" variant="secondary" onClick={() => setLightboxItem(null)}>{t.close}</Button>
+            <Button type="button" size="sm" variant="outline" onClick={() => setLightboxItem(null)}>{t.close}</Button>
           </div>
         </div>
       ) : null}

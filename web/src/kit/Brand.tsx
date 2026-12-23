@@ -67,11 +67,3 @@ export function BrandSymbol({ size = 40, className }: { size?: number; className
     />
   );
 }
-
-export function BrandSymbolForTheme({ size = 40, dark, className }: { size?: number; dark: boolean; className?: string }) {
-  const flat = size < 32;
-  const src = flat
-    ? dark ? "/brand/mono-symbol-flat-on-dark.svg" : "/brand/mono-symbol-flat-on-light.svg"
-    : dark ? "/brand/mono-symbol-gradient-on-dark.svg" : "/brand/mono-symbol-gradient-on-light.svg";
-  return <img src={src} alt="" aria-hidden="true" width={size} height={size} className={className} style={{ width: size, height: size }} draggable={false} />;
-}

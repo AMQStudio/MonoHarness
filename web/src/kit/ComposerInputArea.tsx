@@ -6,10 +6,11 @@ import { cn, modShiftHintCombo } from "../lib/utils";
 import { useStore } from "../store";
 import { BotAvatar } from "./BotAvatar";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
-import { PluginWebviewHost, pluginHostCallbacks } from "./PluginWebviewHost";
+import { PluginWebviewHost } from "./PluginWebviewHost";
 import { useMonoApi } from "./MonoClientProvider";
 import { useConfig } from "./useConfig";
 import { useDictation } from "./useDictation";
+import { panelKey } from "./SidePanel";
 import { Button } from "./ui/button";
 import { Popover } from "./ui/popover";
 import { useT } from "./useT";
@@ -93,7 +94,7 @@ export function ComposerInputArea({
   const setSettings = useStore((s) => s.setSettings);
   const setDrawer = useStore((s) => s.setDrawer);
   const setConnectModelOpen = useStore((s) => s.setConnectModelOpen);
-  const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
+  const openPanel = useStore((s) => s.openPanel);
   const toast = useStore((s) => s.toast);
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
 
@@ -203,7 +204,7 @@ export function ComposerInputArea({
           onSelect: (replace) => {
             if (c.entry?.endsWith(".html")) {
               replace("");
-              setActivePluginPanel(c);
+              openPanel(panelKey(c));
             } else {
               replace(`/${slug} `);
             }
@@ -247,7 +248,7 @@ export function ComposerInputArea({
   }, [
     open, trigger, t, isManagedMode, composerModel, composerEffort, activeSoulId, contributions,
     souls, plugins, fileInputRef, setSettings, setComposerEffort, toast,
-    startDraftSession, setDrawer, setConnectModelOpen, setActivePluginPanel,
+    startDraftSession, setDrawer, setConnectModelOpen, openPanel,
   ]);
 
   const visibleItems = items;
@@ -299,7 +300,7 @@ export function ComposerInputArea({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 4 }}
             transition={{ duration: 0.14, ease: "easeOut" }}
-            className="thin-scroll absolute bottom-full left-0 right-0 z-40 mb-2 max-h-72 w-full overflow-y-auto rounded-2xl border border-border bg-surface p-1.5 shadow-xl"
+            className="thin-scroll absolute bottom-full left-0 right-0 z-40 mb-2 max-h-72 w-full overflow-y-auto rounded-2xl border border-border bg-surface p-1.5 shadow-overlay"
           >
             {visibleItems.map((item, idx) => {
               const selected = idx === safeIdx;
@@ -315,23 +316,23 @@ export function ComposerInputArea({
                   onClick={() => selectItem(item)}
                   className={cn(
                     "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors",
-                    selected ? "bg-surface2 text-fg" : "text-fg2 hover:bg-surface2/70 hover:text-fg",
+                    selected ? "bg-surface2 text-fg" : "text-fg2 hover:bg-hover hover:text-fg",
                   )}
                 >
                   <span className="flex size-4 shrink-0 items-center justify-center text-mutedfg">{item.icon}</span>
-                  <span className="shrink-0 text-[13px] font-medium text-fg">{item.label}</span>
+                  <span className="shrink-0 text-xs font-medium text-fg">{item.label}</span>
                   {item.description ? (
                     <span className="min-w-0 flex-1 truncate text-xs text-mutedfg">{item.description}</span>
                   ) : (
                     <span className="flex-1" />
                   )}
                   {item.badge !== undefined ? (
-                    <span className="shrink-0 rounded-full border border-border bg-surface2 px-1.5 py-0.5 font-mono text-[10px] text-mutedfg">
+                    <span className="shrink-0 rounded-md border border-border bg-surface2 px-1.5 py-0.5 font-mono text-2xs text-mutedfg">
                       {item.badge}
                     </span>
                   ) : null}
                   {item.shortcut ? (
-                    <kbd className="shrink-0 rounded border border-border bg-surface2 px-1.5 py-0.5 font-mono text-[10px] text-mutedfg">{item.shortcut}</kbd>
+                    <kbd className="shrink-0 rounded border border-border bg-surface2 px-1.5 py-0.5 font-mono text-2xs text-mutedfg">{item.shortcut}</kbd>
                   ) : item.chevron ? (
                     <ChevronRight className="size-3.5 shrink-0 text-mutedfg" aria-hidden="true" />
                   ) : null}
@@ -384,7 +385,7 @@ export function ComposerInputArea({
             selectItem(visibleItems[safeIdx]);
           }
         }}
-        className="no-scrollbar max-h-60 min-h-11 w-full resize-none overflow-y-auto bg-transparent px-1.5 pt-1 pb-2 text-[15px] text-fg placeholder:text-mutedfg outline-none"
+        className="no-scrollbar max-h-60 min-h-11 w-full resize-none overflow-y-auto bg-transparent px-1.5 pt-1 pb-2 text-base text-fg placeholder:text-mutedfg outline-none"
       />
       <div className="flex items-center gap-1">
         <div className="relative shrink-0">
@@ -395,9 +396,9 @@ export function ComposerInputArea({
             align="start"
             sideOffset={8}
             data-testid="composer-plus-menu"
-            className="z-30 w-64 rounded-2xl border border-border bg-surface p-1.5 shadow-2xl"
+            className="w-64"
             trigger={
-              <Button variant="ghost" size="icon" className="btn-press" aria-label={t.addMenu} title={t.addMenu} aria-haspopup="menu">
+              <Button variant="ghost" size="icon" aria-label={t.addMenu} title={t.addMenu} aria-haspopup="menu">
                 <Plus className={cn("size-4 transition-transform duration-150", plusOpen && "rotate-45")} />
               </Button>
             }
@@ -405,18 +406,18 @@ export function ComposerInputArea({
               <button
                 type="button"
                 role="menuitem"
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-hover hover:text-fg"
                 onClick={() => { setOpenPopover(null); fileInputRef.current?.click(); }}
               >
                 <FileText className="size-4" aria-hidden="true" />
                 <span className="flex-1">{t.upload}</span>
-                <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-[10px] text-mutedfg">Ctrl+U</kbd>
+                <kbd aria-hidden="true" className="rounded border border-border bg-surface2 px-1 font-mono text-2xs text-mutedfg">Ctrl+U</kbd>
               </button>
               <div className="mx-2.5 my-1.5 border-t border-border" role="separator" />
-              <p className="flex items-center gap-2 px-2.5 pb-1 pt-1.5 text-xs font-semibold uppercase tracking-wide text-mutedfg">
+              <p className="flex items-center gap-2 px-2.5 pb-1 pt-1.5 text-xs font-semibold text-mutedfg">
                 {isManagedMode ? t.connectors : t.pluginsMenu}
                 {pluginsNeedAttention ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-warn/40 bg-warn/10 px-1.5 py-px text-[10px] font-medium normal-case tracking-normal text-warn" aria-label={t.needsAttention}>
+                  <span className="inline-flex items-center gap-1 rounded-md border border-warn/40 bg-warn/10 px-1.5 py-px text-2xs font-medium normal-case tracking-normal text-warn" aria-label={t.needsAttention}>
                     <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
                     {t.needsAttention}
                   </span>
@@ -431,7 +432,7 @@ export function ComposerInputArea({
                     role="menuitemcheckbox"
                     aria-checked={p.enabled}
                     aria-label={displayName}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-hover hover:text-fg"
                     onClick={() => {
                       void api.pluginAction(p.id, p.enabled ? "disable" : "enable").then(() => loadPlugins()).catch((e) => {
                         toast("err", e instanceof Error ? e.message : t.errorGeneric);
@@ -448,7 +449,7 @@ export function ComposerInputArea({
                 type="button"
                 role="menuitem"
                 data-testid="composer-manage-plugins"
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-hover hover:text-fg"
                 onClick={() => { setOpenPopover(null); setSettings(true, activeSoulId ?? "global", "plugins"); }}
               >
                 <Settings className="size-4" aria-hidden="true" />
@@ -468,13 +469,13 @@ export function ComposerInputArea({
               align="start"
               sideOffset={8}
               data-testid={`composer-action-popover-${action.plugin_id}-${action.id}`}
-              className="z-30 w-80 rounded-2xl border border-border bg-surface p-2 shadow-2xl"
+              className="w-80"
               trigger={
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="btn-press h-8 gap-1.5 rounded-lg px-2 text-xs text-fg2 hover:text-fg"
+                  className="h-8 gap-1.5 rounded-lg px-2 text-xs text-fg2 hover:text-fg"
                   data-testid={`composer-action-${action.plugin_id}-${action.id}`}
                   aria-label={action.title}
                   title={action.title}
@@ -488,7 +489,6 @@ export function ComposerInputArea({
                 <PluginWebviewHost
                   contribution={action}
                   embedded
-                  {...pluginHostCallbacks()}
                   onInsertRef={(ref) => {
                     const token =
                       ref.value?.trim() ||
@@ -517,7 +517,7 @@ export function ComposerInputArea({
             type="button"
             variant="ghost"
             size="icon"
-            className={cn("btn-press rounded-full", dictation.listening && "bg-surface2 text-err")}
+            className={cn("rounded-full", dictation.listening && "bg-surface2 text-err")}
             aria-label={dictation.listening ? t.stopDictation : t.dictate}
             title={dictation.listening ? t.stopDictation : t.dictate}
             aria-pressed={dictation.listening}
@@ -536,7 +536,7 @@ export function ComposerInputArea({
         ) : null}
         {isStreaming ? (
           <ComposerPrimitive.Cancel asChild>
-            <Button type="button" variant="secondary" size="icon" className="rounded-full" aria-label={t.stop} title={t.stop}>
+            <Button type="button" size="icon" className="rounded-full" aria-label={t.stop} title={t.stop}>
               <Square className="size-3.5 fill-current" />
             </Button>
           </ComposerPrimitive.Cancel>

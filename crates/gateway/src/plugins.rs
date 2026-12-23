@@ -418,12 +418,12 @@ pub struct PluginUiContribution {
 }
 
 /// All VS Code-style UI contribution points declared by one plugin under `[contributes.ui]`.
+/// An unknown surface is an error that names it and lists the supported ones.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PluginUiContributions {
     #[serde(default)]
     pub sidebar_views: Vec<PluginUiContribution>,
-    #[serde(default)]
-    pub right_panels: Vec<PluginUiContribution>,
     #[serde(default)]
     pub chat_panels: Vec<PluginUiContribution>,
     #[serde(default)]
@@ -516,7 +516,6 @@ impl PluginUiContributions {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.sidebar_views.is_empty()
-            && self.right_panels.is_empty()
             && self.chat_panels.is_empty()
             && self.message_parts.is_empty()
             && self.composer_actions.is_empty()
@@ -582,7 +581,6 @@ impl PluginUiContributions {
             Ok(())
         }
         check_list("sidebar_views", &mut self.sidebar_views, true)?;
-        check_list("right_panels", &mut self.right_panels, true)?;
         check_list("chat_panels", &mut self.chat_panels, true)?;
         check_list("message_parts", &mut self.message_parts, true)?;
         check_list("composer_actions", &mut self.composer_actions, false)?;
@@ -1104,7 +1102,10 @@ pub fn load_plugin_manifest(plugin_dir: &std::path::Path) -> Option<PluginManife
                 break;
             }
             Ok(_) => continue,
-            Err(_) => return None,
+            Err(reason) => {
+                eprintln!("[WARN][plugins] {}: {reason}", path.display());
+                return None;
+            }
         }
     }
 
@@ -1533,14 +1534,23 @@ observe = ["session.deleted"]
 [package]
 name = "demo"
 [package.metadata.mono.contributes.ui]
-[[package.metadata.mono.contributes.ui.right_panels]]
+[[package.metadata.mono.contributes.ui.chat_panels]]
 id = "inspector"
 entry = "panels/inspector.html"
 icon = "lucide:bot"
 "#;
         let c = parse_plugin_ui_contributions(manifest).expect("parse");
-        assert_eq!(c.right_panels.len(), 1);
-        assert_eq!(c.right_panels[0].icon.as_deref(), Some("lucide:bot"));
+        assert_eq!(c.chat_panels.len(), 1);
+        assert_eq!(c.chat_panels[0].icon.as_deref(), Some("lucide:bot"));
+    }
+
+    #[test]
+    fn unknown_ui_surface_is_rejected_by_name() {
+        let manifest =
+            "[[contributes.ui.right_panels]]\nid = \"preview\"\nentry = \"preview.html\"\n";
+        let err = parse_plugin_ui_contributions(manifest).expect_err("unknown surface");
+        assert!(err.contains("right_panels"), "{err}");
+        assert!(err.contains("chat_panels"), "{err}");
     }
 
     #[test]

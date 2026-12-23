@@ -53,6 +53,32 @@
 - **Breaking:** removed `SecondaryDoorHook`, `ActionRiskMetadata`, `narrow_hook_decision`, the reason
   `hook_widening_overridden` and `IdentityResolver::can_access_historical_actor_item`.
 
+### New look and shell (`ui-foundation`)
+
+- One chat list for all assistants, grouped as "Waiting for you", "Pinned", "Today", "Last 7 days"
+  and "Older". A row shows one state: waiting, working or new reply. With two or more assistants a
+  filter appears above the list, and a new chat lets you choose the assistant in its header.
+- One side panel with tabs shows plugin panels (`chat_panels`), plugin sidebar views and file
+  previews. On phones it covers the chat. Its button is there only when there is something to show.
+- The open chat, the settings section and the panel tab are part of the address. Reloading brings
+  them back, and the browser's Back button closes the panel or settings.
+- A lost connection shows a notice above the composer. The permanent status line is gone.
+- New colours for light and dark (tested for contrast), one set of buttons, fields, switches, tabs,
+  menus and dialogs with keyboard support, and JetBrains Mono for code.
+- The global event stream announces `question.created` when an assistant asks something.
+- Fixed: deleting an assistant in the WebUI failed with HTTP 400.
+- Fixed: a reply read while it was written came back as a new reply after a reload.
+- A manifest that cannot be read is reported in the server output instead of being skipped silently.
+- **Breaking:** the plugin surface `right_panels` is gone; declare `chat_panels`. A manifest with an
+  unknown `[contributes.ui]` surface is refused, and the error names that surface.
+- **Breaking:** the token names sent in `mono:theme` are `canvas`, `sidebar`, `surface`, `surface2`,
+  `hover`, `fg`, `fg2`, `mutedfg`, `border`, `borderstrong`, `control`, `accent`, `accentfg`, `ok`,
+  `warn`, `err`, `diffadd` and `diffremove`.
+- **Breaking:** `@monoharness/kit` no longer exports `NewBotModal`, `EditBotModal` (use
+  `AssistantForm`), `Modal` (use `Dialog`), `DelegationsDrawer` from the barrel, `BotIdenticon`,
+  `BrandSymbolForTheme`, the brand constants, the motion presets, `./kit/PluginSurfaces` (`Chat` renders
+  the panel) or the `Button` variants `secondary` and `link`.
+
 ### CI & Developer Experience (`line-budget-report`)
 
 - Turned `scripts/check-line-budget.py` into a non-blocking production line-count report comparing

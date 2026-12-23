@@ -3,9 +3,10 @@ import { DICTS } from "../i18n";
 import { useStore, type SettingsTab } from "../store";
 import type { SettingDescriptor } from "../api/types";
 import { fuzzyScore } from "./settings/SchemaForm";
-import { Modal } from "./Modal";
+import { Dialog } from "./ui/dialog";
 import { useMonoApi } from "./MonoClientProvider";
-import { Input } from "./ui/input";
+import { panelKey } from "./SidePanel";
+import { Input } from "./ui/field";
 import { cn, displaySessionTitle, modShiftHintCombo, sortSessionsRecentFirst } from "../lib/utils";
 
 interface PaletteEntry {
@@ -41,14 +42,15 @@ export function QuickSearch() {
   const souls = useStore((s) => s.souls);
   const sessionsBySoul = useStore((s) => s.sessionsBySoul);
   const selectSession = useStore((s) => s.selectSession);
-  const selectSoul = useStore((s) => s.selectSoul);
+  const setAssistantForm = useStore((s) => s.setAssistantForm);
+  const setPluginsDirectoryOpen = useStore((s) => s.setPluginsDirectoryOpen);
   const setSettings = useStore((s) => s.setSettings);
   const setSettingsQuery = useStore((s) => s.setSettingsQuery);
   const setDrawer = useStore((s) => s.setDrawer);
   const startDraftSession = useStore((s) => s.startDraftSession);
   const activeSoulId = useStore((s) => s.activeSoulId);
   const contributions = useStore((s) => s.contributions);
-  const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
+  const openPanel = useStore((s) => s.openPanel);
   const setConnectModelOpen = useStore((s) => s.setConnectModelOpen);
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
   const logout = useStore((s) => s.logout);
@@ -78,7 +80,7 @@ export function QuickSearch() {
     };
 
     for (const soul of souls) {
-      push({ section: "assistants", label: soul.name, sub: t.botName, run: () => { void selectSoul(soul.id); close(); } });
+      push({ section: "assistants", label: soul.name, sub: t.botName, run: () => { startDraftSession(soul.id); close(); } });
       for (const s of sortSessionsRecentFirst(sessionsBySoul[soul.id] ?? [])) {
         push({ section: "chats", label: displaySessionTitle(s, t.untitledChat), sub: soul.name, run: () => { void selectSession(s.place, soul.id); close(); } });
       }
@@ -106,15 +108,18 @@ export function QuickSearch() {
 
     const cycleTheme = () => setTheme(theme === "light" ? "dark" : theme === "dark" ? "system" : "light");
     const builtins: PaletteEntry[] = [
-      { section: "commands", label: t.newChat, sub: t.paletteCommands, run: () => { startDraftSession(activeSoulId ?? undefined); close(); } },
-      { section: "commands", label: t.settings, sub: `${t.paletteCommands} · ${modShiftHintCombo()}`, run: () => { setSettings(true, "global", "appearance"); close(); } },
-      { section: "commands", label: t.theme, sub: t.paletteCommands, run: () => { cycleTheme(); close(); } },
-      { section: "commands", label: t.approvals, sub: t.paletteCommands, run: () => { setDrawer("approvals"); close(); } },
-      { section: "commands", label: t.delegations, sub: t.paletteCommands, run: () => { setDrawer("delegations"); close(); } },
-      ...(isManagedMode ? [] : [{ section: "commands" as const, label: t.connectTitle, sub: t.paletteCommands, run: () => { setConnectModelOpen(true); close(); } }]),
-      { section: "commands", label: t.logOut, sub: t.paletteCommands, run: () => { void logout(); close(); } },
+      { section: "commands", label: t.newChat, sub: "", run: () => { startDraftSession(activeSoulId ?? undefined); close(); } },
+      { section: "commands", label: t.settings, sub: modShiftHintCombo(), run: () => { setSettings(true, "global", "appearance"); close(); } },
+      { section: "commands", label: t.newBot, sub: "", run: () => { setAssistantForm("new"); close(); } },
+      { section: "commands", label: isManagedMode ? t.connectors : t.plugins, sub: "", run: () => { setPluginsDirectoryOpen(true); close(); } },
+      { section: "commands", label: t.theme, sub: "", run: () => { cycleTheme(); close(); } },
+      { section: "commands", label: t.approvals, sub: "", run: () => { setDrawer("approvals"); close(); } },
+      { section: "commands", label: t.delegations, sub: "", run: () => { setDrawer("delegations"); close(); } },
+      ...(isManagedMode ? [] : [{ section: "commands" as const, label: t.connectTitle, sub: "", run: () => { setConnectModelOpen(true); close(); } }]),
+      { section: "commands", label: t.logOut, sub: "", run: () => { void logout(); close(); } },
     ];
     for (const b of builtins) push(b);
+    for (const soul of souls) push({ section: "commands", label: `${t.editBot}: ${soul.name}`, sub: "", run: () => { setAssistantForm(soul.id); close(); } });
 
     for (const c of contributions?.commands ?? []) {
       push({
@@ -122,7 +127,7 @@ export function QuickSearch() {
         label: c.title,
         sub: c.plugin_name ?? c.plugin_id,
         run: () => {
-          if (c.entry && /\.(html|htm)$/i.test(c.entry)) setActivePluginPanel(c);
+          if (c.entry && /\.(html|htm)$/i.test(c.entry)) openPanel(panelKey(c));
           else void api.pluginUiInvoke(c.plugin_id, c.entry ?? c.id, {}).then(() => toast("ok", t.saved)).catch(() => undefined);
           close();
         },
@@ -134,8 +139,8 @@ export function QuickSearch() {
       .sort((a, b) => order[a.section] - order[b.section] || (((b as PaletteEntry & { score?: number }).score ?? 0) - ((a as PaletteEntry & { score?: number }).score ?? 0)))
       .slice(0, 40);
   }, [query, souls, sessionsBySoul, schemaRows, contributions, t, activeSoulId, theme,
-    selectSoul, selectSession, setSettings, setSettingsQuery, setDrawer, startDraftSession,
-    setTheme, setConnectModelOpen, isManagedMode, logout, setActivePluginPanel, setOpen, api, toast]);
+    setAssistantForm, setPluginsDirectoryOpen, selectSession, setSettings, setSettingsQuery, setDrawer, startDraftSession,
+    setTheme, setConnectModelOpen, isManagedMode, logout, openPanel, setOpen, api, toast]);
 
   const sectionLabel: Record<PaletteEntry["section"], string> = {
     commands: t.paletteCommands,
@@ -148,8 +153,8 @@ export function QuickSearch() {
   let flatIndex = -1;
 
   return (
-    <Modal open={open} onClose={() => { setOpen(false); setQuery(""); }} title={t.quickSearch}>
-      <div className="p-4">
+    <Dialog open={open} onClose={() => { setOpen(false); setQuery(""); }} title={t.quickSearch} top>
+      <div className="px-3 pt-1 pb-3">
         <Input
           autoFocus
           value={query}
@@ -174,7 +179,7 @@ export function QuickSearch() {
               if (items.length === 0) return null;
               return (
                 <div key={section}>
-                  <p className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-mutedfg">{sectionLabel[section]}</p>
+                  <p className="px-2.5 pb-1 text-2xs font-medium text-mutedfg">{sectionLabel[section]}</p>
                   <div className="space-y-0.5">
                     {items.map((r) => {
                       flatIndex += 1;
@@ -186,7 +191,7 @@ export function QuickSearch() {
                           type="button"
                           role="option"
                           aria-selected={idx === active}
-                          className={cn("flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface2", idx === active && "bg-surface2")}
+                          className={cn("flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-hover", idx === active && "bg-hover")}
                           onMouseEnter={() => setActive(idx)}
                           onClick={() => r.run()}
                         >
@@ -202,6 +207,6 @@ export function QuickSearch() {
           )}
         </div>
       </div>
-    </Modal>
+    </Dialog>
   );
 }

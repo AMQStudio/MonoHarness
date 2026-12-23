@@ -183,7 +183,8 @@ export const api = {
   async listSouls(): Promise<Soul[]> {
     if (isMockApi()) return [...mockSouls];
     const r = await request<Raw | Raw[]>("/api/souls");
-    return arr<Raw>(Array.isArray(r) ? r : r.souls).map(normSoul);
+    // The server keeps deleted assistants as tombstones.
+    return arr<Raw>(Array.isArray(r) ? r : r.souls).filter((x) => x.state !== "tombstoned").map(normSoul);
   },
   async createSoul(body: { name: string; instructions?: string; bio?: string; avatar_url?: string; model?: string; effort?: string; timezone?: string }): Promise<Soul> {
     if (isMockApi()) {
@@ -1003,19 +1004,23 @@ export const api = {
     }));
   },
 
-  subscribeEvents(onEvent: (ev: GlobalEvent) => void): () => void {
+  /** `onConnection(true)` when an attempt to reach the stream failed, `false` once it is open. */
+  subscribeEvents(onEvent: (ev: GlobalEvent) => void, onConnection?: (lost: boolean) => void): () => void {
     if (isMockApi()) return () => undefined;
     const controller = new AbortController();
     void (async () => {
       let attempt = 0;
       while (!controller.signal.aborted) {
         let sawEvent = false;
+        let opened = false;
         try {
           const headers = new Headers();
           const csrf = readCsrf();
           if (csrf) headers.set("X-Mono-CSRF", csrf);
           const res = await fetch(prefixApiUrl("/api/events/stream"), { headers, credentials: "same-origin", signal: controller.signal });
           if (res.ok && res.body) {
+            opened = true;
+            onConnection?.(false);
             await readSseStream(res, (r) => {
               sawEvent = true;
               attempt = 0;
@@ -1024,6 +1029,7 @@ export const api = {
           }
         } catch { /* reconnect below unless aborted */ }
         if (controller.signal.aborted) break;
+        if (!opened) onConnection?.(true);
         const delayMs = Math.min(30_000, 1_000 * 2 ** Math.min(attempt, 5));
         if (!sawEvent) attempt += 1;
         else attempt = 0;

@@ -386,7 +386,6 @@ export interface PluginContribution {
 
 export interface PluginContributions {
   sidebar_views: PluginContribution[];
-  right_panels: PluginContribution[];
   chat_panels: PluginContribution[];
   message_parts: PluginContribution[];
   composer_actions: PluginContribution[];
@@ -419,7 +418,6 @@ const asArr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
 export function flattenContributions(r: RawRecord): PluginContributions {
   const surfaces: ContributionSurface[] = [
     "sidebar_views",
-    "right_panels",
     "chat_panels",
     "message_parts",
     "composer_actions",
@@ -429,7 +427,6 @@ export function flattenContributions(r: RawRecord): PluginContributions {
   ];
   const out: PluginContributions = {
     sidebar_views: [],
-    right_panels: [],
     chat_panels: [],
     message_parts: [],
     composer_actions: [],

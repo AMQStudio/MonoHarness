@@ -467,14 +467,15 @@ describe("UI pass 1 chrome (U13/U14)", () => {
     expect(displaySessionTitle({ place: "web:1", title: "Rapat" }, "Untitled")).toBe("Rapat");
   });
 
-  it("shows service status in the chat header only when degraded", () => {
+  it("says above the composer that the connection is lost, and nothing while it works", () => {
     useStore.setState(chatStoreState([]));
     const { unmount } = renderWithStore(<Chat />);
-    expect(screen.queryByText("Service online")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("connection-lost")).not.toBeInTheDocument();
     unmount();
     useStore.setState(chatStoreState([]));
-    useStore.setState((s) => ({ status: s.status ? { ...s.status, gateway_online: false } : s.status }));
+    useStore.setState({ connectionLost: true });
     renderWithStore(<Chat />);
-    expect(screen.getAllByText("Service offline").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("connection-lost")).toBeInTheDocument();
+    useStore.setState({ connectionLost: false });
   });
 });

@@ -1,13 +1,12 @@
-import { AnimatePresence, motion } from "motion/react";
-import { X } from "lucide-react";
-import { useEffect, useRef } from "react";
-import { BRAND } from "./tokens";
+import { useEffect, useRef, useState } from "react";
+import { THEME } from "./tokens";
 import { useMonoApi } from "./MonoClientProvider";
 import { useStore } from "../store";
 import { DICTS } from "../i18n";
 import type { PluginContribution } from "../api/types";
-import { Button } from "./ui/button";
-import { useStore as getStore } from "../store";
+import type { FilePreview } from "../store";
+import { cn } from "../lib/utils";
+import { findPanel, panelKey } from "./SidePanel";
 import { prefixApiUrl } from "../api/http";
 
 /** Host URL of one plugin blob; a plugin can only address its own blobs. */
@@ -26,25 +25,11 @@ export function downloadPluginBlob(pluginId: string, handle: string, name?: stri
   a.remove();
 }
 
-/** Resolves a panel id across declared panel surfaces and opens it. */
+/** Opens a plugin view in the side panel by id (`mono:open_panel`). */
 export function openPluginPanelById(panelId: string): void {
-  const s = getStore.getState();
-  const c = s.contributions;
-  if (!c) return;
-  const all = [...c.chat_panels, ...c.right_panels, ...c.sidebar_views];
-  const match = all.find((p) => p.id === panelId || `${p.plugin_id}:${p.id}` === panelId);
-  if (match) s.setActivePluginPanel(match);
-}
-
-/** Shared `onOpenPanel` / `onPreview` handlers for every `PluginWebviewHost` mount. */
-export function pluginHostCallbacks(): {
-  onOpenPanel: (panelId: string) => void;
-  onPreview: (preview: PluginPreviewPayload) => void;
-} {
-  return {
-    onOpenPanel: openPluginPanelById,
-    onPreview: (preview) => getStore.getState().setPluginPreview(preview),
-  };
+  const s = useStore.getState();
+  const match = findPanel(s.contributions, panelId);
+  if (match) s.openPanel(panelKey(match));
 }
 
 /**
@@ -73,7 +58,6 @@ export function PluginMessagePartCard({
           contribution={match}
           embedded
           part={data}
-          {...pluginHostCallbacks()}
         />
       </div>
     );
@@ -102,7 +86,7 @@ export function PluginMessagePartCard({
           href={blobUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="shrink-0 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-medium text-fg hover:bg-surface2"
+          className="shrink-0 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-medium text-fg hover:bg-hover"
           data-testid="plugin-part-fallback-link"
         >
           Open
@@ -118,14 +102,6 @@ export interface PluginRefPayload {
   id?: string;
   title?: string;
   kind?: string;
-  text?: string;
-}
-
-/** What the host preview renders; `streamUrl` is always built by the host. */
-export interface PluginPreviewPayload {
-  name?: string;
-  mime?: string;
-  streamUrl?: string;
   text?: string;
 }
 
@@ -162,12 +138,6 @@ function postToOpaqueSandbox(target: Window | null | undefined, message: unknown
   target?.postMessage(message, "*"); // NOSONAR
 }
 
-function themeTokens(dark: boolean): Record<string, string> {
-  return dark
-    ? { paper: BRAND.paper, surface: BRAND.darkSurface, surface2: BRAND.darkSurface2, fg: BRAND.paper, border: "#2E2E2B", mutedfg: "#A8A59C" }
-    : { paper: BRAND.paper, surface: "#FFFFFF", surface2: "#F1EFE8", fg: BRAND.carbon, border: "#D8D5CC", mutedfg: "#6F6D66" };
-}
-
 /**
  * VS Code-style plugin webview host. Renders the plugin UI in an opaque
  * sandboxed iframe (`sandbox="allow-scripts"`, no `allow-same-origin`),
@@ -178,15 +148,14 @@ function themeTokens(dark: boolean): Record<string, string> {
  * `{type:"mono:insert_ref"}`, and `{type:"mono:preview"}`.
  */
 export function PluginWebviewHost({
-  contribution, embedded = false, open, onClose, onOpenPanel, onInsertRef, onPreview, lastEvent, part,
+  contribution, embedded = false, onInsertRef, onPreview, lastEvent, part,
 }: {
   contribution: PluginContribution;
+  /** Inline in a turn, a menu or a settings page; otherwise it fills its container. */
   embedded?: boolean;
-  open?: boolean;
-  onClose?: () => void;
-  onOpenPanel?: (panelId: string) => void;
   onInsertRef?: (ref: PluginRefPayload) => void;
-  onPreview?: (preview: PluginPreviewPayload) => void;
+  /** Replaces the side panel as the place where `mono:preview` files open. */
+  onPreview?: (preview: FilePreview) => void;
   lastEvent?: { event: string; payload?: unknown } | null;
   part?: unknown;
 }) {
@@ -197,6 +166,7 @@ export function PluginWebviewHost({
   const activePlace = useStore((s) => s.activePlace);
   const t = DICTS[resolvedLocale];
   const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const pluginId = contribution.plugin_id;
   const entry = contribution.entry ?? "";
 
@@ -208,7 +178,7 @@ export function PluginWebviewHost({
     postToOpaqueSandbox(frameRef.current?.contentWindow, {
       type: "mono:theme",
       mode: dark ? "dark" : "light",
-      tokens: themeTokens(dark),
+      tokens: THEME[dark ? "dark" : "light"],
     });
   }
 
@@ -242,7 +212,7 @@ export function PluginWebviewHost({
       const data = ev.data as PluginBridgeMessage | null;
       if (!data) return;
       if (data.type === "mono:open_panel") {
-        if (typeof data.panelId === "string" && data.panelId) onOpenPanel?.(data.panelId);
+        if (typeof data.panelId === "string" && data.panelId) openPluginPanelById(data.panelId);
         return;
       }
       if (data.type === "mono:insert_ref") {
@@ -259,7 +229,7 @@ export function PluginWebviewHost({
         if (!req || typeof req !== "object") return;
         const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
         const handle = str(req.handle);
-        onPreview?.({
+        (onPreview ?? useStore.getState().setPluginPreview)({
           name: str(req.name),
           mime: str(req.mime),
           text: str(req.text),
@@ -292,54 +262,24 @@ export function PluginWebviewHost({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [api, pluginId, onOpenPanel, onInsertRef, onPreview]);
-
-  const frame = (
-    <iframe
-      ref={frameRef}
-      data-testid="plugin-webview-frame"
-      title={contribution.title}
-      sandbox="allow-scripts"
-      referrerPolicy="no-referrer"
-      src={prefixApiUrl(`/api/plugins/${encodeURIComponent(pluginId)}/ui/${entry}`)}
-      className="h-full w-full border-0 bg-paper"
-      onLoad={() => { postTheme(); postContext(); }}
-    />
-  );
-
-  if (embedded) {
-    return (
-      <div className="h-48 overflow-hidden rounded-xl border border-border" data-testid="plugin-webview-embedded">
-        {frame}
-      </div>
-    );
-  }
+  }, [api, pluginId, onInsertRef, onPreview]);
 
   return (
-    <AnimatePresence>
-      {open ? (
-        <motion.aside
-          role="dialog"
-          aria-modal="false"
-          aria-label={contribution.title}
-          data-testid="plugin-webview-panel"
-          initial={{ x: 420, opacity: 0 }}
-          animate={{ x: 0, opacity: 1 }}
-          exit={{ x: 420, opacity: 0 }}
-          transition={{ type: "spring", stiffness: 320, damping: 34 }}
-          className="fixed inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-border bg-surface shadow-2xl"
-        >
-          <div className="flex items-center gap-2 border-b border-border px-4 py-3">
-            <h2 className="min-w-0 flex-1 truncate text-[15px] font-semibold text-fg">{contribution.title}</h2>
-            {onClose ? (
-              <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label={t.closePanel}>
-                <X className="size-4" />
-              </Button>
-            ) : null}
-          </div>
-          <div className="min-h-0 flex-1">{frame}</div>
-        </motion.aside>
-      ) : null}
-    </AnimatePresence>
+    <div
+      className={cn("relative overflow-hidden", embedded ? "h-48 rounded-xl border border-border" : "h-full")}
+      data-testid={embedded ? "plugin-webview-embedded" : undefined}
+    >
+      {loaded ? null : <p role="status" className="absolute inset-0 grid place-items-center text-xs text-mutedfg">{t.loading}</p>}
+      <iframe
+        ref={frameRef}
+        data-testid="plugin-webview-frame"
+        title={contribution.title}
+        sandbox="allow-scripts"
+        referrerPolicy="no-referrer"
+        src={prefixApiUrl(`/api/plugins/${encodeURIComponent(pluginId)}/ui/${entry}`)}
+        className="relative h-full w-full border-0"
+        onLoad={() => { setLoaded(true); postTheme(); postContext(); }}
+      />
+    </div>
   );
 }

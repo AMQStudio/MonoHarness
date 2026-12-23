@@ -216,9 +216,6 @@ describe("Wave 5.1: no progress/task cards; loop status line; total-turn timer; 
     const main = screen.getByRole("main");
     const headerBar = main.firstElementChild;
     expect(headerBar?.querySelector(".animate-pulse")).toBeNull();
-    const brandImg = headerBar?.querySelector('img[src*="mono-symbol"]');
-    expect(brandImg).not.toBeNull();
-    expect(brandImg?.className).not.toContain("animate-pulse");
     const thinkingTexts = screen.getAllByText(/Thinking · \d+s/);
     expect(thinkingTexts.length).toBeGreaterThanOrEqual(1);
     for (const el of thinkingTexts) {

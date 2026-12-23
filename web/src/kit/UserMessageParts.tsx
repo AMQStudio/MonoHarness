@@ -30,7 +30,7 @@ export function UserEditBox({ initial, onCancel, onSend }: { initial: string; on
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); }
           else if (e.key === "Escape") { e.preventDefault(); onCancel(); }
         }}
-        className="w-full resize-none rounded-lg bg-transparent text-[15px] leading-relaxed text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="w-full resize-none rounded-lg bg-transparent text-base leading-relaxed text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
       <div className="mt-2 flex justify-end gap-2">
         <Button type="button" size="sm" variant="outline" onClick={onCancel}>{t.cancel}</Button>
@@ -66,7 +66,7 @@ export function UserAttachmentView({ att }: { att: AttachmentInfo }) {
         <AttachmentTypeBadge filename={label} mimeType={att.mime_type} />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-xs font-medium text-fg">{label}</span>
-          <span className="block truncate text-[11px] text-mutedfg">{meta.typeLabel}</span>
+          <span className="block truncate text-2xs text-mutedfg">{meta.typeLabel}</span>
         </span>
         <Download className="size-3.5 shrink-0 text-mutedfg" aria-hidden="true" />
       </a>
@@ -105,10 +105,10 @@ export function UserAttachmentView({ att }: { att: AttachmentInfo }) {
           <div className="relative z-10 flex max-h-full max-w-full flex-col items-center gap-3">
             <img src={src} alt={label} className="max-h-[80vh] max-w-full rounded-xl object-contain" />
             <div className="flex gap-2">
-              <a href={src} download={att.filename || undefined} className="inline-flex items-center gap-1.5 rounded-full bg-surface px-3 py-1.5 text-xs text-fg">
+              <a href={src} download={att.filename || undefined} className="inline-flex items-center gap-1.5 rounded-md bg-surface px-3 py-1.5 text-xs text-fg">
                 <Download className="size-3.5" aria-hidden="true" /> {t.download ?? "Download"}
               </a>
-              <button type="button" aria-label="Close" onClick={() => setOpen(false)} className="inline-flex items-center gap-1.5 rounded-full bg-surface px-3 py-1.5 text-xs text-fg">
+              <button type="button" aria-label="Close" onClick={() => setOpen(false)} className="inline-flex items-center gap-1.5 rounded-md bg-surface px-3 py-1.5 text-xs text-fg">
                 <X className="size-3.5" aria-hidden="true" /> Close
               </button>
             </div>

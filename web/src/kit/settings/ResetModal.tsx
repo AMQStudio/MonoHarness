@@ -3,7 +3,7 @@ import { DICTS } from "../../i18n";
 import { useStore } from "../../store";
 import type { ResetMode } from "../../api/types";
 import { useMonoApi } from "../MonoClientProvider";
-import { Modal } from "../Modal";
+import { Dialog } from "../ui/dialog";
 import { Button } from "../ui/button";
 
 function useT() {
@@ -46,7 +46,7 @@ export function ResetModal({
   }
 
   return (
-    <Modal open={open} onClose={onClose} title={t.resetTitle}>
+    <Dialog open={open} onClose={onClose} title={t.resetTitle}>
       <div className="space-y-4 px-5 py-4">
         <p className="text-sm leading-relaxed text-fg2">
           {t.resetSoulConfirm}
@@ -69,6 +69,6 @@ export function ResetModal({
           </Button>
         </div>
       </div>
-    </Modal>
+    </Dialog>
   );
 }

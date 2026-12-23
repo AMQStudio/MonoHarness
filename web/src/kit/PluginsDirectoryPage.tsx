@@ -5,12 +5,13 @@ import { DICTS } from "../i18n";
 import type { CustomSkill, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginInfo } from "../api/types";
 import { useStore, type DeploymentMode } from "../store";
 import { cn } from "../lib/utils";
-import { Modal } from "./Modal";
+import { Dialog } from "./ui/dialog";
 import { useMonoApi } from "./MonoClientProvider";
 import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { Button } from "./ui/button";
-import { Input } from "./ui/input";
-import { Textarea } from "./ui/textarea";
+import { Input, Textarea } from "./ui/field";
+import { Switch } from "./ui/switch";
+import { Tabs } from "./ui/tabs";
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
@@ -374,48 +375,12 @@ export function PluginsDirectoryPage({
         <h1 id={titleId} className="text-base font-semibold text-fg">
           {isManagedMode ? t.connectors : t.plugins}
         </h1>
-        <div
-          role="tablist"
-          aria-label={t.settingsGroupPlugins}
-          className="flex rounded-full border border-border bg-surface2 p-0.5"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "plugins"}
-            onClick={() => setActiveTab("plugins")}
-            className={cn(
-              "rounded-full px-3 py-1 text-xs font-medium transition-colors",
-              activeTab === "plugins" ? "bg-surface text-fg shadow-xs" : "text-mutedfg hover:text-fg",
-            )}
-          >
-            {isManagedMode ? t.connectors : t.plugins}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "mcp"}
-            onClick={() => setActiveTab("mcp")}
-            className={cn(
-              "rounded-full px-3 py-1 text-xs font-medium transition-colors",
-              activeTab === "mcp" ? "bg-surface text-fg shadow-xs" : "text-mutedfg hover:text-fg",
-            )}
-          >
-            MCP Servers
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "skills"}
-            onClick={() => setActiveTab("skills")}
-            className={cn(
-              "rounded-full px-3 py-1 text-xs font-medium transition-colors",
-              activeTab === "skills" ? "bg-surface text-fg shadow-xs" : "text-mutedfg hover:text-fg",
-            )}
-          >
-            {t.skillsTab}
-          </button>
-        </div>
+        <Tabs
+          label={t.settingsGroupPlugins}
+          value={activeTab}
+          onChange={setActiveTab}
+          items={[{ id: "plugins", label: isManagedMode ? t.connectors : t.plugins }, { id: "mcp", label: "MCP Servers" }, { id: "skills", label: t.skillsTab }]}
+        />
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <div className="relative w-48 sm:w-64">
@@ -447,11 +412,11 @@ export function PluginsDirectoryPage({
                 <div
                   role="menu"
                   data-testid="plugins-add-menu"
-                  className="absolute right-0 top-full z-30 mt-1.5 w-72 rounded-xl border border-border bg-surface p-2 shadow-xl"
+                  className="absolute right-0 top-full z-30 mt-1.5 w-72 rounded-xl border border-border bg-surface p-2 shadow-overlay"
                 >
                   {availableToInstall.length > 0 ? (
                     <div className="mb-2 space-y-1">
-                      <p className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-mutedfg">
+                      <p className="px-2 py-1 text-2xs font-semibold text-mutedfg">
                         {t.officialCatalog}
                       </p>
                       {availableToInstall.map((m) => (
@@ -463,7 +428,7 @@ export function PluginsDirectoryPage({
                             id: m.id,
                             repo: m.catalog?.repo,
                           })}
-                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-fg2 hover:bg-surface2 hover:text-fg"
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-fg2 hover:bg-hover hover:text-fg"
                         >
                           <PluginIcon id={m.id} name={m.displayName} iconUrl={m.iconUrl} iconSvg={m.iconSvg} size={16} />
                           <span className="min-w-0 flex-1 truncate">{m.displayName}</span>
@@ -526,9 +491,9 @@ export function PluginsDirectoryPage({
                         className="flex flex-col gap-1.5 rounded-xl border border-border bg-surface p-3.5"
                       >
                         <div className="flex items-center gap-2">
-                          <span className={cn("size-2 shrink-0 rounded-full", srv.enabled ? "bg-ok" : "bg-silver")} />
+                          <span className={cn("size-2 shrink-0 rounded-full", srv.enabled ? "bg-ok" : "bg-borderstrong")} />
                           <span className="truncate text-sm font-semibold text-fg">{srv.id}</span>
-                          <span className="ml-auto rounded-full border border-border bg-surface2 px-2 py-0.5 font-mono text-[10px] text-fg2">
+                          <span className="ml-auto rounded-md border border-border bg-surface2 px-2 py-0.5 font-mono text-2xs text-fg2">
                             {srv.transport}
                           </span>
                         </div>
@@ -536,7 +501,7 @@ export function PluginsDirectoryPage({
                           {srv.transport === "streamable_http" ? srv.url : [srv.command, ...srv.args].filter(Boolean).join(" ")}
                         </p>
                         {srv.assistant_scope ? (
-                          <span className="w-fit rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] text-fg2">
+                          <span className="w-fit rounded-md border border-border bg-surface2 px-2 py-0.5 text-2xs text-fg2">
                             scope: {srv.assistant_scope}
                           </span>
                         ) : null}
@@ -574,7 +539,7 @@ export function PluginsDirectoryPage({
                             <span
                               className={cn(
                                 "size-2 shrink-0 rounded-full",
-                                installed.status === "running" ? "bg-ok" : installed.status === "error" ? "bg-err" : "bg-silver",
+                                installed.status === "running" ? "bg-ok" : installed.status === "error" ? "bg-err" : "bg-borderstrong",
                               )}
                               aria-hidden="true"
                             />
@@ -618,14 +583,14 @@ export function PluginsDirectoryPage({
                           {menuOpen ? (
                             <div
                               role="menu"
-                              className="absolute right-0 top-full z-30 mt-1 w-44 rounded-xl border border-border bg-surface p-1 shadow-xl"
+                              className="absolute right-0 top-full z-30 mt-1 w-44 rounded-xl border border-border bg-surface p-1 shadow-overlay"
                             >
                               {!installed.managed ? (
                                 <button
                                   type="button"
                                   role="menuitem"
                                   onClick={() => void handleToggle(installed)}
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg2 hover:bg-surface2 hover:text-fg"
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg2 hover:bg-hover hover:text-fg"
                                 >
                                   <Check className="size-3.5" aria-hidden="true" />
                                   {installed.enabled ? t.disable : t.enable}
@@ -639,7 +604,7 @@ export function PluginsDirectoryPage({
                                   onClose();
                                   setSettings(true, activeSoulId ?? "global", "plugins");
                                 }}
-                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg2 hover:bg-surface2 hover:text-fg"
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg2 hover:bg-hover hover:text-fg"
                               >
                                 <SettingsIcon className="size-3.5" aria-hidden="true" />
                                 {t.pluginSettingsBtn}
@@ -708,37 +673,19 @@ export function PluginsDirectoryPage({
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex items-center gap-2">
                               <span className="truncate text-sm font-semibold text-fg">{sk.name}</span>
-                              <span className="font-mono text-[10px] text-mutedfg">{sk.slug}</span>
+                              <span className="font-mono text-2xs text-mutedfg">{sk.slug}</span>
                             </div>
                             {sk.description ? <p className="line-clamp-2 text-xs text-mutedfg">{sk.description}</p> : null}
                             {sk.tags?.length ? (
                               <div className="flex flex-wrap gap-1 pt-0.5">
                                 {sk.tags.map((tag) => (
-                                  <span key={tag} className="rounded-full border border-border bg-surface2 px-2 py-px text-[10px] text-fg2">{tag}</span>
+                                  <span key={tag} className="rounded-md border border-border bg-surface2 px-2 py-px text-2xs text-fg2">{tag}</span>
                                 ))}
                               </div>
                             ) : null}
                           </div>
                           <div className="flex shrink-0 items-center gap-1">
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={sk.enabled}
-                              aria-label={sk.name}
-                              disabled={busyId === sk.slug}
-                              onClick={() => void toggleCustomSkill(sk)}
-                              className={cn(
-                                "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors",
-                                sk.enabled ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
-                              )}
-                            >
-                              <span
-                                className={cn(
-                                  "block size-3.5 rounded-full shadow-xs transition-transform",
-                                  sk.enabled ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
-                                )}
-                              />
-                            </button>
+                            <Switch checked={sk.enabled} label={sk.name} onChange={() => void toggleCustomSkill(sk)} disabled={busyId === sk.slug} />
                             <Button
                               type="button"
                               size="icon-sm"
@@ -784,7 +731,7 @@ export function PluginsDirectoryPage({
                               {sk.plugin_id ? (
                                 <span
                                   data-testid="plugin-skill-badge"
-                                  className="rounded-full border border-border bg-surface2 px-2 py-px font-mono text-[10px] text-fg2"
+                                  className="rounded-md border border-border bg-surface2 px-2 py-px font-mono text-2xs text-fg2"
                                 >
                                   {sk.plugin_id}
                                 </span>
@@ -793,25 +740,7 @@ export function PluginsDirectoryPage({
                             {sk.description ? <p className="line-clamp-2 text-xs text-mutedfg">{sk.description}</p> : null}
                           </div>
                           <div className="flex shrink-0 items-center gap-1">
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={sk.enabled}
-                              aria-label={sk.name}
-                              disabled={busyId === sk.slug}
-                              onClick={() => void toggleCustomSkill({ ...sk, source: "plugin" })}
-                              className={cn(
-                                "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors",
-                                sk.enabled ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
-                              )}
-                            >
-                              <span
-                                className={cn(
-                                  "block size-3.5 rounded-full shadow-xs transition-transform",
-                                  sk.enabled ? "translate-x-[18px] bg-canvas" : "translate-x-[2px] bg-fg/70",
-                                )}
-                              />
-                            </button>
+                            <Switch checked={sk.enabled} label={sk.name} onChange={() => void toggleCustomSkill({ ...sk, source: "plugin" })} disabled={busyId === sk.slug} />
                             <Button
                               type="button"
                               size="icon-sm"
@@ -856,13 +785,13 @@ export function PluginsDirectoryPage({
                           <div className="space-y-1">
                             <div className="flex items-center justify-between gap-2">
                               <span className="truncate text-sm font-semibold text-fg">{sk.title}</span>
-                              <span className="shrink-0 rounded-full border border-border bg-surface2 px-2 py-px text-[10px] font-medium text-fg2">
+                              <span className="shrink-0 rounded-md border border-border bg-surface2 px-2 py-px text-2xs font-medium text-fg2">
                                 {sk.lifecycle}
                               </span>
                             </div>
                             {sk.summary ? <p className="text-xs text-mutedfg">{sk.summary}</p> : null}
                             {sk.success_count !== undefined || sk.success_rate !== undefined ? (
-                              <p className="font-mono text-[11px] text-fg2">
+                              <p className="font-mono text-2xs text-fg2">
                                 {sk.success_rate !== undefined ? `${Math.round(sk.success_rate * 100)}%` : ""}
                                 {sk.success_count !== undefined ? ` (${sk.success_count} ok${sk.failure_count ? ` / ${sk.failure_count} fail` : ""})` : ""}
                               </p>
@@ -870,7 +799,7 @@ export function PluginsDirectoryPage({
                           </div>
                           <div className="flex justify-end">
                             {sk.promoted_slug ? (
-                              <span className="rounded-full border border-ok/40 bg-ok/10 px-2.5 py-0.5 text-[11px] font-medium text-ok">
+                              <span className="rounded-md border border-ok/40 bg-ok/10 px-2.5 py-0.5 text-2xs font-medium text-ok">
                                 {t.promotedBadge}
                               </span>
                             ) : (
@@ -906,7 +835,7 @@ export function PluginsDirectoryPage({
                           <p className="truncate text-sm font-medium capitalize text-fg">{sk.title}</p>
                           <p className="truncate text-xs text-mutedfg">{sk.source}</p>
                         </div>
-                        <span className="shrink-0 rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-fg2">
+                        <span className="shrink-0 rounded-md border border-border bg-surface2 px-2 py-0.5 text-2xs text-fg2">
                           {sk.enabled ? t.activeStatus : t.inactiveStatus}
                         </span>
                       </div>
@@ -919,7 +848,7 @@ export function PluginsDirectoryPage({
         </div>
       </div>
 
-      <Modal
+      <Dialog
         open={Boolean(viewingSkill)}
         onClose={() => setViewingSkill(null)}
         title={viewingSkill ? `${viewingSkill.name} — SKILL.md` : t.viewSkill}
@@ -930,7 +859,7 @@ export function PluginsDirectoryPage({
             <div className="flex flex-wrap items-center gap-2 text-xs text-mutedfg">
               <span className="font-mono">{viewingSkill.slug}</span>
               {viewingSkill.plugin_id ? (
-                <span className="rounded-full border border-border bg-surface2 px-2 py-px font-mono text-[10px] text-fg2">
+                <span className="rounded-md border border-border bg-surface2 px-2 py-px font-mono text-2xs text-fg2">
                   {viewingSkill.plugin_id}
                 </span>
               ) : null}
@@ -948,8 +877,8 @@ export function PluginsDirectoryPage({
             </div>
           </div>
         ) : null}
-      </Modal>
-      <Modal
+      </Dialog>
+      <Dialog
         open={skillModalOpen}
         onClose={() => setSkillModalOpen(false)}
         title={editingSkill ? t.editSkill : t.newSkill}
@@ -990,7 +919,7 @@ export function PluginsDirectoryPage({
             <Button type="submit" size="sm" disabled={!skillNameDraft.trim() || !skillContentDraft.trim()}>{t.save}</Button>
           </div>
         </form>
-      </Modal>
+      </Dialog>
     </div>,
     document.body,
   );

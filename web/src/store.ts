@@ -10,19 +10,19 @@ import { getMonoApiClient, type MonoApiClient } from "./kit/client";
 const api: MonoApiClient = new Proxy({} as MonoApiClient, {
   get: (_target, prop) => Reflect.get(getMonoApiClient(), prop),
 });
-import type { ActiveTurn, ChatEvent, Session, TurnActivity, TurnError, TurnView, UiMessage } from "./api/types";
+import type { ActiveTurn, ChatEvent, ParkReason, Session, TurnActivity, TurnError, TurnStatus, TurnView, UiMessage } from "./api/types";
 import { detectLocale, DICTS } from "./i18n";
 import { MAX_ATTACHMENT_BYTES, extractUsageResetLabel, isUsageWindowExceeded, sortSessionsRecentFirst } from "./lib/utils";
 import { applyFrame, deriveMessageFields, emptyView, foldTurn, isTerminalStatus } from "./lib/turnParts";
 import {
-  applyTheme, isSetupSkipped, persistActiveSelection, persistPinnedPlaces, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, storedActivePlace,
-  storedActiveSoulId, storedLocale, storedPinnedPlaces, storedSidebarCollapsed, storedSidebarWidth, storedTheme,
+  applyTheme, isSetupSkipped, isStoredDraft, persistActiveSelection, persistPinnedPlaces, storedActivePlace,
+  storedActiveSoulId, storedLocale, storedPinnedPlaces, storedSidebarCollapsed, storedTheme,
 } from "./store-persist";
-import type { PendingAttachment, State } from "./store-types";
+import { PREVIEW_TAB, type PendingAttachment, type State } from "./store-types";
 import { filterHiddenContributions } from "./store-surfaces";
 
 export { CONTRIBUTION_SURFACES, filterHiddenContributions } from "./store-surfaces";
-export { BOT_SETTINGS_TABS, GLOBAL_SETTINGS_TABS, type DeploymentMode, type DrawerKind, type PendingAttachment, type SettingsTab, type Toast } from "./store-types";
+export { BOT_SETTINGS_TABS, GLOBAL_SETTINGS_TABS, PREVIEW_TAB, type DeploymentMode, type DrawerKind, type FilePreview, type PendingAttachment, type SettingsTab, type Toast } from "./store-types";
 export { applyTheme } from "./store-persist";
 
 function placeBelongsToSoul(place: string, soulId: string, explicitSoulId?: string): boolean {
@@ -173,6 +173,27 @@ function friendlyTurnError(get: () => State, err: TurnError): Pick<UiMessage, "e
   };
 }
 
+/** Marks whether the chat's turn waits for the user (an approval or a question). */
+function waitingPatch(s: State, place: string, waiting: boolean): Partial<State> {
+  if (Boolean(s.waitingPlaces[place]) === waiting) return {};
+  const waitingPlaces = { ...s.waitingPlaces };
+  if (waiting) waitingPlaces[place] = true;
+  else delete waitingPlaces[place];
+  return { waitingPlaces };
+}
+
+function waitsForUser(turn: { status: TurnStatus; reason?: ParkReason }): boolean {
+  return turn.status === "requires_action" && (turn.reason === "approval" || turn.reason === "question");
+}
+
+/** Full pages lie over the chat, so what opens beside it closes them. */
+const CLOSE_PAGES = { settingsOpen: false, pluginsDirectoryOpen: false };
+
+/** A file preview belongs to the chat it was opened in. */
+function closePreview(s: State): Partial<State> {
+  return { pluginPreview: null, panel: s.panel === PREVIEW_TAB ? null : s.panel };
+}
+
 /** Side effects of a tool finishing (soul/workspace/schedule mutations); idempotent per call id. */
 function toolSettledEffects(get: () => State, set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void, name: string, isError: boolean) {
   if (isError) return;
@@ -313,6 +334,7 @@ async function consumeChatStream(
       }
       onDurable(env);
       render();
+      set((s) => waitingPatch(s, place, waitsForUser(view)));
       if (view.status === "requires_action") {
         // Parked: the stream stays open; only the composer unlocks.
         set((s) => {
@@ -433,6 +455,7 @@ async function consumeChatStream(
       }
     }
     if (!cancelledByUser && sawSoulMutation) void get().loadSoulsAndSessions();
+    if (terminal && get().activePlace === place && !document.hidden) seenLive.add(place);
     if (!cancelledByUser && !receivedError && !reconnecting && !parked && msg?.text.trim() && typeof document !== "undefined" && document.hidden) {
       const ownerSoul = get().souls.find((s) => placeBelongsToSoul(place, s.id));
       maybeNotifyBrowser({
@@ -568,6 +591,12 @@ async function reattachActiveTurn(
   );
 }
 
+/** "New chat" was pressed before the assistants were loaded: open the draft, not the last chat. */
+let draftWhenLoaded = false;
+
+/** Chats whose last reply was read while it streamed; the server does not know that yet. */
+const seenLive = new Set<string>();
+
 function isActiveTurn(turn: ActiveTurn): boolean {
   return !isTerminalStatus(turn.status);
 }
@@ -599,7 +628,6 @@ export const useStore = create<State>((set, get) => ({
   resolvedLocale: detectLocale(storedLocale()),
   deploymentMode: "local",
   sidebarCollapsed: storedSidebarCollapsed(),
-  sidebarWidth: storedSidebarWidth(),
   mobileSidebarOpen: false,
   status: null,
   needsSetup: null,
@@ -613,7 +641,7 @@ export const useStore = create<State>((set, get) => ({
   contributions: null,
   allContributions: null,
   hiddenPluginUi: [],
-  activePluginPanel: null,
+  panel: null,
   pluginPreview: null,
   settingsQuery: "",
   souls: [],
@@ -625,6 +653,8 @@ export const useStore = create<State>((set, get) => ({
   isStreaming: false,
   streamingByPlace: {},
   processingPlaces: {},
+  waitingPlaces: {},
+  connectionLost: false,
   unreadPlaces: {},
   promiseAlertsByPlace: {},
   approvals: [],
@@ -643,7 +673,7 @@ export const useStore = create<State>((set, get) => ({
   shareTarget: null,
   drawer: null,
   quickSearchOpen: false,
-  newBotOpen: false,
+  assistantForm: null,
   pendingAttachments: [],
   composerModel: "",
   composerEffort: "medium",
@@ -674,18 +704,13 @@ export const useStore = create<State>((set, get) => ({
     try { localStorage.setItem("mono_sidebar_collapsed", next ? "1" : "0"); } catch { /* noop */ }
     return { sidebarCollapsed: next };
   }),
-  setSidebarWidth: (width) => {
-    const clamped = Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width));
-    try { localStorage.setItem("mono_sidebar_width", String(clamped)); } catch { /* noop */ }
-    set({ sidebarWidth: clamped });
-  },
   setMobileSidebarOpen: (open) => set({ mobileSidebarOpen: open }),
   setNeedsSetup: (v) => set({ needsSetup: v }),
 
   setConnectModelOpen: (connectModelOpen) => set({ connectModelOpen }),
   setSettingsQuery: (settingsQuery) => set({ settingsQuery }),
-  setActivePluginPanel: (activePluginPanel) => set({ activePluginPanel }),
-  setPluginPreview: (pluginPreview) => set({ pluginPreview }),
+  openPanel: (panel) => set(panel ? { panel, ...CLOSE_PAGES } : { panel: null, pluginPreview: null }),
+  setPluginPreview: (pluginPreview) => set(pluginPreview ? { pluginPreview, panel: PREVIEW_TAB, ...CLOSE_PAGES } : { pluginPreview, panel: null }),
   loadContributions: async () => {
     try {
       const [raw, hidden] = await Promise.all([
@@ -832,7 +857,8 @@ export const useStore = create<State>((set, get) => ({
         set((s) => {
           const nextProc = { ...s.processingPlaces };
           for (const t of running) nextProc[t.place] = true;
-          return { processingPlaces: nextProc };
+          const waitingPlaces = Object.fromEntries(running.filter(waitsForUser).map((t) => [t.place, true]));
+          return { processingPlaces: nextProc, waitingPlaces };
         });
         const activeTurn = running.find((t) => t.place === get().activePlace);
         if (activeTurn) {
@@ -840,7 +866,8 @@ export const useStore = create<State>((set, get) => ({
         }
       }
     }
-    const unsubscribe = api.subscribeEvents((ev) => {
+    // One subscription for the lifetime of the page.
+    api.subscribeEvents((ev) => {
       const evType = typeof ev.type === "string" ? ev.type : "";
       if (evType.includes("soul") || evType.includes("agent_created") || evType.includes("agent_deleted")) {
         void get().loadSoulsAndSessions();
@@ -852,6 +879,8 @@ export const useStore = create<State>((set, get) => ({
       }
       const evPlace = typeof ev.place === "string" ? ev.place : typeof ev.session_place === "string" ? ev.session_place : "";
       if (evPlace) {
+        const asks = evType === "approval.created" || evType === "question.created";
+        if (asks || evType === "approval.resolved" || evType.startsWith("turn.")) set((s) => waitingPatch(s, evPlace, asks));
         if (evType === "session_title" && typeof ev.title === "string" && ev.title) {
           set((s) => {
             const sessionsBySoul = { ...s.sessionsBySoul };
@@ -947,9 +976,14 @@ export const useStore = create<State>((set, get) => ({
           }
         }
       }
+    }, (lost) => {
+      const back = get().connectionLost && !lost;
+      set({ connectionLost: lost });
+      if (back) {
+        void get().loadSoulsAndSessions();
+        void get().loadApprovals();
+      }
     });
-    // Keep subscription alive for app lifetime; intentionally not unsubscribed.
-    void unsubscribe;
   },
 
   loadSoulsAndSessions: async () => {
@@ -966,16 +1000,21 @@ export const useStore = create<State>((set, get) => ({
           } catch { sessionsBySoul[soul.id] = []; }
         }),
       );
-      const prevSoulId = get().activeSoulId;
+      const prevPlace = get().activePlace;
+      // The open chat decides the assistant: a link may name only the chat.
+      const owner = prevPlace
+        ? souls.find((x) => x.id === get().activeSoulId && sessionsBySoul[x.id].some((c) => c.place === prevPlace))
+          ?? souls.find((x) => sessionsBySoul[x.id].some((c) => c.place === prevPlace))
+        : undefined;
+      const prevSoulId = owner?.id ?? get().activeSoulId;
       const activeSoulId =
         prevSoulId && souls.some((s) => s.id === prevSoulId)
           ? prevSoulId
           : (souls.find((s) => s.is_default)?.id ?? souls[0]?.id ?? null);
       const soulSessions = activeSoulId ? (sessionsBySoul[activeSoulId] ?? []) : [];
-      const prevPlace = get().activePlace;
       const targetSession =
         (prevPlace ? soulSessions.find((s) => s.place === prevPlace) : undefined)
-        ?? soulSessions[0];
+        ?? (isStoredDraft(activeSoulId) ? undefined : soulSessions[0]);
       set((s) => {
         const nextPromises = { ...s.promiseAlertsByPlace };
         const nextUnread = { ...s.unreadPlaces };
@@ -1006,7 +1045,10 @@ export const useStore = create<State>((set, get) => ({
           void hydrateEffortFromConfig(activeSoulId, get);
         }
       }
-      if (targetSession) {
+      if (draftWhenLoaded && activeSoulId) {
+        draftWhenLoaded = false;
+        get().startDraftSession(activeSoulId);
+      } else if (targetSession) {
         await get().selectSession(targetSession.place, activeSoulId ?? undefined);
       } else if (activeSoulId) {
         persistActiveSelection(activeSoulId, null);
@@ -1014,27 +1056,6 @@ export const useStore = create<State>((set, get) => ({
       }
     } catch (e) {
       set({ error: e instanceof Error ? e.message : "Failed to load souls" });
-    }
-  },
-
-  selectSoul: async (soulId) => {
-    const soul = get().souls.find((s) => s.id === soulId);
-    const soulEffort = soul?.effort?.trim();
-    set({
-      activeSoulId: soulId,
-      composerEffortTouched: false,
-      ...(soulEffort ? { composerEffort: soulEffort } : {}),
-    });
-    if (!soulEffort) {
-      void hydrateEffortFromConfig(soulId, get);
-    }
-    const sessions = sortSessionsRecentFirst(get().sessionsBySoul[soulId] ?? []);
-    const tabSaved = storedActivePlace(soulId);
-    const target = (tabSaved ? sessions.find((s) => s.place === tabSaved) : undefined) ?? sessions[0];
-    if (target) await get().selectSession(target.place, soulId);
-    else {
-      persistActiveSelection(soulId, null);
-      set({ activePlace: null, loadingSessionPlace: null, loadedSessionPlace: null, messages: [], error: null });
     }
   },
 
@@ -1099,6 +1120,7 @@ export const useStore = create<State>((set, get) => ({
         unreadPlaces: nextUnread,
         promiseAlertsByPlace: nextPromises,
         sessionsBySoul,
+        ...(s.activePlace === place ? {} : closePreview(s)),
       };
     });
     try {
@@ -1213,12 +1235,16 @@ export const useStore = create<State>((set, get) => ({
 
   startDraftSession: (soulId) => {
     const target = soulId ?? get().activeSoulId;
-    if (!target) return;
+    if (!target) {
+      draftWhenLoaded = true;
+      return;
+    }
     persistActiveSelection(target, null, true);
     // New chats preserve the hydrated effort (e.g. Max) — never reset (#7).
     const soul = get().souls.find((x) => x.id === target);
     const soulEffort = soul?.effort?.trim();
-    set({
+    set((s) => ({
+      ...closePreview(s),
       activeSoulId: target,
       activePlace: null,
       loadingSessionPlace: null,
@@ -1227,8 +1253,8 @@ export const useStore = create<State>((set, get) => ({
       error: null,
       isStreaming: false,
       mobileSidebarOpen: false,
-      ...(!get().composerEffortTouched && soulEffort ? { composerEffort: soulEffort } : {}),
-    });
+      ...(!s.composerEffortTouched && soulEffort ? { composerEffort: soulEffort } : {}),
+    }));
     if (!get().composerEffortTouched && !soulEffort) {
       void hydrateEffortFromConfig(target, get);
     }
@@ -1302,6 +1328,7 @@ export const useStore = create<State>((set, get) => ({
         delete nextUnread[place];
         const nextProc = { ...s.processingPlaces };
         delete nextProc[place];
+        const { waitingPlaces = s.waitingPlaces } = waitingPatch(s, place, false);
         const nextProm = { ...s.promiseAlertsByPlace };
         delete nextProm[place];
         const nextStreaming = { ...s.streamingByPlace };
@@ -1320,6 +1347,7 @@ export const useStore = create<State>((set, get) => ({
           messages: s.activePlace === place ? [] : s.messages,
           unreadPlaces: nextUnread,
           processingPlaces: nextProc,
+          waitingPlaces,
           promiseAlertsByPlace: nextProm,
           streamingByPlace: nextStreaming,
           isStreaming: nextPlace ? Boolean(nextStreaming[nextPlace]) : false,
@@ -1669,7 +1697,7 @@ export const useStore = create<State>((set, get) => ({
     }),
   setDrawer: (drawer) => set({ drawer }),
   setQuickSearchOpen: (quickSearchOpen) => set({ quickSearchOpen }),
-  setNewBotOpen: (newBotOpen) => set({ newBotOpen }),
+  setAssistantForm: (assistantForm) => set({ assistantForm }),
   setComposerModel: (composerModel) => set({ composerModel }),
   setComposerEffort: (composerEffort) => set({ composerEffort, composerEffortTouched: true }),
   syncComposerEffort: (composerEffort) => set({ composerEffort }),
@@ -1703,3 +1731,10 @@ useStore.setState = ((partial, replace) => {
   }
   return rawStoreSetState(partial, replace as never);
 }) as typeof useStore.setState;
+
+// Loading the history is what marks a chat as read on the server. The open chat loads it again
+// after a page reload, so only leaving a chat needs this.
+useStore.subscribe((s, before) => {
+  const left = before.activePlace;
+  if (left && left !== s.activePlace && seenLive.delete(left)) void api.listMessages(left).catch(() => undefined);
+});

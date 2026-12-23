@@ -3,7 +3,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, normProvider, parseEnvelope } from "../api/client";
 import { Chat } from "./ChatCanvas";
-import { Modal } from "./Modal";
+import { Dialog } from "./ui/dialog";
 import { downloadPluginBlob } from "./PluginWebviewHost";
 import { QuickSearch } from "./QuickSearch";
 import { ScopedSettings } from "./ScopedSettings";
@@ -170,10 +170,10 @@ describe("modal focus (audit #9)", () => {
       return (
         <div>
           <button type="button" onClick={() => setOpen(true)}>Launch dialog</button>
-          <Modal open={open} onClose={() => setOpen(false)} title="Focusable">
+          <Dialog open={open} onClose={() => setOpen(false)} title="Focusable">
             <p>Dialog body</p>
             <button type="button" onClick={() => setOpen(false)}>Done</button>
-          </Modal>
+          </Dialog>
         </div>
       );
     }

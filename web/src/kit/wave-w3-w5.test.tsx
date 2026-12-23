@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Chat } from "./ChatCanvas";
 import { InlineDiagram, stripCodeFences } from "./InlineDiagram";
 import { MonoClientProvider } from "./MonoClientProvider";
-import { NewBotModal, Sidebar } from "./MultiBotSidebar";
+import { AssistantForm } from "./AssistantForm";
+import { Sidebar } from "./Sidebar";
 import { sanitizeSvgToDataUri } from "./PluginIcon";
 import { ScopedSettings } from "./ScopedSettings";
 import type { ProviderInfo, UiMessage } from "../api/types";
@@ -235,10 +236,10 @@ describe("Wave 3-5 WebUI features", () => {
       tzSpy.mockRestore();
     }
 
-    // Mounted in NewBotModal & AppearanceTab
-    const { unmount: unmountBot } = renderWithStore(<NewBotModal open onClose={() => undefined} />);
+    const { unmount: unmountBot } = renderWithStore(<AssistantForm />, { assistantForm: "new" });
     expect(screen.getByTestId("timezone-picker-trigger")).toBeInTheDocument();
     unmountBot();
+    useStore.setState({ assistantForm: null });
 
     // Branding cleanup check
     expect(DICTS.en.workspaceArtifacts).toBe("Workspace");
@@ -276,10 +277,10 @@ describe("Wave 3-5 WebUI features", () => {
     expect(screen.getByText("Step by step")).toBeInTheDocument();
   });
 
-  it("Bug & Gap 3: clicking bot row starts New Chat draft even with existing sessions", async () => {
+  it("Bug & Gap 3: New chat starts a draft with the current assistant even with existing chats", async () => {
     renderWithStore(<Sidebar />);
     expect(useStore.getState().activePlace).toBe("web:recent");
-    fireEvent.click(screen.getByRole("button", { name: /^Mono/i }));
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
     expect(useStore.getState().activeSoulId).toBe("soul");
     expect(useStore.getState().activePlace).toBeNull();
 

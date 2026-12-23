@@ -5,7 +5,7 @@ import type { RbacState } from "../../api/types";
 import { useMonoApi } from "../MonoClientProvider";
 import { PluginIcon, getPluginDisplayName } from "../PluginIcon";
 import { Button } from "../ui/button";
-import { Input } from "../ui/input";
+import { Input } from "../ui/field";
 import { cn } from "../../lib/utils";
 
 function useT() {
@@ -130,7 +130,7 @@ export function RbacMatrix() {
                         <PluginIcon id={plugin.id} name={plugin.name} displayName={plugin.display_name} iconUrl={plugin.icon_url} iconSvg={plugin.icon_svg} size={18} />
                         <span className="font-medium text-fg">{pluginLabel}</span>
                         {pluginLabel.toLowerCase() !== plugin.id.toLowerCase() ? (
-                          <span className="font-mono text-[11px] text-mutedfg">{plugin.id}</span>
+                          <span className="font-mono text-2xs text-mutedfg">{plugin.id}</span>
                         ) : null}
                       </div>
                     ) : (
@@ -188,7 +188,7 @@ export function RbacMatrix() {
           <ul className="space-y-2">
             {state.actors.map((a) => (
               <li key={a.id}>
-                <p className="text-[13px] font-medium text-fg">{a.id}{a.kind ? <span className="ml-1 text-mutedfg">· {a.kind}</span> : null}</p>
+                <p className="text-xs font-medium text-fg">{a.id}{a.kind ? <span className="ml-1 text-mutedfg">· {a.kind}</span> : null}</p>
                 <div className="mt-1 flex flex-wrap gap-1">
                   {state.roles.map((r) => (
                     <button
@@ -197,7 +197,7 @@ export function RbacMatrix() {
                       aria-pressed={(a.roles ?? []).includes(r)}
                       onClick={() => toggleActorRole(a.id, r)}
                       className={cn(
-                        "rounded-full border px-2 py-0.5 text-[11px]",
+                        "rounded-md border px-2 py-0.5 text-2xs",
                         (a.roles ?? []).includes(r) ? "border-accent bg-accent text-accentfg" : "border-border bg-surface2 text-fg2 hover:text-fg",
                       )}
                     >
@@ -215,7 +215,7 @@ export function RbacMatrix() {
           <ul className="space-y-2">
             {state.places.map((p) => (
               <li key={p.id}>
-                <p className="font-mono text-[13px] font-medium text-fg">{p.id}</p>
+                <p className="font-mono text-xs font-medium text-fg">{p.id}</p>
                 <div className="mt-1 flex flex-wrap gap-1">
                   {state.roles.map((r) => (
                     <button
@@ -224,7 +224,7 @@ export function RbacMatrix() {
                       aria-pressed={(p.roles ?? []).includes(r)}
                       onClick={() => togglePlaceRole(p.id, r)}
                       className={cn(
-                        "rounded-full border px-2 py-0.5 text-[11px]",
+                        "rounded-md border px-2 py-0.5 text-2xs",
                         (p.roles ?? []).includes(r) ? "border-accent bg-accent text-accentfg" : "border-border bg-surface2 text-fg2 hover:text-fg",
                       )}
                     >

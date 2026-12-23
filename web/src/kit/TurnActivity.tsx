@@ -4,8 +4,9 @@ import type { BgTaskInfo, ToolCallInfo, TurnPart, TurnTaskInfo } from "../api/ty
 import { DICTS, type Dictionary } from "../i18n";
 import { cn, formatElapsedShort, normalizeReasoningSpacing } from "../lib/utils";
 import { jobOf, thoughtDurationMs, toolCallOf, type TurnSegment } from "../lib/turnParts";
+import { PHONE, useMedia } from "../lib/useMedia";
 import { useStore } from "../store";
-import { toolStepLabel, useIsMobileViewport } from "./ThinkingTimeline";
+import { toolStepLabel } from "./ThinkingTimeline";
 
 /** Keyboard users must be able to focus and scroll overflowing output regions. */
 const SCROLLABLE_TAB_INDEX = 0;
@@ -98,7 +99,7 @@ function ClampedPre({ text, className }: { text: string; className?: string }) {
           type="button"
           aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
-          className="mt-0.5 rounded text-[11px] font-medium text-fg2 underline-offset-2 hover:text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="mt-0.5 rounded text-2xs font-medium text-fg2 underline-offset-2 hover:text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {expanded ? t.showLess : t.showMore}
         </button>
@@ -218,29 +219,29 @@ function ToolPayloadView({ label, value, t }: { label: string; value: unknown; t
           <p className="font-medium">{label}</p>
           {command ? (
             <div>
-              <p className="text-[11px] text-mutedfg">{t.toolCommand}</p>
+              <p className="text-2xs text-mutedfg">{t.toolCommand}</p>
               <ClampedPre text={sanitizeToolText(command)} className="rounded-md bg-surface2/60 px-2 py-1" />
             </div>
           ) : null}
           {exitCode !== undefined ? (
-            <p className="text-[11px] text-mutedfg">
+            <p className="text-2xs text-mutedfg">
               {t.toolExitCode}: <span className="tabular-nums text-fg2">{exitCode}</span>
             </p>
           ) : null}
           {cwd ? (
-            <p className="break-all text-[11px] text-mutedfg">
+            <p className="break-all text-2xs text-mutedfg">
               {t.toolWorkingDir}: <span className="font-mono">{sanitizeToolText(cwd)}</span>
             </p>
           ) : null}
           {stdout ? (
             <div>
-              <p className="text-[11px] text-mutedfg">{t.toolStdout}</p>
+              <p className="text-2xs text-mutedfg">{t.toolStdout}</p>
               <ClampedPre text={sanitizeToolText(stdout).slice(0, 4000)} />
             </div>
           ) : null}
           {stderr ? (
             <div>
-              <p className="text-[11px] text-mutedfg">{t.toolStderr}</p>
+              <p className="text-2xs text-mutedfg">{t.toolStderr}</p>
               <ClampedPre text={sanitizeToolText(stderr).slice(0, 4000)} className="text-err" />
             </div>
           ) : null}
@@ -299,7 +300,7 @@ export function ActivityGroup({ segment, mode }: { segment: Activity; mode: "sin
   ].filter(Boolean).join(", ");
   return (
     <details data-testid={testId} className="group text-xs text-mutedfg">
-      <summary className="flex w-fit max-w-full cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-1 hover:bg-surface2/50 hover:text-fg [&::-webkit-details-marker]:hidden">
+      <summary className="flex w-fit max-w-full cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-1 hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden">
         <ChevronDown className="size-3.5 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
         <span className="max-w-full truncate font-medium text-fg2">{label || title}</span>
         {duration && label ? <span>· {duration}</span> : null}
@@ -341,7 +342,7 @@ function TurnReasoningActivity({ part }: { part: Extract<TurnPart, { kind: "reas
   const rowClass = "flex w-fit max-w-full items-center gap-x-2 gap-y-1 rounded-md px-1 py-1";
   return (
     <details data-testid="reasoning-block" data-part-id={part.id} data-part-kind="reasoning" data-part-status={part.status} className="group/reasoning text-xs text-mutedfg">
-      <summary className={cn(rowClass, "cursor-pointer list-none hover:bg-surface2/50 hover:text-fg [&::-webkit-details-marker]:hidden")}>
+      <summary className={cn(rowClass, "cursor-pointer list-none hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden")}>
         <StatusIcon tone={tone} />
         <span className="min-w-0 break-words text-fg2">{label}</span>
         <StatusText tone={tone} t={t} />
@@ -394,7 +395,7 @@ function TurnToolActivity({ tool }: { tool: ToolCallInfo }) {
   }
   return (
     <details data-testid="turn-tool-activity" data-tool-id={tool.id} {...toolPartAttrs(tool)} className="group/tool text-xs text-mutedfg">
-      <summary className={cn(rowClass, "cursor-pointer list-none hover:bg-surface2/50 hover:text-fg [&::-webkit-details-marker]:hidden")}>
+      <summary className={cn(rowClass, "cursor-pointer list-none hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden")}>
         {head}
         <ChevronDown className="size-3.5 shrink-0 transition-transform group-open/tool:rotate-180" aria-hidden="true" />
       </summary>
@@ -416,7 +417,7 @@ const FINAL_TASK_TONES = new Set<StatusTone>(["done", "failed", "stopped"]);
  */
 export function TurnTaskCard({ tasks, halted = false, pinned = false }: { tasks: TurnTaskInfo[]; halted?: boolean; pinned?: boolean }) {
   const t = DICTS[useStore((s) => s.resolvedLocale)];
-  const mobile = useIsMobileViewport();
+  const mobile = useMedia(PHONE);
   const [collapsedPref, setCollapsed] = useState<boolean | null>(null);
   if (tasks.length === 0) return null;
   const rows = tasks.map((task) => {
@@ -438,7 +439,7 @@ export function TurnTaskCard({ tasks, halted = false, pinned = false }: { tasks:
     <section
       aria-label={t.turnPlanTitle}
       data-testid={pinned ? "pinned-task-list" : "turn-task-list"}
-      className={cn("rounded-xl border border-border px-3 py-2 text-xs", pinned ? "mb-2 bg-surface shadow-sm" : "bg-surface2/40")}
+      className={cn("rounded-xl border border-border px-3 py-2 text-xs", pinned ? "mb-2 bg-surface" : "bg-surface2/40")}
     >
       {pinned ? (
         <button

@@ -5,16 +5,13 @@ import { useStore } from "../../store";
 import type { SettingDescriptor } from "../../api/types";
 import { useMonoApi } from "../MonoClientProvider";
 import { Button } from "../ui/button";
-import { Input } from "../ui/input";
-import { Textarea } from "../ui/textarea";
-import { cn } from "../../lib/utils";
+import { Input, Select, Textarea } from "../ui/field";
+import { Switch } from "../ui/switch";
 
 function useT() {
   return DICTS[useStore((s) => s.resolvedLocale)];
 }
 
-const selectCls =
-  "h-8 w-full rounded-lg border border-border bg-surface px-2 text-sm text-fg outline-none focus-visible:border-ring";
 
 function kindType(kind: SettingDescriptor["kind"]): string {
   return typeof kind === "string" ? kind : kind.type;
@@ -164,12 +161,12 @@ export function SchemaForm({
   return (
     <div className="space-y-3 border-t border-border pt-4" data-testid="schema-form">
       <div className="flex items-center justify-between gap-2">
-        <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-fg2 hover:text-fg">
+        <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-fg2 hover:text-fg">
           <input
             type="checkbox"
             checked={showAdvanced}
             onChange={(e) => setShowAdvanced(e.target.checked)}
-            className="size-4 accent-carbon"
+            className="size-4 accent-accent"
             aria-label={t.showAdvanced}
           />
           {t.showAdvanced}
@@ -202,45 +199,27 @@ export function SchemaForm({
           <div key={d.key} className="rounded-xl border border-border px-3 py-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
               <label htmlFor={`schema-${d.key}`} className="text-sm font-medium text-fg">{d.label}</label>
-              <span className="font-mono text-[10px] text-mutedfg">{d.key}</span>
+              <span className="font-mono text-2xs text-mutedfg">{d.key}</span>
               {d.apply_mode === "restart_required" ? (
-                <span className="rounded-full border border-warn/40 bg-warn/10 px-1.5 py-px text-[10px] font-medium text-warn">{t.restartBadge}</span>
+                <span className="rounded-md border border-warn/40 bg-warn/10 px-1.5 py-px text-2xs font-medium text-warn">{t.restartBadge}</span>
               ) : (
-                <span className="rounded-full border border-border bg-surface2 px-1.5 py-px text-[10px] text-mutedfg">{t.liveBadge}</span>
+                <span className="rounded-md border border-border bg-surface2 px-1.5 py-px text-2xs text-mutedfg">{t.liveBadge}</span>
               )}
               {isDefault ? (
-                <span className="rounded-full border border-border bg-surface2 px-1.5 py-px text-[10px] text-mutedfg">{t.defaultBadge}</span>
+                <span className="rounded-md border border-border bg-surface2 px-1.5 py-px text-2xs text-mutedfg">{t.defaultBadge}</span>
               ) : null}
               {inherited ? (
-                <span className="rounded-full border border-border bg-surface2 px-1.5 py-px text-[10px] text-mutedfg">{t.inherited}</span>
+                <span className="rounded-md border border-border bg-surface2 px-1.5 py-px text-2xs text-mutedfg">{t.inherited}</span>
               ) : null}
             </div>
             {d.description ? <p className="mt-0.5 text-xs leading-relaxed text-mutedfg">{d.description}</p> : null}
             <div className="mt-1.5">
               {type === "bool" ? (
-                <button
-                  type="button"
-                  role="switch"
-                  id={`schema-${d.key}`}
-                  aria-checked={draft === "true"}
-                  aria-label={d.label}
-                  onClick={() => setDraft(draft === "true" ? "false" : "true")}
-                  className={cn(
-                    "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-200",
-                    draft === "true" ? "border-fg bg-fg" : "border-borderstrong bg-surface2",
-                  )}
-                >
-                  <span
-                    className={cn(
-                      "block size-[18px] rounded-full shadow-xs transition-transform duration-200 ease-out",
-                      draft === "true" ? "translate-x-[22px] bg-canvas" : "translate-x-[2px] bg-fg/70",
-                    )}
-                  />
-                </button>
+                <Switch checked={draft === "true"} label={d.label} onChange={() => setDraft(draft === "true" ? "false" : "true")} id={`schema-${d.key}`} />
               ) : type === "enum" && typeof d.kind === "object" && "options" in d.kind ? (
-                <select id={`schema-${d.key}`} value={draft} onChange={(e) => setDraft(e.target.value)} className={selectCls} aria-label={d.label}>
+                <Select id={`schema-${d.key}`} value={draft} onChange={(e) => setDraft(e.target.value)} aria-label={d.label}>
                   {d.kind.options.map((o: { value: string; label: string }) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                </select>
+                </Select>
               ) : type === "number" ? (
                 <Input
                   id={`schema-${d.key}`}
@@ -269,8 +248,8 @@ export function SchemaForm({
         ) : null}
       </AnimatePresence>
       {dirtyKeys.length > 0 ? (
-        <div className="sticky bottom-0 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2.5 shadow-lg" role="region" aria-label={t.unsavedChanges}>
-          <span className="text-[13px] font-medium text-fg">{t.unsavedChanges} ({dirtyKeys.length})</span>
+        <div className="sticky bottom-0 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2.5 shadow-overlay" role="region" aria-label={t.unsavedChanges}>
+          <span className="text-xs font-medium text-fg">{t.unsavedChanges} ({dirtyKeys.length})</span>
           <span className="ml-auto flex gap-2">
             <Button size="sm" variant="outline" disabled={busy} onClick={() => setDrafts({})}>{t.discard}</Button>
             <Button size="sm" disabled={busy} onClick={() => void save()}>{t.saveChanges}</Button>

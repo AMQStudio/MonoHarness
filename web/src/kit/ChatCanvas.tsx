@@ -1,6 +1,6 @@
 import { AssistantRuntimeProvider, ComposerPrimitive, ThreadPrimitive, fromThreadMessageLike, useAui, useExternalStoreRuntime } from "@assistant-ui/react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowDown, Check, Loader2, Menu, MoreHorizontal, PanelRight, Plus, RotateCcw, Share2, ShieldAlert, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowDown, Check, Loader2, RotateCcw, ShieldAlert, Sparkles, WifiOff, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApprovalSubject } from "./ApprovalSubject";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
@@ -8,16 +8,15 @@ import { cn, displaySessionTitle, effortOptionsForModel, formatBytes, isArtifact
 import { selectIsPlaceStreaming, useStore } from "../store";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { BrandSymbol } from "./Brand";
-import { BotAvatar } from "./BotAvatar";
-import { DeleteChatModal } from "./DeleteChatModal";
-import { SchedulesButton } from "./SchedulesMenu";
 import { toolStepLabel, useElapsedSeconds } from "./ThinkingTimeline";
 import { activeTurnTasks, isVisibleSpeech, runningPartOf, toolCallOf } from "../lib/turnParts";
+import { ChatHeader } from "./ChatHeader";
+import { SidePanel } from "./SidePanel";
+import { PHONE, WIDE, useMedia } from "../lib/useMedia";
 import { ConnectCard } from "./ConnectModel";
 import { TurnTaskCard } from "./TurnActivity";
 import { ModelSelect } from "./ProviderBrand";
 import { Button } from "./ui/button";
-import { Popover } from "./ui/popover";
 import { Skeleton } from "./ui/skeleton";
 import { ShareChatModal, type ShareRequest, type ShareResult } from "./ShareChatModal";
 import { useT } from "./useT";
@@ -69,7 +68,7 @@ function EmptyStarterPrompts() {
             const textarea = document.querySelector<HTMLTextAreaElement>("textarea");
             textarea?.focus();
           }}
-          className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-surface/80 px-3.5 py-2 text-left text-xs text-fg2 transition-colors hover:border-borderstrong hover:bg-surface2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border/80 bg-surface/80 px-3.5 py-2 text-left text-xs text-fg2 transition-colors hover:border-borderstrong hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Sparkles className="size-3.5 shrink-0 text-mutedfg" aria-hidden="true" />
           <span className="truncate">{prompt}</span>
@@ -124,17 +123,14 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   const error = useStore((s) => s.error);
   const initialLoading = useStore((s) => s.initialLoading);
   const loadingSessionPlace = useStore((s) => s.loadingSessionPlace);
-  const setMobileSidebarOpen = useStore((s) => s.setMobileSidebarOpen);
-  const gatewayOnline = useStore((s) => s.status?.gateway_online);
+  const connectionLost = useStore((s) => s.connectionLost);
+  const phone = useMedia(PHONE);
+  const wide = useMedia(WIDE);
+  // The chat list and, below 1200 px, the side panel lie over the chat.
+  const covered = useStore((s) => (phone && s.mobileSidebarOpen) || (!wide && s.panel !== null));
   const plugins = useStore((s) => s.plugins);
-  const contributions = useStore((s) => s.contributions);
-  const setActivePluginPanel = useStore((s) => s.setActivePluginPanel);
   const activePlace = useStore((s) => s.activePlace);
   const sessionsBySoul = useStore((s) => s.sessionsBySoul);
-  const jobs = useStore((s) => s.jobs);
-  const promiseAlertsByPlace = useStore((s) => s.promiseAlertsByPlace);
-  const startDraftSession = useStore((s) => s.startDraftSession);
-  const deleteSession = useStore((s) => s.deleteSession);
   const forkSession = useStore((s) => s.forkSession);
   const shareTarget = useStore((s) => s.shareTarget);
   const setShareTarget = useStore((s) => s.setShareTarget);
@@ -142,9 +138,6 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   const resolveApproval = useStore((s) => s.resolveApproval);
   const setDrawer = useStore((s) => s.setDrawer);
   const [resolvingApprovalId, setResolvingApprovalId] = useState<string | null>(null);
-  const [titleMenuOpen, setTitleMenuOpen] = useState(false);
-  const [panelMenuOpen, setPanelMenuOpen] = useState(false);
-  const [deleteChatModalOpen, setDeleteChatModalOpen] = useState(false);
   const [openPopover, setOpenPopover] = useState<ComposerPopoverKind>(null);
   const composerRootRef = useRef<HTMLDivElement | null>(null);
   const isManagedMode = useStore((s) => s.deploymentMode) === "managed";
@@ -413,15 +406,6 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
     return pendingApprovals[0] ?? null;
   }, [pendingApprovals, activeSoulId, activePlace]);
 
-  const activeSessionScheduleCount = useMemo(() => {
-    if (activePlace && activeSoulId) {
-      const sess = (sessionsBySoul[activeSoulId] ?? []).find((s) => s.place === activePlace);
-      if (typeof sess?.active_schedule_count === "number") return sess.active_schedule_count;
-      return jobs.filter((j) => j.place === activePlace && j.status !== "completed" && j.status !== "cancelled").length;
-    }
-    return jobs.filter((j) => (!activeSoulId || !j.soul_id || j.soul_id === activeSoulId) && j.status !== "completed" && j.status !== "cancelled").length;
-  }, [activePlace, activeSoulId, sessionsBySoul, jobs]);
-
   async function handleBannerResolve(id: string, decision: "approved" | "denied") {
     setResolvingApprovalId(id);
     try {
@@ -436,116 +420,9 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ActionsCtx.Provider value={actions}>
-        <main className="flex min-w-0 sm:min-w-[320px] flex-1 flex-col bg-canvas" aria-label={activeSoul?.name ?? "Mono"} aria-busy={isStreaming}>
-          <div className="flex items-center gap-2 border-b border-border bg-canvas px-3 py-2.5">
-            <Button variant="ghost" size="icon" className="min-h-11 min-w-11 sm:hidden" aria-label="Menu" onClick={() => setMobileSidebarOpen(true)}>
-              <Menu className="size-5" />
-            </Button>
-            <BrandSymbol size={24} className="sm:hidden" />
-            {activeSoul ? <span className="hidden shrink-0 sm:block"><BotAvatar soul={activeSoul} size={24} /></span> : null}
-            <span className="min-w-0 truncate text-sm font-semibold text-fg" title={activeSessionTitle ?? activeSoul?.name}>
-              {activeSessionTitle ?? activeSoul?.name ?? "Mono"}
-            </span>
-            <div className="relative shrink-0">
-              <Popover
-                open={titleMenuOpen}
-                onOpenChange={setTitleMenuOpen}
-                side="bottom"
-                align="start"
-                sideOffset={4}
-                className="z-30 w-48 rounded-xl border border-border bg-surface p-1 shadow-xl"
-                trigger={
-                  <Button variant="ghost" size="icon-sm" aria-haspopup="menu" aria-label={t.moreActions} title={t.moreActions}>
-                    <MoreHorizontal className="size-4" />
-                  </Button>
-                }
-              >
-                  <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" onClick={() => { setTitleMenuOpen(false); startDraftSession(activeSoulId ?? undefined); }}>
-                    <Plus className="size-3.5" aria-hidden="true" /> {t.newChat}
-                  </button>
-                  {onShare && messages.length > 0 ? (
-                    <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-fg2 hover:bg-surface2 hover:text-fg" onClick={() => { setTitleMenuOpen(false); setShareTarget({}); }}>
-                      <Share2 className="size-3.5" aria-hidden="true" /> {t.shareChat}
-                    </button>
-                  ) : null}
-                  {activePlace ? (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-err hover:bg-err/10"
-                      onClick={() => {
-                        setTitleMenuOpen(false);
-                        setDeleteChatModalOpen(true);
-                      }}
-                    >
-                      <Trash2 className="size-3.5" aria-hidden="true" />
-                      {t.deleteSession}
-                    </button>
-                  ) : null}
-              </Popover>
-            </div>
-            <span className="ml-auto flex shrink-0 items-center gap-2">
-              {/* Online state lives once, in the sidebar footer; the header only speaks up when degraded (U14). */}
-              {gatewayOnline === false ? (
-                <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-fg2" title={t.gatewayOffline}>
-                  <span className="size-1.5 rounded-full bg-err" />
-                  <span className="hidden sm:inline">{t.gatewayOffline}</span>
-                </span>
-              ) : null}
-            </span>
-            <SchedulesButton
-              place={activePlace}
-              soulId={activeSoulId}
-              hasAlert={Boolean(activePlace && promiseAlertsByPlace[activePlace])}
-              scheduleCount={activeSessionScheduleCount}
-            />
-            <div className="relative shrink-0">
-              <Popover
-                open={panelMenuOpen}
-                onOpenChange={setPanelMenuOpen}
-                side="bottom"
-                align="end"
-                sideOffset={6}
-                aria-label={t.rightPanels}
-                data-testid="panel-picker-menu"
-                className="z-30 min-w-52 rounded-xl border border-border bg-surface p-1.5 shadow-lg"
-                trigger={
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    className="btn-press shrink-0"
-                    aria-label={t.togglePanel}
-                    title={t.togglePanel}
-                    aria-haspopup="menu"
-                    data-testid="panel-picker-button"
-                  >
-                    <PanelRight className="size-4" />
-                  </Button>
-                }
-              >
-                  <p className="px-2 py-1 text-[11px] font-medium text-mutedfg">{t.rightPanels}</p>
-                  {(contributions?.right_panels ?? []).map((panel) => (
-                    <button
-                      key={`${panel.plugin_id}:${panel.id}`}
-                      type="button"
-                      role="menuitem"
-                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm text-fg hover:bg-surface2"
-                      onClick={() => {
-                        setActivePluginPanel(panel);
-                        setPanelMenuOpen(false);
-                      }}
-                    >
-                      <PanelRight className="size-4 shrink-0" aria-hidden="true" />
-                      <span className="min-w-0 flex-1 truncate">{panel.title}</span>
-                      {panel.plugin_name ? <span className="shrink-0 text-[10px] text-mutedfg">{panel.plugin_name}</span> : null}
-                    </button>
-                  ))}
-                  {(contributions?.right_panels ?? []).length === 0 ? (
-                    <p className="px-2 py-1.5 text-xs text-mutedfg">{t.noResults}</p>
-                  ) : null}
-              </Popover>
-            </div>
-          </div>
+        <div className="relative flex min-w-0 flex-1">
+        <main className="flex min-w-0 flex-1 flex-col bg-canvas" aria-label={activeSoul?.name ?? "Mono"} aria-busy={isStreaming} inert={covered}>
+          <ChatHeader canShare={Boolean(onShare)} />
           {error ? (
             <div role="alert" className="shrink-0 border-b border-err/30 bg-err/10 px-4 py-2 text-sm text-err">
               {error}
@@ -590,7 +467,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                 className="thin-scroll min-h-0 flex-1 overflow-y-auto"
               >
                 {showChatSkeleton ? (
-                  <div className="mx-auto w-full max-w-3xl space-y-4 px-4 py-8" data-testid="chat-loading-skeleton" aria-label={t.loadingChats}>
+                  <div className="mx-auto w-full max-w-[736px] space-y-4 px-4 py-8" data-testid="chat-loading-skeleton" aria-label={t.loadingChats}>
                     <div className="ml-auto w-2/3"><Skeleton className="h-12 rounded-2xl" /></div>
                     <div className="w-4/5 space-y-2">
                       <Skeleton className="h-4 w-3/4 rounded-md" />
@@ -608,7 +485,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     </motion.div>
                     <motion.h2
                       initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.08, duration: 0.25 }}
-                      className="mt-5 text-balance text-2xl font-semibold tracking-tight text-fg"
+                      className="mt-5 text-balance text-2xl font-medium tracking-[-0.015em] text-fg"
                     >
                       {greeting}
                     </motion.h2>
@@ -621,7 +498,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     {needsModel ? null : <EmptyStarterPrompts />}
                   </div>
                 ) : (
-                  <div key={activePlace ?? "draft"} data-testid="chat-thread" className="mx-auto w-full max-w-3xl py-[21px]">
+                  <div key={activePlace ?? "draft"} data-testid="chat-thread" className="mx-auto w-full max-w-[736px] py-[21px]">
                     <ThreadPrimitive.Messages components={{ Message: MessageItem }} />
                   </div>
                 )}
@@ -634,7 +511,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     aria-label={t.jumpToBottom}
                     initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 6 }}
                     onClick={() => scrollToBottom("smooth")}
-                    className="absolute bottom-36 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-fg shadow-md hover:bg-surface2"
+                    className="absolute bottom-36 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-fg shadow-overlay hover:bg-hover"
                   >
                     <ArrowDown className="size-3.5" /> {t.jumpToBottom}
                   </motion.button>
@@ -646,9 +523,9 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                   ref={composerRootRef}
                   data-testid="chat-composer-dropzone"
                   className={cn(
-                    "mx-auto w-full max-w-3xl rounded-[28px] border-2 border-dashed transition-[opacity,border-color] duration-150 ease-out",
+                    "mx-auto w-full max-w-[736px] rounded-3xl border-2 border-dashed transition-[opacity,border-color] duration-150 ease-out",
                     dragMode === "artifact" && "border-accent px-5 pt-2.5 pb-1",
-                    dragMode === "files" && "border-silver px-5 pt-2.5 pb-1",
+                    dragMode === "files" && "border-borderstrong px-5 pt-2.5 pb-1",
                     !dragMode && "border-transparent",
                   )}
                   onDragEnter={(e) => {
@@ -681,6 +558,11 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     if (files.length) handleFiles(e.clipboardData.files);
                   }}
                 >
+                  {connectionLost ? (
+                    <p role="status" data-testid="connection-lost" className="mb-2 flex items-center gap-2 px-2 text-xs text-fg2">
+                      <WifiOff className="size-4 shrink-0 text-err" aria-hidden="true" /> {t.connectionLost}
+                    </p>
+                  ) : null}
                   {needsModel ? <ConnectCard onConnect={() => setConnectModelOpen(true)} /> : null}
                   {pinnedTasks ? <TurnTaskCard tasks={pinnedTasks} pinned /> : null}
                   {activeApproval ? (
@@ -691,7 +573,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                       className="mb-2 flex flex-wrap items-center gap-2 rounded-2xl border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-fg"
                     >
                       <ShieldAlert className="size-4 shrink-0 text-warn" aria-hidden="true" />
-                      <span className="rounded-full border border-warn/30 bg-surface px-2 py-0.5 font-semibold text-fg">
+                      <span className="rounded-md border border-warn/30 bg-surface px-2 py-0.5 font-semibold text-fg">
                         {activeApproval.soul_name?.trim() || activeApproval.soul_id?.trim() || "Mono"}
                       </span>
                       <span className="min-w-0 flex-1 truncate font-medium text-fg">
@@ -756,8 +638,8 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                                   <AttachmentTypeBadge filename={a.file.name} mimeType={a.file.type} />
                                 </div>
                                 <div className="w-full text-center">
-                                  <span className="block truncate text-[11px] font-medium text-fg">{a.file.name}</span>
-                                  <span className="block text-[10px] text-mutedfg">{formatBytes(a.file.size)}</span>
+                                  <span className="block truncate text-2xs font-medium text-fg">{a.file.name}</span>
+                                  <span className="block text-2xs text-mutedfg">{formatBytes(a.file.size)}</span>
                                 </div>
                               </div>
                             )}
@@ -767,12 +649,12 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                               </span>
                             ) : null}
                             {a.error ? (
-                              <div className="absolute inset-x-1 bottom-1 flex flex-col items-center gap-1 rounded-lg bg-surface/95 px-1 py-1 text-center shadow-sm">
-                                <span className="line-clamp-1 text-[10px] text-err">{a.error}</span>
+                              <div className="absolute inset-x-1 bottom-1 flex flex-col items-center gap-1 rounded-lg bg-surface/95 px-1 py-1 text-center">
+                                <span className="line-clamp-1 text-2xs text-err">{a.error}</span>
                                 <button
                                   type="button"
                                   onClick={() => retryPending(i)}
-                                  className="inline-flex items-center gap-1 rounded-full border border-err/40 bg-surface px-1.5 py-0.5 text-[10px] font-medium text-fg hover:bg-surface2"
+                                  className="inline-flex items-center gap-1 rounded-md border border-err/40 bg-surface px-1.5 py-0.5 text-2xs font-medium text-fg hover:bg-hover"
                                 >
                                   <RotateCcw className="size-2.5" aria-hidden="true" />
                                   {t.retryUpload}
@@ -783,7 +665,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                               type="button"
                               aria-label={`${t.removeAttachment}: ${a.file.name}`}
                               onClick={() => removePending(i)}
-                              className="absolute right-1 top-1 inline-flex size-5 items-center justify-center rounded-full bg-surface/90 text-mutedfg shadow-sm transition-opacity hover:text-fg sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
+                              className="absolute right-1 top-1 inline-flex size-5 items-center justify-center rounded-full bg-surface/90 text-mutedfg transition-opacity hover:text-fg sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
                             >
                               <X className="size-3" />
                             </button>
@@ -796,7 +678,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     <p className="mb-1.5 px-2 text-xs text-err" role="status">{t.uploadBlockedHint}</p>
                   ) : null}
 
-                  <ComposerPrimitive.Root className="relative flex flex-col rounded-[24px] border border-border bg-surface px-2.5 pt-2.5 pb-2 shadow-[0_2px_16px_rgba(17,17,17,0.06)] transition-colors dark:shadow-none focus-within:border-borderstrong">
+                  <ComposerPrimitive.Root className="relative flex flex-col rounded-2xl border border-control bg-surface px-2.5 pt-2.5 pb-2 transition-colors focus-within:border-fg">
                     <input
                       ref={fileInputRef}
                       type="file"
@@ -816,7 +698,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                   </ComposerPrimitive.Root>
                   <div className="mt-1.5 flex flex-wrap items-center justify-end gap-x-1 gap-y-1 px-1" data-testid="composer-meta">
                     {pendingAttachments.length > 0 ? (
-                      <span className="mr-auto text-[11px] text-mutedfg">{t.attachNote}</span>
+                      <span className="mr-auto text-2xs text-mutedfg">{t.attachNote}</span>
                     ) : null}
                     <ModelSelect
                       compact
@@ -847,7 +729,7 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
                     />
                   </div>
                   {isStreaming ? (
-                    <p className="mt-1.5 px-2 text-[11px] tabular-nums text-mutedfg" aria-live="polite">
+                    <p className="mt-1.5 px-2 text-2xs tabular-nums text-mutedfg" aria-live="polite">
                       {streamingToolLabel ?? t.thinkingLabel} · {streamingElapsedSec ?? 0}s
                     </p>
                   ) : null}
@@ -858,16 +740,6 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
           <div className="sr-only" aria-live="polite" aria-atomic="true" data-testid="assistant-live-region">
             {liveAnnouncement}
           </div>
-          <DeleteChatModal
-            open={deleteChatModalOpen}
-            sessionTitle={activeSessionTitle ?? undefined}
-            onClose={() => setDeleteChatModalOpen(false)}
-            onConfirm={async (deleteFiles) => {
-              if (activePlace && activeSoulId) {
-                await deleteSession(activePlace, activeSoulId, { deleteFiles });
-              }
-            }}
-          />
           <ShareChatModal
             open={Boolean(onShare && shareTarget)}
             targetMessageId={shareTarget?.messageId}
@@ -889,6 +761,8 @@ export function Chat({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sha
             onClose={() => setShareTarget(null)}
           />
         </main>
+        <SidePanel />
+        </div>
       </ActionsCtx.Provider>
     </AssistantRuntimeProvider>
   );
