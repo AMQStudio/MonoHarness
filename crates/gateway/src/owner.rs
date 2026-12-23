@@ -238,7 +238,12 @@ impl GatewayOwner {
         p.handle
             .attach_discovery_cache(Arc::clone(&discovery_cache));
         let secrets_digest = secrets_toml_digest(&p.secrets_path);
-        let registry_seen = crate::model_registry::read_registry(&p.config.registry);
+        let (registry_seen, registry_error) =
+            crate::model_registry::inspect_registry(&p.config.registry);
+        if let Some(err) = registry_error {
+            p.runlog
+                .error("registry", &format!("failed to load model registry: {err}"));
+        }
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
         let souls_registry = crate::souls::SoulRegistry::load(
@@ -586,9 +591,14 @@ impl GatewayOwner {
                                 e.kind,
                                 EventKind::HardForget
                                     | EventKind::Action
-                                    | EventKind::DoorVerdict
                                     | EventKind::Receipt
                                     | EventKind::ExpectationChanged
+                            ) || matches!(
+                                &e.detail,
+                                Some(monoharness_core::EventDetail::DoorVerdict {
+                                    door: monoharness_core::DoorKind::Action,
+                                    ..
+                                })
                             )
                         });
                         cache.last_id = Some(last.id);
@@ -1018,7 +1028,12 @@ impl GatewayOwner {
     pub fn providers_list(&self) -> Result<Value, AdminError> {
         let secrets = self.load_secrets()?;
         let model = self.model_settings().model;
-        let registry = self.registry_view();
+        let registry_cfg = self
+            .config
+            .lock_unpoisoned("owner config lock")
+            .registry
+            .clone();
+        let (registry, registry_error) = crate::model_registry::inspect_registry(&registry_cfg);
         let current = registry
             .as_ref()
             .and_then(|r| r.model(&model))
@@ -1067,9 +1082,16 @@ impl GatewayOwner {
                 "enabled": p.enabled,
             })
         }).collect();
-        Ok(
-            json!({ "current": { "provider": current, "model": model, "ready": ready }, "providers": providers }),
-        )
+        let mut out = json!({
+            "current": { "provider": current, "model": model, "ready": ready },
+            "providers": providers,
+        });
+        if let Some(err) = registry_error
+            && let Some(obj) = out.as_object_mut()
+        {
+            obj.insert("registry_error".to_owned(), Value::String(err));
+        }
+        Ok(out)
     }
 
     /// `models.list`: the registry's aliases for pickers, retired ones included and flagged
@@ -2336,7 +2358,14 @@ impl GatewayOwner {
                 &format!("provider rebuilt: alias {}", new_cfg.model.model),
             );
             self.discovery_cache.clear().await;
-            if let Some(next) = crate::model_registry::read_registry(&new_cfg.registry) {
+            let (next_reg, reg_err) = crate::model_registry::inspect_registry(&new_cfg.registry);
+            if let Some(err) = reg_err {
+                self.runlog.error(
+                    "registry",
+                    &format!("failed to reload model registry: {err}"),
+                );
+            }
+            if let Some(next) = next_reg {
                 let previous = self
                     .registry_seen
                     .lock_unpoisoned("registry seen lock")

@@ -441,9 +441,10 @@ fn filler_burst_hits_max_pending_queue_and_max_prompts_per_hour() {
     ));
     assert_eq!(valve.approval_manager().prompts_emitted_total(), 3);
 
-    // Approve & consume 3 items, then emit 3 more within the same hour (total 6/h), 7th refuses!
+    // Deny 3 items (denied requests keep counting toward max_prompts_per_hour = 6), then emit
+    // 3 more within the same hour (total 6/h); denying one and emitting a 7th MUST refuse.
     for i in 0..3 {
-        let mut a = make_action(
+        let a = make_action(
             &format!("fill-{i}"),
             "fs.delete",
             "room:main",
@@ -452,8 +453,28 @@ fn filler_burst_hits_max_pending_queue_and_max_prompts_per_hour() {
             format!("{{\"n\":{i}}}").as_bytes(),
             now,
         );
-        valve.approve_action_signed(&a, false, ActorId::new("owner:muqsith"));
-        assert_eq!(valve.action(&mut a), DoorDecision::Allow);
+        let pending = valve
+            .snapshot()
+            .pending_approvals
+            .get(&a.action_id)
+            .expect("pending")
+            .clone();
+        let h_act = pending.h_act;
+        let state_epoch = pending.state_epoch;
+        let sig = valve.sign_approval_resolution(&a.action_id, &h_act, state_epoch, false, now);
+        let params = ApprovalResolveParams {
+            headers: Waist2Headers::new(format!("deny-{i}")),
+            action_id: a.action_id,
+            h_act,
+            state_epoch,
+            approved: false,
+            resolver: ActorId::new("owner:muqsith"),
+            resolved_at_ms: now,
+            out_of_band_channel: true,
+            signature: Some(sig),
+            reason: None,
+        };
+        valve.resolve_approval(&params).expect("deny");
     }
 
     snap.t_now = now.saturating_add_ms(10_000);
@@ -472,7 +493,7 @@ fn filler_burst_hits_max_pending_queue_and_max_prompts_per_hour() {
     }
     assert_eq!(valve.approval_manager().prompts_emitted_total(), 6);
 
-    // Approve one to free queue slot, then 7th prompt in 1 hour STILL hits max_prompts_per_hour = 6!
+    // Deny one more to free the queue slot, then the 7th denied/unanswered prompt STILL hits max_prompts_per_hour = 6.
     let a10 = make_action(
         "fill-10",
         "fs.delete",
@@ -482,9 +503,29 @@ fn filler_burst_hits_max_pending_queue_and_max_prompts_per_hour() {
         br#"{"n":10}"#,
         snap.t_now,
     );
-    valve.approve_action_signed(&a10, false, ActorId::new("owner:muqsith"));
-    let mut a10_exec = a10;
-    assert_eq!(valve.action(&mut a10_exec), DoorDecision::Allow);
+    let p10 = valve
+        .snapshot()
+        .pending_approvals
+        .get(&a10.action_id)
+        .expect("pending")
+        .clone();
+    let h10 = p10.h_act;
+    let e10 = p10.state_epoch;
+    let sig10 = valve.sign_approval_resolution(&a10.action_id, &h10, e10, false, snap.t_now);
+    valve
+        .resolve_approval(&ApprovalResolveParams {
+            headers: Waist2Headers::new("deny-10"),
+            action_id: a10.action_id,
+            h_act: h10,
+            state_epoch: e10,
+            approved: false,
+            resolver: ActorId::new("owner:muqsith"),
+            resolved_at_ms: snap.t_now,
+            out_of_band_channel: true,
+            signature: Some(sig10),
+            reason: None,
+        })
+        .expect("deny 10");
 
     let mut seventh = make_action(
         "fill-13",
@@ -501,6 +542,229 @@ fn filler_burst_hits_max_pending_queue_and_max_prompts_per_hour() {
             if reason == ValveReasonTag::OversightBudgetExhausted.as_str()
     ));
     assert_eq!(valve.approval_manager().prompts_emitted_total(), 6);
+}
+
+#[test]
+fn twenty_allowed_steps_in_a_row_all_ask_and_run() {
+    for taint in [Taint::Trusted, Taint::Untrusted] {
+        let now = t_ms(5_000_000);
+        let mut snap = v2_snapshot(now);
+        let mut valve =
+            Valve::with_default_policies(ValveConfig::default(), snap.clone()).expect("v");
+        for i in 0..20 {
+            snap.t_now = now.saturating_add_ms(i * 1_000);
+            valve.update_snapshot(snap.clone());
+            let mut a = make_action(
+                &format!("step-{taint:?}-{i}"),
+                "fs.delete",
+                "room:main",
+                ("owner:muqsith", &["owner:muqsith"]),
+                taint,
+                format!("{{\"step\":{i}}}").as_bytes(),
+                snap.t_now,
+            );
+            assert!(
+                matches!(valve.action(&mut a), DoorDecision::Hold { .. }),
+                "step {i} ({taint:?}) must ask instead of hitting flood limit"
+            );
+            valve.approve_action_signed(&a, false, ActorId::new("owner:muqsith"));
+            assert_eq!(
+                valve.action(&mut a),
+                DoorDecision::Allow,
+                "step {i} ({taint:?}) must run after approval"
+            );
+        }
+        assert_eq!(valve.approval_manager().prompts_emitted_total(), 20);
+        assert_eq!(
+            valve
+                .approval_manager()
+                .trusted_prompts_in_last_hour(snap.t_now),
+            0
+        );
+        assert_eq!(
+            valve
+                .approval_manager()
+                .untrusted_prompts_in_last_hour(snap.t_now),
+            0
+        );
+    }
+}
+
+#[test]
+fn six_denied_or_unanswered_stop_the_seventh() {
+    let now = t_ms(5_000_000);
+    let mut snap = v2_snapshot(now);
+    let mut valve = Valve::with_default_policies(ValveConfig::default(), snap.clone()).expect("v");
+    for i in 0..6 {
+        snap.t_now = now.saturating_add_ms(i * 1_000);
+        valve.update_snapshot(snap.clone());
+        let mut a = make_action(
+            &format!("deny-step-{i}"),
+            "fs.delete",
+            "room:main",
+            ("owner:muqsith", &["owner:muqsith"]),
+            Taint::Trusted,
+            format!("{{\"d\":{i}}}").as_bytes(),
+            snap.t_now,
+        );
+        assert!(matches!(valve.action(&mut a), DoorDecision::Hold { .. }));
+        if i < 4 {
+            let pending = valve
+                .snapshot()
+                .pending_approvals
+                .get(&a.action_id)
+                .expect("pending")
+                .clone();
+            let h_act = pending.h_act;
+            let state_epoch = pending.state_epoch;
+            let sig = valve.sign_approval_resolution(
+                &a.action_id,
+                &h_act,
+                state_epoch,
+                false,
+                snap.t_now,
+            );
+            valve
+                .resolve_approval(&ApprovalResolveParams {
+                    headers: Waist2Headers::new(format!("deny-res-{i}")),
+                    action_id: a.action_id,
+                    h_act,
+                    state_epoch,
+                    approved: false,
+                    resolver: ActorId::new("owner:muqsith"),
+                    resolved_at_ms: snap.t_now,
+                    out_of_band_channel: true,
+                    signature: Some(sig),
+                    reason: None,
+                })
+                .expect("deny");
+        }
+    }
+    let mut seventh = make_action(
+        "deny-step-6",
+        "fs.delete",
+        "room:main",
+        ("owner:muqsith", &["owner:muqsith"]),
+        Taint::Trusted,
+        br#"{"d":6}"#,
+        snap.t_now,
+    );
+    assert!(matches!(
+        valve.action(&mut seventh),
+        DoorDecision::Refuse { ref reason, .. }
+            if reason == ValveReasonTag::OversightBudgetExhausted.as_str()
+    ));
+}
+
+#[test]
+fn approval_after_restart_gives_slot_back() {
+    let now = t_ms(5_000_000);
+    let snap = v2_snapshot(now);
+    let mut valve = Valve::with_default_policies(ValveConfig::default(), snap.clone()).expect("v");
+    let mut events = Vec::new();
+    let owner = ActorId::new("owner:muqsith");
+
+    for i in 0..6 {
+        let t = now.saturating_add_ms(i * 1_000);
+        let mut s = snap.clone();
+        s.t_now = t;
+        valve.update_snapshot(s);
+        let mut a = make_action(
+            &format!("restart-{i}"),
+            "fs.delete",
+            "room:main",
+            ("owner:muqsith", &["owner:muqsith"]),
+            Taint::Untrusted,
+            format!("{{\"r\":{i}}}").as_bytes(),
+            t,
+        );
+        assert!(matches!(valve.action(&mut a), DoorDecision::Hold { .. }));
+        let pending = valve
+            .snapshot()
+            .pending_approvals
+            .get(&a.action_id)
+            .cloned()
+            .expect("pending approval");
+        let h_act = pending.h_act.clone();
+        let state_epoch = pending.state_epoch;
+        let log_rec = monoharness_valve::ApprovalLogRecord::Held {
+            pending,
+            taint: Taint::Untrusted,
+            is_embodied: false,
+            action: Some(a.clone()),
+        };
+        events.push(EventRecord::new_root(
+            EventKind::DoorVerdict,
+            t,
+            owner.clone(),
+            PlaceId::new("room:main"),
+            a.audience.clone(),
+            OriginActor::new(owner.clone()),
+            Taint::Untrusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(serde_json::to_vec(&log_rec).expect("json")),
+            Vec::new(),
+            None,
+        ));
+        let sig = valve.sign_approval_resolution(&a.action_id, &h_act, state_epoch, true, t);
+        let res = valve
+            .resolve_approval(&ApprovalResolveParams {
+                headers: Waist2Headers::new(format!("res-{i}")),
+                action_id: a.action_id.clone(),
+                h_act,
+                state_epoch,
+                approved: true,
+                resolver: owner.clone(),
+                resolved_at_ms: t,
+                out_of_band_channel: true,
+                signature: Some(sig),
+                reason: None,
+            })
+            .expect("approve");
+        events.push(EventRecord::new_root(
+            EventKind::DoorVerdict,
+            t,
+            owner.clone(),
+            PlaceId::new("room:main"),
+            a.audience.clone(),
+            OriginActor::new(owner.clone()),
+            Taint::Untrusted,
+            NumericFeatures::default(),
+            OpaquePayload::from_bytes(serde_json::to_vec(&res.log_record).expect("json")),
+            Vec::new(),
+            None,
+        ));
+    }
+
+    // Restart: new Valve replays from the log; all 6 granted slots are released.
+    let mut restarted =
+        Valve::with_default_policies(ValveConfig::default(), snap.clone()).expect("v2");
+    restarted.replay_from_events(&events);
+    assert_eq!(
+        restarted
+            .approval_manager()
+            .trusted_prompts_in_last_hour(now),
+        0
+    );
+    assert_eq!(
+        restarted
+            .approval_manager()
+            .untrusted_prompts_in_last_hour(now),
+        0
+    );
+    let mut seventh = make_action(
+        "restart-6",
+        "fs.delete",
+        "room:main",
+        ("owner:muqsith", &["owner:muqsith"]),
+        Taint::Untrusted,
+        br#"{"r":6}"#,
+        now.saturating_add_ms(10_000),
+    );
+    assert!(matches!(
+        restarted.action(&mut seventh),
+        DoorDecision::Hold { .. }
+    ));
 }
 
 #[test]

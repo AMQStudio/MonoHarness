@@ -1078,7 +1078,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
         "owner wake must render RoleDefinition label & context:\n{owner_prompt}"
     );
     assert!(
-        owner_prompt.contains("local_now:") && owner_prompt.contains("Asia/Jakarta"),
+        owner_prompt.contains("local:") && owner_prompt.contains("Asia/Jakarta"),
         "owner wake must render Asia/Jakarta local wall-clock:\n{owner_prompt}"
     );
     assert!(

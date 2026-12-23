@@ -878,6 +878,9 @@ pub struct ApprovalManager {
     prompt_timestamps_ms: Vec<Time>,
     trusted_prompt_timestamps_ms: Vec<Time>,
     untrusted_prompt_timestamps_ms: Vec<Time>,
+    /// Active hold slots by action id (`(requested_at, trusted)`) so grants give their slot back.
+    #[serde(default)]
+    held_prompt_slots: BTreeMap<ActionId, (Time, bool)>,
     dedup_last_prompt_ms: BTreeMap<HAct, Time>,
     prompts_emitted_total: u64,
     state_epoch: u64,
@@ -924,6 +927,7 @@ impl ApprovalManager {
             prompt_timestamps_ms: Vec::new(),
             trusted_prompt_timestamps_ms: Vec::new(),
             untrusted_prompt_timestamps_ms: Vec::new(),
+            held_prompt_slots: BTreeMap::new(),
             dedup_last_prompt_ms: BTreeMap::new(),
             prompts_emitted_total: 0,
             state_epoch: 0,
@@ -961,6 +965,7 @@ impl ApprovalManager {
 
     /// Registers an owner [`ApprovalGrant`] bound to `action_id`, `H_act`, and `state_epoch`.
     pub fn register_grant(&mut self, grant: ApprovalGrant) {
+        self.release_prompt_slot(&grant.action_id);
         self.grants.insert(grant.h_act.clone(), grant);
     }
 
@@ -1045,6 +1050,8 @@ impl ApprovalManager {
             .retain(|&ts| ts >= one_hour_ago);
         self.untrusted_prompt_timestamps_ms
             .retain(|&ts| ts >= one_hour_ago);
+        self.held_prompt_slots
+            .retain(|_, (ts, _)| *ts >= one_hour_ago);
     }
 
     /// Reconstructs `ApprovalManager` grant and anti-flood state deterministically from append-only
@@ -1132,7 +1139,11 @@ impl ApprovalManager {
                                 if seen_hold_prompts.insert(aid.clone()) {
                                     let trusted = taint == Taint::Trusted
                                         && owner_actor_id.is_some_and(|o| &ev.origin_actor.0 == o);
-                                    self.record_prompt_timestamp(pending.requested_at_ms, trusted);
+                                    self.record_prompt_timestamp(
+                                        &aid,
+                                        pending.requested_at_ms,
+                                        trusted,
+                                    );
                                 }
                                 if let Some(open) = open_out.as_deref_mut() {
                                     open.insert(
@@ -1180,6 +1191,7 @@ impl ApprovalManager {
                                     )
                                     && !self.consumed_grants.contains(&h_act)
                                 {
+                                    self.release_prompt_slot(&action_id);
                                     self.grants.insert(
                                         h_act.clone(),
                                         ApprovalGrant {
@@ -1264,7 +1276,7 @@ impl ApprovalManager {
                             if seen_hold_prompts.insert(action_id.clone()) {
                                 let trusted = taint == Taint::Trusted
                                     && owner_actor_id.is_some_and(|o| &ev.origin_actor.0 == o);
-                                self.record_prompt_timestamp(ev.timestamp_ms, trusted);
+                                self.record_prompt_timestamp(action_id, ev.timestamp_ms, trusted);
                             }
                         } else {
                             hold_requested_at.remove(action_id);
@@ -1306,14 +1318,38 @@ impl ApprovalManager {
         self.state_epoch
     }
 
-    fn record_prompt_timestamp(&mut self, ts: Time, is_trusted_owner_chain: bool) {
+    fn record_prompt_timestamp(
+        &mut self,
+        action_id: &ActionId,
+        ts: Time,
+        is_trusted_owner_chain: bool,
+    ) {
         self.prompt_timestamps_ms.push(ts);
         if is_trusted_owner_chain {
             self.trusted_prompt_timestamps_ms.push(ts);
         } else {
             self.untrusted_prompt_timestamps_ms.push(ts);
         }
+        self.held_prompt_slots
+            .insert(action_id.clone(), (ts, is_trusted_owner_chain));
         self.prompts_emitted_total = self.prompts_emitted_total.saturating_add(1);
+    }
+
+    fn release_prompt_slot(&mut self, action_id: &ActionId) {
+        let Some((ts, trusted)) = self.held_prompt_slots.remove(action_id) else {
+            return;
+        };
+        if let Some(at) = self.prompt_timestamps_ms.iter().position(|&t| t == ts) {
+            self.prompt_timestamps_ms.remove(at);
+        }
+        let bucket = if trusted {
+            &mut self.trusted_prompt_timestamps_ms
+        } else {
+            &mut self.untrusted_prompt_timestamps_ms
+        };
+        if let Some(at) = bucket.iter().position(|&t| t == ts) {
+            bucket.remove(at);
+        }
     }
 
     fn record_resolution_latency(&mut self, latency_ms: u64) {
@@ -1411,6 +1447,7 @@ impl ApprovalManager {
                 is_embodied,
                 out_of_band_channel: true,
             };
+            self.release_prompt_slot(action_id);
             self.grants.insert(h_act.clone(), g.clone());
             Some(g)
         } else {
@@ -1630,7 +1667,7 @@ impl ApprovalManager {
         };
 
         action.h_act = Some(computed_h_act.clone());
-        self.record_prompt_timestamp(ctx.t_now, ctx.is_trusted_owner_chain);
+        self.record_prompt_timestamp(&action.action_id, ctx.t_now, ctx.is_trusted_owner_chain);
         self.dedup_last_prompt_ms.insert(computed_h_act, ctx.t_now);
 
         (

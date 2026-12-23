@@ -1707,49 +1707,6 @@ impl BodyRouter {
     }
 
     /// Dispatches `action` to its target body under `action_timeout_ms` and settles once.
-    ///
-    async fn auto_resolve_send_media_paths(&self, action: &mut Action, _soul_id: Option<&str>) {
-        let Ok(mut payload_val) = serde_json::from_slice::<Value>(action.payload.as_bytes()) else {
-            return;
-        };
-        let Some(items) = payload_val
-            .get_mut("attachments")
-            .and_then(Value::as_array_mut)
-        else {
-            return;
-        };
-        let changed = false;
-        for item in items.iter_mut() {
-            let Some(obj) = item.as_object_mut() else {
-                continue;
-            };
-            let has_blob = obj
-                .get("blob_ref")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty());
-            let has_content = obj
-                .get("content")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty());
-            let Some(raw_path) = obj
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-            else {
-                continue;
-            };
-            if has_blob || has_content {
-                continue;
-            }
-            let _ = raw_path;
-        }
-        if changed && let Ok(bytes) = serde_json::to_vec(&payload_val) {
-            action.payload = monoharness_protocol::OpaquePayload::from_bytes(bytes);
-        }
-    }
-
     pub async fn dispatch_action_for_soul(&self, action: Action, soul_id: Option<&str>) {
         let ticket = self.enter(&action, soul_id);
         self.dispatch_in_turn(action, soul_id, ticket).await;
@@ -1949,7 +1906,6 @@ impl BodyRouter {
             return;
         };
 
-        let mut action = action;
         let body_id = conn.body_id().clone();
         {
             // Record the authenticated body + originating soul for every dispatched
@@ -1968,10 +1924,6 @@ impl BodyRouter {
                 }
                 persist_background_origins(&state);
             }
-        }
-        if action.capability_id.as_str() == "chat.send_media" && body_id.as_str() != "builtin-web" {
-            self.auto_resolve_send_media_paths(&mut action, soul_id)
-                .await;
         }
         let cap_limit_ms = conn
             .capabilities()

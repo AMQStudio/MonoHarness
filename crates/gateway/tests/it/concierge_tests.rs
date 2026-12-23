@@ -1035,12 +1035,18 @@ async fn config_inspect_and_status_diagnose_return_schema_readiness_and_zero_sec
     assert_eq!(diag_json["rbac"]["guest_can_converse"], true);
     assert_eq!(diag_json["soul"]["name"], "ConciergeSoul");
     assert_eq!(diag_json["soul"]["timezone"], "Asia/Jakarta");
+    // Default config has no daily token limit (null); a configured limit is reported as set.
     assert!(
-        diag_json["budget"]["daily_token_limit"]
-            .as_u64()
-            .unwrap_or(0)
-            > 0
+        diag_json["budget"]["daily_token_limit"].is_null(),
+        "default budget limit should be null: {}",
+        diag_json["budget"]
     );
+    h.owner.handle().budget().set_limit(Some(50_000));
+    let (outcome_lim, _, diag_lim) = h
+        .run_owner_concierge_turn(CAP_STATUS_DIAGNOSE, &json!({}), "check status with limit")
+        .await;
+    assert_eq!(outcome_lim, ReceiptOutcome::Done, "{diag_lim}");
+    assert_eq!(diag_lim["budget"]["daily_token_limit"], 50_000);
 
     // 4. Verify ZERO canary secret bytes anywhere in the event log.
     let events = h.owner.handle().read_events().await.expect("events");

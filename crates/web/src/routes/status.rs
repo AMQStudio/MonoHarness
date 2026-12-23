@@ -104,11 +104,18 @@ pub(super) fn reject_if_model_not_entitled(s: &AppState, body: &Value) -> Option
 
 pub async fn setup_status_handler(State(s): State<AppState>) -> Response {
     let readiness = readiness_status(&s);
-    ok_json(json!({
+    let mut payload = json!({
         "owner_registered": readiness.owner_registered,
         "provider_configured": readiness.provider_configured,
         "needs_setup": readiness.needs_setup,
-    }))
+    });
+    if let Ok(list) = s.owner.providers_list()
+        && let Some(err) = list.get("registry_error").and_then(Value::as_str)
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("registry_error".to_owned(), json!(err));
+    }
+    ok_json(payload)
 }
 
 /// Setup of model accounts belongs to the host app in hosted mode.

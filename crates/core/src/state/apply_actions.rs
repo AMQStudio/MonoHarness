@@ -21,7 +21,8 @@ impl CoreState {
                 },
             );
             self.next_action_seq = self.next_action_seq.saturating_add(1).max(1);
-            if capability_id.as_str() != "working_memory.update"
+            if self.is_automated_actor(record.origin_actor.actor_id())
+                && capability_id.as_str() != "working_memory.update"
                 && !crate::turn::is_core_run_read(capability_id.as_str())
             {
                 let count = self

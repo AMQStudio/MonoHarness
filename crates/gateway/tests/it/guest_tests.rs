@@ -1748,8 +1748,8 @@ async fn owner_wake_gets_enriched_runtime_card_while_guest_wake_stays_isolated_a
     let owner_prompt = flatten_prompt(&reqs[0]);
     let guest_prompt = flatten_prompt(&reqs[1]);
 
-    // Owner wake receives enriched zero-secret runtime card.
-    assert!(owner_prompt.contains("tz=Asia/Jakarta"), "{owner_prompt}");
+    // Owner wake receives enriched zero-secret runtime card (timezone lives in [TEMPORAL]).
+    assert!(owner_prompt.contains("Asia/Jakarta"), "{owner_prompt}");
     assert!(
         owner_prompt.contains("plugins: [telegram=stopped]"),
         "{owner_prompt}"

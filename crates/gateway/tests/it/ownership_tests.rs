@@ -1138,13 +1138,26 @@ async fn model_call_recorded_on_cancel() {
 async fn admin_serves_events_commands_and_full_percept_submits() {
     let dir = test_dir();
     let (booted, owner, _sup, _log, lock) = start_owner(dir.path(), vec![], None).await;
+    let owner_ref = Arc::clone(&owner);
     let server = AdminServer::start(&lock, dir.path(), owner)
         .await
         .expect("serve");
     let mut client = AdminClient::connect(dir.path()).await.expect("connect");
 
     let status = client.call("status", Value::Null).await.unwrap();
-    assert!(status["budget"]["limit"].as_u64().is_some());
+    assert!(
+        status["budget"]["limit"].is_null(),
+        "default budget limit should be null: {}",
+        status["budget"]
+    );
+    client
+        .call("status", Value::Null)
+        .await
+        .expect("status after default");
+    // Also verify status reflects a configured daily token limit.
+    owner_ref.handle().budget().set_limit(Some(42_000));
+    let limited = client.call("status", Value::Null).await.unwrap();
+    assert_eq!(limited["budget"]["limit"], 42_000);
 
     let cmds = client.call("commands.list", Value::Null).await.unwrap();
     let names: Vec<&str> = cmds["commands"]

@@ -810,14 +810,20 @@ impl Valve {
                     );
                 }
             }
-            if action.places.iter().any(|p| {
-                self.snapshot
-                    .consecutive_automated_turns_by_place
-                    .get(p)
-                    .copied()
-                    .unwrap_or(0)
-                    >= self.config.max_consecutive_automated_turns
-            }) {
+            let is_automated = self
+                .snapshot
+                .automated_actors
+                .contains(action.origin_actor.actor_id());
+            if is_automated
+                && action.places.iter().any(|p| {
+                    self.snapshot
+                        .consecutive_automated_turns_by_place
+                        .get(p)
+                        .copied()
+                        .unwrap_or(0)
+                        >= self.config.max_consecutive_automated_turns
+                })
+            {
                 return (
                     DoorDecision::Refuse {
                         rule: "valve.action.peer_loop_brake".to_owned(),

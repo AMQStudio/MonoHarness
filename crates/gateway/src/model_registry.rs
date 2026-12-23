@@ -50,11 +50,68 @@ pub fn load_registry(
     .map(Some)
 }
 
+/// Loads `[registry] path` without key or lock checks, returning both the parsed registry (when
+/// valid) and a user-facing error naming the file and problem (when unreadable or invalid).
+#[must_use]
+pub fn inspect_registry(registry: &RegistryConfig) -> (Option<Registry>, Option<String>) {
+    let Some(path) = registry.path.as_deref() else {
+        return (None, None);
+    };
+    let src = match std::fs::read_to_string(path) {
+        Ok(src) => src,
+        Err(e) => return (None, Some(format!("{}: {e}", path.display()))),
+    };
+    match Registry::parse(&src) {
+        Ok(reg) => (Some(reg), None),
+        Err(e) => (None, Some(format!("{}: {e}", path.display()))),
+    }
+}
+
 /// The registry named by `[registry] path`, parsed without key or lock checks: read-only
-/// views (model and provider lists, reload diffs). `None` when unset or unreadable; the live
-/// provider validates strictly on load and reload.
+/// views (model and provider lists, reload diffs). `None` when unset or unreadable; use
+/// [`inspect_registry`] to surface parse errors.
 #[must_use]
 pub fn read_registry(registry: &RegistryConfig) -> Option<Registry> {
-    let src = std::fs::read_to_string(registry.path.as_deref()?).ok()?;
-    Registry::parse(&src).ok()
+    inspect_registry(registry).0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_registry_reports_file_and_missing_field() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("models.toml");
+        std::fs::write(
+            &path,
+            r#"
+schema = 1
+[providers.bad]
+dialect = "openai_chat"
+base_url = "https://example.com/v1"
+api_key_env = "BAD_KEY"
+nested_reasoning = false
+response_format = false
+named_tool_choice = false
+output_limit_param = "max_tokens"
+retry = { max_retries = 1, backoff_base_ms = 100, honor_x_should_retry = true, honor_retry_after = true }
+[models.m]
+efforts = ["low", "high"]
+routes = [{ provider = "bad", model = "m-1" }]
+"#,
+        )
+        .expect("write models.toml");
+        let (reg, err) = inspect_registry(&RegistryConfig {
+            path: Some(path.clone()),
+            ..RegistryConfig::default()
+        });
+        assert!(reg.is_none());
+        let err = err.expect("parse error must be surfaced");
+        assert!(err.contains("models.toml"), "error must name file: {err}");
+        assert!(
+            err.contains("parallel_tool_calls"),
+            "error must name missing field: {err}"
+        );
+    }
 }
