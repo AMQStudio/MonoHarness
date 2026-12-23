@@ -37,7 +37,7 @@ id = "demo.open"
 title = "Open"
 
 [contributes.capabilities."demo.read"]
-kind = "read"        # "read" | "write" | "exec" | "network"
+kind = "read"        # "read" | "write" | "exec" | "network"; left out = changes state
 spill = false
 label = "Read"
 
@@ -51,7 +51,8 @@ observe = ["session.deleted", "soul.deleted", "turn.completed"]
 [[contributes.events.hooks]]
 event = "guardrails.before_action"
 capability_id = "demo.check"
-timeout_ms = 250     # clamped to 1..=5000; hooks can only narrow decisions
+timeout_ms = 250     # clamped to 1..=5000
+on_failure = "allow" # "allow" (default) | "deny": what happens without an answer in time
 ```
 
 A manifest without `[contributes]` remains valid and runs with no UI contributions.
@@ -118,9 +119,39 @@ host fallback card with `data.title`/`data.name`, `data.mime`, and an Open/Downl
 - MonoHarness delivers `event/notify` with params `{ event, payload }` asynchronously to each
   enabled, running subscriber without blocking the HTTP response (delivery failures are logged).
   `session.deleted` sends `{ place, soul_id, delete_files }`.
-- Time-bounded hooks (`[contributes.events].hooks`, max 5000 ms) can only narrow Guardrails
-  decisions. A hook returning `allow` when Guardrails denied is ignored.
+- A hook on `guardrails.before_action` (the only hook event) asks the plugin before an action with
+  that `capability_id` is sent, whichever plugin owns the capability. See below.
 - Internal kernel spillover reader tool is named `receipt.read`.
+
+### Before-action hooks
+
+MonoHarness sends `hook/decide` with `{ headers, event, capability_id, action_id, payload }` after
+Guardrails allowed the action, also when the owner approved it on a card. The plugin answers:
+
+```json
+{ "decision": "deny", "reason": "Outside working hours" }
+```
+
+- A hook can stop an action, never allow one that Guardrails refused. The assistant gets the
+  `reason` and the receipt code `plugin_hook_denied`.
+- Hooks on the same action are asked at once. Each has its own `timeout_ms` (at most 5000).
+- When the plugin is down, too slow or answers something else, `on_failure` decides: `allow` lets the
+  action continue, so a broken plugin never stops the assistant; `deny` refuses it, for a plugin whose
+  purpose is protection. Every missing answer is logged.
+- A plugin with a hook starts with the gateway, whatever its activation events say. Stopping the
+  plugin removes its hooks.
+- An unknown hook event or an invalid manifest keeps the plugin from starting; the plugin list shows
+  the reason.
+
+## Capability Risk
+
+Guardrails judge a capability only by what it declares, never by its name:
+
+- `kind` (in the manifest or in the `body/discover` flags): declare `read` for tools that only read.
+  Without a `kind` the capability counts as changing state and needs the owner's approval in a turn
+  that contains outside text. When both places declare a kind, the stricter one counts.
+- `irreversible`, `identity_changing` and `handles_credentials_or_money` (in the `body/discover`
+  flags): the owner approves every use.
 
 ## Neutrality Gate
 

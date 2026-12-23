@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use monoharness_protocol::{
     ActionId, ActorId, Audience, BodyId, BodyStatus, CapabilityDescriptor, CapabilityId, ChannelId,
-    DeclassToken, DomainId, EventId, ExpectKind, HAct, OpaquePayload, OwnerSigned, PlaceId,
-    Receipt, ReceiptOutcome, Taint, TerminationReason, Time, VisibleScope,
+    DeclassToken, DomainId, EventId, ExpectKind, HAct, HistoryStart, OpaquePayload, OwnerSigned,
+    PlaceId, Receipt, ReceiptOutcome, Taint, TerminationReason, Time, VisibleScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -74,6 +74,19 @@ pub struct ReceiptArtifact {
     pub created_at_ms: Time,
     #[serde(default)]
     pub source_event_ids: Vec<EventId>,
+}
+
+impl ReceiptArtifact {
+    /// Whether a reader in `scope` may open this artifact.
+    #[must_use]
+    pub fn visible_in(&self, scope: &VisibleScope, now: Time) -> bool {
+        let predates_link = self
+            .source_event_ids
+            .iter()
+            .max()
+            .is_some_and(|event| scope.predates_link(*event, None));
+        !predates_link && scope.allows(&self.audience, None, now)
+    }
 }
 
 /// Compact fingerprint `(capability_id, blake3(args))` for per-place tool-loop detection.
@@ -156,6 +169,8 @@ pub struct CoreState {
     pub actor_exchanges: BTreeMap<ActorId, ActivationTrace>,
     pub place_history: BTreeMap<PlaceId, Vec<PlaceHistoryEntry>>,
     pub place_participants: BTreeMap<PlaceId, BTreeSet<ActorId>>,
+    /// Places whose latest sender is an account linked without sharing earlier history.
+    pub place_history_start: BTreeMap<PlaceId, HistoryStart>,
     pub talk_turns: BTreeMap<PlaceId, Vec<(Time, bool)>>,
 
     pub memory_candidates: Vec<CandidateMemory>,
@@ -262,6 +277,7 @@ impl CoreState {
             actor_exchanges: BTreeMap::new(),
             place_history: BTreeMap::new(),
             place_participants: BTreeMap::new(),
+            place_history_start: BTreeMap::new(),
             talk_turns: BTreeMap::new(),
             memory_candidates: Vec::new(),
             open_promises: BTreeMap::new(),
@@ -458,9 +474,7 @@ impl CoreState {
                 .find(|(k, _)| k.starts_with(&stripped))
                 .map(|(_, v)| v)
         })?;
-        scope
-            .allows(&candidate.audience, None, now_ms)
-            .then_some(candidate)
+        candidate.visible_in(scope, now_ms).then_some(candidate)
     }
 
     /// Number of identical prior fingerprints for `fp` in `place`'s recent ring.
@@ -723,13 +737,19 @@ impl CoreState {
         now_ms: Time,
     ) -> VisibleScope {
         let expected_owner = self.identity.as_ref().map(|id| &id.signer);
-        build_visible_scope(
+        let history_start = target_place
+            .as_ref()
+            .and_then(|place| self.place_history_start.get(place))
+            .copied();
+        let mut scope = build_visible_scope(
             audience,
             target_place,
             &self.logged_declass_tokens,
             expected_owner,
             now_ms,
-        )
+        );
+        scope.history_start = history_start;
+        scope
     }
 
     /// Inserts or updates a provenance-bearing [`MemoryEntry`] in Core's memory projection.
@@ -993,11 +1013,7 @@ fn merge_capability_descriptor(
     existing.places.extend(incoming.places.iter().cloned());
     existing.places.sort();
     existing.places.dedup();
-    existing.flags.communicative |= incoming.flags.communicative;
-    existing.flags.identity_changing |= incoming.flags.identity_changing;
-    existing.flags.irreversible |= incoming.flags.irreversible;
-    existing.flags.pin_static_core |= incoming.flags.pin_static_core;
-    existing.flags.gateway_internal |= incoming.flags.gateway_internal;
+    existing.flags = existing.flags.combined_with(incoming.flags);
     if !incoming.description.trim().is_empty() {
         existing.description = incoming.description.clone();
     }

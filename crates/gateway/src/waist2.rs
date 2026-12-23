@@ -40,6 +40,7 @@ use crate::percept_commands::{self, CommandContext};
 use crate::runtime::{ControlCommand, IngressQueue};
 use crate::seams::GatewaySeams;
 mod connect;
+pub(crate) mod hooks;
 mod inbound;
 
 /// Capability ID for generic adapter-rendered approval prompts (`approval.prompt` -> `approval/resolve`).
@@ -497,6 +498,7 @@ struct RouterState {
     body_capability_labels: BTreeMap<BodyId, BTreeMap<String, String>>,
     body_visual_metadata: BTreeMap<BodyId, crate::plugins::PluginVisualMetadata>,
     attested_oob_bodies: BTreeSet<BodyId>,
+    action_hooks: crate::waist2::hooks::ActionHooks,
     /// Bodies asked to shut down on purpose: their disconnect is logged as a stop, not a crash.
     stopping: BTreeSet<BodyId>,
     children: Vec<Child>,
@@ -1045,11 +1047,7 @@ impl BodyRouter {
                 match by_id.get_mut(&cap.id) {
                     Some(existing) => {
                         existing.places.extend(cap.places.iter().cloned());
-                        existing.flags.communicative |= cap.flags.communicative;
-                        existing.flags.identity_changing |= cap.flags.identity_changing;
-                        existing.flags.irreversible |= cap.flags.irreversible;
-                        existing.flags.pin_static_core |= cap.flags.pin_static_core;
-                        existing.flags.gateway_internal |= cap.flags.gateway_internal;
+                        existing.flags = existing.flags.combined_with(cap.flags);
                         if existing.description.trim().is_empty()
                             && !cap.description.trim().is_empty()
                         {
@@ -1268,6 +1266,35 @@ impl BodyRouter {
         });
     }
 
+    /// Settles `action` as refused before any body sees it.
+    async fn refuse_action(
+        &self,
+        action: &Action,
+        code: &str,
+        detail: String,
+        soul_id: Option<&str>,
+    ) {
+        let receipt = make_terminal_receipt(
+            action.action_id.clone(),
+            action.capability_id.clone(),
+            action.h_act.clone(),
+            ReceiptOutcome::Refused,
+            Some(code.to_owned()),
+            detail,
+            TerminationReason::Normal,
+            self.clock.now(),
+        );
+        self.submit_receipt_tagged(
+            Input::Receipt(receipt),
+            soul_id.map(str::to_owned),
+            &format!(
+                "failed to submit refusal receipt for action '{}'",
+                action.action_id
+            ),
+        )
+        .await;
+    }
+
     /// Soul this body was bound to at connect time (`"{plugin}@{soul}"` ids), if any.
     #[must_use]
     pub fn body_soul(&self, body_id: &BodyId) -> Option<String> {
@@ -1483,6 +1510,11 @@ impl BodyRouter {
     }
 
     pub async fn dispatch_action_for_soul(&self, action: Action, soul_id: Option<&str>) {
+        if let Some(reason) = self.stopped_by_hook(&action, soul_id).await {
+            self.refuse_action(&action, "plugin_hook_denied", reason, soul_id)
+                .await;
+            return;
+        }
         let primary_place = action.places.first().cloned();
         let mut effective_places = action.places.clone();
         let (target_conn, refusal_reason) = {
@@ -1636,23 +1668,7 @@ impl BodyRouter {
                     "no connected body owns target place".to_owned(),
                 )
             });
-            let receipt = make_terminal_receipt(
-                action.action_id.clone(),
-                action.capability_id.clone(),
-                action.h_act.clone(),
-                ReceiptOutcome::Refused,
-                Some(code.to_owned()),
-                detail,
-                TerminationReason::Normal,
-                self.clock.now(),
-            );
-            let action_id = receipt.action_id.clone();
-            self.submit_receipt_tagged(
-                Input::Receipt(receipt),
-                soul_id.map(str::to_owned),
-                &format!("failed to submit refusal receipt for action '{action_id}'"),
-            )
-            .await;
+            self.refuse_action(&action, code, detail, soul_id).await;
             return;
         };
 

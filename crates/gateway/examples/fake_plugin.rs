@@ -17,6 +17,9 @@
 //! | `FAKE_EMIT_PERCEPTS`     | `--emit-percepts`  | `actor\|text` pairs split by `;;`, emitted    |
 //! |                          |                    | right after `body/discover` (needs chat place) |
 //! | `FAKE_RECORD_FILE`       | `--record-file`    | `action/execute` payloads are appended here    |
+//! | `FAKE_HOOK_ANSWER`       | `--hook-answer`    | `allow`, `deny`, or `silent` to never answer   |
+//! | `FAKE_HOOK_MEET`         | `--hook-meet`      | `mine,theirs`: create file `mine` when asked,  |
+//! |                          |                    | answer only once file `theirs` exists          |
 
 use std::io::{BufRead, Write};
 use std::time::Duration;
@@ -62,6 +65,23 @@ fn status_report() {
         "{}",
         json!({ "ready": needs.is_empty(), "needs": needs, "detail": "fake" })
     );
+}
+
+/// The configured answer to `hook/decide`; `None` when the plugin should stay silent.
+fn hook_answer() -> Option<Value> {
+    if let Some(files) = setting("FAKE_HOOK_MEET", "--hook-meet")
+        && let Some((mine, theirs)) = files.split_once(',')
+    {
+        let _ = std::fs::write(mine, "asked");
+        while !std::path::Path::new(theirs).exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    match setting("FAKE_HOOK_ANSWER", "--hook-answer").as_deref() {
+        Some("silent") => None,
+        Some("deny") => Some(json!({ "decision": "deny", "reason": "outside working hours" })),
+        _ => Some(json!({ "decision": "allow" })),
+    }
 }
 
 fn main() {
@@ -161,6 +181,10 @@ fn main() {
                 }
                 (Some(json!({ "accepted": true, "receipt": null })), false)
             }
+            "hook/decide" => match hook_answer() {
+                Some(answer) => (Some(answer), false),
+                None => continue,
+            },
             "body/heartbeat" => (Some(json!({ "ok": true })), false),
             "body/shutdown" => (Some(json!(BodyShutdownResult { accepted: true })), true),
             _ => (None, false),

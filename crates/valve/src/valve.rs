@@ -6,20 +6,20 @@ use std::collections::{BTreeSet, HashSet};
 use crate::policy::{Decision, MemoryWritePolicyAttrs, PolicyBundle};
 use monoharness_core::{
     ContextPlan, ContextSlotKind, DoorDecision, Doors, DroppedContextItem, EventRecord, LogSeq,
+    core_tool_flags,
 };
 use monoharness_protocol::{
-    Action, ActionId, ActorId, ApprovalResolveParams, Audience, CapabilityFlags, DeclassToken,
-    EventId, HAct, OwnerSigned, Percept, PlaceId, Taint, Time, VisibleScope,
+    Action, ActionId, ActorId, ApprovalResolveParams, Audience, CapabilityFlags, CapabilityKind,
+    DeclassToken, EventId, HAct, OwnerSigned, Percept, PlaceId, Taint, Time, VisibleScope,
 };
 
 use crate::approvals::{
-    ActionRiskMetadata, ApprovalGrant, ApprovalManager, ApprovalResolveError,
-    ApprovalResolveOutcome, HoldRequestContext, RiskTier, classify_action_risk, compute_h_act,
-    is_concierge_mutating_capability, is_concierge_readonly_capability,
+    ApprovalGrant, ApprovalManager, ApprovalResolveError, ApprovalResolveOutcome,
+    HoldRequestContext, RiskTier, classify_action_risk, compute_h_act,
+    is_concierge_mutating_capability, is_concierge_readonly_capability, message_elsewhere_summary,
     requires_mandatory_owner_approval, sign_approval_resolution,
 };
 use crate::config::{ValveConfig, ValveMode, ValveRuleToggle};
-use crate::hooks::{SecondaryDoorHook, WideningOverride, reconcile_first_and_last};
 use crate::quiet_hours::{
     DigestBatch, DigestItem, DigestQueue, ProactiveCapTracker, ProactiveEvaluation,
     evaluate_proactive_notification,
@@ -27,7 +27,7 @@ use crate::quiet_hours::{
 use crate::rbac::{RbacConfig, RbacDecision, agent_converse_permitted};
 use crate::reason_tags::{ValveReasonTag, build_valve_self_snapshot};
 use crate::roles::compile_attested_roles;
-use crate::snapshot::{MemoryWriteRequest, ValveSnapshot};
+use crate::snapshot::{MemoryWriteRequest, SpeaksElsewhere, ValveSnapshot};
 use crate::taint::{
     TaintActionCheck, check_action_under_taint, combine_taint, evaluate_context_turn_taint,
     is_cross_audience_action, is_memory_write_taint_blocked,
@@ -47,7 +47,6 @@ pub struct Valve {
     proactive_tracker: ProactiveCapTracker,
     digest_queue: DigestQueue,
     context_turn_taint: Option<Taint>,
-    hooks: Vec<Box<dyn SecondaryDoorHook>>,
     audit_log: ValveAuditLog,
 }
 
@@ -63,7 +62,6 @@ impl Valve {
             proactive_tracker: ProactiveCapTracker::default(),
             digest_queue: DigestQueue::new(),
             context_turn_taint: None,
-            hooks: Vec::new(),
             audit_log: ValveAuditLog::new(),
         }
     }
@@ -504,11 +502,6 @@ impl Valve {
         );
     }
 
-    /// Registers a secondary hook that runs between Valve's opening and closing passes.
-    pub fn add_secondary_hook(&mut self, hook: Box<dyn SecondaryDoorHook>) {
-        self.hooks.push(hook);
-    }
-
     /// Returns the deterministic [`ValveAuditLog`].
     #[must_use]
     pub fn audit_log(&self) -> &ValveAuditLog {
@@ -521,16 +514,11 @@ impl Valve {
         (self.snapshot.log_seq, self.snapshot.t_now)
     }
 
-    /// Evaluates the 4th door (`memory-write`) using first-and-last pass ordering.
+    /// Evaluates the 4th door (`memory-write`).
     pub fn memory_write(&mut self, req: &mut MemoryWriteRequest) -> DoorDecision {
-        let (pass1, pass1_tag, pass1_rule) = self.pass1_memory_write(req);
-        let (final_decision, final_tag, overrides) =
-            self.run_secondary_hooks(ValveDoorKind::MemoryWrite, pass1, pass1_tag, |hook| {
-                hook.on_memory_write(req)
-            });
-        self.record_overrides(&overrides, req.target_event_id, None);
+        let (final_decision, final_tag, rule) = self.judge_memory_write(req);
 
-        let rule_name = decision_rule_name(&final_decision, &pass1_rule);
+        let rule_name = decision_rule_name(&final_decision, &rule);
         let rec = self.audit_log.record_door_decision(
             self.snapshot.log_seq,
             self.snapshot.t_now,
@@ -540,11 +528,7 @@ impl Valve {
             &final_decision,
         );
         rec.target_event_id = req.target_event_id;
-        rec.detail = if overrides.is_empty() {
-            "memory_write evaluated".to_owned()
-        } else {
-            "memory_write evaluated (hook widening overridden)".to_owned()
-        };
+        rec.detail = "memory_write evaluated".to_owned();
         final_decision
     }
 
@@ -706,7 +690,7 @@ impl Valve {
         }
     }
 
-    fn pass1_inbound(
+    fn judge_inbound(
         &mut self,
         percept: &Percept,
     ) -> (DoorDecision, Option<ValveReasonTag>, String) {
@@ -815,7 +799,7 @@ impl Valve {
         (DoorDecision::Allow, None, "valve.inbound.allow".to_owned())
     }
 
-    fn pass1_context(
+    fn judge_context(
         &mut self,
         plan: &mut ContextPlan,
     ) -> (DoorDecision, Option<ValveReasonTag>, String) {
@@ -924,7 +908,7 @@ impl Valve {
         (DoorDecision::Allow, None, "valve.context.allow".to_owned())
     }
 
-    fn pass1_action(
+    fn judge_action(
         &mut self,
         action: &mut Action,
     ) -> (DoorDecision, Option<ValveReasonTag>, String) {
@@ -1012,7 +996,7 @@ impl Valve {
             .capabilities
             .get(&action.capability_id)
             .map_or_else(
-                || infer_capability_flags(action.capability_id.as_str()),
+                || undeclared_capability_flags(action.capability_id.as_str()),
                 |desc| desc.flags,
             );
         let actor = action.origin_actor.actor_id().clone();
@@ -1056,24 +1040,40 @@ impl Valve {
         }
 
         // 6.1 & 6.2 — Risk classification, H_act / TOCTOU / TTL / epoch, and 3-door taint quarantine.
-        let risk_meta = self.resolve_risk_metadata(action);
-        let is_embodied = risk_meta.is_embodied
+        let is_embodied = self
+            .snapshot
+            .capabilities
+            .get(&action.capability_id)
+            .is_some_and(|desc| desc.sensed_effect.is_some())
             || action
                 .places
                 .iter()
                 .any(|p| self.snapshot.embodied_places.contains(p));
         let effective_taint = combine_taint(action.taint, self.effective_turn_taint());
-        let cross_audience =
-            is_cross_audience_action(action, self.snapshot.active_context_audience.as_ref());
-        let has_valid_declass = cross_audience && self.has_action_declass_token(action);
+        let elsewhere = self
+            .snapshot
+            .speaks_elsewhere
+            .as_ref()
+            .filter(|e| e.action_id == action.action_id);
+        let cross_audience = is_cross_audience_action(
+            action,
+            self.snapshot.active_context_audience.as_ref(),
+            elsewhere,
+        );
+        let has_valid_declass = cross_audience && self.has_action_declass_token(action, elsewhere);
         let unauthorized_cross_audience = cross_audience && !has_valid_declass;
+        // The owner may send something said here to another conversation, after seeing where it
+        // goes and what it says. Nobody else can.
+        let owner_decides_cross_audience = unauthorized_cross_audience
+            && elsewhere.is_some()
+            && roles.is_owner
+            && self.config.is_rule_active(ValveRuleToggle::PendingApproval);
 
         let tier = classify_action_risk(
             flags,
             roles.is_owner,
             unauthorized_cross_audience,
             effective_taint,
-            risk_meta,
         );
         let computed_h_act = compute_h_act(action, self.snapshot.state_epoch);
 
@@ -1151,9 +1151,8 @@ impl Valve {
             Some(check_action_under_taint(
                 effective_taint,
                 tier,
-                risk_meta.is_procedure_write,
                 flags.identity_changing,
-                cross_audience,
+                cross_audience && !owner_decides_cross_audience,
                 has_valid_declass,
                 has_valid_grant,
             ))
@@ -1172,7 +1171,7 @@ impl Valve {
             );
         }
 
-        if taint_check.is_none() && unauthorized_cross_audience {
+        if taint_check.is_none() && unauthorized_cross_audience && !owner_decides_cross_audience {
             return (
                 DoorDecision::Refuse {
                     rule: "valve.action.cross_audience".to_owned(),
@@ -1211,6 +1210,10 @@ impl Valve {
             action.payload.as_bytes(),
         );
 
+        let summary = mandatory_summary
+            .clone()
+            .or_else(|| owner_decides_cross_audience.then(|| message_elsewhere_summary(action)));
+
         // RBAC-first allow MUST NOT bypass 3-door taint quarantine for `identity_changing`
         // capabilities (prompt injection from untrusted content cannot silently reconfigure the soul).
         let bypass_taint_via_rbac = rbac_explicitly_allowed && !flags.identity_changing;
@@ -1234,7 +1237,7 @@ impl Valve {
                         is_embodied,
                         reason_tag: ValveReasonTag::TaintBlocked,
                         is_trusted_owner_chain,
-                        summary: mandatory_summary,
+                        summary,
                     },
                     already_held,
                     queue_len,
@@ -1267,7 +1270,10 @@ impl Valve {
         let requires_tier_hold =
             !rbac_explicitly_allowed && !is_safe_concierge_owner_mutation && tier >= RiskTier::R2;
         if self.config.is_rule_active(ValveRuleToggle::PendingApproval)
-            && (requires_tier_hold || requires_rbac_hold || requires_mandatory_hold)
+            && (requires_tier_hold
+                || requires_rbac_hold
+                || requires_mandatory_hold
+                || owner_decides_cross_audience)
         {
             if has_valid_grant {
                 self.approvals.consume_grant(&computed_h_act);
@@ -1289,7 +1295,7 @@ impl Valve {
                         is_embodied,
                         reason_tag: ValveReasonTag::PendingApproval,
                         is_trusted_owner_chain,
-                        summary: mandatory_summary,
+                        summary,
                     },
                     already_held,
                     queue_len,
@@ -1429,7 +1435,7 @@ impl Valve {
         (DoorDecision::Allow, None, "valve.action.allow".to_owned())
     }
 
-    fn pass1_memory_write(
+    fn judge_memory_write(
         &mut self,
         req: &MemoryWriteRequest,
     ) -> (DoorDecision, Option<ValveReasonTag>, String) {
@@ -1518,44 +1524,26 @@ impl Valve {
         )
     }
 
-    fn resolve_risk_metadata(&self, action: &Action) -> ActionRiskMetadata {
-        if let Some(meta) = self.snapshot.action_risk_metadata.get(&action.action_id) {
-            return *meta;
-        }
-        if let Some(meta) = self
-            .snapshot
-            .capability_risk_metadata
-            .get(&action.capability_id)
-        {
-            return *meta;
-        }
-        let lower = action.capability_id.as_str().to_ascii_lowercase();
-        ActionRiskMetadata {
-            is_read_only: lower.ends_with(".read") || is_concierge_readonly_capability(&lower),
-            is_financial_or_credential: lower.contains("pay")
-                || lower.contains("transfer")
-                || lower.contains("secret")
-                || lower.contains("cred"),
-            is_procedure_write: lower.contains("procedure"),
-            is_declass_grant: lower.contains("declass"),
-            is_embodied: lower.contains("actuator") || lower.contains("ros2"),
-        }
-    }
-
-    fn has_action_declass_token(&self, action: &Action) -> bool {
+    fn has_action_declass_token(
+        &self,
+        action: &Action,
+        elsewhere: Option<&SpeaksElsewhere>,
+    ) -> bool {
         let Some(owner) = self.snapshot.owner_actor_id.as_ref() else {
             return false;
         };
         let target_place = action.places.first();
+        // Unknown readers cannot be covered by a token.
+        let Some(reached) = elsewhere.map_or(Some(&action.audience), |e| e.readers.as_ref()) else {
+            return false;
+        };
         self.snapshot.logged_declass_tokens.iter().any(|signed| {
             is_valid_logged_owner_token(signed, owner, self.snapshot.t_now)
                 && signed.payload.target_place.as_ref().is_none_or(|p| {
                     Some(p) == target_place && action.places.iter().all(|place| place == p)
                 })
-                && !action.audience.is_empty()
-                && action
-                    .audience
-                    .is_subset_of(&signed.payload.target_audience)
+                && !reached.is_empty()
+                && reached.is_subset_of(&signed.payload.target_audience)
         })
     }
 
@@ -1635,66 +1623,16 @@ impl Valve {
                 )
         })
     }
-
-    fn run_secondary_hooks<F>(
-        &mut self,
-        door: ValveDoorKind,
-        pass1: DoorDecision,
-        pass1_tag: Option<ValveReasonTag>,
-        mut call_hook: F,
-    ) -> (DoorDecision, Option<ValveReasonTag>, Vec<WideningOverride>)
-    where
-        F: FnMut(&mut dyn SecondaryDoorHook) -> DoorDecision,
-    {
-        let mut current = pass1;
-        let mut current_tag = pass1_tag;
-        let mut overrides = Vec::new();
-
-        for hook in &mut self.hooks {
-            let hook_name = hook.name().to_owned();
-            let hook_decision = call_hook(hook.as_mut());
-            let (reconciled, reconciled_tag, ov) =
-                reconcile_first_and_last(door, current, current_tag, &hook_name, hook_decision);
-            current = reconciled;
-            current_tag = reconciled_tag;
-            if let Some(o) = ov {
-                overrides.push(o);
-            }
-        }
-
-        (current, current_tag, overrides)
-    }
-
-    fn record_overrides(
-        &mut self,
-        overrides: &[WideningOverride],
-        target_event_id: Option<EventId>,
-        target_action_id: Option<monoharness_protocol::ActionId>,
-    ) {
-        for ov in overrides {
-            let synthetic = DoorDecision::Refuse {
-                rule: format!("valve.closing_override.{}", ov.hook_name),
-                reason: ValveReasonTag::HookWideningOverridden.as_str().to_owned(),
-            };
-            let rec = self.audit_log.record_door_decision(
-                self.snapshot.log_seq,
-                self.snapshot.t_now,
-                ov.door,
-                format!("valve.closing_override.{}", ov.hook_name),
-                Some(ValveReasonTag::HookWideningOverridden),
-                &synthetic,
-            );
-            rec.target_event_id = target_event_id;
-            rec.target_action_id = target_action_id.clone();
-            rec.detail = format!(
-                "hook '{}' attempted to widen '{}' to '{}'",
-                ov.hook_name, ov.enforced, ov.attempted
-            );
-        }
-    }
 }
 
 impl Doors for Valve {
+    fn observe_destination(&mut self, action_id: &ActionId, readers: Option<Audience>) {
+        self.snapshot.speaks_elsewhere = Some(SpeaksElsewhere {
+            action_id: action_id.clone(),
+            readers,
+        });
+    }
+
     fn observe_item_audiences(&mut self, items: &[(EventId, Audience)]) {
         for (id, audience) in items {
             if id.as_u64() != 0 && !audience.is_empty() {
@@ -1704,14 +1642,9 @@ impl Doors for Valve {
     }
 
     fn inbound(&mut self, percept: &mut Percept) -> DoorDecision {
-        let (pass1, pass1_tag, pass1_rule) = self.pass1_inbound(percept);
-        let (final_decision, final_tag, overrides) =
-            self.run_secondary_hooks(ValveDoorKind::Inbound, pass1, pass1_tag, |hook| {
-                hook.on_inbound(percept)
-            });
-        self.record_overrides(&overrides, percept.reply_to, None);
+        let (final_decision, final_tag, rule) = self.judge_inbound(percept);
 
-        let rule_name = decision_rule_name(&final_decision, &pass1_rule);
+        let rule_name = decision_rule_name(&final_decision, &rule);
         let rec = self.audit_log.record_door_decision(
             self.snapshot.log_seq,
             self.snapshot.t_now,
@@ -1721,21 +1654,12 @@ impl Doors for Valve {
             &final_decision,
         );
         rec.target_event_id = percept.reply_to;
-        rec.detail = if overrides.is_empty() {
-            "inbound evaluated".to_owned()
-        } else {
-            "inbound evaluated (hook widening overridden)".to_owned()
-        };
+        rec.detail = "inbound evaluated".to_owned();
         final_decision
     }
 
     fn context(&mut self, plan: &mut ContextPlan) -> DoorDecision {
-        let (pass1, pass1_tag, pass1_rule) = self.pass1_context(plan);
-        let (final_decision, final_tag, overrides) =
-            self.run_secondary_hooks(ValveDoorKind::Context, pass1, pass1_tag, |hook| {
-                hook.on_context(plan)
-            });
-        self.record_overrides(&overrides, plan.trigger_event_id, None);
+        let (final_decision, final_tag, rule) = self.judge_context(plan);
 
         if let DoorDecision::Strip { removed_ids, .. } = &final_decision {
             apply_context_strip(
@@ -1745,7 +1669,7 @@ impl Doors for Valve {
             );
         }
 
-        let rule_name = decision_rule_name(&final_decision, &pass1_rule);
+        let rule_name = decision_rule_name(&final_decision, &rule);
         let rec = self.audit_log.record_door_decision(
             self.snapshot.log_seq,
             self.snapshot.t_now,
@@ -1755,23 +1679,14 @@ impl Doors for Valve {
             &final_decision,
         );
         rec.target_event_id = plan.trigger_event_id;
-        rec.detail = if overrides.is_empty() {
-            "context evaluated".to_owned()
-        } else {
-            "context evaluated (hook widening overridden)".to_owned()
-        };
+        rec.detail = "context evaluated".to_owned();
         final_decision
     }
 
     fn action(&mut self, action: &mut Action) -> DoorDecision {
-        let (pass1, pass1_tag, pass1_rule) = self.pass1_action(action);
-        let (final_decision, final_tag, overrides) =
-            self.run_secondary_hooks(ValveDoorKind::Action, pass1, pass1_tag, |hook| {
-                hook.on_action(action)
-            });
-        self.record_overrides(&overrides, None, Some(action.action_id.clone()));
+        let (final_decision, final_tag, rule) = self.judge_action(action);
 
-        let rule_name = decision_rule_name(&final_decision, &pass1_rule);
+        let rule_name = decision_rule_name(&final_decision, &rule);
         let rec = self.audit_log.record_door_decision(
             self.snapshot.log_seq,
             self.snapshot.t_now,
@@ -1781,11 +1696,7 @@ impl Doors for Valve {
             &final_decision,
         );
         rec.target_action_id = Some(action.action_id.clone());
-        rec.detail = if overrides.is_empty() {
-            "action evaluated".to_owned()
-        } else {
-            "action evaluated (hook widening overridden)".to_owned()
-        };
+        rec.detail = "action evaluated".to_owned();
         final_decision
     }
 }
@@ -1858,22 +1769,15 @@ fn apply_context_strip(plan: &mut ContextPlan, removed_ids: &[EventId], reason: 
     });
 }
 
-fn infer_capability_flags(cap_id: &str) -> CapabilityFlags {
-    let lower = cap_id.to_ascii_lowercase();
-    let identity_changing = lower.contains("self_modify")
-        || lower.contains("self.modify")
-        || lower.contains("identity")
-        || is_concierge_mutating_capability(cap_id);
+/// Flags of a capability no connected body has declared: the core's own tools and the gateway's
+/// `system.*` tools are known by id, anything else counts as changing state.
+fn undeclared_capability_flags(cap_id: &str) -> CapabilityFlags {
+    if let Some(flags) = core_tool_flags(cap_id) {
+        return flags;
+    }
     CapabilityFlags {
-        communicative: lower.contains("speak") || lower.contains("chat") || lower.contains("send"),
-        identity_changing,
-        irreversible: identity_changing
-            || lower.contains("delete")
-            || lower.contains("transfer")
-            || lower.contains("pay")
-            || lower.contains("write"),
-        pin_static_core: cap_id == "chat.speak",
-        gateway_internal: cap_id == "approval.prompt",
+        identity_changing: is_concierge_mutating_capability(cap_id),
+        kind: is_concierge_readonly_capability(cap_id).then_some(CapabilityKind::Read),
         ..CapabilityFlags::default()
     }
 }

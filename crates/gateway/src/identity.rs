@@ -719,41 +719,20 @@ impl IdentityResolver {
         append_and_persist_event(&mut st, event)
     }
 
-    /// Returns whether `(body_id, account_id)` may view historical private items recorded for
-    /// `historical_actor` at `event_ts_ms`.
-    ///
-    /// When `retroactive_merge = false` (default), linking `(body_id, account_id) -> P_1` NEVER
-    /// grants access to pre-link (`event_ts_ms < linked_at_ms`) private items of `P_1`, nor
-    /// exposes pre-link private items of `P_2` (`from_actor`) to `P_1`.
+    /// When `(body_id, account_id)` was linked to its person, if that link keeps the person's
+    /// earlier history to the accounts it already had. Accounts mapped in `[[person]]` and links
+    /// made with `retroactive_merge` share everything.
     #[must_use]
-    pub fn can_access_historical_actor_item(
-        &self,
-        viewer_body_id: &BodyId,
-        viewer_account_id: &str,
-        historical_actor: &ActorId,
-        event_ts_ms: Time,
-    ) -> bool {
+    pub fn linked_without_history_since(&self, body_id: &BodyId, account_id: &str) -> Option<Time> {
         let st = self.inner.read_unpoisoned("identity lock");
-        let key = (viewer_body_id.clone(), viewer_account_id.to_owned());
-
-        // Static config mapping is present from t = 0.
-        if let Some(cfg_actor) = st.config_map.get(&key) {
-            return cfg_actor == historical_actor;
+        let key = (body_id.clone(), account_id.to_owned());
+        if st.config_map.contains_key(&key) {
+            return None;
         }
-
-        if let Some(link) = st.active_links.get(&key) {
-            if event_ts_ms >= link.linked_at_ms {
-                return &link.to_actor == historical_actor;
-            }
-            // Pre-link item: if retroactive_merge is false, viewer only matches its pre-link identity.
-            if !link.retroactive_merge {
-                return &link.from_actor == historical_actor;
-            }
-            return &link.to_actor == historical_actor || &link.from_actor == historical_actor;
-        }
-
-        let derived = derive_per_actor_id(viewer_body_id, viewer_account_id);
-        &derived == historical_actor
+        st.active_links
+            .get(&key)
+            .filter(|link| !link.retroactive_merge)
+            .map(|link| link.linked_at_ms)
     }
 
     /// Returns a snapshot of all append-only [`IdentityLinkEvent`]s recorded so far.

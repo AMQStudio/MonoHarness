@@ -278,6 +278,8 @@ impl BodyRouter {
         if let Some(bid) = body_id {
             let pseudonymize = claims_reserved_actor || raw_actor.as_str().contains(":user:");
             let resolved = if let Some(id_seam) = &self.seams.identity {
+                percept.linked_since =
+                    id_seam.linked_without_history_since(bid, raw_actor.as_str());
                 match id_seam.resolve_registered(bid, raw_actor.as_str()) {
                     Some(canonical) => canonical,
                     None if pseudonymize => id_seam.register_guest_alias(bid, raw_actor.as_str()),

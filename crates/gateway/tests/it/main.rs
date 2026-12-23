@@ -1,4 +1,5 @@
 mod attachment_tests;
+mod audience_tests;
 mod concierge_tests;
 mod connect_tests;
 mod fixtures;
@@ -6,6 +7,7 @@ mod gateway_tests;
 mod golden_config;
 mod governance_tests;
 mod guest_tests;
+mod hook_tests;
 mod identity_tests;
 mod mcp_integration_tests;
 mod model_registry_tests;

@@ -408,6 +408,44 @@
       "description": "Canonical action digest `H_act` (`R-42`) binding approvals to exact action parameters.",
       "type": "string"
     },
+    "HookDecideParams": {
+      "description": "Parameters for `hook/decide`, sent to a plugin that declared the hook.",
+      "properties": {
+        "action_id": {
+          "$ref": "#/$defs/ActionId"
+        },
+        "capability_id": {
+          "$ref": "#/$defs/CapabilityId"
+        },
+        "event": {
+          "$ref": "#/$defs/HookEvent"
+        },
+        "headers": {
+          "$ref": "#/$defs/Waist2Headers"
+        },
+        "payload": {
+          "$ref": "#/$defs/OpaquePayload"
+        }
+      },
+      "required": [
+        "headers",
+        "event",
+        "capability_id",
+        "action_id",
+        "payload"
+      ],
+      "type": "object"
+    },
+    "HookEvent": {
+      "description": "A moment at which a plugin's hook is asked.",
+      "oneOf": [
+        {
+          "const": "guardrails.before_action",
+          "description": "Guardrails allowed an action and it is about to be sent.",
+          "type": "string"
+        }
+      ]
+    },
     "MetaValue": {
       "anyOf": [
         {
@@ -901,7 +939,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Adjacently-tagged dispatch representation covering all twelve Waist 2 methods.",
+  "description": "Adjacently-tagged dispatch representation covering every Waist 2 method.",
   "oneOf": [
     {
       "properties": {
@@ -1087,6 +1125,22 @@
         },
         "params": {
           "$ref": "#/$defs/BlobGetParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "method": {
+          "const": "hook/decide",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/$defs/HookDecideParams"
         }
       },
       "required": [

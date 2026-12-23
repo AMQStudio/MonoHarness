@@ -678,6 +678,7 @@ where
                 irreversible: false,
                 pin_static_core: cid == "chat.speak",
                 gateway_internal: cid == "approval.prompt",
+                handles_credentials_or_money: cid == "wallet.pay",
                 ..CapabilityFlags::default()
             },
             typical_latency_ms: 10,
@@ -823,13 +824,6 @@ account_id = "tg:user:123"
     snap.known_actors.insert(owner.clone());
     snap.known_actors.insert(ActorId::new("soul"));
     snap.active_context_audience = Some(Audience::new([owner.clone(), ActorId::new("soul")]));
-    snap.capability_risk_metadata.insert(
-        CapabilityId::new("wallet.pay"),
-        monoharness_valve::ActionRiskMetadata {
-            is_financial_or_credential: true,
-            ..Default::default()
-        },
-    );
     let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("valve");
     valve.set_approval_attestation_key(mac_key);
 

@@ -18,7 +18,7 @@ Waist-2 (`monoharness.body.v1`) is the sole RPC boundary between **Gateway** (th
 
 ---
 
-## 2. The Twelve Waist-2 Methods
+## 2. Waist-2 Methods
 
 Schema definitions: `Waist2Call` and `Waist2Method`.
 
@@ -36,6 +36,7 @@ Schema definitions: `Waist2Call` and `Waist2Method`.
 | `state/query` | Gateway -> Body | Crash-recovery state probe returning `{ action_id, status }` where `status` is `in_flight`, `terminal { receipt }`, or `unknown`. | `StateQueryParams` / `StateQueryResult` |
 | `blob/put` | Bidirectional | Stages out-of-band attachment bytes (`<= 256 KiB` inline limit for messages) verified by SHA-256; returns `{ blob_ref, sha256, expires_at_ms }`. | `BlobPutParams` / `BlobPutResult` |
 | `blob/get` | Bidirectional | Fetches staged blob bytes with optional `expected_sha256` verification (`-32005` on mismatch). | `BlobGetParams` / `BlobGetResult` |
+| `hook/decide` | Gateway -> Body | Asks a plugin that declared a `guardrails.before_action` hook whether an action Guardrails allowed may be sent (`event`, `capability_id`, `action_id`, `payload`); returns `{ decision: "allow" \| "deny", reason? }`. | `HookDecideParams` / `HookDecideResult` |
 
 ---
 

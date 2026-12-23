@@ -3,8 +3,8 @@
 use core::fmt;
 
 use monoharness_protocol::{
-    Action, ActorId, Audience, EmbeddingTag, EventId, Percept, PlaceId, TaggedEmbedding, Time,
-    VisibleScope,
+    Action, ActionId, ActorId, Audience, EmbeddingTag, EventId, Percept, PlaceId, TaggedEmbedding,
+    Time, VisibleScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -317,6 +317,12 @@ pub trait Doors {
 
     /// Step 7: outbound action inspection before dispatch.
     fn action(&mut self, action: &mut Action) -> DoorDecision;
+
+    /// Tells the action door, right before it judges `action_id`, that the message leaves the
+    /// conversation it came from: `readers` are the people known to read the destination, `None`
+    /// when nobody knows who reads it. Not called for a reply in the same conversation.
+    /// Default: ignored.
+    fn observe_destination(&mut self, _action_id: &ActionId, _readers: Option<Audience>) {}
 
     /// Feeds authoritative `(event id, audience)` facts for the items of a plan that is about to
     /// pass the context door. Events appended earlier in the same Core step (for example a tool

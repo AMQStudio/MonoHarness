@@ -63,6 +63,24 @@
       "minimum": 0,
       "type": "integer"
     },
+    "HistoryStart": {
+      "description": "Where a linked account's view of its person's history starts.",
+      "properties": {
+        "at_ms": {
+          "$ref": "#/$defs/Time",
+          "description": "When the account was linked."
+        },
+        "event": {
+          "$ref": "#/$defs/EventId",
+          "description": "First event recorded from then on."
+        }
+      },
+      "required": [
+        "at_ms",
+        "event"
+      ],
+      "type": "object"
+    },
     "PlaceId": {
       "description": "Opaque identifier of a place where percepts originate or actions land.",
       "type": "string"
@@ -85,6 +103,17 @@
         "$ref": "#/$defs/DeclassToken"
       },
       "type": "array"
+    },
+    "history_start": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HistoryStart"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Set when the reader is an account linked to its person without sharing earlier history."
     },
     "target_place": {
       "anyOf": [

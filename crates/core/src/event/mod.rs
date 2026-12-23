@@ -598,6 +598,7 @@ mod tests {
                 answered: 0.0,
                 channel: None,
                 peer_expertise_margin: Some(0.25),
+                history_start: None,
             },
             EventDetail::Withheld {
                 target_event_id: EventId::new(2),

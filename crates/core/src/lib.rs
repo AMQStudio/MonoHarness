@@ -120,8 +120,8 @@ pub use state::{
     ToolErrorStreak, WakeSnapshotRecord,
 };
 pub use turn::{
-    TurnExitReason, build_fallback_task_report, door_refusal_detail, ensure_night_sleep_monitor,
-    ingest_task_report_lessons,
+    TurnExitReason, build_fallback_task_report, core_tool_flags, door_refusal_detail,
+    ensure_night_sleep_monitor, ingest_task_report_lessons,
 };
 pub use working_memory::{
     PlanStep, PlanStepStatus, TouchedArtifact, VerificationEntry, VerificationStatus,

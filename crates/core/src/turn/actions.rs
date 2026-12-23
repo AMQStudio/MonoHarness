@@ -1443,6 +1443,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                     linked_exp_id,
                     &act_embeddings,
                     &[],
+                    &stored_thought,
                     now,
                     doors,
                 )?;
@@ -1597,11 +1598,7 @@ pub(crate) fn redirect_communicative_places(
     places: Vec<PlaceId>,
     wake_place: &PlaceId,
 ) -> Vec<PlaceId> {
-    let communicative = state
-        .capability_descriptors
-        .get(capability_id)
-        .is_some_and(|d| d.flags.communicative);
-    if !communicative
+    if !is_communicative_capability(state, capability_id)
         || places.contains(wake_place)
         || !state.place_participants.contains_key(wake_place)
     {

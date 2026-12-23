@@ -9,14 +9,14 @@ use monoharness_protocol::{
     BodyState, BodyStatus, CapabilityDescriptor, CapabilityFlags, CapabilityId,
     CapabilitySchemaHash, CatchupPolicy, ChannelId, ChannelPrediction, ClassificationVerdict,
     ConsolidateOutput, CorrelationId, DeclassToken, DomainFactKind, DomainId, EmbeddingTag,
-    EventId, ExpectKind, FModal, HAct, MetaValue, ModalitySlot, OpaquePayload, OrientScore,
-    OriginActor, OwnerSigned, PendingApproval, Percept, PerceptEmitParams, PerceptEmitResult,
-    PlaceId, PrincipalLink, PrincipalLinkStatus, PromiseMeta, ProtocolError, ProtocolVersion,
-    QuestionAnswerParams, QuestionAnswerResult, Receipt, ReceiptOutcome, RecurrenceSchedule,
-    RecurrenceSpec, ResolveOutcome, RpcId, SensedEffect, StateQueryParams, StateQueryResult,
-    StateQueryStatus, TaggedEmbedding, Taint, TerminationReason, ThoughtAct, ThoughtBatch, Time,
-    VisibleScope, Waist2Call, Waist2Error, Waist2ErrorCode, Waist2Headers, Waist2Method,
-    Waist2Request, Waist2Response, sort_capabilities,
+    EventId, ExpectKind, FModal, HAct, HookDecideParams, HookEvent, MetaValue, ModalitySlot,
+    OpaquePayload, OrientScore, OriginActor, OwnerSigned, PendingApproval, Percept,
+    PerceptEmitParams, PerceptEmitResult, PlaceId, PrincipalLink, PrincipalLinkStatus, PromiseMeta,
+    ProtocolError, ProtocolVersion, QuestionAnswerParams, QuestionAnswerResult, Receipt,
+    ReceiptOutcome, RecurrenceSchedule, RecurrenceSpec, ResolveOutcome, RpcId, SensedEffect,
+    StateQueryParams, StateQueryResult, StateQueryStatus, TaggedEmbedding, Taint,
+    TerminationReason, ThoughtAct, ThoughtBatch, Time, VisibleScope, Waist2Call, Waist2Error,
+    Waist2ErrorCode, Waist2Headers, Waist2Method, Waist2Request, Waist2Response, sort_capabilities,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -307,7 +307,7 @@ fn thought_acts_and_strict_nullable_schemas_round_trip() {
 }
 
 #[test]
-fn waist2_all_twelve_methods_round_trip() {
+fn waist2_every_method_round_trips_hook_decide_included() {
     let mut meta = BTreeMap::new();
     meta.insert(
         "org.monoharness.vendor".to_owned(),
@@ -414,13 +414,20 @@ fn waist2_all_twelve_methods_round_trip() {
             inline_bytes: Some(OpaquePayload::default()),
         }),
         Waist2Call::BlobGet(BlobGetParams {
-            headers,
+            headers: headers.clone(),
             blob_ref: "blob://1".to_owned(),
             expected_sha256: None,
         }),
+        Waist2Call::HookDecide(HookDecideParams {
+            headers,
+            event: HookEvent::BeforeAction,
+            capability_id: CapabilityId::new("chat.speak"),
+            action_id: action_id.clone(),
+            payload: OpaquePayload::from_bytes(b"say hi".as_slice()),
+        }),
     ];
 
-    assert_eq!(calls.len(), 12);
+    assert_eq!(calls.len(), 13);
     for call in &calls {
         round_trip(call);
     }

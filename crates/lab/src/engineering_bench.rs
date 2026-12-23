@@ -272,6 +272,7 @@ fn synthetic_turn_event(seed: u64, turn: u64, is_key_fact: bool) -> EventRecord 
             answered: 0.0,
             channel: None,
             peer_expertise_margin: None,
+            history_start: None,
         }),
     )
 }

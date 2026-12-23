@@ -218,9 +218,12 @@ fn visible_text_hits<S: Store>(
         for (eid, score) in hits {
             let seen = resolve_memory_entry(store, state, eid)?.is_some_and(|entry| {
                 !entry.erased
-                    && query
-                        .visible_scope
-                        .allows(&entry.audience, Some(entry.event_id), now_ms)
+                    && query.visible_scope.allows_in(
+                        Some(&entry.place),
+                        &entry.audience,
+                        Some(entry.event_id),
+                        now_ms,
+                    )
             });
             if seen {
                 visible.push((eid, score));
@@ -264,10 +267,12 @@ pub fn run_recall<S: Store>(
             if query.time_mode == RecallTimeMode::CurrentOnly && entry.superseded_by.is_some() {
                 continue;
             }
-            if query
-                .visible_scope
-                .allows(&entry.audience, Some(entry.event_id), now_ms)
-            {
+            if query.visible_scope.allows_in(
+                Some(&entry.place),
+                &entry.audience,
+                Some(entry.event_id),
+                now_ms,
+            ) {
                 ids.push(eid);
             }
         }
@@ -478,10 +483,12 @@ pub fn run_recall<S: Store>(
         if entry.erased {
             continue;
         }
-        if !query
-            .visible_scope
-            .allows(&entry.audience, Some(entry.event_id), now_ms)
-        {
+        if !query.visible_scope.allows_in(
+            Some(&entry.place),
+            &entry.audience,
+            Some(entry.event_id),
+            now_ms,
+        ) {
             continue;
         }
         // RD-Forget temporal visibility filter runs strictly AFTER VisibleScope projection.
@@ -1049,6 +1056,7 @@ mod tests {
                     answered: 0.0,
                     channel: None,
                     peer_expertise_margin: None,
+                    history_start: None,
                 }),
             );
             let eid = store.append(rec).unwrap();
@@ -1383,6 +1391,7 @@ mod tests {
                     answered: 0.0,
                     channel: None,
                     peer_expertise_margin: None,
+                    history_start: None,
                 }),
             );
             let eid = store.append(rec).unwrap();

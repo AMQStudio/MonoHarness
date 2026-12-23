@@ -5,8 +5,9 @@ use core::fmt;
 use monoharness_protocol::{
     ActionId, ActorId, AttachmentHandle, Audience, BodyId, BodyStatus, CapabilityDescriptor,
     CapabilityId, CapabilitySchemaHash, ChannelId, CorrelationId, DeclassToken, DomainId, EventId,
-    ExpectKind, FModal, HAct, OpaquePayload, OrientScore, OriginActor, OwnerSigned, PlaceId,
-    PromiseMeta, ReceiptOutcome, RecurrenceSpec, TaggedEmbedding, Taint, TerminationReason, Time,
+    ExpectKind, FModal, HAct, HistoryStart, OpaquePayload, OrientScore, OriginActor, OwnerSigned,
+    PlaceId, PromiseMeta, ReceiptOutcome, RecurrenceSpec, TaggedEmbedding, Taint,
+    TerminationReason, Time,
 };
 use serde::{Deserialize, Serialize};
 
@@ -462,6 +463,8 @@ pub enum EventDetail {
         channel: Option<ChannelId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         peer_expertise_margin: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history_start: Option<HistoryStart>,
     },
     Withheld {
         target_event_id: EventId,

@@ -1041,6 +1041,7 @@ fn attachments_fail_closed() {
         AttachmentAccessContext {
             visible_scope: &public_scope,
             door_decision: &allow,
+            item_place: None,
             item_audience: &private_bob_audience,
             item_event_id: Some(EventId::new(77)),
             now: Time::from_millis(10_000),
@@ -1062,6 +1063,7 @@ fn attachments_fail_closed() {
         AttachmentAccessContext {
             visible_scope: &public_scope,
             door_decision: &hold,
+            item_place: None,
             item_audience: &Audience::new([alice.clone(), soul.clone()]),
             item_event_id: Some(EventId::new(77)),
             now: Time::from_millis(10_000),
@@ -1079,6 +1081,7 @@ fn attachments_fail_closed() {
         AttachmentAccessContext {
             visible_scope: &public_scope,
             door_decision: &allow,
+            item_place: None,
             item_audience: &Audience::new([alice, soul]),
             item_event_id: Some(EventId::new(77)),
             now: Time::from_millis(10_000),

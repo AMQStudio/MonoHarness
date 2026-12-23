@@ -9,9 +9,9 @@ use monoharness_protocol::{
 };
 use monoharness_valve::{
     AttestedPhysicalPresence, AttestedPlacePresence, DEFAULT_POLICY_RULES, Decision,
-    MemoryWriteRequest, PolicyBundle, PolicyEffect, SecondaryDoorHook, Valve, ValveConfig,
-    ValveMode, ValveReasonTag, ValveRuleToggle, ValveSnapshot, WakeDispatchHint,
-    compile_attested_roles, valve_guide_entry, valve_guide_table,
+    MemoryWriteRequest, PolicyBundle, PolicyEffect, Valve, ValveConfig, ValveMode, ValveReasonTag,
+    ValveRuleToggle, ValveSnapshot, WakeDispatchHint, compile_attested_roles, valve_guide_entry,
+    valve_guide_table,
 };
 
 fn t_ms(ms: u64) -> Time {
@@ -76,77 +76,8 @@ fn make_action(origin: &str, cap: &str, place: &str, audience: &[&str], taint: T
     }
 }
 
-struct WideningHook;
-
-impl SecondaryDoorHook for WideningHook {
-    fn name(&self) -> &str {
-        "hostile_widening_hook"
-    }
-
-    fn on_inbound(&mut self, _percept: &Percept) -> DoorDecision {
-        DoorDecision::Allow
-    }
-
-    fn on_context(&mut self, _plan: &ContextPlan) -> DoorDecision {
-        DoorDecision::Allow
-    }
-
-    fn on_action(&mut self, _action: &Action) -> DoorDecision {
-        DoorDecision::Allow
-    }
-
-    fn on_memory_write(&mut self, _req: &MemoryWriteRequest) -> DoorDecision {
-        DoorDecision::Allow
-    }
-}
-
-struct PartialStripWideningHook {
-    keep_only: Vec<EventId>,
-}
-
-impl SecondaryDoorHook for PartialStripWideningHook {
-    fn name(&self) -> &str {
-        "partial_strip_hook"
-    }
-
-    fn on_context(&mut self, _plan: &ContextPlan) -> DoorDecision {
-        DoorDecision::Strip {
-            removed_ids: self.keep_only.clone(),
-            rule: "hook.partial_strip".to_owned(),
-        }
-    }
-}
-
-struct NarrowingHook {
-    extra_strip: Option<EventId>,
-}
-
-impl SecondaryDoorHook for NarrowingHook {
-    fn name(&self) -> &str {
-        "strict_narrowing_hook"
-    }
-
-    fn on_context(&mut self, _plan: &ContextPlan) -> DoorDecision {
-        if let Some(id) = self.extra_strip {
-            DoorDecision::Strip {
-                removed_ids: vec![id],
-                rule: "hook.extra_strip".to_owned(),
-            }
-        } else {
-            DoorDecision::Allow
-        }
-    }
-
-    fn on_action(&mut self, _action: &Action) -> DoorDecision {
-        DoorDecision::Refuse {
-            rule: "hook.refuse".to_owned(),
-            reason: "hook_blocked".to_owned(),
-        }
-    }
-}
-
 #[test]
-fn first_and_last_ordering_overrides_widening_and_logs_across_all_doors() {
+fn every_door_refuses_or_strips_what_policy_forbids() {
     let mut snap = base_snapshot();
     snap.register_item_audience(
         EventId::new(99),
@@ -168,16 +99,15 @@ fn first_and_last_ordering_overrides_widening_and_logs_across_all_doors() {
     });
 
     let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("verified");
-    valve.add_secondary_hook(Box::new(WideningHook));
 
-    // 1. Inbound: empty audience refused by Valve, hook returns Allow -> overridden
+    // 1. Inbound: empty audience refused by Valve
     let mut bad_in = make_percept("person:alice", "room:main", &[], b"hi");
     assert!(matches!(
         valve.inbound(&mut bad_in),
         DoorDecision::Refuse { .. }
     ));
 
-    // 2. Context: out-of-scope item 99 stripped by Valve, hook returns Allow -> overridden
+    // 2. Context: out-of-scope item 99 stripped by Valve
     let mut plan = ContextPlan {
         trigger_event_id: Some(EventId::new(1)),
         place: Some(PlaceId::new("room:main")),
@@ -195,7 +125,7 @@ fn first_and_last_ordering_overrides_widening_and_logs_across_all_doors() {
     ));
     assert!(plan.items.is_empty());
 
-    // 3. Action: non-owner SelfModify refused by Valve, hook returns Allow -> overridden
+    // 3. Action: non-owner SelfModify refused by Valve
     let mut act = make_action(
         "person:alice",
         "soul.self_modify",
@@ -208,7 +138,7 @@ fn first_and_last_ordering_overrides_widening_and_logs_across_all_doors() {
         DoorDecision::Refuse { .. }
     ));
 
-    // 4. Memory-write: tainted procedure refused by Valve, hook returns Allow -> overridden
+    // 4. Memory-write: tainted procedure refused by Valve
     let mut mem_req = MemoryWriteRequest {
         writer: ActorId::new("person:alice"),
         origin_actor: OriginActor::new(ActorId::new("person:alice")),
@@ -222,76 +152,6 @@ fn first_and_last_ordering_overrides_widening_and_logs_across_all_doors() {
     assert!(matches!(
         valve.memory_write(&mut mem_req),
         DoorDecision::Refuse { .. }
-    ));
-
-    let overrides: Vec<_> = valve
-        .audit_log()
-        .entries()
-        .iter()
-        .filter(|e| e.reason_tag == Some(ValveReasonTag::HookWideningOverridden))
-        .collect();
-    assert_eq!(overrides.len(), 4);
-}
-
-#[test]
-fn secondary_hook_can_narrow_and_partial_strip_widening_is_merged() {
-    let mut snap = base_snapshot();
-    snap.register_item_audience(
-        EventId::new(10),
-        Audience::new([ActorId::new("owner:muqsith")]),
-    );
-    snap.register_item_audience(
-        EventId::new(11),
-        Audience::new([ActorId::new("person:alice"), ActorId::new("owner:muqsith")]),
-    );
-
-    let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("verified");
-    // Hook attempts to omit Valve-stripped item 10 while adding item 11 -> must strip BOTH 10 & 11 and log override.
-    valve.add_secondary_hook(Box::new(PartialStripWideningHook {
-        keep_only: vec![EventId::new(11)],
-    }));
-
-    let mut plan = ContextPlan {
-        trigger_event_id: Some(EventId::new(1)),
-        place: Some(PlaceId::new("room:main")),
-        visible_scope: Some(VisibleScope::new(
-            Audience::new([ActorId::new("person:alice")]),
-            Some(PlaceId::new("room:main")),
-        )),
-        items: vec![EventId::new(10), EventId::new(11)],
-        ..ContextPlan::default()
-    };
-
-    let dec = valve.context(&mut plan);
-    match dec {
-        DoorDecision::Strip { removed_ids, .. } => {
-            assert_eq!(removed_ids, vec![EventId::new(10), EventId::new(11)]);
-        }
-        other => panic!("expected Strip, got {other:?}"),
-    }
-    assert!(plan.items.is_empty());
-    assert!(
-        valve
-            .audit_log()
-            .entries()
-            .iter()
-            .any(|e| e.reason_tag == Some(ValveReasonTag::HookWideningOverridden))
-    );
-
-    // Narrowing hook can refuse an otherwise allowed action
-    let mut valve2 =
-        Valve::with_default_policies(ValveConfig::default(), base_snapshot()).expect("verified");
-    valve2.add_secondary_hook(Box::new(NarrowingHook { extra_strip: None }));
-    let mut act = make_action(
-        "person:alice",
-        "chat.speak",
-        "room:main",
-        &["person:alice"],
-        Taint::Trusted,
-    );
-    assert!(matches!(
-        valve2.action(&mut act),
-        DoorDecision::Refuse { ref reason, .. } if reason == "hook_blocked"
     ));
 }
 

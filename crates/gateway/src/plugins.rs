@@ -338,13 +338,14 @@ pub fn resolve_plugin_boot_order(
 // validated here so the web layer can confine serving to that root.
 
 /// Capability classification metadata declared in `[contributes.capabilities.<id>]`.
-pub use monoharness_protocol::CapabilityKind;
+pub use monoharness_protocol::{CapabilityKind, HookEvent};
 
 /// Metadata declared for one capability under `[contributes.capabilities.<id>]`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PluginCapabilityMeta {
-    #[serde(default)]
-    pub kind: CapabilityKind,
+    /// Left out, the capability counts as changing state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<CapabilityKind>,
     #[serde(default)]
     pub spill: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -361,13 +362,26 @@ pub struct PluginChannelContributes {
 }
 
 /// Time-bounded hook declaration under `[contributes.events.hooks]`.
-/// Hooks can only narrow Guardrails decisions, never widen them.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+/// A hook can stop an action Guardrails allowed, never allow one they refused.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PluginHookSpec {
-    pub event: String,
+    pub event: HookEvent,
     pub capability_id: String,
     #[serde(default = "default_hook_timeout_ms")]
     pub timeout_ms: u64,
+    #[serde(default)]
+    pub on_failure: HookOnFailure,
+}
+
+/// What happens to the action when the plugin gives no answer in time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookOnFailure {
+    /// The action continues, so one broken plugin never stops the assistant.
+    #[default]
+    Allow,
+    /// The action is refused, for a plugin whose purpose is protection.
+    Deny,
 }
 
 const fn default_hook_timeout_ms() -> u64 {
@@ -466,8 +480,8 @@ impl PluginContributes {
             }
         }
         for hook in &mut self.events.hooks {
-            if hook.event.trim().is_empty() || hook.capability_id.trim().is_empty() {
-                return Err("events.hooks requires non-empty event and capability_id".to_owned());
+            if hook.capability_id.trim().is_empty() {
+                return Err("events.hooks requires a non-empty capability_id".to_owned());
             }
             hook.timeout_ms = hook.timeout_ms.clamp(1, MAX_PLUGIN_HOOK_TIMEOUT_MS);
         }
@@ -1231,26 +1245,33 @@ pub fn resolve_plugin_display_name(
 }
 
 /// Loads validated `[contributes]` from the first manifest file found in `plugin_dir`.
-#[must_use]
-pub fn load_plugin_contributes(plugin_dir: &std::path::Path) -> Option<PluginContributes> {
+///
+/// # Errors
+/// Names the file and what is wrong with it when a manifest does not parse.
+pub fn load_plugin_contributes(
+    plugin_dir: &std::path::Path,
+) -> Result<Option<PluginContributes>, String> {
     for name in PLUGIN_UI_MANIFEST_FILES {
         let path = plugin_dir.join(name);
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
         match parse_plugin_contributes(&text) {
-            Ok(c) if !c.is_empty() => return Some(c),
+            Ok(c) if !c.is_empty() => return Ok(Some(c)),
             Ok(_) => continue,
-            Err(_) => return None,
+            Err(err) => return Err(format!("{name}: {err}")),
         }
     }
-    None
+    Ok(None)
 }
 
 /// Loads validated `[contributes.ui]` from the first manifest file found in `plugin_dir`.
 #[must_use]
 pub fn load_plugin_ui_contributions(plugin_dir: &std::path::Path) -> Option<PluginUiContributions> {
-    load_plugin_contributes(plugin_dir).and_then(|c| (!c.ui.is_empty()).then_some(c.ui))
+    load_plugin_contributes(plugin_dir)
+        .ok()
+        .flatten()
+        .and_then(|c| (!c.ui.is_empty()).then_some(c.ui))
 }
 
 /// True when a plugin config key looks like a credential/secret that must never
@@ -1494,7 +1515,10 @@ observe = ["session.deleted"]
         assert_eq!(full.ui.message_parts.len(), 1);
         assert_eq!(full.ui.composer_actions.len(), 1);
         assert_eq!(full.ui.command_ids(), ["demo.open"]);
-        assert_eq!(full.capabilities["demo.read"].kind, CapabilityKind::Read);
+        assert_eq!(
+            full.capabilities["demo.read"].kind,
+            Some(CapabilityKind::Read)
+        );
         assert!(full.capabilities["demo.read"].spill);
         assert_eq!(full.channel.as_ref().unwrap().place_prefixes, vec!["demo:"]);
         assert_eq!(full.events.observe, vec!["session.deleted"]);

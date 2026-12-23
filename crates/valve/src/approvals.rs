@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use monoharness_core::{DoorDecision, EventDetail, EventKind, EventRecord};
 use monoharness_protocol::{
-    Action, ActionCanonicalInput, ActionId, ActorId, CapabilityFlags, HAct, PendingApproval,
-    PlaceId, ReceiptOutcome, Taint, Time,
+    Action, ActionCanonicalInput, ActionId, ActorId, CapabilityFlags, CapabilityKind, HAct,
+    PendingApproval, PlaceId, ReceiptOutcome, Taint, Time,
 };
 use serde::{Deserialize, Serialize};
 
@@ -45,53 +45,34 @@ pub enum RiskTier {
     R0,
     /// Reversible, non-identity-changing, budgeted action.
     R1,
-    /// Irreversible write, financial/credential act, `DeclassToken`, `procedure` write, or tainted call.
+    /// Irreversible, identity-changing (owner), credential or money act, or a state-changing call under taint.
     R2,
     /// Non-owner `identity_changing`, unauthorized cross-audience act, or bad/stale `H_act`.
     R3,
 }
 
-/// Optional per-capability/per-action risk hints provided in [`crate::snapshot::ValveSnapshot`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct ActionRiskMetadata {
-    pub is_read_only: bool,
-    pub is_financial_or_credential: bool,
-    pub is_procedure_write: bool,
-    pub is_declass_grant: bool,
-    pub is_embodied: bool,
-}
-
-/// Deterministic `R_0..R_3` classification strictly from descriptor flags and snapshot facts
-/// (never from model text).
+/// Deterministic `R_0..R_3` classification strictly from declared flags and snapshot facts,
+/// never from the capability's name or model text. A capability that declares no `kind` counts
+/// as changing state.
 #[must_use]
 pub fn classify_action_risk(
     flags: CapabilityFlags,
     is_owner: bool,
     cross_audience_without_declass: bool,
     effective_taint: Taint,
-    meta: ActionRiskMetadata,
 ) -> RiskTier {
     if (flags.identity_changing && !is_owner) || cross_audience_without_declass {
         return RiskTier::R3;
     }
-
-    if flags.identity_changing
-        || flags.irreversible
-        || meta.is_financial_or_credential
-        || meta.is_procedure_write
-        || meta.is_declass_grant
-    {
+    if flags.identity_changing || flags.irreversible || flags.handles_credentials_or_money {
         return RiskTier::R2;
     }
-
-    if effective_taint < Taint::Trusted && !flags.communicative && !meta.is_read_only {
-        return RiskTier::R2;
-    }
-
-    if meta.is_read_only || (flags.communicative && !flags.irreversible) {
+    if flags.communicative || flags.kind == Some(CapabilityKind::Read) {
         return RiskTier::R0;
     }
-
+    if effective_taint < Taint::Trusted {
+        return RiskTier::R2;
+    }
     RiskTier::R1
 }
 
@@ -561,6 +542,14 @@ fn flatten_json_object(
     Ok(())
 }
 
+/// Approval summary for a message to another conversation: where it goes and what it says.
+#[must_use]
+pub fn message_elsewhere_summary(action: &Action) -> String {
+    let places: Vec<&str> = action.places.iter().map(PlaceId::as_str).collect();
+    let text = String::from_utf8_lossy(action.payload.as_bytes());
+    sanitize_approval_summary(&format!("Send to {}: {text}", places.join(", ")))
+}
+
 fn sanitize_approval_summary(raw: &str) -> String {
     let single: String = raw
         .chars()
@@ -895,9 +884,13 @@ impl Default for ApprovalManager {
     }
 }
 
-fn is_embodied_cap(cap: &str) -> bool {
-    let lower = cap.to_ascii_lowercase();
-    lower.contains("actuator") || lower.contains("ros2")
+/// Whether `pending` was held as a physical act, which shows in its short lifetime.
+#[must_use]
+pub fn held_as_embodied(pending: &PendingApproval, config: &ValveConfig) -> bool {
+    pending
+        .expires_at_ms
+        .saturating_sub_ms(pending.requested_at_ms)
+        <= config.approval_ttl_embodied_s.saturating_mul(1000)
 }
 
 impl ApprovalManager {
@@ -1231,12 +1224,6 @@ impl ApprovalManager {
                                 && !self.grants.contains_key(&computed_h)
                                 && !self.consumed_grants.contains(&computed_h)
                             {
-                                let is_embodied = is_embodied_cap(capability_id.as_str());
-                                let ttl_s = if is_embodied {
-                                    config.approval_ttl_embodied_s
-                                } else {
-                                    config.approval_ttl_chat_s
-                                };
                                 let places = act_opt
                                     .as_ref()
                                     .map(|a| a.places.clone())
@@ -1247,9 +1234,9 @@ impl ApprovalManager {
                                     h_act: computed_h.clone(),
                                     state_epoch: self.state_epoch,
                                     requested_at_ms: ev.timestamp_ms,
-                                    expires_at_ms: ev
-                                        .timestamp_ms
-                                        .saturating_add_ms(ttl_s.saturating_mul(1000)),
+                                    expires_at_ms: ev.timestamp_ms.saturating_add_ms(
+                                        config.approval_ttl_chat_s.saturating_mul(1000),
+                                    ),
                                     places,
                                     reason: Some(
                                         ValveReasonTag::PendingApproval.as_str().to_owned(),
@@ -1261,7 +1248,7 @@ impl ApprovalManager {
                                         pending,
                                         action: act_opt,
                                         taint,
-                                        is_embodied,
+                                        is_embodied: false,
                                     },
                                 );
                             }
@@ -1399,10 +1386,7 @@ impl ApprovalManager {
         let rubber_stamped = latency_ms < RUBBER_STAMP_LATENCY_MS;
         self.record_resolution_latency(latency_ms);
 
-        let is_embodied = {
-            let lower = pending.capability_id.as_str().to_ascii_lowercase();
-            lower.contains("actuator") || lower.contains("ros2")
-        };
+        let is_embodied = held_as_embodied(&pending, config);
 
         let ttl_s = if is_embodied {
             config.approval_ttl_embodied_s

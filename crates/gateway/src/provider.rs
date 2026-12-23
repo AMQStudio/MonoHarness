@@ -1514,7 +1514,10 @@ impl GatewayModelExecutor {
             let reg = crate::souls::SoulRegistry::load_readonly(root);
             let (categories, _) = reg.user_memory_access(soul_id);
             if !categories.is_empty() && !persons.is_empty() {
-                let facts = um.facts_for(&persons, &categories);
+                let mut facts = um.facts_for(&persons, &categories);
+                if let Some(start) = plan.visible_scope.as_ref().and_then(|s| s.history_start) {
+                    facts.retain(|fact| fact.created_ms >= start.at_ms.as_millis());
+                }
                 if !facts.is_empty() {
                     let msg = monoharness_reason::ModelMessage::text(
                         monoharness_reason::MessageRole::System,
@@ -1619,9 +1622,10 @@ impl GatewayModelExecutor {
         for (handle, origin_actor, event_id) in pending {
             let mut reason: Option<&'static str> = None;
             let mut part: Option<monoharness_reason::ResolvedAttachment> = None;
-            let audience = event_id
+            let (place, audience) = event_id
                 .and_then(|eid| store.get(eid).ok().flatten())
-                .map(|rec| rec.audience);
+                .map(|rec| (rec.place, rec.audience))
+                .unzip();
             if attached >= MAX_PASSTHROUGH_ATTACHMENTS
                 || total >= MAX_PASSTHROUGH_TOTAL_BYTES
                 || handle.byte_len > MAX_PASSTHROUGH_ATTACHMENT_BYTES
@@ -1632,7 +1636,7 @@ impl GatewayModelExecutor {
             } else {
                 match audience.as_ref() {
                     None => reason = Some("unknown audience"),
-                    Some(aud) if !scope.allows(aud, event_id, now) => {
+                    Some(aud) if !scope.allows_in(place.as_ref(), aud, event_id, now) => {
                         reason = Some("scope denied");
                     }
                     Some(_) => {}
@@ -1684,6 +1688,7 @@ impl GatewayModelExecutor {
                     let access = AttachmentAccessContext {
                         visible_scope: scope,
                         door_decision: &door,
+                        item_place: place.as_ref(),
                         item_audience: audience,
                         item_event_id: event_id,
                         now,

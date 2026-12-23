@@ -143,6 +143,10 @@ impl<D: Doors + Send> Doors for DoorsAdapter<D> {
     fn observe_item_audiences(&mut self, items: &[(EventId, Audience)]) {
         self.0.observe_item_audiences(items);
     }
+
+    fn observe_destination(&mut self, action_id: &ActionId, readers: Option<Audience>) {
+        self.0.observe_destination(action_id, readers);
+    }
 }
 
 impl<D: Doors + Send> DoorController for DoorsAdapter<D> {}
@@ -256,6 +260,10 @@ impl Doors for ValveDoorController {
         self.valve.observe_item_audiences(items);
     }
 
+    fn observe_destination(&mut self, action_id: &ActionId, readers: Option<Audience>) {
+        self.valve.observe_destination(action_id, readers);
+    }
+
     fn context(&mut self, plan: &mut ContextPlan) -> DoorDecision {
         self.valve.context(plan)
     }
@@ -283,10 +291,8 @@ impl Doors for ValveDoorController {
                     .get(&action.action_id)
                     .cloned()
                 {
-                    let is_embodied = {
-                        let lower = pending.capability_id.as_str().to_ascii_lowercase();
-                        lower.contains("actuator") || lower.contains("ros2")
-                    };
+                    let is_embodied =
+                        monoharness_valve::held_as_embodied(&pending, self.valve.config());
                     self.held_actions
                         .insert(action.action_id.clone(), action.clone());
                     let log_rec = ApprovalLogRecord::Held {

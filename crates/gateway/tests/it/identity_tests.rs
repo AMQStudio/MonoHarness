@@ -234,13 +234,12 @@ fn bilateral_challenge_ttl_attempts_no_raw_secrets_retroactive_isolation_and_rep
         );
     }
 
-    // 5. Non-retroactive privacy (`retroactive_merge = false`):
-    // Pre-link private history of p1 is NOT exposed to (body_b, acct_b),
-    // and post-link events at >= link_time DO resolve to p1.
-    let pre_link_ts = Time::from_millis(t0.as_millis() + 500);
-    assert!(!resolver.can_access_historical_actor_item(&body_b, acct_b, &p1, pre_link_ts));
-    assert!(resolver.can_access_historical_actor_item(&body_b, acct_b, &p2_before, pre_link_ts));
-    assert!(resolver.can_access_historical_actor_item(&body_b, acct_b, &p1, link_time));
+    // 5. The link keeps earlier history apart; an account that was never linked has no start.
+    assert_eq!(
+        resolver.linked_without_history_since(&body_b, acct_b),
+        Some(link_time)
+    );
+    assert_eq!(resolver.linked_without_history_since(&body_a, acct_a), None);
 
     // 6. Restart & replay determinism from raw (body_id, account_id) stream + log file.
     let raw_stream = [

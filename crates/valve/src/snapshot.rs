@@ -11,8 +11,6 @@ use monoharness_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::approvals::ActionRiskMetadata;
-
 /// Verified place-level room presence attested by a body (`room_presence_ttl_s = 300 s`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttestedPlacePresence {
@@ -53,6 +51,14 @@ pub struct MemoryWriteRequest {
     pub target_event_id: Option<EventId>,
 }
 
+/// A message to a place other than the conversation it comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeaksElsewhere {
+    pub action_id: ActionId,
+    /// Who reads the destination; `None` when nobody knows.
+    pub readers: Option<Audience>,
+}
+
 /// Pure, replayable `(log_seq, t_now)` snapshot of facts consumed by `Valve`.
 ///
 /// No ambient clock, network, or LLM state is ever consulted outside this snapshot.
@@ -83,8 +89,9 @@ pub struct ValveSnapshot {
 
     // Risk, cross-audience, embodied, and quiet-hours timezone facts
     pub active_context_audience: Option<Audience>,
-    pub capability_risk_metadata: BTreeMap<CapabilityId, ActionRiskMetadata>,
-    pub action_risk_metadata: BTreeMap<ActionId, ActionRiskMetadata>,
+    /// The action that speaks outside its own conversation, set right before it is judged.
+    #[serde(default)]
+    pub speaks_elsewhere: Option<SpeaksElsewhere>,
     pub embodied_places: BTreeSet<PlaceId>,
     pub current_urgency: Option<f64>,
     pub action_urgencies: BTreeMap<ActionId, f64>,
@@ -129,8 +136,7 @@ impl ValveSnapshot {
             turn_taint: Taint::Trusted,
             quiet_hours_active: false,
             active_context_audience: None,
-            capability_risk_metadata: BTreeMap::new(),
-            action_risk_metadata: BTreeMap::new(),
+            speaks_elsewhere: None,
             embodied_places: BTreeSet::new(),
             current_urgency: None,
             action_urgencies: BTreeMap::new(),

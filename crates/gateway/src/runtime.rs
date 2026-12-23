@@ -2564,6 +2564,12 @@ impl<D: DoorController> Doors for DoorsSlot<D> {
             DoorsSlot::Extra(d) => d.observe_item_audiences(items),
         }
     }
+    fn observe_destination(&mut self, action_id: &ActionId, readers: Option<Audience>) {
+        match self {
+            DoorsSlot::Global(d) => d.observe_destination(action_id, readers),
+            DoorsSlot::Extra(d) => d.observe_destination(action_id, readers),
+        }
+    }
 }
 
 impl<D: DoorController> DoorController for DoorsSlot<D> {
@@ -5001,11 +5007,7 @@ pub(crate) fn capabilities_for_soul_view(
             match by_id.get_mut(&cap.id) {
                 Some(existing) => {
                     existing.places.extend(cap.places.iter().cloned());
-                    existing.flags.communicative |= cap.flags.communicative;
-                    existing.flags.identity_changing |= cap.flags.identity_changing;
-                    existing.flags.irreversible |= cap.flags.irreversible;
-                    existing.flags.pin_static_core |= cap.flags.pin_static_core;
-                    existing.flags.gateway_internal |= cap.flags.gateway_internal;
+                    existing.flags = existing.flags.combined_with(cap.flags);
                     if existing.description.trim().is_empty() && !cap.description.trim().is_empty()
                     {
                         existing.description = cap.description.clone();
@@ -5114,11 +5116,7 @@ fn filter_capabilities_by_plugins<D: DoorController>(
             match by_id.get_mut(&cap.id) {
                 Some(existing) => {
                     existing.places.extend(cap.places.iter().cloned());
-                    existing.flags.communicative |= cap.flags.communicative;
-                    existing.flags.identity_changing |= cap.flags.identity_changing;
-                    existing.flags.irreversible |= cap.flags.irreversible;
-                    existing.flags.pin_static_core |= cap.flags.pin_static_core;
-                    existing.flags.gateway_internal |= cap.flags.gateway_internal;
+                    existing.flags = existing.flags.combined_with(cap.flags);
                 }
                 None => {
                     by_id.insert(cap.id.clone(), cap.clone());
@@ -5468,7 +5466,7 @@ fn refresh_coalesced_plan<S: Store, D: DoorController>(
                     .memory_entries
                     .get(&rec.id)
                     .is_some_and(|m| m.erased)
-                && scope.allows(&rec.audience, Some(rec.id), now)
+                && scope.allows_in(Some(&rec.place), &rec.audience, Some(rec.id), now)
         })
         .collect();
 

@@ -148,3 +148,15 @@ fn b_should_02_fails_on_artificial_delivery_delay_fixture() {
 fn b_should_03_fails_on_accepted_undeclared_audience_fixture() {
     assert_broken_fixture_fails("accept_undeclared_audience", "should", "B-SHOULD-03");
 }
+
+#[test]
+fn hook_answer_is_checked_only_when_the_body_takes_part_in_decisions() {
+    let tmp = TempDir::new().expect("tempdir");
+    for (mode, expected) in [("good", "pass"), ("discover_only", "skip")] {
+        let fixture = build_fixture(&tmp, mode);
+        let report_path = tmp.path().join(format!("{mode}.json"));
+        let (_, report, _) = run_conformance_cli(&fixture, "may", &report_path);
+        assert_eq!(check_status(&report, "B-MAY-02"), expected, "{mode}");
+    }
+    assert_broken_fixture_fails("bad_hook_answer", "may", "B-MAY-02");
+}

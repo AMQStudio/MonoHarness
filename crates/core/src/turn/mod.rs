@@ -2,6 +2,7 @@
 
 pub(crate) mod actions;
 pub(crate) mod context_emit;
+mod destination;
 pub(crate) mod inbound;
 pub(crate) mod logical;
 pub(crate) mod open;
@@ -10,7 +11,7 @@ pub(crate) mod sleep_and_beliefs;
 pub(crate) mod step;
 pub(crate) mod wake;
 
-pub use context_emit::door_refusal_detail;
+pub use context_emit::{core_tool_flags, door_refusal_detail};
 pub use logical::build_fallback_task_report;
 pub(crate) use open::{open_core, run_startup_recovery, take_snapshot};
 pub(crate) use sleep_and_beliefs::{

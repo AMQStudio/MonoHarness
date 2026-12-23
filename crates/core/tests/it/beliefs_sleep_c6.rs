@@ -60,6 +60,7 @@ fn make_percept(
         attachments: vec![],
         timestamp_ms: Time::from_millis(ts_ms),
         peer_expertise_margin: None,
+        linked_since: None,
     }
 }
 

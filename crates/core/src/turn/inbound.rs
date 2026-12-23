@@ -1,8 +1,8 @@
 //! Inbound percept, identity, body-state, and actor-facts turn execution.
 
 use monoharness_protocol::{
-    ActorId, Audience, CURRENT_PROTOCOL_VERSION, ChannelId, EventId, ExpectKind, OpaquePayload,
-    OriginActor, PlaceId, Taint, Time,
+    ActorId, Audience, CURRENT_PROTOCOL_VERSION, ChannelId, EventId, ExpectKind, HistoryStart,
+    OpaquePayload, OriginActor, PlaceId, Taint, Time,
 };
 
 use crate::event::{
@@ -56,6 +56,10 @@ pub(super) fn handle_percept_input<S: Store>(
         continued_attention: percept.continued_attention,
         slots: Vec::new(),
     };
+    let history_start = match percept.linked_since {
+        Some(at) => Some(history_start_at(core, &percept.place, at)?),
+        None => None,
+    };
     let mut root = EventRecord::new_root(
         EventKind::Percept,
         percept.timestamp_ms,
@@ -77,6 +81,7 @@ pub(super) fn handle_percept_input<S: Store>(
             answered: 0.0,
             channel: percept.channel.clone(),
             peer_expertise_margin: percept.peer_expertise_margin,
+            history_start,
         }),
     );
     if let Some(reply_to) = percept.reply_to {
@@ -730,6 +735,32 @@ pub(super) fn handle_body_state_input<S: Store>(
     append_and_apply(core, dec)?;
     flush_recalibration_if_pending(core, &stored, "body_state_capability_change", now, doors)?;
     Ok(Vec::new())
+}
+
+/// First event a sender linked at `at` may read, looked up once per place and link.
+fn history_start_at<S: Store>(
+    core: &Core<S>,
+    place: &PlaceId,
+    at: Time,
+) -> Result<HistoryStart, CoreError> {
+    if let Some(known) = core.state().place_history_start.get(place)
+        && known.at_ms == at
+    {
+        return Ok(*known);
+    }
+    let first = core
+        .store()
+        .read_in_order(None, usize::MAX)?
+        .into_iter()
+        .find(|event| event.timestamp_ms >= at)
+        .map_or_else(
+            || EventId::new(core.state().last_seq.as_u64().saturating_add(1)),
+            |event| event.id,
+        );
+    Ok(HistoryStart {
+        at_ms: at,
+        event: first,
+    })
 }
 
 pub(super) fn handle_actor_facts_input<S: Store>(

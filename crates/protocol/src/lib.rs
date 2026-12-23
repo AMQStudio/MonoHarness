@@ -17,10 +17,10 @@ pub mod waist2;
 
 pub use facts::{
     ActionCanonicalInput, ActionHash, Audience, CapabilityDescriptor, CapabilityFlags,
-    CapabilityKind, CatchupPolicy, DeclassToken, DomainFactKind, HAct, OriginActor, OwnerSigned,
-    PendingApproval, PrincipalLink, PrincipalLinkStatus, PromiseMeta, ProtocolError, Receipt,
-    ReceiptOutcome, RecurrenceSchedule, RecurrenceSpec, SensedEffect, Taint, TerminationReason,
-    VisibleScope, sort_capabilities,
+    CapabilityKind, CatchupPolicy, DeclassToken, DomainFactKind, HAct, HistoryStart, OriginActor,
+    OwnerSigned, PendingApproval, PrincipalLink, PrincipalLinkStatus, PromiseMeta, ProtocolError,
+    Receipt, ReceiptOutcome, RecurrenceSchedule, RecurrenceSpec, SensedEffect, Taint,
+    TerminationReason, VisibleScope, sort_capabilities,
 };
 pub use ids::{
     ActionId, ActorId, BodyId, CapabilityId, CapabilitySchemaHash, ChannelId, CorrelationId,
@@ -40,8 +40,9 @@ pub use waist2::{
     ActionReceiptParams, ActionReceiptResult, ApprovalResolveParams, ApprovalResolveResult,
     BlobGetParams, BlobGetResult, BlobPutParams, BlobPutResult, BodyDiscoverParams,
     BodyDiscoverResult, BodyHeartbeatParams, BodyHeartbeatResult, BodyShutdownParams,
-    BodyShutdownResult, JSONRPC_VERSION, MAX_INLINE_ATTACHMENT_BYTES, MetaValue, PerceptEmitParams,
-    PerceptEmitResult, QuestionAnswerParams, QuestionAnswerResult, RpcId, StateQueryParams,
-    StateQueryResult, StateQueryStatus, Waist2Call, Waist2Error, Waist2ErrorCode, Waist2ErrorData,
-    Waist2Headers, Waist2Method, Waist2Request, Waist2Response,
+    BodyShutdownResult, HookDecideParams, HookDecideResult, HookDecision, HookEvent,
+    JSONRPC_VERSION, MAX_INLINE_ATTACHMENT_BYTES, MetaValue, PerceptEmitParams, PerceptEmitResult,
+    QuestionAnswerParams, QuestionAnswerResult, RpcId, StateQueryParams, StateQueryResult,
+    StateQueryStatus, Waist2Call, Waist2Error, Waist2ErrorCode, Waist2ErrorData, Waist2Headers,
+    Waist2Method, Waist2Request, Waist2Response,
 };

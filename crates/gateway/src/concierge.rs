@@ -18,8 +18,8 @@ use std::path::Path;
 use monoharness_protocol::{
     ActionCancelResult, ActionExecuteParams, ActionExecuteResult, ActionId, ActorId,
     BodyDiscoverResult, BodyId, BodyShutdownResult, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor,
-    CapabilityFlags, CapabilityId, CapabilitySchemaHash, PlaceId, Receipt, ReceiptOutcome,
-    StateQueryParams, StateQueryResult, StateQueryStatus, TerminationReason,
+    CapabilityFlags, CapabilityId, CapabilityKind, CapabilitySchemaHash, PlaceId, Receipt,
+    ReceiptOutcome, StateQueryParams, StateQueryResult, StateQueryStatus, TerminationReason,
 };
 use monoharness_valve::{ApprovalMode, RoleTier, flatten_config_patch_keys};
 use serde_json::{Map, Value, json};
@@ -119,7 +119,7 @@ fn schema_hash_for(cap_id: &str, description: &str) -> CapabilitySchemaHash {
 fn make_descriptor(
     id: &str,
     description: &str,
-    identity_changing: bool,
+    changes_configuration: bool,
     typical_latency_ms: u64,
 ) -> CapabilityDescriptor {
     CapabilityDescriptor {
@@ -127,11 +127,12 @@ fn make_descriptor(
         description: description.to_owned(),
         places: vec![PlaceId::new(CONCIERGE_PLACE_ID)],
         flags: CapabilityFlags {
-            communicative: false,
-            identity_changing,
-            irreversible: false,
-            pin_static_core: false,
-            gateway_internal: false,
+            identity_changing: changes_configuration,
+            kind: Some(if changes_configuration {
+                CapabilityKind::Write
+            } else {
+                CapabilityKind::Read
+            }),
             ..CapabilityFlags::default()
         },
         typical_latency_ms,

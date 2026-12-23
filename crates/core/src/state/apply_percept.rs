@@ -100,6 +100,18 @@ impl CoreState {
         if record.id.as_u64() != 0 {
             self.event_authors.insert(record.id, record.actor.clone());
         }
+        let history_start = match &record.detail {
+            Some(EventDetail::PerceptMeta { history_start, .. }) => *history_start,
+            _ => None,
+        };
+        match history_start {
+            Some(start) => {
+                self.place_history_start.insert(record.place.clone(), start);
+            }
+            None => {
+                self.place_history_start.remove(&record.place);
+            }
+        }
         self.last_global_activity_ms = Some(
             self.last_global_activity_ms
                 .map_or(record.timestamp_ms, |p| p.max(record.timestamp_ms)),

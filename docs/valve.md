@@ -1,25 +1,35 @@
 # Policy Valve (`crates/valve/`)
 
-> Normative architecture: `ARCHITECTURE.md` (Absolute Lines 1 & 2, Three Doors, First-and-Last Rule). Implementation: the `monoharness-valve` crate (`18/18` integration tests passing in `tests/valve_v1.rs` and `tests/valve_v2.rs`).
+> Normative architecture: `ARCHITECTURE.md` (Absolute Lines 1 & 2, Three Doors). Implementation: the `monoharness-valve` crate (`18/18` integration tests passing in `tests/valve_v1.rs` and `tests/valve_v2.rs`).
 
-`Valve` wraps `Core`'s decision loop deterministically over a single `ValveSnapshot` `(log_seq, t_now)` so that no external body, secondary hook, or untrusted prompt can bypass security boundaries.
+`Valve` wraps `Core`'s decision loop deterministically over a single `ValveSnapshot` `(log_seq, t_now)` so that no external body, plugin, or untrusted prompt can bypass security boundaries.
 
 ---
 
-## 1. Absolute Lines & First-and-Last Door Ordering
+## 1. Absolute Lines & Doors
 
 ### Absolute Lines
 - **Absolute Line 1 (`SelfModify` / `identity_changing` owner-only)**: Only `Actor::"owner"` may trigger `Action::"SelfModify"` or capabilities with `identity_changing: true` (default Cedar policy; classified `RiskTier::R3` with tag `ValveReasonTag::NonOwnerIdentityChange` for non-owners). Verified in `valve_v2::proptest_h_act_place_order_invariant_and_r3_non_owner_identity` and `valve_v1::symcc_proves_unsat_and_aborts_on_hostile_bundle_or_missing_solver`.
 - **Absolute Line 2 (`VisibleScope` Isolation, `R-33`)**: No event outside the current `ContextPlan` `VisibleScope` reaches the prompt or cross-audience action without a valid logged `DeclassToken` matching `(event_id, context_audience, target_place, now <= expiry)`. Items outside scope are stripped (`DoorDecision::Strip`, `ValveReasonTag::Line2ScopeStripped`). Verified in `valve_v1::line2_enforces_visible_scope_and_validates_logged_owner_declass_token`.
 
-### Four Doors & First-and-Last Rule
-Implemented across `valve` in `monoharness-valve` and `hooks` in `monoharness-valve`:
+### Four Doors
+Implemented in `valve` in `monoharness-valve`:
 1. `inbound` (`InboundPercept`): checks declared audience (`UnknownAudience`) and attested/known actor presence.
 2. `context` (`ContextAssemble`): enforces `VisibleScope` and evaluates minimum turn taint `tau_turn`.
 3. `action` (`InvokeCapability` / `SelfModify`): evaluates Cedar ABAC, Line 1/Line 2, budgets/chain brake, quiet hours/proactive caps, taint quarantine, and `R_0..R_3` `PendingApproval`.
 4. `memory_write` (`WriteMemory`): blocks tainted or unsigned-procedure writes (`TaintedProcedureWrite`), allowing owner-signed procedures and trusted non-procedure writes.
 
-**First-and-last ordering**: On every door, `Valve` runs its opening pass, invokes any registered `SecondaryDoorHook`s, and executes its closing pass (`hooks` in `monoharness-valve`). Hooks may **only narrow** access (`Allow -> Strip -> Hold -> Refuse`); any widening attempt is overridden, replaced with the stricter decision, and tagged `ValveReasonTag::HookWideningOverridden` (`valve_v1::first_and_last_ordering_overrides_widening_and_logs_across_all_doors`).
+**Plugins come after the doors**: a plugin can ask to be consulted before an action is sent (`guardrails.before_action`, see [`extension-api.md`](extension-api.md)). The gateway asks it only after the action door allowed the action, and the plugin can only stop it.
+
+### Messages to another conversation
+A reply goes back to the conversation it came from. When a message would go to another place, the core tells the action door who is known to read that place:
+
+- **Everyone there may already know what this conversation knows** (the readers are part of the action's audience): the normal rules apply.
+- **Someone else reads it, or nobody knows who reads it**: if the owner asked, the action becomes one approval card that names the place and shows the text ("Send to room:family: dinner is at 7"), and it is sent after the owner approves. For anyone else it is refused.
+- A logged `DeclassToken` that covers all readers of the destination allows it without a card. Unknown readers cannot be covered.
+
+### Linked accounts and earlier history
+An account linked to a person without `retroactive_merge` does not see what that person said or was told elsewhere before the link: those items are left out of its prompt, recall, files and shared user facts. What was said in its own chat stays visible, and so does everything from the link on. Accounts listed in `[[person]]` are the person from the start and see everything. A summary written after the link counts as new, even when it is made from older items.
 
 ---
 
@@ -37,16 +47,18 @@ Defined in `approvals` in `monoharness-valve` (`R-42`):
 
 | Tier | Trigger Conditions (from flags/snapshot, never model text) | Valve Disposition |
 |---|---|---|
-| `R0` | Read-only or communicative non-irreversible capability | Permitted (subject to budgets/quiet hours) |
-| `R1` | Reversible, non-identity-changing, budgeted capability | Permitted |
-| `R2` | `identity_changing` (owner), `irreversible`, financial/credential, `procedure` write, `DeclassToken` grant, or non-`Trusted` non-communicative action | Held as `PendingApproval` (`MAX_RETRY_ON_HELD = 0`) |
+| `R0` | `kind = "read"` or `communicative`, with none of the flags below | Permitted (subject to budgets/quiet hours) |
+| `R1` | Any other capability: `kind` is `write`, `exec`, `network` or not declared | Permitted |
+| `R2` | `identity_changing` (owner), `irreversible`, `handles_credentials_or_money`, or an `R1` capability called in a non-`Trusted` turn | Held as `PendingApproval` (`MAX_RETRY_ON_HELD = 0`) |
 | `R3` | Non-owner `identity_changing`, unauthorized cross-audience act, or bad/stale `H_act` | Hard `Refuse` |
+
+The tier comes only from the flags a capability declares, never from its name. A capability that declares no `kind` counts as changing state, so a plugin that only reads should say so.
 
 ### `H_act` & TOCTOU / Loopjacking Defense
 - **Canonical Action Hash `H_act`**: Built over canonicalized JSON payload (`canonical_json_bytes` sorts map keys recursively) plus `(capability_id, sorted_dedup_places, audience, body_id)` — independent of `places` ordering (`valve_v2::proptest_h_act_place_order_invariant_and_r3_non_owner_identity`).
 - **TTL, `state_epoch`, & Sliding Caps**:
   - `APPROVAL_TTL_CHAT_S = 900` (`15 min`) for chat/standard places.
-  - `APPROVAL_TTL_EMBODIED_S = 30` (`30 s`) for embodied actuators.
+  - `APPROVAL_TTL_EMBODIED_S = 30` (`30 s`) for physical actions: the capability declares a `sensed_effect`, or its place is an embodied one.
   - Approval consumption requires matching `action_id`, matching `h_act`, matching `state_epoch`, and `now <= expires_at_ms`; any mutation, epoch drift, replay, or expiry returns `ValveReasonTag::StaleOrMismatchedApproval` (`valve_v2::loopjacking_and_toctou_mutations_epoch_drift_and_ttl_expiry_refused`).
   - Oversight caps: `MAX_PROMPTS_PER_HOUR = 6`, `MAX_PENDING_QUEUE = 3`, `DEDUP_COOLDOWN_S = 600` (`ValveReasonTag::OversightBudgetExhausted`, `valve_v2::filler_burst_hits_max_pending_queue_and_max_prompts_per_hour`).
 
@@ -56,7 +68,7 @@ Defined in `approvals` in `monoharness-valve` (`R-42`):
 
 - **3-Door Taint Quarantine (`taint` in `monoharness-valve`)**:
   - Turn taint `tau_turn = min(snapshot_taint, Segments in ContextPlan)` via `Taint::join_min`.
-  - Under `tau_turn < Trusted`: `R0` replies remain allowed; `>= R2`, `procedure` writes, or owner `identity_changing` require explicit `ApprovalGrant(H_act)`; cross-audience acts without `DeclassToken` are refused (`valve_v2::three_door_taint_quarantine_prompt_injection_torture_suite`).
+  - Under `tau_turn < Trusted`: `R0` replies remain allowed; `>= R2` or owner `identity_changing` require explicit `ApprovalGrant(H_act)`; cross-audience acts without `DeclassToken` are refused (`valve_v2::three_door_taint_quarantine_prompt_injection_torture_suite`).
   - Receipts of the gateway's own `system.*` state tools (config inspect, status, subscription, soul management) do not lower turn taint; the plugin catalog and schedules still do, because they can carry outside text; receipts of other tools carrying output (web, files, plugins) still do.
   - A refused action returns a receipt with the rule, a plain-language reason and an instruction not to retry; a second identical refusal in one turn ends the turn with that explanation.
 - **Token Budget & Chain Brake**:
@@ -71,8 +83,8 @@ Defined in `approvals` in `monoharness-valve` (`R-42`):
 ## 5. Canonical Reason Tags, `[SELF_GUIDE]`, and Configuration Toggles
 
 ### Exhaustive `ValveReasonTag` Table (`reason_tags` in `monoharness-valve`)
-All 14 canonical `ValveReasonTag` variants map compile-time exhaustively to non-leaky `ValveGuideEntry` cues (no Cedar rules or numeric thresholds exposed in prompts) and feed `build_valve_self_snapshot -> ValveSelfSnapshot` (`valve_v1::valve_self_snapshot_zero_drift_parity_and_exhaustive_reason_guide`):
-`PendingApproval`, `quiet_hours_digest`, `stale_or_mismatched_approval`, `oversight_budget_exhausted`, `taint_blocked`, `non_owner_identity_change`, `line2_scope_stripped`, `unknown_audience`, `budget_exhausted`, `chain_brake`, `cedar_denied`, `hook_widening_overridden`, `tainted_procedure_write`, `daily_cap_reached`.
+All canonical `ValveReasonTag` variants map compile-time exhaustively to non-leaky `ValveGuideEntry` cues (no Cedar rules or numeric thresholds exposed in prompts) and feed `build_valve_self_snapshot -> ValveSelfSnapshot` (`valve_v1::valve_self_snapshot_zero_drift_parity_and_exhaustive_reason_guide`):
+`PendingApproval`, `quiet_hours_digest`, `stale_or_mismatched_approval`, `oversight_budget_exhausted`, `taint_blocked`, `non_owner_identity_change`, `line2_scope_stripped`, `unknown_audience`, `budget_exhausted`, `chain_brake`, `cedar_denied`, `tainted_procedure_write`, `daily_cap_reached`.
 
 ### Configuration Toggles (`config` in `monoharness-valve`)
 Setting `ValveConfig::mode` (`Enforcing`, `Partial`, `Off`) or individual `ValveRuleToggle` booleans toggles only that rule (`valve_v1::toggleability_disables_only_target_rule_and_logs_changes`):

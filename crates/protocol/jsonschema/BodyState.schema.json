@@ -72,6 +72,10 @@
           "description": "Gateway-internal primitive (e.g. out-of-band approval prompts) that Core/Valve must never disclose to the model.",
           "type": "boolean"
         },
+        "handles_credentials_or_money": {
+          "description": "Moves money or reads or changes credentials: the owner approves every use.",
+          "type": "boolean"
+        },
         "identity_changing": {
           "type": "boolean"
         },
@@ -87,7 +91,7 @@
               "type": "null"
             }
           ],
-          "description": "Behavioral kind declared by the plugin (`read`/`write`/`exec`/`network`)."
+          "description": "Behavioral kind declared by the plugin (`read`/`write`/`exec`/`network`). Guardrails\ntreat a capability without one as changing state."
         },
         "pin_static_core": {
           "default": false,

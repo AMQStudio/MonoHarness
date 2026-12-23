@@ -38,6 +38,7 @@ monoharness-conformance core --target <cmd> [--target-arg <arg>...] [--level mus
 | `B-SHOULD-02` | `should` | Honest delivery timing enforces `d_art = 0 ms` and `1s` `working_cue` / `10s` `progress_note` contract |
 | `B-SHOULD-03` | `should` | `percept/emit` and `action/execute` reject omitted/empty audience with `-32006 ERR_UNDECLARED_AUDIENCE` |
 | `B-MAY-01` | `may` | Optional extended body hints (currently emits `skip`, non-failing at `--level may`) |
+| `B-MAY-02` | `may` | `hook/decide` answers `allow` or `deny` within 5000 ms (`skip` when the body does not implement it) |
 
 ### Core TCK (`monoharness-conformance core`)
 
@@ -83,7 +84,7 @@ Repeated runs against a conforming body produce byte-identical JSON output (`bod
 
 ## 4. Negative Fixtures & Anti-Regression Tests
 
-The `mock_body` test fixture provides `good` plus 10 deliberately broken modes, verified by the `body_tck` tests:
+The `mock_body` test fixture provides `good` plus 11 deliberately broken modes, verified by the `body_tck` tests:
 - `unsorted_discover` -> fails `B-MUST-01`
 - `duplicate_execution` -> fails `B-MUST-02`
 - `silent_crash` -> fails `B-MUST-03`
@@ -94,6 +95,7 @@ The `mock_body` test fixture provides `good` plus 10 deliberately broken modes, 
 - `bad_heartbeat` -> fails `B-SHOULD-01`
 - `bad_delivery_delay` -> fails `B-SHOULD-02`
 - `accept_undeclared_audience` -> fails `B-SHOULD-03`
+- `bad_hook_answer` -> fails `B-MAY-02`
 
 ---
 

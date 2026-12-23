@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 
 use monoharness_protocol::{
     Action, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags,
-    CapabilityId, CapabilitySchemaHash, ChannelId, EventId, ExpectKind, ModalitySlot,
-    OpaquePayload, OriginActor, PlaceId, ReceiptOutcome, TaggedEmbedding, Taint, TerminationReason,
-    Time, VisibleScope, sort_capabilities,
+    CapabilityId, CapabilityKind, CapabilitySchemaHash, ChannelId, EventId, ExpectKind,
+    ModalitySlot, OpaquePayload, OriginActor, PlaceId, ReceiptOutcome, TaggedEmbedding, Taint,
+    TerminationReason, Time, VisibleScope, sort_capabilities,
 };
 
 use crate::activation::{DEFAULT_PETROV_D, closeness_from_trace};
@@ -324,7 +324,7 @@ fn assemble_full_context_plan<S: Store>(
             .memory_entries
             .get(&rec.id)
             .is_some_and(|m| m.erased);
-        if erased || !scope.allows(&rec.audience, Some(rec.id), now) {
+        if erased || !scope.allows_in(Some(&rec.place), &rec.audience, Some(rec.id), now) {
             continue;
         }
         let in_chain = core.state().active_chains.contains(&rec.id)
@@ -596,6 +596,21 @@ fn visible_working_memory(
     }
 }
 
+/// Declared flags of the tools the core runs itself; `None` for every other capability. No body
+/// advertises these tools, so Guardrails read their flags here.
+#[must_use]
+pub fn core_tool_flags(capability_id: &str) -> Option<CapabilityFlags> {
+    let kind = match capability_id {
+        "working_memory.update" => CapabilityKind::Write,
+        "receipt.read" => CapabilityKind::Read,
+        _ => return None,
+    };
+    Some(CapabilityFlags {
+        kind: Some(kind),
+        ..CapabilityFlags::default()
+    })
+}
+
 /// Discloses built-in `working_memory.update` whenever workspace/file/shell/web/search/MCP
 /// capabilities are active in `catalog`, keeping non-tool chat contexts identical.
 fn maybe_disclose_working_memory_update(
@@ -622,13 +637,7 @@ fn maybe_disclose_working_memory_update(
         id: CapabilityId::new("working_memory.update"),
         description: "Persist structured working memory JSON {\"active_goal\":\"...\",\"constraints\":[...],\"plan_steps\":[{\"step\":\"...\",\"status\":\"pending|in_progress|done|blocked\"}],\"touched_artifacts\":[{\"path\":\"...\",\"symbols\":[...],\"note\":\"...\"}],\"verification_state\":[{\"command\":\"...\",\"status\":\"passed|failed\",\"summary\":\"...\",\"error_trace\":\"...\"}],\"decisions\":[...]} using places=[trigger place].".to_owned(),
         places: Vec::new(),
-        flags: CapabilityFlags {
-            communicative: false,
-            identity_changing: false,
-            irreversible: false,
-            pin_static_core: false,
-            ..CapabilityFlags::default()
-        },
+        flags: core_tool_flags("working_memory.update").unwrap_or_default(),
         typical_latency_ms: 2,
         capability_schema_hash: CapabilitySchemaHash::new("core:working_memory.update:v1"),
         sensed_effect: None,
@@ -653,8 +662,6 @@ fn maybe_disclose_attachment_caps(
     trigger: &EventRecord,
     dynamic_caps: &mut Vec<CapabilityDescriptor>,
 ) {
-    use monoharness_protocol::CapabilityKind;
-
     let raw_text = String::from_utf8_lossy(trigger.payload.as_bytes());
     let lower = raw_text.to_ascii_lowercase();
     let has_staged_ws = lower.contains("[staged_workspace_file:");
@@ -714,7 +721,7 @@ fn maybe_disclose_artifact_read(
     let has_visible_artifact = state
         .receipt_artifacts
         .values()
-        .any(|art| scope.allows(&art.audience, None, now));
+        .any(|art| art.visible_in(scope, now));
     if !has_visible_artifact || dynamic_caps.iter().any(|c| c.id.as_str() == "receipt.read") {
         return;
     }
@@ -722,13 +729,7 @@ fn maybe_disclose_artifact_read(
         id: CapabilityId::new("receipt.read"),
         description: "Read a spilled tool receipt like cat/grep using JSON {\"hash\":\"<16-hex>\"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains. Use places=[trigger place].".to_owned(),
         places: Vec::new(),
-        flags: CapabilityFlags {
-            communicative: false,
-            identity_changing: false,
-            irreversible: false,
-            pin_static_core: false,
-            ..CapabilityFlags::default()
-        },
+        flags: core_tool_flags("receipt.read").unwrap_or_default(),
         typical_latency_ms: 2,
         capability_schema_hash: CapabilitySchemaHash::new("core:receipt.read:v1"),
         sensed_effect: None,
@@ -755,8 +756,7 @@ fn maybe_disclose_concierge_caps(
     }
 }
 
-/// Ensures active, scope-visible capabilities carrying declared kind/spill metadata
-/// and `chat.send_media` remain disclosed in `dynamic_caps` even when
+/// Ensures active, scope-visible capabilities that declare `spill` and `chat.send_media` remain disclosed in `dynamic_caps` even when
 /// `ToolSelectionBudget::k_cap` (`<= 8`) fills with other tools, so native tool
 /// calling always exposes them.
 fn maybe_disclose_workspace_and_media_caps(
@@ -773,9 +773,7 @@ fn maybe_disclose_workspace_and_media_caps(
             continue;
         }
         let id = cap.descriptor.id.as_str();
-        let keep = cap.descriptor.flags.kind.is_some()
-            || cap.descriptor.flags.spill
-            || id == "chat.send_media";
+        let keep = cap.descriptor.flags.spill || id == "chat.send_media";
         if keep && !dynamic_caps.iter().any(|c| c.id == cap.descriptor.id) {
             dynamic_caps.push(cap.descriptor.clone());
         }
@@ -822,7 +820,7 @@ fn blend_short_trigger_thread_embeddings(
         if mem.erased || mem.embeddings.is_empty() {
             continue;
         }
-        if !scope.allows(&mem.audience, Some(mem.event_id), now) {
+        if !scope.allows_in(Some(&mem.place), &mem.audience, Some(mem.event_id), now) {
             continue;
         }
         let weight = DECAY_WEIGHTS[blended_count];
@@ -1163,6 +1161,7 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
     linked_exp_id: Option<EventId>,
     act_embeddings: &[TaggedEmbedding],
     expected_reply_embeddings: &[TaggedEmbedding],
+    audience_source: &EventRecord,
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
@@ -1170,7 +1169,7 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
     let capability_id = action.capability_id.clone();
     let action_id = action.action_id.clone();
 
-    match doors.action(&mut action) {
+    match super::destination::ask_action_door(core, &mut action, audience_source, doors)? {
         DoorDecision::Allow | DoorDecision::Strip { .. } => {
             let primary_place = action
                 .places

@@ -826,6 +826,7 @@ fn genai_multimodal_extra_headers_and_openrouter_reasoning() {
         AttachmentAccessContext {
             visible_scope: &scope,
             door_decision: &DoorDecision::Allow,
+            item_place: None,
             item_audience: &Audience::new([owner, soul]),
             item_event_id: Some(EventId::new(1)),
             now: Time::from_millis(10_000),

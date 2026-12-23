@@ -30,6 +30,29 @@
 - **Breaking:** the preset field `default_model` is replaced by `recommended_models`; presets also
   carry `local` and `key_url`.
 
+### Guardrails (`guardrail-wires`)
+
+- A message to another conversation is checked against who reads that conversation. When someone
+  there would learn something they are not part of, or nobody knows who reads it, the owner gets one
+  approval card with the place and the text; anyone else is refused.
+- Plugin hooks work: a plugin that declares `guardrails.before_action` is asked through the new
+  Waist-2 method `hook/decide` before an allowed action is sent, and can stop it. All hooks on one
+  action are asked at once, each within its `timeout_ms`. `on_failure = "allow" | "deny"` says what
+  happens without an answer.
+- Fixed: an account linked without `retroactive_merge` could see what its person said elsewhere
+  before the link.
+- Capabilities can declare `handles_credentials_or_money`; the owner approves every use.
+- **Breaking:** risk follows only what a capability declares, never its name. A capability without a
+  `kind` counts as changing state, so it needs approval in a turn that contains outside text. Plugins
+  should declare `kind = "read"` on tools that only read. The `kind` in `mono.plugin.toml` now reaches
+  Guardrails; leaving it out no longer means `read`.
+- **Breaking:** the 30-second approval applies to capabilities with a `sensed_effect` or an embodied
+  place, no longer to names containing `actuator` or `ros2`.
+- **Breaking:** a plugin whose `[contributes]` does not parse (for example an unknown hook event) fails
+  to start and shows the reason. It was ignored before.
+- **Breaking:** removed `SecondaryDoorHook`, `ActionRiskMetadata`, `narrow_hook_decision`, the reason
+  `hook_widening_overridden` and `IdentityResolver::can_access_historical_actor_item`.
+
 ### CI & Developer Experience (`line-budget-report`)
 
 - Turned `scripts/check-line-budget.py` into a non-blocking production line-count report comparing

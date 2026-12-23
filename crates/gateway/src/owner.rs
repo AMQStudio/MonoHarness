@@ -2686,13 +2686,7 @@ fn collect_group_capabilities(
 }
 
 fn capability_risk_tier(flags: CapabilityFlags) -> &'static str {
-    match monoharness_valve::approvals::classify_action_risk(
-        flags,
-        false,
-        false,
-        Taint::Trusted,
-        Default::default(),
-    ) {
+    match monoharness_valve::approvals::classify_action_risk(flags, false, false, Taint::Trusted) {
         monoharness_valve::approvals::RiskTier::R0 => "R0",
         monoharness_valve::approvals::RiskTier::R1 => "R1",
         monoharness_valve::approvals::RiskTier::R2 => "R2",

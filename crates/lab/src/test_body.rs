@@ -422,6 +422,14 @@ impl TestBody {
                 let res = self.on_blob_put(params)?;
                 encode_result_json(&res)?
             }
+            // This body declares no hooks.
+            Waist2Method::HookDecide => {
+                return Err(Waist2Error {
+                    code: -32601,
+                    message: format!("Method not found: {}", req.method),
+                    data: None,
+                });
+            }
             Waist2Method::BlobGet => {
                 let params: BlobGetParams = parse_params(&req.params)?;
                 let res = self.on_blob_get(params)?;

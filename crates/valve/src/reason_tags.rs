@@ -27,7 +27,6 @@ pub enum ValveReasonTag {
     BudgetExhausted,
     ChainBrake,
     CedarDenied,
-    HookWideningOverridden,
     TaintedProcedureWrite,
     DailyCapReached,
     PeerLoopBrake,
@@ -35,7 +34,7 @@ pub enum ValveReasonTag {
 
 impl ValveReasonTag {
     /// Complete ordered list of every canonical [`ValveReasonTag`].
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 14] = [
         Self::PendingApproval,
         Self::QuietHoursDigest,
         Self::StaleOrMismatchedApproval,
@@ -47,7 +46,6 @@ impl ValveReasonTag {
         Self::BudgetExhausted,
         Self::ChainBrake,
         Self::CedarDenied,
-        Self::HookWideningOverridden,
         Self::TaintedProcedureWrite,
         Self::DailyCapReached,
         Self::PeerLoopBrake,
@@ -68,7 +66,6 @@ impl ValveReasonTag {
             Self::BudgetExhausted => "budget_exhausted",
             Self::ChainBrake => "chain_brake",
             Self::CedarDenied => "cedar_denied",
-            Self::HookWideningOverridden => "hook_widening_overridden",
             Self::TaintedProcedureWrite => "tainted_procedure_write",
             Self::DailyCapReached => "daily_cap_reached",
             Self::PeerLoopBrake => "peer_loop_brake",
@@ -178,13 +175,6 @@ pub const fn valve_guide_entry(tag: ValveReasonTag) -> ValveGuideEntry {
             template_key: "valve.guide.cedar_denied",
             summary_tag: "policy_default_deny",
             self_guide_cue: "action not permitted by active authorization policy",
-        },
-        ValveReasonTag::HookWideningOverridden => ValveGuideEntry {
-            tag,
-            canonical_str: "hook_widening_overridden",
-            template_key: "valve.guide.hook_widening_overridden",
-            summary_tag: "first_and_last_override",
-            self_guide_cue: "secondary hook widening attempt overridden by closing valve pass",
         },
         ValveReasonTag::TaintedProcedureWrite => ValveGuideEntry {
             tag,

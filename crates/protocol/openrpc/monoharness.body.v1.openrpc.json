@@ -702,6 +702,10 @@
             "description": "Gateway-internal primitive (e.g. out-of-band approval prompts) that Core/Valve must never disclose to the model.",
             "type": "boolean"
           },
+          "handles_credentials_or_money": {
+            "description": "Moves money or reads or changes credentials: the owner approves every use.",
+            "type": "boolean"
+          },
           "identity_changing": {
             "type": "boolean"
           },
@@ -717,7 +721,7 @@
                 "type": "null"
               }
             ],
-            "description": "Behavioral kind declared by the plugin (`read`/`write`/`exec`/`network`)."
+            "description": "Behavioral kind declared by the plugin (`read`/`write`/`exec`/`network`). Guardrails\ntreat a capability without one as changing state."
           },
           "pin_static_core": {
             "default": false,
@@ -841,6 +845,71 @@
       "HAct": {
         "description": "Canonical action digest `H_act` (`R-42`) binding approvals to exact action parameters.",
         "type": "string"
+      },
+      "HookDecideParams": {
+        "description": "Parameters for `hook/decide`, sent to a plugin that declared the hook.",
+        "properties": {
+          "action_id": {
+            "$ref": "#/components/schemas/ActionId"
+          },
+          "capability_id": {
+            "$ref": "#/components/schemas/CapabilityId"
+          },
+          "event": {
+            "$ref": "#/components/schemas/HookEvent"
+          },
+          "headers": {
+            "$ref": "#/components/schemas/Waist2Headers"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/OpaquePayload"
+          }
+        },
+        "required": [
+          "headers",
+          "event",
+          "capability_id",
+          "action_id",
+          "payload"
+        ],
+        "type": "object"
+      },
+      "HookDecideResult": {
+        "description": "Result for `hook/decide`.",
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/HookDecision"
+          },
+          "reason": {
+            "description": "Why, in words the assistant can pass on. Used with `deny`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "type": "object"
+      },
+      "HookDecision": {
+        "description": "What a hook answers. It can stop the action, never change it or allow more.",
+        "enum": [
+          "allow",
+          "deny"
+        ],
+        "type": "string"
+      },
+      "HookEvent": {
+        "description": "A moment at which a plugin's hook is asked.",
+        "oneOf": [
+          {
+            "const": "guardrails.before_action",
+            "description": "Guardrails allowed an action and it is about to be sent.",
+            "type": "string"
+          }
+        ]
       },
       "MetaValue": {
         "anyOf": [
@@ -1603,7 +1672,7 @@
         "type": "integer"
       },
       "Waist2Call": {
-        "description": "Adjacently-tagged dispatch representation covering all twelve Waist 2 methods.",
+        "description": "Adjacently-tagged dispatch representation covering every Waist 2 method.",
         "oneOf": [
           {
             "properties": {
@@ -1796,6 +1865,22 @@
               "params"
             ],
             "type": "object"
+          },
+          {
+            "properties": {
+              "method": {
+                "const": "hook/decide",
+                "type": "string"
+              },
+              "params": {
+                "$ref": "#/components/schemas/HookDecideParams"
+              }
+            },
+            "required": [
+              "method",
+              "params"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -1897,7 +1982,7 @@
         "type": "object"
       },
       "Waist2Method": {
-        "description": "The twelve stateless JSON-RPC 2.0 methods defining Waist 2 (`monoharness.body.v1`).",
+        "description": "The stateless JSON-RPC 2.0 methods defining Waist 2 (`monoharness.body.v1`).",
         "enum": [
           "body/discover",
           "body/heartbeat",
@@ -1910,7 +1995,8 @@
           "question/answer",
           "state/query",
           "blob/put",
-          "blob/get"
+          "blob/get",
+          "hook/decide"
         ],
         "type": "string"
       }
@@ -2816,6 +2902,59 @@
         }
       },
       "summary": "Fetch a staged binary attachment by blob_ref with optional SHA-256 verification."
+    },
+    {
+      "errors": [
+        {
+          "$ref": "#/components/errors/ERR_UNSUPPORTED_VERSION"
+        }
+      ],
+      "name": "hook/decide",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "action_id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/ActionId"
+          }
+        },
+        {
+          "name": "capability_id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/CapabilityId"
+          }
+        },
+        {
+          "name": "event",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/HookEvent"
+          }
+        },
+        {
+          "name": "headers",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Waist2Headers"
+          }
+        },
+        {
+          "name": "payload",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/OpaquePayload"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HookDecideResult"
+        }
+      },
+      "summary": "Ask a plugin that declared the hook whether an action Guardrails allowed may be sent."
     }
   ],
   "openrpc": "1.4.1"

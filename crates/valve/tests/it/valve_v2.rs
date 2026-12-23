@@ -5,19 +5,19 @@ use monoharness_core::{
 };
 use monoharness_protocol::{
     Action, ActionId, ActorId, ApprovalResolveParams, Audience, CapabilityDescriptor,
-    CapabilityFlags, CapabilityId, CapabilitySchemaHash, DeclassToken, EventId, OpaquePayload,
-    OriginActor, OwnerSigned, Percept, PlaceId, Taint, Time, VisibleScope, Waist2Headers,
+    CapabilityFlags, CapabilityId, CapabilityKind, CapabilitySchemaHash, DeclassToken, EventId,
+    OpaquePayload, OriginActor, OwnerSigned, Percept, PlaceId, Taint, Time, VisibleScope,
+    Waist2Headers,
 };
 use monoharness_valve::{
-    APPROVAL_TTL_CHAT_S, APPROVAL_TTL_EMBODIED_S, ActionRiskMetadata, ApprovalLogRecord,
-    ApprovalManager, ApprovalResolveError, AttestedPlacePresence, DigestItem, DigestQueue,
-    MAX_RETRY_ON_HELD, MAX_UNTRUSTED_PROMPTS_PER_HOUR, MIN_TRUSTED_SLOTS_PER_HOUR,
-    MemoryWriteRequest, ProvenanceFrame, RUBBER_STAMP_LATENCY_MS, RiskTier,
-    VERIFY_BEFORE_ABSTAIN_TAG, Valve, ValveConfig, ValveReasonTag, ValveRuleToggle, ValveSnapshot,
-    approval_signing_preimage, classify_action_risk, classify_segment_provenance, compute_h_act,
-    derive_approval_mac_key, evaluate_recipient_local_time, has_authoritative_valve_block,
-    join_compaction_taint, render_valve_self_guide_framing, sign_approval_resolution,
-    verify_approval_signature,
+    APPROVAL_TTL_CHAT_S, APPROVAL_TTL_EMBODIED_S, ApprovalLogRecord, ApprovalManager,
+    ApprovalResolveError, AttestedPlacePresence, DigestItem, DigestQueue, MAX_RETRY_ON_HELD,
+    MAX_UNTRUSTED_PROMPTS_PER_HOUR, MIN_TRUSTED_SLOTS_PER_HOUR, MemoryWriteRequest,
+    ProvenanceFrame, RUBBER_STAMP_LATENCY_MS, RiskTier, VERIFY_BEFORE_ABSTAIN_TAG, Valve,
+    ValveConfig, ValveReasonTag, ValveRuleToggle, ValveSnapshot, approval_signing_preimage,
+    classify_action_risk, classify_segment_provenance, compute_h_act, derive_approval_mac_key,
+    evaluate_recipient_local_time, has_authoritative_valve_block, join_compaction_taint,
+    render_valve_self_guide_framing, sign_approval_resolution, verify_approval_signature,
 };
 use proptest::prelude::*;
 
@@ -107,13 +107,6 @@ fn v2_snapshot(now: Time) -> ValveSnapshot {
         sensed_effect: None,
     });
     snap.embodied_places.insert(PlaceId::new("lab:arm"));
-    snap.capability_risk_metadata.insert(
-        CapabilityId::new("actuator.move"),
-        ActionRiskMetadata {
-            is_embodied: true,
-            ..Default::default()
-        },
-    );
     snap
 }
 
@@ -142,6 +135,63 @@ fn make_action(
     }
 }
 
+/// Risk follows what the capability declares. Names never matter, and silence counts as
+/// changing state.
+#[test]
+fn risk_from_declared_flags() {
+    use RiskTier::{R0, R1, R2, R3};
+    let declared = |kind| CapabilityFlags {
+        kind,
+        ..CapabilityFlags::default()
+    };
+    let read = declared(Some(CapabilityKind::Read));
+    let write = declared(Some(CapabilityKind::Write));
+    let speaks = CapabilityFlags {
+        communicative: true,
+        ..write
+    };
+    let irreversible = CapabilityFlags {
+        irreversible: true,
+        ..read
+    };
+    let money = CapabilityFlags {
+        handles_credentials_or_money: true,
+        ..speaks
+    };
+    let identity = CapabilityFlags {
+        identity_changing: true,
+        ..write
+    };
+    // (flags, by the owner, crosses an audience, trusted tier, untrusted tier)
+    for (flags, owner, crosses, trusted, untrusted) in [
+        (read, false, false, R0, R0),
+        (speaks, false, false, R0, R0),
+        (write, false, false, R1, R2),
+        (declared(Some(CapabilityKind::Exec)), false, false, R1, R2),
+        (
+            declared(Some(CapabilityKind::Network)),
+            false,
+            false,
+            R1,
+            R2,
+        ),
+        (declared(None), false, false, R1, R2),
+        (irreversible, true, false, R2, R2),
+        (money, true, false, R2, R2),
+        (identity, true, false, R2, R2),
+        (identity, false, false, R3, R3),
+        (speaks, true, true, R3, R3),
+    ] {
+        for (taint, expected) in [(Taint::Trusted, trusted), (Taint::Untrusted, untrusted)] {
+            assert_eq!(
+                classify_action_risk(flags, owner, crosses, taint),
+                expected,
+                "{flags:?} owner={owner} crosses={crosses} {taint:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn risk_tiers_r0_to_r3_and_h_act_canonical_json_construction() {
     assert_eq!(
@@ -155,18 +205,11 @@ fn risk_tiers_r0_to_r3_and_h_act_canonical_json_construction() {
             false,
             false,
             Taint::Trusted,
-            ActionRiskMetadata::default(),
         ),
         RiskTier::R0
     );
     assert_eq!(
-        classify_action_risk(
-            CapabilityFlags::default(),
-            false,
-            false,
-            Taint::Trusted,
-            ActionRiskMetadata::default(),
-        ),
+        classify_action_risk(CapabilityFlags::default(), false, false, Taint::Trusted,),
         RiskTier::R1
     );
     assert_eq!(
@@ -180,7 +223,6 @@ fn risk_tiers_r0_to_r3_and_h_act_canonical_json_construction() {
             true,
             false,
             Taint::Trusted,
-            ActionRiskMetadata::default(),
         ),
         RiskTier::R2
     );
@@ -195,7 +237,6 @@ fn risk_tiers_r0_to_r3_and_h_act_canonical_json_construction() {
             false,
             false,
             Taint::Trusted,
-            ActionRiskMetadata::default(),
         ),
         RiskTier::R3
     );
@@ -823,7 +864,6 @@ proptest! {
             false,
             false,
             Taint::Trusted,
-            ActionRiskMetadata::default(),
         );
         prop_assert_eq!(tier, RiskTier::R3);
     }

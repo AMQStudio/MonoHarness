@@ -124,12 +124,12 @@ pub use owner::{
 };
 pub use plugins::{
     AssistantScope, CapabilityKind, CapabilityUiMeta, ENV_BODY_STATE_DIR, ENV_PLUGIN_CONFIG,
-    ENV_PLUGIN_STATE_DIR, ENV_RBAC_ENABLED, MAX_ICON_SVG_BYTES, MAX_PLUGIN_HOOK_TIMEOUT_MS,
-    PluginBootPlan, PluginCapabilityMeta, PluginChannelContributes, PluginConfigField,
-    PluginContributes, PluginEnvContext, PluginEventsContributes, PluginHookSpec,
-    PluginIconResolution, PluginManifest, PluginStartupReport, PluginUiContribution,
-    PluginUiContributions, PluginVisualMetadata, SkippedPlugin, build_plugin_env,
-    default_plugin_candidate_dirs, load_plugin_contributes, load_plugin_manifest,
+    ENV_PLUGIN_STATE_DIR, ENV_RBAC_ENABLED, HookEvent, HookOnFailure, MAX_ICON_SVG_BYTES,
+    MAX_PLUGIN_HOOK_TIMEOUT_MS, PluginBootPlan, PluginCapabilityMeta, PluginChannelContributes,
+    PluginConfigField, PluginContributes, PluginEnvContext, PluginEventsContributes,
+    PluginHookSpec, PluginIconResolution, PluginManifest, PluginStartupReport,
+    PluginUiContribution, PluginUiContributions, PluginVisualMetadata, SkippedPlugin,
+    build_plugin_env, default_plugin_candidate_dirs, load_plugin_contributes, load_plugin_manifest,
     load_plugin_manifest_from_dirs, load_plugin_ui_contributions, parse_plugin_contributes,
     parse_plugin_manifest, parse_plugin_metadata_json, parse_plugin_ui_contributions,
     resolve_plugin_boot_order, resolve_plugin_display_name, resolve_plugin_icon_from_dirs,

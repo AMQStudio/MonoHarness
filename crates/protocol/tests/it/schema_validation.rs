@@ -12,15 +12,16 @@ use monoharness_protocol::{
     ActionReceiptParams, ActionReceiptResult, ActorId, ApprovalResolveParams,
     ApprovalResolveResult, Audience, BlobGetParams, BlobGetResult, BlobPutParams, BlobPutResult,
     BodyDiscoverParams, BodyDiscoverResult, BodyHeartbeatParams, BodyHeartbeatResult, BodyId,
-    BodyShutdownParams, BodyShutdownResult, BodyStatus, CapabilityId, HAct, MetaValue,
-    OpaquePayload, Percept, PerceptEmitParams, PerceptEmitResult, PlaceId, ProtocolVersion,
-    QuestionAnswerParams, QuestionAnswerResult, Receipt, ReceiptOutcome, StateQueryParams,
-    StateQueryResult, StateQueryStatus, TerminationReason, Time, Waist2Headers,
+    BodyShutdownParams, BodyShutdownResult, BodyStatus, CapabilityId, HAct, HookDecideParams,
+    HookDecideResult, HookDecision, HookEvent, MetaValue, OpaquePayload, Percept,
+    PerceptEmitParams, PerceptEmitResult, PlaceId, ProtocolVersion, QuestionAnswerParams,
+    QuestionAnswerResult, Receipt, ReceiptOutcome, StateQueryParams, StateQueryResult,
+    StateQueryStatus, TerminationReason, Time, Waist2Headers,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 
-const EXPECTED_METHODS: [&str; 12] = [
+const EXPECTED_METHODS: [&str; 13] = [
     "body/discover",
     "body/heartbeat",
     "body/shutdown",
@@ -33,6 +34,7 @@ const EXPECTED_METHODS: [&str; 12] = [
     "state/query",
     "blob/put",
     "blob/get",
+    "hook/decide",
 ];
 
 fn manifest_dir() -> PathBuf {
@@ -133,7 +135,7 @@ fn all_json_schemas_validate_against_draft_2020_12_metaschema() {
 }
 
 #[test]
-fn openrpc_document_contains_all_twelve_methods_and_six_errors() {
+fn openrpc_document_contains_every_method_and_six_errors() {
     let path = manifest_dir()
         .join("openrpc")
         .join("monoharness.body.v1.openrpc.json");
@@ -158,7 +160,7 @@ fn openrpc_document_contains_all_twelve_methods_and_six_errors() {
         .get("methods")
         .and_then(Value::as_array)
         .expect("methods array");
-    assert_eq!(methods.len(), 12);
+    assert_eq!(methods.len(), EXPECTED_METHODS.len());
 
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for m in methods {
@@ -313,8 +315,8 @@ fn assert_validates_against<T: Serialize>(schema_name: &str, value: &T) {
 }
 
 #[test]
-fn all_twelve_method_envelopes_validate_against_their_generated_schemas() {
-    let mut headers = Waist2Headers::new("idem-all-12");
+fn every_method_envelope_validates_against_its_generated_schemas() {
+    let mut headers = Waist2Headers::new("idem-every-method");
     headers
         .meta
         .insert("org.monoharness.test".to_owned(), MetaValue::Bool(true));
@@ -501,6 +503,23 @@ fn all_twelve_method_envelopes_validate_against_their_generated_schemas() {
             blob_ref: "blob://1".to_owned(),
             sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_owned(),
             expires_at_ms: Time::from_millis(60_000),
+        },
+    );
+    assert_validates_against(
+        "HookDecideParams",
+        &HookDecideParams {
+            headers: headers.clone(),
+            event: HookEvent::BeforeAction,
+            capability_id: CapabilityId::new("chat.speak"),
+            action_id: ActionId::new("act-1"),
+            payload: OpaquePayload::from_bytes(b"{}".as_slice()),
+        },
+    );
+    assert_validates_against(
+        "HookDecideResult",
+        &HookDecideResult {
+            decision: HookDecision::Deny,
+            reason: Some("outside working hours".to_owned()),
         },
     );
     assert_validates_against(

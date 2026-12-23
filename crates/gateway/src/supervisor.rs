@@ -425,8 +425,10 @@ impl PluginSupervisor {
                 bad.insert(plugin.id.clone());
                 continue;
             }
-            if let Some(c) = plugin_contributes_for_config(&plugin)
+            // A plugin that guards actions starts at once, whatever wakes it otherwise.
+            if let Ok(Some(c)) = plugin_contributes_for_config(&plugin)
                 && !c.matches_activation("on_startup")
+                && c.events.hooks.is_empty()
             {
                 continue;
             }
@@ -483,6 +485,7 @@ impl PluginSupervisor {
             let _ = run.stop.send(true);
             let _ = run.join.await;
         }
+        self.inner.router.withdraw_hooks(&self.inner.instance(id));
         // The run loop already reported `stopped`; only a plugin that was never started (or
         // failed and gave up) still needs the state reset. Log the stop once.
         let already_stopped = self
@@ -509,7 +512,7 @@ impl PluginSupervisor {
             .slots
             .get(id)
             .map(|s| s.config.clone());
-        match cfg.and_then(|c| plugin_contributes_for_config(&c)) {
+        match cfg.and_then(|c| plugin_contributes_for_config(&c).ok().flatten()) {
             Some(c) => c.matches_activation(event),
             None => true,
         }
@@ -526,7 +529,7 @@ impl PluginSupervisor {
                 if !slot.config.enabled {
                     return None;
                 }
-                let c = plugin_contributes_for_config(&slot.config)?;
+                let c = plugin_contributes_for_config(&slot.config).ok().flatten()?;
                 c.events
                     .observe
                     .iter()
@@ -622,6 +625,10 @@ impl PluginSupervisor {
 }
 
 impl SupInner {
+    fn instance(&self, id: &str) -> crate::waist2::hooks::PluginInstance {
+        (id.to_owned(), self.soul_id.clone())
+    }
+
     fn set_state(
         &self,
         id: &str,
@@ -732,6 +739,19 @@ async fn supervise(
     };
     let mut failures: VecDeque<u64> = VecDeque::new();
 
+    let contributes = match plugin_contributes_for_config(&config) {
+        Ok(contributes) => contributes.unwrap_or_default(),
+        Err(err) => {
+            let reason = format!("plugin manifest refused: {err}");
+            inner.set_state(&id, PluginState::Failed, Some(reason), None, None, None);
+            signal_first(&mut first, FirstOutcome::Failed);
+            return;
+        }
+    };
+    inner
+        .router
+        .declare_hooks(inner.instance(&id), contributes.events.hooks.clone());
+
     loop {
         // Readiness gate: an adapter that cannot work yet (not paired, secret missing) is not
         // spawned. It waits in `needs_setup` and starts by itself once the check passes.
@@ -793,7 +813,7 @@ async fn supervise(
             None => None,
         };
 
-        match run_once(&inner, &config, &mut stop, &mut first).await {
+        match run_once(&inner, &config, &contributes, &mut stop, &mut first).await {
             Attempt::Stopped => {
                 inner.set_state(&id, PluginState::Stopped, None, None, None, None);
                 signal_first(&mut first, FirstOutcome::Failed);
@@ -965,6 +985,7 @@ fn create_dir_all_blocking(path: &std::path::Path) {
 async fn run_once(
     inner: &Arc<SupInner>,
     config: &PluginConfig,
+    contributes: &crate::plugins::PluginContributes,
     stop: &mut watch::Receiver<bool>,
     first: &mut Option<oneshot::Sender<FirstOutcome>>,
 ) -> Attempt {
@@ -1071,6 +1092,9 @@ async fn run_once(
         },
     };
 
+    inner
+        .router
+        .plugin_connected(&inner.instance(id), &body_id, &contributes.capabilities);
     inner.set_state(
         id,
         PluginState::Running,
@@ -1186,49 +1210,18 @@ async fn graceful_stop(
 }
 
 /// Loads `[contributes]` from a plugin's binary directory when present on disk.
-#[must_use]
+///
+/// # Errors
+/// Says what is wrong with the manifest when it does not parse.
 pub fn plugin_contributes_for_config(
     config: &PluginConfig,
-) -> Option<crate::plugins::PluginContributes> {
+) -> Result<Option<crate::plugins::PluginContributes>, String> {
     if let BodyTransportConfig::Stdio { command, .. } = &config.transport
         && let Some(dir) = std::path::Path::new(command).parent()
-        && let Some(c) = crate::plugins::load_plugin_contributes(dir)
+        && let Some(c) = crate::plugins::load_plugin_contributes(dir)?
     {
-        return Some(c);
+        return Ok(Some(c));
     }
     let dir = crate::marketplace::plugin_install_root().join(&config.id);
-    if let Some(c) = crate::plugins::load_plugin_contributes(&dir) {
-        return Some(c);
-    }
-    None
-}
-
-/// Applies a plugin hook decision strictly as a narrowing filter over Guardrails.
-/// Returns `(effective_allowed, hook_ignored)`. A hook returning `allow` when
-/// Guardrails denied is ignored so plugins can never widen permissions.
-#[must_use]
-pub const fn narrow_hook_decision(
-    guardrail_allowed: bool,
-    hook_allowed: Option<bool>,
-) -> (bool, bool) {
-    match (guardrail_allowed, hook_allowed) {
-        (false, Some(true)) => (false, true),
-        (false, _) => (false, false),
-        (true, Some(false)) => (false, false),
-        (true, _) => (true, false),
-    }
-}
-
-#[cfg(test)]
-mod extension_api_tests {
-    use super::*;
-
-    #[test]
-    fn hook_cannot_widen_guardrail_denial() {
-        assert_eq!(narrow_hook_decision(false, Some(true)), (false, true));
-        assert_eq!(narrow_hook_decision(false, Some(false)), (false, false));
-        assert_eq!(narrow_hook_decision(true, Some(false)), (false, false));
-        assert_eq!(narrow_hook_decision(true, Some(true)), (true, false));
-        assert_eq!(narrow_hook_decision(true, None), (true, false));
-    }
+    crate::plugins::load_plugin_contributes(&dir)
 }

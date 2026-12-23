@@ -1,5 +1,5 @@
 //! Standalone black-box Waist-1 / Waist-2 conformance TCK runner (`monoharness-conformance`).
-//! Runs Body TCK checks (`B-MUST-01..07`, `B-SHOULD-01..03`, `B-MAY-01`) over real NDJSON `stdio`
+//! Runs Body TCK checks (`B-MUST-01..07`, `B-SHOULD-01..03`, `B-MAY-01..02`) over real NDJSON `stdio`
 //! JSON-RPC 2.0 against a spawned child body; writes deterministic `compatibility.json` reports.
 //! May call `core`, `protocol`, `store`. Invariants: black box only, no in-memory shortcuts; no
 //! runtime crate depends on it.
@@ -21,10 +21,10 @@ use monoharness_protocol::{
     ActorId, ApprovalResolveParams, ApprovalResolveResult, Audience, BlobGetParams, BlobGetResult,
     BlobPutParams, BlobPutResult, BodyDiscoverParams, BodyDiscoverResult, BodyHeartbeatParams,
     BodyHeartbeatResult, BodyId, BodyShutdownParams, BodyShutdownResult, BodyStatus,
-    CURRENT_PROTOCOL_VERSION, CapabilityId, HAct, JSONRPC_VERSION, MetaValue, OpaquePayload,
-    PerceptEmitResult, PlaceId, Receipt, ReceiptOutcome, RpcId, StateQueryParams, StateQueryResult,
-    StateQueryStatus, Time, Waist2ErrorCode, Waist2Headers, Waist2Method, Waist2Request,
-    Waist2Response, sort_capabilities,
+    CURRENT_PROTOCOL_VERSION, CapabilityId, HAct, HookDecideResult, HookEvent, JSONRPC_VERSION,
+    MetaValue, OpaquePayload, PerceptEmitResult, PlaceId, Receipt, ReceiptOutcome, RpcId,
+    StateQueryParams, StateQueryResult, StateQueryStatus, Time, Waist2ErrorCode, Waist2Headers,
+    Waist2Method, Waist2Request, Waist2Response, sort_capabilities,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -32,6 +32,8 @@ use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_millis(2_500);
+/// Longest `timeout_ms` a hook may declare.
+const HOOK_TIMEOUT: Duration = Duration::from_millis(5_000);
 const CRASH_RECOVERY_BOUND_MS: u64 = 5_000;
 const METHOD_NOT_FOUND_CODE: i32 = -32601;
 
@@ -570,6 +572,9 @@ pub fn run_body_conformance(
             CheckStatus::Skip,
             "deferred to future milestone: optional extended body hints",
         ));
+
+        // B-MAY-02: a plugin that takes part in decisions answers hook/decide in time.
+        checks.push(run_b_may_02(&mut session, &probe));
     }
 
     session.shutdown_and_wait(discover_opt.map(|d| d.body_id));
@@ -2158,6 +2163,43 @@ fn run_b_should_03(session: &mut ChildRpcSession, probe: &ProbeTarget) -> Confor
         CheckStatus::Pass,
         "missing and empty audiences rejected with -32006 ERR_UNDECLARED_AUDIENCE",
     )
+}
+
+fn run_b_may_02(session: &mut ChildRpcSession, probe: &ProbeTarget) -> ConformanceCheckResult {
+    const ID: &str = "B-MAY-02";
+    const TITLE: &str = "hook/decide answers allow or deny within the longest hook time limit";
+
+    let question = json!({
+        "headers": Waist2Headers::new("tck-b-may-02-hook"),
+        "event": HookEvent::BeforeAction,
+        "capability_id": probe.capability_id,
+        "action_id": "tck-act-hook-01",
+        "payload": b"{}".to_vec()
+    });
+    let answer = session.call_raw_with_timeout::<HookDecideResult>(
+        Waist2Method::HookDecide,
+        question,
+        HOOK_TIMEOUT,
+    );
+    let (status, detail) = match answer {
+        Ok(resp) => match (resp.result, resp.error) {
+            (Some(_), _) => (CheckStatus::Pass, "hook/decide answered".to_owned()),
+            (None, Some(err)) if is_method_not_found(&err) => (
+                CheckStatus::Skip,
+                format!("target does not implement hook/decide: {}", err.message),
+            ),
+            (None, Some(err)) => (
+                CheckStatus::Fail,
+                format!("hook/decide returned code {}: {}", err.code, err.message),
+            ),
+            (None, None) => (
+                CheckStatus::Fail,
+                "hook/decide returned neither a result nor an error".to_owned(),
+            ),
+        },
+        Err(err) => (CheckStatus::Fail, err),
+    };
+    check_result(ID, TITLE, status, detail)
 }
 
 /// Executes the standalone black-box Core TCK (`C-MUST-01..04`, plus `C-SHOULD-01..04`

@@ -326,7 +326,7 @@ impl GatewayOwner {
 
         // Work on a copy of the registry that has the provider, enabled.
         let path = self.registry_path()?;
-        let raw = match std::fs::read_to_string(&path) {
+        let raw = match tokio::fs::read_to_string(&path).await {
             Ok(raw) => raw,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => "schema = 1\n".to_owned(),
             Err(e) => {
@@ -533,7 +533,7 @@ impl GatewayOwner {
         let failed = |e: std::io::Error| AdminError::server(format!("failed to save: {e}"));
         let registry = Registry::parse(&candidate.registry_text)
             .map_err(|e| AdminError::server(e.to_string()))?;
-        let mut lock = match std::fs::read_to_string(lock_path) {
+        let mut lock = match tokio::fs::read_to_string(lock_path).await {
             Ok(text) => RegistryLock::parse(&text)
                 .map_err(|e| AdminError::server(format!("invalid models.lock: {e}")))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => RegistryLock::default(),

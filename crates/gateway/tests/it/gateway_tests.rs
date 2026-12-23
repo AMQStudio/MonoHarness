@@ -230,6 +230,7 @@ pub(crate) fn spawn_ndjson_mock_body(
                                         irreversible: false,
                                         pin_static_core: cid.as_str() == "chat.speak",
                                         gateway_internal: cid.as_str() == "approval.prompt",
+                                        handles_credentials_or_money: cid.as_str() == "wallet.pay",
                                         ..CapabilityFlags::default()
                                     },
                                     typical_latency_ms: 10,
@@ -1979,13 +1980,6 @@ fn end_to_end_approval_resolve_rejects_in_band_and_dispatches_attested_oob_once(
     snap.known_actors.insert(owner.clone());
     snap.known_actors.insert(ActorId::new("soul"));
     snap.active_context_audience = Some(Audience::new([owner.clone(), ActorId::new("soul")]));
-    snap.capability_risk_metadata.insert(
-        CapabilityId::new("wallet.pay"),
-        monoharness_valve::ActionRiskMetadata {
-            is_financial_or_credential: true,
-            ..Default::default()
-        },
-    );
     let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("valve");
     valve.set_approval_attestation_key(mac_key);
 
@@ -2197,13 +2191,6 @@ fn waist2_attested_oob_body_approval_resolve_deny_and_restart_replay() {
     snap.known_actors.insert(owner.clone());
     snap.known_actors.insert(ActorId::new("soul"));
     snap.active_context_audience = Some(Audience::new([owner.clone(), ActorId::new("soul")]));
-    snap.capability_risk_metadata.insert(
-        CapabilityId::new("wallet.pay"),
-        monoharness_valve::ActionRiskMetadata {
-            is_financial_or_credential: true,
-            ..Default::default()
-        },
-    );
     let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("valve");
     valve.set_approval_attestation_key(mac_key);
 

@@ -541,13 +541,8 @@ impl ToolRagIndex {
                         .extend(e.descriptor.places.iter().cloned());
                     existing.descriptor.places.sort();
                     existing.descriptor.places.dedup();
-                    existing.descriptor.flags.communicative |= e.descriptor.flags.communicative;
-                    existing.descriptor.flags.identity_changing |=
-                        e.descriptor.flags.identity_changing;
-                    existing.descriptor.flags.irreversible |= e.descriptor.flags.irreversible;
-                    existing.descriptor.flags.pin_static_core |= e.descriptor.flags.pin_static_core;
-                    existing.descriptor.flags.gateway_internal |=
-                        e.descriptor.flags.gateway_internal;
+                    existing.descriptor.flags =
+                        existing.descriptor.flags.combined_with(e.descriptor.flags);
                     if existing.descriptor.description.trim().is_empty()
                         && !e.descriptor.description.trim().is_empty()
                     {

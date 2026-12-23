@@ -20,8 +20,8 @@ use monoharness_gateway::{
     write_default_config,
 };
 use monoharness_protocol::{
-    ActionId, ActorId, ApprovalResolveParams, Audience, BodyId, OpaquePayload, Percept, PlaceId,
-    ReceiptOutcome, Taint, Time, Waist2Headers,
+    ActionId, ActorId, ApprovalResolveParams, Audience, BodyId, CapabilityKind, OpaquePayload,
+    Percept, PlaceId, ReceiptOutcome, Taint, Time, Waist2Headers,
 };
 use monoharness_reason::{
     MessagePart, ModelCallFailure, ModelCallSuccess, ModelProvider, ModelRequest, ProviderSecrets,
@@ -2826,4 +2826,23 @@ async fn builtin_bodies_without_registry() {
     );
 
     h.shutdown().await;
+}
+
+/// Guardrails treat a capability without a kind as changing state, so built-ins must say it.
+#[test]
+fn every_built_in_capability_declares_its_kind() {
+    for capability in monoharness_gateway::concierge_capabilities() {
+        let flags = capability.flags;
+        assert!(flags.kind.is_some(), "{}", capability.id);
+        assert_eq!(
+            flags.identity_changing,
+            flags.kind != Some(CapabilityKind::Read),
+            "{}: only reading leaves the configuration alone",
+            capability.id
+        );
+    }
+    for id in ["working_memory.update", "receipt.read"] {
+        let flags = monoharness_core::core_tool_flags(id).expect("known core tool");
+        assert!(flags.kind.is_some(), "{id}");
+    }
 }

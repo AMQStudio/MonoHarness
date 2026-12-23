@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use monoharness_gateway::{AttachmentStore, GatewayOwner};
 use monoharness_protocol::{
     ActionExecuteParams, ActionExecuteResult, ActionId, BodyDiscoverResult, BodyId,
-    CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags, CapabilityId,
+    CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilityKind,
     CapabilitySchemaHash, ModalitySlot, PlaceId, Receipt, ReceiptOutcome, StateQueryParams,
     StateQueryResult, StateQueryStatus, TerminationReason,
 };
@@ -60,6 +60,7 @@ fn speak_descriptor() -> CapabilityDescriptor {
             irreversible: false,
             pin_static_core: true,
             gateway_internal: false,
+            kind: Some(CapabilityKind::Write),
             ..CapabilityFlags::default()
         },
         typical_latency_ms: 10,
@@ -85,6 +86,7 @@ fn send_media_descriptor() -> CapabilityDescriptor {
             irreversible: false,
             pin_static_core: true,
             gateway_internal: false,
+            kind: Some(CapabilityKind::Write),
             ..CapabilityFlags::default()
         },
         typical_latency_ms: 50,

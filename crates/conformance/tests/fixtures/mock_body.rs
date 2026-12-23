@@ -37,6 +37,7 @@ enum FixtureMode {
     BadDeliveryDelay,
     AcceptUndeclaredAudience,
     DiscoverOnly,
+    BadHookAnswer,
 }
 
 impl FixtureMode {
@@ -54,6 +55,7 @@ impl FixtureMode {
             "bad_delivery_delay" => Ok(Self::BadDeliveryDelay),
             "accept_undeclared_audience" => Ok(Self::AcceptUndeclaredAudience),
             "discover_only" => Ok(Self::DiscoverOnly),
+            "bad_hook_answer" => Ok(Self::BadHookAnswer),
             other => Err(format!("unknown fixture mode '{other}'")),
         }
     }
@@ -370,6 +372,14 @@ impl MockBodyServer {
                     serde_json::to_value(res)
                         .map_err(|e| Waist2Error::invalid_receipt_transition(e.to_string()))
                 })
+            }
+            Waist2Method::HookDecide => {
+                let decision = if self.mode == FixtureMode::BadHookAnswer {
+                    "maybe"
+                } else {
+                    "allow"
+                };
+                Ok(json!({ "decision": decision }))
             }
             Waist2Method::BlobGet => {
                 let params: BlobGetParams = match parse_params(&req.params) {

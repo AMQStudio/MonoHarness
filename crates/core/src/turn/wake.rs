@@ -257,6 +257,7 @@ pub(super) fn flush_deferred_dependents<S: Store>(
                 Some(def.expectation_id),
                 &def.act_embeddings,
                 &def.expected_reply_embeddings,
+                &thought,
                 now,
                 doors,
             )?;
@@ -309,6 +310,8 @@ fn handle_due_expectations<S: Store>(
                     if let Some(mut retry_act) = exp.retry_action.clone() {
                         retry_act.action_id = core.state().next_action_id();
                         retry_act.timestamp_ms = now;
+                        // The retried message keeps the audience of the thought that promised it.
+                        let promised_in = core.store().get(exp.target_event_id)?;
                         let mut dispatched = dispatch_action_and_open_predictions(
                             core,
                             tick_rec,
@@ -318,6 +321,7 @@ fn handle_due_expectations<S: Store>(
                             Some(exp.expectation_id),
                             &[],
                             &[],
+                            promised_in.as_ref().unwrap_or(tick_rec),
                             now,
                             doors,
                         )?;
