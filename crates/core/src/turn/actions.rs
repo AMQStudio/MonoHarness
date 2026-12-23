@@ -50,13 +50,20 @@ pub(super) fn handle_model_result_input<S: Store>(
         Some(cause) => super::logical::for_event(core, cause)?,
         None => None,
     };
-    let before = match &logical_turn {
+    let mut before = match &logical_turn {
         Some(turn) => turn.read(core)?,
         None => super::logical::Progress::default(),
     };
+    // A thought that was under way when the task was asked to report still acts.
+    before.report_now = before.report_now.filter(|asked| *asked < request_id);
     if before.terminal {
         return Ok(Vec::new());
     }
+    let acts = if before.task_tools.is_some() {
+        super::workers::acts_of_task(acts, before.report_now.is_some())
+    } else {
+        acts
+    };
     // What a proactive turn is about, or the message that is being answered.
     let subject_id = match &logical_turn {
         Some(turn) if causing.as_ref().is_some_and(super::logical::is_start) => turn.root.id,
@@ -992,6 +999,13 @@ pub(super) fn handle_model_result_input<S: Store>(
                         &snap.wake_place,
                     );
                 }
+                let is_task_capability = super::workers::is_task_capability(capability_id.as_str());
+                if is_task_capability {
+                    places = vec![wake_snapshot.as_ref().map_or_else(
+                        || stored_thought.place.clone(),
+                        |snap| snap.wake_place.clone(),
+                    )];
+                }
                 people.retain(|person| !places.iter().any(|pl| pl.as_str() == person.as_str()));
                 let action_id = core.state().next_action_id();
                 let mut act_taint = stored_thought.taint;
@@ -1034,9 +1048,11 @@ pub(super) fn handle_model_result_input<S: Store>(
                 }
 
                 // Guard 2: Unknown / non-disclosed capability (7.5)
-                if capability_id.as_str() != "working_memory.update"
-                    && !is_core_run_read(capability_id.as_str())
-                    && !core.state().capability_descriptors.is_empty()
+                let allowed = super::workers::allows(&before, capability_id.as_str());
+                if !allowed
+                    || (capability_id.as_str() != "working_memory.update"
+                        && !is_core_run_read(capability_id.as_str())
+                        && !core.state().capability_descriptors.is_empty())
                 {
                     let disclosed = wake_snapshot.as_ref().map_or_else(
                         || {
@@ -1046,7 +1062,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                         },
                         |snap| snap.disclosed_capabilities.contains(&capability_id),
                     );
-                    if !disclosed {
+                    if !allowed || !disclosed {
                         record_act_refused(
                             core,
                             &stored_thought,
@@ -1168,6 +1184,7 @@ pub(super) fn handle_model_result_input<S: Store>(
                 // Guard 5: `[0, 20]` confidence + `1-5` motivation bars & `P_rc` report control (7.4)
                 if capability_id.as_str() != "working_memory.update"
                     && !is_core_run_read(capability_id.as_str())
+                    && !is_task_capability
                 {
                     let (think_val, think_cost, think_dom) = match &last_think_stakes {
                         Some((v, c, d)) => (*v, *c, d.clone()),

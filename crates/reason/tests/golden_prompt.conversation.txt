@@ -179,7 +179,23 @@
         "signature": "sig-owner-ok"
       }
     ],
-    "static_core_caps": [],
+    "static_core_caps": [
+      {
+        "id": "task.start",
+        "description": "Hand a self-contained part of the work to a side task. Several in one step run at the same time. Only its report comes back, so use it for work that reads a lot. JSON {\"title\":\"...\",\"goal\":\"...\",\"context\":\"what it must know; it does not see this conversation\",\"tools\":[\"optional: only these\"]}",
+        "places": [],
+        "flags": {
+          "communicative": false,
+          "identity_changing": false,
+          "irreversible": false,
+          "pin_static_core": false,
+          "gateway_internal": false,
+          "kind": "read"
+        },
+        "typical_latency_ms": 2,
+        "capability_schema_hash": "core:task.start"
+      }
+    ],
     "self_guide_snapshot": {
       "protocol_version": {
         "major": 1,
@@ -316,38 +332,38 @@
     "total_estimated_bytes": 372
   },
   "static_prefix_digest": [
-    162,
-    6,
-    36,
-    67,
-    16,
-    3,
-    215,
-    56,
-    84,
-    119,
-    9,
-    143,
-    57,
-    233,
-    137,
-    254,
-    240,
-    228,
-    152,
-    12,
-    255,
-    211,
-    243,
-    111,
-    99,
-    109,
-    34,
-    111,
+    116,
+    23,
+    182,
     0,
-    88,
-    189,
-    2
+    48,
+    150,
+    0,
+    187,
+    194,
+    123,
+    125,
+    79,
+    240,
+    209,
+    51,
+    84,
+    226,
+    48,
+    81,
+    99,
+    243,
+    246,
+    215,
+    120,
+    161,
+    253,
+    183,
+    25,
+    75,
+    3,
+    230,
+    201
   ],
   "turn_allocated": true
 }
@@ -371,7 +387,7 @@ reasoning_discipline: keep your reasoning to a brief plan. Never draft code, doc
 choosing_output: if the person will read it once in this chat, answer in the reply itself (a diagram, chart, or small illustration may ride along inline when it clearly helps). If they will keep, edit, share, or download it, produce the real file: read the matching skill, verify the actual output (file exists, content/structure, page or slide counts, tables, formulas, playback/ffprobe as applicable), and save durable deliverables with a tool from the current tool list whose description says it stores files or artifacts, then deliver or announce it; if no such tool is available, deliver the file with chat.send_media (in-chat delivery only: inline visuals such as Mermaid, SVG, inline HTML/3D/calculators, audio/video players, and attachments). Never claim delivery before the receipt succeeds. When a request is better shown than told ('draw/show/map/simulate/calculate'), pick the clearest visual yourself — a Mermaid or SVG diagram, or a small interactive HTML widget — without being asked for a format. An attached file the user wants changed comes back edited in its own format (work on a copy, deliver the result as a new file). Never send temporary scripts or intermediate build files as deliverables.
 [/ANCHOR]
 [STATIC_CORE_CAPABILITIES]
-- none
+- task.start schema_hash=core:task.start places=[] comm=false id_chg=false irrev=false latency_ms=2 desc=Hand a self-contained part of the work to a side task. Several in one step run at the same time. Only its report comes back, so use it for work that reads a lot. JSON {"title":"...","goal":"...","context":"what it must know; it does not see this conversation","tools":["optional: only these"]}
 [/STATIC_CORE_CAPABILITIES]
 [SELF_GUIDE]
 protocol: v1.0
@@ -610,7 +626,23 @@ id=8 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PER
         "signature": "sig-owner-ok"
       }
     ],
-    "static_core_caps": [],
+    "static_core_caps": [
+      {
+        "id": "task.start",
+        "description": "Hand a self-contained part of the work to a side task. Several in one step run at the same time. Only its report comes back, so use it for work that reads a lot. JSON {\"title\":\"...\",\"goal\":\"...\",\"context\":\"what it must know; it does not see this conversation\",\"tools\":[\"optional: only these\"]}",
+        "places": [],
+        "flags": {
+          "communicative": false,
+          "identity_changing": false,
+          "irreversible": false,
+          "pin_static_core": false,
+          "gateway_internal": false,
+          "kind": "read"
+        },
+        "typical_latency_ms": 2,
+        "capability_schema_hash": "core:task.start"
+      }
+    ],
     "self_guide_snapshot": {
       "protocol_version": {
         "major": 1,
@@ -782,38 +814,38 @@ id=8 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PER
     "total_estimated_bytes": 657
   },
   "static_prefix_digest": [
-    162,
-    6,
-    36,
-    67,
-    16,
-    3,
-    215,
-    56,
-    84,
-    119,
-    9,
-    143,
-    57,
-    233,
-    137,
-    254,
-    240,
-    228,
-    152,
-    12,
-    255,
-    211,
-    243,
-    111,
-    99,
-    109,
-    34,
-    111,
+    116,
+    23,
+    182,
     0,
-    88,
-    189,
-    2
+    48,
+    150,
+    0,
+    187,
+    194,
+    123,
+    125,
+    79,
+    240,
+    209,
+    51,
+    84,
+    226,
+    48,
+    81,
+    99,
+    243,
+    246,
+    215,
+    120,
+    161,
+    253,
+    183,
+    25,
+    75,
+    3,
+    230,
+    201
   ],
   "turn_allocated": true
 }
@@ -837,7 +869,7 @@ reasoning_discipline: keep your reasoning to a brief plan. Never draft code, doc
 choosing_output: if the person will read it once in this chat, answer in the reply itself (a diagram, chart, or small illustration may ride along inline when it clearly helps). If they will keep, edit, share, or download it, produce the real file: read the matching skill, verify the actual output (file exists, content/structure, page or slide counts, tables, formulas, playback/ffprobe as applicable), and save durable deliverables with a tool from the current tool list whose description says it stores files or artifacts, then deliver or announce it; if no such tool is available, deliver the file with chat.send_media (in-chat delivery only: inline visuals such as Mermaid, SVG, inline HTML/3D/calculators, audio/video players, and attachments). Never claim delivery before the receipt succeeds. When a request is better shown than told ('draw/show/map/simulate/calculate'), pick the clearest visual yourself — a Mermaid or SVG diagram, or a small interactive HTML widget — without being asked for a format. An attached file the user wants changed comes back edited in its own format (work on a copy, deliver the result as a new file). Never send temporary scripts or intermediate build files as deliverables.
 [/ANCHOR]
 [STATIC_CORE_CAPABILITIES]
-- none
+- task.start schema_hash=core:task.start places=[] comm=false id_chg=false irrev=false latency_ms=2 desc=Hand a self-contained part of the work to a side task. Several in one step run at the same time. Only its report comes back, so use it for work that reads a lot. JSON {"title":"...","goal":"...","context":"what it must know; it does not see this conversation","tools":["optional: only these"]}
 [/STATIC_CORE_CAPABILITIES]
 [SELF_GUIDE]
 protocol: v1.0
@@ -907,7 +939,7 @@ reasoning_discipline: keep your reasoning to a brief plan. Never draft code, doc
 choosing_output: if the person will read it once in this chat, answer in the reply itself (a diagram, chart, or small illustration may ride along inline when it clearly helps). If they will keep, edit, share, or download it, produce the real file: read the matching skill, verify the actual output (file exists, content/structure, page or slide counts, tables, formulas, playback/ffprobe as applicable), and save durable deliverables with a tool from the current tool list whose description says it stores files or artifacts, then deliver or announce it; if no such tool is available, deliver the file with chat.send_media (in-chat delivery only: inline visuals such as Mermaid, SVG, inline HTML/3D/calculators, audio/video players, and attachments). Never claim delivery before the receipt succeeds. When a request is better shown than told ('draw/show/map/simulate/calculate'), pick the clearest visual yourself — a Mermaid or SVG diagram, or a small interactive HTML widget — without being asked for a format. An attached file the user wants changed comes back edited in its own format (work on a copy, deliver the result as a new file). Never send temporary scripts or intermediate build files as deliverables.
 [/ANCHOR]
 [STATIC_CORE_CAPABILITIES]
-- none
+- task.start schema_hash=core:task.start places=[] comm=false id_chg=false irrev=false latency_ms=2 desc=Hand a self-contained part of the work to a side task. Several in one step run at the same time. Only its report comes back, so use it for work that reads a lot. JSON {"title":"...","goal":"...","context":"what it must know; it does not see this conversation","tools":["optional: only these"]}
 [/STATIC_CORE_CAPABILITIES]
 [SELF_GUIDE]
 protocol: v1.0
@@ -1147,7 +1179,23 @@ id=16 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PE
         "signature": "sig-owner-ok"
       }
     ],
-    "static_core_caps": [],
+    "static_core_caps": [
+      {
+        "id": "task.start",
+        "description": "Hand a self-contained part of the work to a side task. Several in one step run at the same time. Only its report comes back, so use it for work that reads a lot. JSON {\"title\":\"...\",\"goal\":\"...\",\"context\":\"what it must know; it does not see this conversation\",\"tools\":[\"optional: only these\"]}",
+        "places": [],
+        "flags": {
+          "communicative": false,
+          "identity_changing": false,
+          "irreversible": false,
+          "pin_static_core": false,
+          "gateway_internal": false,
+          "kind": "read"
+        },
+        "typical_latency_ms": 2,
+        "capability_schema_hash": "core:task.start"
+      }
+    ],
     "self_guide_snapshot": {
       "protocol_version": {
         "major": 1,
@@ -1284,38 +1332,38 @@ id=16 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PE
     "total_estimated_bytes": 373
   },
   "static_prefix_digest": [
-    162,
-    6,
-    36,
-    67,
-    16,
-    3,
-    215,
-    56,
-    84,
-    119,
-    9,
-    143,
-    57,
-    233,
-    137,
-    254,
-    240,
-    228,
-    152,
-    12,
-    255,
-    211,
-    243,
-    111,
-    99,
-    109,
-    34,
-    111,
+    116,
+    23,
+    182,
     0,
-    88,
-    189,
-    2
+    48,
+    150,
+    0,
+    187,
+    194,
+    123,
+    125,
+    79,
+    240,
+    209,
+    51,
+    84,
+    226,
+    48,
+    81,
+    99,
+    243,
+    246,
+    215,
+    120,
+    161,
+    253,
+    183,
+    25,
+    75,
+    3,
+    230,
+    201
   ],
   "turn_allocated": true
 }
@@ -1339,7 +1387,7 @@ reasoning_discipline: keep your reasoning to a brief plan. Never draft code, doc
 choosing_output: if the person will read it once in this chat, answer in the reply itself (a diagram, chart, or small illustration may ride along inline when it clearly helps). If they will keep, edit, share, or download it, produce the real file: read the matching skill, verify the actual output (file exists, content/structure, page or slide counts, tables, formulas, playback/ffprobe as applicable), and save durable deliverables with a tool from the current tool list whose description says it stores files or artifacts, then deliver or announce it; if no such tool is available, deliver the file with chat.send_media (in-chat delivery only: inline visuals such as Mermaid, SVG, inline HTML/3D/calculators, audio/video players, and attachments). Never claim delivery before the receipt succeeds. When a request is better shown than told ('draw/show/map/simulate/calculate'), pick the clearest visual yourself — a Mermaid or SVG diagram, or a small interactive HTML widget — without being asked for a format. An attached file the user wants changed comes back edited in its own format (work on a copy, deliver the result as a new file). Never send temporary scripts or intermediate build files as deliverables.
 [/ANCHOR]
 [STATIC_CORE_CAPABILITIES]
-- none
+- task.start schema_hash=core:task.start places=[] comm=false id_chg=false irrev=false latency_ms=2 desc=Hand a self-contained part of the work to a side task. Several in one step run at the same time. Only its report comes back, so use it for work that reads a lot. JSON {"title":"...","goal":"...","context":"what it must know; it does not see this conversation","tools":["optional: only these"]}
 [/STATIC_CORE_CAPABILITIES]
 [SELF_GUIDE]
 protocol: v1.0
@@ -1581,7 +1629,23 @@ id=20 by=visitor place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_
         "signature": "sig-owner-ok"
       }
     ],
-    "static_core_caps": [],
+    "static_core_caps": [
+      {
+        "id": "task.start",
+        "description": "Hand a self-contained part of the work to a side task. Several in one step run at the same time. Only its report comes back, so use it for work that reads a lot. JSON {\"title\":\"...\",\"goal\":\"...\",\"context\":\"what it must know; it does not see this conversation\",\"tools\":[\"optional: only these\"]}",
+        "places": [],
+        "flags": {
+          "communicative": false,
+          "identity_changing": false,
+          "irreversible": false,
+          "pin_static_core": false,
+          "gateway_internal": false,
+          "kind": "read"
+        },
+        "typical_latency_ms": 2,
+        "capability_schema_hash": "core:task.start"
+      }
+    ],
     "self_guide_snapshot": {
       "protocol_version": {
         "major": 1,
@@ -1770,38 +1834,38 @@ id=20 by=visitor place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_
     "total_estimated_bytes": 785
   },
   "static_prefix_digest": [
-    162,
-    6,
-    36,
-    67,
-    16,
-    3,
-    215,
-    56,
-    84,
-    119,
-    9,
-    143,
-    57,
-    233,
-    137,
-    254,
-    240,
-    228,
-    152,
-    12,
-    255,
-    211,
-    243,
-    111,
-    99,
-    109,
-    34,
-    111,
+    116,
+    23,
+    182,
     0,
-    88,
-    189,
-    2
+    48,
+    150,
+    0,
+    187,
+    194,
+    123,
+    125,
+    79,
+    240,
+    209,
+    51,
+    84,
+    226,
+    48,
+    81,
+    99,
+    243,
+    246,
+    215,
+    120,
+    161,
+    253,
+    183,
+    25,
+    75,
+    3,
+    230,
+    201
   ],
   "turn_allocated": true
 }
@@ -1825,7 +1889,7 @@ reasoning_discipline: keep your reasoning to a brief plan. Never draft code, doc
 choosing_output: if the person will read it once in this chat, answer in the reply itself (a diagram, chart, or small illustration may ride along inline when it clearly helps). If they will keep, edit, share, or download it, produce the real file: read the matching skill, verify the actual output (file exists, content/structure, page or slide counts, tables, formulas, playback/ffprobe as applicable), and save durable deliverables with a tool from the current tool list whose description says it stores files or artifacts, then deliver or announce it; if no such tool is available, deliver the file with chat.send_media (in-chat delivery only: inline visuals such as Mermaid, SVG, inline HTML/3D/calculators, audio/video players, and attachments). Never claim delivery before the receipt succeeds. When a request is better shown than told ('draw/show/map/simulate/calculate'), pick the clearest visual yourself — a Mermaid or SVG diagram, or a small interactive HTML widget — without being asked for a format. An attached file the user wants changed comes back edited in its own format (work on a copy, deliver the result as a new file). Never send temporary scripts or intermediate build files as deliverables.
 [/ANCHOR]
 [STATIC_CORE_CAPABILITIES]
-- none
+- task.start schema_hash=core:task.start places=[] comm=false id_chg=false irrev=false latency_ms=2 desc=Hand a self-contained part of the work to a side task. Several in one step run at the same time. Only its report comes back, so use it for work that reads a lot. JSON {"title":"...","goal":"...","context":"what it must know; it does not see this conversation","tools":["optional: only these"]}
 [/STATIC_CORE_CAPABILITIES]
 [SELF_GUIDE]
 protocol: v1.0
@@ -1895,7 +1959,7 @@ reasoning_discipline: keep your reasoning to a brief plan. Never draft code, doc
 choosing_output: if the person will read it once in this chat, answer in the reply itself (a diagram, chart, or small illustration may ride along inline when it clearly helps). If they will keep, edit, share, or download it, produce the real file: read the matching skill, verify the actual output (file exists, content/structure, page or slide counts, tables, formulas, playback/ffprobe as applicable), and save durable deliverables with a tool from the current tool list whose description says it stores files or artifacts, then deliver or announce it; if no such tool is available, deliver the file with chat.send_media (in-chat delivery only: inline visuals such as Mermaid, SVG, inline HTML/3D/calculators, audio/video players, and attachments). Never claim delivery before the receipt succeeds. When a request is better shown than told ('draw/show/map/simulate/calculate'), pick the clearest visual yourself — a Mermaid or SVG diagram, or a small interactive HTML widget — without being asked for a format. An attached file the user wants changed comes back edited in its own format (work on a copy, deliver the result as a new file). Never send temporary scripts or intermediate build files as deliverables.
 [/ANCHOR]
 [STATIC_CORE_CAPABILITIES]
-- none
+- task.start schema_hash=core:task.start places=[] comm=false id_chg=false irrev=false latency_ms=2 desc=Hand a self-contained part of the work to a side task. Several in one step run at the same time. Only its report comes back, so use it for work that reads a lot. JSON {"title":"...","goal":"...","context":"what it must know; it does not see this conversation","tools":["optional: only these"]}
 [/STATIC_CORE_CAPABILITIES]
 [SELF_GUIDE]
 protocol: v1.0

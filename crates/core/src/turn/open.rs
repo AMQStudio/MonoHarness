@@ -166,7 +166,9 @@ impl Input {
     #[must_use]
     pub fn queue_class(&self) -> QueueClass {
         match self {
-            Self::CancelAction { .. } | Self::CancelTurn { .. } => QueueClass::A,
+            Self::CancelAction { .. } | Self::CancelTurn { .. } | Self::AskForReport { .. } => {
+                QueueClass::A
+            }
             Self::Receipt(r)
                 if matches!(
                     r.termination_reason,

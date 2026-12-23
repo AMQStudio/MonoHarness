@@ -49,6 +49,17 @@ pub(crate) fn execute_turn<S: Store>(
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
+    let mut effects = handle_input(core, input, now, doors)?;
+    effects.extend(super::workers::advance(core, now, doors)?);
+    Ok(effects)
+}
+
+fn handle_input<S: Store>(
+    core: &mut Core<S>,
+    input: Input,
+    now: Time,
+    doors: &mut dyn Doors,
+) -> Result<Vec<Effect>, CoreError> {
     match input {
         Input::Percept(percept) => super::inbound::handle_percept_input(core, percept, now, doors),
         Input::Receipt(receipt) => super::receipts::handle_receipt_input(core, receipt, now, doors),
@@ -69,6 +80,7 @@ pub(crate) fn execute_turn<S: Store>(
         Input::CancelTurn { correlation_id } => {
             super::logical::cancel_turn(core, &correlation_id, now, doors)
         }
+        Input::AskForReport { task } => super::workers::ask_for_report(core, &task, now),
         Input::RecordTurnView {
             correlation_id,
             view,

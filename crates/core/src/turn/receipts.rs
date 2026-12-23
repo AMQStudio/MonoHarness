@@ -155,6 +155,7 @@ pub(super) fn handle_receipt_input<S: Store>(
     // plan, status), so their receipts are not outside content and do not taint.
     let carries_tool_output = receipt.detail.as_deref().is_some_and(|d| !d.is_empty())
         && !is_gateway_state_capability(receipt.capability_id.as_str())
+        && receipt.capability_id.as_str() != super::workers::TASK_START
         && !core
             .state()
             .capability_descriptors
@@ -162,6 +163,8 @@ pub(super) fn handle_receipt_input<S: Store>(
             .is_some_and(|d| d.flags.communicative);
     let taint = if carries_tool_output {
         join_min_taint(taint, Taint::Untrusted)
+    } else if receipt.capability_id.as_str() == super::workers::TASK_START {
+        super::workers::taint_of_report(core, taint, &receipt.action_id)
     } else {
         taint
     };
@@ -462,9 +465,13 @@ pub(super) fn handle_cancel_action_input<S: Store>(
         timestamp_ms: now,
     };
     let logical_turn = super::logical::for_event(core, &stored)?;
-    let mut effects = vec![Effect::Cancel {
-        action_id: synth_receipt.action_id.clone(),
-    }];
+    let mut effects = Vec::new();
+    // No plugin runs a task; its own turn is stopped at the end of this step.
+    if synth_receipt.capability_id.as_str() != super::workers::TASK_START {
+        effects.push(Effect::Cancel {
+            action_id: synth_receipt.action_id.clone(),
+        });
+    }
     effects.extend(handle_receipt_expectations(
         core,
         &stored,

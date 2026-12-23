@@ -58,6 +58,38 @@ pub(super) fn native_tool_parameters_for(capability_id: &str) -> serde_json::Val
             },
             "required": ["hash"]
         }),
+        "task.start" => serde_json::json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "description": "A few words for the user, in their language." },
+                "goal": { "type": "string" },
+                "context": { "type": "string", "description": "What the task must know. It does not see this conversation." },
+                "tools": { "type": "array", "items": { "type": "string" }, "description": "Only these tools; all of yours when left out." }
+            },
+            "required": ["title", "goal"]
+        }),
+        "task.report" => serde_json::json!({
+            "type": "object",
+            "properties": {
+                "status": { "type": "string", "enum": ["completed", "incomplete", "failed"] },
+                "result": { "type": "string" },
+                "artifacts": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string" },
+                            "kind": { "type": "string" },
+                            "path": { "type": "string" }
+                        },
+                        "required": ["id"]
+                    }
+                },
+                "decisions": { "type": "array", "items": { "type": "string" } },
+                "remaining_work_or_risks": { "type": "array", "items": { "type": "string" } }
+            },
+            "required": ["status", "result"]
+        }),
         "chat.speak" => serde_json::json!({
             "type": "object",
             "properties": {

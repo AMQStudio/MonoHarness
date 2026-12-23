@@ -11,6 +11,7 @@ pub(crate) mod restart;
 pub(crate) mod sleep_and_beliefs;
 pub(crate) mod step;
 pub(crate) mod wake;
+mod workers;
 
 pub(crate) use context_emit::is_core_run_read;
 pub(crate) use context_emit::refresh_waiting_plan;

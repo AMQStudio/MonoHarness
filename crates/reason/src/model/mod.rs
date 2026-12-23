@@ -1112,11 +1112,17 @@ pub(crate) fn synthesize_acts_from_native_tool_calls(
 }
 
 pub(crate) fn synthesize_single_speak_acts(content: &str, defs: &[NativeToolDef]) -> String {
-    let Some(speak_def) = defs.iter().find(|d| d.capability_id == "chat.speak") else {
+    let offered = |id: &str| defs.iter().find(|d| d.capability_id == id);
+    let act = if let Some(speak) = offered("chat.speak") {
+        let args = json!({ "payload": content });
+        native_act_json("chat.speak", &args, Some(speak), true)
+    } else if let Some(report) = offered("task.report") {
+        // A side task speaks to nobody: its final words are its report.
+        let args = json!({ "status": "completed", "result": content });
+        native_act_json("task.report", &args, Some(report), false)
+    } else {
         return content.to_owned();
     };
-    let args = json!({ "payload": content });
-    let act = native_act_json("chat.speak", &args, Some(speak_def), true);
     json!({ "acts": [act] }).to_string()
 }
 

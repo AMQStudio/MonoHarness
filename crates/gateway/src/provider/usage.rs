@@ -140,12 +140,17 @@ pub struct DailyBudgetTracker {
     state: Arc<Mutex<DailyBudgetState>>,
 }
 
+/// A task may use one part in this many of what is left of the day.
+const TASK_SHARE: u64 = 4;
+
 #[derive(Debug, Clone)]
 struct DailyBudgetState {
     utc_day: u64,
     used_tokens: u64,
     daily_limit: u64,
     usage: BTreeMap<(&'static str, UsedRoute), UsageCounts>,
+    /// Tokens that each task of today has left.
+    tasks: BTreeMap<ActionId, u64>,
 }
 
 impl DailyBudgetState {
@@ -156,6 +161,7 @@ impl DailyBudgetState {
             self.utc_day = day;
             self.used_tokens = 0;
             self.usage.clear();
+            self.tasks.clear();
         }
     }
 }
@@ -210,6 +216,7 @@ impl DailyBudgetTracker {
                 used_tokens: 0,
                 daily_limit: daily_limit.max(1),
                 usage: BTreeMap::new(),
+                tasks: BTreeMap::new(),
             })),
         }
     }
@@ -243,6 +250,18 @@ impl DailyBudgetTracker {
             c.output_tokens = c.output_tokens.saturating_add(u.output_tokens);
         }
         out
+    }
+
+    /// Counts `tokens`, already part of today's use, against the share of `task`: a quarter of
+    /// what was left of the day when the task made its first call. Returns whether it is used up.
+    pub fn charge_task(&self, now: Time, task: &ActionId, tokens: u64) -> bool {
+        let mut st = self.state.lock_unpoisoned("daily budget lock");
+        st.roll_over(now);
+        let before = st.used_tokens.saturating_sub(tokens);
+        let share = st.daily_limit.saturating_sub(before) / TASK_SHARE;
+        let left = st.tasks.entry(task.clone()).or_insert(share);
+        *left = left.saturating_sub(tokens);
+        *left == 0
     }
 
     /// Updates the UTC daily token limit without discarding today's recorded usage.

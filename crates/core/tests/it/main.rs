@@ -14,4 +14,5 @@ mod sim_reliability_c9;
 mod steering;
 mod transcript;
 mod turn_reads;
+mod worker;
 mod working_memory_c8;

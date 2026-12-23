@@ -5312,6 +5312,10 @@ fn maybe_send_user_visible_fallbacks<D: DoorController>(
 
 fn seed_budget_from_events(budget: &DailyBudgetTracker, events: &[EventRecord], now: Time) {
     let today = now.as_millis() / 86_400_000;
+    let tasks: std::collections::BTreeMap<u64, ActionId> = events
+        .iter()
+        .filter_map(|ev| Some((ev.id.as_u64(), ev.place.task()?)))
+        .collect();
     for ev in events {
         if ev.kind != EventKind::ModelCall {
             continue;
@@ -5344,6 +5348,9 @@ fn seed_budget_from_events(budget: &DailyBudgetTracker, events: &[EventRecord], 
             },
             Some(usage),
         );
+        if let Some(task) = tasks.get(&rec.request_id) {
+            budget.charge_task(Time::from_millis(rec.timestamp_ms), task, rec.total_tokens);
+        }
     }
 }
 
@@ -5355,6 +5362,27 @@ fn persist_model_usage<S: Store, D: DoorController>(
     let Ok(bytes) = serde_json::to_vec(&usage) else {
         return;
     };
+    let soul = core.state().soul_actor_id.as_str().to_owned();
+    let request = core.store().get(EventId::new(usage.request_id));
+    if let Some(task) = request.ok().flatten().and_then(|event| event.place.task()) {
+        let budget = {
+            let budgets = ctx.soul_budgets.lock_unpoisoned("soul budgets lock");
+            budgets.get(&soul).cloned()
+        };
+        let at = Time::from_millis(usage.timestamp_ms);
+        if budget.is_some_and(|b| b.charge_task(at, &task, usage.total_tokens))
+            && let Err(err) =
+                ctx.ingress
+                    .try_submit_for_soul(Some(soul), Input::AskForReport { task }, None)
+        {
+            ctx.diagnostics.log(
+                ctx.clock.now(),
+                LogLevel::Warn,
+                "gateway.budget",
+                &format!("could not ask a task for its report: {err}"),
+            );
+        }
+    }
     let rec = EventRecord::new_root(
         EventKind::ModelCall,
         Time::from_millis(usage.timestamp_ms),

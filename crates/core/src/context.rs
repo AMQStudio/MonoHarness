@@ -179,6 +179,30 @@ pub struct TurnNote {
     /// Answers in a row with neither a reply nor a tool call.
     pub empty_answers: u32,
     pub before_end: Option<BeforeEnd>,
+    /// This prompt is for a task that the assistant gave itself; it ends with a report.
+    pub in_task: bool,
+    /// The task has to report now.
+    pub report_now: bool,
+    /// Tasks that this conversation started and that have not reported yet.
+    pub running_tasks: Vec<RunningTask>,
+}
+
+/// A task that has not reported yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningTask {
+    pub title: String,
+    pub activity: TaskActivity,
+}
+
+/// What a task does right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskActivity {
+    /// Other tasks run first.
+    Queued,
+    Thinking,
+    Using(CapabilityId),
+    WaitingForApproval,
 }
 
 /// Record of an item evicted from [`ContextSections`] due to byte/token budget constraints.

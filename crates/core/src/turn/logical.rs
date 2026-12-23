@@ -39,6 +39,10 @@ const CHECK: &str = "turn.check";
 /// Failures of one capability in a turn from which on the model is told about them.
 const FAILURES_WORTH_A_NOTE: u32 = 3;
 const VIEW: &str = "turn.view";
+/// The turn of a task exists but has not started.
+pub(super) const QUEUED: &str = "turn.queued";
+/// The task has used its share of the budget.
+pub(super) const REPORT_NOW: &str = "turn.report_now";
 const STALLED: &str = "turn.non_progress";
 /// The turn goes on after an interruption; `reason` says which one.
 pub(super) const RECOVERY: &str = "turn.recovery";
@@ -86,7 +90,7 @@ pub(super) fn label(record: &EventRecord) -> Option<&str> {
     }
 }
 
-fn metadata(record: &EventRecord) -> Value {
+pub(super) fn metadata(record: &EventRecord) -> Value {
     crate::mini_json::parse(&String::from_utf8_lossy(record.payload.as_bytes())).unwrap_or_default()
 }
 
@@ -155,7 +159,7 @@ pub(super) fn start_proactive<S: Store>(
 }
 
 /// Closes a turn whose prompt the context door refused, so that it takes no more messages.
-fn close_unasked<S: Store>(
+pub(super) fn close_unasked<S: Store>(
     core: &mut Core<S>,
     turn: &LogicalTurn,
     cause: &EventRecord,
@@ -381,6 +385,12 @@ impl LogicalTurn {
     ) -> Result<Vec<Effect>, CoreError> {
         let idle = answer != Answer::Acts;
         let progress = self.read(core)?;
+        if idle && before.report_now.is_some() && !progress.terminal {
+            // It was asked to report and did not.
+            let reason = obj(vec![("reason".into(), s("budget_used"))]);
+            self.record(core, thought, COMPLETED, reason, now)?;
+        }
+        let progress = self.read(core)?;
         if progress.terminal || progress.awaits_result() {
             return Ok(Vec::new());
         }
@@ -427,7 +437,9 @@ impl LogicalTurn {
         now: Time,
         doors: &mut dyn Doors,
     ) -> Result<Vec<Effect>, CoreError> {
-        if self.read(core)?.needs_check() {
+        let progress = self.read(core)?;
+        // A task tells in its report what is not done.
+        if progress.needs_check() && progress.task_tools.is_none() {
             let check = self.record(core, cause, CHECK, obj(Vec::new()), now)?;
             return self.wake(core, &check, now, doors);
         }
@@ -520,7 +532,11 @@ impl TurnProgress {
                 self.step_only_spoke = speaks && (self.step != step || self.step_only_spoke);
                 self.step = step;
                 self.before_end = None;
+                if data.get("task").and_then(Value::as_bool) == Some(true) {
+                    self.tasks.extend(action.map(ToOwned::to_owned));
+                }
             }
+            REPORT_NOW => self.report_now = Some(event),
             CHECK => {
                 let is = |key| data.get(key).and_then(Value::as_bool) == Some(true);
                 self.checked = true;
@@ -683,6 +699,9 @@ impl TurnProgress {
             failing: failing.cloned().collect(),
             empty_answers: self.empty_answers,
             before_end: self.before_end.as_ref().map(|(_, facts)| facts.clone()),
+            in_task: self.task_tools.is_some(),
+            report_now: self.report_now.is_some(),
+            running_tasks: Vec::new(),
         };
         (note != TurnNote::default()).then_some(note)
     }
@@ -720,8 +739,13 @@ impl TurnProgress {
         self.actions
             .keys()
             .chain(&self.final_action)
-            .filter(|action| !self.settled.contains(*action))
+            .filter(|action| !self.settled.contains(*action) && !self.tasks.contains(*action))
             .map(String::as_str)
+    }
+
+    /// Tasks of the turn that have not reported yet.
+    pub(super) fn running_tasks(&self) -> impl Iterator<Item = &str> {
+        self.tasks.difference(&self.settled).map(String::as_str)
     }
 
     /// All actions the turn has no result for, its opening and progress lines included.
@@ -733,7 +757,12 @@ impl TurnProgress {
             .map(String::as_str)
     }
 
+    /// The turn waits for work in the background: a job of a plugin, or a task.
     pub(super) fn waits_for_job(&self) -> bool {
+        self.waits_for_plugin_job() || self.running_tasks().next().is_some()
+    }
+
+    pub(super) fn waits_for_plugin_job(&self) -> bool {
         self.jobs
             .keys()
             .any(|job| !self.completed_jobs.contains(job))
@@ -745,12 +774,17 @@ impl TurnProgress {
     }
 
     /// The turn waits for nothing but a background job.
-    fn parked(&self) -> bool {
+    pub(super) fn parked(&self) -> bool {
         self.waits_for_job() && !self.attending && !self.awaits_result()
     }
 
     pub(super) fn pending(&self) -> bool {
         self.waits_for_job() || self.awaits_result()
+    }
+
+    /// Nothing is to be done until something the turn waits for arrives.
+    pub(super) fn rests(&self) -> bool {
+        self.awaits_result() || self.parked()
     }
 }
 
@@ -814,7 +848,12 @@ pub(super) fn classify_speech(
         Some("opening") if batch_has_work && !state.opening => "opening",
         Some("progress") if batch_has_work && !state.speech.contains(text) => "progress",
         Some("question") if !batch_has_work && !state.pending() => "question",
-        Some("final") if !batch_has_work && !state.pending() => "final",
+        // Running tasks report later, in a turn of their own if need be.
+        Some("final")
+            if !batch_has_work && !state.awaits_result() && !state.waits_for_plugin_job() =>
+        {
+            "final"
+        }
         None if batch_has_work && !state.opening => "opening",
         None if !batch_has_work && !state.pending() => "final",
         // An answer while a job of the turn still runs.
@@ -948,6 +987,13 @@ pub(super) fn record_step_action<S: Store>(
                             )?;
                         }
                     }
+                    super::workers::TASK_REPORT => {
+                        if let Some(report) = super::workers::report_from(&event.payload) {
+                            let report = task_report_to_json(&report);
+                            let data = obj(vec![("report".into(), report)]);
+                            turn.record(core, &event, COMPLETED, data, now)?;
+                        }
+                    }
                     _ => {
                         turn.record(
                             core,
@@ -957,6 +1003,7 @@ pub(super) fn record_step_action<S: Store>(
                                 ("action_id".into(), s(action_id.as_str())),
                                 ("step".into(), u(thought.id.as_u64())),
                                 ("speaks".into(), b(speaks)),
+                                ("task".into(), b(capability == super::workers::TASK_START)),
                             ]),
                             now,
                         )?;
@@ -988,8 +1035,10 @@ pub(super) fn record_step_action<S: Store>(
                 ..
             }) if id == action_id => {
                 // A read of the core that found nothing is not a refusal of a door.
-                let refused_by_door = !is_core_run_read(capability_id.as_str())
-                    || reason_code.as_deref() == Some("tool_loop_brake");
+                let core_runs_it = is_core_run_read(capability_id.as_str())
+                    || super::workers::is_task_capability(capability_id.as_str());
+                let refused_by_door =
+                    !core_runs_it || reason_code.as_deref() == Some("tool_loop_brake");
                 let mut marker = vec![
                     ("action_id".into(), s(action_id.as_str())),
                     ("receipt_event_id".into(), u(event.id.as_u64())),
@@ -1261,6 +1310,10 @@ pub(super) fn settle<S: Store>(
         ]),
         now,
     )?;
+    if progress.tasks.contains(action) && progress.attending && !progress.awaits_result() {
+        // The model is answering a message right now: the report belongs in the step after it.
+        return turn.join(core, event, now, doors);
+    }
     let progress = turn.read(core)?;
     let parked = progress.parked() && progress.pending_input.is_empty();
     if parked || progress.awaits_result() {
@@ -1382,7 +1435,7 @@ pub(super) fn background<S: Store>(
     }
 }
 
-fn task_report_to_json(report: &monoharness_protocol::TaskReport) -> Value {
+pub(super) fn task_report_to_json(report: &monoharness_protocol::TaskReport) -> Value {
     let status = match report.status {
         monoharness_protocol::TaskReportStatus::Completed => "completed",
         monoharness_protocol::TaskReportStatus::Incomplete => "incomplete",
@@ -1414,7 +1467,10 @@ fn task_report_to_json(report: &monoharness_protocol::TaskReport) -> Value {
         ("status".into(), s(status)),
         ("result".into(), s(&report.result)),
         ("artifacts".into(), artifacts),
-        ("decisions".into(), Value::Arr(Vec::new())),
+        (
+            "decisions".into(),
+            Value::Arr(report.decisions.iter().map(|d| s(d)).collect()),
+        ),
         ("remaining_work_or_risks".into(), risks),
         ("lessons".into(), Value::Arr(Vec::new())),
         ("event_refs".into(), event_refs),
@@ -1491,7 +1547,13 @@ pub(crate) fn index_marker(turns: &mut BTreeMap<String, TurnEntry>, marker: &Eve
         return;
     };
     match phase {
-        STARTED => {
+        STARTED if turns.get(id).is_some_and(|turn| turn.progress.queued) => {
+            if let Some(turn) = turns.get_mut(id) {
+                turn.started = marker.id;
+                turn.progress.queued = false;
+            }
+        }
+        STARTED | QUEUED => {
             let root = data
                 .get("root_event_id")
                 .and_then(Value::as_u64)
@@ -1505,7 +1567,15 @@ pub(crate) fn index_marker(turns: &mut BTreeMap<String, TurnEntry>, marker: &Eve
                 audience: marker.audience.clone(),
                 origin_actor: marker.origin_actor.clone(),
                 open: true,
-                progress: TurnProgress::default(),
+                progress: TurnProgress {
+                    task_tools: data.get("tools").and_then(Value::as_array).map(|tools| {
+                        let ids = tools.iter().filter_map(Value::as_str);
+                        ids.map(CapabilityId::new).collect()
+                    }),
+                    queued: phase == QUEUED,
+                    untrusted: marker.taint == Taint::Untrusted,
+                    ..TurnProgress::default()
+                },
             };
             turns.insert(id.to_owned(), entry);
         }
@@ -1514,14 +1584,16 @@ pub(crate) fn index_marker(turns: &mut BTreeMap<String, TurnEntry>, marker: &Eve
                 && marker.caused_by.contains(&turn.root)
             {
                 turn.progress.apply(phase, &data, marker.id);
+                turn.progress.untrusted |= marker.taint == Taint::Untrusted;
                 if turn.progress.terminal {
                     turn.open = false;
-                    // Retain only fields read after close (`terminal`, `restarted`) so
-                    // finished turns do not keep growing `CoreState` and snapshots.
-                    let restarted = turn.progress.restarted;
+                    // Retain only fields read after close so finished turns do not keep
+                    // growing `CoreState` and snapshots.
                     turn.progress = TurnProgress {
                         terminal: true,
-                        restarted,
+                        restarted: turn.progress.restarted,
+                        untrusted: turn.progress.untrusted,
+                        ended: Some(marker.id),
                         ..TurnProgress::default()
                     };
                 }

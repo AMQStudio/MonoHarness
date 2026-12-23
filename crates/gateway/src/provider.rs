@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use monoharness_core::{ContextPlan, Input, ModelPurpose, Store};
-use monoharness_protocol::{ActorId, AttachmentHandle, BodyId, EventId, PlaceId, Time};
+use monoharness_protocol::{ActionId, ActorId, AttachmentHandle, BodyId, EventId, PlaceId, Time};
 use monoharness_reason::model::registry::{
     Registry, RegistryHandle, parse_route_model_name, route_model_name,
 };

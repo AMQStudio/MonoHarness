@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use monoharness_core::{FailingCapability, TurnNote};
+use monoharness_core::{FailingCapability, RunningTask, TaskActivity, TurnNote};
 
 use crate::render::{RenderExtras, sanitize_single_line};
 
@@ -31,9 +31,36 @@ fn failure(out: &mut String, failing: &FailingCapability, extras: &RenderExtras)
     }
 }
 
+fn running(out: &mut String, task: &RunningTask) {
+    let does = match &task.activity {
+        TaskActivity::Queued => "waits for its turn".to_owned(),
+        TaskActivity::Thinking => "is thinking".to_owned(),
+        TaskActivity::Using(id) => format!("uses `{}`", sanitize_single_line(id.as_str())),
+        TaskActivity::WaitingForApproval => "waits for an approval".to_owned(),
+    };
+    let _ = write!(out, "\n- \"{}\" {does}.", sanitize_single_line(&task.title));
+}
+
 /// The note for the end of the prompt.
 pub(crate) fn render_turn_note(note: &TurnNote, extras: &RenderExtras) -> String {
     let mut out = "[PROGRESS]".to_owned();
+    if note.in_task {
+        out.push_str(
+            "\nThis is a side task. Nobody reads your words here: only `task.report` goes back to \
+             the conversation that started it. Reach the goal, then report the result with \
+             everything needed to use it, and what is not done.",
+        );
+    }
+    if note.report_now {
+        out.push_str("\nThe budget of this task is used. Report now what you have.");
+    }
+    if !note.running_tasks.is_empty() {
+        out.push_str("\nSide tasks still running:");
+        for task in &note.running_tasks {
+            running(&mut out, task);
+        }
+        out.push_str("\nTheir reports arrive by themselves. Do not start them again.");
+    }
     if !note.failing.is_empty() {
         out.push_str("\nThis approach is not working:");
         for failing in &note.failing {

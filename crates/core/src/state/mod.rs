@@ -162,6 +162,18 @@ pub struct TurnProgress {
     /// receipt can wake the turn to continue instead of stalling.
     pub speech_actions: BTreeSet<String>,
     pub settled: BTreeSet<String>,
+    /// Those of `actions` that started a task. The turn can go on before they report.
+    pub tasks: BTreeSet<String>,
+    /// For the turn of a task: all it may use. `None` for every other turn.
+    pub task_tools: Option<BTreeSet<CapabilityId>>,
+    /// The marker since which the task can only report: its share of the budget is used.
+    pub report_now: Option<EventId>,
+    /// The task waits until fewer others run.
+    pub queued: bool,
+    /// Something untrusted is part of the turn.
+    pub untrusted: bool,
+    /// The marker that closed the turn.
+    pub ended: Option<EventId>,
     pub jobs: BTreeMap<String, String>,
     pub completed_jobs: BTreeSet<String>,
     pub evidence: Vec<EventId>,

@@ -103,7 +103,9 @@ pub(super) fn resume_turns<S: Store>(
         .actions
         .into_iter()
         .filter(|a| {
-            state.in_flight_actions.contains_key(&a.action_id)
+            // The core runs tasks itself: their own turns resume.
+            (a.capability_id.as_str() != super::workers::TASK_START
+                && state.in_flight_actions.contains_key(&a.action_id))
                 || (state.pending_approvals.contains_key(&a.action_id)
                     && approved.contains(&a.action_id))
         })
@@ -162,14 +164,14 @@ fn resume_turn<S: Store>(
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
     let progress = turn.read(core)?;
-    if progress.terminal {
+    if progress.terminal || progress.queued {
         return Ok(Vec::new());
     }
     let running = progress
         .unsettled()
         .any(|id| open.iter().any(|a| a.action_id.as_str() == id));
     let unseen = unseen_receipts(core, turn, &progress)?;
-    if !running && unseen.is_empty() && !progress.waits_for_job() && progress.pending() {
+    if !running && unseen.is_empty() && !progress.waits_for_plugin_job() && progress.rests() {
         return Ok(Vec::new());
     }
     if progress.restarts > 0 {
@@ -184,7 +186,7 @@ fn resume_turn<S: Store>(
         effects.extend(logical::settle(turn, core, event, receipt, now, doors)?);
     }
     let progress = turn.read(core)?;
-    if effects.is_empty() && !running && !progress.terminal && !progress.pending() {
+    if effects.is_empty() && !running && !progress.terminal && !progress.rests() {
         effects = turn.wake(core, &marker, now, doors)?;
     }
     Ok(effects)
@@ -198,6 +200,7 @@ fn unseen_receipts<S: Store>(
 ) -> Result<Vec<(EventRecord, monoharness_protocol::Receipt)>, CoreError> {
     let awaited: Vec<_> = progress
         .awaited()
+        .chain(progress.running_tasks())
         .filter_map(|id| core.state().terminal_receipts.get(&ActionId::new(id)))
         .collect();
     if awaited.is_empty() {

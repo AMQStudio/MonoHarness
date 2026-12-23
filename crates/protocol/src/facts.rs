@@ -286,6 +286,12 @@ impl VisibleScope {
         item_event: Option<EventId>,
         now: Time,
     ) -> bool {
+        // What happens in a task stays there; only its report leaves it.
+        if item_place.is_some_and(|place| {
+            place.task().is_some() && self.target_place.as_ref() != Some(place)
+        }) {
+            return false;
+        }
         if !item_event.is_some_and(|event| self.predates_link(event, item_place))
             && !self.audience.is_empty()
             && !item_audience.is_empty()

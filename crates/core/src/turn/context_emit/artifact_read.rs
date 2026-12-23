@@ -250,7 +250,7 @@ pub(super) fn execute_artifact_read_act<S: Store>(
 
 /// Records the receipt of a read the core ran itself: the text and its line count, or the
 /// refusal code and message.
-pub(super) fn finish_core_read<S: Store>(
+pub(in crate::turn) fn finish_core_read<S: Store>(
     core: &mut Core<S>,
     action_rec: &EventRecord,
     action: &Action,

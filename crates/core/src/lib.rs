@@ -63,9 +63,9 @@ pub use context::{
     BeforeEnd, CapabilityCatalogEntry, CommitmentSlotItem, ContextSections, ContextSegment,
     ContextSlotKind, CoreSelfCard, CoreSelfSnapshot, DroppedContextItem, FailingCapability,
     IdentityAnchor, ModelTask, PrincipleAuditVerdict, PrincipleDescriptor, PrincipleSeverity,
-    ProcedureEntry, SelectedToolSet, SelfGuideTemplateEntry, SimLessonContextItem,
-    SourceLedgerCard, ToolSelectionBudget, TrustSegmentKind, TurnNote, ValveSelfSnapshot,
-    VisibleScopeSummary, calibrate_confidence_0_20, classify_trust_segment,
+    ProcedureEntry, RunningTask, SelectedToolSet, SelfGuideTemplateEntry, SimLessonContextItem,
+    SourceLedgerCard, TaskActivity, ToolSelectionBudget, TrustSegmentKind, TurnNote,
+    ValveSelfSnapshot, VisibleScopeSummary, calibrate_confidence_0_20, classify_trust_segment,
     compute_report_threshold, compute_static_prefix_digest, enforce_context_budget,
     estimate_record_bytes, segment_from_event, segment_from_recalled, select_tools_for_context,
     self_guide_template_table,
@@ -146,6 +146,11 @@ pub enum Input {
     /// Marks the logical turn identified by `correlation_id` terminal (user Stop).
     CancelTurn {
         correlation_id: CorrelationId,
+    },
+    /// The task that the action `task` started has used its share of the budget: its next step
+    /// can only report. A thought that is under way is not cut off.
+    AskForReport {
+        task: ActionId,
     },
     /// Keeps what a client was shown of an ended turn. Core stores `view` unread, next to the
     /// turn's other markers, so replay shows it again and a hard forget erases it.

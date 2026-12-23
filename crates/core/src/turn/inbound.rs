@@ -36,6 +36,10 @@ pub(super) fn handle_percept_input<S: Store>(
     {
         return super::logical::background(core, &percept, now, doors);
     }
+    // Nobody talks in the place of a task.
+    if percept.place.task().is_some() {
+        return Ok(Vec::new());
+    }
 
     let origin = percept
         .origin_actor

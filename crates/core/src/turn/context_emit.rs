@@ -33,6 +33,7 @@ use crate::{Core, CoreError, Effect};
 
 use super::sleep_and_beliefs::{maybe_extract_procedure_from_goal, tr_cause_fallback};
 mod artifact_read;
+pub(in crate::turn) use self::artifact_read::finish_core_read;
 use self::artifact_read::*;
 mod tool_describe;
 use self::tool_describe::execute_tool_describe_act;
@@ -215,7 +216,10 @@ fn assemble_full_context_plan<S: Store>(
             query_terms.push(w.to_owned());
         }
     }
-    let catalog = core.state().effective_capability_catalog();
+    let mut catalog = core.state().effective_capability_catalog();
+    if turn_progress.task_tools.is_some() {
+        catalog.retain(|c| super::workers::allows(&turn_progress, c.descriptor.id.as_str()));
+    }
     let procs: Vec<ProcedureEntry> = core.state().procedures.values().cloned().collect();
     let proc_ucb_scores = core
         .state()
@@ -233,6 +237,11 @@ fn assemble_full_context_plan<S: Store>(
     );
     maybe_disclose_working_memory_update(&catalog, &mut selected_tools);
     maybe_disclose_artifact_read(&catalog, &mut selected_tools.dynamic_caps);
+    if logical_turn.is_some()
+        && let Some(tool) = super::workers::task_tool(&turn_progress, &catalog, core.state())
+    {
+        disclose_core_tool(&mut selected_tools, tool);
+    }
 
     // 2. Anchor-check cadence & optional [SELF_GUIDE] CoreSelfSnapshot.
     let interval = ANCHOR_CHECK_INTERVAL_WAKES;
@@ -364,6 +373,14 @@ fn assemble_full_context_plan<S: Store>(
         .map(|(entry, _)| SimLessonContextItem::from_problem(entry))
         .collect();
 
+    let mut turn_note = turn_progress.note();
+    if turn_progress.task_tools.is_none() {
+        let running_tasks = super::workers::running_tasks(core, place)?;
+        if !running_tasks.is_empty() {
+            turn_note.get_or_insert_default().running_tasks = running_tasks;
+        }
+    }
+
     let mut sections = ContextSections {
         slot_0_anchor: core.state().identity_anchor.clone(),
         slot_0_principles: core.state().principles.clone(),
@@ -385,7 +402,7 @@ fn assemble_full_context_plan<S: Store>(
         knowledge_cutoff: core.state().knowledge_cutoff.clone(),
         anchor_check_due,
         turn_restarted: turn_progress.restarted,
-        turn_note: turn_progress.note(),
+        turn_note,
         trigger: trigger_seg,
         coalesced_triggers,
         task: None,
@@ -530,7 +547,9 @@ fn visible_working_memory(
 pub fn core_tool_flags(capability_id: &str) -> Option<CapabilityFlags> {
     let kind = match capability_id {
         "working_memory.update" => CapabilityKind::Write,
-        id if is_core_run_read(id) => CapabilityKind::Read,
+        id if is_core_run_read(id) || super::workers::is_task_capability(id) => {
+            CapabilityKind::Read
+        }
         _ => return None,
     };
     Some(CapabilityFlags {
@@ -577,11 +596,15 @@ fn maybe_disclose_working_memory_update(
         capability_schema_hash: CapabilitySchemaHash::new("core:working_memory.update:v1"),
         sensed_effect: None,
     };
+    disclose_core_tool(selected, wm_cap);
+}
+
+fn disclose_core_tool(selected: &mut SelectedToolSet, tool: CapabilityDescriptor) {
     if selected.static_core.len() < 4 {
-        selected.static_core.push(wm_cap);
+        selected.static_core.push(tool);
         sort_capabilities(&mut selected.static_core);
     } else {
-        selected.dynamic_caps.push(wm_cap);
+        selected.dynamic_caps.push(tool);
     }
 }
 
@@ -727,6 +750,16 @@ fn run_context_door_and_emit<S: Store>(
     doors.observe_item_audiences(&item_audiences);
 
     let door_decision = doors.context(plan);
+    // The door may add tools a person is allowed to use; a task still gets only its own.
+    let request = plan.trigger_event_id.map(|id| core.store().get(id));
+    if let Some(request) = request.transpose()?.flatten()
+        && let Some(turn) = super::logical::for_event(core, &request)?
+    {
+        let progress = turn.read(core)?;
+        let allowed = |c: &CapabilityDescriptor| super::workers::allows(&progress, c.id.as_str());
+        plan.sections.static_core_caps.retain(allowed);
+        plan.sections.dynamic_caps.retain(allowed);
+    }
     plan.refresh_static_prefix_digest();
     // Synchronize the active wake snapshot's disclosed capabilities with any capability
     // filtering or backfilling performed by the context door (e.g. Valve RBAC / Line-1).
@@ -1071,6 +1104,17 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
                 )?;
             } else if action.capability_id.as_str() == "receipt.read" {
                 execute_artifact_read_act(core, &stored_action, &action, &primary_place, now)?;
+            } else if action.capability_id.as_str() == super::workers::TASK_START {
+                super::workers::queue(
+                    core,
+                    causing_thought,
+                    &stored_action,
+                    &action,
+                    &primary_place,
+                    now,
+                )?;
+            } else if action.capability_id.as_str() == super::workers::TASK_REPORT {
+                super::workers::accept_report(core, &stored_action, &action, &primary_place, now)?;
             } else if action.capability_id.as_str() == "tool.describe" {
                 execute_tool_describe_act(
                     core,
