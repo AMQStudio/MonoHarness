@@ -9,6 +9,8 @@ export interface StatusResponse {
 
 export interface SetupStatus {
   needs_setup: boolean;
+  /** Why the file with the model accounts could not be read: its path and the mistake. */
+  registry_error?: string;
 }
 
 export interface Soul {

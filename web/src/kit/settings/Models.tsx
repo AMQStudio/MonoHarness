@@ -5,6 +5,7 @@ import type { Dictionary } from "../../i18n";
 import { nearestSupportedEffort } from "../../lib/utils";
 import { useStore } from "../../store";
 import { connectFailureText } from "../ConnectModel";
+import { ModelFileProblem } from "../ModelFileProblem";
 import { effortLabel } from "../ModelPopover";
 import { useMonoApi } from "../MonoClientProvider";
 import { ProviderLogo, formatModelName, formatProviderName } from "../ProviderBrand";
@@ -176,6 +177,7 @@ export function Models() {
       <Defaults />
       {managed ? null : (
         <Section title={t.setAccounts} testId="accounts">
+          <ModelFileProblem />
           {providers.length === 0 ? <Empty>{t.setNoAccounts}</Empty> : providers.map((p) => <AccountRow key={p.id} provider={p} />)}
           <div className="pt-4"><Button variant="outline" onClick={() => connect(true)}><Plus aria-hidden="true" />{t.setConnectAccount}</Button></div>
         </Section>

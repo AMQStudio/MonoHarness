@@ -44,6 +44,13 @@ describe("connect a model", () => {
     expect(connectModel).toHaveBeenCalledWith({ provider_id: "ollama" });
   });
 
+  it("says what is wrong with a broken model file", async () => {
+    const client = { ...api, detectAccess: async () => [], listProviderPresets: async () => PRESETS,
+      getSetupStatus: async () => ({ needs_setup: true, registry_error: "/home/me/models.toml: missing field `dialect`" }) };
+    render(<MonoClientProvider client={client}><ConnectModel onConnected={() => undefined} /></MonoClientProvider>);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/has a mistake.*models\.toml: missing field `dialect`/);
+  });
+
   it("explains a rejected key next to the focused field and stays on the screen", async () => {
     const { onConnected } = setup([], refused("key_rejected"));
     fireEvent.click(await screen.findByRole("button", { name: "OpenAI" }));

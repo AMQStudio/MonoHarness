@@ -109,7 +109,9 @@ pub async fn setup_status_handler(State(s): State<AppState>) -> Response {
         "provider_configured": readiness.provider_configured,
         "needs_setup": readiness.needs_setup,
     });
-    if let Ok(list) = s.owner.providers_list()
+    // The path and content of the file are the host's own business on a hosted account.
+    if reject_if_hosted(&s).is_none()
+        && let Ok(list) = s.owner.providers_list()
         && let Some(err) = list.get("registry_error").and_then(Value::as_str)
         && let Some(obj) = payload.as_object_mut()
     {

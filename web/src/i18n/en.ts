@@ -136,6 +136,8 @@ export const en = {
   tokens: "Tokens",
   plan: "Plan",
   owner: "Owner",
+  modelFileProblem: "The file with your model accounts has a mistake",
+  modelFileProblemHelp: "Mono cannot use the accounts in it until this is fixed. Correct the file, then reload this page.",
   connectTitle: "Connect a model",
   connectLead: "Mono needs an AI model to think with. Use an account you already have.",
   connectAlmostReady: "You’re almost ready",

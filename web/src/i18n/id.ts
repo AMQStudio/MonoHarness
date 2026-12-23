@@ -138,6 +138,8 @@ export const id: Dictionary = {
   tokens: "Token",
   plan: "Paket",
   owner: "Pemilik",
+  modelFileProblem: "Berkas akun model Anda berisi kesalahan",
+  modelFileProblemHelp: "Akun di dalamnya belum bisa dipakai sampai ini diperbaiki. Betulkan berkasnya, lalu muat ulang halaman ini.",
   connectTitle: "Hubungkan model",
   connectLead: "Mono memerlukan model AI untuk berpikir. Pakai akun yang sudah kamu punya.",
   connectAlmostReady: "Hampir siap",

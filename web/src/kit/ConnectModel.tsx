@@ -6,6 +6,7 @@ import type { ConnectModelRequest, DetectedAccess, ProviderPreset } from "../api
 import { DICTS, type Dictionary } from "../i18n";
 import { cn } from "../lib/utils";
 import { useStore } from "../store";
+import { ModelFileProblem } from "./ModelFileProblem";
 import { useMonoApi } from "./MonoClientProvider";
 import { ProviderLogo } from "./ProviderBrand";
 import { SetupPage } from "./SetupPage";
@@ -172,6 +173,7 @@ export function ConnectModel({
       testId="connect-model"
     >
       <div aria-busy={!ready} className="space-y-6">
+        <ModelFileProblem />
         {found.length > 0 ? (
           <ul className="overflow-hidden rounded-xl border border-border bg-surface">
             {found.map((d) => (
