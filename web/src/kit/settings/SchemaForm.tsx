@@ -9,22 +9,15 @@ import { Switch } from "../ui/switch";
 import { useT } from "../useT";
 import { Empty, useChange } from "./parts";
 
-/** Subsequence score; null when `query` is not contained in order. */
-export function fuzzyScore(query: string, text: string): number | null {
-  const q = query.toLowerCase().replace(/\s+/g, "");
-  if (!q) return 0;
+/** How well `text` fits a search: every word must be in it, best at its start or at the start of a word. */
+export function matchScore(query: string, text: string): number | null {
   const hay = text.toLowerCase();
-  let score = hay.startsWith(q) ? 30 : 0;
-  let from = 0;
-  let prev: number | null = null;
-  for (const c of q) {
-    const pos = hay.indexOf(c, from);
+  let score = 0;
+  for (const word of query.toLowerCase().split(/\s+/).filter(Boolean)) {
+    const pos = hay.indexOf(word);
     if (pos < 0) return null;
-    score += 10 - Math.min(8, pos - from);
-    if (prev === pos - 1) score += 15;
-    if (pos === 0 || !/[a-z0-9]/.test(hay[pos - 1])) score += 12;
-    prev = pos;
-    from = pos + 1;
+    const atWord = pos === 0 || !/[\p{L}\p{N}]/u.test(hay[pos - 1]);
+    score += pos === 0 ? 3 : atWord ? 2 : 1;
   }
   return score;
 }
@@ -120,7 +113,7 @@ export function SchemaForm({ query }: { query: string }) {
 
   const rows = useMemo(() => schemaRows(settings ?? [], config), [settings, config]);
   const shown = useMemo(() => {
-    const scored = rows.map((row) => ({ row, score: fuzzyScore(query, `${row.path.join(".")} ${row.d.label} ${row.d.subsection}`) })).filter((x) => x.score !== null);
+    const scored = rows.map((row) => ({ row, score: matchScore(query, `${row.path.join(".")} ${row.d.label} ${row.d.subsection}`) })).filter((x) => x.score !== null);
     return (query ? scored.sort((a, b) => (b.score ?? 0) - (a.score ?? 0)) : scored).map((x) => x.row);
   }, [rows, query]);
   if (settings === null || !loaded) return <Empty>{t.loading}</Empty>;

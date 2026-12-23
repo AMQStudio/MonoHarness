@@ -114,10 +114,11 @@ export interface PluginPreviewRequest {
 }
 
 interface PluginBridgeMessage {
-  type: "mono:invoke" | "mono:open_panel" | "mono:insert_ref" | "mono:preview" | "mono:download" | "mono:set_context";
+  type: "mono:invoke" | "mono:open_panel" | "mono:insert_ref" | "mono:preview" | "mono:download" | "mono:set_context" | "mono:resize";
   context?: PluginContext | null;
   reqId?: string;
   handle?: string;
+  height?: number;
   name?: string;
   capability?: string;
   payload?: unknown;
@@ -138,6 +139,10 @@ interface PluginBridgeMessage {
 function postToOpaqueSandbox(target: Window | null | undefined, message: unknown): void {
   target?.postMessage(message, "*"); // NOSONAR
 }
+
+/** Limits of what a view inside a message, a menu or a settings page can ask for. */
+const MIN_EMBEDDED = 44;
+const MAX_EMBEDDED = 560;
 
 /**
  * VS Code-style plugin webview host. Renders the plugin UI in an opaque
@@ -172,6 +177,8 @@ export function PluginWebviewHost({
   const t = DICTS[resolvedLocale];
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [loaded, setLoaded] = useState(false);
+  /** What the view says it needs; only a view inside something else is as high as that. */
+  const [height, setHeight] = useState<number | null>(null);
   const pluginId = contribution.plugin_id;
   const entry = contribution.entry ?? "";
 
@@ -254,6 +261,10 @@ export function PluginWebviewHost({
         });
         return;
       }
+      if (data.type === "mono:resize") {
+        if (typeof data.height === "number" && Number.isFinite(data.height)) setHeight(Math.min(MAX_EMBEDDED, Math.max(MIN_EMBEDDED, Math.ceil(data.height))));
+        return;
+      }
       if (data.type === "mono:set_context") {
         // Only a person can attach something: the click in the frame counts for this page as well.
         if (navigator.userActivation && !navigator.userActivation.isActive) return;
@@ -291,7 +302,8 @@ export function PluginWebviewHost({
 
   return (
     <div
-      className={cn("relative overflow-hidden", embedded ? cn("rounded-xl border border-border", tall ? "h-80" : "h-48") : "h-full")}
+      className={cn("relative overflow-hidden", embedded ? cn("rounded-2xl", height === null && (tall ? "h-80" : "h-48")) : "h-full")}
+      style={embedded && height !== null ? { height } : undefined}
       data-testid={embedded ? "plugin-webview-embedded" : undefined}
     >
       {loaded ? null : <p role="status" className="absolute inset-0 grid place-items-center text-xs text-mutedfg">{t.loading}</p>}

@@ -103,7 +103,8 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
     suggestions.moved();
   };
   const send = () => { if (canSend) void submit(text); };
-  const placeholder = answering ? t.placeholderRequest : working ? t.placeholderWorking : t.messageTo.replace("{name}", (chat?.kind === "channel" ? chatName(chat, souls, t) : souls.find((x) => x.id === chat?.main)?.name) || "Mono");
+  const main = souls.find((x) => x.id === chat?.main)?.name || "Mono";
+  const placeholder = answering ? t.placeholderRequest.replace("{name}", main) : working ? t.placeholderWorking : t.messageTo.replace("{name}", chat?.kind === "channel" ? chatName(chat, souls, t) : main);
 
   if (chat?.kind === "pair") return <PairFoot chat={chat} />;
   return (

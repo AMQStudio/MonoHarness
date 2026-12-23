@@ -589,7 +589,7 @@ export const en = {
   taskNext: "Next",
   taskEnded: "not finished",
   messageField: "Message",
-  placeholderRequest: "Or tell Mono what to do instead",
+  placeholderRequest: "Or tell {name} what to do instead",
   placeholderWorking: "Add something to this task",
   sendInstead: "Don’t allow, and send this",
   uploading: "Uploading",

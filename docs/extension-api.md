@@ -88,7 +88,7 @@ incoming message.
 
 Host to plugin:
 - `mono:theme`: `{ type, mode, tokens }` (`tokens` are hex colours: `canvas`, `sidebar`, `surface`, `surface2`, `hover`, `fg`, `fg2`, `mutedfg`, `border`, `borderstrong`, `control`, `accent`, `accentfg`, `ok`, `warn`, `err`, `diffadd`, `diffremove`)
-- `mono:context`: `{ type, soulId, place, locale, theme, context, part? }` (`context` is what this plugin attached to the conversation, or `null`; `part` carries `data` for `message_parts` renderers)
+- `mono:context`: `{ type, soul_id, session_place, locale, theme, context, part? }` (`context` is what this plugin attached to the conversation, or `null`; `part` carries `data` for `message_parts` renderers)
 - `mono:event`: `{ type, event, payload }`
 - `mono:invoke_result`: `{ type, reqId, ok, result?, error? }`
 
@@ -99,6 +99,8 @@ Plugin to host:
   conversation, or removes it. See "Context of a conversation".
 - `mono:insert_ref`: `{ type, ref: { label?, kind?, value?, id?, title?, text? } }`
 - `mono:preview`: `{ type, preview: { name?, mime?, handle?, text? } }`: the host renders the plugin's own blob `/api/plugins/{id}/blob/{handle}` (or the inline `text`) in `UniversalFilePreview`. A plugin cannot pass a URL.
+- `mono:resize`: `{ type, height }`: how high the content of a view inside a message, a menu or a settings page is, in
+  pixels (44 to 560). Send it when the content changes; without it the view gets a fixed height. A panel fills its place.
 - `mono:download`: `{ type, handle, name? }`: the host saves `/api/plugins/{id}/blob/{handle}` from its own authenticated origin (a sandboxed frame has no session, so it must not fetch blobs itself).
 
 Because the plugin iframe is sandboxed without `allow-same-origin` and uses

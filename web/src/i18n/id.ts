@@ -591,7 +591,7 @@ export const id: Dictionary = {
   taskNext: "Berikutnya",
   taskEnded: "tidak selesai",
   messageField: "Pesan",
-  placeholderRequest: "Atau beri tahu Mono harus bagaimana",
+  placeholderRequest: "Atau beri tahu {name} harus bagaimana",
   placeholderWorking: "Tambahkan sesuatu ke tugas ini",
   sendInstead: "Jangan izinkan, dan kirim ini",
   uploading: "Mengunggah",

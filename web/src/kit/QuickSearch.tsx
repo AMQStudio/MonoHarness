@@ -4,7 +4,7 @@ import { DICTS } from "../i18n";
 import { SETTINGS_SECTIONS, useStore } from "../store";
 import { sectionLabel as settingsLabel } from "./settings/Settings";
 import type { FoundMessage, SettingDescriptor } from "../api/types";
-import { fuzzyScore } from "./settings/SchemaForm";
+import { matchScore } from "./settings/SchemaForm";
 import { BotAvatar } from "./BotAvatar";
 import { ChatFace } from "./ChatRow";
 import { Dialog } from "./ui/dialog";
@@ -78,7 +78,7 @@ export function QuickSearch() {
     const close = () => { setOpen(false); setQuery(""); };
     const out: PaletteEntry[] = [];
     const push = (e: PaletteEntry) => {
-      const score = fuzzyScore(query, `${e.label} ${e.sub}`);
+      const score = matchScore(query, `${e.label} ${e.sub}`);
       if (query.trim() && score == null) return;
       out.push({ ...e, label: e.label });
       (out[out.length - 1] as PaletteEntry & { score?: number }).score = score ?? 0;

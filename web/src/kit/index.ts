@@ -28,7 +28,7 @@ export { MessageToolbar, relativeTimeLabel } from "./MessageToolbar";
 export { PluginWebviewHost } from "./PluginWebviewHost";
 export { PluginIcon, humanizePluginName, getPluginDisplayName, type PluginIconProps } from "./PluginIcon";
 export { BotAvatar, resizeAvatar } from "./BotAvatar";
-export { SchemaForm, fuzzyScore } from "./settings/SchemaForm";
+export { SchemaForm, matchScore } from "./settings/SchemaForm";
 export { Toasts } from "./Toasts";
 export { Dialog } from "./ui/dialog";
 export { Stay } from "./ui/stay";
