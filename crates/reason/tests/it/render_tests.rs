@@ -211,6 +211,7 @@ fn sample_plan(with_guide: bool, with_valve: Option<ValveSelfSnapshot>) -> Conte
         now_ms: t(1_700_000_600_000),
         knowledge_cutoff: Some("2025-10".to_owned()),
         anchor_check_due: true,
+        turn_restarted: false,
         trigger: Some(ContextSegment {
             slot: ContextSlotKind::Trigger,
             segment_kind: TrustSegmentKind::UntrustedQuoted,
@@ -2523,6 +2524,53 @@ fn refusal_receipt_is_explained() {
         "{rendered}"
     );
     assert!(rendered.contains("ask them for approval"), "{rendered}");
+}
+
+#[test]
+fn restart_note_stands_in_every_prompt_of_a_restarted_turn_only() {
+    let mut plan = sample_plan(true, None);
+    let before = render_context_plan(&plan);
+    assert!(!before.full_prompt.contains("process restarted"));
+
+    plan.sections.turn_restarted = true;
+    let after = render_context_plan(&plan);
+    assert_eq!(
+        after.static_prefix, before.static_prefix,
+        "the cacheable prefix stays the same"
+    );
+    let note = after
+        .dynamic_context
+        .lines()
+        .find(|line| line.contains("process restarted"))
+        .expect("restart line");
+    for part in [
+        monoharness_core::OUTCOME_LOST_IN_RESTART,
+        "may or may not have happened",
+        "check with a read before you repeat",
+    ] {
+        assert!(note.contains(part), "{note}");
+    }
+}
+
+#[test]
+fn restart_note_names_the_receipt_whose_outcome_is_unknown() {
+    let mut plan = sample_plan(true, None);
+    plan.sections.turn_restarted = true;
+    let mut receipt = plan.sections.trigger.clone().expect("trigger");
+    receipt.slot = ContextSlotKind::WorkingSet;
+    receipt.event_id = Some(EventId::new(29));
+    receipt.label = "turn_result".to_owned();
+    plan.sections.working_set.push(receipt);
+    let code = monoharness_core::OUTCOME_LOST_IN_RESTART;
+    let extras = RenderExtras {
+        event_payloads: [(EventId::new(29), format!("{code}: nobody can tell"))].into(),
+        ..RenderExtras::default()
+    };
+    let prompt = render_context_plan_with(&plan, &extras).full_prompt;
+    assert!(
+        prompt.contains(&format!("{code}: nobody can tell")),
+        "{prompt}"
+    );
 }
 
 /// Prints the size of each prompt section and keeps a greeting turn under budget.

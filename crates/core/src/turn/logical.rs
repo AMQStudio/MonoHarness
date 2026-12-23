@@ -9,6 +9,7 @@ use monoharness_protocol::{
 
 use crate::event::{EventDetail, EventKind, EventRecord, NumericFeatures};
 use crate::ports::{Doors, Store};
+use crate::state::TurnEntry;
 use crate::{Core, CoreError, Effect};
 
 use super::context_emit::{
@@ -27,7 +28,10 @@ pub(super) const FAILED: &str = "turn.failed";
 pub(super) const CANCELLED: &str = "turn.cancelled";
 const VIEW: &str = "turn.view";
 const STALLED: &str = "turn.non_progress";
-const RETRY: &str = "turn.recovery";
+/// The turn goes on after an interruption; `reason` says which one.
+pub(super) const RECOVERY: &str = "turn.recovery";
+/// `reason` of a [`RECOVERY`] after the process stopped during the turn.
+pub(super) const RESTART: &str = "restart";
 
 #[derive(Debug)]
 pub(super) struct LogicalTurn {
@@ -245,11 +249,12 @@ impl LogicalTurn {
             return Ok(Vec::new());
         }
         let phase = if progress.stalled >= 2 {
-            RETRY
+            RECOVERY
         } else {
             STALLED
         };
-        let marker = self.record(core, cause, phase, obj(Vec::new()), now)?;
+        let reason = obj(vec![("reason".into(), s("no_progress"))]);
+        let marker = self.record(core, cause, phase, reason, now)?;
         self.wake(core, &marker, now, doors)
     }
 }
@@ -275,6 +280,10 @@ pub(super) struct Progress {
     pub evidence: Vec<EventId>,
     pub stalled: usize,
     pub recoveries: usize,
+    /// Restarts since the turn last got something done.
+    pub restarts: usize,
+    /// The process stopped at least once during this turn.
+    pub restarted: bool,
     /// Door refusals in this turn as `(capability|rule, explanation)`.
     pub refusals: Vec<(String, String)>,
 }
@@ -313,6 +322,7 @@ impl Progress {
                 if let Some(job) = job {
                     self.completed_jobs.insert(job.to_owned());
                 }
+                self.restarts = 0;
                 if let Some(id) = data.get("result_event_id").and_then(Value::as_u64) {
                     self.evidence.push(EventId::new(id));
                     if self.evidence.len() > 12 {
@@ -338,6 +348,7 @@ impl Progress {
                 }
                 if data.get("outcome").and_then(Value::as_str) == Some("done") {
                     self.stalled = 0;
+                    self.restarts = 0;
                 } else {
                     self.stalled += 1;
                 }
@@ -351,12 +362,19 @@ impl Progress {
             QUESTION_RESOLVED => {
                 self.question = None;
                 self.stalled = 0;
+                self.restarts = 0;
                 if let Some(id) = data.get("answer_event_id").and_then(Value::as_u64) {
                     self.evidence.push(EventId::new(id));
                 }
             }
             STALLED => self.stalled += 1,
-            RETRY => {
+            RECOVERY if data.get("reason").and_then(Value::as_str) == Some(RESTART) => {
+                self.restarts += 1;
+                self.restarted = true;
+                // Background jobs stop with the plugin that ran them.
+                self.completed_jobs.extend(self.jobs.keys().cloned());
+            }
+            RECOVERY => {
                 self.recoveries += 1;
                 self.stalled = 0;
             }
@@ -370,20 +388,32 @@ impl Progress {
         (self.refusals.iter().filter(|(k, _)| k == key).count() >= 2).then_some(why.as_str())
     }
 
+    /// Actions the turn cannot go on without: its tools and its final answer.
+    pub(super) fn awaited(&self) -> impl Iterator<Item = &str> {
+        self.actions
+            .keys()
+            .chain(&self.final_action)
+            .filter(|action| !self.settled.contains(*action))
+            .map(String::as_str)
+    }
+
+    /// All actions the turn has no result for, its opening and progress lines included.
+    pub(super) fn unsettled(&self) -> impl Iterator<Item = &str> {
+        self.actions
+            .keys()
+            .chain(&self.speech_actions)
+            .filter(|action| !self.settled.contains(*action))
+            .map(String::as_str)
+    }
+
+    pub(super) fn waits_for_job(&self) -> bool {
+        self.jobs
+            .keys()
+            .any(|job| !self.completed_jobs.contains(job))
+    }
+
     pub(super) fn pending(&self) -> bool {
-        self.question.is_some()
-            || self
-                .actions
-                .keys()
-                .any(|action| !self.settled.contains(action))
-            || self
-                .jobs
-                .keys()
-                .any(|job| !self.completed_jobs.contains(job))
-            || self
-                .final_action
-                .as_ref()
-                .is_some_and(|action| !self.settled.contains(action))
+        self.question.is_some() || self.waits_for_job() || self.awaited().next().is_some()
     }
 }
 
@@ -765,6 +795,7 @@ pub(super) fn settle<S: Store>(
     let outcome = match receipt.outcome {
         ReceiptOutcome::Done => "done",
         ReceiptOutcome::Refused => "refused",
+        ReceiptOutcome::Unknown => "unknown",
         _ => "failed",
     };
     let marker = turn.record(
@@ -1082,22 +1113,40 @@ fn background_without_logical_turn<S: Store>(
     wake_reasoning_without_recall(core, &evidence, &extra, now, doors)
 }
 
-/// The turn identified by `correlation_id` and the marker that started it.
-fn started_turn<S: Store>(
+/// Keeps `turns` in step with a `turn.*` marker of the log.
+pub(crate) fn index_marker(turns: &mut BTreeMap<String, TurnEntry>, marker: &EventRecord) {
+    let (Some(phase), data) = (label(marker), metadata(marker)) else {
+        return;
+    };
+    let Some(id) = data.get("turn_id").and_then(Value::as_str) else {
+        return;
+    };
+    match phase {
+        STARTED => {
+            let entry = TurnEntry {
+                started: marker.id,
+                open: true,
+            };
+            turns.insert(id.to_owned(), entry);
+        }
+        COMPLETED | FAILED | CANCELLED => {
+            if let Some(turn) = turns.get_mut(id) {
+                turn.open = false;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The turn with this id and the marker that started it.
+pub(super) fn started_turn<S: Store>(
     core: &Core<S>,
-    correlation_id: &monoharness_protocol::CorrelationId,
+    id: &str,
 ) -> Result<Option<(LogicalTurn, EventRecord)>, CoreError> {
-    let id = correlation_id.as_str();
-    let marker = core
-        .store()
-        .read_in_order(None, usize::MAX)?
-        .into_iter()
-        .rev()
-        .find(|marker| {
-            label(marker) == Some(STARTED)
-                && metadata(marker).get("turn_id").and_then(Value::as_str) == Some(id)
-        });
-    let Some(marker) = marker else {
+    let Some(entry) = core.state().turns.get(id) else {
+        return Ok(None);
+    };
+    let Some(marker) = core.store().get(entry.started)? else {
         return Ok(None);
     };
     Ok(root_of_marker(core, &marker)?.map(|turn| (turn, marker)))
@@ -1110,7 +1159,7 @@ pub(super) fn record_view<S: Store>(
     view: &OpaquePayload,
     now: Time,
 ) -> Result<Vec<Effect>, CoreError> {
-    if let Some((turn, marker)) = started_turn(core, correlation_id)? {
+    if let Some((turn, marker)) = started_turn(core, correlation_id.as_str())? {
         let text = String::from_utf8_lossy(view.as_bytes());
         turn.record(
             core,
@@ -1134,7 +1183,7 @@ pub(super) fn cancel_turn<S: Store>(
     now: Time,
     doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
-    let Some((turn, marker)) = started_turn(core, correlation_id)? else {
+    let Some((turn, marker)) = started_turn(core, correlation_id.as_str())? else {
         return Ok(Vec::new());
     };
     let progress = turn.read(core)?;

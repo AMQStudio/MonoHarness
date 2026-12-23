@@ -111,6 +111,24 @@
   `z-ai-glm-5.3-free`. Brands are matched on whole tokens, so a name that only contains a brand
   name no longer gets its logo.
 
+### Restarting in the middle of a turn (`resume-turns-after-restart`)
+
+- Fixed: when the process stopped during a turn, the turn never ended and never answered. It now goes
+  on by itself at the next start, in the same conversation, and the chat shows it running. A message
+  that was recorded but not handled yet is answered too.
+- Actions that were running are never sent again. Their plugin is asked once (`state/query`, 5 s); if
+  nobody can tell, the receipt is `unknown` with reason `interrupted_by_restart`, the prompt says that
+  the process restarted, and the model decides. Turns that wait for an approval or an answer keep
+  waiting.
+- A turn interrupted twice without progress ends as failed with reason `restart_loop`.
+- **Breaking:** core has `Input::ResumeTurns` and `Effect::AskOutcome`; `RecoveryReport` has
+  `interrupted`, and `Core::open` no longer marks unanswered addressed messages as processed. The
+  outcome of a turn's action can be `unknown` in its `turn.settled` marker (it was `failed`).
+- Stop and stored turn views find their turn without reading the whole event log.
+- A model server that ignores `stream: true` and sends one ordinary answer is no longer asked twice:
+  the answer is used. If it is longer than 4 KiB the first call is repeated once without streaming,
+  and later calls to that endpoint do not ask for a stream.
+
 ### Stopping a turn (`stop-reaches-plugins`)
 
 - Fixed: Stop ended the turn and the model call but not the work a plugin was doing, so a shell

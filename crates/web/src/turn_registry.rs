@@ -1160,11 +1160,29 @@ impl ActiveTurnRegistry {
         auto_title: Option<String>,
         _user_text: String,
     ) -> (String, broadcast::Receiver<TurnEnvelope>) {
+        self.register_turn(None, soul_id, place, started_at_ms, auto_title)
+    }
+
+    /// Registers the turn `turn_id` of an earlier process as running again.
+    pub fn resume_turn(&self, turn_id: String, soul_id: String, place: String, started_at_ms: u64) {
+        self.register_turn(Some(turn_id), soul_id, place, started_at_ms, None);
+    }
+
+    fn register_turn(
+        &self,
+        resumed: Option<String>,
+        soul_id: String,
+        place: String,
+        started_at_ms: u64,
+        auto_title: Option<String>,
+    ) -> (String, broadcast::Receiver<TurnEnvelope>) {
         let mut inner = self.lock();
         Self::prune_expired(&mut inner, self.tombstone_ttl);
 
-        inner.next_seq = inner.next_seq.saturating_add(1);
-        let turn_id = format!("turn-{started_at_ms}-{}", inner.next_seq);
+        let turn_id = resumed.unwrap_or_else(|| {
+            inner.next_seq = inner.next_seq.saturating_add(1);
+            format!("turn-{started_at_ms}-{}", inner.next_seq)
+        });
         let key = (soul_id.clone(), place.clone());
 
         if let Some(prev) = inner.turns.remove(&key) {

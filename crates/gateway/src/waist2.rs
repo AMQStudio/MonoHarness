@@ -12,7 +12,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use monoharness_core::Input;
+use monoharness_core::{Input, OpenAction};
 use monoharness_protocol::{
     Action, ActionCancelParams, ActionCancelResult, ActionExecuteParams, ActionExecuteResult,
     ActionId, ActionReceiptParams, ActionReceiptResult, ApprovalResolveParams,
@@ -20,8 +20,8 @@ use monoharness_protocol::{
     BodyHeartbeatParams, BodyHeartbeatResult, BodyId, BodyState, BodyStatus,
     CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityId, MAX_INLINE_ATTACHMENT_BYTES,
     PerceptEmitParams, PerceptEmitResult, PlaceId, Receipt, ReceiptOutcome, RpcId,
-    StateQueryParams, StateQueryResult, TerminationReason, Time, Waist2Error, Waist2Headers,
-    Waist2Method, Waist2Request, Waist2Response, check_version, sort_capabilities,
+    StateQueryParams, StateQueryResult, StateQueryStatus, TerminationReason, Time, Waist2Error,
+    Waist2Headers, Waist2Method, Waist2Request, Waist2Response, check_version, sort_capabilities,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -107,6 +107,9 @@ impl fmt::Display for BodyRpcError {
 
 impl std::error::Error for BodyRpcError {}
 
+/// How long a body has to say what became of an action after a restart.
+const RESTART_ANSWER_MS: u64 = 5_000;
+
 #[derive(Debug)]
 struct PendingActionEntry {
     body_id: BodyId,
@@ -149,10 +152,12 @@ impl ActionSettlementTracker {
             .insert(action_id.clone(), false);
     }
 
-    fn unqueue(&self, action_id: &ActionId) {
+    /// Forgets an announced action. `true` when it never reached a body and was not withdrawn.
+    fn unqueue(&self, action_id: &ActionId) -> bool {
         self.queued
             .lock_unpoisoned("queued actions lock")
-            .remove(action_id);
+            .remove(action_id)
+            == Some(false)
     }
 
     /// Gives up on an action that Core settled itself: one still queued is never sent, and a
@@ -185,17 +190,36 @@ impl ActionSettlementTracker {
         soul_id: Option<String>,
         cue_guard: Option<WaitCueGuard>,
     ) -> Option<Arc<Notify>> {
+        self.register(
+            action.action_id.clone(),
+            action.capability_id.clone(),
+            action.h_act.clone(),
+            body_id,
+            soul_id,
+            cue_guard,
+        )
+    }
+
+    fn register(
+        &self,
+        action_id: ActionId,
+        capability_id: CapabilityId,
+        h_act: Option<monoharness_protocol::HAct>,
+        body_id: BodyId,
+        soul_id: Option<String>,
+        cue_guard: Option<WaitCueGuard>,
+    ) -> Option<Arc<Notify>> {
         let mut queued = self.queued.lock_unpoisoned("queued actions lock");
-        if queued.remove(&action.action_id) == Some(true) {
+        if queued.remove(&action_id) == Some(true) {
             return None;
         }
         let notify = Arc::new(Notify::new());
         self.pending.lock_unpoisoned("settlement lock").insert(
-            action.action_id.clone(),
+            action_id,
             PendingActionEntry {
                 body_id,
-                capability_id: action.capability_id.clone(),
-                h_act: action.h_act.clone(),
+                capability_id,
+                h_act,
                 soul_id,
                 cue_guard,
                 settled_notify: Arc::clone(&notify),
@@ -1295,6 +1319,122 @@ impl BodyRouter {
         .await;
     }
 
+    /// Finds out what became of `actions` that were running when the previous process stopped,
+    /// and submits one final receipt for each, in their order. No action is sent again.
+    pub fn spawn_ask_outcome(&self, actions: Vec<OpenAction>, soul_id: String) {
+        for action in &actions {
+            self.settlement.queue(&action.action_id);
+        }
+        let router = self.clone();
+        tokio::spawn(async move {
+            let answers: Vec<_> = actions
+                .into_iter()
+                .map(|action| {
+                    let (router, soul_id) = (router.clone(), soul_id.clone());
+                    tokio::spawn(async move { router.outcome_of(action, &soul_id).await })
+                })
+                .collect();
+            for answer in answers {
+                let Ok(receipt) = answer.await else { continue };
+                let action_id = receipt.action_id.clone();
+                if router.settlement.unqueue(&action_id) {
+                    let context = format!("failed to submit the outcome of action '{action_id}'");
+                    router
+                        .submit_receipt_tagged(
+                            Input::Receipt(receipt),
+                            Some(soul_id.clone()),
+                            &context,
+                        )
+                        .await;
+                } else {
+                    router.settle_and_submit(&action_id, receipt).await;
+                }
+            }
+        });
+    }
+
+    /// Asks the bodies that offer the capability of `action` what became of it. A body that is
+    /// not connected yet, or still runs the action, has [`RESTART_ANSWER_MS`] to give a result.
+    async fn outcome_of(&self, action: OpenAction, soul_id: &str) -> Receipt {
+        const POLL_MS: u64 = 100;
+        let deadline = self.clock.now().saturating_add_ms(RESTART_ANSWER_MS);
+        let bodies = loop {
+            let bodies = self.bodies_offering(&action.capability_id, soul_id);
+            if !bodies.is_empty() || self.clock.now() >= deadline {
+                break bodies;
+            }
+            let next = self.clock.now().saturating_add_ms(POLL_MS);
+            self.clock.sleep_until(next).await;
+        };
+        for (n, body_id) in bodies.into_iter().enumerate() {
+            // Stop, a crash of the body and the body's own late receipt all settle it as usual.
+            if n > 0 && !self.settlement.is_pending(&action.action_id) {
+                break;
+            }
+            let Some(settled) = self.settlement.register(
+                action.action_id.clone(),
+                action.capability_id.clone(),
+                None,
+                body_id.clone(),
+                Some(soul_id.to_owned()),
+                None,
+            ) else {
+                break;
+            };
+            let answer = self
+                .query_body_state(&body_id, action.action_id.clone())
+                .await;
+            match answer.map(|a| a.status) {
+                Ok(StateQueryStatus::Terminal { receipt })
+                    if receipt.action_id == action.action_id && receipt.validate().is_ok() =>
+                {
+                    return Receipt {
+                        capability_id: action.capability_id,
+                        ..receipt
+                    };
+                }
+                Ok(StateQueryStatus::InFlight { .. }) => {
+                    let notified = settled.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if self.settlement.is_pending(&action.action_id) {
+                        tokio::select! {
+                            () = notified => {}
+                            () = self.clock.sleep_until(deadline) => {}
+                        }
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        make_terminal_receipt(
+            action.action_id,
+            action.capability_id,
+            None,
+            ReceiptOutcome::Unknown,
+            Some(monoharness_core::OUTCOME_LOST_IN_RESTART.to_owned()),
+            "the process restarted while this action ran; it may or may not have happened"
+                .to_owned(),
+            TerminationReason::Normal,
+            self.clock.now(),
+        )
+    }
+
+    /// Live bodies that offer `capability_id` to `soul_id`.
+    fn bodies_offering(&self, capability_id: &CapabilityId, soul_id: &str) -> Vec<BodyId> {
+        let st = self.inner.lock_unpoisoned("router lock");
+        st.bodies
+            .iter()
+            .filter(|(id, conn)| {
+                conn.is_alive()
+                    && conn.capabilities().iter().any(|c| &c.id == capability_id)
+                    && st.body_soul.get(*id).is_none_or(|bound| bound == soul_id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// Soul this body was bound to at connect time (`"{plugin}@{soul}"` ids), if any.
     #[must_use]
     pub fn body_soul(&self, body_id: &BodyId) -> Option<String> {
@@ -2002,7 +2142,7 @@ impl BodyRouter {
         Ok(res.accepted)
     }
 
-    /// Queries crash-recovery state (`state/query`) on a connected body (`<= 5000 ms`).
+    /// Asks a connected body what it knows of an action (`state/query`).
     pub async fn query_body_state(
         &self,
         body_id: &BodyId,
@@ -2018,10 +2158,11 @@ impl BodyRouter {
         conn.call(
             Waist2Method::StateQuery,
             StateQueryParams {
-                headers: Waist2Headers::new(format!("query-{action_id}")),
+                // A body replays its answer to a key it has seen: every process asks anew.
+                headers: Waist2Headers::new(format!("query-{:016x}-{action_id}", self.run_nonce)),
                 action_id,
             },
-            5_000,
+            RESTART_ANSWER_MS,
             self.clock.as_ref(),
         )
         .await

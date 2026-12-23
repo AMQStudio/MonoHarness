@@ -188,6 +188,7 @@ pub fn replay_from_checkpoint<S: Store>(
             snapshot_cursor,
             replayed_events,
             resumed_inputs: Vec::new(),
+            interrupted: crate::Interrupted::default(),
         },
         verified_decisions,
         mismatches,

@@ -18,6 +18,7 @@ mod prequeue_tool_rag_tests;
 mod preview_tests;
 mod receipt_tests;
 mod registry_admin_tests;
+mod restart_tests;
 mod runtime_hardening_tests;
 mod soul_isolation_tests;
 mod stop_tests;

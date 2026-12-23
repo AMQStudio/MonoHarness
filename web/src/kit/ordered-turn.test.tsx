@@ -201,6 +201,20 @@ describe("ordered thought reasoning, sanitized tool cards and error mapping", ()
 });
 
 describe("error notice wording after partial delivery", () => {
+  it.each(["en", "id"] as const)("explains in %s a turn that was stopped after two restarts", async (locale) => {
+    const { DICTS } = await import("../i18n");
+    useStore.setState({ ...chatStoreState([
+      { id: "u1", role: "user", text: "go" },
+      asstMsg("a1", [], { turnId: "turn-e0", status: "failed", extra: { error: "server text", error_code: "restart_loop" } }),
+    ]), resolvedLocale: locale });
+    const { unmount } = renderWithStore(<Chat />);
+    const card = screen.getByTestId("chat-inline-error");
+    expect(card).toHaveTextContent(DICTS[locale].errorRestartLoop);
+    expect(card).toHaveTextContent(DICTS[locale].replyInterruptedTitle);
+    unmount();
+    useStore.setState({ resolvedLocale: "en" });
+  });
+
   it("uses Provider error — progress saved for connection failures and Delivery notice only for delivery errors", () => {
     useStore.setState(chatStoreState([
       { id: "u1", role: "user", text: "buat gambar" },

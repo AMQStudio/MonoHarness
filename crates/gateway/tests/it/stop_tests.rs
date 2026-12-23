@@ -8,7 +8,8 @@ use monoharness_gateway::GatewayHandle;
 use monoharness_protocol::{
     ActionId, BodyDiscoverResult, BodyId, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor,
     CapabilityFlags, CapabilityId, CapabilitySchemaHash, CorrelationId, PlaceId, Receipt,
-    ReceiptOutcome, TerminationReason, Time, Waist2Method, Waist2Request, Waist2Response,
+    ReceiptOutcome, StateQueryResult, StateQueryStatus, TerminationReason, Time, Waist2Method,
+    Waist2Request, Waist2Response,
 };
 use monoharness_reason::{ScriptedModelProvider, ScriptedReply};
 use serde_json::{Value, json};
@@ -20,13 +21,15 @@ use crate::soul_isolation_tests::{
     ActOnMarkerProvider, boot_inner, boot_live_valve, chat_percept, test_dir, wait_for_outcomes,
 };
 
-const CAPABILITY: &str = "tool.work";
+pub(crate) const CAPABILITY: &str = "tool.work";
 
-/// Connects a body that answers `body/discover` and stays silent on every other request.
-/// Returns the requests it received and a sender for frames it should write.
-async fn connect_silent_body(
+/// Connects a body that answers `body/discover` and, when it `knows` something, `state/query`.
+/// It stays silent on every other request. Returns the requests it received and a sender for
+/// frames it should write.
+pub(crate) async fn connect_silent_body(
     handle: &GatewayHandle,
     places: &[&str],
+    knows: Option<fn(ActionId) -> StateQueryStatus>,
 ) -> (
     mpsc::UnboundedReceiver<(Waist2Method, Value)>,
     mpsc::UnboundedSender<String>,
@@ -46,6 +49,21 @@ async fn connect_silent_body(
                     let Ok(req) = serde_json::from_str::<Waist2Request<Value>>(&line) else {
                         continue;
                     };
+                    if let (Waist2Method::StateQuery, Some(knows)) = (&req.method, knows) {
+                        let action_id =
+                            ActionId::new(req.params["action_id"].as_str().unwrap_or_default());
+                        let known = StateQueryResult {
+                            action_id: action_id.clone(),
+                            status: knows(action_id),
+                        };
+                        let answer = Waist2Response::ok(req.id, known);
+                        let frame = serde_json::to_string(&answer).expect("state");
+                        let _ = seen_tx.send((req.method, req.params));
+                        if body_write.write_all(format!("{frame}\n").as_bytes()).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
                     if req.method != Waist2Method::BodyDiscover {
                         let _ = seen_tx.send((req.method, req.params));
                         continue;
@@ -88,7 +106,7 @@ async fn connect_silent_body(
     (seen, frames)
 }
 
-fn work_reply(place: &str) -> String {
+pub(crate) fn work_reply(place: &str) -> String {
     json!({ "acts": [{
         "act": "act",
         "capability_id": CAPABILITY,
@@ -105,7 +123,13 @@ fn work_reply(place: &str) -> String {
 }
 
 /// Starts `turn_id` for `soul` with the message `text`.
-async fn start_turn(handle: &GatewayHandle, soul: &str, turn_id: &str, text: &str, ts: u64) {
+pub(crate) async fn start_turn(
+    handle: &GatewayHandle,
+    soul: &str,
+    turn_id: &str,
+    text: &str,
+    ts: u64,
+) {
     let mut percept = chat_percept(
         &format!("web:{soul}:{turn_id}"),
         "per_owner",
@@ -121,7 +145,7 @@ async fn start_turn(handle: &GatewayHandle, soul: &str, turn_id: &str, text: &st
         .expect("turn");
 }
 
-async fn next_request(
+pub(crate) async fn next_request(
     seen: &mut mpsc::UnboundedReceiver<(Waist2Method, Value)>,
 ) -> Option<(Waist2Method, String)> {
     let (method, params) = tokio::time::timeout(Duration::from_secs(3), seen.recv())
@@ -150,7 +174,7 @@ async fn stop_cancels_the_running_actions_of_one_turn_on_a_body_that_never_answe
     owner
         .souls_create(&json!({"soul_id": "bot-a", "idempotency_key": "stop-1"}))
         .expect("create bot-a");
-    let (mut seen, frames) = connect_silent_body(&handle, &turns.map(|(_, _, p)| p)).await;
+    let (mut seen, frames) = connect_silent_body(&handle, &turns.map(|(_, _, p)| p), None).await;
 
     let mut actions = Vec::new();
     let mut ts = 1_700_000_500_000u64;
@@ -243,7 +267,7 @@ async fn stop_withdraws_an_action_that_waits_for_approval() {
     assert_eq!(waiting().await, 0);
 }
 
-fn done(action_id: &ActionId, ts: u64) -> Receipt {
+pub(crate) fn done(action_id: &ActionId, ts: u64) -> Receipt {
     Receipt {
         action_id: action_id.clone(),
         capability_id: CapabilityId::new(CAPABILITY),

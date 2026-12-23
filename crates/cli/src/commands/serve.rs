@@ -205,6 +205,7 @@ pub fn run_serve_with_provider(
         // Dependency order, stderr capture, crash backoff and per-plugin locks live in the
         // supervisor; the report below is read from its state.
         supervisor.start_enabled().await;
+        owner.resume_turns().await;
 
         let kind_by_id: BTreeMap<String, PluginKind> = selected_plugins
             .iter()

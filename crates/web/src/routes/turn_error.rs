@@ -203,6 +203,13 @@ pub(super) fn classify_turn_error(detail: &str) -> TurnError {
             detail,
             status,
         )
+    } else if has("restart_loop") {
+        TurnError::new(
+            "restart_loop",
+            "The app restarted twice during this turn without any progress, so the turn was stopped. Send the message again to retry.",
+            detail,
+            status,
+        )
     } else if has("no_progress") {
         TurnError::new(
             "turn_failed",

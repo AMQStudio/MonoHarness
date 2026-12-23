@@ -19,7 +19,7 @@ import { TurnQuestionCard } from "./TurnQuestionCard";
 import { AssistantMediaList } from "./AssistantMedia";
 import { PluginMessagePartCard } from "./PluginWebviewHost";
 import { UserText, UserEditBox, UserAttachmentView } from "./UserMessageParts";
-import { friendlyUsageWindowMessage, friendlyManagedError } from "./managedErrors";
+import { friendlyManagedError, friendlyTurnError } from "./managedErrors";
 
 export interface Actions {
   attachmentsByMessage: Record<string, AttachmentInfo[]>;
@@ -154,7 +154,7 @@ function UserMessageActions({
 /** Concise error-card title: what happened and whether the turn's progress is kept (U16). */
 function errorCardTitle(raw: UiMessage, hasRenderedText: boolean, t: Dictionary): string {
   if (raw.error_code === "delivery_refused" || raw.error_code === "final_delivery_failed") return t.deliveryNoticeTitle;
-  if (friendlyUsageWindowMessage(raw, t)) return t.replyInterruptedTitle;
+  if (friendlyTurnError(raw, t)) return t.replyInterruptedTitle;
   return hasRenderedText || (raw.parts?.length ?? 0) > 0 ? t.providerErrorSaved : t.providerErrorTitle;
 }
 
@@ -375,7 +375,7 @@ export const MessageItem: FC = memo(function MessageItem() {
             <div className="min-w-0 flex-1 space-y-2">
               <p className="font-medium text-fg">{errorCardTitle(raw, hasRenderedText, t)}</p>
               <p className="text-xs leading-relaxed text-fg2">
-                {friendlyUsageWindowMessage(raw, t) ?? (isManagedMode ? friendlyManagedError(raw, t) : raw.error)}
+                {friendlyTurnError(raw, t) ?? (isManagedMode ? friendlyManagedError(raw, t) : raw.error)}
               </p>
               <div className="flex flex-wrap gap-2">
                 <Button size="xs" variant="outline" onClick={() => actions.onRegenerate()}>

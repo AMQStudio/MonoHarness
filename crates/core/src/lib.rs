@@ -8,10 +8,10 @@
 use core::fmt;
 
 use monoharness_protocol::{
-    Action, ActionId, ActorFacts, ActorId, Audience, BodyState, ClassificationVerdict,
-    CorrelationId, DeclassToken, DomainId, EventId, OpaquePayload, OriginActor, OwnerSigned,
-    Percept, PlaceId, PromiseMeta, ProtocolError, Receipt, TaggedEmbedding, Taint,
-    TerminationReason, ThoughtAct, Time,
+    Action, ActionId, ActorFacts, ActorId, Audience, BodyState, CapabilityId,
+    ClassificationVerdict, CorrelationId, DeclassToken, DomainId, EventId, OpaquePayload,
+    OriginActor, OwnerSigned, Percept, PlaceId, PromiseMeta, ProtocolError, Receipt,
+    TaggedEmbedding, Taint, TerminationReason, ThoughtAct, Time,
 };
 use serde::{Deserialize, Serialize};
 
@@ -121,7 +121,7 @@ pub use state::{
 };
 pub use turn::{
     TurnExitReason, build_fallback_task_report, core_tool_flags, door_refusal_detail,
-    ensure_night_sleep_monitor, ingest_task_report_lessons,
+    ensure_night_sleep_monitor, has_unfinished_work, ingest_task_report_lessons,
 };
 pub use working_memory::{
     PlanStep, PlanStepStatus, TouchedArtifact, VerificationEntry, VerificationStatus,
@@ -151,6 +151,12 @@ pub enum Input {
     RecordTurnView {
         correlation_id: CorrelationId,
         view: OpaquePayload,
+    },
+    /// Continues what the previous process left unfinished. Send it once per soul, when the
+    /// plugins are connected. `approved` are the held actions the owner had approved, so that
+    /// they may have run; other held actions keep waiting.
+    ResumeTurns {
+        approved: Vec<ActionId>,
     },
     ModelResult {
         request_id: EventId,
@@ -184,6 +190,38 @@ pub enum Effect {
     Cancel {
         action_id: ActionId,
     },
+    /// These actions were running when the previous process stopped. Whoever ran them has to say
+    /// what became of each one, in this order; they must never be dispatched again.
+    AskOutcome(Vec<OpenAction>),
+}
+
+/// Reason code of the `unknown` receipt of an action whose outcome was lost in a restart.
+pub const OUTCOME_LOST_IN_RESTART: &str = "interrupted_by_restart";
+
+/// An action without a final receipt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenAction {
+    pub action_id: ActionId,
+    pub capability_id: CapabilityId,
+}
+
+/// Work the previous process left unfinished, found by [`Core::open`] and continued by
+/// [`Input::ResumeTurns`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Interrupted {
+    /// Ids of the turns that have not ended.
+    pub turns: Vec<String>,
+    /// Actions without a final receipt, held ones included.
+    pub actions: Vec<OpenAction>,
+    /// Addressed messages that nobody started to answer.
+    pub messages: Vec<EventId>,
+}
+
+impl Interrupted {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.turns.is_empty() && self.actions.is_empty() && self.messages.is_empty()
+    }
 }
 
 /// Summary of crash recovery performed during [`Core::open`].
@@ -191,7 +229,9 @@ pub enum Effect {
 pub struct RecoveryReport {
     pub snapshot_cursor: Option<LogSeq>,
     pub replayed_events: usize,
+    /// Recorded inputs that need no answer and were closed while opening.
     pub resumed_inputs: Vec<EventId>,
+    pub interrupted: Interrupted,
 }
 
 /// Errors produced by [`Core::open`], [`Core::enqueue`], or [`Core::step`].
@@ -586,6 +626,11 @@ impl<S: Store> Core<S> {
     #[must_use]
     pub fn recovery_report(&self) -> &RecoveryReport {
         &self.recovery_report
+    }
+
+    /// Hands out the unfinished work once: it is continued at most once per [`Core::open`].
+    pub(crate) fn take_interrupted(&mut self) -> Interrupted {
+        std::mem::take(&mut self.recovery_report.interrupted)
     }
 
     /// Configures the opaque [`ActorId`] representing the soul itself (default `"soul"`).

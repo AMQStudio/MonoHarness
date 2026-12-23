@@ -1,7 +1,84 @@
 //! Submitting turns and percepts to an assistant, and cancelling them.
 use super::*;
 
+/// A turn that went on, or failed for good, after the process stopped in the middle of it, or
+/// that started for a message the stopped process had not handled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartedTurn {
+    pub soul_id: String,
+    pub turn_id: String,
+    pub place: String,
+    /// The message that started the turn.
+    pub prompt: String,
+    pub started_at_ms: u64,
+    /// Position of that message in the soul's event log.
+    pub first_event: usize,
+}
+
 impl GatewayOwner {
+    /// Continues what the previous process left unfinished, for every soul. Call it once the
+    /// plugins are started: they are asked about the actions they were running.
+    pub async fn resume_turns(&self) -> Vec<RestartedTurn> {
+        let mut souls = self.souls.lock_unpoisoned("souls registry lock").soul_ids();
+        souls.retain(|id| id != crate::souls::DEFAULT_SOUL_ID);
+        souls.insert(0, crate::souls::DEFAULT_SOUL_ID.to_owned());
+        let mut restarted = Vec::new();
+        for soul_id in souls {
+            match self.resume_turns_of(&soul_id).await {
+                Ok(turns) => restarted.extend(turns),
+                Err(err) => self.runlog.warn(
+                    "turn",
+                    &format!("unfinished turns of '{soul_id}' were not resumed: {err}"),
+                ),
+            }
+        }
+        restarted
+    }
+
+    async fn resume_turns_of(
+        &self,
+        soul_id: &str,
+    ) -> Result<Vec<RestartedTurn>, crate::GatewayError> {
+        let before = self.handle.read_events_for_soul(Some(soul_id)).await?;
+        // Opening a soul starts its plugins, so one with nothing to continue stays closed.
+        if !monoharness_core::has_unfinished_work(&before) {
+            return Ok(Vec::new());
+        }
+        let input = Input::ResumeTurns {
+            approved: Vec::new(),
+        };
+        self.handle.submit_and_wait_to_soul(soul_id, input).await?;
+        let events = self.handle.read_events_for_soul(Some(soul_id)).await?;
+        let restarted = events[before.len().min(events.len())..]
+            .iter()
+            .filter_map(|marker| {
+                let Some(EventDetail::Verdict { label, .. }) = &marker.detail else {
+                    return None;
+                };
+                let data: Value = serde_json::from_slice(marker.payload.as_bytes()).ok()?;
+                if !matches!(
+                    (label.as_str(), data["reason"].as_str()),
+                    ("turn.started", _)
+                        | ("turn.recovery", Some("restart"))
+                        | ("turn.failed", Some("restart_loop"))
+                ) {
+                    return None;
+                }
+                let root = data["root_event_id"].as_u64()?;
+                let first_event = events.iter().position(|e| e.id.as_u64() == root)?;
+                let message = &events[first_event];
+                Some(RestartedTurn {
+                    soul_id: soul_id.to_owned(),
+                    turn_id: data["turn_id"].as_str()?.to_owned(),
+                    place: message.place.as_str().to_owned(),
+                    prompt: String::from_utf8_lossy(message.payload.as_bytes()).into_owned(),
+                    started_at_ms: message.timestamp_ms.as_millis(),
+                    first_event,
+                })
+            });
+        Ok(restarted.collect())
+    }
+
     /// Runs the attachment custody seam over a locally built turn percept before
     /// submission, mirroring the Waist-2 `percept/emit` path: `[attachment:<id>]`
     /// markers in the text resolve into percept attachments (web-scope blobs are

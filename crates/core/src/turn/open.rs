@@ -10,24 +10,24 @@ use monoharness_protocol::{
 use crate::blake3;
 use crate::config::CoreConfig;
 use crate::event::{
-    DecisionOutcome, EventDetail, EventKind, EventRecord, ExpectationLifecycleState, LogSeq,
-    NumericFeatures,
+    EventDetail, EventKind, EventRecord, ExpectationLifecycleState, LogSeq, NumericFeatures,
 };
 use crate::expectations::{ExpectationRecord, advance_recurrence_schedule_with_tz};
-use crate::gate::DecisionReason;
 use crate::r#loop::QueueClass;
 use crate::ports::{Doors, SnapshotCheckpoint, Store};
 use crate::state::CoreState;
 use crate::{Core, CoreError, Effect, Input, RecoveryReport};
 
 use super::context_emit::{append_and_apply, wake_reasoning_for_expectation};
+use super::restart;
 
 /// Opens a [`Core`] over `store`:
 /// 1. Validates `config`;
 /// 2. Loads the latest snapshot checkpoint and verifies its `blake3` checksum (failing loudly);
 /// 3. Replays all log events after the snapshot cursor in [`LogSeq`] order;
-/// 4. Resumes any trailing unconsumed inputs in deterministic `(timestamp_ms, LogSeq)` order
-///    without calling a model or dispatching any action;
+/// 4. Closes trailing unconsumed inputs in deterministic `(timestamp_ms, LogSeq)` order without
+///    calling a model or dispatching any action, except messages that may need an answer: those
+///    are reported as interrupted, with the open turns and actions, for [`Input::ResumeTurns`];
 /// 5. Records `ConfigLoaded` if the log has no config yet or `config` changed.
 pub(crate) fn open_core<S: Store>(mut store: S, config: CoreConfig) -> Result<Core<S>, CoreError> {
     config.validate()?;
@@ -78,40 +78,30 @@ pub(crate) fn open_core<S: Store>(mut store: S, config: CoreConfig) -> Result<Co
     });
 
     let mut resumed_inputs = Vec::with_capacity(pending.len());
-    for interrupted in pending {
-        let marker_kind = match interrupted.kind {
-            EventKind::Receipt => EventKind::Verdict,
-            _ => EventKind::Decision,
+    for input in pending {
+        if restart::is_addressed(&input) {
+            continue;
+        }
+        let mut marker = if input.kind == EventKind::Receipt {
+            EventRecord::derived_from(
+                &input,
+                EventKind::Verdict,
+                input.timestamp_ms,
+                ActorId::new("core"),
+                input.place.clone(),
+                input.audience.clone(),
+                None,
+                NumericFeatures::default(),
+                OpaquePayload::default(),
+                Vec::new(),
+                Some(EventDetail::Verdict {
+                    target_event_id: input.id,
+                    label: "recovered_receipt_processed".to_owned(),
+                }),
+            )
+        } else {
+            restart::closed_unanswered(&input)
         };
-        let detail = match marker_kind {
-            EventKind::Verdict => Some(EventDetail::Verdict {
-                target_event_id: interrupted.id,
-                label: "recovered_receipt_processed".to_owned(),
-            }),
-            _ => Some(EventDetail::Decision {
-                target_event_id: interrupted.id,
-                outcome: DecisionOutcome::Processed,
-                salience: 0.0,
-                threshold: 0.0,
-                probability: 0.0,
-                draw: 0.0,
-                reason: Some(DecisionReason::Recovered),
-                trace: None,
-            }),
-        };
-        let mut marker = EventRecord::derived_from(
-            &interrupted,
-            marker_kind,
-            interrupted.timestamp_ms,
-            ActorId::new("core"),
-            interrupted.place.clone(),
-            interrupted.audience.clone(),
-            None,
-            NumericFeatures::default(),
-            OpaquePayload::default(),
-            Vec::new(),
-            detail,
-        );
         let marker_id = store.append(marker.clone())?;
         marker.id = marker_id;
         marker.seq = LogSeq::new(state.last_seq.as_u64().saturating_add(1));
@@ -120,7 +110,7 @@ pub(crate) fn open_core<S: Store>(mut store: S, config: CoreConfig) -> Result<Co
         } else {
             state.apply_event(&marker);
         }
-        resumed_inputs.push(interrupted.id);
+        resumed_inputs.push(input.id);
     }
 
     if state.recorded_config.as_ref() != Some(&config) {
@@ -165,6 +155,7 @@ pub(crate) fn open_core<S: Store>(mut store: S, config: CoreConfig) -> Result<Co
         snapshot_cursor,
         replayed_events,
         resumed_inputs,
+        interrupted: restart::interrupted(&state),
     };
 
     Ok(Core::from_parts(store, config, state, report))
@@ -188,6 +179,7 @@ impl Input {
             Self::Percept(_)
             | Self::Receipt(_)
             | Self::RecordTurnView { .. }
+            | Self::ResumeTurns { .. }
             | Self::ModelResult { .. }
             | Self::ClassifyResult { .. }
             | Self::ModelFailure { .. }

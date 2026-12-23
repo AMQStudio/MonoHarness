@@ -3449,7 +3449,7 @@ fn process_envelope<S: Store, D: DoorController>(
 
 fn process_one<S2: Store, D: DoorController>(
     core: &mut Core<S2>,
-    env: IngressEnvelope,
+    mut env: IngressEnvelope,
     ctx: &mut OwnerTaskContext<D>,
     wake_coord: &mut WakeCoordinator,
     guest_notice_cooldown: &mut std::collections::HashMap<
@@ -3465,6 +3465,12 @@ fn process_one<S2: Store, D: DoorController>(
     ctx.doors
         .sync_runtime_state(core.state().last_seq, now, used, &soul_caps);
     ctx.doors.sync_state_epoch(core.state().epoch);
+    if let Input::ResumeTurns { approved } = &mut env.input {
+        *approved = match core.store().read_in_order(None, usize::MAX) {
+            Ok(events) => monoharness_valve::approved_action_ids(&events),
+            Err(_) => Vec::new(),
+        };
+    }
     let prev_seq = core.state().last_seq;
     let is_tick = matches!(env.input, Input::Tick);
     let is_body_state = matches!(env.input, Input::BodyState(_));
@@ -5354,6 +5360,10 @@ fn dispatch_step_effects<S: Store, D: DoorController>(
             Effect::Cancel { action_id } => {
                 ctx.doors.withdraw_approval(&action_id);
                 ctx.router.spawn_cancel_action(action_id);
+            }
+            Effect::AskOutcome(actions) => {
+                let origin_soul = core.state().soul_actor_id.as_str().to_owned();
+                ctx.router.spawn_ask_outcome(actions, origin_soul);
             }
         }
     }

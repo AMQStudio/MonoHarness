@@ -168,29 +168,50 @@ fn default_invoke_streaming_falls_back_to_blocking() {
 }
 
 #[test]
-fn a_server_that_ignores_stream_true_is_read_as_a_plain_body() {
+fn a_server_that_ignores_stream_true_is_asked_once() {
+    fn provider(srv: &FakeServer) -> GenAiModelProvider {
+        GenAiModelProvider::new(GenAiModelConfig::new(
+            GenAiDialect::OpenAiChat,
+            format!("{}/v1/chat/completions", srv.url()),
+            None,
+        ))
+        .expect("provider")
+    }
     // The fake always answers a blocking JSON body, whatever the request asked for.
-    let srv = FakeServer::start(|_| {
-        Reply::json(
-            200,
-            &json!({"model":"m","choices":[{"message":{"content":OUTPUT},"finish_reason":"stop"}],
-                "usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}})
-            .to_string(),
-        )
-    });
-    let provider = GenAiModelProvider::new(GenAiModelConfig::new(
-        GenAiDialect::OpenAiChat,
-        format!("{}/v1/chat/completions", srv.url()),
-        None,
-    ))
-    .expect("provider");
+    fn plain_server(filler: usize) -> FakeServer {
+        FakeServer::start(move |_| {
+            Reply::json(
+                200,
+                &json!({"model":"m","filler":"x".repeat(filler),
+                    "choices":[{"message":{"content":OUTPUT},"finish_reason":"stop"}],
+                    "usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}})
+                .to_string(),
+            )
+        })
+    }
+    let srv = plain_server(0);
+    let blocking = provider(&srv).invoke(&request()).expect("blocking");
+    let streaming = provider(&srv);
     let mut seen = String::new();
-    let out = provider
+    let out = streaming
         .invoke_streaming(&request(), &mut |t| seen.push_str(t))
         .expect("call");
     assert_eq!(out.raw_text, OUTPUT);
+    assert_eq!(out.output, blocking.output);
+    assert_eq!(out.record.usage, blocking.record.usage);
     assert!(seen.is_empty(), "no deltas without an event stream");
-    assert_eq!(out.record.usage.expect("usage").total_tokens, 10);
+    assert_eq!(srv.captured().len(), 2, "one request per call");
+
+    // An answer too long to be kept is asked for again, but only the first time.
+    let srv = plain_server(8_192);
+    let streaming = provider(&srv);
+    for requests in [2, 3] {
+        let out = streaming
+            .invoke_streaming(&request(), &mut |_| {})
+            .expect("call");
+        assert_eq!(out.raw_text, OUTPUT);
+        assert_eq!(srv.captured().len(), requests);
+    }
 }
 
 fn gemini_events() -> Vec<String> {

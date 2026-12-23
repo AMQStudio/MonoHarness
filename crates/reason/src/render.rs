@@ -717,6 +717,16 @@ pub fn render_context_plan_for_purpose(
     dynamic_context.push('\n');
     dynamic_context.push_str(&render_temporal(sections, extras));
 
+    if sections.turn_restarted {
+        let _ = write!(
+            dynamic_context,
+            "\nrestart: the process restarted during this turn. An action reported as `{}` may or \
+             may not have happened, and background jobs may have stopped: check with a read \
+             before you repeat anything.",
+            monoharness_core::OUTCOME_LOST_IN_RESTART
+        );
+    }
+
     // Triggering event
     slots_in_order.push(ContextSlotKind::Trigger);
     dynamic_context.push('\n');

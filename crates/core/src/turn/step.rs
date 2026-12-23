@@ -32,7 +32,7 @@ impl TurnExitReason {
         match self {
             Self::Stop => "stop",
             Self::ToolCalls => "tool_calls",
-            Self::AwaitingApproval => "awaiting_approval",
+            Self::AwaitingApproval => "approved",
             Self::DoomLoop => "doom_loop",
             Self::MaxSteps => "max_steps",
             Self::Abort => "abort",
@@ -73,6 +73,9 @@ pub(crate) fn execute_turn<S: Store>(
             correlation_id,
             view,
         } => super::logical::record_view(core, &correlation_id, &view, now),
+        Input::ResumeTurns { approved } => {
+            super::restart::resume_turns(core, &approved, now, doors)
+        }
         Input::ModelResult { request_id, acts } => {
             super::actions::handle_model_result_input(core, request_id, acts, now, doors)
         }

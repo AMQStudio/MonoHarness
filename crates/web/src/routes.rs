@@ -141,6 +141,25 @@ pub fn needs_setup(owner: &GatewayOwner) -> bool {
         .is_none_or(|list| needs_setup_from_providers_list(&list))
 }
 
+/// Continues the turns that the previous process left unfinished and shows them in their chats.
+/// Waits for the virtual web body first: without it a resumed turn could not reply.
+pub async fn resume_interrupted_turns(state: AppState) {
+    let web_body = monoharness_protocol::BodyId::new(crate::web_body::WEB_BODY_ID);
+    for _ in 0..50 {
+        if state.owner.handle().router().is_body_connected(&web_body) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Model calls stream only while someone listens, so listen before the first one starts.
+    let hub = state.owner.handle().preview();
+    let _listening = hub.subscribe();
+    for turn in state.owner.resume_turns().await {
+        let preview = hub.subscribe_for_place(&turn.place);
+        tokio::spawn(follow_restarted_turn(state.clone(), turn, preview));
+    }
+}
+
 async fn all_events_for_soul(
     owner: &GatewayOwner,
     soul_id: &str,

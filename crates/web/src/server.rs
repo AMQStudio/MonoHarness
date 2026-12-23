@@ -166,7 +166,8 @@ pub async fn start(state: AppState, config: WebConfig) -> Result<WebServerHandle
     if let Some(warning) = state.web_assets.placeholder_warning() {
         eprintln!("{warning}");
     }
-    let app = build_app(state);
+    let app = build_app(state.clone());
+    tokio::spawn(routes::resume_interrupted_turns(state));
     let task = tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {
             eprintln!("web server error: {e}");

@@ -1148,6 +1148,27 @@ fn approval_manager_restart_replay_and_partitioned_untrusted_flood_protection() 
         .expect("restored pending");
     assert_eq!(restored.pending.state_epoch, 3);
     assert_eq!(restored.pending.h_act, held_pending.h_act);
+
+    // Only the owner's approval makes a held action one that may have run.
+    assert!(monoharness_valve::approved_action_ids(&events).is_empty());
+    for approved in [false, true] {
+        let resolved = ApprovalLogRecord::Resolved {
+            action_id: ActionId::new("trusted-owner-1"),
+            h_act: held_pending.h_act.clone(),
+            state_epoch: 3,
+            approved,
+            resolver: ActorId::new("owner:muqsith"),
+            resolved_at_ms: now,
+            expires_at_ms: now,
+            is_embodied: false,
+            out_of_band_channel: true,
+            signature: String::new(),
+        };
+        let mut event = events[1].clone();
+        event.payload = OpaquePayload::from_bytes(serde_json::to_vec(&resolved).unwrap());
+        let ids = monoharness_valve::approved_action_ids(&[event]);
+        assert_eq!(ids.len(), usize::from(approved));
+    }
 }
 
 #[allow(non_snake_case)]

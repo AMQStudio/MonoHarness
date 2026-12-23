@@ -8,5 +8,6 @@ mod gate_recall_c3;
 mod learning_tck_c7;
 mod logical_turn;
 mod prior_loaded;
+mod restart;
 mod sim_reliability_c9;
 mod working_memory_c8;

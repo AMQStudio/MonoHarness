@@ -146,6 +146,14 @@ pub struct WakeSnapshotRecord {
     pub anchor_check_due: bool,
 }
 
+/// Where a logical turn starts in the log, and whether it is still going on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnEntry {
+    /// The marker that started the turn.
+    pub started: EventId,
+    pub open: bool,
+}
+
 /// Complete deterministic projection state rebuilt from snapshot + event tail.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreState {
@@ -158,6 +166,9 @@ pub struct CoreState {
     pub actor_facts: BTreeMap<ActorId, ActorFactsEntry>,
     pub in_flight_actions: BTreeMap<ActionId, InFlightAction>,
     pub pending_approvals: BTreeMap<ActionId, PendingApprovalEntry>,
+    /// Every logical turn by its id, so that finding one needs no walk through the log.
+    #[serde(default)]
+    pub turns: BTreeMap<String, TurnEntry>,
     pub terminal_receipts: BTreeMap<ActionId, Receipt>,
     pub unconsumed_inputs: BTreeMap<EventId, EventRecord>,
 
@@ -268,6 +279,7 @@ impl CoreState {
             actor_facts: BTreeMap::new(),
             in_flight_actions: BTreeMap::new(),
             pending_approvals: BTreeMap::new(),
+            turns: BTreeMap::new(),
             terminal_receipts: BTreeMap::new(),
             unconsumed_inputs: BTreeMap::new(),
             soul_actor_id: ActorId::new(DEFAULT_SOUL_ACTOR_ID),
@@ -797,6 +809,7 @@ impl CoreState {
         if matches!(&record.detail, Some(EventDetail::Verdict { label, .. })
             if record.kind == EventKind::Verdict && label.starts_with("turn."))
         {
+            crate::turn::logical::index_marker(&mut self.turns, record);
             return;
         }
 

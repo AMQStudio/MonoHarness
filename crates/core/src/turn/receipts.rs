@@ -323,7 +323,11 @@ pub(super) fn handle_receipt_input<S: Store>(
         ReceiptOutcome::Failed => {
             (!non_fault && receipt_payload_text.is_some()) || was_pending_approval
         }
-        ReceiptOutcome::Held | ReceiptOutcome::Unknown => false,
+        // Nobody else would tell the conversation that its action was interrupted.
+        ReceiptOutcome::Unknown => {
+            receipt.reason_code.as_deref() == Some(crate::OUTCOME_LOST_IN_RESTART)
+        }
+        ReceiptOutcome::Held => false,
     };
     if effects.is_empty()
         && cause_id.is_some()

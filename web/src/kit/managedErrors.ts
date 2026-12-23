@@ -35,6 +35,12 @@ export function friendlyUsageWindowMessage(raw: UiMessage, t: Dictionary): strin
     : t.usageWindowExceededNoReset;
 }
 
+/** Failures the app explains in the user's language, in every shell. */
+export function friendlyTurnError(raw: UiMessage, t: Dictionary): string | null {
+  if (raw.error_code === "restart_loop") return t.errorRestartLoop;
+  return friendlyUsageWindowMessage(raw, t);
+}
+
 export function friendlyManagedError(raw: UiMessage, t: Dictionary): string {
   const msg = raw.error ?? "";
   const lower = msg.toLowerCase();
@@ -43,8 +49,8 @@ export function friendlyManagedError(raw: UiMessage, t: Dictionary): string {
   if (code === "provider_timeout" || /timed?\s?out/i.test(msg)) {
     return t.errorTimedOut;
   }
-  const usageFriendly = friendlyUsageWindowMessage(raw, t);
-  if (usageFriendly) return usageFriendly;
+  const friendly = friendlyTurnError(raw, t);
+  if (friendly) return friendly;
   // Output-format / empty-reply failures are not "model unavailable": show the
   // actual reason (the provider answered, just not with a usable reply).
   if (code === "invalid_model_output" || code === "empty_reply") {

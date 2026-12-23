@@ -7,7 +7,9 @@ use crate::fixtures::{mock_config, runtime_options};
 use crate::gateway_tests::{MockBodyBehavior, mpsc_tx_handle::BodyControl, spawn_ndjson_mock_body};
 use std::sync::Arc;
 
-use monoharness_core::{CoreConfig, EventDetail, EventRecord, Input, MemStore, NoopDoors, Store};
+use monoharness_core::{
+    CoreConfig, EventDetail, EventRecord, Input, MemStore, NoopDoors, Store, StoreError,
+};
 use monoharness_gateway::governance::{
     build_valve_config, build_valve_snapshot, pending_approvals_with_router,
 };
@@ -144,7 +146,11 @@ pub(crate) async fn boot_inner(
     boot_inner_full(dir, provider, Vec::new(), None).await
 }
 
-async fn start_owner_with_doors<D: monoharness_gateway::DoorController + 'static>(
+async fn start_owner_with_doors<
+    S: Store + Send + 'static,
+    D: monoharness_gateway::DoorController + 'static,
+>(
+    open_store: impl FnOnce() -> Result<S, StoreError> + Send + 'static,
     dir: &std::path::Path,
     cfg: GatewayConfig,
     clock: Arc<dyn monoharness_gateway::Clock>,
@@ -154,13 +160,14 @@ async fn start_owner_with_doors<D: monoharness_gateway::DoorController + 'static
 ) -> (GatewayRuntime, Arc<GatewayOwner>) {
     let secrets = ProviderSecrets::default();
     let core_cfg = CoreConfig {
-        sleep_idle_ms: 10,
+        // At 03:00 in the soul's time zone sleep would use up the scripted replies.
+        sleep_enabled: false,
         ..CoreConfig::default()
     };
     let rt = GatewayRuntime::start(
         cfg.clone(),
         &secrets,
-        || Ok(MemStore::new()),
+        open_store,
         core_cfg,
         doors,
         GatewayOptions {
@@ -204,6 +211,27 @@ async fn start_owner_with_doors<D: monoharness_gateway::DoorController + 'static
     (rt, owner)
 }
 
+/// Like [`boot_inner`], with the default soul's log in `dir` instead of in memory.
+pub(crate) async fn boot_on_disk(
+    dir: &std::path::Path,
+    provider: Arc<dyn ModelProvider>,
+) -> (GatewayRuntime, Arc<GatewayOwner>) {
+    let mut cfg = mock_config("mock");
+    cfg.data_dir = Some(dir.to_path_buf());
+    cfg.runtime.burst_debounce_ms = 0;
+    let store = StoreConfig::new(dir.to_path_buf());
+    start_owner_with_doors(
+        move || SegmentedStore::open(store),
+        dir,
+        cfg,
+        Arc::new(SystemClock::new()),
+        provider,
+        NoopDoors,
+        None,
+    )
+    .await
+}
+
 async fn boot_inner_full(
     dir: &std::path::Path,
     provider: Arc<dyn ModelProvider>,
@@ -239,6 +267,7 @@ async fn boot_inner_full(
         },
     ];
     start_owner_with_doors(
+        || Ok(MemStore::new()),
         dir,
         cfg,
         Arc::new(SystemClock::new()),
@@ -254,6 +283,23 @@ async fn boot_inner_full(
 /// delegations failing `door_blocked` (`agent_not_permitted`) while
 /// `NoopDoors` tests masked the defect.
 pub(crate) async fn boot_live_valve(
+    dir: &std::path::Path,
+    provider: Arc<dyn ModelProvider>,
+) -> (GatewayRuntime, Arc<GatewayOwner>) {
+    boot_live_valve_with(|| Ok(MemStore::new()), dir, provider).await
+}
+
+/// Like [`boot_live_valve`], with the default soul's log in `dir`.
+pub(crate) async fn boot_live_valve_on_disk(
+    dir: &std::path::Path,
+    provider: Arc<dyn ModelProvider>,
+) -> (GatewayRuntime, Arc<GatewayOwner>) {
+    let store = StoreConfig::new(dir.to_path_buf());
+    boot_live_valve_with(move || SegmentedStore::open(store), dir, provider).await
+}
+
+async fn boot_live_valve_with<S: Store + Send + 'static>(
+    open_store: impl FnOnce() -> Result<S, StoreError> + Send + 'static,
     dir: &std::path::Path,
     provider: Arc<dyn ModelProvider>,
 ) -> (GatewayRuntime, Arc<GatewayOwner>) {
@@ -283,6 +329,7 @@ pub(crate) async fn boot_live_valve(
     .expect("valve build task")
     .expect("valve policies build");
     start_owner_with_doors(
+        open_store,
         dir,
         cfg,
         clock,

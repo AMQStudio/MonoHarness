@@ -1667,6 +1667,24 @@ pub fn project_pending_approvals_from_events(
     (epoch, open)
 }
 
+/// Held actions in `events` that the owner approved, so that they may have been carried out.
+#[must_use]
+pub fn approved_action_ids(events: &[EventRecord]) -> Vec<ActionId> {
+    events
+        .iter()
+        .filter(|event| event.kind == EventKind::DoorVerdict)
+        .filter_map(|event| serde_json::from_slice(event.payload.as_bytes()).ok())
+        .filter_map(|record| match record {
+            ApprovalLogRecord::Resolved {
+                action_id,
+                approved: true,
+                ..
+            } => Some(action_id),
+            _ => None,
+        })
+        .collect()
+}
+
 fn is_grant_valid(
     grant: &ApprovalGrant,
     expected_action_id: &ActionId,

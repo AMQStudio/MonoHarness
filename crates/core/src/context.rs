@@ -749,6 +749,9 @@ pub struct ContextSections {
     pub now_ms: Time,
     pub knowledge_cutoff: Option<String>,
     pub anchor_check_due: bool,
+    /// The process restarted during the turn of this wake.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turn_restarted: bool,
     pub trigger: Option<ContextSegment>,
     /// Additional coalesced trigger segments when multiple rapid messages are batched into one
     /// wake, ordered chronologically before `trigger`. Empty for single-message wakes.

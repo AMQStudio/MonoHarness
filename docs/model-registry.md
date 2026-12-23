@@ -129,6 +129,9 @@ recorded on each `model_call` event as `effort`.
 
 ## Long calls
 
+A server that ignores `stream: true` and sends one ordinary JSON answer works too: the answer is used
+as it is, and later calls to that endpoint do not ask for a stream. Text then appears all at once.
+
 A model call is never cut off for taking long, reasoning a lot or streaming quietly; only the
 user's Stop ends it. `runtime.model_timeout_ms` defaults to `0` (no limit); setting a value
 makes it an explicit per-call limit. Connections dropped at transport level are retried per the

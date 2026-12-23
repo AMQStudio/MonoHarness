@@ -433,6 +433,7 @@ export const id: Dictionary = {
   retryUpload: "Coba lagi",
   uploadBlockedHint: "Tunggu unggahan selesai atau coba lagi file yang gagal sebelum mengirim.",
   errorTimedOut: "Asisten terlalu lama merespons. Silakan coba lagi.",
+  errorRestartLoop: "Aplikasi dimulai ulang dua kali selama giliran ini tanpa ada kemajuan, jadi giliran ini dihentikan. Kirim lagi pesannya untuk mencoba ulang.",
   dropArtifactHint: "Lepas untuk melampirkan artefak ke pesan",
   dropFileToArtifactHint: "Seret file teks atau kode untuk disimpan sebagai artefak",
   unsupportedArtifactFile: "Hanya file teks, Markdown, HTML, SVG, atau kode yang bisa disimpan sebagai artefak.",

@@ -195,6 +195,10 @@ fn assemble_full_context_plan<S: Store>(
 ) -> Result<ContextPlan, CoreError> {
     let soul_id = core.state().soul_actor_id.clone();
     let logical_turn = super::logical::for_event(core, trigger)?;
+    let turn_restarted = match &logical_turn {
+        Some(turn) => turn.read(core)?.restarted,
+        None => false,
+    };
     let receipt_cues = if logical_turn.is_some() {
         Vec::new()
     } else {
@@ -496,6 +500,7 @@ fn assemble_full_context_plan<S: Store>(
         now_ms: now,
         knowledge_cutoff: core.state().knowledge_cutoff.clone(),
         anchor_check_due,
+        turn_restarted,
         trigger: trigger_seg,
         coalesced_triggers: Vec::new(),
         task: None,

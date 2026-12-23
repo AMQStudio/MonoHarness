@@ -139,6 +139,52 @@ pub(super) struct TurnDriver {
 }
 
 impl TurnDriver {
+    fn new(
+        state: &AppState,
+        turn_id: String,
+        soul_id: String,
+        place: String,
+        user_prompt: String,
+    ) -> Self {
+        let now = std::time::Instant::now();
+        Self {
+            turns: Arc::clone(&state.turns),
+            sessions: Arc::clone(&state.sessions),
+            turn_id,
+            owner: Arc::clone(&state.owner),
+            data_dir: state.data_dir.clone(),
+            soul_id,
+            place,
+            user_prompt,
+            preview: None,
+            result_rx: None,
+            current_draft: String::new(),
+            last_emitted_draft: String::new(),
+            emitted_text: String::new(),
+            start_total: 0,
+            seen_window_events: 0,
+            pending_tool_ids: Default::default(),
+            held_tool_ids: Default::default(),
+            action_caps_by_id: HashMap::new(),
+            speeches: Default::default(),
+            spoken: Default::default(),
+            causal_ids: Default::default(),
+            final_spoken: false,
+            completed: false,
+            failure: None,
+            cancelled: false,
+            emitted_media_keys: Default::default(),
+            media_parts: 0,
+            cap_ui_meta: build_cap_ui_meta_map(state),
+            working: crate::working_context::WorkingContext::default(),
+            _place_guard: None,
+            started_at: now,
+            last_activity_at: now,
+            flushing_started_at: None,
+            finished: false,
+        }
+    }
+
     /// Notes stream activity and restarts the flush window when one is open.
     fn touch(&mut self) {
         self.last_activity_at = std::time::Instant::now();
@@ -615,7 +661,7 @@ impl TurnDriver {
                 }
                 self.phase("waiting_for_question", None);
             }
-            "turn.question_resolved" => self.phase("waiting_model", None),
+            "turn.question_resolved" | "turn.recovery" => self.phase("waiting_model", None),
             "turn.background_completed" => {
                 if let Some(id) = data["job_id"].as_str() {
                     let preview_raw = data["stderr_tail"]
@@ -875,7 +921,7 @@ impl TurnDriver {
 }
 
 pub(super) async fn run_turn_driver(mut drv: TurnDriver) {
-    let mut max_flush_start: Option<std::time::Instant> = None;
+    let mut max_flush_start = drv.flushing_started_at;
     while !drv.finished {
         if !drv.turns.contains_running(&drv.turn_id) {
             drv.finished = true;
@@ -1123,45 +1169,37 @@ pub(super) async fn spawn_queued_or_immediate_turn(
             .await;
         let _ = tx.send(res.map_err(|e| turn_error_from_admin(&e)));
     });
-    let cap_ui_meta = build_cap_ui_meta_map(&state);
-    let now_inst = std::time::Instant::now();
-    let turn_id_out = turn_id.clone();
-    let driver = TurnDriver {
-        turns: Arc::clone(&state.turns),
-        sessions: Arc::clone(&state.sessions),
-        turn_id,
-        owner,
-        data_dir: state.data_dir.clone(),
-        soul_id,
-        place,
-        user_prompt: prompt_for_title,
-        preview: Some(preview),
-        result_rx: Some(result_rx),
-        current_draft: String::new(),
-        last_emitted_draft: String::new(),
-        emitted_text: String::new(),
-        start_total,
-        seen_window_events: 0,
-        pending_tool_ids: std::collections::HashSet::new(),
-        held_tool_ids: std::collections::HashSet::new(),
-        action_caps_by_id: HashMap::new(),
-        speeches: Default::default(),
-        spoken: Default::default(),
-        causal_ids: Default::default(),
-        final_spoken: false,
-        completed: false,
-        failure: None,
-        cancelled: false,
-        emitted_media_keys: std::collections::HashSet::new(),
-        media_parts: 0,
-        cap_ui_meta,
-        working: crate::working_context::WorkingContext::default(),
-        _place_guard: Some(place_guard),
-        started_at: now_inst,
-        last_activity_at: now_inst,
-        flushing_started_at: None,
-        finished: false,
-    };
+    let mut driver = TurnDriver::new(&state, turn_id.clone(), soul_id, place, prompt_for_title);
+    driver.preview = Some(preview);
+    driver.result_rx = Some(result_rx);
+    driver.start_total = start_total;
+    driver._place_guard = Some(place_guard);
     tokio::spawn(run_turn_driver(driver));
-    (turn_id_out, rx)
+    (turn_id, rx)
+}
+
+/// Shows `turn`, which the runtime continued after a restart, like any running turn. Its parts
+/// come from the event log, from the turn's first event on.
+pub(super) async fn follow_restarted_turn(
+    state: AppState,
+    turn: monoharness_gateway::RestartedTurn,
+    preview: monoharness_gateway::PreviewSubscription,
+) {
+    let place_guard = state
+        .turns
+        .place_gate(&turn.soul_id, &turn.place)
+        .lock_owned()
+        .await;
+    state.turns.resume_turn(
+        turn.turn_id.clone(),
+        turn.soul_id.clone(),
+        turn.place.clone(),
+        turn.started_at_ms,
+    );
+    let mut driver = TurnDriver::new(&state, turn.turn_id, turn.soul_id, turn.place, turn.prompt);
+    driver.preview = Some(preview);
+    driver.start_total = turn.first_event;
+    driver.flushing_started_at = Some(std::time::Instant::now());
+    driver._place_guard = Some(place_guard);
+    run_turn_driver(driver).await;
 }

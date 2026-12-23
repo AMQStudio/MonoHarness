@@ -13,7 +13,7 @@ use monoharness_protocol::{
     ThoughtAct, Time,
 };
 
-fn t(ms: u64) -> Time {
+pub(crate) fn t(ms: u64) -> Time {
     Time::from_millis(ms)
 }
 
@@ -32,7 +32,7 @@ fn cap_desc(id: &str, communicative: bool) -> CapabilityDescriptor {
     }
 }
 
-fn boot(caps: &[(&str, bool)]) -> Result<Core<MemStore>, CoreError> {
+pub(crate) fn boot(caps: &[(&str, bool)]) -> Result<Core<MemStore>, CoreError> {
     let mut core = Core::open(MemStore::new(), CoreConfig::default())?;
     let mut doors = NoopDoors;
     core.step(
@@ -49,7 +49,7 @@ fn boot(caps: &[(&str, bool)]) -> Result<Core<MemStore>, CoreError> {
     Ok(core)
 }
 
-fn user_percept(text: &str, turn_id: Option<&str>, ms: u64) -> Percept {
+pub(crate) fn user_percept(text: &str, turn_id: Option<&str>, ms: u64) -> Percept {
     let mut p = Percept::minimal(
         ActorId::new("owner"),
         PlaceId::new("web:soul"),
@@ -63,7 +63,7 @@ fn user_percept(text: &str, turn_id: Option<&str>, ms: u64) -> Percept {
     p
 }
 
-fn background_percept(payload: serde_json::Value, ms: u64) -> Percept {
+pub(crate) fn background_percept(payload: serde_json::Value, ms: u64) -> Percept {
     let mut p = Percept::minimal(
         ActorId::new("plugin-workspace"),
         PlaceId::new("web:soul"),
@@ -75,7 +75,7 @@ fn background_percept(payload: serde_json::Value, ms: u64) -> Percept {
     p
 }
 
-fn wake_request(effects: &[Effect]) -> Option<monoharness_protocol::EventId> {
+pub(crate) fn wake_request(effects: &[Effect]) -> Option<monoharness_protocol::EventId> {
     effects.iter().find_map(|e| match e {
         Effect::Model {
             purpose: ModelPurpose::Reason,
@@ -85,7 +85,7 @@ fn wake_request(effects: &[Effect]) -> Option<monoharness_protocol::EventId> {
     })
 }
 
-fn dispatches(effects: &[Effect]) -> Vec<Action> {
+pub(crate) fn dispatches(effects: &[Effect]) -> Vec<Action> {
     effects
         .iter()
         .filter_map(|e| match e {
@@ -95,7 +95,11 @@ fn dispatches(effects: &[Effect]) -> Vec<Action> {
         .collect()
 }
 
-fn act(capability: &str, payload: &[u8], used_ids: &[monoharness_protocol::EventId]) -> ThoughtAct {
+pub(crate) fn act(
+    capability: &str,
+    payload: &[u8],
+    used_ids: &[monoharness_protocol::EventId],
+) -> ThoughtAct {
     ThoughtAct::Act {
         capability_id: CapabilityId::new(capability),
         places: vec![PlaceId::new("web:soul")],
@@ -109,7 +113,7 @@ fn act(capability: &str, payload: &[u8], used_ids: &[monoharness_protocol::Event
     }
 }
 
-fn done_receipt(action: &Action, detail: Option<&str>, ms: u64) -> Receipt {
+pub(crate) fn done_receipt(action: &Action, detail: Option<&str>, ms: u64) -> Receipt {
     Receipt {
         action_id: action.action_id.clone(),
         capability_id: action.capability_id.clone(),
@@ -124,7 +128,7 @@ fn done_receipt(action: &Action, detail: Option<&str>, ms: u64) -> Receipt {
     }
 }
 
-fn failed_receipt(action: &Action, reason: &str, ms: u64) -> Receipt {
+pub(crate) fn failed_receipt(action: &Action, reason: &str, ms: u64) -> Receipt {
     Receipt {
         action_id: action.action_id.clone(),
         capability_id: action.capability_id.clone(),
@@ -139,7 +143,7 @@ fn failed_receipt(action: &Action, reason: &str, ms: u64) -> Receipt {
     }
 }
 
-fn markers(core: &Core<MemStore>) -> Vec<(String, serde_json::Value)> {
+pub(crate) fn markers(core: &Core<MemStore>) -> Vec<(String, serde_json::Value)> {
     core.store()
         .read_in_order(None, usize::MAX)
         .expect("read events")
@@ -166,7 +170,7 @@ fn has_label(core: &Core<MemStore>, label: &str) -> bool {
     labels(core).iter().any(|l| l == label)
 }
 
-fn count_label(core: &Core<MemStore>, label: &str) -> usize {
+pub(crate) fn count_label(core: &Core<MemStore>, label: &str) -> usize {
     labels(core).iter().filter(|l| *l == label).count()
 }
 
@@ -310,8 +314,8 @@ fn explicit_final_speech_with_pending_tool_is_withheld() -> Result<(), CoreError
     Ok(())
 }
 
-struct HoldDoors {
-    hold: &'static str,
+pub(crate) struct HoldDoors {
+    pub(crate) hold: &'static str,
 }
 
 impl Doors for HoldDoors {

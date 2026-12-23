@@ -279,7 +279,7 @@ fn drive_turn(
                         }
                     }
                     // Actions settle in the step that dispatches them.
-                    Effect::Cancel { .. } => {}
+                    Effect::Cancel { .. } | Effect::AskOutcome(_) => {}
                 }
             }
             queue = next;

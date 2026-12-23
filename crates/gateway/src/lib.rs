@@ -119,7 +119,7 @@ pub use notices::{
 };
 pub use owner::{
     AdminError, ConnectError, ConnectReason, ConnectRequest, ERR_CAPABILITY_UNAVAILABLE,
-    GatewayOwner, OwnerMode, OwnerParams, ReloadReport, apply_config_patch_to_file,
+    GatewayOwner, OwnerMode, OwnerParams, ReloadReport, RestartedTurn, apply_config_patch_to_file,
     write_provider_key,
 };
 pub use plugins::{

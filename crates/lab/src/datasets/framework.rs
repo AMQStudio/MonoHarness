@@ -1509,7 +1509,7 @@ fn drive_model_effects(
                     });
                 }
                 // Dispatched actions are only recorded, so nothing is running.
-                Effect::Cancel { .. } => {}
+                Effect::Cancel { .. } | Effect::AskOutcome(_) => {}
                 Effect::Model { purpose, plan } => {
                     wakes = wakes.saturating_add(1);
                     let request_id = plan
