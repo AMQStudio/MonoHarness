@@ -391,7 +391,8 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
-    for _ in 0..200 {
+    // Generous, so that a busy machine does not fail the test.
+    for _ in 0..2_000 {
         if check().await {
             return;
         }

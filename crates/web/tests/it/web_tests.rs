@@ -1662,7 +1662,7 @@ async fn default_and_created_souls_reload_config_and_memory_stats_and_unconfigur
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn plugin_metadata_scoping_and_app_mono_self_guide() {
+async fn plugin_metadata_scoping_and_self_guide_names_the_app() {
     let extra_cfg = r#"
 [plugins.managed-plug]
 enabled = true
@@ -1856,7 +1856,7 @@ command = "/bin/false"
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // 2. Wave 4: Self-guide uses "App Mono" rather than legacy "WebUI".
+    // 2. The self-guide names the app as people see it.
     let self_snap = monoharness_core::CoreSelfSnapshot {
         protocol_version: monoharness_protocol::CURRENT_PROTOCOL_VERSION,
         visible_scope_summary: monoharness_core::VisibleScopeSummary {
@@ -1867,7 +1867,7 @@ command = "/bin/false"
         recent_receipt_cues: Vec::new(),
     };
     let guide_text = monoharness_reason::render_self_guide(&self_snap, None);
-    assert!(guide_text.contains("App Mono"), "{guide_text}");
+    assert!(guide_text.contains("app: \"MonoHarness\""), "{guide_text}");
     assert!(!guide_text.contains("WebUI"), "{guide_text}");
 
     drop(env.rt);

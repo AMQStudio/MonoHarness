@@ -1182,7 +1182,10 @@ async fn a_plugin_works_for_the_assistants_it_is_on_for() {
     let inh_cfg = owner
         .plugin_config_get("shared", Some("inherits"))
         .expect("get inherited config");
-    assert_eq!(inh_cfg["config"]["endpoint"], json!("https://common.example"));
+    assert_eq!(
+        inh_cfg["config"]["endpoint"],
+        json!("https://common.example")
+    );
     assert_eq!(inh_cfg["fields"]["endpoint"]["inherited"], json!(true));
 
     let own_patch = json!({ "endpoint": "https://adds.example" });
@@ -1204,7 +1207,10 @@ async fn a_plugin_works_for_the_assistants_it_is_on_for() {
     let reset_cfg = owner
         .plugin_config_get("shared", Some("adds"))
         .expect("get reverted config");
-    assert_eq!(reset_cfg["config"]["endpoint"], json!("https://common.example"));
+    assert_eq!(
+        reset_cfg["config"]["endpoint"],
+        json!("https://common.example")
+    );
     assert_eq!(reset_cfg["fields"]["endpoint"]["inherited"], json!(true));
 
     // Link plugin: connecting the same account (marked `account: true` in config_schema)
@@ -1348,6 +1354,7 @@ async fn per_soul_plugin_instance_bound_and_dispatch_isolated() {
     handle.router().spawn_dispatch_action(
         make_action("act-default-1", "for-default", 1_700_000_101_000),
         Some("soul".to_owned()),
+        None,
     );
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     let recorded = read_record();
@@ -1359,6 +1366,7 @@ async fn per_soul_plugin_instance_bound_and_dispatch_isolated() {
     handle.router().spawn_dispatch_action(
         make_action("act-aux-1", "for-aux", 1_700_000_102_000),
         Some("bot-a".to_owned()),
+        None,
     );
     let mut delivered = false;
     for _ in 0..100 {
@@ -1459,7 +1467,7 @@ async fn sandbox_plugin_mediated_or_fail_closed() {
         };
         handle
             .router()
-            .spawn_dispatch_action(action, Some("bot-a".to_owned()));
+            .spawn_dispatch_action(action, Some("bot-a".to_owned()), None);
         let mut inside = false;
         for _ in 0..100 {
             if record_inside.exists() {

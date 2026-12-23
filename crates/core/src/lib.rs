@@ -885,6 +885,12 @@ impl<S: Store> Core<S> {
         turn::logical::turn_cause_and_place_for_request(self, request_id)
     }
 
+    /// The id of the turn whose model asked for `action_id`, while the action is held or running.
+    #[must_use]
+    pub fn turn_id_of_action(&self, action_id: &monoharness_protocol::ActionId) -> Option<String> {
+        turn::logical::turn_id_of_action(self, action_id)
+    }
+
     /// Brings a plan up to date that the shell held back: messages that joined its turn since
     /// and the newest events of its place. Returns item audiences for the context door, or
     /// `None` when the turn has ended and the plan must not be sent.

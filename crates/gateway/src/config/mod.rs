@@ -333,10 +333,13 @@ pub struct SoulConfig {
     pub instructions: Option<String>,
 }
 
+/// The name of the assistant that is there from the start.
+pub const DEFAULT_SOUL_NAME: &str = "Mono";
+
 impl Default for SoulConfig {
     fn default() -> Self {
         Self {
-            name: "Mono".to_owned(),
+            name: DEFAULT_SOUL_NAME.to_owned(),
             language: crate::notices::DEFAULT_SOUL_LANGUAGE.to_owned(),
             timezone: "UTC".to_owned(),
             seed: 1,

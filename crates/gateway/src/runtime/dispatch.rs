@@ -2,7 +2,6 @@
 
 use super::*;
 
-
 /// Data of `event` when it is the turn marker `expected`.
 pub(super) fn turn_marker(event: &EventRecord, expected: &str) -> Option<serde_json::Value> {
     match &event.detail {
@@ -357,7 +356,9 @@ pub(super) fn dispatch_step_effects(
                     action.h_act.as_ref().map(|h| h.as_str().to_owned()),
                 );
                 let origin_soul = soul.core.state().soul_actor_id.as_str().to_owned();
-                ctx.router.spawn_dispatch_action(action, Some(origin_soul));
+                let turn_id = soul.core.turn_id_of_action(&action.action_id);
+                ctx.router
+                    .spawn_dispatch_action(action, Some(origin_soul), turn_id);
             }
             Effect::Cancel { action_id } => {
                 soul.doors.withdraw_approval(&action_id);

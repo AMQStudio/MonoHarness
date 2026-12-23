@@ -267,7 +267,7 @@ pub fn render_self_guide(guide: &CoreSelfSnapshot, valve: Option<&ValveSelfSnaps
         out.push('\n');
     }
 
-    out.push_str(&format!("- app_mono: \"{WEB_APP_NAME}\" (places web:*) is your active chat workspace right here; channel adapters bridge external chats\n"));
+    out.push_str(&format!("- app: \"{WEB_APP_NAME}\" (places web:*) is your active chat workspace right here; channel adapters bridge external chats\n"));
     out.push_str("- proactive_concierge: act proactively with available tools and system.* capabilities (settings, plugins, assistants, schedules, diagnostics) rather than passive refusals\n");
     out.push_str(&format!("- subscription_readonly: explain plan/usage/quota read-only via system.subscription_info and direct users to Account/Usage in {WEB_APP_NAME}; never mutate billing or subscriptions\n"));
 

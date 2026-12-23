@@ -1325,15 +1325,21 @@ impl BodyRouter {
     }
 
     /// Spawns a bounded async task to dispatch `action` to the body owning its primary place,
-    /// settling in Core AT MOST ONCE under `action_timeout_ms`.
-    pub fn spawn_dispatch_action(&self, action: Action, soul_id: Option<String>) {
+    /// settling in Core AT MOST ONCE under `action_timeout_ms`. The body gets `turn_id` as
+    /// `_meta.task_id`.
+    pub fn spawn_dispatch_action(
+        &self,
+        action: Action,
+        soul_id: Option<String>,
+        turn_id: Option<String>,
+    ) {
         let router = self.clone();
         let action_id = action.action_id.clone();
         self.settlement.queue(&action_id);
         let ticket = self.enter(&action, soul_id.as_deref());
         tokio::spawn(async move {
             router
-                .dispatch_in_turn(action, soul_id.as_deref(), ticket)
+                .dispatch_in_turn(action, soul_id.as_deref(), turn_id, ticket)
                 .await;
             router.settlement.unqueue(&action_id);
         });
@@ -1775,13 +1781,14 @@ impl BodyRouter {
     /// Dispatches `action` to its target body under `action_timeout_ms` and settles once.
     pub async fn dispatch_action_for_soul(&self, action: Action, soul_id: Option<&str>) {
         let ticket = self.enter(&action, soul_id);
-        self.dispatch_in_turn(action, soul_id, ticket).await;
+        self.dispatch_in_turn(action, soul_id, None, ticket).await;
     }
 
     async fn dispatch_in_turn(
         &self,
         mut action: Action,
         soul_id: Option<&str>,
+        turn_id: Option<String>,
         mut ticket: turnstile::Ticket,
     ) {
         // Hooks of other plugins, and the plugin's own arguments, never contain it.
@@ -2019,8 +2026,13 @@ impl BodyRouter {
             return;
         };
 
+        let mut headers = call_headers(format!("exec-{}", action.action_id), context);
+        if let Some(turn_id) = turn_id {
+            let turn_id = monoharness_protocol::MetaValue::String(turn_id);
+            headers.meta.insert("task_id".to_owned(), turn_id);
+        }
         let params = ActionExecuteParams {
-            headers: call_headers(format!("exec-{}", action.action_id), context),
+            headers,
             action_id: action.action_id.clone(),
             capability_id: action.capability_id.clone(),
             places: effective_places,

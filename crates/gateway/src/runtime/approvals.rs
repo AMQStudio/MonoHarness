@@ -13,7 +13,9 @@ pub(super) fn persist_door_approval_events(
             serde_json::from_slice::<monoharness_valve::ApprovalLogRecord>(ev.payload.as_bytes())
                 .ok()
                 .and_then(|rec| match rec {
-                    monoharness_valve::ApprovalLogRecord::Held { pending, action, .. } => {
+                    monoharness_valve::ApprovalLogRecord::Held {
+                        pending, action, ..
+                    } => {
                         let target_path = action.as_ref().and_then(|a| {
                             serde_json::from_slice::<serde_json::Value>(a.payload.as_bytes())
                                 .ok()
@@ -105,11 +107,8 @@ pub(super) fn persist_door_approval_events(
                     .as_ref()
                     .map(crate::supervisor::PluginSupervisor::builtins)
                     .unwrap_or_default();
-                let merged = crate::plugins::merge_builtin_plugins(
-                    &builtins,
-                    ctx.plugin_configs.clone(),
-                )
-                .0;
+                let merged =
+                    crate::plugins::merge_builtin_plugins(&builtins, ctx.plugin_configs.clone()).0;
                 crate::plugins::find_changes_provider(&merged, &builtins).and_then(|(pid, c)| {
                     let body_id = sup_guard
                         .as_ref()
@@ -237,8 +236,12 @@ pub(super) fn handle_resolve_approval(
                         persist_door_approval_events(&mut soul.core, &mut *soul.doors, ctx);
                         match door_dec {
                             DoorDecision::Allow | DoorDecision::Strip { .. } => {
-                                ctx.router
-                                    .spawn_dispatch_action(action, Some(soul_id.to_owned()));
+                                let turn_id = soul.core.turn_id_of_action(&action.action_id);
+                                ctx.router.spawn_dispatch_action(
+                                    action,
+                                    Some(soul_id.to_owned()),
+                                    turn_id,
+                                );
                                 Ok(ok_res)
                             }
                             DoorDecision::Refuse { reason, .. }

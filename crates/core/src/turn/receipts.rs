@@ -20,7 +20,7 @@ const DEFAULT_PROMISE_RETRY_BASE_MS: u64 = 1_000;
 
 use super::wake::flush_deferred_dependents;
 
-fn find_action_or_held_event_by_id<S: Store>(
+pub(super) fn find_action_or_held_event_by_id<S: Store>(
     core: &Core<S>,
     action_id: &ActionId,
 ) -> Result<Option<EventRecord>, CoreError> {

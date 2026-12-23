@@ -165,7 +165,7 @@ fn status_text(
 ) -> String {
     let is_owner = ctx.owner.as_ref() == Some(actor);
     let soul_name = if ctx.soul_name.trim().is_empty() {
-        "MonoHarness"
+        crate::config::DEFAULT_SOUL_NAME
     } else {
         ctx.soul_name.as_str()
     };

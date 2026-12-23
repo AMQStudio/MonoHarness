@@ -1038,7 +1038,7 @@ mod tests {
     #[test]
     fn plugin_bundled_skills_toggle_and_progressive_index_plus_three_layer_read() {
         let dir = tempfile::tempdir().unwrap();
-        let ws_skills_dir = dir.path().join("plugins/workspace/skills/docx");
+        let ws_skills_dir = dir.path().join("plugins/office/skills/docx");
         fs::create_dir_all(&ws_skills_dir).unwrap();
         fs::write(
             ws_skills_dir.join("SKILL.md"),
@@ -1047,12 +1047,12 @@ mod tests {
         .unwrap();
 
         let plugins = vec![PluginConfig {
-            id: "workspace".to_owned(),
+            id: "office".to_owned(),
             display_name: Some("Workspace".to_owned()),
             enabled: true,
             kind: crate::config::PluginKind::Capability,
             transport: BodyTransportConfig::Stdio {
-                command: "body-workspace".to_owned(),
+                command: "body-office".to_owned(),
                 args: Vec::new(),
             },
             dependencies: Vec::new(),
@@ -1067,16 +1067,16 @@ mod tests {
         let idx =
             load_active_skills_index_prompt(dir.path(), &plugins, "soul").expect("index rendered");
         assert!(idx.contains("skill.read({\"slug\": \"<slug>\"})"));
-        assert!(idx.contains("- docx [plugin:workspace]: When creating or editing .docx reports."));
+        assert!(idx.contains("- docx [plugin:office]: When creating or editing .docx reports."));
         assert!(
             !idx.contains("Secret Full SOP Body"),
             "compact index must not dump full SOP body into every wake: {idx}"
         );
 
         // 2. Toggle plugin skill off without mutating plugin file.
-        set_plugin_skill_enabled(dir.path(), Some("workspace"), "docx", false).unwrap();
+        set_plugin_skill_enabled(dir.path(), Some("office"), "docx", false).unwrap();
         assert!(load_active_skills_index_prompt(dir.path(), &plugins, "soul").is_none());
-        set_plugin_skill_enabled(dir.path(), Some("workspace"), "docx", true).unwrap();
+        set_plugin_skill_enabled(dir.path(), Some("office"), "docx", true).unwrap();
 
         // 3. Resolve across plugin + learned SkillBook layers via skill.read.
         let mut book = SkillBook::new();
@@ -1085,7 +1085,7 @@ mod tests {
                 procedure_id: Some(EventId::new(7)),
                 name: "Deploy Check".to_owned(),
                 steps: vec!["Run tests".to_owned(), "Check health".to_owned()],
-                required_cap_ids: vec![CapabilityId::new("workspace.run")],
+                required_cap_ids: vec![CapabilityId::new("office.run")],
                 capability_schema_hash: CapabilitySchemaHash::new("h"),
                 audience: Audience::default(),
                 domain: None,

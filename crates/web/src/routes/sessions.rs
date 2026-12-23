@@ -1,9 +1,11 @@
 //! Session list, create, fork, import, rename and delete routes.
 use super::*;
 
-/// Strips common Markdown formatting marks into clean plain text without losing content.
+/// The words of a message without its Markdown marks. Code and diagrams are left out, unless the
+/// message has nothing else.
 pub(super) fn strip_markdown_plain(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
+    let mut code = String::new();
     let mut in_fence = false;
     for line in input.lines() {
         let trimmed = line.trim();
@@ -14,17 +16,19 @@ pub(super) fn strip_markdown_plain(input: &str) -> String {
         if trimmed.is_empty() {
             continue;
         }
-        let mut s = trimmed;
-        if !in_fence {
-            s = s.trim_start_matches('#').trim_start();
-            s = s.trim_start_matches('>').trim_start();
-            if let Some(rest) = s
-                .strip_prefix("- ")
-                .or_else(|| s.strip_prefix("* "))
-                .or_else(|| s.strip_prefix("+ "))
-            {
-                s = rest;
-            }
+        if in_fence {
+            code.push_str(trimmed);
+            code.push(' ');
+            continue;
+        }
+        let mut s = trimmed.trim_start_matches('#').trim_start();
+        s = s.trim_start_matches('>').trim_start();
+        if let Some(rest) = s
+            .strip_prefix("- ")
+            .or_else(|| s.strip_prefix("* "))
+            .or_else(|| s.strip_prefix("+ "))
+        {
+            s = rest;
         }
         let mut chars = s.chars().peekable();
         while let Some(c) = chars.next() {
@@ -61,6 +65,9 @@ pub(super) fn strip_markdown_plain(input: &str) -> String {
             out.push(c);
         }
         out.push(' ');
+    }
+    if out.trim().is_empty() {
+        out = code;
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -281,7 +288,10 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
         .map(|arr| {
             arr.iter()
                 .filter_map(|item| {
-                    let state = item.get("state").and_then(Value::as_str).unwrap_or("active");
+                    let state = item
+                        .get("state")
+                        .and_then(Value::as_str)
+                        .unwrap_or("active");
                     if state != "registered" && state != "active" {
                         return None;
                     }
@@ -322,7 +332,9 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
 
     for sid in &soul_ids {
         let contact_place = format!("web:{sid}");
-        let st = summaries_by_soul.get(sid).and_then(|m| m.get(&contact_place));
+        let st = summaries_by_soul
+            .get(sid)
+            .and_then(|m| m.get(&contact_place));
         let title = meta
             .title_for(&contact_place)
             .map(ToOwned::to_owned)
@@ -536,7 +548,14 @@ pub async fn channels_create_handler(
         .owner
         .channel_create(title, &members, main, folder, level, director)
     {
-        Ok(rec) => ok_json(channel_to_conversation_obj(&rec, None, 0, false, 0, Vec::new())),
+        Ok(rec) => ok_json(channel_to_conversation_obj(
+            &rec,
+            None,
+            0,
+            false,
+            0,
+            Vec::new(),
+        )),
         Err(err) => channel_err_response(err),
     }
 }
@@ -883,7 +902,8 @@ pub async fn sessions_list_handler(
         let owns_place = place == format!("web:{soul_id}")
             || place.starts_with(&format!("web:{soul_id}:"))
             || (!place.starts_with("web:") && event_audience(ev).iter().any(|a| a == &soul_id));
-        if owns_place && !is_internal_place(&place) && !monoharness_gateway::is_group_place(&place) {
+        if owns_place && !is_internal_place(&place) && !monoharness_gateway::is_group_place(&place)
+        {
             latest_by_place
                 .entry(place.clone())
                 .and_modify(|cur| *cur = (*cur).max(ts))
@@ -1482,4 +1502,17 @@ pub(crate) fn emit_plugin_event_for_owner(
 /// Convenience wrapper for HTTP handlers holding [`AppState`].
 pub(crate) fn emit_plugin_event(s: &AppState, event: &str, payload: Value) {
     emit_plugin_event_for_owner(&s.owner, event, payload);
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::strip_markdown_plain;
+
+    #[test]
+    fn a_preview_leaves_out_diagrams_unless_there_is_nothing_else() {
+        let answer =
+            "**Diagram**\n```mermaid\nflowchart LR\nA[Air] --> B\n```\nSee [docs](https://x.test).";
+        assert_eq!(strip_markdown_plain(answer), "Diagram See docs.");
+        assert_eq!(strip_markdown_plain("```sh\nls -la\n```"), "ls -la");
+    }
 }
