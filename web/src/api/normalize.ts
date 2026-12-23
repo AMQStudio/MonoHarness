@@ -93,6 +93,17 @@ export function parseEnvelope(r: Raw): TurnEnvelope | null {
   return r as unknown as TurnEnvelope;
 }
 
+/** A value of a suggested change as words. */
+const shownValue = (v: unknown): string => (v === null || v === undefined || v === "" ? "" : typeof v === "object" ? Object.values(v).map(shownValue).filter(Boolean).join(", ") : String(v));
+
+function normProposal(r: Raw): Proposal {
+  return {
+    ...(r as unknown as Proposal),
+    ...(r.error ? { reason: str(r.error) } : {}),
+    rows: arr<Raw>(r.rows).map((row) => ({ name: str(row.name), ...(row.name_id ? { name_id: str(row.name_id) } : {}), ...(shownValue(row.from) ? { from: shownValue(row.from) } : {}), to: shownValue(row.to) })),
+  };
+}
+
 export function normMessage(r: Raw): UiMessage {
   const events = Array.isArray(r.events) ? arr<Raw>(r.events).map(parseEnvelope).filter((e): e is TurnEnvelope => e !== null) : undefined;
   const parts = Array.isArray(r.parts) ? arr<Raw>(r.parts).map(normTurnPart).filter((p): p is TurnPart => p !== null) : undefined;
@@ -114,7 +125,7 @@ export function normMessage(r: Raw): UiMessage {
     ...(r.reply_to && typeof r.reply_to === "object" ? { reply_to: { id: str(rec(r.reply_to).id), from: str(rec(r.reply_to).from), text: str(rec(r.reply_to).text) } } : {}),
     ...(r.react && str(rec(r.react).emoji) ? { react: { emoji: str(rec(r.react).emoji), soul_id: str(rec(r.react).soul_id) } } : {}),
     ...(r.asked ? { asked: (Array.isArray(r.asked) ? arr<Raw>(r.asked) : [rec(r.asked)]).map((a) => ({ ...(a as unknown as Asked), message_ids: arr<unknown>(a.message_ids).map((id) => str(id)) })) } : {}),
-    ...(r.proposal ? { proposal: r.proposal as unknown as Proposal } : {}),
+    ...(r.proposal ? { proposal: normProposal(rec(r.proposal)) } : {}),
     ...(r.kept ? { kept: { id: str(rec(r.kept).id), text: str(rec(r.kept).text) } } : {}),
     ...(r.linked_place ? { linked: { place: str(r.linked_place), title: str(r.linked_title) } } : {}),
     ...(r.soul_id ? { soul_id: str(r.soul_id) } : {}),

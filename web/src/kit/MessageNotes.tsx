@@ -199,6 +199,7 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
   const attempt = useTry();
   const patch = useStore((s) => s.patchMessage);
   const reload = useStore((s) => s.loadAssistants);
+  const locale = useStore((s) => s.resolvedLocale);
   const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState(false);
   const { state, risk } = proposal;
@@ -220,7 +221,7 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 pt-2.5">
           {proposal.rows.map((r) => (
             <div key={r.name} className="contents">
-              <dt className="text-mutedfg">{r.name}</dt>
+              <dt className="text-mutedfg">{(locale === "id" && r.name_id) || r.name}</dt>
               <dd className="min-w-0 break-words">{r.from ? <><s className="text-mutedfg">{r.from}</s> → </> : null}<span className="font-medium">{r.to}</span></dd>
             </div>
           ))}

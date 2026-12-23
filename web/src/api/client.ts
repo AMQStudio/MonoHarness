@@ -119,7 +119,9 @@ async function* consumeChatSse(res: Response, signal?: AbortSignal): AsyncGenera
   let failure: Error | null = null;
   let finished = false;
   void readSseStream(res, (r) => {
-    const ev = parseEnvelope(r);
+    const ev = r.type === "route_pending"
+      ? { v: 2, turn_id: "", seq: 0, ts: Date.now(), ev: { type: "route_pending", place: str(r.place), message_id: str(r.message_id) } } as ChatEvent
+      : parseEnvelope(r);
     if (ev) queue.push(ev);
   }).then(() => { finished = true; }, (e: unknown) => { failure = e instanceof Error ? e : new Error(String(e)); finished = true; });
   for (;;) {

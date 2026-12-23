@@ -371,3 +371,15 @@ describe("single open stream per turn (HITL does not close the stream)", () => {
     expect(assistant?.parts?.map((p) => p.id)).toEqual(["speech:a1", "tool:t9", "speech:a3"]);
   });
 });
+
+describe("a channel message whose addressee is still being found out", () => {
+  it("keeps the message under the server's id, shows no answer yet and no error", async () => {
+    streamImpl = () => eventsOf([{ v: 2, turn_id: "", seq: 0, ts: 1, ev: { type: "route_pending", place: "web:test-place", message_id: "41" } } as unknown as StreamEvent]);
+    installFakeClient();
+    await useStore.getState().sendMessage("Who can check the price?");
+    const state = useStore.getState();
+    expect(state.messages).toMatchObject([{ id: "41", role: "user", text: "Who can check the price?", route: null }]);
+    expect(state.isStreaming).toBe(false);
+    expect(state.toasts).toEqual([]);
+  });
+});

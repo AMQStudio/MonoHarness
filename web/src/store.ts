@@ -278,6 +278,7 @@ async function consumeChatStream(
   let receivedErrorCode = "";
   let sawSoulMutation = false;
   let terminal = isTerminalStatus(view.status) && view.status !== "queued";
+  let routing = false;
   let madeProgress = false;
   const seenTools = new Set<string>();
 
@@ -338,6 +339,17 @@ async function consumeChatStream(
         const targetPlace = titlePlace || place;
         set((s) => patchChat(s, targetPlace, { title }));
         continue;
+      }
+      if (env.ev.type === "route_pending") {
+        const { message_id } = env.ev;
+        routing = true;
+        // The answer comes as a turn of its own; the place that was kept for it goes.
+        set((s) => patchPlaceMessagesState(s, place, (msgs) => {
+          const asked = msgs.findLastIndex((m) => m.role === "user");
+          return msgs.flatMap((m, i) => (m.id === assistantId ? [] : i === asked ? [{ ...m, id: message_id, route: null }] : [m]));
+        }));
+        placeAssistantCache.delete(place);
+        break;
       }
       if (env.turn_id) {
         if (turnId && turnId !== env.turn_id) continue;
@@ -408,9 +420,9 @@ async function consumeChatStream(
     const parked = view.status === "requires_action";
     // A stream that ends without a terminal status (network drop, idle close) resumes from the cursor.
     const reconnecting = Boolean(turnId && !terminal && !cancelledByUser && !receivedError);
-    render();
+    if (!routing) render();
     const msg = getAssistantMsg();
-    if (!cancelledByUser && !receivedError && !turnId && !sawContent && msg && !msg.error) {
+    if (!routing && !cancelledByUser && !receivedError && !turnId && !sawContent && msg && !msg.error) {
       const fallback = DICTS[get().resolvedLocale].errorGeneric;
       patchAssistant({ error: fallback, error_code: "empty_reply", error_detail: "No response was received from the provider or tool loop.", pending: false });
       notifyTurnError(get, place, fallback);
@@ -422,8 +434,8 @@ async function consumeChatStream(
       });
     }
     const finishedMs = Date.now();
-    if (!reconnecting && !parked) recentlyFinishedStreamAt.set(place, finishedMs);
-    if (!reconnecting && !parked) {
+    if (!routing && !reconnecting && !parked) {
+      recentlyFinishedStreamAt.set(place, finishedMs);
       patchAssistant({ finished_at: new Date(finishedMs).toISOString(), duration_ms: Math.max(0, finishedMs - startedMs) });
     }
     if (turnId) {
@@ -939,7 +951,8 @@ export const useStore = create<State>((set, get) => ({
       if (evType === "channels_changed") void get().loadConversations();
       if (evType === "message_changed" && ev.place === get().activePlace && !selectIsPlaceStreaming(get(), String(ev.place))) {
         const place = String(ev.place);
-        void api.listMessages(place).then((msgs) => set((s) => (selectIsPlaceStreaming(s, place) ? {} : patchPlaceMessagesState(s, place, () => msgs)))).catch(() => undefined);
+        void api.listMessages(place).then((msgs) => set((s) => (selectIsPlaceStreaming(s, place) ? {} : patchPlaceMessagesState(s, place, () => msgs))))
+          .then(() => api.getActiveTurns()).then((turns) => reattachActiveTurns(turns, place, set, get)).catch(() => undefined);
       }
       if (evType.includes("approval") || evType.includes("status") || evType.includes("schedule") || evType.includes("promise") || evType.includes("reminder")) {
         void get().loadApprovals();

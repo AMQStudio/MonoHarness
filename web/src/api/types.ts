@@ -23,7 +23,8 @@ export interface Proposal {
   title: string;
   risk: "light" | "normal" | "risky";
   consequence?: string;
-  rows: { name: string; from?: string; to: string }[];
+  /** `name_id` is the name in Indonesian. */
+  rows: { name: string; name_id?: string; from?: string; to: string }[];
   secret?: { name: string; hint: string };
   state: "open" | "applied" | "cancelled" | "undone" | "failed";
   /** Why nothing was changed, when it failed. */
@@ -327,6 +328,8 @@ export type TurnEv =
   | { type: "part.delta"; part_id: string; field: "text"; delta: string }
   | { type: "turn.activity"; activity: TurnActivity }
   | { type: "session.title"; place: string; title: string }
+  /** The message is kept; who answers it is found out next, and that turn has a stream of its own. */
+  | { type: "route_pending"; place: string; message_id: string }
   | { type: "resync"; status: TurnStatus; reason?: ParkReason; error?: TurnError; parts: TurnPart[]; activity?: TurnActivity };
 
 /** SSE frame payload (`data:`): `seq` counts durable events only. */
