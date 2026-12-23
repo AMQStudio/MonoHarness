@@ -63,7 +63,7 @@ function Learned({ skills, onChanged }: { skills: SkillsState["learned_skills"];
   );
 }
 
-/** Written instructions an assistant can follow: one's own, those of plugins, and learned ones. */
+/** Written instructions an assistant can follow, and what it learned itself. */
 export function Skills({ query }: { query: string }) {
   const t = useT();
   const api = useMonoApi();
@@ -89,22 +89,22 @@ export function Skills({ query }: { query: string }) {
       onSave={async (enabled) => { await api.updateSkill(s.slug, { enabled }); await load(); }}
       extra={<Button size="sm" variant="ghost" aria-label={`${action} ${s.name}`} onClick={() => setDraft(start)}>{action}</Button>} />
   );
+  // One list: where a skill came from makes no difference to what it does. One that a plugin brought is changed as a copy.
   const own = state.custom_skills.filter(match);
-  const bundled = (state.plugin_skills ?? []).filter(match);
+  const included = (state.plugin_skills ?? []).filter(match);
   return (
     <>
-      <Section title={t.setYourSkills} hint={t.setSkillsHint} testId="own-skills" action={(
+      <Section title={t.setSkillsTitle} hint={t.setSkillsHint} testId="skills" action={(
         <span className="flex shrink-0 gap-2">
           <input ref={file} type="file" accept=".md,.markdown,.txt" className="hidden" aria-label={t.importMarkdown} onChange={(e) => { void importFile(e.target.files?.[0]); e.target.value = ""; }} />
           <Button size="sm" variant="ghost" onClick={() => file.current?.click()}><Upload aria-hidden="true" />{t.setImport}</Button>
           <Button size="sm" variant="outline" data-testid="new-skill" onClick={() => setDraft({ name: "", description: "", tags: "", content: "" })}><Plus aria-hidden="true" />{t.newSkill}</Button>
         </span>
       )}>
-        {own.length === 0 ? <Empty>{query ? t.noResults : t.noSkillsYet}</Empty> : own.map((s) => row(s, t.edit, draftOf(s)))}
+        {own.length + included.length === 0 ? <Empty>{query ? t.noResults : t.noSkillsYet}</Empty> : null}
+        {own.map((s) => row(s, t.edit, draftOf(s)))}
+        {included.map((s) => row(s, t.setCustomize, { ...draftOf(s), slug: undefined }))}
       </Section>
-      {bundled.length > 0 ? (
-        <Section title={t.setPluginSkills} hint={t.setPluginSkillsHint}>{bundled.map((s) => row(s, t.setCustomize, { ...draftOf(s), slug: undefined }))}</Section>
-      ) : null}
       <Learned skills={state.learned_skills.filter(match)} onChanged={load} />
       <Stay>{draft ? <SkillForm start={draft} onClose={() => setDraft(null)} onSaved={load} /> : null}</Stay>
     </>
