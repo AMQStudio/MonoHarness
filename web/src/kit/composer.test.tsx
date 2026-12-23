@@ -22,7 +22,7 @@ afterEach(() => { setMonoApiClient(null); vi.restoreAllMocks(); });
 
 /** Turns that stay open until the test ends them. */
 function openTurns({ joins = false, refuses = false } = {}) {
-  const sent: { text: string; model?: string; effort?: string; to?: string[]; attachments?: string[]; place: string }[] = [];
+  const sent: { text: string; model?: string; effort?: string; to?: string[]; reply_to?: string; attachments?: string[]; place: string }[] = [];
   const ends: ((last: TurnEnvelope[]) => void)[] = [];
   setMonoApiClient(Object.assign(Object.create(defaultApiClient) as MonoApiClient, {
     listApprovals: async () => [],
@@ -70,6 +70,25 @@ describe("sending", () => {
     expect(within(await screen.findByTestId("joined-message")).getByText("two")).toBeInTheDocument();
     expect(screen.getAllByText("two")).toHaveLength(1);
     expect(useStore.getState().messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+  });
+
+  it("a reply says which message it answers, and can be taken back before it is sent", async () => {
+    const { sent, end } = openTurns();
+    renderWithStore(<Chat />);
+    const earlier = { id: "turn-9x", turn_id: "9x", role: "assistant" as const, text: "Rice or noodles?", status: "completed" as const, soul_id: "soul" };
+    act(() => useStore.setState({ messages: [earlier], messagesByPlace: { [PLACE]: [earlier] } }));
+    const reply = async () => fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
+    await reply();
+    expect(screen.getByTestId("composer-reply")).toHaveTextContent("Rice or noodles?");
+    fireEvent.click(screen.getByRole("button", { name: "Don’t reply to this message" }));
+    expect(useStore.getState().replyTo).toBeNull();
+    await reply();
+    type("Rice");
+    fireEvent.keyDown(field(), { key: "Enter" });
+    await waitFor(() => expect(sent).toMatchObject([{ text: "Rice", reply_to: "9x" }]));
+    expect(useStore.getState().replyTo).toBeNull();
+    expect(screen.getByTestId("quote-line")).toHaveTextContent("Rice or noodles?");
+    await end("completed");
   });
 
   it("a message the turn does not take gets its own answer after it", async () => {

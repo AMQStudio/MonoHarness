@@ -111,6 +111,8 @@ export function normMessage(r: Raw): UiMessage {
     ...(r.schedule ? { schedule: str(r.schedule) } : {}),
     ...(r.route === null ? { route: null } : r.route ? { route: r.route as unknown as Route } : {}),
     ...(r.about ? { about: { task_id: str(rec(r.about).task_id), title: str(rec(r.about).title) } } : {}),
+    ...(r.reply_to && typeof r.reply_to === "object" ? { reply_to: { id: str(rec(r.reply_to).id), from: str(rec(r.reply_to).from), text: str(rec(r.reply_to).text) } } : {}),
+    ...(r.react && str(rec(r.react).emoji) ? { react: { emoji: str(rec(r.react).emoji), soul_id: str(rec(r.react).soul_id) } } : {}),
     ...(r.asked ? { asked: (Array.isArray(r.asked) ? arr<Raw>(r.asked) : [rec(r.asked)]).map((a) => ({ ...(a as unknown as Asked), message_ids: arr<unknown>(a.message_ids).map((id) => str(id)) })) } : {}),
     ...(r.proposal ? { proposal: r.proposal as unknown as Proposal } : {}),
     ...(r.kept ? { kept: { id: str(rec(r.kept).id), text: str(rec(r.kept).text) } } : {}),
@@ -330,6 +332,7 @@ export function normApproval(r: Raw): Approval {
     action: r.action ? str(r.action) : r.capability_id ? str(r.capability_id) : undefined,
     summary: r.summary ? str(r.summary) : typeof r.payload === "string" ? r.payload : undefined,
     human_prompt: humanPrompt,
+    ...(typeof r.warning === "string" && r.warning.trim() ? { warning: r.warning.trim() } : {}),
     ...(typeof r.label === "string" && r.arguments !== undefined
       ? {
           request: {

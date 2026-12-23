@@ -200,6 +200,8 @@ export function Turn({ message, contentLength, isInlineHtmlActive }: {
   const delivered = new Set(parts.flatMap((p) => (p.kind === "media" ? p.items.map((item) => titleKey(item.title)) : [])));
   const shown = parts.filter((part) => part.kind !== "artifact" || part.inline?.eligible || !part.title || !delivered.has(titleKey(part.title)));
   const plan = parts.findLast((part) => part.kind === "tasks");
+  // Only a file edit or a command can have changed something that is kept.
+  const touched = parts.some((part) => part.kind === "tool" && (part.action?.kind === "write" || part.display?.some((item) => item.type !== "file")));
   let textIndex = 0;
   const prose = (index: number, text: string): ReactNode => index < contentLength
     ? <MessagePrimitive.PartByIndex index={index} components={{ Text: MarkdownText }} />
@@ -239,7 +241,7 @@ export function Turn({ message, contentLength, isInlineHtmlActive }: {
         <>
           {/* While the turn works its plan is attached to the composer. */}
           {plan ? <div {...partAttrs(plan)}><Plan tasks={plan.tasks} halted={isTurnHalted(message)} /></div> : null}
-          <ChangesCard messageId={message.id} files={fileChanges(parts)} />
+          <ChangesCard messageId={message.id} turnId={touched ? message.turn_id : undefined} soulId={message.soul_id} files={fileChanges(parts)} />
         </>
       )}
     </div>

@@ -4,6 +4,7 @@ import { DICTS } from "../i18n";
 import { SETTINGS_SECTIONS, useStore } from "../store";
 import { sectionLabel as settingsLabel } from "./settings/Settings";
 import type { FoundMessage, SettingDescriptor } from "../api/types";
+import { showInThread } from "../lib/showInThread";
 import { matchScore } from "./settings/SchemaForm";
 import { BotAvatar } from "./BotAvatar";
 import { ChatFace } from "./ChatRow";
@@ -27,11 +28,7 @@ const ORDER = ["assistants", "chats", "messages", "commands", "settings", "plugi
 /** Opens the conversation of a message and shows the message. */
 async function showMessage(place: string, id: string) {
   await useStore.getState().selectSession(place);
-  requestAnimationFrame(() => {
-    const at = document.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`);
-    at?.scrollIntoView({ block: "center" });
-    at?.focus({ preventScroll: true });
-  });
+  requestAnimationFrame(() => showInThread(id));
 }
 
 /** Finds assistants, conversations, what was said in them, settings and commands. */

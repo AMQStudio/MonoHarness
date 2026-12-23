@@ -54,6 +54,44 @@ describe("changed files", () => {
   });
 });
 
+describe("putting files back", () => {
+  const answer = (status: number, body: object) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const kept = { state: "applied", running: false, restored: false, files: [{ path: "src/a.ts", kind: "changed" }, { path: "b.md", kind: "created" }, { path: "made-by-command.log", kind: "created" }] };
+  const server = (...answers: Response[]) => {
+    const asked = vi.fn(async (_url: string, _init?: RequestInit) => answers.shift() ?? answer(500, {}));
+    vi.stubGlobal("fetch", asked);
+    render(<ChangesCard messageId="a1" turnId="turn-1" soulId="bot-2" files={fileChanges(message.parts ?? [])} />);
+    return asked;
+  };
+
+  it("also names what a command made, puts all back and applies it again", async () => {
+    const asked = server(answer(200, kept), answer(200, { ...kept, state: "restored", restored: ["b.md"], skipped: [{ path: "src/a.ts", reason: "too large" }] }), answer(200, kept));
+    fireEvent.click(await screen.findByRole("button", { name: "Put back" }));
+    expect(screen.getByText("made-by-command.log")).toBeInTheDocument();
+    expect(await screen.findByText("3 items put back")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("src/a.ts");
+    expect(asked.mock.calls[0]![0]).toContain("/api/tasks/turn-1/changes?soul_id=bot-2");
+    fireEvent.click(screen.getByRole("button", { name: "Apply again" }));
+    expect(await screen.findByText("3 items changed")).toBeInTheDocument();
+    expect(asked.mock.calls[2]![0]).toContain("/api/tasks/turn-1/reapply");
+  });
+
+  it("asks before it overwrites a file that changed since", async () => {
+    const asked = server(answer(200, kept), answer(409, { error: "conflict", conflicts: ["b.md"] }), answer(200, { ...kept, state: "restored" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Put back" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("b.md");
+    fireEvent.click(screen.getByRole("button", { name: "Overwrite" }));
+    expect(await screen.findByText("3 items put back")).toBeInTheDocument();
+    expect(JSON.parse(String(asked.mock.calls[2]![1]?.body))).toEqual({ force: ["b.md"], soul_id: "bot-2" });
+  });
+
+  it("offers nothing when no change was kept", async () => {
+    const asked = server(answer(404, { error: "not_found" }));
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: "Put back" })).toBeNull();
+  });
+});
+
 describe("a command", () => {
   const terminal = (over: object = {}): DisplayItem => ({ type: "terminal", command: "npm test", output: `\x1b[31m${HOSTILE}\x1b[0m\n`, ...over });
 

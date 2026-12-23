@@ -1,4 +1,4 @@
-import { ArrowUp, AtSign, Check, FileText, Mic, Plus, Settings, Smile, Square, SquareSlash, UsersRound, WifiOff, X } from "lucide-react";
+import { ArrowUp, AtSign, Check, CornerUpLeft, FileText, Mic, Plus, Settings, Smile, Square, SquareSlash, UsersRound, WifiOff, X } from "lucide-react";
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { flushSync } from "react-dom";
 import type { Conversation, PluginContribution, UiMessage } from "../api/types";
@@ -21,6 +21,7 @@ import { PluginIcon, getPluginDisplayName } from "./PluginIcon";
 import { PluginWebviewHost } from "./PluginWebviewHost";
 import { useConfig } from "./useConfig";
 import { useDictation } from "./useDictation";
+import { QuotedWords } from "./MessageNotes";
 import { Reveal } from "./ui/stay";
 import { useT } from "./useT";
 import { Button, IconButton } from "./ui/button";
@@ -123,6 +124,7 @@ export function Composer({ popover, setPopover }: { popover: ComposerPopover; se
       <div className={cn("relative rounded-3xl bg-surface2 transition-colors")} data-testid="composer">
         <Reveal>{requests.length > 0 ? <div className="rounded-t-3xl border-b border-border"><ApprovalCard key={requests[0].id} approval={requests[0]} waiting={requests.length} /></div> : null}</Reveal>
         <ComposerSuggestions {...suggestions} />
+        <Replying />
         <Contexts />
         <PendingAttachments />
         <input ref={files} type="file" multiple hidden aria-label={t.attach} onChange={(e) => { addPendingFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
@@ -223,6 +225,22 @@ function PairFoot({ chat }: { chat: Conversation }) {
 }
 
 /** What plugins attached to this chat, such as the folder they work in. */
+/** The message that the next one answers. */
+function Replying() {
+  const t = useT();
+  const quoted = useStore((s) => s.replyTo);
+  const setReplyTo = useStore((s) => s.setReplyTo);
+  return (
+    <Reveal>{quoted ? (
+      <div data-testid="composer-reply" className="flex items-center gap-2 pt-2 pr-1.5 pl-4 text-xs text-fg2">
+        <CornerUpLeft className="size-4 shrink-0" aria-hidden="true" />
+        <p className="min-w-0 flex-1 truncate"><QuotedWords quoted={quoted} /></p>
+        <IconButton size="icon-sm" label={t.replyCancel} onClick={() => setReplyTo(null)}><X aria-hidden="true" /></IconButton>
+      </div>
+    ) : null}</Reveal>
+  );
+}
+
 function Contexts() {
   const t = useT();
   const contexts = useStore((s) => s.contexts);

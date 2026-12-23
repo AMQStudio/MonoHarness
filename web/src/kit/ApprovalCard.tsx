@@ -1,3 +1,4 @@
+import { CircleAlert } from "lucide-react";
 import { useState } from "react";
 import type { Approval } from "../api/types";
 import { actionSentence, sentenceText } from "../lib/steps";
@@ -56,6 +57,7 @@ export function ApprovalCard({ approval, waiting }: { approval: Approval; waitin
           ) : null}
         </>
       ) : <p role="alert" className="text-err">{t.approvalNotDisplayable}</p>}
+      {approval.warning ? <p data-testid="approval-warning" className="flex gap-2 text-err"><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />{t.askNoWayBack}</p> : null}
       {approval.human_prompt ? <p className="break-words text-fg2">{t.askSays.replace("{name}", name).replace("{text}", approval.human_prompt)}</p> : null}
       <div className="flex gap-2 pt-1">
         <Button className="max-md:flex-1" disabled={!request || busy} onClick={() => answer("approved")}>{t.allowOnce}</Button>

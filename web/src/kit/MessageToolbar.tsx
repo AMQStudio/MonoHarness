@@ -1,4 +1,4 @@
-import { Check, Copy, GitBranch, Hash, MoreHorizontal, Pencil, RotateCcw, Share2, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Check, Copy, CornerUpLeft, GitBranch, Hash, MoreHorizontal, Pencil, RotateCcw, Share2, ThumbsDown, ThumbsUp } from "lucide-react";
 import { useState } from "react";
 import { api } from "../api/client";
 import type { Dictionary } from "../i18n";
@@ -21,9 +21,10 @@ export function relativeTimeLabel(iso: string | undefined, t: Dictionary, nowMs 
 }
 
 /** Actions under a message, the same for both sides: the common ones as icons, the others in one menu. */
-export function MessageToolbar({ text, createdAt, onEdit, onRegenerate, onShare, onFork, onMove, running, feedbackFor, revealOnHover, align = "start" }: {
+export function MessageToolbar({ text, createdAt, onReply, onEdit, onRegenerate, onShare, onFork, onMove, running, feedbackFor, revealOnHover, align = "start" }: {
   text: string;
   createdAt?: string;
+  onReply?: () => void;
   onEdit?: () => void;
   onRegenerate?: () => void;
   onShare?: () => void;
@@ -55,6 +56,7 @@ export function MessageToolbar({ text, createdAt, onEdit, onRegenerate, onShare,
           {isCopied ? <Check className="mono-swap" aria-hidden="true" /> : <Copy aria-hidden="true" />}
         </IconButton>
       ) : null}
+      {onReply ? <IconButton size="icon-sm" label={t.reply} onClick={onReply}><CornerUpLeft aria-hidden="true" /></IconButton> : null}
       {onEdit ? <IconButton size="icon-sm" label={t.editMessage} disabled={running} onClick={onEdit}><Pencil aria-hidden="true" /></IconButton> : null}
       {onRegenerate ? <IconButton size="icon-sm" label={t.regenerate} disabled={running} onClick={onRegenerate}><RotateCcw aria-hidden="true" /></IconButton> : null}
       {feedbackFor ? (

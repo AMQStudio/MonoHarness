@@ -10,7 +10,7 @@ import { MarkdownText } from "./assistant-ui/markdown-text";
 import { AssistantMediaList } from "./AssistantMedia";
 import { extractAttachmentMarkers } from "./attachmentMarkers";
 import { BotAvatar } from "./BotAvatar";
-import { AboutNote, AskedNote, KeptNote, ProposalCard, RouteNote } from "./MessageNotes";
+import { AboutNote, AskedNote, KeptNote, ProposalCard, quoteOf, QuoteLine, Reaction, RouteNote } from "./MessageNotes";
 import { MessageToolbar } from "./MessageToolbar";
 import { BUBBLE, Turn } from "./Turn";
 import { TurnFailure } from "./TurnFailure";
@@ -113,6 +113,10 @@ export const MessageItem: FC = memo(function MessageItem() {
   const raw = actions.messageById[String(message.id)];
   const contact = useStore((s) => { const chat = chatAt(s, s.activePlace); return chat?.kind === "contact" ? chat.place : null; });
   const onMove = contact ? () => void useStore.getState().channelFrom(contact, raw?.id ?? String(message.id)) : undefined;
+  const onReply = (words: string) => {
+    const quoted = raw && quoteOf(raw, words);
+    return quoted ? () => { useStore.getState().setReplyTo(quoted); document.getElementById("message")?.focus(); } : undefined;
+  };
   // Only what was sent just now comes up from the composer, not a chat that is opened again.
   const [justSent] = useState(() => Date.now() - (raw?.sent_at ?? 0) < 1000);
   const text = raw?.parts ? raw.text : getText(message);
@@ -144,6 +148,7 @@ export const MessageItem: FC = memo(function MessageItem() {
               ))}
             </div>
           ) : null}
+          {rawUser?.reply_to ? <div className="flex justify-end"><QuoteLine quoted={rawUser.reply_to} /></div> : null}
           {editing ? (
             <UserEditBox
               initial={markers.text}
@@ -155,12 +160,14 @@ export const MessageItem: FC = memo(function MessageItem() {
               <MessagePrimitive.Parts components={{ Text: UserText }} />
             </div>
           ) : null}
+          {rawUser?.react ? <div className="flex justify-end pr-3"><Reaction react={rawUser.react} /></div> : null}
           {editing ? null : (
             <MessageToolbar
               revealOnHover
               align="end"
               text={markers.text}
               running={actions.running}
+              onReply={onReply(markers.text)}
               onEdit={() => setEditing(true)}
               onShare={actions.onShareMessage ? () => actions.onShareMessage?.(rawUser?.id || String(message.id)) : undefined}
               onFork={actions.onForkMessage ? () => actions.onForkMessage?.(rawUser?.id || String(message.id)) : undefined}
@@ -215,10 +222,12 @@ export const MessageItem: FC = memo(function MessageItem() {
           isInlineHtmlActive={actions.isInlineHtmlActive}
         />
       ) : null}
+      {raw?.react ? <div className="pl-3"><Reaction react={raw.react} /></div> : null}
       {raw ? <Notes message={raw} /> : null}
       {raw && (text || raw.parts) && !isTurnActive(raw) ? (
         <MessageToolbar
           text={text}
+          onReply={onReply(text)}
           createdAt={raw.created_at ?? raw.finished_at}
           running={actions.running}
           feedbackFor={raw.id}

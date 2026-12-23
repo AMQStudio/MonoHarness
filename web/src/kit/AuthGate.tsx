@@ -91,7 +91,7 @@ export function AuthGate({ onAuthenticated }: { onAuthenticated?: () => void }) 
       testId="auth-gate"
     >
       <form onSubmit={(e) => void submit(e)} className="space-y-4" noValidate>
-        <label className="block space-y-1.5">
+        <label className="grid gap-1.5">
           <span className="font-medium">{t.username}</span>
           <Input
             name="username"

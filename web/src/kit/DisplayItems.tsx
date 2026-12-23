@@ -1,6 +1,7 @@
-import { ArrowDown, ArrowUp, Check, Copy, FileText } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Copy, FileText, History, Redo2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { DisplayItem } from "../api/types";
+import { ApiRequestError } from "../api/http";
+import type { DisplayItem, TaskChanges } from "../api/types";
 import { diffRows, fileChanges, terminalLines, type DiffItem, type DiffRow, type FileChange } from "../lib/display";
 import { plural } from "../lib/steps";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
@@ -9,6 +10,7 @@ import { useStore } from "../store";
 import { useMonoApi } from "./MonoClientProvider";
 import { pluginBlobUrl } from "./PluginWebviewHost";
 import { Button, IconButton } from "./ui/button";
+import { Reveal } from "./ui/stay";
 import { useT } from "./useT";
 
 const BLOCK = 100;
@@ -161,16 +163,66 @@ function ChangeFacts({ file }: { file: FileChange }) {
   );
 }
 
-/** The files a finished turn changed. One with a diff opens it beside the chat. */
-export function ChangesCard({ messageId, files }: { messageId: string; files: readonly FileChange[] }) {
+/** Files that changed in ways the steps do not show, such as by a command, are named by the server. */
+function withKept(files: readonly FileChange[], kept: TaskChanges | null): readonly FileChange[] {
+  const more = (kept?.files ?? []).filter((k) => !files.some((f) => f.path === k.path || f.path.endsWith(`/${k.path}`)));
+  return [...files, ...more.map((k): FileChange => ({ path: k.path, change: k.kind === "created" || k.kind === "deleted" ? k.kind : undefined, edits: [], added: 0, removed: 0 }))];
+}
+
+/** The files a finished turn changed, and the way to put them back. One with a diff opens it beside the chat. */
+export function ChangesCard({ messageId, turnId, soulId, files: shown }: { messageId: string; turnId?: string; soulId?: string; files: readonly FileChange[] }) {
   const t = useT();
+  const api = useMonoApi();
   const openChanges = useStore((s) => s.openChanges);
+  const [kept, setKept] = useState<TaskChanges | null>(null);
+  const [conflicts, setConflicts] = useState<string[]>([]);
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!turnId) return;
+    let here = true;
+    // Without an answer the card only lists the files.
+    api.getTaskChanges(turnId, soulId).then((c) => { if (here) setKept(c); }, () => undefined);
+    return () => { here = false; };
+  }, [api, turnId, soulId]);
+  const files = useMemo(() => withKept(shown, kept), [shown, kept]);
   if (files.length === 0) return null;
-  const title = plural(t.changedCount, files.length);
+  const back = kept?.state === "restored";
+  const title = plural(back ? t.putBackDone : t.changedCount, files.length);
+  const change = async (force: string[]) => {
+    if (!turnId) return;
+    setBusy(true);
+    setProblem("");
+    setConflicts([]);
+    try {
+      setKept(await api.setTaskChanges(turnId, back ? "reapply" : "restore", force, soulId));
+    } catch (e) {
+      const said = e instanceof ApiRequestError ? e : undefined;
+      const paths = said?.data?.conflicts;
+      if (Array.isArray(paths) && paths.length > 0) setConflicts(paths.map(String));
+      else if (said?.data?.state === "partial") setProblem(t.putBackPartly);
+      else if (said?.status === 409) setProblem(said.data?.error === "still_running" ? t.putBackRunning : t.putBackBusy);
+      else setProblem(said?.message || t.errorGeneric);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const note = problem || (kept?.running ? t.putBackRunning : kept?.skipped.length ? t.putBackSkipped.replace("{files}", kept.skipped.join(", ")) : "");
   return (
     <div role="group" aria-label={title} data-testid="turn-changes" className="overflow-hidden rounded-lg border border-border bg-surface text-sm">
-      <p className="border-b border-border px-3 py-2 font-medium text-fg">{title}</p>
-      <ul className="thin-scroll max-h-72 divide-y divide-border overflow-auto">
+      <div className="flex min-h-10 items-center gap-2 border-b border-border py-1 pr-1.5 pl-3">
+        <p key={String(back)} className="mono-swap min-w-0 flex-1 origin-left font-medium text-fg">{title}</p>
+        {kept ? <Button size="sm" variant="ghost" disabled={busy || kept.running} onClick={() => void change([])}>{back ? <Redo2 aria-hidden="true" /> : <History aria-hidden="true" />}{back ? t.putBackAgain : t.putBack}</Button> : null}
+      </div>
+      <Reveal>{conflicts.length > 0 ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+          <p className="min-w-0 flex-1 break-words text-fg2">{t.putBackConflict.replace("{files}", conflicts.join(", "))}</p>
+          <Button size="sm" variant="destructive" disabled={busy} onClick={() => void change(conflicts)}>{t.putBackOverwrite}</Button>
+          <Button size="sm" variant="outline" onClick={() => setConflicts([])}>{t.cancel}</Button>
+        </div>
+      ) : null}</Reveal>
+      <Reveal>{note ? <p role="status" className="border-b border-border px-3 py-2 break-words text-fg2">{note}</p> : null}</Reveal>
+      <ul className={cn("thin-scroll max-h-72 divide-y divide-border overflow-auto transition-opacity", back && "opacity-60")}>
         {files.map((file) => {
           const row = (
             <>
@@ -182,7 +234,7 @@ export function ChangesCard({ messageId, files }: { messageId: string; files: re
           const look = "flex w-full items-center gap-2.5 px-3 py-2 text-left text-fg2 max-md:min-h-11";
           return (
             <li key={file.path}>
-              {file.change
+              {file.change && shown.includes(file)
                 ? <button type="button" className={cn(focusRing, look, "hover:bg-hover hover:text-fg")} onClick={() => openChanges({ messageId, path: file.path })}>{row}</button>
                 : <span className={look}>{row}</span>}
             </li>

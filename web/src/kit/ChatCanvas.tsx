@@ -1,8 +1,8 @@
 import { AssistantRuntimeProvider, ThreadPrimitive, fromThreadMessageLike, useExternalStoreRuntime } from "@assistant-ui/react";
-import { ArrowDown, Sparkles } from "lucide-react";
+import { AlarmClock, AppWindow, ArrowDown, ListChecks, Workflow } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bucketForHour, greetingForDate } from "../lib/greetings";
-import { cn, isArtifactPresentation, mediaFilePath } from "../lib/utils";
+import { cn, focusRing, isArtifactPresentation, mediaFilePath } from "../lib/utils";
 import { PROFILE_TAB, selectIsPlaceStreaming, useStore } from "../store";
 import type { AttachmentInfo, UiMessage } from "../api/types";
 import { BotAvatar } from "./BotAvatar";
@@ -44,16 +44,14 @@ function toThreadParts(m: UiMessage) {
   return [{ type: "text", text: m.text }];
 }
 
+/** First things to ask, for somebody who does not know yet what an assistant can do. */
 function EmptyStarterPrompts() {
   const t = useT();
   const setDraft = useStore((s) => s.setDraft);
+  const starters = [[ListChecks, t.suggestionPlan], [AlarmClock, t.starterSchedule], [Workflow, t.starterExplain], [AppWindow, t.suggestionCode]] as const;
   return (
-    <div
-      className="mono-rise mt-5 flex w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-center"
-      data-testid="empty-starter-prompts"
-      aria-label={t.starterUsePrompt}
-    >
-      {[t.suggestionPlan, t.starterSchedule, t.starterExplain, t.suggestionCode].map((prompt) => (
+    <div role="group" className="mono-rise mt-7 grid w-full gap-2 sm:grid-cols-2" data-testid="empty-starter-prompts" aria-label={t.starterUsePrompt}>
+      {starters.map(([Icon, prompt]) => (
         <button
           key={prompt}
           type="button"
@@ -61,10 +59,10 @@ function EmptyStarterPrompts() {
             setDraft(prompt);
             document.getElementById("message")?.focus();
           }}
-          className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border/80 bg-surface/80 px-3.5 py-2 text-left text-xs text-fg2 transition-colors hover:border-borderstrong hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className={cn(focusRing, "flex items-start gap-3 rounded-2xl bg-surface2 px-4 py-3.5 text-left text-sm text-fg2 transition-colors hover:bg-hover hover:text-fg")}
         >
-          <Sparkles className="size-3.5 shrink-0 text-mutedfg" aria-hidden="true" />
-          <span className="truncate">{prompt}</span>
+          <Icon className="mt-0.5 size-4 shrink-0 text-mutedfg" aria-hidden="true" />
+          <span className="min-w-0 text-pretty">{prompt}</span>
         </button>
       ))}
     </div>
@@ -352,7 +350,7 @@ function Conversation({ onShare }: { onShare?: (req: ShareRequest) => Promise<Sh
                 ) : messages.length === 0 ? (
                   <div className="mx-auto flex max-w-xl flex-col items-center px-4 pt-[55px] text-center sm:pt-[89px]">
                     {activeSoul ? <BotAvatar soul={activeSoul} size={64} className="mono-rise" /> : <BrandSymbol size={56} className="mono-rise" />}
-                    <h2 className="mono-rise mt-5 text-balance text-2xl font-medium tracking-[-0.015em] text-fg">{newcomer ? t.firstGreeting : greeting}</h2>
+                    <h2 className="mono-rise mt-5 text-balance text-2xl font-medium tracking-[-0.015em] text-fg">{newcomer ? t.firstGreeting.replace("{name}", activeSoul?.name ?? "Mono") : greeting}</h2>
                     <p className="mono-rise mt-1.5 text-pretty text-sm text-mutedfg">{activeSoul?.bio || t.emptySubtitle}</p>
                     {needsModel ? null : <EmptyStarterPrompts />}
                   </div>

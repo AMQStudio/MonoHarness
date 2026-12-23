@@ -161,8 +161,8 @@ export function ConnectModel({
 
   const tile = (active: boolean) =>
     cn(
-      "flex h-11 min-w-0 items-center gap-1.5 rounded-md border bg-canvas px-2.5 text-left text-sm font-medium transition-colors hover:bg-hover disabled:opacity-50",
-      active ? "border-fg ring-1 ring-fg" : "border-borderstrong",
+      "flex h-11 min-w-0 items-center gap-1.5 rounded-xl border bg-surface2 px-3 text-left text-sm font-medium transition-colors hover:bg-hover disabled:opacity-50",
+      active ? "border-fg ring-1 ring-fg" : "border-transparent",
     );
 
   return (
@@ -229,14 +229,14 @@ export function ConnectModel({
             {choice ? (
               <div className="space-y-4">
                 {choice.kind === "custom" ? (
-                  <label className="block space-y-1.5">
+                  <label className="grid gap-1.5">
                     <span className="font-medium">{t.connectAddress}</span>
                     <Input ref={urlRef} type="url" inputMode="url" autoComplete="off" spellCheck={false} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="http://127.0.0.1:8080/v1" />
                     <span className="block text-xs leading-[18px] text-mutedfg">{t.connectAddressHint}</span>
                   </label>
                 ) : null}
                 {needsKey || choice.kind === "custom" ? (
-                  <label className="block space-y-1.5">
+                  <label className="grid gap-1.5">
                     <span className="font-medium">
                       {choice.kind === "custom" ? t.connectKeyOptional : isFound(choice.preset) ? label(choice.preset) : t.connectKeyOf.replace("{name}", choice.preset.display_name)}
                     </span>
@@ -272,7 +272,7 @@ export function ConnectModel({
               </div>
             ) : null}
             {failure && failure.code === "no_models" && failure.models.length > 0 ? (
-              <label className="block space-y-1.5">
+              <label className="grid gap-1.5">
                 <span className="font-medium">{t.model}</span>
                 <Select value={modelId} onChange={(e) => setModelId(e.target.value)}>
                   <option value="">{t.connectChooseModel}</option>

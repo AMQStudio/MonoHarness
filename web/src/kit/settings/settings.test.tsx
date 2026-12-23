@@ -8,7 +8,7 @@ import { SETTINGS_SECTIONS, useStore } from "../../store";
 import { mockConfigSchema } from "../../api/mock";
 import { mockApi } from "../../test-utils/mockApi";
 import { chatStoreState, renderWithStore } from "../../test-utils/render";
-import { schemaRows } from "./SchemaForm";
+import { matchScore, schemaRows } from "./SchemaForm";
 import { Settings } from "./Settings";
 
 const openai: ProviderInfo = { id: "openai", name: "OpenAI", keyless: false, configured: true, current: true, enabled: true, last_call: { ok: true } };
@@ -341,5 +341,14 @@ describe("Advanced", () => {
     const d = { key: "places.<place>.allow", label: "Allow", description: "", section: "rbac", subsection: "Places", kind: { type: "list" as const }, tier: "advanced", apply_mode: "live" };
     expect(schemaRows([d], { places: { "web:home.x": { allow: ["a"] } } })).toEqual([{ d, path: ["places", "web:home.x", "allow"], editable: true }]);
     expect(schemaRows([d], {})[0].editable).toBe(false);
+  });
+});
+
+describe("the search", () => {
+  it("needs every word, and puts a match at the start of a word first", () => {
+    expect(matchScore("riset kamera", "Riset: harga kamera")).not.toBeNull();
+    expect(matchScore("riset kamera", "Riset: harga lensa")).toBeNull();
+    expect(matchScore("mono", "Komunikasi monoton")!).toBeGreaterThan(matchScore("mono", "Kimono")!);
+    expect(matchScore("", "anything")).toBe(0);
   });
 });

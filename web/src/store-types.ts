@@ -1,5 +1,5 @@
 // Settings sections and the shapes the app store holds: pending attachments, toasts and State.
-import type {
+import type { Quoted,
   AliasModel, Approval, AttachmentInfo, AuthState, ChannelBody, Conversation, LocaleSetting, MarketplaceEntry,
   PluginContext, PluginContextLabel, PluginContributions, PluginInfo, ProviderInfo, Schedule, Soul, SoulBody, StatusResponse,
   ThemeSetting, UiMessage,
@@ -122,6 +122,8 @@ export interface State {
   pendingAttachments: PendingAttachment[];
   /** Whom the next message is for, when the person chose; else the harness finds out. */
   aim: string[] | null;
+  /** The message that the next one answers. */
+  replyTo: Quoted | null;
   /** Text not sent yet, by conversation. */
   drafts: Record<string, string>;
   workspaceMutationSeq: number;
@@ -168,6 +170,7 @@ export interface State {
   deleteSession: (place: string, options?: { deleteFiles?: boolean }) => Promise<void>;
   setDraft: (text: string) => void;
   setAim: (aim: string[] | null) => void;
+  setReplyTo: (message: Quoted | null) => void;
   /** Sends what was written: as the answer to an open request, into the open turn, or as a new message. */
   submit: (text: string) => Promise<void>;
   /** `place` sends to that chat without the files waiting at the composer. */

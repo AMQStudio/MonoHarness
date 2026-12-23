@@ -25,8 +25,13 @@ export interface Proposal {
   consequence?: string;
   rows: { name: string; from?: string; to: string }[];
   secret?: { name: string; hint: string };
-  state: "open" | "applied" | "cancelled" | "undone";
+  state: "open" | "applied" | "cancelled" | "undone" | "failed";
+  /** Why nothing was changed, when it failed. */
+  reason?: string;
 }
+
+/** The beginning of a message that somebody replies to; `from` is an assistant’s id, or `person`. */
+export interface Quoted { id: string; from: string; text: string }
 
 export interface FoundMessage { place: string; message_id: string; soul_id: string; text: string; timestamp_ms: number }
 
@@ -342,6 +347,16 @@ export interface TurnView {
   last_seq: number;
 }
 
+/** What a turn changed in the person’s files, and whether that is in place now. */
+export interface TaskChanges {
+  state: "applied" | "restored" | "partial";
+  /** A command of the turn still works in the background. */
+  running: boolean;
+  files: { path: string; kind: string }[];
+  /** Files that were left as they are. */
+  skipped: string[];
+}
+
 export interface UiMessage {
   /** Sent while a turn was open; the turn may take it in. */
   joining?: boolean;
@@ -352,6 +367,10 @@ export interface UiMessage {
   route?: Route | null;
   /** The running work a message in an assistant’s own chat was taken for. */
   about?: { task_id: string; title: string } | null;
+  /** The earlier message this one answers. */
+  reply_to?: Quoted;
+  /** An assistant’s emoji in place of an answer that would only say “ok”. */
+  react?: { emoji: string; soul_id: string };
   asked?: Asked[];
   proposal?: Proposal;
   /** What was remembered because of this message. */
@@ -734,6 +753,8 @@ export interface Approval {
   risk_tier?: string; // R0..R3
   h_act?: string;
   payload?: unknown;
+  /** What the person should know first, such as that the change cannot be taken back. */
+  warning?: string;
   status: string; // pending | approved | denied
   created_at?: string;
 }

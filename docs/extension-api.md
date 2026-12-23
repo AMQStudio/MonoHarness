@@ -178,6 +178,9 @@ A plugin can keep one thing with a conversation, for example the folder it works
   work for the model.
 - It stays through a reload, is copied when the conversation is forked, and goes with the conversation.
 
+A call the model makes also has `_meta.task_id`, the id of the turn it belongs to. The chat asks for the
+changes of a turn under the same id.
+
 ```toml
 [contributes.context]
 default_label.en = "the shared folder"

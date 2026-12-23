@@ -141,3 +141,14 @@ describe("the state of an assistant", () => {
     expect(money(2, "en")).toBe("$2.00");
   });
 });
+
+describe("a suggestion that failed", () => {
+  it("says that nothing was changed, and why", () => {
+    const proposal: Proposal = { proposal_id: "p", title: "Install Telegram", risk: "normal", rows: [{ name: "Telegram", to: "on" }], state: "failed", reason: "The download was refused." };
+    show([{ id: "a1", role: "assistant", text: "", proposal, soul_id: "soul" }]);
+    const card = screen.getByTestId("proposal-card");
+    expect(card).toHaveTextContent("nothing was changed");
+    expect(card).toHaveTextContent("The download was refused.");
+    expect(within(card).queryByRole("button", { name: "Apply" })).toBeNull();
+  });
+});

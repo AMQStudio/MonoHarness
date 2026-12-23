@@ -11,7 +11,7 @@ import { getMonoApiClient, type MonoApiClient } from "./kit/client";
 const api: MonoApiClient = new Proxy({} as MonoApiClient, {
   get: (_target, prop) => Reflect.get(getMonoApiClient(), prop),
 });
-import type { ActiveTurn, AttachmentInfo, ChatEvent, ParkReason, Conversation, TurnActivity, TurnError, TurnStatus, TurnView, UiMessage } from "./api/types";
+import type { ActiveTurn, AttachmentInfo, ChatEvent, ParkReason, Conversation, Quoted, TurnActivity, TurnError, TurnStatus, TurnView, UiMessage } from "./api/types";
 import { detectLocale, DICTS, productName } from "./i18n";
 import { MAX_ATTACHMENT_BYTES } from "./lib/utils";
 import { effortOf, modelInUse } from "./lib/models";
@@ -501,15 +501,16 @@ async function sendToOpenTurn(
   text: string,
   attachments: AttachmentInfo[],
   to: string[] | null,
+  replyTo: Quoted | null,
   set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
   get: () => State,
 ) {
   const id = nextMsgId("user");
   const controller = new AbortController();
-  set((s) => patchPlaceMessagesState(s, place, (msgs) => [...msgs, { id, role: "user", text, joining: true, sent_at: Date.now(), ...(attachments.length ? { attachments } : {}) }]));
+  set((s) => patchPlaceMessagesState(s, place, (msgs) => [...msgs, { id, role: "user", text, joining: true, sent_at: Date.now(), ...(replyTo ? { reply_to: replyTo } : {}), ...(attachments.length ? { attachments } : {}) }]));
   const settle = (keep: boolean) => set((s) => patchPlaceMessagesState(s, place, (msgs) =>
     msgs.flatMap((m) => (m.id !== id ? [m] : keep ? [{ ...m, joining: undefined }] : []))));
-  const stream = api.streamChat(place, { text, attachments: attachments.map((a) => a.handle), ...(to ? { to } : {}), ...nextTurnModel(get()) }, controller.signal);
+  const stream = api.streamChat(place, { text, attachments: attachments.map((a) => a.handle), ...(to ? { to } : {}), ...(replyTo ? { reply_to: replyTo.id } : {}), ...nextTurnModel(get()) }, controller.signal);
   const waited: ChatEvent[] = [];
   try {
     // Frames without a turn id say that the message waits.
@@ -523,7 +524,7 @@ async function sendToOpenTurn(
     get().toast("err", e instanceof Error ? e.message : DICTS[get().resolvedLocale].errorGeneric);
     if (get().activePlace === place && !get().drafts[place]) {
       get().setDraft(text);
-      set({ aim: to });
+      set({ aim: to, replyTo });
     }
     return;
   }
@@ -549,7 +550,7 @@ async function sendToOpenTurn(
 async function streamAssistantTurn(
   place: string,
   assistantId: string,
-  body: { text: string; attachments?: string[]; model?: string; effort?: string; to?: string[]; replaces_turn?: string },
+  body: { text: string; attachments?: string[]; model?: string; effort?: string; to?: string[]; reply_to?: string; replaces_turn?: string },
   set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
   get: () => State,
 ) {
@@ -729,6 +730,7 @@ export const useStore = create<State>((set, get) => ({
   channelForm: false,
   pendingAttachments: [],
   aim: null,
+  replyTo: null,
   drafts: storedDrafts(),
   workspaceMutationSeq: 0,
   toasts: [],
@@ -1099,6 +1101,7 @@ export const useStore = create<State>((set, get) => ({
         activePlace: place,
         activeSoulId: soulId,
         aim: null,
+        replyTo: null,
         loadingSessionPlace: place,
         loadedSessionPlace: s.loadedSessionPlace === place ? s.loadedSessionPlace : null,
         messages: cachedPlaceMsgs,
@@ -1378,15 +1381,15 @@ export const useStore = create<State>((set, get) => ({
   }),
   submit: async (text) => {
     const trimmed = text.trim();
-    const { activePlace: place, approvals, pendingAttachments, aim } = get();
+    const { activePlace: place, approvals, pendingAttachments, aim, replyTo } = get();
     if (!trimmed || !uploadsReady(pendingAttachments)) return;
     get().setDraft("");
     const [request] = requestsOf(approvals, place);
     if (request) {
       await get().resolveApproval(request.id, "denied", trimmed);
     } else if (place && abortControllersByPlace.has(place)) {
-      set({ pendingAttachments: [], aim: null });
-      await sendToOpenTurn(place, trimmed, pendingAttachments.flatMap((p) => p.attachment ?? []), aim, set, get);
+      set({ pendingAttachments: [], aim: null, replyTo: null });
+      await sendToOpenTurn(place, trimmed, pendingAttachments.flatMap((p) => p.attachment ?? []), aim, replyTo, set, get);
     } else {
       await get().sendMessage(trimmed);
     }
@@ -1411,7 +1414,8 @@ export const useStore = create<State>((set, get) => ({
     const reattached = (opts?.attachments ?? []).filter((a) => !uploadedFromPending.some((u) => u.handle === a.handle));
     const uploaded = [...reattached, ...uploadedFromPending];
     const to = opts?.place ? null : get().aim;
-    if (!opts?.place) set({ pendingAttachments: [], aim: null });
+    const replyTo = opts?.place ? null : get().replyTo;
+    if (!opts?.place) set({ pendingAttachments: [], aim: null, replyTo: null });
     const userId = nextMsgId("user");
     const assistantId = nextMsgId("assistant");
     const userMsg: UiMessage = {
@@ -1420,6 +1424,7 @@ export const useStore = create<State>((set, get) => ({
       text: trimmed,
       sent_at: Date.now(),
       attachments: uploaded.length ? uploaded : undefined,
+      ...(replyTo ? { reply_to: replyTo } : {}),
     };
     const assistantMsg: UiMessage = { id: assistantId, role: "assistant", text: "", pending: true, started_at: new Date().toISOString() };
     placeAssistantCache.set(place, assistantMsg);
@@ -1434,6 +1439,7 @@ export const useStore = create<State>((set, get) => ({
       text: trimmed,
       attachments: uploaded.map((a) => a.handle),
       ...(to ? { to } : {}),
+      ...(replyTo ? { reply_to: replyTo.id } : {}),
       ...nextTurnModel(get()),
     };
     const turnResult = await streamAssistantTurn(place, assistantId, turnBody, set, get);
@@ -1636,6 +1642,7 @@ export const useStore = create<State>((set, get) => ({
       return { pinnedPlaces };
     }),
   setAim: (aim) => set({ aim }),
+  setReplyTo: (replyTo) => set({ replyTo }),
   setQuickSearchOpen: (quickSearchOpen) => set({ quickSearchOpen }),
   setChannelForm: (channelForm) => set({ channelForm }),
   setAssistantForm: (assistantForm) => set({ assistantForm }),

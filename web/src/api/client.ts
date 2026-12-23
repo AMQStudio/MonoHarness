@@ -6,7 +6,7 @@ import {
   mockConversations, mockJobs, removeMockChat, mockSouls, mockStatus, mockStreamChat, mockUpload,
   mockRegister as mockRegisterAuth,
 } from "./mock";
-import type {
+import type { TaskChanges,
   ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContext, PluginContextLabel, PluginContributions, PluginInfo,
   AliasModel, ConnectModelRequest, DetectedAccess, ProviderInfo, ProviderModelInfo, ProviderPreset, PersonAbilities, ResetMode, Schedule, ScheduleChange, ChannelBody, Conversation, Job, SetupStatus, SkillsState,
@@ -27,6 +27,18 @@ export { parseEnvelope };
 export { expandDottedPatch, flattenContributions };
 export { ApiRequestError, getMonoApiBasePrefix, isMockApi, readSseStream, setCsrfToken, setMonoApiBasePrefix } from "./http";
 export { normProvider } from "./normalize";
+
+const mockChanges: Record<string, TaskChanges> = {};
+
+function asTaskChanges(raw: Raw): TaskChanges {
+  const state = str(raw.state);
+  return {
+    state: state === "restored" || state === "partial" ? state : "applied",
+    running: raw.running === true,
+    files: arr<unknown>(raw.files).map((f) => ({ path: str(rec(f).path), kind: str(rec(f).kind) })).filter((f) => f.path),
+    skipped: arr<unknown>(raw.skipped).map((f) => str(rec(f).path)).filter(Boolean),
+  };
+}
 
 async function request<T>(path: string, init: RequestInit = {}, _retriedCsrf = false): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
@@ -338,7 +350,7 @@ export const api = {
   async *streamChat(
     place: string,
     /** `replaces_turn`: the turn whose question this one asks again; the history drops it. */
-    body: { text: string; attachments?: string[]; model?: string; effort?: string; to?: string[]; replaces_turn?: string },
+    body: { text: string; attachments?: string[]; model?: string; effort?: string; to?: string[]; reply_to?: string; replaces_turn?: string },
     signal?: AbortSignal,
   ): AsyncGenerator<ChatEvent> {
     if (isMockApi()) {
@@ -562,6 +574,22 @@ export const api = {
   async saveRole(id: string, rule: RoleRule): Promise<void> {
     if (isMockApi()) { mockRoles[id] = rule; return; }
     await request("/api/rbac", { method: "PATCH", ...json({ roles: { [id]: rule } }) });
+  },
+  /** The file changes of a turn, or `null` when none were kept. */
+  async getTaskChanges(turnId: string, soulId?: string): Promise<TaskChanges | null> {
+    if (isMockApi()) return mockChanges[turnId] ?? { state: "applied", running: false, files: [], skipped: [] };
+    const query = soulId ? `?soul_id=${encodeURIComponent(soulId)}` : "";
+    try {
+      return asTaskChanges(await request<Raw>(`/api/tasks/${encodeURIComponent(turnId)}/changes${query}`));
+    } catch (e) {
+      if (e instanceof ApiRequestError && e.status === 404) return null;
+      throw e;
+    }
+  },
+  /** Puts the files back as they were before the turn, or applies the turn again. `force` names files that may be overwritten although they changed since. */
+  async setTaskChanges(turnId: string, to: "restore" | "reapply", force: string[], soulId?: string): Promise<TaskChanges> {
+    if (isMockApi()) return (mockChanges[turnId] = { state: to === "restore" ? "restored" : "applied", running: false, files: [], skipped: [] });
+    return asTaskChanges(await request<Raw>(`/api/tasks/${encodeURIComponent(turnId)}/${to}`, { method: "POST", ...json({ force, soul_id: soulId }) }));
   },
   async checkUpdates(): Promise<Record<string, unknown>> {
     if (isMockApi()) return { ok: true, updates_available: 0, checked_at: new Date().toISOString() };

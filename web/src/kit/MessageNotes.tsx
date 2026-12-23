@@ -1,9 +1,11 @@
 import { AtSign, Check, ChevronDown, CircleAlert, KeyRound, Loader2, Plus, Sparkles, Undo2 } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import type { Asked, Job, Proposal, UiMessage } from "../api/types";
+import type { Asked, Job, Proposal, Quoted, UiMessage } from "../api/types";
 import { chatName } from "../lib/chats";
 import { tint } from "../lib/look";
 import { money } from "../lib/money";
+import { showInThread } from "../lib/showInThread";
+import { plainWords } from "../lib/words";
 import { cn, focusRing } from "../lib/utils";
 import { chatAt, useStore } from "../store";
 import { BotAvatar } from "./BotAvatar";
@@ -25,6 +27,42 @@ function useTry() {
   return async (run: () => Promise<unknown>) => {
     try { await run(); return true; } catch (e) { toast("err", e instanceof Error && e.message ? e.message : t.errorGeneric); return false; }
   };
+}
+
+const QUOTE_LENGTH = 120;
+
+/** The beginning of `message`, to be answered; nothing while the server does not know it yet. */
+export function quoteOf(message: UiMessage, text: string): Quoted | null {
+  const id = message.role === "assistant" ? message.turn_id : /^\d+$/.test(message.id) ? message.id : undefined;
+  const words = plainWords(text);
+  if (!id || !words) return null;
+  return { id, from: message.role === "assistant" ? message.soul_id ?? "" : "person", text: words.length > QUOTE_LENGTH ? `${words.slice(0, QUOTE_LENGTH)}…` : words };
+}
+
+/** Whom a quoted message is from, and how it begins. */
+export function QuotedWords({ quoted }: { quoted: Quoted }) {
+  const t = useT();
+  const main = useStore((s) => chatAt(s, s.activePlace)?.main);
+  const name = useStore((s) => s.souls.find((x) => x.id === (quoted.from || main))?.name);
+  return <><b className="font-semibold">{quoted.from === "person" ? t.you : name ?? "Mono"}</b> {quoted.text}</>;
+}
+
+/** On the edge of a message: an assistant’s emoji, and whose it is. */
+export function Reaction({ react }: { react: NonNullable<UiMessage["react"]> }) {
+  const t = useT();
+  const name = useStore((s) => s.souls.find((x) => x.id === react.soul_id)?.name) ?? "Mono";
+  const label = t.reactedBy.replace("{name}", name).replace("{emoji}", react.emoji);
+  return <span role="img" aria-label={label} title={label} data-testid="reaction" className="mono-swap relative z-1 -mt-2 inline-grid h-6 min-w-7 place-items-center rounded-full border-2 border-canvas bg-surface2 px-1.5 text-sm leading-none">{react.emoji}</span>;
+}
+
+/** Above a message: the one it answers. It leads there. */
+export function QuoteLine({ quoted }: { quoted: Quoted }) {
+  const target = useStore((s) => s.messages.find((m) => m.id === quoted.id || (m.role === "assistant" && m.turn_id === quoted.id))?.id);
+  return (
+    <button type="button" data-testid="quote-line" disabled={!target} onClick={() => target && showInThread(target)} className={cn(focusRing, "mb-1 block max-w-full truncate rounded-xl border-l-2 border-borderstrong bg-surface2 px-3 py-1.5 text-left text-xs text-fg2 enabled:hover:text-fg")}>
+      <QuotedWords quoted={quoted} />
+    </button>
+  );
 }
 
 /** Under a message of the person in a channel: whom the harness understood, why, and one tap to change it. */
@@ -174,7 +212,7 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
     patch(messageId, { proposal: { ...proposal, state: action === "apply" ? "applied" : action === "undo" ? "undone" : "cancelled" } });
     if (action !== "cancel") void reload();
   };
-  const heading: Record<Proposal["state"], ReactNode> = { open: proposal.title, applied: <><Check aria-hidden="true" className="size-4 shrink-0 text-ok" />{proposal.title}</>, undone: t.proposalUndone, cancelled: t.proposalCancelled };
+  const heading: Record<Proposal["state"], ReactNode> = { open: proposal.title, applied: <><Check aria-hidden="true" className="size-4 shrink-0 text-ok" />{proposal.title}</>, undone: t.proposalUndone, cancelled: t.proposalCancelled, failed: t.proposalFailed };
   return (
     <form data-testid="proposal-card" className="mt-1.5 w-full max-w-[440px] rounded-2xl bg-surface2 px-4 py-3.5 text-sm" onSubmit={(e: FormEvent) => { e.preventDefault(); void decide("apply"); }}>
       <p key={state} className={cn("mono-swap flex origin-left items-center gap-2 font-semibold", !open && state !== "applied" && "font-normal text-mutedfg")}>{heading[state]}</p>
@@ -188,6 +226,7 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
           ))}
         </dl>
       ) : null}</Reveal>
+      <Reveal>{state === "failed" && proposal.reason ? <p className="pt-2 break-words text-err">{proposal.reason}</p> : null}</Reveal>
       <Reveal>{open ? (
         <div className="grid gap-3 pt-3">
           {proposal.consequence ? <p className={cn("flex gap-2", risk === "risky" ? "text-err" : "text-fg2")}><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />{proposal.consequence}</p> : null}

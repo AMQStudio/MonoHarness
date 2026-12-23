@@ -186,6 +186,11 @@ describe("a request", () => {
     expect(card.contains(document.activeElement)).toBe(false);
   });
 
+  it("says before a change that it cannot be put back", () => {
+    show(waiting, { approvals: [request({ warning: "file is 60 MB, over the limit" })] });
+    expect(screen.getByTestId("approval-warning")).toHaveTextContent("This change cannot be put back afterwards.");
+  });
+
   it("names the assistant that asks when there are several", () => {
     const souls = [{ id: "soul", name: "Home" }, { id: "b", name: "Travel" }] as never;
     show(waiting, { souls, approvals: [request({ soul_id: "b" })] });

@@ -456,11 +456,11 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       const at = { souls: [soul], activeSoulId: "s", activePlace: "web:s:1", messages: [], resolvedLocale: "en" as const };
       useStore.setState({ ...at, conversations: [chat({ kind: "other", main: "s", place: "web:s:1", title: "New chat" })] } as never);
       const first = renderWithStore(<Chat />);
-      expect(screen.getByRole("heading", { name: "Hi! Where shall we start?" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Hi, I’m Mono" })).toBeInTheDocument();
       first.unmount();
       useStore.setState({ ...at, conversations: [chat({ kind: "other", main: "s", place: "web:s:1", title: "Trip", last_message: { text: "Hi", from: "s", timestamp_ms: 1 } })] } as never);
       renderWithStore(<Chat />);
-      expect(screen.queryByRole("heading", { name: "Hi! Where shall we start?" })).toBeNull();
+      expect(screen.queryByRole("heading", { name: "Hi, I’m Mono" })).toBeNull();
     });
   });
 
