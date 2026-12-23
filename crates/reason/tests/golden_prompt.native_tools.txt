@@ -194,22 +194,6 @@
     },
     "dynamic_caps": [
       {
-        "id": "notes.write",
-        "description": "Write a short note",
-        "places": [
-          "room:main"
-        ],
-        "flags": {
-          "communicative": false,
-          "identity_changing": false,
-          "irreversible": false,
-          "pin_static_core": false,
-          "gateway_internal": false
-        },
-        "typical_latency_ms": 40,
-        "capability_schema_hash": "h-notes"
-      },
-      {
         "id": "chat.speak",
         "description": "Say something in the room",
         "places": [
@@ -240,6 +224,38 @@
         },
         "typical_latency_ms": 40,
         "capability_schema_hash": "h-wipe"
+      },
+      {
+        "id": "notes.write",
+        "description": "Write a short note",
+        "places": [
+          "room:main"
+        ],
+        "flags": {
+          "communicative": false,
+          "identity_changing": false,
+          "irreversible": false,
+          "pin_static_core": false,
+          "gateway_internal": false
+        },
+        "typical_latency_ms": 40,
+        "capability_schema_hash": "h-notes"
+      },
+      {
+        "id": "receipt.read",
+        "description": "Read a spilled tool receipt like cat/grep. JSON {\"hash\":\"<16-hex>\"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains.",
+        "places": [],
+        "flags": {
+          "communicative": false,
+          "identity_changing": false,
+          "irreversible": false,
+          "pin_static_core": false,
+          "gateway_internal": false,
+          "kind": "read",
+          "on_demand": true
+        },
+        "typical_latency_ms": 2,
+        "capability_schema_hash": "core:receipt.read:v1"
       }
     ],
     "procedures": [],
@@ -334,10 +350,11 @@
     88,
     189,
     2
-  ]
+  ],
+  "turn_allocated": true
 }
 ----- slots
-[Slot0Anchor, StaticCoreCaps, SelfGuide, DynamicCaps, Procedures, SelfCard, SourceCards, Commitments, WorkingSet, PlaceTail, Temporal, Trigger, Recalled]
+[Slot0Anchor, StaticCoreCaps, SelfGuide, Procedures, SelfCard, SourceCards, Commitments, WorkingSet, PlaceTail, Temporal, Trigger, Recalled]
 ----- cues
 []
 ----- excluded_stale_procedures: 0
@@ -355,9 +372,10 @@ execution_discipline: run independent native tool calls in parallel in the same 
 reasoning_discipline: keep your reasoning to a brief plan. Never draft code, documents, or artifacts inside your reasoning and then re-check them line by line; write the real content once, directly through the tool (workspace_write, chat_send_media), then verify the written result with a short check.
 choosing_output: if the person will read it once in this chat, answer in the reply itself (a diagram, chart, or small illustration may ride along inline when it clearly helps). If they will keep, edit, share, or download it, produce the real file: read the matching skill via skill_read, verify the actual output (file exists, content/structure, page or slide counts, tables, formulas, playback/ffprobe as applicable), and save durable deliverables with a tool from the current tool list whose description says it stores files or artifacts, then deliver or announce it; if no such tool is available, deliver the file with chat_send_media (in-chat delivery only: inline visuals such as Mermaid, SVG, inline HTML/3D/calculators, audio/video players, and attachments). Never claim delivery before the receipt succeeds. When a request is better shown than told ('draw/show/map/simulate/calculate'), pick the clearest visual yourself — a Mermaid or SVG diagram, or a small interactive HTML widget — without being asked for a format. An attached file the user wants changed comes back edited in its own format (work on a copy, deliver the result as a new file). Never send temporary scripts or intermediate build files as deliverables.
 [/ANCHOR]
-[STATIC_CORE_CAPABILITIES]
-- none
-[/STATIC_CORE_CAPABILITIES]
+[ON_DEMAND_CAPABILITIES]
+These are not in the tool list. tool_describe returns their full description and payload format; tool_call runs one.
+- receipt.read: Read a spilled tool receipt like cat/grep
+[/ON_DEMAND_CAPABILITIES]
 [SELF_GUIDE]
 protocol: v1.0
 - visible_scope: strict audience and place isolation
@@ -368,11 +386,7 @@ protocol: v1.0
 - subscription_readonly: explain plan/usage/quota read-only via system.subscription_info and direct users to Account/Usage in App Mono; never mutate billing or subscriptions
 [/SELF_GUIDE]
 ----- dynamic_context
-[DYNAMIC_CAPABILITIES]
-- notes.write schema_hash=h-notes places=[room:main] comm=false id_chg=false irrev=false latency_ms=40 desc=Write a short note
-- chat.speak schema_hash=h-speak places=[room:main] comm=true id_chg=false irrev=false latency_ms=40 desc=Say something in the room
-- danger.wipe schema_hash=h-wipe places=[room:main] comm=false id_chg=false irrev=false latency_ms=40 desc=Erase all local state
-[/DYNAMIC_CAPABILITIES]
+
 [PROCEDURES]
 - none
 [/PROCEDURES]

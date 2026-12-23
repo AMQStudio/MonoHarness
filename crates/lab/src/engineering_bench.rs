@@ -540,6 +540,7 @@ fn non_interference_inner() -> Result<NonInterferenceReport, String> {
         dropped_items: Vec::new(),
         static_prefix_digest: [0; 32],
         valve_self_snapshot: None,
+        turn_allocated: false,
     };
     let _decision = valve.context(&mut plan);
     let context_leaked = plan

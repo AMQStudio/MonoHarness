@@ -22,7 +22,7 @@ impl CoreState {
             );
             self.next_action_seq = self.next_action_seq.saturating_add(1).max(1);
             if capability_id.as_str() != "working_memory.update"
-                && capability_id.as_str() != "receipt.read"
+                && !crate::turn::is_core_run_read(capability_id.as_str())
             {
                 let count = self
                     .consecutive_automated_turns_by_place

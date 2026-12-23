@@ -240,6 +240,22 @@
         },
         "typical_latency_ms": 40,
         "capability_schema_hash": "h-notes"
+      },
+      {
+        "id": "receipt.read",
+        "description": "Read a spilled tool receipt like cat/grep. JSON {\"hash\":\"<16-hex>\"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains.",
+        "places": [],
+        "flags": {
+          "communicative": false,
+          "identity_changing": false,
+          "irreversible": false,
+          "pin_static_core": false,
+          "gateway_internal": false,
+          "kind": "read",
+          "on_demand": true
+        },
+        "typical_latency_ms": 2,
+        "capability_schema_hash": "core:receipt.read:v1"
       }
     ],
     "procedures": [],
@@ -334,7 +350,8 @@
     88,
     189,
     2
-  ]
+  ],
+  "turn_allocated": true
 }
 ----- slots
 [Slot0Anchor, StaticCoreCaps, SelfGuide, DynamicCaps, Procedures, SelfCard, SourceCards, Commitments, WorkingSet, PlaceTail, Temporal, Trigger, Recalled]
@@ -372,6 +389,7 @@ protocol: v1.0
 - chat.speak schema_hash=h-speak places=[room:main] comm=true id_chg=false irrev=false latency_ms=40 desc=Say something in the room
 - danger.wipe schema_hash=h-wipe places=[room:main] comm=false id_chg=false irrev=false latency_ms=40 desc=Erase all local state
 - notes.write schema_hash=h-notes places=[room:main] comm=false id_chg=false irrev=false latency_ms=40 desc=Write a short note
+- receipt.read schema_hash=core:receipt.read:v1 places=[] comm=false id_chg=false irrev=false latency_ms=2 desc=Read a spilled tool receipt like cat/grep. JSON {"hash":"<16-hex>"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains.
 [/DYNAMIC_CAPABILITIES]
 [PROCEDURES]
 - none
@@ -663,6 +681,22 @@ id=8 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PER
         },
         "typical_latency_ms": 40,
         "capability_schema_hash": "h-notes"
+      },
+      {
+        "id": "receipt.read",
+        "description": "Read a spilled tool receipt like cat/grep. JSON {\"hash\":\"<16-hex>\"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains.",
+        "places": [],
+        "flags": {
+          "communicative": false,
+          "identity_changing": false,
+          "irreversible": false,
+          "pin_static_core": false,
+          "gateway_internal": false,
+          "kind": "read",
+          "on_demand": true
+        },
+        "typical_latency_ms": 2,
+        "capability_schema_hash": "core:receipt.read:v1"
       }
     ],
     "procedures": [],
@@ -818,7 +852,8 @@ id=8 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PER
     88,
     189,
     2
-  ]
+  ],
+  "turn_allocated": true
 }
 ----- slots
 [Slot0Anchor, StaticCoreCaps, SelfGuide, DynamicCaps, Procedures, SelfCard, SourceCards, Commitments, WorkingSet, PlaceTail, Temporal, Trigger, Recalled]
@@ -856,6 +891,7 @@ protocol: v1.0
 - chat.speak schema_hash=h-speak places=[room:main] comm=true id_chg=false irrev=false latency_ms=40 desc=Say something in the room
 - danger.wipe schema_hash=h-wipe places=[room:main] comm=false id_chg=false irrev=false latency_ms=40 desc=Erase all local state
 - notes.write schema_hash=h-notes places=[room:main] comm=false id_chg=false irrev=false latency_ms=40 desc=Write a short note
+- receipt.read schema_hash=core:receipt.read:v1 places=[] comm=false id_chg=false irrev=false latency_ms=2 desc=Read a spilled tool receipt like cat/grep. JSON {"hash":"<16-hex>"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains.
 [/DYNAMIC_CAPABILITIES]
 [PROCEDURES]
 - none
@@ -1105,22 +1141,6 @@ id=8 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PER
     },
     "dynamic_caps": [
       {
-        "id": "danger.wipe",
-        "description": "Erase all local state",
-        "places": [
-          "room:main"
-        ],
-        "flags": {
-          "communicative": false,
-          "identity_changing": false,
-          "irreversible": false,
-          "pin_static_core": false,
-          "gateway_internal": false
-        },
-        "typical_latency_ms": 40,
-        "capability_schema_hash": "h-wipe"
-      },
-      {
         "id": "chat.speak",
         "description": "Say something in the room",
         "places": [
@@ -1137,6 +1157,22 @@ id=8 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PER
         "capability_schema_hash": "h-speak"
       },
       {
+        "id": "danger.wipe",
+        "description": "Erase all local state",
+        "places": [
+          "room:main"
+        ],
+        "flags": {
+          "communicative": false,
+          "identity_changing": false,
+          "irreversible": false,
+          "pin_static_core": false,
+          "gateway_internal": false
+        },
+        "typical_latency_ms": 40,
+        "capability_schema_hash": "h-wipe"
+      },
+      {
         "id": "notes.write",
         "description": "Write a short note",
         "places": [
@@ -1151,6 +1187,22 @@ id=8 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PER
         },
         "typical_latency_ms": 40,
         "capability_schema_hash": "h-notes"
+      },
+      {
+        "id": "receipt.read",
+        "description": "Read a spilled tool receipt like cat/grep. JSON {\"hash\":\"<16-hex>\"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains.",
+        "places": [],
+        "flags": {
+          "communicative": false,
+          "identity_changing": false,
+          "irreversible": false,
+          "pin_static_core": false,
+          "gateway_internal": false,
+          "kind": "read",
+          "on_demand": true
+        },
+        "typical_latency_ms": 2,
+        "capability_schema_hash": "core:receipt.read:v1"
       }
     ],
     "procedures": [],
@@ -1245,7 +1297,8 @@ id=8 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PER
     88,
     189,
     2
-  ]
+  ],
+  "turn_allocated": true
 }
 ----- slots
 [Slot0Anchor, StaticCoreCaps, SelfGuide, DynamicCaps, Procedures, SelfCard, SourceCards, Commitments, WorkingSet, PlaceTail, Temporal, Trigger, Recalled]
@@ -1280,9 +1333,10 @@ protocol: v1.0
 [/SELF_GUIDE]
 ----- dynamic_context
 [DYNAMIC_CAPABILITIES]
-- danger.wipe schema_hash=h-wipe places=[room:main] comm=false id_chg=false irrev=false latency_ms=40 desc=Erase all local state
 - chat.speak schema_hash=h-speak places=[room:main] comm=true id_chg=false irrev=false latency_ms=40 desc=Say something in the room
+- danger.wipe schema_hash=h-wipe places=[room:main] comm=false id_chg=false irrev=false latency_ms=40 desc=Erase all local state
 - notes.write schema_hash=h-notes places=[room:main] comm=false id_chg=false irrev=false latency_ms=40 desc=Write a short note
+- receipt.read schema_hash=core:receipt.read:v1 places=[] comm=false id_chg=false irrev=false latency_ms=2 desc=Read a spilled tool receipt like cat/grep. JSON {"hash":"<16-hex>"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains.
 [/DYNAMIC_CAPABILITIES]
 [PROCEDURES]
 - none
@@ -1575,6 +1629,22 @@ id=18 by=visitor place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_
         },
         "typical_latency_ms": 40,
         "capability_schema_hash": "h-notes"
+      },
+      {
+        "id": "receipt.read",
+        "description": "Read a spilled tool receipt like cat/grep. JSON {\"hash\":\"<16-hex>\"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains.",
+        "places": [],
+        "flags": {
+          "communicative": false,
+          "identity_changing": false,
+          "irreversible": false,
+          "pin_static_core": false,
+          "gateway_internal": false,
+          "kind": "read",
+          "on_demand": true
+        },
+        "typical_latency_ms": 2,
+        "capability_schema_hash": "core:receipt.read:v1"
       }
     ],
     "procedures": [],
@@ -1730,7 +1800,8 @@ id=18 by=visitor place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_
     88,
     189,
     2
-  ]
+  ],
+  "turn_allocated": true
 }
 ----- slots
 [Slot0Anchor, StaticCoreCaps, SelfGuide, DynamicCaps, Procedures, SelfCard, SourceCards, Commitments, WorkingSet, PlaceTail, Temporal, Trigger, Recalled]
@@ -1768,6 +1839,7 @@ protocol: v1.0
 - chat.speak schema_hash=h-speak places=[room:main] comm=true id_chg=false irrev=false latency_ms=40 desc=Say something in the room
 - danger.wipe schema_hash=h-wipe places=[room:main] comm=false id_chg=false irrev=false latency_ms=40 desc=Erase all local state
 - notes.write schema_hash=h-notes places=[room:main] comm=false id_chg=false irrev=false latency_ms=40 desc=Write a short note
+- receipt.read schema_hash=core:receipt.read:v1 places=[] comm=false id_chg=false irrev=false latency_ms=2 desc=Read a spilled tool receipt like cat/grep. JSON {"hash":"<16-hex>"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains.
 [/DYNAMIC_CAPABILITIES]
 [PROCEDURES]
 - none

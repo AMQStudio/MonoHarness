@@ -165,6 +165,20 @@ Guardrails judge a capability only by what it declares, never by its name:
 - `irreversible`, `identity_changing` and `handles_credentials_or_money` (in the `body/discover`
   flags): the owner approves every use.
 
+## Capability Listing
+
+The model is offered the same tools for every message: the list follows the enabled plugins, the
+actor's permissions and the place, never the message text.
+
+- A capability is listed as a tool with its own description and payload schema.
+- Set `on_demand = true` (in the `body/discover` flags) for a tool that is rarely used. The model
+  then sees only one line, `id: short description`, taken from the first sentence of your
+  description, so make that sentence say what the tool does.
+- At most 24 capabilities are listed as tools; the rest, last by id, are listed on demand.
+- The model reads the full description with `tool.describe` and runs the tool with `tool.call`.
+  Guardrails, hooks, approval cards and receipts see your capability id and payload, as for a
+  direct call. A body never receives `tool.call`.
+
 ## Neutrality Gate
 
 `scripts/check-architecture.py` rejects official plugin ids (loaded from `official-catalog.json`),

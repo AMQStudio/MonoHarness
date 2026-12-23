@@ -86,6 +86,9 @@ pub struct ContextPlan {
     /// Optional opaque `ValveSelfSnapshot` attached by `Doors::context` (`7.6`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valve_self_snapshot: Option<ValveSelfSnapshot>,
+    /// The turn was addressed to the soul, so what it says needs no speaking bar.
+    #[serde(default)]
+    pub turn_allocated: bool,
 }
 
 impl ContextPlan {

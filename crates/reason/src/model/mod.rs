@@ -1,6 +1,7 @@
 //! Unified language-model provider trait, request/response envelopes, usage records,
 //! and secret-free failure classification.
 
+use crate::disclosure::unwrap_tool_call;
 use core::fmt;
 
 use monoharness_core::{Input, ModelPurpose};
@@ -158,41 +159,14 @@ pub fn native_tool_name(capability_id: &str) -> String {
     }
 }
 
-/// Generic JSON Schema shared by every native tool: the Mono turn contract
-/// (`payload` plus routing/meta fields) expressed as function arguments.
-/// Tool-specific argument JSON (e.g. `workspace.run`'s `{command, ...}`) is
-/// carried inside the string `payload`, exactly as in a legacy ThoughtBatch act.
+/// Arguments schema of a tool whose capability declares none: the capability's own arguments as a
+/// string. Everything else an act needs, the runtime fills in.
 #[must_use]
 pub fn native_tool_parameters() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
-        "additionalProperties": true,
         "properties": {
-            "payload": {
-                "type": "string",
-                "description": "Capability payload as a string. For chat.speak this is the reply text shown to the user. For JSON-payload tools (workspace.run, workspace.write, skill.read, ...) this is the JSON-encoded arguments object as a string, e.g. {\"command\": \"ls\", \"cwd\": \".\"}."
-            },
-            "places": {
-                "type": "array",
-                "items": { "type": "string" },
-                "description": "Place ids this act targets: the triggering place for chat.speak/chat.send_media, or the capability's own declared place(s) for tool calls. Never empty."
-            },
-            "people": {
-                "type": "array",
-                "items": { "type": "string" },
-                "description": "Actor ids the act addresses (never place ids). Empty to address the whole room."
-            },
-            "human_prompt": {
-                "type": ["string", "null"],
-                "description": "One short, polite permission question in the user's language describing what you are about to do (e.g. 'May I save these notes to notes.md?'). Null only when there is genuinely nothing to ask."
-            },
-            "motivation": { "type": "integer", "minimum": 1, "maximum": 5 },
-            "confidence_0_20": { "type": "integer", "minimum": 0, "maximum": 20 },
-            "used_ids": {
-                "type": "array",
-                "items": { "type": "integer" },
-                "description": "Event ids this act is based on; usually empty."
-            }
+            "payload": { "type": "string", "description": "Arguments as a JSON object string." }
         },
         "required": []
     })
@@ -230,6 +204,9 @@ pub struct ModelRequest {
     /// Empty keeps the legacy ThoughtBatch contract (scripted/mock providers and
     /// models without native tool support).
     pub native_tools: Vec<NativeToolDef>,
+    /// Definitions of the capabilities listed by name. Never sent to the provider; a reply that
+    /// calls one is read with them.
+    pub on_demand_tools: Vec<NativeToolDef>,
 }
 
 impl ModelRequest {
@@ -265,6 +242,7 @@ impl ModelRequest {
             conversation_id: None,
             extra_headers: Vec::new(),
             native_tools: Vec::new(),
+            on_demand_tools: Vec::new(),
         }
     }
 }
@@ -1033,18 +1011,21 @@ pub(crate) fn synthesize_acts_from_native_tool_calls(
     content: &str,
     tool_calls: &[NativeToolCallInput<'_>],
     defs: &[NativeToolDef],
+    on_demand: &[NativeToolDef],
 ) -> String {
     let mut acts: Vec<Value> = Vec::new();
     let mut has_speak_call = false;
     let mut converted: Vec<Value> = Vec::new();
+    let find = |wanted: &str| {
+        defs.iter()
+            .chain(on_demand)
+            .find(|d| d.name == wanted || d.capability_id == wanted)
+    };
     for call in tool_calls {
-        let def = defs.iter().find(|d| d.name == call.name);
-        let capability_id = def
+        let mut def = find(call.name);
+        let mut capability_id = def
             .map(|d| d.capability_id.clone())
             .unwrap_or_else(|| call.name.to_owned());
-        if capability_id == "chat.speak" {
-            has_speak_call = true;
-        }
         let args_owned: Value = match call.arguments {
             Some(Value::String(s)) => {
                 serde_json::from_str(s).unwrap_or_else(|_| json!({ "payload": s }))
@@ -1052,11 +1033,22 @@ pub(crate) fn synthesize_acts_from_native_tool_calls(
             Some(other) => other.clone(),
             None => json!({}),
         };
-        let args_value: Value = if args_owned.is_object() {
+        let mut args_value: Value = if args_owned.is_object() {
             args_owned
         } else {
             json!({ "payload": args_owned })
         };
+        if let Some((target, args)) = unwrap_tool_call(&capability_id, &args_value) {
+            // A target nobody listed keeps the wrapper's definition, so the act still names the
+            // trigger place and is refused by its own name.
+            let listed = find(&target);
+            capability_id = listed.map_or(target, |d| d.capability_id.clone());
+            def = listed.or(def);
+            args_value = args;
+        }
+        if capability_id == "chat.speak" {
+            has_speak_call = true;
+        }
         let communicative = capability_id == "chat.speak" || capability_id == "chat.send_media";
         converted.push(native_act_json(
             &capability_id,
@@ -1570,6 +1562,61 @@ mod tests {
     }
 
     #[test]
+    fn tool_call_without_envelope_takes_defaults_and_keeps_sent_values() {
+        let speak = NativeToolDef {
+            capability_id: "chat.speak".to_owned(),
+            name: "chat_speak".to_owned(),
+            description: "Speak".to_owned(),
+            parameters: native_tool_parameters(),
+            places: vec!["web:soul".to_owned()],
+            default_place: Some("room:main".to_owned()),
+        };
+        let tool = NativeToolDef {
+            capability_id: "notes.write".to_owned(),
+            name: "notes_write".to_owned(),
+            description: "Write a note".to_owned(),
+            places: vec!["saas:notes".to_owned()],
+            ..speak.clone()
+        };
+        let defs = [speak, tool];
+        let act = |name: &str, args: Value| -> Value {
+            let calls = [NativeToolCallInput {
+                name,
+                arguments: Some(&args),
+            }];
+            let envelope = synthesize_acts_from_native_tool_calls("", &calls, &defs, &[]);
+            serde_json::from_str::<Value>(&envelope).expect("acts envelope")["acts"][0].clone()
+        };
+
+        // Speech goes to the triggering place, a tool to its own place.
+        let said = act("chat_speak", json!({ "payload": "hi" }));
+        assert_eq!(said["places"], json!(["room:main"]));
+        assert_eq!(said["people"], json!([]));
+        assert_eq!(said["motivation"], 4);
+        assert_eq!(said["confidence_0_20"], 16);
+        assert_eq!(said["used_ids"], json!([]));
+        let noted = act("notes_write", json!({ "payload": "milk" }));
+        assert_eq!(noted["places"], json!(["saas:notes"]));
+
+        let sent = act(
+            "chat_speak",
+            json!({
+                "payload": "hi",
+                "places": ["room:other"],
+                "people": ["alice"],
+                "motivation": 2,
+                "confidence_0_20": 3,
+                "used_ids": [7]
+            }),
+        );
+        assert_eq!(sent["places"], json!(["room:other"]));
+        assert_eq!(sent["people"], json!(["alice"]));
+        assert_eq!(sent["motivation"], 2);
+        assert_eq!(sent["confidence_0_20"], 3);
+        assert_eq!(sent["used_ids"], json!([7]));
+    }
+
+    #[test]
     fn native_double_encoded_payload_is_unwrapped_for_json_tools() {
         let def = NativeToolDef {
             capability_id: "workspace.write".to_owned(),
@@ -1586,7 +1633,7 @@ mod tests {
             name: "workspace_write",
             arguments: Some(&args),
         }];
-        let envelope = synthesize_acts_from_native_tool_calls("", &calls, &[def]);
+        let envelope = synthesize_acts_from_native_tool_calls("", &calls, &[def], &[]);
         let parsed: Value = serde_json::from_str(&envelope).expect("acts envelope");
         let payload: Value = serde_json::from_str(
             parsed["acts"][0]["payload"]
@@ -1628,7 +1675,7 @@ mod tests {
                 arguments: Some(&json!({ "payload": "Halo" })),
             },
         ];
-        let envelope = synthesize_acts_from_native_tool_calls("", &calls, &defs);
+        let envelope = synthesize_acts_from_native_tool_calls("", &calls, &defs, &[]);
         let parsed: Value = serde_json::from_str(&envelope).expect("acts envelope");
         assert_eq!(parsed["acts"][0]["capability_id"], "artifact.list");
         assert_eq!(parsed["acts"][0]["payload"], "{}");
@@ -1640,7 +1687,7 @@ mod tests {
             name: "chat_speak",
             arguments: Some(&json!({})),
         }];
-        let envelope = synthesize_acts_from_native_tool_calls("", &speak_only, &defs);
+        let envelope = synthesize_acts_from_native_tool_calls("", &speak_only, &defs, &[]);
         let parsed: Value = serde_json::from_str(&envelope).expect("acts envelope");
         assert_eq!(parsed["acts"][0]["payload"], "");
     }

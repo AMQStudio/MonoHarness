@@ -195,7 +195,7 @@ fn cross_place_goal_extracts_procedure_and_schema_drift_retires_without_deleting
         &procs,
         &scope,
         Time::from_millis(800),
-        ToolSelectionBudget::from_config(&cfg, caps.len()),
+        ToolSelectionBudget::default(),
     );
     assert_eq!(selected_before.procedures.len(), 1);
     assert_eq!(selected_before.excluded_stale_procedures, 0);
@@ -229,7 +229,7 @@ fn cross_place_goal_extracts_procedure_and_schema_drift_retires_without_deleting
         &procs_after,
         &scope,
         Time::from_millis(1_100),
-        ToolSelectionBudget::from_config(&cfg, caps_after.len()),
+        ToolSelectionBudget::default(),
     );
     assert!(selected_after.procedures.is_empty());
     assert_eq!(procs_after.len(), 1);

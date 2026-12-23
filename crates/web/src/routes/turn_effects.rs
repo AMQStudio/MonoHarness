@@ -332,6 +332,13 @@ pub(super) fn build_cap_ui_meta_map(state: &AppState) -> HashMap<String, CapUiEn
             "Mengelola jadwal",
         ),
         (
+            "tool.describe",
+            "Reading tool details",
+            "Membaca rincian alat",
+            "Read tool details",
+            "Membaca rincian alat",
+        ),
+        (
             "system.status_diagnose",
             "Diagnosing status",
             "Mendiagnosis status",

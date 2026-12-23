@@ -586,7 +586,7 @@ pub(super) fn record_step_action<S: Store>(
                         }
                     }
                     // These actions execute synchronously and supply their own evidence.
-                    "receipt.read" => {}
+                    "receipt.read" | "tool.describe" => {}
                     _ => {
                         turn.record(
                             core,

@@ -12,6 +12,7 @@ pub(crate) mod sleep_and_beliefs;
 pub(crate) mod step;
 pub(crate) mod wake;
 
+pub(crate) use context_emit::is_core_run_read;
 pub use context_emit::{core_tool_flags, door_refusal_detail};
 pub use logical::build_fallback_task_report;
 pub(crate) use open::{open_core, run_startup_recovery, take_snapshot};

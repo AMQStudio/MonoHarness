@@ -15,7 +15,6 @@ use monoharness_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::blake3;
-use crate::config::CoreConfig;
 use crate::consolidation::{SimModelCondition, SimProblemEntry};
 use crate::event::{EventRecord, LogSeq};
 use crate::expectations::max_matching_cosine;
@@ -301,31 +300,29 @@ impl SimLessonContextItem {
     }
 }
 
-/// Selection budgets for progressive `Tool RAG` disclosure (`R-38`).
+/// Selection budgets for disclosure (`R-38`). Capabilities have none: every one the actor may use
+/// is disclosed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolSelectionBudget {
     pub max_static_core: usize,
-    pub k_cap: usize,
     pub k_proc: usize,
 }
 
-impl ToolSelectionBudget {
-    /// Builds selection budget from `config`.
-    #[must_use]
-    pub fn from_config(config: &CoreConfig, available_caps: usize) -> Self {
+impl Default for ToolSelectionBudget {
+    fn default() -> Self {
         Self {
             max_static_core: 4,
-            k_cap: available_caps.clamp(1, config.max_recalled_memories.clamp(4, 8)),
             k_proc: 4,
         }
     }
+}
 
-    /// Exact neutral ablation budget (`k_cap = |C_avail|, k_proc = 0`).
+impl ToolSelectionBudget {
+    /// Exact neutral ablation budget (`k_proc = 0`).
     #[must_use]
-    pub const fn neutral(available_capabilities: usize) -> Self {
+    pub const fn neutral() -> Self {
         Self {
             max_static_core: 4,
-            k_cap: available_capabilities,
             k_proc: 0,
         }
     }
@@ -341,8 +338,9 @@ pub struct SelectedToolSet {
     pub excluded_hidden_items: usize,
 }
 
-/// Selects up to `max_static_core` (`<= 4`) static `OwnerSigned` core tools, top-`k_cap` dynamic
-/// capabilities, and top-`k_proc` schema-valid procedures filtered strictly by `VisibleScope ∩ ActiveCaps`.
+/// Selects up to `max_static_core` (`<= 4`) static `OwnerSigned` core tools, every other capability
+/// ordered by id, and top-`k_proc` schema-valid procedures filtered strictly by
+/// `VisibleScope ∩ ActiveCaps`.
 #[must_use]
 pub fn select_tools_for_context(
     query_terms: &[String],
@@ -434,57 +432,25 @@ pub fn select_tools_for_context_with_ucb(
         }
     }
 
-    let norm_terms = normalize_tokens(query_terms);
-    let mut scored_caps: Vec<(bool, f64, &CapabilityCatalogEntry)> = dynamic_candidates
-        .iter()
-        .map(|cap| {
-            let place_eligible = cap.descriptor.places.is_empty()
-                || visible_scope
-                    .target_place
-                    .as_ref()
-                    .is_none_or(|p| cap.descriptor.places.contains(p));
-            let text_score = bm25_like_score(
-                &norm_terms,
-                cap.descriptor.id.as_str(),
-                &cap.descriptor.description,
-            );
-            let vec_score = cap
-                .embedding
-                .as_ref()
-                .and_then(|emb| max_matching_cosine(query_embeddings, core::slice::from_ref(emb)))
-                .map_or(0.0, |c| c.max(0.0));
-            let pin_bonus = if cap.descriptor.flags.pin_static_core {
-                0.25
-            } else {
-                0.0
-            };
-            let score = 0.5 * text_score + 0.5 * vec_score + pin_bonus;
-            (place_eligible, score, *cap)
+    // Every other capability is disclosed, ordered by id: the text of a message decides neither
+    // which tools the model sees nor where they stand.
+    dynamic_candidates.sort_by(|a, b| {
+        a.descriptor.id.cmp(&b.descriptor.id).then_with(|| {
+            a.descriptor
+                .capability_schema_hash
+                .cmp(&b.descriptor.capability_schema_hash)
         })
-        .collect();
-    scored_caps.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.total_cmp(&a.1))
-            .then_with(|| a.2.descriptor.id.cmp(&b.2.descriptor.id))
-            .then_with(|| {
-                a.2.descriptor
-                    .capability_schema_hash
-                    .cmp(&b.2.descriptor.capability_schema_hash)
-            })
     });
-
-    let mut dynamic_caps: Vec<CapabilityDescriptor> = scored_caps
+    let mut dynamic_caps: Vec<CapabilityDescriptor> = dynamic_candidates
         .into_iter()
-        .take(budget.k_cap)
-        .map(|(_, _, c)| c.descriptor.clone())
+        .map(|c| c.descriptor.clone())
         .collect();
-    // Maintain deterministic capability metadata canonicalization on the selected set?
-    // Keep ranked order or sorted? Capability descriptors have sorted places.
     for d in &mut dynamic_caps {
         d.places.sort();
         d.places.dedup();
     }
 
+    let norm_terms = normalize_tokens(query_terms);
     let mut excluded_stale_procedures = 0usize;
     let mut valid_procs: Vec<(f64, f64, &ProcedureEntry)> = Vec::new();
     for proc_item in procedures {
@@ -558,7 +524,7 @@ fn procedure_schema_matches_active_caps(
     crate::consolidation::compute_procedure_schema_hash(pairs) == *procedure_hash
 }
 
-fn normalize_tokens(terms: &[String]) -> BTreeSet<String> {
+pub(crate) fn normalize_tokens(terms: &[String]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for term in terms {
         for tok in term
@@ -571,7 +537,7 @@ fn normalize_tokens(terms: &[String]) -> BTreeSet<String> {
     out
 }
 
-fn bm25_like_score(query_tokens: &BTreeSet<String>, id: &str, text: &str) -> f64 {
+pub(crate) fn bm25_like_score(query_tokens: &BTreeSet<String>, id: &str, text: &str) -> f64 {
     if query_tokens.is_empty() {
         return 0.0;
     }
@@ -1166,7 +1132,7 @@ mod tests {
             Audience::new([ActorId::new("alice"), ActorId::new("soul")]),
             Some(PlaceId::new("room:1")),
         );
-        let budget = ToolSelectionBudget::from_config(&CoreConfig::default(), caps.len());
+        let budget = ToolSelectionBudget::default();
         let selected = select_tools_for_context(
             &["step1".to_owned()],
             &[],
@@ -1242,7 +1208,6 @@ mod tests {
         let scope = VisibleScope::new(aud, Some(PlaceId::new("room:1")));
         let budget = ToolSelectionBudget {
             max_static_core: 4,
-            k_cap: 4,
             k_proc: 2,
         };
         let selected = select_tools_for_context_with_ucb(
@@ -1297,7 +1262,6 @@ mod tests {
 
         let budget = ToolSelectionBudget {
             max_static_core: 4,
-            k_cap: 4,
             k_proc: 2,
         };
         let selected = select_tools_for_context(

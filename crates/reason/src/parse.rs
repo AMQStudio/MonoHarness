@@ -373,6 +373,10 @@ pub(crate) fn build_normalized_act_object(
     args: &Value,
     places: Vec<String>,
 ) -> Value {
+    let unwrapped = crate::disclosure::unwrap_tool_call(capability_id, args);
+    let (capability_id, args) = unwrapped
+        .as_ref()
+        .map_or((capability_id, args), |(id, rest)| (id.as_str(), rest));
     let people: Vec<String> = args
         .get("people")
         .and_then(Value::as_array)

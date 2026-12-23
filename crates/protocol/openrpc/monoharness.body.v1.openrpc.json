@@ -723,6 +723,10 @@
             ],
             "description": "Behavioral kind declared by the plugin (`read`/`write`/`exec`/`network`). Guardrails\ntreat a capability without one as changing state."
           },
+          "on_demand": {
+            "description": "Listed to the model by id and short description only; the model reads and runs it through\n`tool.describe` and `tool.call`. A listing preference: it grants and restricts nothing.",
+            "type": "boolean"
+          },
           "pin_static_core": {
             "default": false,
             "description": "Pin this capability in Core's static-core tool slots so it is never crowded out by dynamic retrieval.",

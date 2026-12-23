@@ -12,7 +12,6 @@ fn select_caps_for_scope<S: Store>(
         .state()
         .skill_book
         .procedure_ucb_scores(DEFAULT_PROC_UCB_C);
-    let tool_budget = ToolSelectionBudget::from_config(core.config(), catalog.len());
     select_tools_for_context_with_ucb(
         &[],
         &[],
@@ -21,7 +20,7 @@ fn select_caps_for_scope<S: Store>(
         &proc_ucb_scores,
         scope,
         now,
-        tool_budget,
+        ToolSelectionBudget::default(),
     )
 }
 

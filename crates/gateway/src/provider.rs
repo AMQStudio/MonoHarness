@@ -1900,12 +1900,12 @@ impl GatewayModelExecutor {
             if provider_supports_native_tools {
                 build_native_tool_defs(plan)
             } else {
-                Vec::new()
+                NativeToolSet::default()
             }
         } else {
-            Vec::new()
+            NativeToolSet::default()
         };
-        extras.native_tool_calling = !native_tools.is_empty();
+        extras.native_tool_calling = !native_tools.direct.is_empty();
 
         let mut req =
             build_model_request_from_plan(plan, &extras, request_id, purpose, &model_name);
@@ -1936,7 +1936,8 @@ impl GatewayModelExecutor {
         }
         if purpose == ModelPurpose::Reason {
             self.attach_resolved_attachments(&mut req, plan, store, soul_id);
-            req.native_tools = native_tools;
+            req.native_tools = native_tools.direct;
+            req.on_demand_tools = native_tools.on_demand;
         }
         req.timeout_ms = self.timeout_ms;
         let place_str = plan
@@ -2681,8 +2682,8 @@ mod tests {
                 "receipt.read schema missing {key}: {read}"
             );
         }
-        let read_desc = native_tool_description_for("receipt.read", "base");
-        assert!(read_desc.contains("cat/grep"), "{read_desc}");
+        // The capability's own description is the only one the model gets.
+        assert_eq!(native_tool_description_for("receipt.read", "base"), "base");
     }
 
     #[test]
@@ -3214,7 +3215,7 @@ mod tests {
                 ),
                 sensed_effect: None,
             });
-        let defs = build_native_tool_defs(&plan);
+        let defs = build_native_tool_defs(&plan).direct;
         let skill = defs
             .iter()
             .find(|d| d.capability_id == "skill.read")
@@ -3931,7 +3932,7 @@ max_retries = 3
         for id in ["workspace.list_dir", "workspace.run", "workspace.write"] {
             plan.sections.dynamic_caps.push(make_cap(id));
         }
-        let defs = build_native_tool_defs(&plan);
+        let defs = build_native_tool_defs(&plan).direct;
         let caps: BTreeSet<String> = defs.into_iter().map(|d| d.capability_id).collect();
         for expected in [
             "chat.speak",

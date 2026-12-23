@@ -1156,7 +1156,7 @@ fn report_control_formula_auto_recall_coarser_grain_and_allocated_vs_unallocated
 }
 
 #[test]
-fn tool_rag_caps_at_4_static_8_dynamic_validates_schema_hash_and_neutral_ablation() {
+fn disclosure_pins_4_static_orders_the_rest_and_validates_procedure_schemas() {
     let audience = Audience::new([ActorId::new("soul"), ActorId::new("alice")]);
     let scope = VisibleScope::new(audience.clone(), None);
     let mut caps = Vec::new();
@@ -1232,8 +1232,7 @@ fn tool_rag_caps_at_4_static_8_dynamic_validates_schema_hash_and_neutral_ablatio
         },
     ];
 
-    let cfg = CoreConfig::default();
-    let budget = ToolSelectionBudget::from_config(&cfg, caps.len());
+    let budget = ToolSelectionBudget::default();
     let selected = select_tools_for_context(
         &["calendar".to_owned(), "schedule".to_owned()],
         &[],
@@ -1244,7 +1243,9 @@ fn tool_rag_caps_at_4_static_8_dynamic_validates_schema_hash_and_neutral_ablatio
         budget,
     );
     assert_eq!(selected.static_core.len(), 4);
-    assert!(selected.dynamic_caps.len() <= 8);
+    // Every other capability is disclosed, in id order whatever the query says.
+    assert_eq!(selected.dynamic_caps.len(), caps.len() - 4);
+    assert!(selected.dynamic_caps.is_sorted_by(|a, b| a.id < b.id));
     assert!(
         selected
             .dynamic_caps
@@ -1255,8 +1256,8 @@ fn tool_rag_caps_at_4_static_8_dynamic_validates_schema_hash_and_neutral_ablatio
     assert_eq!(selected.procedures[0].procedure_id, EventId::new(10));
     assert_eq!(selected.excluded_stale_procedures, 1);
 
-    // Neutral budget: k_cap = |C_avail|, k_proc = 0
-    let neutral_budget = ToolSelectionBudget::neutral(54);
+    // Neutral budget: k_proc = 0
+    let neutral_budget = ToolSelectionBudget::neutral();
     let neutral_sel = select_tools_for_context(
         &["calendar".to_owned()],
         &[],
@@ -1266,7 +1267,7 @@ fn tool_rag_caps_at_4_static_8_dynamic_validates_schema_hash_and_neutral_ablatio
         t(1_000),
         neutral_budget,
     );
-    assert_eq!(neutral_sel.dynamic_caps.len(), 54);
+    assert_eq!(neutral_sel.dynamic_caps.len(), caps.len() - 4);
     assert!(neutral_sel.procedures.is_empty());
 }
 
@@ -1628,8 +1629,7 @@ fn chat_speak_is_pinned_in_static_core_and_approval_prompt_is_excluded() {
         embedding: None,
     });
 
-    let cfg = CoreConfig::default();
-    let budget = ToolSelectionBudget::from_config(&cfg, caps.len());
+    let budget = ToolSelectionBudget::default();
     let selected = select_tools_for_context(
         &["2+2?".to_owned()],
         &[],

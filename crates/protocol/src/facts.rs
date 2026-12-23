@@ -440,6 +440,10 @@ pub struct CapabilityFlags {
     /// Moves money or reads or changes credentials: the owner approves every use.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub handles_credentials_or_money: bool,
+    /// Listed to the model by id and short description only; the model reads and runs it through
+    /// `tool.describe` and `tool.call`. A listing preference: it grants and restricts nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_demand: bool,
 }
 
 impl CapabilityFlags {
@@ -460,6 +464,8 @@ impl CapabilityFlags {
             spill: self.spill || other.spill,
             handles_credentials_or_money: self.handles_credentials_or_money
                 || other.handles_credentials_or_money,
+            // One body that lists it directly is enough to list it directly.
+            on_demand: self.on_demand && other.on_demand,
         }
     }
 }

@@ -1,0 +1,21 @@
+{
+  "request_bytes": 17000,
+  "sections": {
+    "ANCHOR": 7338,
+    "COMMITMENTS": 36,
+    "ON_DEMAND_CAPABILITIES": 1414,
+    "PLACE_TAIL": 34,
+    "PROCEDURES": 34,
+    "RECALLED": 30,
+    "RUNTIME": 1311,
+    "SELF_CARD": 247,
+    "SELF_GUIDE": 678,
+    "SOURCE_CARDS": 110,
+    "TEMPORAL": 446,
+    "TRIGGER": 10,
+    "UNTRUSTED_QUOTED": 206,
+    "WORKING_SET": 36,
+    "text": 1,
+    "tools": 4298
+  }
+}

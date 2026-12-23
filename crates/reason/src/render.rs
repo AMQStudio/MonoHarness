@@ -20,6 +20,7 @@ use monoharness_protocol::{
 };
 
 use crate::attachments::ResolvedAttachment;
+use crate::disclosure::{disclose_tools, short_description};
 use crate::embed::estimate_tokens;
 use crate::model::{MessageRole, ModelMessage, ModelRequest, ResponseSchemaMode};
 use crate::parse::ParseOptions;
@@ -163,6 +164,7 @@ fn neutralize_control_tags(input: &str) -> String {
         "ANCHOR_CHECK",
         "STATIC_CORE_CAPABILITIES",
         "DYNAMIC_CAPABILITIES",
+        "ON_DEMAND_CAPABILITIES",
         "PROCEDURES",
         "SKILLS_SIM",
         "SELF_CARD",
@@ -540,6 +542,7 @@ impl RenderedContext {
             conversation_id: None,
             extra_headers: Vec::new(),
             native_tools: Vec::new(),
+            on_demand_tools: Vec::new(),
         }
     }
 }
@@ -592,10 +595,19 @@ pub fn render_context_plan_for_purpose(
         extras.native_tool_calling,
     ));
 
-    // Static Core Capabilities (<= 4 OwnerSigned tools, deterministically sorted)
-    slots_in_order.push(ContextSlotKind::StaticCoreCaps);
-    static_prefix.push('\n');
-    static_prefix.push_str(&render_static_core_caps(&sections.static_core_caps));
+    // Static Core Capabilities (<= 4 OwnerSigned tools, deterministically sorted). A model with
+    // native tools reads each tool from its definition, so only the by-name index is written.
+    if extras.native_tool_calling {
+        if let Some(index) = render_on_demand_index(sections) {
+            slots_in_order.push(ContextSlotKind::StaticCoreCaps);
+            static_prefix.push('\n');
+            static_prefix.push_str(&index);
+        }
+    } else {
+        slots_in_order.push(ContextSlotKind::StaticCoreCaps);
+        static_prefix.push('\n');
+        static_prefix.push_str(&render_static_core_caps(&sections.static_core_caps));
+    }
 
     // Optional [SELF_GUIDE] (only when CoreSelfSnapshot is present, i.e. self_mechanics_guide = true)
     let (self_guide, self_guide_tokens) = if let Some(guide) = &sections.self_guide_snapshot {
@@ -616,8 +628,10 @@ pub fn render_context_plan_for_purpose(
     let mut dynamic_context = String::with_capacity(2048);
 
     // Dynamic Capabilities
-    slots_in_order.push(ContextSlotKind::DynamicCaps);
-    dynamic_context.push_str(&render_dynamic_caps(&sections.dynamic_caps));
+    if !extras.native_tool_calling {
+        slots_in_order.push(ContextSlotKind::DynamicCaps);
+        dynamic_context.push_str(&render_dynamic_caps(&sections.dynamic_caps));
+    }
 
     // Out-of-the-box capability-triggered discipline (ModelPurpose::Reason only; absent when no matching capabilities)
     if purpose == ModelPurpose::Reason
@@ -846,6 +860,27 @@ fn render_static_core_caps(caps: &[CapabilityDescriptor]) -> String {
     }
     out.push_str("[/STATIC_CORE_CAPABILITIES]");
     out
+}
+
+/// One line per capability that is listed by name, for a model with native tools.
+fn render_on_demand_index(sections: &ContextSections) -> Option<String> {
+    let listed = disclose_tools(sections).on_demand;
+    if listed.is_empty() {
+        return None;
+    }
+    let mut out = String::from(
+        "[ON_DEMAND_CAPABILITIES]\nThese are not in the tool list. tool_describe returns their full description and payload format; tool_call runs one.\n",
+    );
+    for cap in listed {
+        let _ = writeln!(
+            out,
+            "- {}: {}",
+            sanitize_single_line(cap.id.as_str()),
+            sanitize_single_line(&short_description(&cap.description)),
+        );
+    }
+    out.push_str("[/ON_DEMAND_CAPABILITIES]");
+    Some(out)
 }
 
 fn render_dynamic_caps(caps: &[CapabilityDescriptor]) -> String {
@@ -1708,7 +1743,7 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
                 }
             }
             lines.push(
-                "self_management: capabilities=[system.config_inspect, system.config_set, system.status_diagnose, system.plugin_catalog, system.plugin_manage, system.plugin_config, system.soul_manage, system.schedule_manage, system.rbac_manage, system.people_manage, system.subscription_info] subscription_policy=strictly_read_only(direct_user_to_Account_Usage_in_App_Mono)"
+                "subscription_policy: strictly_read_only(direct_user_to_Account_Usage_in_App_Mono)"
                     .to_owned(),
             );
 

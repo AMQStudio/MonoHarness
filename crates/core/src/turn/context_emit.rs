@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use monoharness_protocol::{
     Action, ActorId, Audience, CURRENT_PROTOCOL_VERSION, CapabilityDescriptor, CapabilityFlags,
     CapabilityId, CapabilityKind, CapabilitySchemaHash, ChannelId, EventId, ExpectKind,
-    ModalitySlot, OpaquePayload, OriginActor, PlaceId, ReceiptOutcome, TaggedEmbedding, Taint,
-    TerminationReason, Time, VisibleScope, sort_capabilities,
+    OpaquePayload, OriginActor, PlaceId, ReceiptOutcome, TaggedEmbedding, Taint, TerminationReason,
+    Time, VisibleScope, sort_capabilities,
 };
 
 use crate::activation::{DEFAULT_PETROV_D, closeness_from_trace};
@@ -34,6 +34,8 @@ use crate::{Core, CoreError, Effect};
 use super::sleep_and_beliefs::{maybe_extract_procedure_from_goal, tr_cause_fallback};
 mod artifact_read;
 use self::artifact_read::*;
+mod tool_describe;
+use self::tool_describe::execute_tool_describe_act;
 mod tasks;
 pub(in crate::turn) use self::tasks::*;
 
@@ -221,7 +223,6 @@ fn assemble_full_context_plan<S: Store>(
         .state()
         .skill_book
         .procedure_ucb_scores(DEFAULT_PROC_UCB_C);
-    let tool_budget = ToolSelectionBudget::from_config(core.config(), catalog.len());
     let mut selected_tools: SelectedToolSet = select_tools_for_context_with_ucb(
         &query_terms,
         query_embeddings,
@@ -230,18 +231,10 @@ fn assemble_full_context_plan<S: Store>(
         &proc_ucb_scores,
         &scope,
         now,
-        tool_budget,
+        ToolSelectionBudget::default(),
     );
     maybe_disclose_working_memory_update(&catalog, &mut selected_tools);
-    maybe_disclose_artifact_read(core.state(), &scope, now, &mut selected_tools.dynamic_caps);
-    maybe_disclose_attachment_caps(&catalog, trigger, &mut selected_tools.dynamic_caps);
-    maybe_disclose_concierge_caps(&catalog, &mut selected_tools.dynamic_caps);
-    maybe_disclose_workspace_and_media_caps(
-        &catalog,
-        &scope,
-        now,
-        &mut selected_tools.dynamic_caps,
-    );
+    maybe_disclose_artifact_read(&catalog, &mut selected_tools.dynamic_caps);
 
     // 2. Anchor-check cadence & optional [SELF_GUIDE] CoreSelfSnapshot.
     let interval = ANCHOR_CHECK_INTERVAL_WAKES;
@@ -580,6 +573,7 @@ fn assemble_full_context_plan<S: Store>(
         dropped_items,
         static_prefix_digest: [0u8; 32],
         valve_self_snapshot: None,
+        turn_allocated,
     };
     plan.refresh_static_prefix_digest();
     Ok(plan)
@@ -607,13 +601,20 @@ fn visible_working_memory(
 pub fn core_tool_flags(capability_id: &str) -> Option<CapabilityFlags> {
     let kind = match capability_id {
         "working_memory.update" => CapabilityKind::Write,
-        "receipt.read" => CapabilityKind::Read,
+        id if is_core_run_read(id) => CapabilityKind::Read,
         _ => return None,
     };
     Some(CapabilityFlags {
         kind: Some(kind),
         ..CapabilityFlags::default()
     })
+}
+
+/// Reads the core answers itself in the same step: no body runs them and they are not work the
+/// soul did on its own.
+#[must_use]
+pub(crate) fn is_core_run_read(capability_id: &str) -> bool {
+    matches!(capability_id, "receipt.read" | "tool.describe")
 }
 
 /// Discloses built-in `working_memory.update` whenever workspace/file/shell/web/search/MCP
@@ -640,7 +641,7 @@ fn maybe_disclose_working_memory_update(
     }
     let wm_cap = CapabilityDescriptor {
         id: CapabilityId::new("working_memory.update"),
-        description: "Persist structured working memory JSON {\"active_goal\":\"...\",\"constraints\":[...],\"plan_steps\":[{\"step\":\"...\",\"status\":\"pending|in_progress|done|blocked\"}],\"touched_artifacts\":[{\"path\":\"...\",\"symbols\":[...],\"note\":\"...\"}],\"verification_state\":[{\"command\":\"...\",\"status\":\"passed|failed\",\"summary\":\"...\",\"error_trace\":\"...\"}],\"decisions\":[...]} using places=[trigger place].".to_owned(),
+        description: "Persist structured working memory JSON {\"active_goal\":\"...\",\"constraints\":[...],\"plan_steps\":[{\"step\":\"...\",\"status\":\"pending|in_progress|done|blocked\"}],\"touched_artifacts\":[{\"path\":\"...\",\"symbols\":[...],\"note\":\"...\"}],\"verification_state\":[{\"command\":\"...\",\"status\":\"passed|failed\",\"summary\":\"...\",\"error_trace\":\"...\"}],\"decisions\":[...]}".to_owned(),
         places: Vec::new(),
         flags: core_tool_flags("working_memory.update").unwrap_or_default(),
         typical_latency_ms: 2,
@@ -655,133 +656,35 @@ fn maybe_disclose_working_memory_update(
     }
 }
 
-/// Discloses attachment-handling capabilities whenever a `SensorBlob`
-/// attachment or staged workspace file arrives on the trigger percept:
-/// - PDF attachments disclose `pdf.*` (avoiding nondeterministic BM25 misses).
-/// - Staged/non-PDF attachments (`.pptx`, `.docx`, `.xlsx`, `.csv`, `.zip`, etc.)
-///   disclose capabilities whose declared `CapabilityKind` metadata is `Read` or
-///   `Exec`, or whose `spill` flag is set, so the agent can inspect them without
-///   hardcoding plugin capability names.
-fn maybe_disclose_attachment_caps(
+/// Discloses built-in `receipt.read` once some capability can return output worth reading back.
+/// It follows the enabled capabilities alone, so the tool list does not move when a receipt
+/// spills; it is listed directly when a capability declares long output, by name otherwise.
+fn maybe_disclose_artifact_read(
     catalog: &[CapabilityCatalogEntry],
-    trigger: &EventRecord,
     dynamic_caps: &mut Vec<CapabilityDescriptor>,
 ) {
-    let raw_text = String::from_utf8_lossy(trigger.payload.as_bytes());
-    let lower = raw_text.to_ascii_lowercase();
-    let has_staged_ws = lower.contains("[staged_workspace_file:");
-    let has_non_pdf_ext = [
-        ".pptx", ".ppt", ".docx", ".doc", ".xlsx", ".xls", ".csv", ".tsv", ".zip", ".tar", ".gz",
-        ".json", ".xml", ".md", ".txt", ".py", ".js", ".ts", ".rs", ".html", ".yaml", ".yml",
-    ]
-    .iter()
-    .any(|ext| lower.contains(ext));
-    let has_sensor_blob = trigger
-        .attachments
-        .iter()
-        .any(|a| a.modality_slot == ModalitySlot::SensorBlob);
-    if !has_sensor_blob && !has_staged_ws {
+    let tools = || {
+        catalog.iter().filter(|c| {
+            c.active && !c.descriptor.flags.gateway_internal && !c.descriptor.flags.communicative
+        })
+    };
+    if tools().next().is_none() || dynamic_caps.iter().any(|c| c.id.as_str() == "receipt.read") {
         return;
     }
-
-    let mentions_pdf = lower.contains(".pdf") || lower.contains("application/pdf");
-    let disclose_pdf = has_sensor_blob && (mentions_pdf || (!has_staged_ws && !has_non_pdf_ext));
-    let disclose_file_tools = has_staged_ws || has_non_pdf_ext;
-
-    let mut push_if_missing = |desc: &CapabilityDescriptor| {
-        if !dynamic_caps.iter().any(|c| c.id == desc.id) {
-            dynamic_caps.push(desc.clone());
-        }
-    };
-
-    if disclose_pdf {
-        for cap in catalog {
-            if cap.active && cap.descriptor.id.as_str().starts_with("pdf.") {
-                push_if_missing(&cap.descriptor);
-            }
-        }
-    }
-    if disclose_file_tools {
-        for cap in catalog {
-            if cap.active
-                && (matches!(
-                    cap.descriptor.flags.kind,
-                    Some(CapabilityKind::Read | CapabilityKind::Exec)
-                ) || cap.descriptor.flags.spill)
-            {
-                push_if_missing(&cap.descriptor);
-            }
-        }
-    }
+    let mut descriptor = receipt_read_descriptor();
+    descriptor.flags.on_demand = !tools().any(|c| c.descriptor.flags.spill);
+    dynamic_caps.push(descriptor);
 }
 
-/// Discloses built-in `receipt.read` in `[DYNAMIC_CAPABILITIES]` whenever at least one
-/// receipt spillover entry is visible in `scope`.
-fn maybe_disclose_artifact_read(
-    state: &CoreState,
-    scope: &VisibleScope,
-    now: Time,
-    dynamic_caps: &mut Vec<CapabilityDescriptor>,
-) {
-    let has_visible_artifact = state
-        .receipt_artifacts
-        .values()
-        .any(|art| art.visible_in(scope, now));
-    if !has_visible_artifact || dynamic_caps.iter().any(|c| c.id.as_str() == "receipt.read") {
-        return;
-    }
-    dynamic_caps.push(CapabilityDescriptor {
+fn receipt_read_descriptor() -> CapabilityDescriptor {
+    CapabilityDescriptor {
         id: CapabilityId::new("receipt.read"),
-        description: "Read a spilled tool receipt like cat/grep using JSON {\"hash\":\"<16-hex>\"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains. Use places=[trigger place].".to_owned(),
+        description: "Read a spilled tool receipt like cat/grep. JSON {\"hash\":\"<16-hex>\"} plus offset_bytes/limit_bytes or offset_line/limit_lines to page, query/pattern to grep matching lines, or head/tail; the output includes a next_cursor when more remains.".to_owned(),
         places: Vec::new(),
         flags: core_tool_flags("receipt.read").unwrap_or_default(),
         typical_latency_ms: 2,
         capability_schema_hash: CapabilitySchemaHash::new("core:receipt.read:v1"),
         sensed_effect: None,
-    });
-}
-
-/// Discloses active `system.*` concierge capabilities in `[DYNAMIC_CAPABILITIES]` so
-/// owner-authenticated places (including `web:*` App Mono chats) can invoke Mono
-/// self-awareness and management tools directly. Valve's Line 1 context door strips
-/// all `system.*` capabilities for non-owner callers.
-fn maybe_disclose_concierge_caps(
-    catalog: &[CapabilityCatalogEntry],
-    dynamic_caps: &mut Vec<CapabilityDescriptor>,
-) {
-    for cap in catalog {
-        if cap.active
-            && (cap.descriptor.id.as_str().starts_with("system.")
-                || cap.descriptor.id.as_str() == "skill.read")
-            && !cap.descriptor.flags.gateway_internal
-            && !dynamic_caps.iter().any(|c| c.id == cap.descriptor.id)
-        {
-            dynamic_caps.push(cap.descriptor.clone());
-        }
-    }
-}
-
-/// Ensures active, scope-visible capabilities that declare `spill` and `chat.send_media` remain disclosed in `dynamic_caps` even when
-/// `ToolSelectionBudget::k_cap` (`<= 8`) fills with other tools, so native tool
-/// calling always exposes them.
-fn maybe_disclose_workspace_and_media_caps(
-    catalog: &[CapabilityCatalogEntry],
-    scope: &VisibleScope,
-    now: Time,
-    dynamic_caps: &mut Vec<CapabilityDescriptor>,
-) {
-    for cap in catalog {
-        if !cap.active || cap.descriptor.flags.gateway_internal {
-            continue;
-        }
-        if !cap.audience.is_empty() && !scope.allows(&cap.audience, None, now) {
-            continue;
-        }
-        let id = cap.descriptor.id.as_str();
-        let keep = cap.descriptor.flags.spill || id == "chat.send_media";
-        if keep && !dynamic_caps.iter().any(|c| c.id == cap.descriptor.id) {
-            dynamic_caps.push(cap.descriptor.clone());
-        }
     }
 }
 
@@ -1238,6 +1141,18 @@ pub(super) fn dispatch_action_and_open_predictions<S: Store>(
             } else if action.capability_id.as_str() == "receipt.read" {
                 if let Some(eff) = execute_artifact_read_act(
                     core,
+                    &stored_action,
+                    &action,
+                    &primary_place,
+                    now,
+                    doors,
+                )? {
+                    effects.push(eff);
+                }
+            } else if action.capability_id.as_str() == "tool.describe" {
+                if let Some(eff) = execute_tool_describe_act(
+                    core,
+                    causing_thought,
                     &stored_action,
                     &action,
                     &primary_place,
@@ -1853,111 +1768,6 @@ mod tests {
     use crate::config::CoreConfig;
     use crate::consolidation::EpisodeAdmitParams;
     use monoharness_protocol::EmbeddingTag;
-
-    fn test_cap_entry(id: &str) -> CapabilityCatalogEntry {
-        CapabilityCatalogEntry {
-            descriptor: CapabilityDescriptor {
-                id: CapabilityId::new(id),
-                description: String::new(),
-                places: Vec::new(),
-                flags: CapabilityFlags::default(),
-                typical_latency_ms: 1,
-                capability_schema_hash: CapabilitySchemaHash::new("test:v1"),
-                sensed_effect: None,
-            },
-            is_static_core: false,
-            owner_signed: false,
-            active: true,
-            audience: Audience::empty(),
-            embedding: None,
-        }
-    }
-
-    #[test]
-    fn attachment_pdf_caps_disclosed_for_sensor_blob_trigger_only() {
-        use monoharness_protocol::AttachmentHandle;
-        let catalog = vec![
-            test_cap_entry("pdf.index"),
-            test_cap_entry("pdf.search"),
-            test_cap_entry("workspace.read"),
-        ];
-
-        // No attachment: nothing pinned.
-        let plain = dummy_rec(1, 1000, "alice");
-        let mut caps: Vec<CapabilityDescriptor> = Vec::new();
-        maybe_disclose_attachment_caps(&catalog, &plain, &mut caps);
-        assert!(caps.is_empty());
-
-        // SensorBlob attachment: pdf.* pinned, other caps untouched.
-        let mut with_pdf = dummy_rec(2, 1000, "alice");
-        with_pdf.attachments.push(AttachmentHandle {
-            handle_id: "att:per_owner:abc".to_owned(),
-            modality_slot: ModalitySlot::SensorBlob,
-            byte_len: 10,
-            expires_at_ms: Time::from_millis(9_999_999),
-            embed_model_ver: "test".to_owned(),
-            filename: None,
-        });
-        maybe_disclose_attachment_caps(&catalog, &with_pdf, &mut caps);
-        let ids: Vec<&str> = caps.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(ids, vec!["pdf.index", "pdf.search"]);
-
-        // Idempotent: a second pass does not duplicate.
-        maybe_disclose_attachment_caps(&catalog, &with_pdf, &mut caps);
-        assert_eq!(caps.len(), 2);
-    }
-
-    #[test]
-    fn non_pdf_staged_attachment_discloses_kind_tagged_tools_instead_of_pdf() {
-        use monoharness_protocol::{AttachmentHandle, CapabilityKind};
-        let mut read_cap = test_cap_entry("demo.read");
-        read_cap.descriptor.flags.kind = Some(CapabilityKind::Read);
-        let mut exec_cap = test_cap_entry("demo.exec");
-        exec_cap.descriptor.flags.kind = Some(CapabilityKind::Exec);
-        let mut spill_cap = test_cap_entry("demo.search");
-        spill_cap.descriptor.flags.spill = true;
-        let catalog = vec![
-            test_cap_entry("pdf.index"),
-            test_cap_entry("pdf.search"),
-            read_cap,
-            exec_cap,
-            spill_cap,
-        ];
-        let mut pptx_trigger = EventRecord::new_root(
-            EventKind::Percept,
-            Time::from_millis(120),
-            ActorId::new("per_owner"),
-            PlaceId::new("web:soul"),
-            Audience::new([ActorId::new("per_owner"), ActorId::new("soul")]),
-            OriginActor::new(ActorId::new("per_owner")),
-            Taint::Trusted,
-            NumericFeatures::default(),
-            OpaquePayload::from_bytes(
-                b"Tolong bacakan\n[staged_workspace_file: path=\".uploads/deck.pptx\" filename=\"deck.pptx\"]",
-            ),
-            vec![AttachmentHandle {
-                handle_id: "att:soul:pptx1".to_owned(),
-                modality_slot: ModalitySlot::SensorBlob,
-                byte_len: 1024,
-                expires_at_ms: Time::from_millis(99_999),
-                embed_model_ver: "test".to_owned(),
-                filename: None,
-            }],
-            None,
-        );
-        let mut dyn_caps = Vec::new();
-        maybe_disclose_attachment_caps(&catalog, &pptx_trigger, &mut dyn_caps);
-        let ids: Vec<&str> = dyn_caps.iter().map(|c| c.id.as_str()).collect();
-        assert!(ids.contains(&"demo.exec"));
-        assert!(ids.contains(&"demo.read"));
-        assert!(ids.contains(&"demo.search"));
-        assert!(!ids.contains(&"pdf.index"));
-
-        pptx_trigger.attachments.clear();
-        dyn_caps.clear();
-        maybe_disclose_attachment_caps(&catalog, &pptx_trigger, &mut dyn_caps);
-        assert!(dyn_caps.iter().any(|c| c.id.as_str() == "demo.exec"));
-    }
 
     fn dummy_rec(id: u64, ts_ms: u64, actor: &str) -> EventRecord {
         let mut r = EventRecord::new_root(

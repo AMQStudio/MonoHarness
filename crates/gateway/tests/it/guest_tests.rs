@@ -37,7 +37,7 @@ use crate::gateway_tests::{MockBodyBehavior, mpsc_tx_handle, spawn_ndjson_mock_b
 const SENDER: &str = "wa:user:6285111242960@s.whatsapp.net";
 const PLACE: &str = "wa:dm:6285111242960@s.whatsapp.net";
 
-fn guest_rbac(guest_allow: &[&str]) -> RbacConfig {
+pub(crate) fn guest_rbac(guest_allow: &[&str]) -> RbacConfig {
     let mut cfg = RbacConfig {
         fallback_role: Some("guest".to_owned()),
         ..RbacConfig::default()
@@ -374,7 +374,7 @@ fn make_cap(
     }
 }
 
-fn spawn_mock_body_with_caps(
+pub(crate) fn spawn_mock_body_with_caps(
     handle: &GatewayHandle,
     body_id: &str,
     places: &[&str],

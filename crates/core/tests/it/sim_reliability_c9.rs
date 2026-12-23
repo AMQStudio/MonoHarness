@@ -543,7 +543,7 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
             .dynamic_caps
             .iter()
             .any(|c| c.id.as_str() == "receipt.read"),
-        "artifact.read should be disclosed when visible artifact exists"
+        "receipt.read is disclosed to read the spilled receipt"
     );
     let trig_id = wake_plan.trigger_event_id.expect("receipt trigger id");
     let trig_rec = core.store().get(trig_id)?.expect("stored receipt event");
@@ -597,13 +597,15 @@ fn receipt_spillover_stores_content_addressed_artifact_and_artifact_read_slices_
     guest_p.addressees = vec![ActorId::new("soul")];
     let eff_guest = core.step(Input::Percept(Box::new(guest_p)), t(2_000), &mut doors)?;
     let guest_plan = extract_reason_plan(&eff_guest).expect("guest wake");
+    // The tool is listed from the enabled capabilities, not from what artifacts exist, so its
+    // listing says nothing about the owner's receipts; reading one is what stays closed.
     assert!(
-        !guest_plan
+        guest_plan
             .sections
             .dynamic_caps
             .iter()
             .any(|c| c.id.as_str() == "receipt.read"),
-        "guest must not see artifact.read for owner-only artifacts"
+        "the tool list does not move with another actor's artifacts"
     );
     let guest_req = guest_plan.trigger_event_id.expect("guest req");
     let eff_guest_read = core.step(
@@ -897,7 +899,7 @@ fn error_doom_loop_trips_after_five_same_target_failures_and_evicted_pinned_tool
         &[],
         &scope,
         t(150),
-        ToolSelectionBudget::from_config(&CoreConfig::default(), entries.len()),
+        ToolSelectionBudget::default(),
     );
     assert_eq!(selected.static_core.len(), 4);
     assert!(

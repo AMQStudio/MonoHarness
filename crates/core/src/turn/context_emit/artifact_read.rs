@@ -238,60 +238,60 @@ pub(super) fn execute_artifact_read_act<S: Store>(
         .as_deref()
         .and_then(|h| core.state().find_visible_receipt_artifact(h, &scope, now));
 
-    let receipt_rec = match found {
-        Some(artifact) => {
-            let (slice_text, lines_count) = slice_artifact(artifact, &parsed);
-            EventRecord::derived_from(
-                action_rec,
-                EventKind::Receipt,
-                now,
-                ActorId::new("core"),
-                primary_place.clone(),
-                action.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::from_bytes(slice_text.as_bytes()),
-                Vec::new(),
-                Some(EventDetail::Receipt {
-                    action_id: action.action_id.clone(),
-                    capability_id: action.capability_id.clone(),
-                    outcome: ReceiptOutcome::Done,
-                    reason_code: None,
-                    detail: Some(slice_text),
-                    termination_reason: Some(TerminationReason::Normal),
-                    progress: Some(1.0),
-                    delivered_units: Some(lines_count),
-                    h_act: action.h_act.clone(),
-                }),
+    let result = found
+        .map(|artifact| slice_artifact(artifact, &parsed))
+        .ok_or_else(|| {
+            (
+                "artifact_not_found",
+                "artifact not found or outside visible scope".to_owned(),
             )
-        }
-        None => {
-            let msg = "artifact not found or outside visible scope".to_owned();
-            EventRecord::derived_from(
-                action_rec,
-                EventKind::Receipt,
-                now,
-                ActorId::new("core"),
-                primary_place.clone(),
-                action.audience.clone(),
-                None,
-                NumericFeatures::default(),
-                OpaquePayload::from_bytes(msg.as_bytes()),
-                Vec::new(),
-                Some(EventDetail::Receipt {
-                    action_id: action.action_id.clone(),
-                    capability_id: action.capability_id.clone(),
-                    outcome: ReceiptOutcome::Refused,
-                    reason_code: Some("artifact_not_found".to_owned()),
-                    detail: Some(msg),
-                    termination_reason: Some(TerminationReason::Normal),
-                    progress: None,
-                    delivered_units: None,
-                    h_act: action.h_act.clone(),
-                }),
-            )
-        }
+        });
+    finish_core_read(core, action_rec, action, primary_place, result, now, doors)
+}
+
+/// Records the receipt of a read the core ran itself and wakes the model with it: the text and
+/// its line count, or the refusal code and message.
+pub(super) fn finish_core_read<S: Store>(
+    core: &mut Core<S>,
+    action_rec: &EventRecord,
+    action: &Action,
+    primary_place: &PlaceId,
+    result: Result<(String, u64), (&str, String)>,
+    now: Time,
+    doors: &mut dyn Doors,
+) -> Result<Option<Effect>, CoreError> {
+    let (outcome, reason_code, text, lines) = match result {
+        Ok((text, lines)) => (ReceiptOutcome::Done, None, text, Some(lines)),
+        Err((code, message)) => (
+            ReceiptOutcome::Refused,
+            Some(code.to_owned()),
+            message,
+            None,
+        ),
     };
+    let receipt_rec = EventRecord::derived_from(
+        action_rec,
+        EventKind::Receipt,
+        now,
+        ActorId::new("core"),
+        primary_place.clone(),
+        action.audience.clone(),
+        None,
+        NumericFeatures::default(),
+        OpaquePayload::from_bytes(text.as_bytes()),
+        Vec::new(),
+        Some(EventDetail::Receipt {
+            action_id: action.action_id.clone(),
+            capability_id: action.capability_id.clone(),
+            outcome,
+            reason_code,
+            detail: Some(text),
+            termination_reason: Some(TerminationReason::Normal),
+            progress: lines.map(|_| 1.0),
+            delivered_units: lines,
+            h_act: action.h_act.clone(),
+        }),
+    );
     let stored_receipt = append_and_apply(core, receipt_rec)?;
     let extra_ids = [stored_receipt.id, action_rec.id];
     let mut effects = wake_reasoning_without_recall(core, &stored_receipt, &extra_ids, now, doors)?;

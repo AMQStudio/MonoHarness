@@ -100,7 +100,7 @@ pub fn serve_with(
 
 /// `models.toml` with one keyless provider per fake server (`base` first, optional `second`)
 /// and the aliases the tests select. Upstream ids differ from aliases on purpose.
-fn registry_text(base: &str, second: Option<&str>) -> String {
+pub(crate) fn registry_text(base: &str, second: Option<&str>) -> String {
     let caps = "context_window = 8192\n[models.CAP.capabilities]\nreasoning = true\n";
     let model = |alias: &str, routes: &[(&str, &str)]| {
         fixtures::model_toml(alias, routes, &caps.replace("CAP", alias))
@@ -143,7 +143,7 @@ fn registry_text(base: &str, second: Option<&str>) -> String {
     out
 }
 
-fn config_text(model: &str, extra: &str) -> String {
+pub(crate) fn config_text(model: &str, extra: &str) -> String {
     fixtures::config_text(model, extra)
 }
 
@@ -185,7 +185,7 @@ pub struct Env {
     pub dir: TempDir,
 }
 
-async fn boot(base: &str, text: &str) -> Env {
+pub(crate) async fn boot(base: &str, text: &str) -> Env {
     boot_with(base, None, text).await
 }
 
@@ -202,6 +202,16 @@ async fn boot_registry_with(
     text: &str,
     provider: Option<Arc<dyn monoharness_reason::ModelProvider>>,
 ) -> Env {
+    boot_guarded(registry, text, provider, NoopDoors).await
+}
+
+/// [`boot`] behind `doors`, with `registry` as `models.toml`.
+pub(crate) async fn boot_guarded<D: monoharness_gateway::DoorController + 'static>(
+    registry: &str,
+    text: &str,
+    provider: Option<Arc<dyn monoharness_reason::ModelProvider>>,
+    doors: D,
+) -> Env {
     let dir = test_dir();
     std::fs::write(dir.path().join("models.toml"), registry).unwrap();
     let config_path = dir.path().join("monoharness.toml");
@@ -211,7 +221,7 @@ async fn boot_registry_with(
     let rt = start_runtime(
         cfg.clone(),
         &secrets,
-        NoopDoors,
+        doors,
         runtime_options(&secrets, Arc::new(SystemClock::new()), provider),
     )
     .await;

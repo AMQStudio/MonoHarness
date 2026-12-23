@@ -2,6 +2,23 @@
 
 ## v0.1.0-rc.2 (unreleased)
 
+### Cheaper short messages (`prompt-cost`)
+
+- The model gets the same tool list and system text for every message of a conversation, so a
+  provider's prompt cache is used from the second turn. Each tool is described once.
+- Tools that are rarely needed, among them most `system.*` tools, are listed as one line each. The
+  model reads one with `tool.describe` and runs it with `tool.call`; Guardrails, approval cards and
+  receipts show the real capability and payload.
+- A capability can declare `on_demand` to be listed that way. At most 24 are listed as tools.
+- **Breaking:** tool schemas no longer carry `places`, `people`, `motivation`, `confidence_0_20` and
+  `used_ids` on every tool. `chat.speak` keeps `people`, and asks for `motivation` and
+  `confidence_0_20` only when the turn was not addressed to the assistant; `human_prompt` stays on
+  tools that change something. Values sent anyway are still accepted.
+- **Breaking:** tools are no longer ranked by the message: `ToolSelectionBudget` has no dynamic cap,
+  `ContextPlan` has `turn_allocated`, and `ModelRequest` has `on_demand_tools`.
+- **Breaking:** with native tool calls the prompt has no `[STATIC_CORE_CAPABILITIES]` or
+  `[DYNAMIC_CAPABILITIES]` section; on-demand tools are in `[ON_DEMAND_CAPABILITIES]`.
+
 ### Connecting a model (`ui-onboarding`)
 
 - First run is one step after the account: the WebUI shows what already works on this computer (a

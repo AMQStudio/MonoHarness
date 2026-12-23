@@ -144,7 +144,7 @@ fn make_descriptor(
 /// Returns the 6 built-in Gateway config concierge [`CapabilityDescriptor`]s.
 #[must_use]
 pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
-    vec![
+    let mut capabilities = vec![
         make_descriptor(
             CAP_CONFIG_INSPECT,
             "Inspect current non-secret Gateway settings merged with config.schema labels, descriptions, types, apply modes, and secret configured status (never plaintext secrets). JSON payload: {\"section\"?: \"soul|model|valve|rbac|people|providers|plugins|runtime|embeddings|identity\", \"key\"?: \"dotted.key\", \"include_advanced\"?: bool}.",
@@ -223,7 +223,15 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             false,
             60,
         ),
-    ]
+    ];
+    // Administration is rare: listed by name, so it does not cost every message.
+    for capability in &mut capabilities {
+        capability.flags.on_demand = !matches!(
+            capability.id.as_str(),
+            CAP_SCHEDULE_MANAGE | CAP_INTERACTION_REQUEST | CAP_SKILL_READ
+        );
+    }
+    capabilities
 }
 
 /// Spawns the in-process `builtin-concierge` Waist-2 body over a `tokio::io::duplex` stream and

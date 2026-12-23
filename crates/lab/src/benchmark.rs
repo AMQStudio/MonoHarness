@@ -6,13 +6,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use monoharness_core::{
-    CapabilityCatalogEntry, Core, CoreConfig, MemStore, NoopDoors, Store, ToolSelectionBudget,
-    select_tools_for_context,
+    CapabilityCatalogEntry, ContextSections, Core, CoreConfig, MemStore, NoopDoors, Store,
+    ToolSelectionBudget, select_tools_for_context,
 };
 use monoharness_protocol::{
     ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash,
     OpaquePayload, Percept, PlaceId, Time, VisibleScope,
 };
+use monoharness_reason::disclosure::disclose_tools;
 use serde::{Deserialize, Serialize};
 
 use crate::LabError;
@@ -497,7 +498,7 @@ pub fn verify_required_datasets_present(
 
 /// Executes the in-tree `Tool RAG` scaling measurement across `N_caps = 50, 100, 150, 200` (`R-38`).
 #[must_use]
-pub fn run_tool_rag_scaling_eval(config: &CoreConfig) -> Vec<ToolRagScalePoint> {
+pub fn run_tool_rag_scaling_eval() -> Vec<ToolRagScalePoint> {
     let place = PlaceId::new("room:tools");
     let soul = ActorId::new("soul");
     let alice = ActorId::new("alice");
@@ -541,10 +542,16 @@ pub fn run_tool_rag_scaling_eval(config: &CoreConfig) -> Vec<ToolRagScalePoint> 
                     embedding: None,
                 });
             }
-            let budget = ToolSelectionBudget::from_config(config, n_caps);
+            let budget = ToolSelectionBudget::default();
             let selected =
                 select_tools_for_context(&query_terms, &[], &catalog, &[], &scope, now, budget);
-            let selected_total = selected.static_core.len() + selected.dynamic_caps.len();
+            let sections = ContextSections {
+                static_core_caps: selected.static_core,
+                dynamic_caps: selected.dynamic_caps,
+                ..ContextSections::default()
+            };
+            // Only direct tools put their schema in the request.
+            let selected_total = disclose_tools(&sections).direct.len();
             let savings = 1.0 - (selected_total as f64 / n_caps as f64);
             ToolRagScalePoint {
                 n_caps,
@@ -722,7 +729,7 @@ pub fn run_benchmark_suite_with_options(
             )));
         };
 
-    let tool_rag_scaling = run_tool_rag_scaling_eval(config);
+    let tool_rag_scaling = run_tool_rag_scaling_eval();
     let arm_t_ok = run_arm_t_restart_parity_check(config)?;
     let scorecard_pareto_input = scorecard_rows_to_pareto_input(
         &scorecard,

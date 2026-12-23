@@ -1050,7 +1050,11 @@ impl Valve {
         };
 
         let is_trusted_owner_chain = effective_taint == Taint::Trusted && roles.is_owner;
-        let rbac_decision = if self.config.is_rule_active(ValveRuleToggle::Rbac) {
+        // `tool.describe` answers only about capabilities this turn was already shown, so a role
+        // needs no grant of its own for it.
+        let rbac_decision = if self.config.is_rule_active(ValveRuleToggle::Rbac)
+            && action.capability_id.as_str() != "tool.describe"
+        {
             self.config.rbac.as_ref().map(|rbac| {
                 let evaluate = |place: Option<&PlaceId>| {
                     rbac.evaluate_with_optional_owner(

@@ -872,6 +872,7 @@ fn genai_multimodal_extra_headers_and_openrouter_reasoning() {
         conversation_id: Some("conv-42".to_owned()),
         extra_headers: vec![("X-Req-Hdr".to_owned(), "req-val".to_owned())],
         native_tools: Vec::new(),
+        on_demand_tools: Vec::new(),
     };
     let res = provider.invoke(&req).expect("openrouter multimodal ok");
     assert_eq!(res.raw_text, r#"{"acts":[]}"#);
@@ -945,6 +946,7 @@ fn genai_openrouter_reasoning_omits_small_output_limit() {
         conversation_id: None,
         extra_headers: Vec::new(),
         native_tools: Vec::new(),
+        on_demand_tools: Vec::new(),
     };
     provider.invoke(&req).expect("reasoning call ok");
     let captured = seen.lock().expect("seen");
@@ -993,6 +995,7 @@ fn genai_openrouter_reasoning_off_keeps_output_limit() {
         conversation_id: None,
         extra_headers: Vec::new(),
         native_tools: Vec::new(),
+        on_demand_tools: Vec::new(),
     };
     req.max_output_tokens = Some(2_048);
     let _ = provider.invoke(&req);
@@ -1036,6 +1039,7 @@ fn genai_truncation_retries_once_with_higher_limit_and_reports_finish_reason() {
         conversation_id: None,
         extra_headers: Vec::new(),
         native_tools: Vec::new(),
+        on_demand_tools: Vec::new(),
     };
     provider.invoke(&req).expect("escalated retry succeeds");
     let captured = seen.lock().expect("seen");
@@ -1078,6 +1082,7 @@ fn genai_truncation_error_includes_finish_reason_and_reasoning_tokens() {
         conversation_id: None,
         extra_headers: Vec::new(),
         native_tools: Vec::new(),
+        on_demand_tools: Vec::new(),
     };
     let err = provider.invoke(&req).expect_err("truncation fails");
     assert_eq!(err.class, ProviderFailureClass::InvalidOutput);
@@ -1163,6 +1168,7 @@ fn native_tool_request(request_id: u64) -> ModelRequest {
         conversation_id: None,
         extra_headers: Vec::new(),
         native_tools: vec![workspace_write_tool_def()],
+        on_demand_tools: Vec::new(),
     }
 }
 
@@ -1287,6 +1293,7 @@ fn plain_classify_request(effort: ReasoningEffort) -> ModelRequest {
         conversation_id: None,
         extra_headers: Vec::new(),
         native_tools: Vec::new(),
+        on_demand_tools: Vec::new(),
     }
 }
 

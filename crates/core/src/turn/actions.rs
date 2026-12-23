@@ -25,7 +25,7 @@ use crate::{Core, CoreError, Effect};
 
 use super::context_emit::{
     append_and_apply, build_task_plan, check_citation_lock, dispatch_action_and_open_predictions,
-    find_linked_expectation_for_act, join_min_taint, record_act_refused,
+    find_linked_expectation_for_act, is_core_run_read, join_min_taint, record_act_refused,
     record_act_refused_with_reason, record_classify_refusal, record_withheld, task_segment_for,
     wake_reasoning_for_event, wake_reasoning_for_event_with_extra,
 };
@@ -140,7 +140,7 @@ pub(super) fn handle_model_result_input<S: Store>(
         ThoughtAct::Act { capability_id, .. } => {
             capability_id.as_str() != "working_memory.update"
                 && !is_communicative_capability(core.state(), capability_id)
-                && (capability_id.as_str() == "receipt.read"
+                && (is_core_run_read(capability_id.as_str())
                     || core.state().capability_descriptors.is_empty()
                     || wake_snapshot.as_ref().map_or_else(
                         || {
@@ -1072,7 +1072,7 @@ pub(super) fn handle_model_result_input<S: Store>(
 
                 // Guard 2: Unknown / non-disclosed capability (7.5)
                 if capability_id.as_str() != "working_memory.update"
-                    && capability_id.as_str() != "receipt.read"
+                    && !is_core_run_read(capability_id.as_str())
                     && !core.state().capability_descriptors.is_empty()
                 {
                     let disclosed = wake_snapshot.as_ref().map_or_else(
@@ -1204,7 +1204,7 @@ pub(super) fn handle_model_result_input<S: Store>(
 
                 // Guard 5: `[0, 20]` confidence + `1-5` motivation bars & `P_rc` report control (7.4)
                 if capability_id.as_str() != "working_memory.update"
-                    && capability_id.as_str() != "receipt.read"
+                    && !is_core_run_read(capability_id.as_str())
                 {
                     let (think_val, think_cost, think_dom) = match &last_think_stakes {
                         Some((v, c, d)) => (*v, *c, d.clone()),

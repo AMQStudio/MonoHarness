@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod attachments;
+pub mod disclosure;
 pub mod embed;
 pub mod model;
 pub mod parse;
@@ -15,6 +16,10 @@ pub mod tools;
 pub use attachments::{
     AttachmentAccessContext, AttachmentBlobStore, AttachmentError, InMemoryAttachmentStore,
     ResolvedAttachment, default_mime_for_modality, resolve_authorized_attachment,
+};
+pub use disclosure::{
+    MAX_DIRECT_TOOLS, SEARCHABLE_INDEX_LEN, TOOL_CALL, TOOL_DESCRIBE, ToolDisclosure,
+    disclose_tools, short_description,
 };
 pub use embed::{
     EMBEDDING_GEMMA_2_CTX_TOKENS, EMBEDDING_GEMMA_2_DIM, EMBEDDING_GEMMA_2_VER, ENV_ADAPTER_PYTHON,

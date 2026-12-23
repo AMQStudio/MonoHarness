@@ -1233,6 +1233,7 @@ fn finalize_completion(
                         &content_text,
                         &call_inputs,
                         &request.native_tools,
+                        &request.on_demand_tools,
                     );
                 } else if !content_text.trim().is_empty() {
                     content_text =
@@ -1245,6 +1246,7 @@ fn finalize_completion(
                         "",
                         &call_inputs,
                         &request.native_tools,
+                        &request.on_demand_tools,
                     );
                 }
             }
@@ -1254,6 +1256,7 @@ fn finalize_completion(
                         "",
                         &call_inputs,
                         &request.native_tools,
+                        &request.on_demand_tools,
                     );
                 } else {
                     content_text = salvaged;
