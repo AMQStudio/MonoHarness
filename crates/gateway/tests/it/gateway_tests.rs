@@ -1208,6 +1208,11 @@ async fn mock_http_provider_sends_store_false_tracks_usage_and_redacts_canary_on
 
     let env = load_or_init_gateway_env(Some(&cfg_path), |_| None).expect("load env");
     env.ensure_startup_ready().expect("ready");
+    let mut unchosen = env.clone();
+    unchosen.config.model.model.clear();
+    unchosen
+        .ensure_startup_ready()
+        .expect_err("a registry without a chosen model cannot answer yet");
 
     let clock = Arc::new(VirtualClock::new(Time::from_millis(1_000_000)));
     let diagnostics = DiagnosticSink::new(&env.secrets);

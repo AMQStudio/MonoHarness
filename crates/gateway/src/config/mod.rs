@@ -908,7 +908,11 @@ impl LoadedGatewayEnv {
             });
         }
         match crate::model_registry::load_registry(&self.config.registry, &self.secrets) {
-            Ok(Some(_)) => Ok(()),
+            // Also a registry without a chosen model cannot answer: the web interface then starts
+            // without one, so that the person can choose it there.
+            Ok(Some(_)) => crate::provider::build_model_routes(&self.config, &self.secrets, None)
+                .map(|_| ())
+                .map_err(|e| ConfigError::Registry(e.detail)),
             Ok(None) => Err(ConfigError::MissingRegistry {
                 config_path: self.paths.config_path.display().to_string(),
             }),
