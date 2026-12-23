@@ -1,5 +1,6 @@
 mod audit_regression_tests;
 mod common;
+mod conversations_tests;
 mod extension_api_e2e;
 mod golden_api;
 mod hosted_tests;

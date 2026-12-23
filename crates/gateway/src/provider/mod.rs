@@ -96,6 +96,7 @@ pub struct GatewayModelExecutor {
     pending_compactions: Arc<Mutex<HashMap<(String, EventId), compaction::CompactedTranscript>>>,
     circuit_breakers: CircuitBreakerRegistry,
     attachment_store: Arc<RwLock<Option<Arc<Mutex<crate::attachments::AttachmentStore>>>>>,
+    channels: Arc<RwLock<Option<Arc<Mutex<crate::channels::ChannelStore>>>>>,
 }
 
 #[cfg(test)]

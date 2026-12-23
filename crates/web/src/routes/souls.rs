@@ -31,6 +31,28 @@ pub async fn souls_list_handler(State(s): State<AppState>) -> Response {
                     .to_owned();
                 let stats = stats_map.get(&id).cloned().unwrap_or_default();
                 inject_memory_stats(obj, &stats);
+                let peers = obj
+                    .get("config")
+                    .and_then(|c| c.get("peers"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let look = obj
+                    .get("config")
+                    .and_then(|c| c.get("look"))
+                    .filter(|v| v.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "icon": "bot", "color": "#4f46e5" }));
+                let limit = obj
+                    .get("config")
+                    .and_then(|c| c.get("daily_limit"))
+                    .and_then(Value::as_f64);
+                obj.insert("peers".to_owned(), json!(peers));
+                obj.insert("look".to_owned(), look);
+                obj.insert("trouble".to_owned(), Value::Null);
+                obj.insert(
+                    "usage".to_owned(),
+                    json!({ "today": 0.0, "month": 0.0, "limit": limit }),
+                );
             }
         }
     }
@@ -72,13 +94,42 @@ fn normalize_soul_params(params: &mut Map<String, Value>) {
     let timezone = take_str(params, "timezone").filter(|v| !v.trim().is_empty());
     let alias = take_str(params, "model").filter(|v| !v.trim().is_empty());
     let effort = take_str(params, "effort").filter(|v| !v.trim().is_empty());
-    if instructions.is_none() && timezone.is_none() && alias.is_none() && effort.is_none() {
+    let peers = params.get("peers").and_then(Value::as_bool);
+    let look = params.get("look").filter(|v| v.is_object()).cloned();
+    let daily_limit = params.get("daily_limit").cloned();
+    let bio_null = params.get("bio").is_some_and(Value::is_null);
+    let avatar_null = params.get("avatar_url").is_some_and(Value::is_null);
+    if instructions.is_none()
+        && timezone.is_none()
+        && alias.is_none()
+        && effort.is_none()
+        && peers.is_none()
+        && look.is_none()
+        && daily_limit.is_none()
+        && !bio_null
+        && !avatar_null
+    {
         return;
     }
     let mut patch = match params.get("config_patch") {
         Some(Value::Object(m)) => m.clone(),
         _ => Map::new(),
     };
+    if let Some(p) = peers {
+        patch.insert("peers".to_owned(), json!(p));
+    }
+    if let Some(l) = look {
+        patch.insert("look".to_owned(), l);
+    }
+    if let Some(dl) = daily_limit {
+        patch.insert("daily_limit".to_owned(), dl);
+    }
+    if bio_null {
+        patch.insert("bio".to_owned(), Value::Null);
+    }
+    if avatar_null {
+        patch.insert("avatar_url".to_owned(), Value::Null);
+    }
     if instructions.is_some() || timezone.is_some() {
         let mut soul = match patch.get("soul") {
             Some(Value::Object(m)) => m.clone(),

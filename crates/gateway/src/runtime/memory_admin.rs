@@ -606,6 +606,181 @@ pub(super) fn seed_session_messages_inner(
     }
 }
 
+pub(super) fn extract_plain_message_text(bytes: &[u8]) -> String {
+    let raw = String::from_utf8_lossy(bytes);
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{')
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed)
+    {
+        for key in ["text", "content", "body", "caption", "message"] {
+            if let Some(s) = v.get(key).and_then(serde_json::Value::as_str)
+                && !s.trim().is_empty()
+            {
+                return s.trim().to_owned();
+            }
+        }
+    }
+    trimmed.to_owned()
+}
+
+fn snippet_around_query(text: &str, query: &str, max_chars: usize) -> String {
+    let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = clean.chars().collect();
+    if chars.len() <= max_chars {
+        return clean;
+    }
+    let lowered = clean.to_lowercase();
+    let needle = query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .find(|t| !t.is_empty() && lowered.contains(t));
+    let start_char = needle
+        .and_then(|n| lowered.find(&n))
+        .map(|byte_idx| clean[..byte_idx].chars().count())
+        .map_or(0, |hit| hit.saturating_sub(max_chars / 3));
+    let end_char = (start_char + max_chars).min(chars.len());
+    let adjusted_start = end_char.saturating_sub(max_chars);
+    let mut out = String::new();
+    if adjusted_start > 0 {
+        out.push('…');
+    }
+    out.extend(&chars[adjusted_start..end_char]);
+    if end_char < chars.len() {
+        out.push('…');
+    }
+    out
+}
+
+fn is_internal_search_place(place: &str) -> bool {
+    place.is_empty()
+        || place == "sys"
+        || place.starts_with("core:")
+        || place.starts_with("task:")
+        || place.starts_with("internal:")
+}
+
+pub(super) fn search_messages_inner(
+    souls: &std::collections::BTreeMap<String, Soul>,
+    ctx: &OwnerTaskContext,
+    query: &str,
+    owner_actor: &ActorId,
+    limit: usize,
+) -> Result<Vec<crate::runtime::handle::MessageSearchHit>, GatewayError> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || limit == 0 {
+        return Ok(Vec::new());
+    }
+    let per_store_limit = limit.saturating_mul(4).clamp(50, 200);
+    let mut hits: Vec<crate::runtime::handle::MessageSearchHit> = Vec::new();
+    let mut seen: std::collections::BTreeSet<(String, u64, String, String)> =
+        std::collections::BTreeSet::new();
+
+    let mut collect_from_store =
+        |soul_id: &str,
+         store: &dyn Store,
+         erased_check: Option<&std::collections::BTreeMap<EventId, monoharness_core::MemoryEntry>>| {
+            let Ok(ids) = store.search_message_ids_by_text(trimmed, per_store_limit) else {
+                return;
+            };
+            for eid in ids {
+                let Ok(Some(rec)) = store.get(eid) else {
+                    continue;
+                };
+                if erased_check
+                    .and_then(|m| m.get(&rec.id))
+                    .is_some_and(|e| e.erased)
+                {
+                    continue;
+                }
+                let place = rec.place.as_str();
+                if is_internal_search_place(place) {
+                    continue;
+                }
+                if !rec.audience.members.contains(owner_actor) {
+                    continue;
+                }
+                let hit_soul = match rec.kind {
+                    EventKind::Percept if rec.actor == *owner_actor => "person".to_owned(),
+                    EventKind::Action => match &rec.detail {
+                        Some(monoharness_core::EventDetail::Action { capability_id, .. })
+                            if capability_id.as_str() == "chat.speak" =>
+                        {
+                            soul_id.to_owned()
+                        }
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                let text = extract_plain_message_text(rec.payload.as_bytes());
+                if text.is_empty() {
+                    continue;
+                }
+                let ts = rec.timestamp_ms.as_millis();
+                let dedup_key = (place.to_owned(), ts, hit_soul.clone(), text.clone());
+                if !seen.insert(dedup_key) {
+                    continue;
+                }
+                hits.push(crate::runtime::handle::MessageSearchHit {
+                    place: place.to_owned(),
+                    message_id: rec.seq.as_u64(),
+                    soul_id: hit_soul,
+                    text: snippet_around_query(&text, trimmed, 140),
+                    timestamp_ms: ts,
+                });
+            }
+        };
+
+    for (sid, soul) in souls {
+        collect_from_store(sid, soul.core.store(), Some(&soul.core.state().memory_entries));
+    }
+    for (sid, dir) in cold_soul_store_dirs(&ctx.soul_data_root, souls) {
+        if let Ok(store) = SegmentedStore::open(StoreConfig::new(dir)) {
+            collect_from_store(&sid, &store, None);
+        }
+    }
+
+    hits.sort_by(|a, b| {
+        b.timestamp_ms
+            .cmp(&a.timestamp_ms)
+            .then_with(|| b.message_id.cmp(&a.message_id))
+    });
+    hits.truncate(limit.clamp(1, 50));
+    Ok(hits)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn append_channel_link_inner(
+    souls: &mut std::collections::BTreeMap<String, Soul>,
+    soul_id: &str,
+    place: &str,
+    owner_actor: &ActorId,
+    linked_place: &str,
+    linked_title: &str,
+    text: &str,
+    timestamp_ms: u64,
+) -> Result<u64, GatewayError> {
+    let soul = souls
+        .get_mut(soul_id)
+        .ok_or_else(|| GatewayError::Core(format!("unknown soul '{soul_id}'")))?;
+    let soul_actor = soul.core.state().soul_actor_id.clone();
+    let payload = serde_json::json!({
+        "linked_place": linked_place,
+        "linked_title": linked_title,
+        "text": text,
+    })
+    .to_string();
+    let eid = soul
+        .core
+        .record_channel_link(
+            PlaceId::new(place),
+            Audience::new([owner_actor.clone(), soul_actor]),
+            &payload,
+            Time::from_millis(timestamp_ms),
+        )
+        .map_err(|e| GatewayError::Core(e.to_string()))?;
+    Ok(eid.as_u64())
+}
+
 pub(super) fn list_learned_skills_for_soul_inner(
     souls: &std::collections::BTreeMap<String, Soul>,
     soul_id: &str,

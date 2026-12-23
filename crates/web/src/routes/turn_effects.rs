@@ -12,6 +12,10 @@ pub(super) fn spawn_background_session_titler(
     user_prompt: String,
     assistant_text: Option<String>,
 ) {
+    // Contacts (`web:<soul>`), channels (`web:ch-*`), and pairs (`web:pair-*`) never take auto-titles.
+    if place == format!("web:{soul_id}") || monoharness_gateway::is_group_place(&place) {
+        return;
+    }
     tokio::spawn(async move {
         let owner_bg = Arc::clone(&owner);
         let sid = soul_id.clone();

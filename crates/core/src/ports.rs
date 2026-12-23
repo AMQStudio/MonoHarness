@@ -308,6 +308,16 @@ pub trait Store {
         Ok(Vec::new())
     }
 
+    /// Returns candidate message (`percept` and `action`) event ids matching `query_text`
+    /// ordered newest-first across hot storage and archived shards.
+    fn search_message_ids_by_text(
+        &self,
+        _query_text: &str,
+        _limit: usize,
+    ) -> Result<Vec<EventId>, StoreError> {
+        Ok(Vec::new())
+    }
+
     /// Indexes a tagged embedding vector for `event_id` (e.g. consolidated gist centroids).
     fn index_vector(
         &mut self,
@@ -426,6 +436,13 @@ impl<T: Store + ?Sized> Store for Box<T> {
         limit: usize,
     ) -> Result<Vec<(EventId, f64)>, StoreError> {
         (**self).candidates_by_query_text(query_text, exclude_event_id, limit)
+    }
+    fn search_message_ids_by_text(
+        &self,
+        query_text: &str,
+        limit: usize,
+    ) -> Result<Vec<EventId>, StoreError> {
+        (**self).search_message_ids_by_text(query_text, limit)
     }
     fn index_vector(
         &mut self,

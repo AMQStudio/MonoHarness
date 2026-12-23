@@ -559,6 +559,46 @@ impl Store for SegmentedStore {
         Ok(ranked.into_iter().take(limit).collect())
     }
 
+    fn search_message_ids_by_text(
+        &self,
+        query_text: &str,
+        limit: usize,
+    ) -> Result<Vec<EventId>, StoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let Some(fts_query) = text::build_fts5_match_query_str(query_text) else {
+            return Ok(Vec::new());
+        };
+        let (existing_shards, mut hits) = {
+            let conn = self.hot_conn.lock().expect("hot_conn mutex poisoned");
+            let existing_shards = shards::list_shards(&conn)?;
+            let hot_hits = text::query_fts_messages_newest(&conn, "hot_fts", &fts_query, limit)?;
+            (existing_shards, hot_hits)
+        };
+        let shards_dir = self.config.shards_dir();
+        for shard in &existing_shards {
+            let shard_conn = shards::open_verified_readonly_shard(shard, &shards_dir)?;
+            let shard_hits =
+                text::query_fts_messages_newest(&shard_conn, "shard_fts", &fts_query, limit)?;
+            hits.extend(shard_hits);
+        }
+        let mut best_by_id: BTreeMap<EventId, u64> = BTreeMap::new();
+        for (eid, ts) in hits {
+            best_by_id
+                .entry(eid)
+                .and_modify(|prev| {
+                    if ts > *prev {
+                        *prev = ts;
+                    }
+                })
+                .or_insert(ts);
+        }
+        let mut ranked: Vec<(EventId, u64)> = best_by_id.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+        Ok(ranked.into_iter().take(limit).map(|(eid, _)| eid).collect())
+    }
+
     fn index_vector(
         &mut self,
         event_id: EventId,

@@ -2025,6 +2025,7 @@ dependencies = [
  "monoharness-gateway",
  "monoharness-protocol",
  "monoharness-reason",
+ "monoharness-store",
  "monoharness-valve",
  "proptest",
  "rust-embed",

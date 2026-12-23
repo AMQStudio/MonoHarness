@@ -185,6 +185,7 @@ pub struct GatewayOwner {
     /// and schedule firings, so sidebars/bells update without reload.
     soul_created_hook: Arc<Mutex<Option<OwnerLiveHook>>>,
     schedule_fired_hook: Arc<Mutex<Option<OwnerLiveHook>>>,
+    channels_changed_hook: Arc<Mutex<Option<OwnerLiveHook>>>,
     /// Tracks chat titles whose generation already failed so they are logged once and not retried.
     failed_title_keys: Arc<Mutex<std::collections::BTreeSet<String>>>,
     concierge_ready: tokio::sync::watch::Receiver<bool>,
@@ -274,6 +275,7 @@ impl GatewayOwner {
             delegated_turns: Arc::default(),
             soul_created_hook: Arc::new(Mutex::new(None)),
             schedule_fired_hook: Arc::new(Mutex::new(None)),
+            channels_changed_hook: Arc::new(Mutex::new(None)),
             failed_title_keys: Arc::new(Mutex::new(std::collections::BTreeSet::new())),
             concierge_ready: ready_rx,
             concierge_guard: Some(Arc::new(ConciergeShutdownGuard { shutdown_tx })),
@@ -321,6 +323,7 @@ impl GatewayOwner {
             delegated_turns: Arc::clone(&self.delegated_turns),
             soul_created_hook: Arc::clone(&self.soul_created_hook),
             schedule_fired_hook: Arc::clone(&self.schedule_fired_hook),
+            channels_changed_hook: Arc::clone(&self.channels_changed_hook),
             failed_title_keys: Arc::clone(&self.failed_title_keys),
             concierge_ready: self.concierge_ready.clone(),
             concierge_guard: None,

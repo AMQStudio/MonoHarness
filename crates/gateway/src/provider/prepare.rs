@@ -181,6 +181,7 @@ impl GatewayModelExecutor {
             last_prompt_tokens: Arc::new(Mutex::new(HashMap::new())),
             pending_compactions: Arc::new(Mutex::new(HashMap::new())),
             attachment_store: Arc::new(RwLock::new(None)),
+            channels: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -254,6 +255,11 @@ impl GatewayModelExecutor {
         *self
             .attachment_store
             .write_unpoisoned("attachment store lock") = Some(store);
+    }
+
+    /// Attaches the shared gateway channel store for volatile channel prompt context.
+    pub(crate) fn attach_channels(&self, store: Arc<Mutex<crate::channels::ChannelStore>>) {
+        *self.channels.write_unpoisoned("channels store lock") = Some(store);
     }
 
     /// Effective soul instructions: explicit override first, then the souls registry
@@ -860,6 +866,62 @@ impl GatewayModelExecutor {
             rt_snap.available_catalog_plugins = Vec::new();
         }
         extras.runtime = Some(rt_snap);
+
+        if purpose == ModelPurpose::Reason
+            && let Some(active_place) = plan.place.as_ref().or_else(|| {
+                plan.visible_scope
+                    .as_ref()
+                    .and_then(|s| s.target_place.as_ref())
+            })
+            && crate::channels::is_group_place(active_place.as_str())
+            && let Some(ch_store) = self
+                .channels
+                .read_unpoisoned("channels store lock")
+                .as_ref()
+                .cloned()
+        {
+            let rec = ch_store
+                .lock_unpoisoned("channels store lock")
+                .get_by_place(active_place.as_str());
+            if let Some(ch) = rec {
+                let reg = self
+                    .user_memory_root
+                    .as_ref()
+                    .map(|root| crate::souls::SoulRegistry::load_readonly(root));
+                let describe = |mid: &str| -> String {
+                    let info = reg.as_ref().and_then(|r| r.soul_record(mid));
+                    let name = info
+                        .as_ref()
+                        .map(|r| r.display_name.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| mid.to_owned());
+                    let desc = info
+                        .as_ref()
+                        .and_then(|r| {
+                            r.config_redacted
+                                .get("soul")
+                                .and_then(|s| s.get("description").or_else(|| s.get("bio")))
+                                .or_else(|| r.config_redacted.get("description"))
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToOwned::to_owned)
+                        });
+                    match desc {
+                        Some(d) => format!("{mid} (\"{name}\": {d})"),
+                        None => format!("{mid} (\"{name}\")"),
+                    }
+                };
+                let members_desc: Vec<String> = ch.members.iter().map(|m| describe(m)).collect();
+                let kind_label = if ch.pair { "pair" } else { "channel" };
+                extras.channel_context = Some(format!(
+                    "{kind_label}: \"{}\"; members: {}; you_are: {}",
+                    ch.title,
+                    members_desc.join(", "),
+                    describe(soul_id),
+                ));
+            }
+        }
 
         if purpose == ModelPurpose::Reason {
             let stats = LastWakeContextStats {

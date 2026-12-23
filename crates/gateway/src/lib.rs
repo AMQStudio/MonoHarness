@@ -8,9 +8,12 @@
 // in supervisor.rs can opt in with a local `#[allow(unsafe_code)]`.
 #![deny(unsafe_code)]
 
+pub mod action_registry;
 pub mod admin;
 pub mod attachments;
 pub mod capabilities;
+pub mod channel_routing;
+pub mod channels;
 pub mod clock;
 pub mod commands;
 pub mod concierge;
@@ -47,6 +50,7 @@ pub mod sync_util;
 pub mod user_memory;
 pub mod waist2;
 
+pub use action_registry::{ActionEntry, ActionRisk, action_registry, find_action};
 pub use admin::{
     ADMIN_SOCKET_FILENAME, AdminClient, AdminServer, admin_socket_path, admin_socket_path_in,
 };
@@ -60,14 +64,27 @@ pub use capabilities::{
     CAPABILITY_CACHE_FILENAME, CapabilityCache, CapabilityText, friendly_capability_label,
     friendly_capability_label_with_declared, friendly_plugin_label,
 };
+pub use channel_routing::{
+    AboutTask, ChannelExchangeState, DirectorOutput, EnvelopeKind, ExchangeAction,
+    ExchangeProgressVerdict, ExplicitTo, MessageEnvelope, MessageMetaMap, RouteInfo, RouteWhy,
+    RoutingMember, build_director_request, match_called_members, parse_director_output,
+    parse_message_envelope, route_deterministic,
+};
+pub use channels::{
+    AskedItem, CHANNELS_FILENAME, CHANNEL_PLACE_PREFIX, ChannelError, ChannelLevel, ChannelPatch,
+    ChannelRecord, ChannelStore, KeptItem, PAIR_PLACE_PREFIX, ProposalItem, QuietRecord,
+    channel_id_from_place_or_id, channel_place, is_channel_place, is_group_place, is_pair_place,
+    pair_id, pair_place,
+};
 pub use clock::{Clock, ClockTimeout, SystemClock, VirtualClock, run_with_clock_timeout};
 pub use commands::{CommandOutcome, CommandRegistry, CommandSpec};
 pub use concierge::{
-    CAP_CONFIG_INSPECT, CAP_CONFIG_SET, CAP_INTERACTION_REQUEST, CAP_PEOPLE_MANAGE,
-    CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG, CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_SCHEDULE_MANAGE,
-    CAP_SKILL_READ, CAP_SOUL_MANAGE, CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID,
-    CONCIERGE_PLACE_ID, ConciergeBody, change_schedule, concierge_capabilities,
-    execute_concierge_action, fired_schedule, list_schedules,
+    CAP_ASSISTANT_ASK, CAP_ASSISTANT_HAND_OVER, CAP_CONFIG_INSPECT, CAP_CONFIG_SET,
+    CAP_INTERACTION_REQUEST, CAP_PEOPLE_MANAGE, CAP_PLUGIN_CATALOG, CAP_PLUGIN_CONFIG,
+    CAP_PLUGIN_MANAGE, CAP_RBAC_MANAGE, CAP_SCHEDULE_MANAGE, CAP_SKILL_READ, CAP_SOUL_MANAGE,
+    CAP_STATUS_DIAGNOSE, CAP_SUBSCRIPTION_INFO, CONCIERGE_BODY_ID, CONCIERGE_PLACE_ID,
+    ConciergeBody, change_schedule, concierge_capabilities, execute_concierge_action,
+    fired_schedule, list_schedules,
 };
 pub use config::{
     BodyPluginConfig, BodyTransportConfig, CONFIG_FILENAME, CURRENT_CONFIG_VERSION, ConfigError,

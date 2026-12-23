@@ -348,6 +348,30 @@ pub(crate) enum ControlCommand {
         soul_id: String,
         reply: oneshot::Sender<Result<Vec<crate::skills::LearnedSkillSummary>, GatewayError>>,
     },
+    SearchMessages {
+        query: String,
+        owner_actor: ActorId,
+        limit: usize,
+        reply: oneshot::Sender<Result<Vec<MessageSearchHit>, GatewayError>>,
+    },
+    AppendChannelLink {
+        soul_id: String,
+        place: String,
+        owner_actor: ActorId,
+        linked_place: String,
+        linked_title: String,
+        text: String,
+        timestamp_ms: u64,
+        reply: oneshot::Sender<Result<u64, GatewayError>>,
+    },
+    RetractEvents {
+        soul_id: String,
+        place: String,
+        owner_actor: ActorId,
+        event_ids: Vec<EventId>,
+        timestamp_ms: u64,
+        reply: oneshot::Sender<Result<Option<EventId>, GatewayError>>,
+    },
     SeedSessionMessages {
         soul_id: String,
         place: String,
@@ -385,6 +409,17 @@ pub(crate) enum ControlCommand {
     Shutdown {
         reply: oneshot::Sender<()>,
     },
+}
+
+/// One full-text message search hit across hot storage and archived shards.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MessageSearchHit {
+    pub place: String,
+    pub message_id: u64,
+    /// `"person"` for owner percepts or the speaking assistant's soul id.
+    pub soul_id: String,
+    pub text: String,
+    pub timestamp_ms: u64,
 }
 
 /// One historical message seeded into a forked or imported session without waking the model.
@@ -427,9 +462,88 @@ pub struct GatewayHandle {
     pub(super) event_seqs:
         Arc<Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<u64>>>>,
     pub(super) souls_changed: tokio::sync::watch::Sender<u64>,
+    pub(super) channels: Arc<Mutex<crate::channels::ChannelStore>>,
 }
 
 impl GatewayHandle {
+    /// Shared gateway-owned channel and pair store.
+    #[must_use]
+    pub fn channels(&self) -> &Arc<Mutex<crate::channels::ChannelStore>> {
+        &self.channels
+    }
+
+    pub async fn retract_events(
+        &self,
+        soul_id: &str,
+        place: &str,
+        owner_actor: ActorId,
+        event_ids: Vec<EventId>,
+        timestamp_ms: u64,
+    ) -> Result<Option<EventId>, GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::RetractEvents {
+                soul_id: soul_id.to_owned(),
+                place: place.to_owned(),
+                owner_actor,
+                event_ids,
+                timestamp_ms,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Searches messages (`percept` and `chat.speak` actions) newest-first across all
+    /// hot and archived FTS5 shards visible to `owner_actor`.
+    pub async fn search_messages(
+        &self,
+        query: &str,
+        owner_actor: ActorId,
+        limit: usize,
+    ) -> Result<Vec<MessageSearchHit>, GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::SearchMessages {
+                query: query.to_owned(),
+                owner_actor,
+                limit: limit.clamp(1, 50),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
+
+    /// Appends a quiet `channel.link` verdict pointing `place` to `linked_place`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn append_channel_link(
+        &self,
+        soul_id: &str,
+        place: &str,
+        owner_actor: ActorId,
+        linked_place: &str,
+        linked_title: &str,
+        text: &str,
+        timestamp_ms: u64,
+    ) -> Result<u64, GatewayError> {
+        let (tx, rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::AppendChannelLink {
+                soul_id: soul_id.to_owned(),
+                place: place.to_owned(),
+                owner_actor,
+                linked_place: linked_place.to_owned(),
+                linked_title: linked_title.to_owned(),
+                text: text.to_owned(),
+                timestamp_ms,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| GatewayError::OwnerExited)?;
+        rx.await.map_err(|_| GatewayError::OwnerExited)?
+    }
     /// The attachment custody store rooted at `data_dir`, owned by this gateway's attachment seam.
     #[must_use]
     pub fn attachment_store_for_root(

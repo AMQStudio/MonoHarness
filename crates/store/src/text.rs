@@ -161,6 +161,40 @@ pub fn query_fts_table(
     Ok(out)
 }
 
+/// Queries an FTS5 virtual table for `percept` and `action` events ordered newest-first.
+pub fn query_fts_messages_newest(
+    conn: &Connection,
+    table: &str,
+    fts_query: &str,
+    limit: usize,
+) -> Result<Vec<(EventId, u64)>, StoreError> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "SELECT CAST({table}.event_id AS INTEGER) AS eid, COALESCE(e.timestamp_ms, 0) AS ts
+         FROM {table}
+         LEFT JOIN events e ON e.event_id = CAST({table}.event_id AS INTEGER)
+         WHERE {table} MATCH ?1
+           AND (e.kind_name IS NULL OR e.kind_name IN ('percept', 'action'))
+         ORDER BY ts DESC, eid DESC
+         LIMIT ?2"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(map_sqlite_err)?;
+    let rows = stmt
+        .query_map(params![fts_query, limit as i64], |row| {
+            let eid: i64 = row.get(0)?;
+            let ts: i64 = row.get(1)?;
+            Ok((EventId::new(eid as u64), ts.max(0) as u64))
+        })
+        .map_err(map_sqlite_err)?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item.map_err(map_sqlite_err)?);
+    }
+    Ok(out)
+}
+
 /// Idempotently cleans legacy JSON-envelope rows in `hot_fts` without modifying `events.raw_bytes`.
 ///
 /// Returns the number of `hot_fts` rows rewritten.

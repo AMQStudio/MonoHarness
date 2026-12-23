@@ -47,8 +47,8 @@ fn cap_schema_hash(seed: &[u8]) -> CapabilitySchemaHash {
 fn speak_descriptor() -> CapabilityDescriptor {
     CapabilityDescriptor {
         id: CapabilityId::new(SPEAK_CAPABILITY),
-        description: "Speak a reply into an App Mono conversation place (web:*). \
-                      App Mono renders replies from the event log."
+        description: "Speak a reply into a MonoHarness conversation place (web:*). \
+                      MonoHarness renders replies from the event log."
             .to_owned(),
         places: vec![
             PlaceId::new(WEB_PLACE_ID),
@@ -73,7 +73,7 @@ fn send_media_descriptor() -> CapabilityDescriptor {
     CapabilityDescriptor {
         id: CapabilityId::new(SEND_MEDIA_CAPABILITY),
         description: "Deliver verified media files, documents, audio, video, or inline visual/HTML \
-                      deliverables into an App Mono conversation place (web:*). \
+                      deliverables into a MonoHarness conversation place (web:*). \
                       JSON payload: {\"attachments\":[{\"kind\":\"image|video|audio|voice|document|interactive_html|mermaid|svg\",\"path\"|\"blob_ref\"|\"content\":string,\"caption\"?:string,\"title\"?:string,\"presentation\"?:\"inline\"}]}"
             .to_owned(),
         places: vec![
@@ -137,7 +137,7 @@ pub fn register_web_body_with_attachments(
         gw_read,
         gw_write,
         discover_result(),
-        Some("App Mono".to_owned()),
+        Some("MonoHarness".to_owned()),
     );
 }
 
@@ -498,7 +498,7 @@ async fn serve_web_body<R, W>(
             "body/discover" => {
                 let mut val = serde_json::to_value(discover_result()).unwrap_or(Value::Null);
                 if let Some(obj) = val.as_object_mut() {
-                    obj.insert("_meta".to_owned(), json!({ "display_name": "App Mono" }));
+                    obj.insert("_meta".to_owned(), json!({ "display_name": "MonoHarness" }));
                 }
                 json!({ "jsonrpc": "2.0", "id": rpc_id, "result": val })
             }
@@ -509,7 +509,7 @@ async fn serve_web_body<R, W>(
                         (
                             ReceiptOutcome::Done,
                             None,
-                            "delivered to App Mono conversation".to_owned(),
+                            "delivered to MonoHarness conversation".to_owned(),
                         )
                     } else if cap_id == SEND_MEDIA_CAPABILITY {
                         execute_web_send_media(&owner, attachments.as_ref(), &exec).await
