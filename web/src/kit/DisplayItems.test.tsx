@@ -81,7 +81,7 @@ describe("putting files back", () => {
     vi.stubGlobal("fetch", vi.fn(async () => answer(200, { ...kept, plugin_id: "work", files })));
     const folder = { path: "made-and-gone", edits: [], added: 0, removed: 0 };
     render(<ChangesCard messageId="a1" turnId="turn-1" files={[folder]} />);
-    fireEvent.click(await screen.findByRole("button", { name: /b\.md/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /B/ }));
     expect(screen.queryByText("made-and-gone")).toBeNull();
     expect(useStore.getState().pluginPreview).toMatchObject({ name: "b.md", mime: "text/markdown", streamUrl: expect.stringContaining("/api/plugins/work/blob/") });
   });

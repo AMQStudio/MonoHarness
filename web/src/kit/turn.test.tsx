@@ -72,7 +72,7 @@ describe("a turn", () => {
 
   it("lists changed files when it is over", () => {
     show(asstMsg("a1", [ev.tool("1", "x", "completed", { action: WRITE, args: { path: "b.md" } }), ev.speech("2", "Done.")]));
-    expect(within(screen.getByRole("group", { name: "1 item changed" })).getByText("b.md")).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "1 item changed" })).getByText("B")).toHaveAttribute("title", "b.md");
   });
 });
 
@@ -207,7 +207,7 @@ describe("a request", () => {
 
   it("shows every argument when there is no subject", () => {
     show(waiting, { approvals: [request({ subject: undefined, arguments: { path: "a.md", content: "hello" } })] });
-    expect(screen.getByTestId("approval-facts")).toHaveTextContent("path: a.md · content: hello");
+    expect(screen.getByTestId("approval-facts")).toHaveTextContent("path: a.md · Text: hello");
   });
 
   it("is answered by the buttons", async () => {

@@ -389,7 +389,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
 
       const standalone = renderWithStore(<Chat />);
       fireEvent.click(within(screen.getAllByTestId("message-toolbar")[1]).getByRole("button", { name: "More actions" }));
-      expect(await screen.findByRole("menuitem", { name: "Fork from here" })).toBeInTheDocument();
+      expect(await screen.findByRole("menuitem", { name: "Start a new chat from here" })).toBeInTheDocument();
       expect(screen.queryByRole("menuitem", { name: /share/i })).toBeNull();
       standalone.unmount();
 
@@ -746,7 +746,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
   });
 
   describe("Wave 3B #64: Unified Skills UI, Fork/Share, Saved/Auto Artifacts + BUG-12, Resizable Panel, Notifications & Polish", () => {
-    it("supports Fork chat & SaaS-gated Share chat in Sidebar, and Share/Fork actions on user & assistant messages with <640px overflow", async () => {
+    it("supports Duplicate chat & SaaS-gated Share chat in Sidebar, and Share/Fork actions on user & assistant messages with <640px overflow", async () => {
       const forkSpy = mockApi({
         forkSession: { place: "web:soul-fork-1" },
       }).forkSession;
@@ -765,12 +765,12 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
         ],
       });
 
-      // Sidebar without canShare hides Share chat, shows Fork chat
+      // Sidebar without canShare hides Share chat, shows Duplicate chat
       const firstSidebar = renderWithStore(<Sidebar />);
       fireEvent.contextMenu(screen.getByRole("button", { name: /Main Plan/ }));
       await screen.findByRole("menu");
       expect(screen.queryByRole("menuitem", { name: /Share chat/i })).toBeNull();
-      fireEvent.click(screen.getByRole("menuitem", { name: "Fork chat" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Duplicate chat" }));
       await waitFor(() => expect(forkSpy).toHaveBeenCalledWith("web:soul-1", { soul_id: "soul" }));
       firstSidebar.unmount();
 
@@ -799,7 +799,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
       expect(useStore.getState().shareTarget).toEqual({ messageId: "m-u1" });
       act(() => useStore.setState({ shareTarget: null }));
       await waitFor(() => expect(screen.queryByTestId("share-chat-modal")).toBeNull());
-      await choose(1, "Fork from here");
+      await choose(1, "Start a new chat from here");
       await waitFor(() =>
         expect(forkSpy).toHaveBeenCalledWith("web:soul-1", { up_to_message_id: "m-a1", soul_id: "soul" }),
       );
@@ -812,7 +812,7 @@ describe("Consolidated E2E report (2026-12-16) Appendix C & D regressions", () =
           ],
         });
       });
-      await choose(0, "Fork from here");
+      await choose(0, "Start a new chat from here");
       await waitFor(() =>
         expect(forkSpy).toHaveBeenCalledWith("web:soul-1", { up_to_message_id: "m-u1", soul_id: "soul" }),
       );

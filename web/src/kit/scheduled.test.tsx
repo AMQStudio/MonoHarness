@@ -48,7 +48,7 @@ describe("the Scheduled page", () => {
     page();
     const item = within(screen.getByTestId("schedule-row"));
     expect(item.getByRole("heading")).toHaveTextContent("Morning brief");
-    expect(item.getByText(/Monday to Friday at 9:00.AM · Next: Mon, Jan 5/)).toBeInTheDocument();
+    expect(item.getByText(/Monday to Friday at 09:00.AM · Next: Mon, Jan 5/)).toBeInTheDocument();
     expect(item.getByRole("button", { name: "In Mail" })).toBeInTheDocument();
   });
 

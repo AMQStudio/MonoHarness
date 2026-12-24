@@ -1030,7 +1030,10 @@ export const useStore = create<State>((set, get) => ({
       // An assistant changed for the person what this page keeps itself.
       if (evType === "preference" && ev.name === "theme" && (ev.value === "light" || ev.value === "dark" || ev.value === "system")) get().setTheme(ev.value);
       if (evType === "preference" && ev.name === "language" && (ev.value === "id" || ev.value === "en")) get().setLocale(ev.value);
-      if (evType === "message_changed") rereadMessages(String(ev.place), set, get);
+      if (evType === "message_changed") {
+        rereadMessages(String(ev.place), set, get);
+        if (get().activePlace !== ev.place) void get().loadConversations();
+      }
       if (evType.includes("approval") || evType.includes("status") || evType.includes("schedule") || evType.includes("promise") || evType.includes("reminder")) {
         void get().loadApprovals();
         void get().loadSchedules();
@@ -1104,7 +1107,7 @@ export const useStore = create<State>((set, get) => ({
               dedupKey: `${evPlace}:promise:${evTs}`,
               get,
             });
-          } else if (isTurnDone && hidden) {
+          } else if (isTurnDone && hidden && (chat?.kind !== "app" || lastReplyText.get(evPlace))) {
             void maybeNotifyBrowser({
               kind: "done",
               title: chat?.title || productName(),

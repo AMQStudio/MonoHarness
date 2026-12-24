@@ -3220,13 +3220,14 @@ async fn new_soul_event_wakes_open_stream_and_deleted_soul_goes_idle() {
         "deleted soul must return Err from events_since_seq"
     );
 
-    // Drain any derived frame (`turn.started`) already buffered in `st.pending`.
+    // Drain any derived frame already buffered in `st.pending`.
     while let Ok(Some(Ok(bytes))) =
         tokio::time::timeout(std::time::Duration::from_millis(50), stream.next()).await
     {
         let text = String::from_utf8_lossy(&bytes);
         assert!(
-            text.contains("turn.started")
+            text.contains("message_changed")
+                || text.contains("turn.started")
                 || text.contains("reply")
                 || text.contains("turn.completed"),
             "unexpected frame after delete: {text}"

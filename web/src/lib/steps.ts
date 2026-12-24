@@ -33,6 +33,14 @@ const KIND_SENTENCES = {
   exec: { running: "stepRunning", done: "stepRan" },
 } as const;
 
+/** Notes and lists are known by their name, not by their path: "warung/catatan-stok.md" is "Catatan stok". */
+export function noteName(path: string): string | undefined {
+  const file = path.split("/").pop() ?? path;
+  if (!/\.(?:md|txt|csv)$/i.test(file) || /[\n:*?]/.test(path)) return undefined;
+  const name = file.slice(0, file.lastIndexOf(".")).replace(/[-_]/g, " ").trim();
+  return name ? name.charAt(0).toUpperCase() + name.slice(1) : undefined;
+}
+
 function fill(template: string, subject: string | undefined): Sentence {
   const [before, ...rest] = template.split("{subject}");
   return rest.length > 0 ? { before, subject, after: rest.join("{subject}") } : { before, after: "" };

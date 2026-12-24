@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNod
 import { ApiRequestError } from "../api/http";
 import type { DisplayItem, TaskChanges } from "../api/types";
 import { diffRows, fileChanges, terminalLines, type DiffItem, type DiffRow, type FileChange } from "../lib/display";
-import { plural } from "../lib/steps";
+import { noteName, plural } from "../lib/steps";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { cn, focusRing } from "../lib/utils";
 import { useStore } from "../store";
@@ -144,12 +144,12 @@ export function DisplayItems({ items, pluginId }: { items: readonly DisplayItem[
   );
 }
 
-function ChangeFacts({ file }: { file: FileChange }) {
+function ChangeFacts({ file, plain }: { file: FileChange; plain: boolean }) {
   const t = useT();
   if (!file.change) return null;
   const kind = file.change === "created" ? t.fileNew : file.change === "deleted" ? t.fileDeleted : null;
   // A part of a diff does not say how many lines changed.
-  const counted = file.edits.length > 0 && !file.edits.some((e) => e.truncated);
+  const counted = !plain && file.edits.length > 0 && !file.edits.some((e) => e.truncated);
   return (
     <span className="ml-auto flex shrink-0 items-center gap-2 text-xs text-mutedfg tabular-nums">
       {kind ? <span>{kind}</span> : null}
@@ -197,6 +197,8 @@ export function ChangesCard({ messageId, turnId, soulId, files: shown }: { messa
   }, [api, turnId, soulId]);
   const files = useMemo(() => withKept(shown, kept), [shown, kept]);
   if (files.length === 0) return null;
+  // Lines and folders say something about code, not about a shopping list.
+  const plain = files.every((file) => noteName(file.path));
   const back = kept?.state === "restored";
   const title = plural(back ? t.putBackDone : t.changedCount, files.length);
   const change = async (force: string[]) => {
@@ -237,8 +239,8 @@ export function ChangesCard({ messageId, turnId, soulId, files: shown }: { messa
           const row = (
             <>
               <FileText className="size-4 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 truncate" title={file.path}>{file.path}</span>
-              <ChangeFacts file={file} />
+              <span className="min-w-0 truncate" title={file.path}>{plain ? noteName(file.path) : file.path}</span>
+              <ChangeFacts file={file} plain={plain} />
             </>
           );
           const look = "flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left text-fg2 max-md:min-h-11";
@@ -299,7 +301,7 @@ export function ChangesPanel() {
     <div className="flex h-full flex-col" data-testid="changes-panel" onKeyDown={onKeyDown}>
       <div className="flex shrink-0 items-center gap-2 border-b border-border py-1.5 pr-2.5 pl-4 text-sm">
         <h2 aria-live="polite" className="min-w-0 truncate font-medium text-fg" title={file.path}>{file.path}</h2>
-        <ChangeFacts file={file} />
+        <ChangeFacts file={file} plain={false} />
         {files.length > 1 ? (
           <span className="flex shrink-0 items-center text-xs text-mutedfg tabular-nums">
             {t.fileOf.replace("{n}", String(index + 1)).replace("{total}", String(files.length))}

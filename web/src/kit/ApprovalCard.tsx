@@ -1,6 +1,8 @@
 import { CircleAlert } from "lucide-react";
 import { useState } from "react";
 import type { Approval } from "../api/types";
+import type { Dictionary } from "../i18n";
+import { fieldWords, settingWords } from "../lib/settingWords";
 import { actionSentence, sentenceText } from "../lib/steps";
 import { cn, focusRing } from "../lib/utils";
 import { asLines } from "../lib/words";
@@ -15,11 +17,14 @@ const WORDS = "thin-scroll max-h-56 overflow-auto rounded-xl bg-surface px-4 py-
 const MAX_FACTS = 160;
 const TITLES = { read: "askRead", write: "askChange", exec: "askRun", network: "askNetwork" } as const;
 
-/** Every value of the arguments with its name, on one line: "plugin id: web-search · providers: brave". */
-function factsOf(args: object): string {
-  return Object.entries(args).map(([key, value]) => (
-    value && typeof value === "object" && !Array.isArray(value) ? factsOf(value) : `${key.replaceAll("_", " ")}: ${Array.isArray(value) ? value.map((v) => asLines(v)).join(", ") : asLines(value)}`
-  )).filter(Boolean).join(" · ");
+/** Every value of the arguments with its name as people know it, on one line: "Never answered: Lina, Dodik". */
+function factsOf(args: object, locale: string, t: Dictionary): string {
+  return Object.entries(args).map(([key, value]) => {
+    if (value && typeof value === "object" && !Array.isArray(value)) return factsOf(value, locale, t);
+    const name = key.split(".").pop() ?? key;
+    const words = (v: unknown) => settingWords(name, asLines(v), locale, t);
+    return `${fieldWords(name, t)}: ${Array.isArray(value) ? value.map(words).join(", ") : words(value)}`;
+  }).filter(Boolean).join(" · ");
 }
 
 /**
@@ -44,7 +49,7 @@ export function ApprovalCard({ approval, waiting }: { approval: Approval; waitin
   const sentence = request?.kind !== "exec" ? actionSentence(request, "running", locale, t) : undefined;
   // One line of a file name or a link reads well in the sentence; anything longer gets a box of its own.
   const boxed = Boolean(request?.subject) && (!sentence || request?.activity === undefined || /\n/.test(request?.subject ?? "") || (request?.subject?.length ?? 0) > 80);
-  const facts = factsOf(Object.fromEntries(Object.entries(args).filter(([, value]) => value !== request?.subject)));
+  const facts = factsOf(Object.fromEntries(Object.entries(args).filter(([, value]) => value !== request?.subject)), locale, t);
   // The app's own sentence about a plugin says everything; the ids behind it are under "Everything".
   const plain = approval.action === "system.plugin_manage" && Boolean(request?.subject);
   const more = facts.length > MAX_FACTS || facts.includes("\n");

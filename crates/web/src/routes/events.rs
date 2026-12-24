@@ -180,14 +180,34 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
                         for ev in events {
                             let place = event_place(ev);
                             let kind = event_kind(ev).to_ascii_lowercase();
-                            if kind == "percept" && !place.is_empty() && !place.starts_with("web:")
-                            {
+                            // Turns of this app's own chats are announced by the turn registry.
+                            let elsewhere = !place.is_empty() && !place.starts_with("web:");
+                            let label = detail_field(ev, "label").and_then(Value::as_str);
+                            if kind == "percept" && elsewhere {
+                                // It may get no answer: only the assistant's turn says that it works.
                                 derived_events.push(sse_event(
-                                    "turn.started",
+                                    "message_changed",
+                                    &json!({ "type": "message_changed", "place": place }),
+                                ));
+                            } else if kind == "verdict"
+                                && elsewhere
+                                && let Some(
+                                    label @ ("turn.started" | "turn.completed" | "turn.failed"
+                                    | "turn.cancelled"),
+                                ) = label
+                            {
+                                let name = if label == "turn.started" {
+                                    label
+                                } else {
+                                    "turn.completed"
+                                };
+                                derived_events.push(sse_event(
+                                    name,
                                     &json!({
-                                        "type": "turn.started",
+                                        "type": name,
                                         "place": place,
                                         "soul_id": sid,
+                                        "ok": label != "turn.failed",
                                     }),
                                 ));
                             } else if (kind == "doorverdict" || kind == "door_verdict")
@@ -254,17 +274,6 @@ pub async fn events_stream_handler(State(s): State<AppState>) -> Response {
                                                 "text": text,
                                             }),
                                         ));
-                                        if !place.starts_with("web:") {
-                                            derived_events.push(sse_event(
-                                                "turn.completed",
-                                                &json!({
-                                                    "type": "turn.completed",
-                                                    "place": place,
-                                                    "soul_id": sid,
-                                                    "ok": true,
-                                                }),
-                                            ));
-                                        }
                                     }
                                 } else if cap_id.starts_with("promise.") && !place.is_empty() {
                                     derived_events.push(sse_event(

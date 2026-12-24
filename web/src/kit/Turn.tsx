@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { TurnPart, UiMessage } from "../api/types";
 import { fileChanges } from "../lib/display";
-import { outcomeText, sentenceText, statusOf, summaryOf, turnBlocks, type Sentence, type Step, type StepIcon } from "../lib/steps";
+import { noteName, outcomeText, sentenceText, statusOf, summaryOf, turnBlocks, type Sentence, type Step, type StepIcon } from "../lib/steps";
 import { isTurnActive, isTurnHalted, questionOf } from "../lib/turnParts";
 import { useCopyToClipboard } from "../lib/useCopyToClipboard";
 import { cn, focusRing, formatElapsedShort, normalizeReasoningSpacing } from "../lib/utils";
@@ -33,7 +33,8 @@ function partAttrs(part: TurnPart) {
 }
 
 function SentenceText({ sentence: { before, subject, after } }: { sentence: Sentence }) {
-  return <>{before}{subject ? <span className="mx-0.5 font-mono text-xs">{subject}</span> : null}{after}</>;
+  const note = subject && noteName(subject);
+  return <>{before}{subject ? <span title={note ? subject : undefined} className={cn("mx-0.5", !note && "font-mono text-xs")}>{note ?? subject}</span> : null}{after}</>;
 }
 
 /** Raw input or output as text: a string as it is, a command's own output, or the whole value. */

@@ -236,7 +236,7 @@ describe("Wave 1 UX & Consumer Mode polish", () => {
     expect(screen.queryByTestId("message-share-btn")).toBeNull();
 
     fireEvent.click(within(userActions).getByRole("button", { name: "More actions" }));
-    expect(await screen.findByRole("menuitem", { name: "Fork from here" })).toBeInTheDocument();
+    expect(await screen.findByRole("menuitem", { name: "Start a new chat from here" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: /share/i })).toBeNull();
     fireEvent.click(within(userActions).getByRole("button", { name: "More actions", hidden: true }));
 

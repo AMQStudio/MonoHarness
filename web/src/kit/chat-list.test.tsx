@@ -92,10 +92,10 @@ describe("the list of conversations", () => {
       expect(button).toHaveFocus();
       return items;
     };
-    expect(await actions("web:soul")).toEqual(["Pin chat", "Edit assistant", "Fork chat"]);
+    expect(await actions("web:soul")).toEqual(["Pin chat", "Edit assistant", "Duplicate chat"]);
     expect(await actions("web:ch-1")).toEqual(["Pin chat", "Rename chat", "Delete channel"]);
     expect(await actions("web:pair-soul+sushi")).toEqual(["Pin chat"]);
-    expect(await actions("web:soul:old")).toEqual(["Pin chat", "Rename chat", "Fork chat", "Delete chat"]);
+    expect(await actions("web:soul:old")).toEqual(["Pin chat", "Rename chat", "Duplicate chat", "Delete chat"]);
   });
 
   it("a channel is renamed and deleted as a channel; a pin is kept", async () => {
