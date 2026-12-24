@@ -35,6 +35,11 @@
 - Added built-in `assistant.ask` and `assistant.hand_over` capabilities over the delegation queue
   with `peers` toggle (`peers_off`). `to` takes a name or an id; a question that was answered before
   in nearly the same words is answered from there, unless `fresh` is set.
+- An assistant that handed a task over is told in its own conversation when it is over, and tells the
+  person. `asked[]` items carry `handed: true` for such a task and `state: "failed"` when it did not work.
+- With `@all` the others answer at once and the main assistant answers last, having seen them. Members
+  named in an order, with or without `@`, answer one after the other, each when the one before is done.
+- `last_message.from` of a pair is the assistant that asked, not `person`.
 - Added `action_registry` covering every `config_schema` key and domain action, non-`Light`
   proposal enforcement, secret-store routing for proposal secrets, and `title`/`place` fields on
   `GET /api/delegations` rows. The card names what it changes (`of`) and shows only what differs.
@@ -49,6 +54,18 @@
   deleting a pair returns `409 read_only`; auto-title generation is skipped on contacts, channels,
   and pairs; default assistant name changed from `"MonoHarness"` to `"Mono"`; web app display name
   in prompts and receipts changed from `"App Mono"` to `"MonoHarness"` (`WEB_APP_NAME`).
+
+### Memory and busy providers
+
+- The gist that sleep makes of an episode is kept again. It carried the number of the first message of the
+  episode, whose turn is over, so every gist was dropped after it was paid for. A sleep run asks under
+  its own number, for one episode at a time; an episode without an answer waits longer each time.
+  Memory requests no longer carry the tool list. The daily cost cap of sleep is gone: it compared
+  against a cost that was always 0.
+- A provider that answers 429 and has no fallback is asked again with growing pauses, up to eight times
+  (about two and a half minutes), instead of failing the turn. `registry.fallback.max_retries = 0`
+  switches this off.
+- `GET /api/tasks/{id}/changes` answers `200` with empty lists for a turn that changed no file (was `404`).
 
 ### Tool calls in the conversation
 
