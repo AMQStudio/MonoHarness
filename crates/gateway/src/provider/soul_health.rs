@@ -1,4 +1,4 @@
-//! Per-soul model health (`trouble`) and persisted USD daily/monthly spend tracker.
+//! Health of each assistant's model (`trouble`) and what each used today and this month, kept on disk.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::sync_util::UnpoisonedMutexExt;
 
-pub const SOUL_USAGE_FILENAME: &str = "soul_usage_usd.json";
+pub const SOUL_USAGE_FILENAME: &str = "soul_usage.json";
 
 /// Last model-call failure affecting an assistant (`contract.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,40 +18,71 @@ pub struct SoulTrouble {
     pub provider: String,
 }
 
+/// What an assistant used in one day or month.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Used {
+    /// Number of the day or month (UTC).
+    period: u64,
+    pub usd: f64,
+    pub tokens: u64,
+    /// Those of `tokens` whose model has no known price; `usd` says nothing about them.
+    pub unpriced_tokens: u64,
+}
+
+impl Used {
+    fn add(&mut self, period: u64, tokens: u64, cost_usd: Option<f64>) {
+        if self.period != period {
+            *self = Self {
+                period,
+                ..Self::default()
+            };
+        }
+        self.tokens += tokens;
+        match cost_usd.filter(|c| c.is_finite() && *c >= 0.0) {
+            Some(cost) => self.usd += cost,
+            None => self.unpriced_tokens += tokens,
+        }
+    }
+
+    fn during(self, period: u64) -> Self {
+        if self.period == period {
+            self
+        } else {
+            Self::default()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct PersistedSoulUsage {
-    /// Keyed by `(soul_id)` -> `(utc_day_number, usd)`.
-    #[serde(default)]
-    daily: BTreeMap<String, (u64, f64)>,
-    /// Keyed by `(soul_id)` -> `(utc_year * 12 + utc_month, usd)`.
-    #[serde(default)]
-    monthly: BTreeMap<String, (u64, f64)>,
+struct SoulUsage {
+    day: Used,
+    month: Used,
 }
 
 #[derive(Debug, Default)]
 struct Inner {
     trouble: BTreeMap<String, SoulTrouble>,
-    usage: PersistedSoulUsage,
+    usage: BTreeMap<String, SoulUsage>,
     /// Dollars per assistant since the start; only grows, so that a difference is a cost.
     since_start: BTreeMap<String, f64>,
     path: Option<PathBuf>,
 }
 
-/// Thread-safe per-soul health and USD spend tracker shared by the executor and Web API.
+/// Thread-safe health and usage of every assistant, shared by the executor and Web API.
 #[derive(Debug, Clone, Default)]
 pub struct SoulHealthTracker {
     inner: Arc<Mutex<Inner>>,
 }
 
 impl SoulHealthTracker {
-    /// Opens a tracker backed by `{data_dir}/soul_usage_usd.json` when `data_dir` is given.
+    /// Opens a tracker backed by `{data_dir}/soul_usage.json` when `data_dir` is given.
     #[must_use]
     pub fn open(data_dir: Option<&Path>) -> Self {
         let mut inner = Inner::default();
         if let Some(dir) = data_dir {
             let path = dir.join(SOUL_USAGE_FILENAME);
             if let Ok(bytes) = std::fs::read(&path)
-                && let Ok(parsed) = serde_json::from_slice::<PersistedSoulUsage>(&bytes)
+                && let Ok(parsed) = serde_json::from_slice(&bytes)
             {
                 inner.usage = parsed;
             }
@@ -89,36 +120,21 @@ impl SoulHealthTracker {
         }
     }
 
-    /// Clears any recorded trouble and accumulates USD cost for `soul_id`.
-    pub fn record_success(&self, soul_id: &str, now_ms: u64, cost_usd: Option<f64>) {
-        let day = utc_day(now_ms);
-        let month = utc_month_key(now_ms);
+    /// Clears any recorded trouble and adds what a call used. `cost_usd` is `None` when the
+    /// price of the model is not known.
+    pub fn record_success(&self, soul_id: &str, now_ms: u64, tokens: u64, cost_usd: Option<f64>) {
         let mut inner = self.inner.lock_unpoisoned("soul health lock");
         inner.trouble.remove(soul_id);
+        if tokens == 0 {
+            return;
+        }
         if let Some(cost) = cost_usd.filter(|c| c.is_finite() && *c > 0.0) {
             *inner.since_start.entry(soul_id.to_owned()).or_insert(0.0) += cost;
-            let d = inner
-                .usage
-                .daily
-                .entry(soul_id.to_owned())
-                .or_insert((day, 0.0));
-            if d.0 == day {
-                d.1 += cost;
-            } else {
-                *d = (day, cost);
-            }
-            let m = inner
-                .usage
-                .monthly
-                .entry(soul_id.to_owned())
-                .or_insert((month, 0.0));
-            if m.0 == month {
-                m.1 += cost;
-            } else {
-                *m = (month, cost);
-            }
-            save_locked(&inner);
         }
+        let used = inner.usage.entry(soul_id.to_owned()).or_default();
+        used.day.add(utc_day(now_ms), tokens, cost_usd);
+        used.month.add(utc_month_key(now_ms), tokens, cost_usd);
+        save_locked(&inner);
     }
 
     /// Records the last model failure for `soul_id`.
@@ -147,26 +163,16 @@ impl SoulHealthTracker {
         inner.since_start.get(soul_id).copied().unwrap_or(0.0)
     }
 
-    /// Returns `(trouble, today_usd, month_usd)` for `soul_id` at `now_ms`.
+    /// The trouble of `soul_id`, and what it used today and this month.
     #[must_use]
-    pub fn snapshot(&self, soul_id: &str, now_ms: u64) -> (Option<SoulTrouble>, f64, f64) {
-        let day = utc_day(now_ms);
-        let month = utc_month_key(now_ms);
+    pub fn snapshot(&self, soul_id: &str, now_ms: u64) -> (Option<SoulTrouble>, Used, Used) {
         let inner = self.inner.lock_unpoisoned("soul health lock");
-        let trouble = inner.trouble.get(soul_id).cloned();
-        let today = inner
-            .usage
-            .daily
-            .get(soul_id)
-            .filter(|(d, _)| *d == day)
-            .map_or(0.0, |(_, v)| *v);
-        let month_val = inner
-            .usage
-            .monthly
-            .get(soul_id)
-            .filter(|(m, _)| *m == month)
-            .map_or(0.0, |(_, v)| *v);
-        (trouble, today, month_val)
+        let used = inner.usage.get(soul_id).cloned().unwrap_or_default();
+        (
+            inner.trouble.get(soul_id).cloned(),
+            used.day.during(utc_day(now_ms)),
+            used.month.during(utc_month_key(now_ms)),
+        )
     }
 
     /// Returns `true` when `limit` is set, non-negative, and `today_usd >= limit`.
@@ -176,7 +182,7 @@ impl SoulHealthTracker {
             return false;
         };
         let (_, today, _) = self.snapshot(soul_id, now_ms);
-        today >= lim
+        today.usd >= lim
     }
 }
 
@@ -212,4 +218,26 @@ fn utc_month_key(now_ms: u64) -> u64 {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if m <= 2 { y + 1 } else { y };
     (year as u64) * 12 + m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_without_a_price_are_counted_beside_dollars_and_survive_a_restart() {
+        let dir = tempfile::tempdir().expect("dir");
+        let day = 86_400_000;
+        let tracker = SoulHealthTracker::open(Some(dir.path()));
+        tracker.record_success("a", 40 * day, 1_000, Some(0.5));
+        tracker.record_success("a", 40 * day, 300, None);
+        let (_, today, month) = SoulHealthTracker::open(Some(dir.path())).snapshot("a", 40 * day);
+        assert_eq!(
+            (today.usd, today.tokens, today.unpriced_tokens),
+            (0.5, 1_300, 300)
+        );
+        assert_eq!(month.tokens, 1_300);
+        let (_, next_day, same_month) = tracker.snapshot("a", 41 * day);
+        assert_eq!((next_day.tokens, same_month.tokens), (0, 1_300));
+    }
 }

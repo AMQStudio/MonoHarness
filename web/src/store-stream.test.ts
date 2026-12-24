@@ -383,3 +383,27 @@ describe("a channel message whose addressee is still being found out", () => {
     expect(state.toasts).toEqual([]);
   });
 });
+
+describe("a message that changes while an answer is written", () => {
+  it("is read again once the answer is done", async () => {
+    let tell: (ev: Record<string, unknown>) => void = () => undefined;
+    let finish: () => void = () => undefined;
+    const gate = new Promise<void>((done) => { finish = done; });
+    const [running, said, done] = completedTurn("t1", [ev.speech("s", "Here is the card.")]);
+    streamImpl = async function* () { yield running; yield said; await gate; yield done; };
+    installFakeClient();
+    const { getMonoApiClient } = await import("./kit/client");
+    const listMessages = vi.fn(async () => [{ id: "m", role: "assistant", soul_id: "soul", text: "with the card" }] as UiMessage[]);
+    Object.assign(getMonoApiClient(), { listMessages, getActiveTurns: async () => [], subscribeEvents: (cb: typeof tell) => { tell = cb; return () => undefined; } });
+    await useStore.getState().init().catch(() => undefined);
+    useStore.setState({ activePlace: "web:test-place" });
+    listMessages.mockClear();
+    const sent = useStore.getState().sendMessage("Delete Koki");
+    await vi.waitFor(() => expect(useStore.getState().messages.at(-1)?.text).toContain("Here is"));
+    tell({ type: "message_changed", place: "web:test-place", message_id: "prop-1" });
+    expect(listMessages).not.toHaveBeenCalled();
+    finish();
+    await sent;
+    await vi.waitFor(() => expect(useStore.getState().messages.map((m) => m.text)).toEqual(["with the card"]));
+  });
+});

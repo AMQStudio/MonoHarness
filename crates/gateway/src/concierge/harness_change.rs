@@ -99,20 +99,20 @@ pub(super) fn handle_harness_state(owner: &GatewayOwner, payload: &[u8]) -> Conc
     }))
 }
 
-/// Splits an input into the name of what it changes and the new value.
-fn split_target(owner: &GatewayOwner, input: &Value) -> (Option<String>, Value) {
+/// Splits an input into the name of what it changes and the new value. A change of the whole
+/// thing, such as a deletion, has no value.
+fn split_target(owner: &GatewayOwner, input: &Value) -> (Option<String>, Option<Value>) {
     let mut rest = input.as_object().cloned().unwrap_or_default();
     let mut of = None;
     for key in ["soul_id", "id", "plugin_id", "provider_id", "schedule_id"] {
-        if rest.len() > 1
-            && let Some(target) = rest.remove(key).as_ref().and_then(Value::as_str)
-        {
+        if let Some(target) = rest.remove(key).as_ref().and_then(Value::as_str) {
             of = of.or_else(|| Some(name_of_target(owner, target)));
         }
     }
     let to = match rest.len() {
-        1 => rest.into_iter().next().map_or(Value::Null, |(_, v)| v),
-        _ => Value::Object(rest),
+        0 => None,
+        1 => rest.into_iter().next().map(|(_, v)| v),
+        _ => Some(Value::Object(rest)),
     };
     (of, to)
 }
@@ -241,20 +241,25 @@ pub(super) async fn handle_harness_change(
         if let Some(sf) = entry.secret_field {
             secret_spec = Some(json!({ "name": sf.name, "hint": sf.hint }));
         }
-        rows.push(json!({
+        let mut row = json!({
             "name": entry.title,
             "name_id": entry.title_id,
             "consequence_id": entry.consequence_id,
             "id": action_id,
             "of": of,
-            "from": with_names(owner, &only_changed(&from, &to)),
-            "to": if entry.id == "provider.secret" { json!("***") } else { with_names(owner, &to) },
-        }));
+        });
+        if entry.id == "provider.secret" {
+            row["to"] = json!("***");
+        } else if let Some(to) = &to {
+            row["from"] = with_names(owner, &only_changed(&from, to));
+            row["to"] = with_names(owner, to);
+        }
+        rows.push(row);
         pending.push(PendingChange {
             id: action_id.to_owned(),
             input: clean_input_val,
             from,
-            to,
+            to: to.unwrap_or(Value::Null),
         });
     }
 

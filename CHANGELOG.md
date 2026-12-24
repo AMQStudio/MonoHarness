@@ -40,6 +40,13 @@
 - With `@all` the others answer at once and the main assistant answers last, having seen them. Members
   named in an order, with or without `@`, answer one after the other, each when the one before is done.
 - `last_message.from` of a pair is the assistant that asked, not `person`.
+- Every assistant counts tokens beside dollars (`usage.tokens_today`, `tokens_month`, `unpriced`), kept in
+  `soul_usage.json`. Where a model has no known price the page shows tokens and says that a limit in money
+  cannot stop it.
+- Accounts of every dialect list their models and thinking levels by themselves. A listing is read again
+  after ten minutes, and 30 seconds after a failure; what was known before stays until then.
+- A suggested change says with `undoable` whether it can be taken back as a whole. A deletion names only
+  what goes. The card appears as soon as the answer is done.
 - Added `action_registry` covering every `config_schema` key and domain action, non-`Light`
   proposal enforcement, secret-store routing for proposal secrets, and `title`/`place` fields on
   `GET /api/delegations` rows. The card names what it changes (`of`) and shows only what differs.

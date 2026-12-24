@@ -1,10 +1,10 @@
-import { Brain, CalendarClock, Clock, Cpu, Gauge, MessageCircleQuestion, MessagesSquare, Pencil, ShieldCheck, Signpost, Sparkles, Star, Trash2, UserPlus, X } from "lucide-react";
+import { Brain, CalendarClock, Clock, Cpu, Gauge, MessageCircleQuestion, MessagesSquare, Pencil, Plus, ShieldCheck, Signpost, Sparkles, Star, Trash2, UserPlus, X } from "lucide-react";
 import { useState } from "react";
 import type { Conversation, Soul } from "../../api/types";
 import { chatName } from "../../lib/chats";
 import { effortLabel, effortOf, modelInUse } from "../../lib/models";
 import { tint } from "../../lib/look";
-import { limitChoices, money, usedShare } from "../../lib/money";
+import { limitChoices, shareOfAll, spent, money, usedShare } from "../../lib/money";
 import { cn } from "../../lib/utils";
 import { useStore } from "../../store";
 import { APPROVAL_PRESETS, OFFERED_PRESETS, detectPreset, presetText } from "../approvalMode";
@@ -65,6 +65,9 @@ function Assistant({ soul }: { soul: Soul }) {
   );
 }
 
+/** The choice that leads to the models an account has, where more can be switched on. */
+const MORE_MODELS = "+";
+
 /** How it works: its model, how long it thinks, and when it asks. */
 function Work({ soul }: { soul: Soul }) {
   const t = useT();
@@ -73,6 +76,8 @@ function Work({ soul }: { soul: Soul }) {
   const updateSoul = useStore((s) => s.updateSoul);
   const toast = useStore((s) => s.toast);
   const alias = useStore((s) => modelInUse({ ...s, activeSoulId: soul.id }).alias);
+  const managed = useStore((s) => s.deploymentMode) === "managed";
+  const setSettings = useStore((s) => s.setSettings);
   const { config, save, setConfig } = useConfig(soul.id);
   const model = models.find((m) => m.alias === alias);
   const levels = model?.efforts ?? [];
@@ -88,8 +93,9 @@ function Work({ soul }: { soul: Soul }) {
     <List title={t.howItWorks}>
       <Choice
         testId="profile-model" icon={<Cpu />} title={t.model} value={alias}
-        options={models.filter((m) => !m.retired || m.alias === alias).map((m) => ({ id: m.alias, label: m.display_name || formatModelName(m.alias), hint: m.provider ? formatProviderName(m.provider, providers.find((p) => p.id === m.provider)?.name) : undefined, icon: <ProviderLogo id={m.alias} size={16} /> }))}
-        onPick={(model) => void updateSoul(soul.id, { model })}
+        options={models.filter((m) => !m.retired || m.alias === alias).map((m) => ({ id: m.alias, label: m.display_name || formatModelName(m.alias), hint: m.provider ? formatProviderName(m.provider, providers.find((p) => p.id === m.provider)?.name) : undefined, icon: <ProviderLogo id={m.alias} size={16} /> }))
+          .concat(managed ? [] : [{ id: MORE_MODELS, label: t.moreModels, hint: t.moreModelsHint, icon: <Plus /> }])}
+        onPick={(model) => (model === MORE_MODELS ? setSettings(true, "models", models.find((m) => m.alias === alias)?.provider ?? undefined) : void updateSoul(soul.id, { model }))}
       />
       {levels.length > 0 ? <Choice testId="profile-effort" icon={<Brain />} title={t.thinking} value={effort} options={levels.map((id) => ({ id, label: effortLabel(id, t) }))} onPick={(next) => void updateSoul(soul.id, { effort: next })} /> : null}
       <Choice testId="profile-approval" icon={<ShieldCheck />} title={t.approvals} value={OFFERED_PRESETS.find((id) => id === detectPreset(config)) ?? "request"} options={OFFERED_PRESETS.map((id) => ({ id, label: text[id].label, hint: text[id].hint }))} onPick={approve} />
@@ -102,20 +108,21 @@ function Work({ soul }: { soul: Soul }) {
 function Usage({ soul }: { soul: Soul }) {
   const t = useT();
   const locale = useStore((s) => s.resolvedLocale);
-  const all = useStore((s) => s.souls.reduce((sum, x) => sum + (x.usage?.today ?? 0), 0));
+  const souls = useStore((s) => s.souls);
   const updateSoul = useStore((s) => s.updateSoul);
   const { usage } = soul;
   if (!usage) return null;
-  const share = usedShare(usage) ?? (all > 0 ? Math.round((usage.today / all) * 100) : 0);
+  const share = usedShare(usage) ?? shareOfAll(usage, souls.map((x) => x.usage));
   const limits = [...new Set([...limitChoices(locale), ...(usage.limit ? [usage.limit] : [])])].sort((a, b) => a - b);
   return (
     <List title={t.usageTitle} testId="profile-usage">
       <div className="px-4 pt-3 pb-2 text-sm">
-        <p className="flex items-baseline justify-between gap-2"><span>{t.today}</span><span className="tabular-nums"><b className="font-semibold">{share}%</b> <span className="text-mutedfg">{money(usage.today, locale)}</span></span></p>
+        <p className="flex items-baseline justify-between gap-2"><span>{t.today}</span><span className="tabular-nums"><b className="font-semibold">{share}%</b> <span className="text-mutedfg">{spent(usage.today, usage.tokens_today, usage, locale)}</span></span></p>
         <div role="meter" aria-label={usage.limit ? t.ofLimit : t.ofAll} aria-valuemin={0} aria-valuemax={100} aria-valuenow={share} className="mt-2 h-1.5 overflow-clip rounded-full bg-fg/10">
           <div className={cn("h-full origin-left rounded-full transition-transform duration-500", usage.limit && share >= 80 ? "bg-warn" : "bg-who")} style={{ transform: `scaleX(${share / 100})` }} />
         </div>
-        <p className="pt-1.5 text-xs text-mutedfg">{usage.limit ? t.ofLimit : t.ofAll} · {t.thisMonth} {money(usage.month, locale)}</p>
+        <p className="pt-1.5 text-xs text-mutedfg">{usage.limit ? t.ofLimit : t.ofAll} · {t.thisMonth} {spent(usage.month, usage.tokens_month, usage, locale)}</p>
+        {usage.unpriced ? <p className="pt-1 text-xs text-mutedfg">{t.noPrice}</p> : null}
       </div>
       <Choice icon={<Gauge />} title={t.dailyLimit} value={usage.limit === null ? "none" : String(usage.limit)} onPick={(id) => void updateSoul(soul.id, { daily_limit: id === "none" ? null : Number(id) })} options={[{ id: "none", label: t.noLimit }, ...limits.map((x) => ({ id: String(x), label: money(x, locale) }))]} />
     </List>

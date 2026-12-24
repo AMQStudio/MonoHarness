@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::RwLock;
+use tokio::time::Instant;
 
-use super::registry::Dialect;
+use super::registry::{Dialect, ProviderDef};
 
 /// Default HTTP timeout for a single provider `/models` discovery request.
 pub const DEFAULT_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -46,14 +47,23 @@ impl DiscoveredModel {
     }
 }
 
-/// In-memory cache of provider `/models` discovery results, keyed by provider id.
+/// How long a listing counts as new. A provider that could not be read is asked again sooner.
+const FRESH: Duration = Duration::from_secs(600);
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+
+#[derive(Debug)]
+struct Listing {
+    ask_again: Instant,
+    models: BTreeMap<String, DiscoveredModel>,
+}
+
+/// What each provider lists under `/models`, by provider id.
 ///
-/// Cleared on registry reload so updated provider URLs, keys, or upstream catalogs
-/// are picked up on the next listing.
+/// Cleared on registry reload, so that a new address or key counts at once.
 #[derive(Debug)]
 pub struct DiscoveryCache {
     client: reqwest::Client,
-    entries: RwLock<BTreeMap<String, BTreeMap<String, DiscoveredModel>>>,
+    entries: RwLock<BTreeMap<String, Listing>>,
 }
 
 impl Default for DiscoveryCache {
@@ -82,54 +92,59 @@ impl DiscoveryCache {
         }
     }
 
-    /// Returns cached discovery results for `provider_id`, or fetches
-    /// `GET {base_url}/models` once and caches the parsed result.
-    ///
-    /// Network errors, non-2xx responses, and unknown response shapes are cached as
-    /// an empty map so repeated picker loads do not stall on unsupported endpoints.
+    /// The models of a provider: those known when they are fresh, else asked for now. When the
+    /// provider cannot be read, the ones known before stay, and it is left alone for a moment.
     pub async fn get_or_fetch(
         &self,
-        provider_id: &str,
-        base_url: &str,
+        provider: &ProviderDef,
         api_key: Option<&str>,
     ) -> BTreeMap<String, DiscoveredModel> {
-        if let Some(cached) = self.entries.read().await.get(provider_id) {
-            return cached.clone();
+        if let Some(known) = self.entries.read().await.get(&provider.id)
+            && Instant::now() < known.ask_again
+        {
+            return known.models.clone();
         }
-        let fetched = fetch_models(&self.client, base_url, api_key).await;
-        let mut guard = self.entries.write().await;
-        guard.insert(provider_id.to_owned(), fetched.clone());
-        fetched
+        let listed = list_models(
+            &self.client,
+            provider.dialect,
+            &provider.base_url,
+            api_key,
+            &BTreeMap::new(),
+        )
+        .await
+        .map(by_id)
+        .unwrap_or_default();
+        let mut entries = self.entries.write().await;
+        let listing = if listed.is_empty() {
+            Listing {
+                ask_again: Instant::now() + RETRY_AFTER,
+                models: entries
+                    .remove(&provider.id)
+                    .map(|known| known.models)
+                    .unwrap_or_default(),
+            }
+        } else {
+            Listing {
+                ask_again: Instant::now() + FRESH,
+                models: listed,
+            }
+        };
+        let models = listing.models.clone();
+        entries.insert(provider.id.clone(), listing);
+        models
     }
 
     /// Synchronously returns a previously cached model entry without blocking.
     #[must_use]
     pub fn get_cached(&self, provider_id: &str, model_id: &str) -> Option<DiscoveredModel> {
         let guard = self.entries.try_read().ok()?;
-        guard.get(provider_id)?.get(model_id).cloned()
+        guard.get(provider_id)?.models.get(model_id).cloned()
     }
 
     /// Clears all cached provider discovery entries (called on registry reload).
     pub async fn clear(&self) {
         self.entries.write().await.clear();
     }
-}
-
-async fn fetch_models(
-    client: &reqwest::Client,
-    base_url: &str,
-    api_key: Option<&str>,
-) -> BTreeMap<String, DiscoveredModel> {
-    list_models(
-        client,
-        Dialect::OpenAiChat,
-        base_url,
-        api_key,
-        &BTreeMap::new(),
-    )
-    .await
-    .map(by_id)
-    .unwrap_or_default()
 }
 
 /// Why a provider's model listing could not be read.
@@ -159,7 +174,13 @@ pub async fn list_models(
     if base.is_empty() {
         return Err(ModelListError::Unreachable);
     }
-    let mut req = client.get(format!("{base}/models"));
+    // Without a size these two list only the first page.
+    let page = match dialect {
+        Dialect::OpenAiChat => "",
+        Dialect::MessagesApi => "?limit=1000",
+        Dialect::GenerateContentApi => "?pageSize=1000",
+    };
+    let mut req = client.get(format!("{base}/models{page}"));
     for (name, value) in extra_headers {
         req = req.header(name, value);
     }
@@ -231,15 +252,27 @@ fn parse_model_list(body: &str) -> Vec<DiscoveredModel> {
         else {
             continue;
         };
-        let mut efforts = extract_string_list(item.get("reasoning_efforts")).or_else(|| {
-            extract_string_list(
-                item.get("capabilities")
-                    .and_then(|c| c.get("reasoning_efforts")),
-            )
-        });
+        // The generate-content dialect also lists models that cannot chat.
+        if item
+            .get("supportedGenerationMethods")
+            .and_then(Value::as_array)
+            .is_some_and(|can| !can.iter().any(|m| m == "generateContent"))
+        {
+            continue;
+        }
+        let mut efforts = extract_string_list(item.get("reasoning_efforts"))
+            .or_else(|| {
+                extract_string_list(
+                    item.get("capabilities")
+                        .and_then(|c| c.get("reasoning_efforts")),
+                )
+            })
+            .or_else(|| supported_efforts(item));
         let cap_reasoning = item
             .get("capabilities")
             .and_then(|c| c.get("reasoning"))
+            .or_else(|| item.pointer("/capabilities/thinking/supported"))
+            .or_else(|| item.get("thinking"))
             .and_then(Value::as_bool);
 
         let supports_reasoning = if let Some(params) =
@@ -269,6 +302,11 @@ fn parse_model_list(body: &str) -> Vec<DiscoveredModel> {
                 )
             });
         let max_output_tokens = extract_positive_u32(item.get("max_output_tokens"))
+            .or_else(|| extract_positive_u32(item.get("outputTokenLimit")))
+            .or_else(|| {
+                item.pointer("/capabilities/effort")
+                    .and_then(|_| extract_positive_u32(item.get("max_tokens")))
+            })
             .or_else(|| {
                 extract_positive_u32(
                     item.get("top_provider")
@@ -291,6 +329,20 @@ fn parse_model_list(body: &str) -> Vec<DiscoveredModel> {
         });
     }
     out
+}
+
+/// Levels from the `capabilities.effort.<level>.supported` shape of the messages dialect.
+fn supported_efforts(item: &Value) -> Option<Vec<String>> {
+    let supported = |path: &str| item.pointer(path).and_then(Value::as_bool) == Some(true);
+    let mut levels: Vec<String> = ["low", "medium", "high", "xhigh", "max"]
+        .into_iter()
+        .filter(|level| supported(&format!("/capabilities/effort/{level}/supported")))
+        .map(ToOwned::to_owned)
+        .collect();
+    if !levels.is_empty() && supported("/capabilities/thinking/types/disabled/supported") {
+        levels.insert(0, "off".to_owned());
+    }
+    (!levels.is_empty()).then_some(levels)
 }
 
 fn extract_positive_u32(value: Option<&Value>) -> Option<u32> {

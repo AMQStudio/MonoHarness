@@ -25,7 +25,7 @@ describe("the profile of an assistant", () => {
     const api = mockApi({ getConfig: {}, listPlugins: [], updateSoul: { ...SOULS[0], model: "deep", effort: "high" } });
     renderWithStore(<Profile chat={chat()} />, base);
     const model = open("profile-model");
-    expect(model.getAllByRole("radio").map((r) => r.textContent)).toEqual([expect.stringMatching(/Plain.*Ollama$/), expect.stringMatching(/Deep.*DeepSeek$/)]);
+    expect(model.getAllByRole("radio").map((r) => r.textContent)).toEqual([expect.stringMatching(/Plain.*Ollama$/), expect.stringMatching(/Deep.*DeepSeek$/), expect.stringMatching(/^More models/)]);
     expect(screen.queryByTestId("profile-effort")).toBeNull();
     fireEvent.click(model.getByRole("radio", { name: /Deep/ }));
     expect(api.updateSoul).toHaveBeenCalledWith("soul", { model: "deep" });

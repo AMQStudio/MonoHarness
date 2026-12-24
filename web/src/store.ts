@@ -120,6 +120,19 @@ function streamingPatchFor(s: State, place: string, streaming: boolean): Partial
 }
 
 const recentlyFinishedStreamAt = new Map<string, number>();
+/** Conversations whose messages changed on the server while an answer was being written. */
+const changedMeanwhile = new Set<string>();
+
+/** Reads the messages of `place` again, unless an answer is being written: then once it is done. */
+function rereadMessages(place: string, set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void, get: () => State): void {
+  if (get().activePlace !== place) return;
+  if (selectIsPlaceStreaming(get(), place)) { changedMeanwhile.add(place); return; }
+  changedMeanwhile.delete(place);
+  void api.listMessages(place).then((msgs) => {
+    if (selectIsPlaceStreaming(get(), place)) changedMeanwhile.add(place);
+    else set((s) => patchPlaceMessagesState(s, place, () => msgs));
+  }).then(() => api.getActiveTurns()).then((turns) => reattachActiveTurns(turns, place, set, get)).catch(() => undefined);
+}
 const notifiedEventKeys = new Set<string>();
 
 const NOTIFICATIONS_KEY = "mono_notifications";
@@ -486,6 +499,7 @@ async function consumeChatStream(
       }
     }
     if (!cancelledByUser && sawSoulMutation) void get().loadAssistants();
+    if (!reconnecting && changedMeanwhile.has(place)) rereadMessages(place, set, get);
     if (terminal && get().activePlace === place && !document.hidden) seenLive.add(place);
     if (!cancelledByUser && !receivedError && !reconnecting && !parked && msg?.text.trim() && typeof document !== "undefined" && document.hidden) {
       const chat = chatAt(get(), place);
@@ -954,11 +968,7 @@ export const useStore = create<State>((set, get) => ({
       // An assistant changed for the person what this page keeps itself.
       if (evType === "preference" && ev.name === "theme" && (ev.value === "light" || ev.value === "dark" || ev.value === "system")) get().setTheme(ev.value);
       if (evType === "preference" && ev.name === "language" && (ev.value === "id" || ev.value === "en")) get().setLocale(ev.value);
-      if (evType === "message_changed" && ev.place === get().activePlace && !selectIsPlaceStreaming(get(), String(ev.place))) {
-        const place = String(ev.place);
-        void api.listMessages(place).then((msgs) => set((s) => (selectIsPlaceStreaming(s, place) ? {} : patchPlaceMessagesState(s, place, () => msgs))))
-          .then(() => api.getActiveTurns()).then((turns) => reattachActiveTurns(turns, place, set, get)).catch(() => undefined);
-      }
+      if (evType === "message_changed") rereadMessages(String(ev.place), set, get);
       if (evType.includes("approval") || evType.includes("status") || evType.includes("schedule") || evType.includes("promise") || evType.includes("reminder")) {
         void get().loadApprovals();
         void get().loadSchedules();

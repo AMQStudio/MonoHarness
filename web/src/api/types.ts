@@ -24,9 +24,11 @@ export interface Proposal {
   risk: "light" | "normal" | "risky";
   consequence?: string;
   /** `name_id` and `consequence_id` are the words in Indonesian. */
-  rows: { id?: string; name: string; name_id?: string; /** What it changes: an assistant, a channel. */ of?: string; consequence_id?: string; /** Values as the server knows them. */ from?: unknown; to: unknown }[];
+  rows: { id?: string; name: string; name_id?: string; /** What it changes: an assistant, a channel. */ of?: string; consequence_id?: string; /** Values as the server knows them. */ from?: unknown; /** Missing when the change is about the whole thing, as in a deletion. */ to?: unknown }[];
   secret?: { name: string; hint: string };
   state: "open" | "applied" | "cancelled" | "undone" | "failed";
+  /** Whether an applied change can be taken back as a whole. */
+  undoable?: boolean;
   /** Why nothing was changed, when it failed. */
   reason?: string;
 }
@@ -39,6 +41,8 @@ export interface FoundMessage { place: string; message_id: string; soul_id: stri
 /** What a person writes about an assistant; `null` takes a value away. */
 export type SoulBody = Partial<Omit<Soul, "bio" | "avatar_url">> & { bio?: string | null; avatar_url?: string | null };
 
+export interface Usage { today: number; month: number; limit: number | null; tokens_today?: number; tokens_month?: number; unpriced?: boolean }
+
 export interface Soul {
   id: string;
   name: string;
@@ -50,7 +54,8 @@ export interface Soul {
   /** Why it cannot answer at the moment. */
   trouble?: { code: string; provider: string } | null;
   /** What it cost, in dollars. */
-  usage?: { today: number; month: number; limit: number | null };
+  /** What it used, in dollars and tokens. `unpriced`: part of it went to a model whose price is not known. */
+  usage?: Usage;
   /** Whether it may ask other assistants, and be asked. */
   peers?: boolean;
   daily_limit?: number | null;

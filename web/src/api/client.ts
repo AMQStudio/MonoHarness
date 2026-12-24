@@ -6,7 +6,8 @@ import {
   mockConversations, mockJobs, removeMockChat, mockSouls, mockStatus, mockStreamChat, mockUpload,
   mockRegister as mockRegisterAuth,
 } from "./mock";
-import type { TaskChanges,
+import type {
+  Proposal, TaskChanges,
   ActiveTurn, Approval, ApprovalResolution, AttachmentInfo, AuthResult, AuthState, ChatEvent, ConfigSchema, CustomSkill,
   GlobalEvent, LearnedSkill, MarketplaceEntry, McpServerInfo, PluginConfigField, PluginContext, PluginContextLabel, PluginContributions, PluginInfo,
   AliasModel, ConnectModelRequest, DetectedAccess, ProviderInfo, ProviderModelInfo, ProviderPreset, PersonAbilities, ResetMode, Schedule, ScheduleChange, ChannelBody, Conversation, Job, SetupStatus, SkillsState,
@@ -21,6 +22,7 @@ import {
   normAliasModel, normApproval, normAttachment, normMessage,
   normJob, normPlugin, normPluginConfigSchema, normProvider, normQuestionItem, normConversation, normSoul,
   parseEnvelope, TURN_STATUSES,
+  normProposal,
 } from "./normalize";
 export { parseEnvelope };
 
@@ -264,9 +266,9 @@ export const api = {
     if (isMockApi()) return;
     await request(`/api/messages/${encodeURIComponent(id)}/route`, post(body));
   },
-  async decideProposal(id: string, action: "apply" | "cancel" | "undo", secret?: string): Promise<void> {
-    if (isMockApi()) return;
-    await request(`/api/proposals/${encodeURIComponent(id)}`, post({ action, ...(secret ? { secret } : {}) }));
+  async decideProposal(id: string, action: "apply" | "cancel" | "undo", secret?: string): Promise<Partial<Proposal>> {
+    if (isMockApi()) return { state: action === "apply" ? "applied" : action === "undo" ? "undone" : "cancelled", undoable: action === "apply" };
+    return normProposal(rec(rec(await request<Raw>(`/api/proposals/${encodeURIComponent(id)}`, post({ action, ...(secret ? { secret } : {}) }))).proposal));
   },
   async forgetKept(messageId: string): Promise<void> {
     if (isMockApi()) return;

@@ -4,7 +4,7 @@ import type { Proposal, UiMessage } from "../api/types";
 import { useStore } from "../store";
 import { mockApi } from "../test-utils/mockApi";
 import { chat, chatStoreState, renderWithStore } from "../test-utils/render";
-import { limitChoices, money, usedShare } from "../lib/money";
+import { limitChoices, money, shareOfAll, spent, usedShare } from "../lib/money";
 import { Chat } from "./ChatCanvas";
 
 const SOULS = [{ id: "soul", name: "Mono", instructions: "", is_default: true }, { id: "sushi", name: "Sushi", instructions: "", is_default: false }];
@@ -83,7 +83,8 @@ describe("a suggested change", () => {
   const item = (over: Partial<Proposal> = {}): UiMessage => ({ id: "s1", role: "system", soul_id: "soul", text: "", proposal: { ...proposal, ...over } });
 
   it("shows what changes and what follows; the person applies it and can undo it", async () => {
-    const api = mockApi({ decideProposal: undefined });
+    const api = mockApi({ decideProposal: { state: "undone" } });
+    api.decideProposal.mockResolvedValueOnce({ state: "applied", undoable: true });
     show([item()], { loadAssistants: vi.fn(async () => undefined) });
     const card = within(screen.getByTestId("proposal-card"));
     expect(card.getByText("Its memory goes too.")).toBeInTheDocument();
@@ -117,8 +118,19 @@ describe("a suggested change", () => {
     expect(card).not.toHaveTextContent("folder");
   });
 
+  it("a deletion names what goes, and offers no way back when there is none", async () => {
+    mockApi({ decideProposal: { state: "applied", undoable: false } });
+    show([item({ rows: [{ id: "soul.delete", name: "Delete assistant", of: "Koki" }] })], { loadAssistants: vi.fn(async () => undefined) });
+    const card = within(screen.getByTestId("proposal-card"));
+    expect(card.getByText("Delete assistant · Koki")).toBeInTheDocument();
+    expect(card.queryByRole("definition")).toBeNull();
+    fireEvent.click(card.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(card.queryByRole("button", { name: "Apply" })).toBeNull());
+    expect(card.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
   it("a secret has its own field and goes only with the decision", async () => {
-    const api = mockApi({ decideProposal: undefined });
+    const api = mockApi({ decideProposal: { state: "applied" } });
     show([item({ secret: { name: "OpenRouter key", hint: "sk-…" } })], { loadAssistants: vi.fn(async () => undefined) });
     const field = screen.getByLabelText(/OpenRouter key/);
     expect(field).toHaveAttribute("type", "password");
@@ -129,7 +141,7 @@ describe("a suggested change", () => {
   });
 
   it("can be turned down", async () => {
-    const api = mockApi({ decideProposal: undefined });
+    const api = mockApi({ decideProposal: { state: "cancelled" } });
     show([item()]);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(api.decideProposal).toHaveBeenCalledWith("p", "cancel", undefined);
@@ -147,6 +159,16 @@ describe("the state of an assistant", () => {
     fireEvent.click(banner.getByRole("button", { name: "Fix the account" }));
     expect(useStore.getState().connectModelOpen).toBe("openrouter");
     act(() => useStore.setState({ connectModelOpen: false }));
+  });
+
+  it("counts tokens where a model has no known price", () => {
+    const free = { today: 0, month: 0, limit: null, tokens_today: 1_300_000, tokens_month: 2_000_000, unpriced: true };
+    const paid = { today: 0.5, month: 1, limit: null, tokens_today: 700_000, tokens_month: 700_000 };
+    expect(shareOfAll(free, [free, paid, undefined])).toBe(65);
+    expect(shareOfAll(paid, [paid, undefined])).toBe(100);
+    expect(spent(0, 1_300_000, free, "en")).toBe("1.3M tokens");
+    expect(spent(0, 1_300_000, free, "id")).toMatch(/^1,3\sjt token$/);
+    expect(spent(0.5, 700_000, paid, "en")).toBe("$0.50");
   });
 
   it("warns from 80% of the daily limit on, never without a limit", () => {

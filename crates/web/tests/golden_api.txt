@@ -62,7 +62,10 @@
       "usage": {
         "today": 0.0,
         "month": 0.0,
-        "limit": null
+        "limit": null,
+        "tokens_today": 0,
+        "tokens_month": 0,
+        "unpriced": false
       }
     }
   ]

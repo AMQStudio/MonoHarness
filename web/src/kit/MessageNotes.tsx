@@ -226,26 +226,29 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
   const nameOf = (r: Proposal["rows"][number]) => [(inIndonesian && r.name_id) || r.name, r.of].filter(Boolean).join(" · ");
   const keyOf = (r: Proposal["rows"][number]) => r.id?.split(".").at(-1) ?? "";
   const title = proposal.rows.length === 1 ? nameOf(proposal.rows[0]) : t.severalChanges.replace("{n}", String(proposal.rows.length));
+  // One change of a whole thing, such as a deletion, is said by the title.
+  const shown = proposal.rows.filter((r) => proposal.rows.length > 1 || r.to !== undefined);
   const consequence = (inIndonesian && proposal.rows.flatMap((r) => r.consequence_id ?? []).join(" ")) || proposal.consequence;
   const decide = async (action: "apply" | "cancel" | "undo") => {
     setBusy(true);
-    const ok = await attempt(() => api.decideProposal(proposal.proposal_id, action, action === "apply" ? secret : undefined));
+    let now: Partial<Proposal> = {};
+    const ok = await attempt(async () => { now = await api.decideProposal(proposal.proposal_id, action, action === "apply" ? secret : undefined); });
     setBusy(false);
     setSecret("");
     if (!ok) return;
-    patch(messageId, { proposal: { ...proposal, state: action === "apply" ? "applied" : action === "undo" ? "undone" : "cancelled" } });
+    patch(messageId, { proposal: { ...proposal, ...now } });
     if (action !== "cancel") void reload();
   };
   const heading: Record<Proposal["state"], ReactNode> = { open: title, applied: <><Check aria-hidden="true" className="size-4 shrink-0 text-ok" />{title}</>, undone: t.proposalUndone, cancelled: t.proposalCancelled, failed: t.proposalFailed };
   return (
     <form data-testid="proposal-card" className="mt-1.5 w-full max-w-[440px] rounded-2xl bg-surface2 px-4 py-3.5 text-sm" onSubmit={(e: FormEvent) => { e.preventDefault(); void decide("apply"); }}>
       <p key={state} className={cn("mono-swap flex origin-left items-center gap-2 font-semibold", !open && state !== "applied" && "font-normal text-mutedfg")}>{heading[state]}</p>
-      <Reveal>{open || state === "applied" ? (
+      <Reveal>{shown.length > 0 && (open || state === "applied") ? (
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 pt-2.5">
-          {proposal.rows.map((r, i) => (
+          {shown.map((r, i) => (
             <div key={i} className="contents">
               {proposal.rows.length > 1 ? <dt className="text-mutedfg">{nameOf(r)}</dt> : <dt className="sr-only">{nameOf(r)}</dt>}
-              <dd className="min-w-0 break-words">{r.from !== undefined ? <><s className="text-mutedfg"><SettingValue name={keyOf(r)} value={r.from} /></s> → </> : null}<span className="font-medium"><SettingValue name={keyOf(r)} value={r.to} /></span></dd>
+              <dd className="min-w-0 break-words">{r.from !== undefined ? <><s className="text-mutedfg"><SettingValue name={keyOf(r)} value={r.from} /></s> → </> : null}{r.to === undefined ? null : <span className="font-medium"><SettingValue name={keyOf(r)} value={r.to} /></span>}</dd>
             </div>
           ))}
         </dl>
@@ -267,7 +270,7 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
           </div>
         </div>
       ) : null}</Reveal>
-      <Reveal>{state === "applied" ? <div className="pt-3"><Button size="sm" variant="outline" disabled={busy} onClick={() => void decide("undo")}><Undo2 aria-hidden="true" />{t.undoChange}</Button></div> : null}</Reveal>
+      <Reveal>{state === "applied" && proposal.undoable ? <div className="pt-3"><Button size="sm" variant="outline" disabled={busy} onClick={() => void decide("undo")}><Undo2 aria-hidden="true" />{t.undoChange}</Button></div> : null}</Reveal>
     </form>
   );
 }

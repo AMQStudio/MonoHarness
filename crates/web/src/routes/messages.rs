@@ -194,6 +194,21 @@ pub(super) async fn channel_messages(
     )
 }
 
+/// A suggested change as the page shows it.
+fn proposal_card(p: &monoharness_gateway::channels::ProposalItem) -> Value {
+    json!({
+        "proposal_id": p.proposal_id,
+        "title": p.title,
+        "risk": p.risk,
+        "consequence": p.consequence,
+        "rows": p.rows,
+        "secret": p.secret,
+        "state": p.state,
+        "undoable": p.undoable(),
+        "error": p.error,
+    })
+}
+
 /// Adds what the harness knows about the answers: what was kept, whom they asked and which
 /// change they suggest. A note without an answer stands on its own, at its time.
 fn attach_notes(s: &AppState, place: &str, messages: &mut Vec<Value>) {
@@ -234,16 +249,7 @@ fn attach_notes(s: &AppState, place: &str, messages: &mut Vec<Value>) {
         }
     }
     for p in store.proposals_for_place(place) {
-        let card = json!({
-            "proposal_id": p.proposal_id,
-            "title": p.title,
-            "risk": p.risk,
-            "consequence": p.consequence,
-            "rows": p.rows,
-            "secret": p.secret,
-            "state": p.state,
-            "error": p.error,
-        });
+        let card = proposal_card(&p);
         match answer_of(messages, p.turn_id.as_deref()) {
             Some(at) if messages[at]["proposal"].is_null() => messages[at]["proposal"] = card,
             _ => alone.push(json!({
@@ -473,6 +479,9 @@ pub async fn proposal_action_handler(
             if proposal.state != "applied" {
                 return err_json(StatusCode::CONFLICT, "proposal_not_applied");
             }
+            if !proposal.undoable() {
+                return err_json(StatusCode::CONFLICT, "proposal_not_undoable");
+            }
             if let Err(reason) =
                 monoharness_gateway::undo_changes_checked(&s.owner, &proposal.undo_records).await
             {
@@ -509,7 +518,7 @@ pub async fn proposal_action_handler(
         Ok(p) => {
             s.owner
                 .notify_message_changed(&p.place, &format!("prop-{}", p.proposal_id));
-            ok_json(json!({ "ok": true, "proposal": p }))
+            ok_json(json!({ "ok": true, "proposal": proposal_card(&p) }))
         }
         Err(_) => err_json(StatusCode::NOT_FOUND, "proposal_not_found"),
     }

@@ -1185,7 +1185,7 @@ impl GatewayOwner {
         // most one discovery timeout, not one per provider.
         let mut lookups = tokio::task::JoinSet::new();
         for p in registry.providers() {
-            if !p.enabled || p.dialect != monoharness_reason::model::Dialect::OpenAiChat {
+            if !p.enabled {
                 continue;
             }
             let api_key = secrets
@@ -1200,10 +1200,10 @@ impl GatewayOwner {
                         .filter(|k| !k.trim().is_empty())
                 });
             let cache = Arc::clone(&self.discovery_cache);
-            let (id, base_url) = (p.id.clone(), p.base_url.clone());
+            let provider = p.clone();
             lookups.spawn(async move {
-                let discovered = cache.get_or_fetch(&id, &base_url, api_key.as_deref()).await;
-                (id, discovered)
+                let discovered = cache.get_or_fetch(&provider, api_key.as_deref()).await;
+                (provider.id, discovered)
             });
         }
         let mut discovered_by_provider = std::collections::BTreeMap::new();
@@ -1508,9 +1508,6 @@ impl GatewayOwner {
         &self,
         provider: &monoharness_reason::model::registry::ProviderDef,
     ) -> std::collections::BTreeMap<String, monoharness_reason::DiscoveredModel> {
-        if provider.dialect != monoharness_reason::model::Dialect::OpenAiChat {
-            return std::collections::BTreeMap::new();
-        }
         let secrets = self.load_secrets().ok();
         let api_key = secrets
             .as_ref()
@@ -1525,7 +1522,7 @@ impl GatewayOwner {
                     .filter(|k| !k.trim().is_empty())
             });
         self.discovery_cache
-            .get_or_fetch(&provider.id, &provider.base_url, api_key.as_deref())
+            .get_or_fetch(provider, api_key.as_deref())
             .await
     }
 

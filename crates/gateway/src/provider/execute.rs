@@ -293,7 +293,8 @@ impl GatewayModelExecutor {
                 return Some(Input::ModelFailure {
                     request_id,
                     reason: format!(
-                        "daily_limit_reached: today ${today:.4} reached daily limit ${lim:.4}; raise this assistant's daily_limit to continue"
+                        "daily_limit_reached: today ${:.4} reached daily limit ${lim:.4}; raise this assistant's daily_limit to continue",
+                        today.usd
                     ),
                 });
             }
@@ -714,7 +715,7 @@ impl GatewayModelExecutor {
                         .call_cost_usd(&used.alias, u.input_tokens, u.output_tokens)
                 });
                 self.soul_health
-                    .record_success(sid, now.as_millis(), cost_usd);
+                    .record_success(sid, now.as_millis(), tokens, cost_usd);
                 let (_used, _limit) =
                     self.budget
                         .record_call(now, purpose, &used, success.record.usage);

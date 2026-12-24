@@ -198,6 +198,14 @@ pub struct ProposalItem {
     pub at_ms: u64,
 }
 
+impl ProposalItem {
+    /// Whether everything that this change did can be taken back.
+    #[must_use]
+    pub fn undoable(&self) -> bool {
+        self.state == "applied" && self.undo_records.len() == self.rows.len()
+    }
+}
+
 /// Memory entry kept because of a message (`DELETE /api/messages/{id}/kept` takes it back).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeptItem {

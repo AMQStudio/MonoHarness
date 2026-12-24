@@ -95,11 +95,11 @@ export function parseEnvelope(r: Raw): TurnEnvelope | null {
 
 /** A value of a suggested change as words. */
 
-function normProposal(r: Raw): Proposal {
+export function normProposal(r: Raw): Proposal {
   return {
     ...(r as unknown as Proposal),
     ...(r.error ? { reason: str(r.error) } : {}),
-    rows: arr<Raw>(r.rows).map((row) => ({ id: str(row.id), name: str(row.name), ...(row.name_id ? { name_id: str(row.name_id) } : {}), ...(row.of ? { of: str(row.of) } : {}), ...(row.consequence_id ? { consequence_id: str(row.consequence_id) } : {}), ...(row.from === null || row.from === undefined ? {} : { from: row.from }), to: row.to })),
+    rows: arr<Raw>(r.rows).map((row) => ({ id: str(row.id), name: str(row.name), ...(row.name_id ? { name_id: str(row.name_id) } : {}), ...(row.of ? { of: str(row.of) } : {}), ...(row.consequence_id ? { consequence_id: str(row.consequence_id) } : {}), ...(row.from === null || row.from === undefined ? {} : { from: row.from }), ...("to" in row ? { to: row.to } : {}) })),
   };
 }
 
