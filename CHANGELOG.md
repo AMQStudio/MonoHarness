@@ -942,6 +942,7 @@ Web sign-in:
 
 ### Fixed
 
+- A message sent while the call to the model fails gets its own attempt. It was dropped without an answer.
 - A message to a channel no longer shows twice when another member wrote it down before the main assistant.
 - An answer no longer shows a second, unfinished copy of itself when its last streamed words arrive together with the finished answer.
 - "Today" and "this month" in the usage of an assistant, and its daily limit, begin at midnight in the time zone of the owner.

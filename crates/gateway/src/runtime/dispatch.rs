@@ -54,6 +54,8 @@ pub(super) fn maybe_send_user_visible_fallbacks(
             Effect::Dispatch(a) if a.capability_id.as_str() == "chat.speak"
         )
     });
+    // The turn goes on with a message that came during the failed call.
+    let asks_again = effects.iter().any(|e| matches!(e, Effect::Model { .. }));
     let mut notified_places: std::collections::BTreeSet<monoharness_protocol::PlaceId> =
         std::collections::BTreeSet::new();
 
@@ -86,6 +88,7 @@ pub(super) fn maybe_send_user_visible_fallbacks(
             }
             (EventKind::Failure, Some(EventDetail::Failure { detail, .. }))
                 if !dispatched_speak
+                    && !asks_again
                     && !is_digest_turn
                     && notified_places.insert(ev.place.clone()) =>
             {

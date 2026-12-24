@@ -96,7 +96,7 @@ fn handle_input<S: Store>(
             verdict,
         } => handle_classify_result(core, request_id, &verdict.label, now, doors),
         Input::ModelFailure { request_id, reason } => {
-            super::wake::handle_model_failure_input(core, request_id, reason, now)
+            super::wake::handle_model_failure_input(core, request_id, reason, now, doors)
         }
         Input::Identity(signed) => super::inbound::handle_identity_input(core, signed, now),
         Input::BodyState(body_state) => {

@@ -332,6 +332,29 @@ fn steering_does_not_wait_for_an_approval() -> Result<(), CoreError> {
     Ok(())
 }
 
+/// A message that came while the model call failed was never shown to the model, so the turn goes on
+/// with it. The next failure, with nothing new to show, ends the turn.
+#[test]
+fn a_failed_call_does_not_lose_the_message_that_waits() -> Result<(), CoreError> {
+    let mut chat = Chat::new()?;
+    let first = wake_request(&chat.owner_says("first")?).expect("wake");
+    assert_eq!(wakes(&chat.owner_says("second")?), 0);
+
+    let fail = |request_id| Input::ModelFailure {
+        request_id,
+        reason: "server_error".to_owned(),
+    };
+    let again = chat.step(fail(first))?;
+    let shown = chat.shown(&again);
+    assert!(position(&shown, "first") < position(&shown, "second"));
+    assert_eq!(count_label(&chat.core, "turn.failed"), 0);
+
+    let second = wake_request(&again).expect("wake");
+    assert_eq!(wakes(&chat.step(fail(second))?), 0);
+    assert_eq!(count_label(&chat.core, "turn.failed"), 1);
+    Ok(())
+}
+
 #[test]
 fn stop_drops_the_messages_that_wait() -> Result<(), CoreError> {
     let mut chat = Chat::new()?;

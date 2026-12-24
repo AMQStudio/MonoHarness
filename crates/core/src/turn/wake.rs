@@ -26,6 +26,7 @@ pub(super) fn handle_model_failure_input<S: Store>(
     request_id: EventId,
     reason: String,
     now: Time,
+    doors: &mut dyn Doors,
 ) -> Result<Vec<Effect>, CoreError> {
     let causing = if request_id.as_u64() != 0 {
         core.store().get(request_id)?
@@ -101,6 +102,10 @@ pub(super) fn handle_model_failure_input<S: Store>(
     {
         let cancelled = matches!(&rec.detail, Some(EventDetail::Failure {detail, ..})
             if matches!(detail.as_str(), "cancelled" | "canceled" | "cancelled_by_owner"));
+        // The failed call did not show these messages to the model: they get their own attempt.
+        if !cancelled && !turn.read(core)?.pending_input.is_empty() {
+            return turn.wake(core, &rec, now, doors);
+        }
         let phase = if cancelled {
             super::logical::CANCELLED
         } else {
