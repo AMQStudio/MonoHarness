@@ -22,12 +22,9 @@ export async function collapseAndExpandSidebar(page: Page): Promise<void> {
   const beforeWidth = await sidebar.evaluate((el) => Math.round(el.getBoundingClientRect().width));
   await sidebar.getByRole("button", { name: /hide chat list|collapse sidebar/i }).first().click();
   // Redesign unmounts the sidebar; pre-redesign shrinks it to a narrow rail.
-  await expect
-    .poll(async () => {
-      if (!(await sidebar.isVisible().catch(() => false))) return 0;
-      return Math.round(await sidebar.evaluate((el) => el.getBoundingClientRect().width));
-    })
-    .toBeLessThan(beforeWidth);
+  // Measured in one step: it may be gone between looking for it and measuring it.
+  const width = () => page.evaluate(() => document.querySelector("[data-testid=sidebar]")?.getBoundingClientRect().width ?? 0);
+  await expect.poll(width).toBeLessThan(beforeWidth);
   await page.getByRole("button", { name: /show chat list|expand sidebar/i }).first().click();
   await expect(sidebar).toBeVisible();
 }
