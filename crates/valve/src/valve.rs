@@ -115,6 +115,22 @@ fn is_meant(entry: &str, percept: &Percept) -> bool {
         })
 }
 
+/// A schedule made after reading words of others runs as untrusted later (the gateway keeps that with
+/// it), so it asks when it wants to do something risky, not when it is made. Only for a schedule that
+/// reports in the app itself, which the owner alone reads.
+fn carries_its_own_taint(action: &Action) -> bool {
+    action.capability_id.as_str() == "system.schedule_manage"
+        && serde_json::from_slice::<serde_json::Value>(action.payload.as_bytes()).is_ok_and(
+            |args| {
+                let text = |key: &str| args.get(key).and_then(serde_json::Value::as_str);
+                matches!(
+                    text("action"),
+                    Some("create" | "update" | "pause" | "resume")
+                ) && text("place").is_none_or(|place| place.starts_with("web:"))
+            },
+        )
+}
+
 /// Inbound refusal reason recorded when a sender lacks `agent.converse`.
 pub const AGENT_NOT_PERMITTED: &str = "agent_not_permitted";
 
@@ -1271,7 +1287,12 @@ impl Valve {
 
         // RBAC-first allow MUST NOT bypass 3-door taint quarantine for `identity_changing`
         // capabilities (prompt injection from untrusted content cannot silently reconfigure the soul).
-        let bypass_taint_via_rbac = rbac_explicitly_allowed && !flags.identity_changing;
+        let carries_taint = roles.is_owner && carries_its_own_taint(action);
+        if carries_taint {
+            action.taint = effective_taint;
+        }
+        let bypass_taint_via_rbac =
+            (rbac_explicitly_allowed && !flags.identity_changing) || carries_taint;
         if !bypass_taint_via_rbac && matches!(taint_check, Some(TaintActionCheck::RequireApproval))
         {
             if can_ask {
@@ -1291,7 +1312,7 @@ impl Valve {
                         t_now: self.snapshot.t_now,
                         is_embodied,
                         reason_tag: ValveReasonTag::TaintBlocked,
-                        is_trusted_owner_chain,
+                        asked_by_owner: roles.is_owner,
                         summary,
                     },
                     already_held,
@@ -1320,7 +1341,7 @@ impl Valve {
         let requires_mandatory_hold = mandatory_summary.is_some();
         let is_safe_concierge_owner_mutation =
             is_concierge_mutating_capability(action.capability_id.as_str())
-                && is_trusted_owner_chain
+                && (is_trusted_owner_chain || carries_taint)
                 && !requires_mandatory_hold;
         let requires_tier_hold =
             !rbac_explicitly_allowed && !is_safe_concierge_owner_mutation && tier >= RiskTier::R2;
@@ -1349,7 +1370,7 @@ impl Valve {
                         t_now: self.snapshot.t_now,
                         is_embodied,
                         reason_tag: ValveReasonTag::PendingApproval,
-                        is_trusted_owner_chain,
+                        asked_by_owner: roles.is_owner,
                         summary,
                     },
                     already_held,

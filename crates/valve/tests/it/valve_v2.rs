@@ -11,13 +11,13 @@ use monoharness_protocol::{
 };
 use monoharness_valve::{
     APPROVAL_TTL_CHAT_S, APPROVAL_TTL_EMBODIED_S, ApprovalLogRecord, ApprovalManager,
-    ApprovalResolveError, AttestedPlacePresence, MAX_RETRY_ON_HELD, MAX_UNTRUSTED_PROMPTS_PER_HOUR,
-    MIN_TRUSTED_SLOTS_PER_HOUR, MemoryWriteRequest, ProvenanceFrame, RUBBER_STAMP_LATENCY_MS,
-    RiskTier, VERIFY_BEFORE_ABSTAIN_TAG, Valve, ValveConfig, ValveMode, ValveReasonTag,
-    ValveSnapshot, approval_signing_preimage, classify_action_risk, classify_segment_provenance,
-    compute_h_act, derive_approval_mac_key, evaluate_recipient_local_time,
-    has_authoritative_valve_block, join_compaction_taint, render_valve_self_guide_framing,
-    sign_approval_resolution, verify_approval_signature,
+    ApprovalResolveError, AttestedPlacePresence, MAX_PROMPTS_PER_HOUR, MAX_RETRY_ON_HELD,
+    MAX_UNTRUSTED_PROMPTS_PER_HOUR, MIN_TRUSTED_SLOTS_PER_HOUR, MemoryWriteRequest,
+    ProvenanceFrame, RUBBER_STAMP_LATENCY_MS, RiskTier, VERIFY_BEFORE_ABSTAIN_TAG, Valve,
+    ValveConfig, ValveMode, ValveReasonTag, ValveSnapshot, approval_signing_preimage,
+    classify_action_risk, classify_segment_provenance, compute_h_act, derive_approval_mac_key,
+    evaluate_recipient_local_time, has_authoritative_valve_block, join_compaction_taint,
+    render_valve_self_guide_framing, sign_approval_resolution, verify_approval_signature,
 };
 
 fn t_ms(ms: u64) -> Time {
@@ -807,10 +807,10 @@ fn the_owner_who_writes_again_can_be_asked_again() {
         valve.snapshot_mut().pending_approvals.clear();
         held
     };
-    let asked = (0..MAX_UNTRUSTED_PROMPTS_PER_HOUR + 1)
+    let asked = (0..MAX_PROMPTS_PER_HOUR + 1)
         .filter(|&i| ask(&mut valve, i))
         .count();
-    assert_eq!(asked, MAX_UNTRUSTED_PROMPTS_PER_HOUR);
+    assert_eq!(asked, MAX_PROMPTS_PER_HOUR);
 
     let says = |actor: &str, taint| {
         let mut percept = Percept::minimal(
@@ -1572,4 +1572,47 @@ fn the_owner_is_asked_after_outside_words_and_others_are_blocked() {
         verdicts(ValveMode::Off, false),
         ["runs", "runs", "runs", "runs"]
     );
+}
+
+#[test]
+fn the_owner_is_asked_as_often_as_needed_and_a_schedule_waits_with_its_question() {
+    let now = t_ms(5_000_000);
+    let mut valve =
+        Valve::with_default_policies(ValveConfig::default(), v2_snapshot(now)).expect("v");
+    let mut ask = |id: &str, capability: &str, payload: &str| {
+        let owner = ("owner:muqsith", &["owner:muqsith"][..]);
+        let mut a = make_action(
+            id,
+            capability,
+            "web:soul",
+            owner,
+            Taint::Untrusted,
+            payload.as_bytes(),
+            now,
+        );
+        a.capability_id = CapabilityId::new(capability);
+        valve.action(&mut a)
+    };
+    // Three questions in one turn of the owner that read words of others.
+    for i in 0..3 {
+        let payload = format!("{{\"n\":{i}}}");
+        assert!(matches!(
+            ask(&format!("d{i}"), "fs.delete", &payload),
+            DoorDecision::Hold { .. }
+        ));
+    }
+    let schedule = "system.schedule_manage";
+    let made = r#"{"action":"create","place":"web:soul","prompt":"x"}"#;
+    assert_eq!(ask("s1", schedule, made), DoorDecision::Allow);
+    // One that would speak in a chat of others, or that takes something away, still asks.
+    let elsewhere = r#"{"action":"create","place":"wa:group:1","prompt":"x"}"#;
+    assert!(matches!(
+        ask("s2", schedule, elsewhere),
+        DoorDecision::Hold { .. }
+    ));
+    let gone = r#"{"action":"delete","schedule_id":"a"}"#;
+    assert!(matches!(
+        ask("s3", schedule, gone),
+        DoorDecision::Hold { .. }
+    ));
 }

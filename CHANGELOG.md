@@ -108,6 +108,11 @@
 - A connected app that stops by itself, such as a phone that removed the device, is told to the owner in the
   assistant's own chat, with what to say to connect it again.
 - The name and logo of an app appear as soon as it is connected, without opening the page again.
+- A schedule that reports in the app is made without a question, also after the assistant read messages of others; its
+  turns are then untrusted, so that risky actions in them ask. The limit of a few questions an hour holds only for turns
+  that others began.
+- The assistant is told the dates of the next Mondays, and a new schedule answers with its day of the week.
+- `system.schedule_manage` has `update`: an assistant changes a schedule in one step, and only what it names.
 - `valve.never_answer` also takes the full name of a group.
 - Installing a plugin tells the assistant its settings (`config_schema` of `status --json`), so that a number can be
   set to read only before it is linked.

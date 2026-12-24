@@ -423,6 +423,7 @@ context: bytes=367/unlimited dropped=0
 [/RUNTIME]
 [TEMPORAL]
 <now>1970-01-01T00:00:02.000Z</now>
+next Mondays: 5 January 1970, 12 January 1970
 local: 1970-01-01 07:00:02 WIB (Asia/Jakarta, +07:00, Thursday) — never append 'Z' to local times (use +07:00); set timezone="Asia/Jakarta" in system.schedule_manage.
 [/TEMPORAL]
 [TRIGGER]

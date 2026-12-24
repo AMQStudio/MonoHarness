@@ -848,7 +848,8 @@ pub struct HoldRequestContext {
     pub t_now: Time,
     pub is_embodied: bool,
     pub reason_tag: ValveReasonTag,
-    pub is_trusted_owner_chain: bool,
+    /// The turn began with the owner. Turns of others may ask only a few times an hour.
+    pub asked_by_owner: bool,
     /// Optional plain-language impact summary stored on [`PendingApproval::reason`].
     pub summary: Option<String>,
 }
@@ -1302,20 +1303,15 @@ impl ApprovalManager {
         self.state_epoch
     }
 
-    fn record_prompt_timestamp(
-        &mut self,
-        action_id: &ActionId,
-        ts: Time,
-        is_trusted_owner_chain: bool,
-    ) {
+    fn record_prompt_timestamp(&mut self, action_id: &ActionId, ts: Time, asked_by_owner: bool) {
         self.prompt_timestamps_ms.push(ts);
-        if is_trusted_owner_chain {
+        if asked_by_owner {
             self.trusted_prompt_timestamps_ms.push(ts);
         } else {
             self.untrusted_prompt_timestamps_ms.push(ts);
         }
         self.held_prompt_slots
-            .insert(action_id.clone(), (ts, is_trusted_owner_chain));
+            .insert(action_id.clone(), (ts, asked_by_owner));
         self.prompts_emitted_total = self.prompts_emitted_total.saturating_add(1);
     }
 
@@ -1608,7 +1604,7 @@ impl ApprovalManager {
             );
         }
 
-        if !ctx.is_trusted_owner_chain {
+        if !ctx.asked_by_owner {
             let trusted_in_hour = self.trusted_prompt_timestamps_ms.len();
             let untrusted_in_hour = self.untrusted_prompt_timestamps_ms.len();
             let reserved_trusted_needed = self
@@ -1659,7 +1655,7 @@ impl ApprovalManager {
         };
 
         action.h_act = Some(computed_h_act.clone());
-        self.record_prompt_timestamp(&action.action_id, ctx.t_now, ctx.is_trusted_owner_chain);
+        self.record_prompt_timestamp(&action.action_id, ctx.t_now, ctx.asked_by_owner);
         self.dedup_last_prompt_ms.insert(computed_h_act, ctx.t_now);
 
         (

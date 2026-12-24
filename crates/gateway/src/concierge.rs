@@ -91,7 +91,7 @@ pub const CAP_PEOPLE_MANAGE: &str = "system.people_manage";
 /// Multi-assistant (soul) lifecycle management (`list`, `create`, `update`, `delete`).
 pub const CAP_SOUL_MANAGE: &str = "system.soul_manage";
 
-/// Timezone-aware recurring cron & one-shot schedule management (`list`, `create`, `pause`, `resume`, `delete`).
+/// Timezone-aware recurring cron & one-shot schedule management (`list`, `create`, `update`, `pause`, `resume`, `delete`).
 pub const CAP_SCHEDULE_MANAGE: &str = "system.schedule_manage";
 
 /// Strictly read-only plan, usage, and quota explainer (never mutates billing/subscription).
@@ -249,7 +249,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_SCHEDULE_MANAGE,
-            "List, create, pause, resume, or delete schedules: at a time (cron, delay_secs, run_at) or, with watch, when people write in a chat of a connected app. JSON payload: {\"action\": \"list|create|pause|resume|delete\", \"schedule_id\"?: \"<id>\", \"soul_id\"?: \"<id>\", \"place\"?: \"<place>\", \"cron\"?: \"0 8 * * *\", \"watch\"?: \"chat id, wa:* for all of WhatsApp, or part of a name\", \"delay_secs\"?: 60, \"run_at\"?: \"2026-12-20T09:00:00Z\", \"timezone\"?: \"Asia/Jakarta\", \"prompt\"?: \"...\"}.",
+            "List, create, update (give schedule_id and only what changes; never delete one to make it again), pause, resume, or delete schedules: at a time (cron, delay_secs, run_at) or, with watch, when people write in a chat of a connected app (for news from chats: a fixed time tells it hours too late; hours of rest go into the prompt). JSON payload: {\"action\": \"list|create|update|pause|resume|delete\", \"schedule_id\"?: \"<id>\", \"soul_id\"?: \"<id>\", \"place\"?: \"<place>\", \"cron\"?: \"0 8 * * *\", \"watch\"?: \"chat id, wa:* for all of WhatsApp, or part of a name\", \"delay_secs\"?: 60, \"run_at\"?: \"2026-12-20T09:00:00Z\", \"timezone\"?: \"Asia/Jakarta\", \"prompt\"?: \"...\"}.",
             true,
             150,
         ),
@@ -567,7 +567,10 @@ async fn execute_concierge_action_with_provenance(
         CAP_RBAC_MANAGE => handle_rbac_manage(owner, payload).await,
         CAP_PEOPLE_MANAGE => handle_people_manage(owner, payload).await,
         CAP_SOUL_MANAGE => handle_soul_manage(owner, payload).await,
-        CAP_SCHEDULE_MANAGE => handle_schedule_manage(owner, payload).await,
+        CAP_SCHEDULE_MANAGE => {
+            let taint = prov.map_or(monoharness_protocol::Taint::Trusted, |p| p.taint);
+            handle_schedule_manage(owner, payload, taint).await
+        }
         CAP_SUBSCRIPTION_INFO => handle_subscription_info(owner).await,
         CAP_SKILL_READ => handle_skill_read(owner, payload).await,
         CAP_ASSISTANT_ASK | CAP_ASSISTANT_HAND_OVER => {

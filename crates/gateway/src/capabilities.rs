@@ -96,13 +96,59 @@ impl CapabilityText {
     #[must_use]
     pub fn for_call(mut self, id: &str, arguments: Option<&serde_json::Value>) -> Self {
         let action = arguments.and_then(|a| a.get("action")?.as_str());
-        if id == "system.plugin_manage"
-            && let Some(exact) = action.and_then(plugin_activity)
-        {
+        let exact = match id {
+            "system.plugin_manage" => action.and_then(plugin_activity),
+            "system.schedule_manage" => action.and_then(schedule_activity),
+            _ => None,
+        };
+        if let Some(exact) = exact {
             self.activity = exact;
         }
         self
     }
+}
+
+/// What exactly a call of `system.schedule_manage` does, by its `action`.
+fn schedule_activity(action: &str) -> Option<BTreeMap<String, ActivityText>> {
+    Some(activity(match action {
+        "list" => [
+            "Looking at the schedules",
+            "Looked at the schedules",
+            "Melihat jadwal",
+            "Jadwal dilihat",
+        ],
+        "create" => [
+            "Making a schedule",
+            "Made a schedule",
+            "Membuat jadwal",
+            "Jadwal dibuat",
+        ],
+        "update" => [
+            "Changing a schedule",
+            "Changed a schedule",
+            "Mengubah jadwal",
+            "Jadwal diubah",
+        ],
+        "pause" => [
+            "Pausing a schedule",
+            "Paused a schedule",
+            "Menghentikan jadwal sementara",
+            "Jadwal dihentikan sementara",
+        ],
+        "resume" => [
+            "Resuming a schedule",
+            "Resumed a schedule",
+            "Menjalankan lagi jadwal",
+            "Jadwal berjalan lagi",
+        ],
+        "delete" => [
+            "Deleting a schedule",
+            "Deleted a schedule",
+            "Menghapus jadwal",
+            "Jadwal dihapus",
+        ],
+        _ => return None,
+    }))
 }
 
 /// What exactly a call of `system.plugin_manage` does, by its `action`.

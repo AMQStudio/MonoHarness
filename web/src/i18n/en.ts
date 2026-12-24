@@ -120,6 +120,7 @@ export const en = {
   field_model: "Model",
   field_language: "Language",
   field_timezone: "Time zone",
+  field_label: "Schedule",
   field_prompt: "Task",
   field_cron: "Repeats",
   field_run_at: "Time",

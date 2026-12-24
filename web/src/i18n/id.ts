@@ -122,6 +122,7 @@ export const id: Dictionary = {
   field_model: "Model",
   field_language: "Bahasa",
   field_timezone: "Zona waktu",
+  field_label: "Jadwal",
   field_prompt: "Tugas",
   field_cron: "Berulang",
   field_run_at: "Waktu",

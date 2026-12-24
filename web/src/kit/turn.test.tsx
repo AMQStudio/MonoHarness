@@ -222,6 +222,15 @@ describe("a request", () => {
     expect(screen.getByTestId("approval-facts")).toHaveTextContent("path: a.md · Text: hello");
   });
 
+  it("calls a schedule by its name, never by its code", () => {
+    const schedules = [{ id: "sched-1", soul_id: "soul", place: "web:soul", prompt: "Look", label: "Morning look", timezone: "UTC", status: "active", next_due_ms: 1 }] as never;
+    show(waiting, { schedules, approvals: [request({ subject: undefined, arguments: { action: "delete", schedule_id: "sched-1" } })] });
+    expect(screen.getByTestId("approval-facts")).toHaveTextContent("Schedule: Morning look");
+    expect(screen.getByTestId("approval-facts")).not.toHaveTextContent("sched-1");
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByTestId("approval-arguments")).toHaveTextContent("sched-1");
+  });
+
   it("is answered by the buttons", async () => {
     const resolve = vi.spyOn(defaultApiClient, "resolveApproval").mockResolvedValue();
     show(waiting, { approvals: [request()] });

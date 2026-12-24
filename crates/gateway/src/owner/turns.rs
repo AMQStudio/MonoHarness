@@ -225,20 +225,48 @@ impl GatewayOwner {
         target_soul_id: &str,
     ) -> Result<Value, AdminError> {
         let actor = actor.map_or_else(|| self.owner_actor.clone(), ActorId::new);
-        let target = ActorId::new(target_soul_id);
-        let now = self.handle.clock().now();
-        let mut percept = Percept::minimal(
-            actor.clone(),
-            PlaceId::new(place.unwrap_or("cli:terminal")),
-            Audience::new([actor.clone(), target.clone()]),
-            now,
-            OpaquePayload::from_bytes(text.as_bytes()),
-        );
-        percept.taint = if actor == self.owner_actor {
+        let taint = if actor == self.owner_actor {
             Taint::Trusted
         } else {
             Taint::Untrusted
         };
+        let place = place.unwrap_or("cli:terminal");
+        self.submit_words(text, actor, place, channel, target_soul_id, taint)
+            .await
+    }
+
+    /// Starts the turn of a schedule, for the owner.
+    pub(crate) async fn turn_submit_scheduled(
+        &self,
+        text: &str,
+        place: &str,
+        soul_id: &str,
+        taint: Taint,
+    ) -> Result<Value, AdminError> {
+        let owner = self.owner_actor.clone();
+        self.submit_words(text, owner, place, None, soul_id, taint)
+            .await
+    }
+
+    async fn submit_words(
+        &self,
+        text: &str,
+        actor: ActorId,
+        place: &str,
+        channel: Option<&str>,
+        target_soul_id: &str,
+        taint: Taint,
+    ) -> Result<Value, AdminError> {
+        let target = ActorId::new(target_soul_id);
+        let now = self.handle.clock().now();
+        let mut percept = Percept::minimal(
+            actor.clone(),
+            PlaceId::new(place),
+            Audience::new([actor.clone(), target.clone()]),
+            now,
+            OpaquePayload::from_bytes(text.as_bytes()),
+        );
+        percept.taint = taint;
         percept.addressees = vec![target];
         percept.length = Some(text.len() as u64);
         percept.channel = channel.map(ChannelId::new);

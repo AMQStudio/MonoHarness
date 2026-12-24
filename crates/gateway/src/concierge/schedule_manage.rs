@@ -3,7 +3,7 @@ use super::*;
 
 use monoharness_core::ExpectationLifecycleState;
 use monoharness_protocol::{
-    CatchupPolicy, EventId, ExpectKind, PlaceId, RecurrenceSchedule, RecurrenceSpec, Time,
+    CatchupPolicy, EventId, ExpectKind, PlaceId, RecurrenceSchedule, RecurrenceSpec, Taint, Time,
 };
 
 const SCHEDULE_CONDITION_PREFIX: &str = "schedule:";
@@ -45,6 +45,10 @@ pub struct PersistedSchedule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run_ms: Option<u64>,
     pub created_at_ms: u64,
+    /// Made or changed after the assistant read words of others: its turns are untrusted, so that
+    /// whatever is risky in them asks the owner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_others: bool,
 }
 
 fn encode_schedule_condition(sched: &PersistedSchedule) -> String {
@@ -199,13 +203,11 @@ async fn open_schedule(
 }
 
 /// Changes, pauses, resumes or removes a schedule for the person who opened the Scheduled page.
-/// `args` has `schedule_id` and `action`; `update` takes `label`, `prompt` and a time as `create`
-/// does. The error has a `code` and a `message`.
+/// `args` has `schedule_id` and `action`; `update` takes what changes: `label`, `prompt` or a time as
+/// `create` does. The error has a `code` and a `message`.
 pub async fn change_schedule(owner: &GatewayOwner, args: &Value) -> Result<Value, Value> {
-    let (outcome, _, body) = match args.as_object() {
-        Some(map) if args["action"] == "update" => update_schedule(owner, map).await,
-        _ => handle_schedule_manage(owner, args.to_string().as_bytes()).await,
-    };
+    let (outcome, _, body) =
+        handle_schedule_manage(owner, args.to_string().as_bytes(), Taint::Trusted).await;
     if outcome == ReceiptOutcome::Done {
         Ok(body)
     } else {
@@ -216,6 +218,7 @@ pub async fn change_schedule(owner: &GatewayOwner, args: &Value) -> Result<Value
 async fn update_schedule(
     owner: &GatewayOwner,
     args: &serde_json::Map<String, Value>,
+    taint: Taint,
 ) -> (ReceiptOutcome, Option<String>, Value) {
     let id = req_non_empty_str(args, "schedule_id").unwrap_or_default();
     let Some((exp_id, before)) = load_schedules_from_book(owner, None)
@@ -237,18 +240,30 @@ async fn update_schedule(
         args.entry("watch").or_insert_with(|| json!(watch));
     }
     let args = &args;
-    let (cron, next_due_ms) = match schedule_time(args, now, &before.timezone) {
-        Ok(time) => time,
-        Err((code, message)) => return refuse(code, json!({ "code": code, "message": message })),
+    let (cron, next_due_ms) = if timed || args.contains_key("watch") {
+        match schedule_time(args, now, &before.timezone) {
+            Ok(time) => time,
+            Err((code, message)) => {
+                return refuse(code, json!({ "code": code, "message": message }));
+            }
+        }
+    } else {
+        (before.cron.clone(), before.next_due_ms)
     };
     let after = PersistedSchedule {
-        label: req_non_empty_str(args, "label").map(ToOwned::to_owned),
+        label: if args.contains_key("label") {
+            req_non_empty_str(args, "label").map(ToOwned::to_owned)
+        } else {
+            before.label.clone()
+        },
         prompt: req_non_empty_str(args, "prompt")
             .unwrap_or(&before.prompt)
             .to_owned(),
         cron,
         next_due_ms,
         watch: req_non_empty_str(args, "watch").map(ToOwned::to_owned),
+        from_others: taint == Taint::Untrusted
+            || (before.from_others && !args.contains_key("prompt")),
         ..before.clone()
     };
     // The repetition is a fixed part of a commitment, so a changed schedule is a new one.
@@ -273,7 +288,9 @@ async fn update_schedule(
     };
     let cancelled = Some(ExpectationLifecycleState::Cancelled);
     match commit_schedule_update(owner, exp_id, cancelled, &removed).await {
-        Ok(_) => done(json!({ "ok": true, "action": "update", "schedule": after })),
+        Ok(_) => done(
+            json!({ "ok": true, "action": "update", "schedule": after, "at": local_day(&after) }),
+        ),
         Err(e) => failed("STORE_ERROR", e.to_string()),
     }
 }
@@ -378,11 +395,23 @@ pub(super) async fn run_schedule_pump(owner: GatewayOwner, mut shutdown_rx: watc
             );
             owner.notify_schedule_fired(json!({ "type": "schedule_fired", "kind": "schedule_fired", "soul_id": fired.soul_id, "place": fired.place, "schedule_id": fired.id, "label": fired.label, "prompt": fired.prompt, "next_due_ms": sched.next_due_ms, "fired_at_ms": now_ms }));
             owner.notify_schedule_fired(json!({ "type": "promise_alert", "soul_id": fired.soul_id, "place": fired.place, "schedule_id": fired.id, "label": fired.label, "fired_at_ms": now_ms }));
+            let taint = if fired.from_others {
+                Taint::Untrusted
+            } else {
+                Taint::Trusted
+            };
             let _ = owner
-                .turn_submit_to_soul(&msg, None, Some(&fired.place), None, &fired.soul_id)
+                .turn_submit_scheduled(&msg, &fired.place, &fired.soul_id, taint)
                 .await;
         }
     }
+}
+
+/// When it starts next, with the day of the week, so that the assistant names the right day.
+fn local_day(sched: &PersistedSchedule) -> Option<String> {
+    let at = jiff::Timestamp::from_millisecond(i64::try_from(sched.next_due_ms).ok()?).ok()?;
+    let zoned = at.in_tz(&sched.timezone).ok()?;
+    (sched.watch.is_none()).then(|| zoned.strftime("%A %-d %B %Y %H:%M").to_string())
 }
 
 fn soul_default_timezone(owner: &GatewayOwner, soul_id: &str) -> String {
@@ -407,6 +436,7 @@ fn soul_default_timezone(owner: &GatewayOwner, soul_id: &str) -> String {
 pub(super) async fn handle_schedule_manage(
     owner: &GatewayOwner,
     payload: &[u8],
+    taint: Taint,
 ) -> (ReceiptOutcome, Option<String>, Value) {
     let args = match parse_optional_json_object(payload) {
         Ok(m) => m,
@@ -496,12 +526,16 @@ pub(super) async fn handle_schedule_manage(
                 next_due_ms,
                 last_run_ms: None,
                 created_at_ms: now_ms,
+                from_others: taint == Taint::Untrusted,
             };
             match open_schedule(owner, &sched).await {
-                Ok(_) => done(json!({ "ok": true, "action": "create", "schedule": sched })),
+                Ok(_) => done(
+                    json!({ "ok": true, "action": "create", "schedule": sched, "at": local_day(&sched) }),
+                ),
                 Err(e) => failed("STORE_ERROR", e.to_string()),
             }
         }
+        "update" => update_schedule(owner, &args, taint).await,
         "pause" | "resume" | "delete" => {
             let Some(id) = req_non_empty_str(&args, "schedule_id")
                 .or_else(|| req_non_empty_str(&args, "id"))
@@ -553,7 +587,7 @@ pub(super) async fn handle_schedule_manage(
         }
         other => refuse(
             "INVALID_ACTION",
-            json!({ "code": "INVALID_ACTION", "action": other, "allowed": ["list", "create", "pause", "resume", "delete"], "message": format!("unknown schedule_manage action '{other}'") }),
+            json!({ "code": "INVALID_ACTION", "action": other, "allowed": ["list", "create", "update", "pause", "resume", "delete"], "message": format!("unknown schedule_manage action '{other}'") }),
         ),
     }
 }

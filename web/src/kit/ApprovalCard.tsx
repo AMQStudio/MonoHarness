@@ -18,7 +18,7 @@ const MAX_FACTS = 160;
 const TITLES = { read: "askRead", write: "askChange", exec: "askRun", network: "askNetwork" } as const;
 
 /** Arguments that only say where inside the app something goes; "Details" shows them. */
-const INNER = new Set(["soul_id", "human_prompt", "timezone", "place"]);
+const INNER = new Set(["soul_id", "human_prompt", "timezone", "place", "schedule_id"]);
 
 /** The arguments that mean something to people, with their names as people know them, on one line: "Never answered: Lina, Dodik". */
 function factsOf(args: object, locale: string, t: Dictionary): string {
@@ -52,7 +52,11 @@ export function ApprovalCard({ approval, waiting }: { approval: Approval; waitin
   const sentence = request?.kind !== "exec" ? actionSentence(request, "running", locale, t) : undefined;
   // One line of a file name or a link reads well in the sentence; anything longer gets a box of its own.
   const boxed = Boolean(request?.subject) && (!sentence || request?.activity === undefined || /\n/.test(request?.subject ?? "") || (request?.subject?.length ?? 0) > 80);
-  const facts = factsOf(Object.fromEntries(Object.entries(args).filter(([, value]) => value !== request?.subject)), locale, t);
+  // A schedule is known by its name; that the card is about changing or deleting it is in the sentence.
+  const scheduled = "schedule_id" in args;
+  const schedule = useStore((s) => (scheduled ? s.schedules.find((x) => x.id === (args as { schedule_id?: unknown }).schedule_id) : undefined));
+  const about = scheduled ? { label: schedule?.label || schedule?.prompt, ...args, action: null } : args;
+  const facts = factsOf(Object.fromEntries(Object.entries(about).filter(([, value]) => value !== undefined && value !== request?.subject)), locale, t);
   // The app's own sentence about a plugin says everything; the ids behind it are under "Everything".
   const plain = approval.action === "system.plugin_manage" && Boolean(request?.subject);
   const more = facts.length > MAX_FACTS || facts.includes("\n");

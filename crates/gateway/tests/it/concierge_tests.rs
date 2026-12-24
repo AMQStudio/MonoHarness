@@ -2543,6 +2543,12 @@ async fn soul_schedule_subscription_and_managed_plugin_locks() {
     ] {
         assert_eq!(listed[0][key], json!(value), "{listed:?}");
     }
+    // What is not named stays as it is.
+    let renamed = json!({ "action": "update", "schedule_id": sched_id, "label": "Fish" });
+    let body = change(renamed).await.expect("renamed");
+    assert_eq!(body["schedule"]["label"], "Fish");
+    assert_eq!(body["schedule"]["cron"], "30 7 * * 1");
+    assert_eq!(body["schedule"]["prompt"], "What is fresh today?");
     let wrong = json!({ "action": "update", "schedule_id": sched_id, "cron": "whenever" });
     assert_eq!(change(wrong).await.unwrap_err()["code"], "INVALID_CRON");
     let unknown = json!({ "action": "update", "schedule_id": "no-such", "run_at_ms": 1 });

@@ -65,6 +65,21 @@ pub fn format_absolute_utc(time: Time) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
 }
 
+/// The next two Mondays, `28 December 2026, 4 January 2027`: from these a model finds the day of any
+/// near date, which it otherwise guesses.
+fn next_mondays(time: Time, tz_name: &str) -> Option<String> {
+    let tz = jiff::tz::TimeZone::get(tz_name.trim()).ok()?;
+    let ms = i64::try_from(time.as_millis()).ok()?;
+    let today = jiff::Timestamp::from_millisecond(ms)
+        .ok()?
+        .to_zoned(tz)
+        .date();
+    let monday = today.nth_weekday(1, jiff::civil::Weekday::Monday).ok()?;
+    let after = monday.nth_weekday(1, jiff::civil::Weekday::Monday).ok()?;
+    let day = |date: jiff::civil::Date| date.strftime("%-d %B %Y").to_string();
+    Some(format!("{}, {}", day(monday), day(after)))
+}
+
 /// Formats an epoch-millisecond [`Time`] in an explicit IANA timezone (e.g. `"Asia/Jakarta"`)
 /// deterministically without reading ambient OS timezone.
 ///
@@ -2211,6 +2226,9 @@ fn render_temporal(sections: &ContextSections, extras: &RenderExtras) -> String 
         && let Some(local) = format_local_datetime(sections.now_ms, tz)
     {
         let tz_s = sanitize_single_line(tz);
+        if let Some(mondays) = next_mondays(sections.now_ms, tz) {
+            let _ = writeln!(out, "next Mondays: {mondays}");
+        }
         if let Some((_local_iso, offset)) = format_local_iso8601(sections.now_ms, tz) {
             let _ = writeln!(
                 out,
@@ -2399,6 +2417,14 @@ mod tests {
     use super::*;
     use monoharness_core::ContextPlan;
     use monoharness_protocol::Time;
+
+    #[test]
+    fn the_next_mondays_are_named_across_the_year() {
+        // Friday 25 December 2026, 04:42 in Jakarta.
+        let now = Time::from_millis(1_798_148_520_000);
+        let mondays = next_mondays(now, "Asia/Jakarta").expect("zone");
+        assert_eq!(mondays, "28 December 2026, 4 January 2027");
+    }
 
     #[test]
     fn native_tool_calling_anchor_omits_legacy_thought_batch_and_includes_local_tz_iso() {
