@@ -2034,10 +2034,10 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
             };
             if rt.plugins.iter().any(is_link) {
                 lines.push(if rt.watches.is_empty() {
-                    "you watch no chat: nothing tells you of new messages in the connected apps. Before you say that you keep an eye on chats or will tell of news there, make a schedule with watch".to_owned()
+                    "you watch no chat. Whoever is answered in a connected app reaches you without that, and you answer there by itself; of everything else written there you learn nothing. So before you say that you keep an eye on chats or will tell of news there, make a schedule with watch".to_owned()
                 } else {
                     format!(
-                        "you watch these chats and are told of new messages there, of no others: {}",
+                        "you watch these chats, to tell of news there: {}. Whoever is answered in a connected app reaches you without that; of everything else you learn nothing",
                         sanitize_single_line(&rt.watches.join(", "))
                     )
                 });

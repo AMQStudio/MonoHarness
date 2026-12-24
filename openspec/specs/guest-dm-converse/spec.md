@@ -10,7 +10,7 @@ Ensures direct messages and bot mentions from chat adapters address the soul so 
 WhatsApp and Telegram 1:1 direct message percepts SHALL include `ActorId("soul")` in both `addressees` and `audience`. Group messages mentioning or replying to the bot SHALL include `ActorId("soul")` in `addressees`, while unaddressed ambient group chatter SHALL remain unaddressed.
 
 #### Scenario: WhatsApp guest DM wakes the agent without neural weights
-- **WHEN** guest access is enabled, `guest` role allows `agent.converse` and `chat.speak`, no neural gate weights are loaded (`soul.model_path` unset), and an unregistered WhatsApp sender sends `"testtt"` in a 1:1 DM
+- **WHEN** `answer_everyone` is `true`, the `guest` role allows `agent.converse` and `chat.speak`, no neural gate weights are loaded (`soul.model_path` unset), and an unregistered WhatsApp sender sends `"testtt"` in a 1:1 DM
 - **THEN** `InboundTranslator` sets `addressees = ["soul"]` and includes `"soul"` in `audience`, Core computes `turn_allocated = true`, wakes the model, and delivers the reply to WhatsApp.
 
 #### Scenario: Telegram 1:1 DM addresses the soul while ambient group messages do not

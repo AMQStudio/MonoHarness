@@ -1757,10 +1757,11 @@ export const useStore = create<State>((set, get) => ({
     } catch { /* noop */ }
   },
   loadPlugins: async (soulId?: string) => {
-    try {
-      const [plugins, marketplace] = await Promise.all([api.listPlugins(soulId), api.listMarketplace()]);
-      set({ plugins, marketplace });
-    } catch { /* noop */ }
+    // The catalog comes from the internet; what is installed is known without it.
+    await Promise.all([
+      api.listPlugins(soulId).then((plugins) => set({ plugins })).catch(() => {}),
+      api.listMarketplace().then((marketplace) => set({ marketplace })).catch(() => {}),
+    ]);
   },
   setSettings: (open, section, item) =>
     set((s) => ({ settingsOpen: open, settingsSection: section ?? s.settingsSection, settingsItem: section ? item ?? null : s.settingsItem })),

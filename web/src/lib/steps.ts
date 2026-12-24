@@ -46,10 +46,12 @@ function fill(template: string, subject: string | undefined): Sentence {
   return rest.length > 0 ? { before, subject, after: rest.join("{subject}") } : { before, after: "" };
 }
 
+const withoutSubject = (words: string) => words.replace(/["“”']?\{subject\}["“”']?/, "").replace("  ", " ").trim();
+
 /** The manifest's own sentence in the page's language, else the general one for the kind, else the label. */
 export function actionSentence(action: ActionText | undefined, phase: "running" | "done", locale: string, t: Dictionary): Sentence {
   const own = action?.activity?.[locale]?.[phase];
-  if (own && (action?.subject || !own.includes("{subject}"))) return fill(own, action?.subject);
+  if (own) return action?.subject ? fill(own, action.subject) : fill(withoutSubject(own), undefined);
   const kind = action?.kind && action.kind !== "network" ? KIND_SENTENCES[action.kind] : undefined;
   if (kind && action?.subject) return fill(t[kind[phase]], action.subject);
   return fill((phase === "running" ? t.stepUsing : t.stepUsed).replace("{label}", action?.label ?? t.stepTool), undefined);
@@ -57,8 +59,8 @@ export function actionSentence(action: ActionText | undefined, phase: "running" 
 
 /** The words for a step that the model is still writing: what it works on is not known yet. */
 function beginningSentence(action: ActionText, locale: string, t: Dictionary): Sentence {
-  const words = action.activity?.[locale]?.running.replace(/["“”']?\{subject\}["“”']?/, "").trim();
-  return words ? fill(`${words}…`, undefined) : actionSentence(action, "running", locale, t);
+  const words = action.activity?.[locale]?.running;
+  return words ? fill(`${withoutSubject(words)}…`, undefined) : actionSentence(action, "running", locale, t);
 }
 
 export function sentenceText({ before, subject = "", after }: Sentence): string {

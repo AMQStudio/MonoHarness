@@ -521,3 +521,17 @@ All plugin tasks SHALL be on the Plugins page: find, install, set up, pair, turn
 #### Scenario: Plugin needs setup
 - **WHEN** an installed plugin cannot start because a required value is missing
 - **THEN** its row says what is missing in the plugin's own field label and the action opens that field
+
+### Requirement: Many tabs of one browser work side by side
+A page that has been out of sight for 15 seconds SHALL close its live streams and SHALL read what it missed when it is looked at again. One tab of a browser SHALL listen for events that concern every tab, so that eight open tabs leave connections for requests.
+
+#### Scenario: Eight tabs
+- **WHEN** eight tabs of the same installation are open and an approval arrives
+- **THEN** the tab in view shows the card and its buttons work.
+
+### Requirement: A refused step is not told as done
+A step that was not allowed, blocked or ran out of time SHALL be worded as something attempted, followed by why it did not happen. A step whose object is unknown SHALL keep its plain words and SHALL NOT show the name of the tool.
+
+#### Scenario: The owner says no
+- **WHEN** the owner refuses to install an app
+- **THEN** the step reads as installing it, followed by "not allowed".

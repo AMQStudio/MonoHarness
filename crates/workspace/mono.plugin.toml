@@ -137,8 +137,8 @@ kind = "read"
 spill = false
 label = "List Directory"
 subject = "path"
-activity.en = { running = "Looking in {subject}", done = "Looked in {subject}" }
-activity.id = { running = "Melihat isi {subject}", done = "Melihat isi {subject}" }
+activity.en = { running = "Looking around {subject}", done = "Looked around {subject}" }
+activity.id = { running = "Melihat isi folder {subject}", done = "Melihat isi folder {subject}" }
 
 [contributes.capabilities."workspace.mkdir"]
 kind = "write"

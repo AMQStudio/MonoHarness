@@ -76,3 +76,24 @@ Messages with `history: true` SHALL go to an archive outside the conversation lo
 #### Scenario: Whoami of a stranger
 - **WHEN** an unregistered sender writes `/whoami` while `answer_everyone` is `false`
 - **THEN** the reply says role `guest` and that they may not use the agent.
+
+### Requirement: Words Go Only Through the App of the Chat
+Words for a chat of a connected app SHALL be sent through that app only. While the app is not connected the call SHALL be refused with `ERR_APP_NOT_CONNECTED` before the owner is asked, and SHALL NOT be recorded as delivered.
+
+#### Scenario: The phone was unlinked
+- **WHEN** the owner asks to tell a customer something and WhatsApp is not linked
+- **THEN** no approval card appears, nothing is sent, and the assistant reads that nothing was sent.
+
+### Requirement: An Assistant Knows What It Watches
+In the chat with its owner, while an app is linked, an assistant SHALL be told in every turn which chats start a schedule with `watch`, or that no new message will wake it.
+
+#### Scenario: A promise to tell of news
+- **WHEN** the owner asks to hear of new homework in a group and no schedule watches it
+- **THEN** the assistant reads that it watches no chat and makes the schedule before it promises.
+
+### Requirement: A Number Is Copied Exactly
+A phone number in a change of settings, people or assistants that differs by one digit from a number written in the chat SHALL be refused with rule `number.mistyped` before the owner is asked.
+
+#### Scenario: One digit lost
+- **WHEN** the owner wrote `0812-3000-1111` and the call names `081230001111` without one of its digits
+- **THEN** the call is refused and the assistant reads which number was meant.

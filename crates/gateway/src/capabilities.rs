@@ -311,10 +311,10 @@ fn builtin_activity(id: &str) -> Option<BTreeMap<String, ActivityText>> {
             "Pengaturan diubah",
         ],
         "system.plugin_manage" => [
-            "Managing plugins",
-            "Managed plugins",
-            "Mengurus plugin",
-            "Plugin diurus",
+            "Looking at the connected apps",
+            "Looked at the connected apps",
+            "Mengecek aplikasi yang tersambung",
+            "Mengecek aplikasi yang tersambung",
         ],
         "system.people_manage" => [
             "Managing people",
