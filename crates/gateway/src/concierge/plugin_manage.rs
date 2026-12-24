@@ -669,13 +669,3 @@ pub(super) fn is_valid_plugin_slug(id: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
-
-pub(super) fn is_secret_like_plugin_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    lower.contains("secret")
-        || lower.contains("token")
-        || lower.contains("password")
-        || lower.contains("api_key")
-        || lower.contains("private_key")
-        || lower.ends_with("_key")
-}

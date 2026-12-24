@@ -1158,10 +1158,15 @@ async fn a_plugin_works_for_the_assistants_it_is_on_for() {
 
     // A key entered for one assistant is kept for it alone.
     let key = json!({ "SCOPED_TOKEN": "only-for-without" });
-    owner
+    let saved = owner
         .plugin_config_set("scoped", key.as_object().expect("patch"), Some("without"))
         .await
         .expect("save a key");
+    assert_eq!(
+        saved["restarted"],
+        json!(true),
+        "the running plugin uses it"
+    );
     let kept = std::fs::read_to_string(dir.path().join("souls/without/secrets.toml"));
     assert!(kept.expect("own secrets").contains("only-for-without"));
     let shared = std::fs::read_to_string(dir.path().join("secrets.toml")).unwrap_or_default();

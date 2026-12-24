@@ -210,7 +210,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_PLUGIN_CONFIG,
-            "Inspect or update any plugin's plugins/<id>.toml configuration file (redacts secrets; never writes secret keys). JSON payload: {\"action\": \"inspect|set\", \"plugin_id\": \"<id>\", \"soul_id\"?: \"<soul_id>\", \"patch\"?: {\"key\": value}}.",
+            "Inspect or update any plugin's plugins/<id>.toml configuration file (redacts secrets; never writes secret keys). A running plugin starts again with the new settings by itself. JSON payload: {\"action\": \"inspect|set\", \"plugin_id\": \"<id>\", \"soul_id\"?: \"<soul_id>\", \"patch\"?: {\"key\": value}}.",
             true,
             150,
         ),

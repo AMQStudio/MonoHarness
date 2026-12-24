@@ -623,9 +623,44 @@ impl GatewayOwner {
         }))
     }
 
+    /// Changes the settings of `id` and starts it again where it runs, so that it uses them.
+    pub async fn plugin_config_set(
+        &self,
+        id: &str,
+        patch: &serde_json::Map<String, Value>,
+        soul_id: Option<&str>,
+    ) -> Result<Value, AdminError> {
+        let mut saved = self.write_plugin_config(id, patch, soul_id).await?;
+        saved["restarted"] = json!(self.restart_where_running(id, soul_id).await);
+        Ok(saved)
+    }
+
+    /// Starts `id` again for the assistants that run it: a plugin reads its settings and secrets
+    /// at its start. The settings of the main assistant count for the others too.
+    pub(crate) async fn restart_where_running(&self, id: &str, soul_id: Option<&str>) -> bool {
+        let mut supervisors = Vec::new();
+        if Self::is_default_soul(soul_id) {
+            supervisors.push(Arc::new(self.supervisor.clone()));
+            let ids = self.souls.lock_unpoisoned("souls registry lock").soul_ids();
+            supervisors.extend(ids.iter().filter_map(|id| self.handle.soul_supervisor(id)));
+        } else {
+            supervisors.extend(soul_id.and_then(|sid| self.handle.soul_supervisor(sid)));
+        }
+        let mut restarted = false;
+        for supervisor in supervisors {
+            let running = supervisor
+                .info(id)
+                .is_some_and(|i| i.state == crate::supervisor::PluginState::Running);
+            if running {
+                restarted |= supervisor.restart(id).await.is_ok();
+            }
+        }
+        restarted
+    }
+
     /// Updates configuration for `id` (global `plugins/<id>.toml` or per-soul `plugins.<id>.config`),
     /// routing `secret: true` / secret-like keys safely into `secrets.toml` `[env]`.
-    pub async fn plugin_config_set(
+    async fn write_plugin_config(
         &self,
         id: &str,
         patch: &serde_json::Map<String, Value>,

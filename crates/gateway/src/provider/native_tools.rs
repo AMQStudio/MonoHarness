@@ -14,13 +14,15 @@ pub(super) fn native_tool_parameters_for(capability_id: &str) -> serde_json::Val
                 "kind": {
                     "type": "string",
                     "enum": ["form", "secret_input", "qr_or_code", "oauth_link", "live_status"],
-                    "description": "Interaction kind. Use 'form' for a question card with choices or free text ('question' is accepted as an alias for 'form')."
+                    "description": "'form' is a question with choices or free text."
                 },
-                "title": { "type": "string", "description": "Short card title." },
+                "title": { "type": "string", "description": "Short." },
                 "prompt": { "type": "string", "description": "The question shown to the user." },
+                "key": { "type": "string", "description": "Required for 'secret_input': its name, such as SERVICE_API_KEY." },
+                "plugin_id": { "type": "string", "description": "The plugin that uses the secret." },
                 "fields": {
                     "type": "array",
-                    "description": "Required for kind='form': one or more fields. Each field has key, label, optional description, optional options (choices), optional default_value, optional required.",
+                    "description": "Required for 'form'. options are the choices.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -37,7 +39,7 @@ pub(super) fn native_tool_parameters_for(capability_id: &str) -> serde_json::Val
                 "options": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Shorthand for a single choice field when kind='form' (alias: choices)."
+                    "description": "For a 'form' with one choice, instead of fields."
                 }
             },
             "required": ["kind"]

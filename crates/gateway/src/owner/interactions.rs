@@ -141,7 +141,9 @@ impl GatewayOwner {
                     .complete(id, format!("Saved secret '{key}' (redacted)"), None, now_ms)
                     .ok_or_else(|| AdminError::server("failed to finalize interaction"))?;
                 if let Some(pid) = session.auto_start_plugin.as_deref() {
-                    let _ = self.plugins_start(pid).await;
+                    let _ = self.plugins_restart(pid).await;
+                } else if let Some(pid) = session.plugin_id.as_deref() {
+                    self.restart_where_running(pid, None).await;
                 }
                 Some(updated)
             }
