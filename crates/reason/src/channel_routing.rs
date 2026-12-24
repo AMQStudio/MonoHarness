@@ -197,25 +197,32 @@ pub fn match_called_members(
     Some((out, RouteWhy::Called))
 }
 
-/// Every `@Name` in a message: where it starts and ends, and whom it calls.
-fn calls_by_name<'a>(text: &str, members: &'a [RoutingMember]) -> Vec<(usize, usize, &'a str)> {
+/// Every member's name in a message: where it starts and ends, and whom it means. An `@` in front
+/// belongs to it.
+fn names_in<'a>(text: &str, members: &'a [RoutingMember]) -> Vec<(usize, usize, &'a str)> {
     let mut names: Vec<(String, &str)> = members
         .iter()
         .flat_map(|m| [&m.display_name, &m.soul_id].map(|n| (n.trim().to_lowercase(), &*m.soul_id)))
         .filter(|(name, _)| !name.is_empty())
         .collect();
     names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
-    text.match_indices('@')
-        .filter(|(at, _)| is_word_boundary_char(text[..*at].chars().next_back()))
-        .filter_map(|(at, _)| {
-            let rest = &text[at + 1..];
-            let (name, id) = names.iter().find(|(name, _)| {
-                rest.strip_prefix(name.as_str())
-                    .is_some_and(|after| is_word_boundary_char(after.chars().next()))
-            })?;
-            Some((at, at + 1 + name.len(), *id))
-        })
-        .collect()
+    let mut found: Vec<(usize, usize, &str)> = Vec::new();
+    for (at, _) in text.char_indices() {
+        let starts = is_word_boundary_char(text[..at].chars().next_back());
+        if !starts || found.last().is_some_and(|(_, end, _)| at < *end) {
+            continue;
+        }
+        let rest = &text[at..];
+        let rest = rest.strip_prefix('@').unwrap_or(rest);
+        let named = names.iter().find(|(name, _)| {
+            rest.strip_prefix(name.as_str())
+                .is_some_and(|after| is_word_boundary_char(after.chars().next()))
+        });
+        if let Some((name, id)) = named {
+            found.push((at, text.len() - rest.len() + name.len(), id));
+        }
+    }
+    found
 }
 
 /// The members that an assistant calls in its message with `@Name`, in the order of the calls.
@@ -227,8 +234,9 @@ pub fn members_called_by_assistant(
     members: &[RoutingMember],
 ) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for (_, _, id) in calls_by_name(&text.to_lowercase(), members) {
-        if id != speaker && !out.iter().any(|x| x == id) {
+    let lower = text.to_lowercase();
+    for (at, _, id) in names_in(&lower, members) {
+        if lower[at..].starts_with('@') && id != speaker && !out.iter().any(|x| x == id) {
             out.push(id.to_owned());
         }
     }
@@ -236,11 +244,12 @@ pub fn members_called_by_assistant(
 }
 
 /// Whether the names in a message are not simply its addressees: "@Mono ask @Riset" names two
-/// but is for one, unlike "@Mono and @Riset, what do you think?".
+/// but is for one, and "Riset looks it up, then Mono decides" is for one after the other, unlike
+/// "@Mono and @Riset, what do you think?".
 #[must_use]
 pub fn names_need_reading(text: &str, members: &[RoutingMember]) -> bool {
     let lower = text.to_lowercase();
-    calls_by_name(&lower, members).windows(2).any(|pair| {
+    names_in(&lower, members).windows(2).any(|pair| {
         lower[pair[0].1..pair[1].0]
             .split(|c: char| !c.is_alphanumeric())
             .any(|word| !matches!(word, "" | "and" | "dan" | "or" | "atau" | "sama"))
@@ -282,11 +291,16 @@ pub fn route_deterministic(
                         filtered.push(id.clone());
                     }
                 }
+                let everybody = filtered.len() > 1 && filtered.len() == members.len();
                 (!filtered.is_empty()).then_some(RouteInfo {
                     to: filtered,
                     in_turn: false,
                     sure: true,
-                    why: RouteWhy::Chosen,
+                    why: if everybody {
+                        RouteWhy::All
+                    } else {
+                        RouteWhy::Chosen
+                    },
                     note: None,
                 })
             }
@@ -969,6 +983,10 @@ mod tests {
         );
         assert!(members_called_by_assistant("Mono, mail me@mono.id", "alice", &m).is_empty());
         assert!(names_need_reading("Tolong @mono tanya @Alice berapa", &m));
+        assert!(names_need_reading(
+            "Alice cari tiga, lalu Mono pilih satu",
+            &m
+        ));
         assert!(!names_need_reading(
             "@Mono, @Alice Smith dan @alice: setuju?",
             &m
