@@ -62,7 +62,7 @@ pub use render::{
     ActorRenderMeta, EventTranscriptMeta, RenderExtras, RenderedContext, RuntimePluginStatus,
     RuntimeRenderSnapshot, SELF_GUIDE_MAX_TOKENS, apply_selected_tools,
     build_model_request_from_plan, escape_spotlight_payload, estimate_prompt_tokens,
-    format_absolute_utc, format_local_datetime, infer_purpose_from_plan, render_context_plan,
+    format_absolute_utc, format_when, infer_purpose_from_plan, render_context_plan,
     render_context_plan_for_purpose, render_context_plan_with, render_segment, render_self_guide,
     render_transcript_summary_block, self_guide_section_line, spotlight_delimiters,
 };

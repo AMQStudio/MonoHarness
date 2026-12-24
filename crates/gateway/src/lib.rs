@@ -31,6 +31,7 @@ pub mod marketplace;
 pub mod mcp_client;
 pub mod model_registry;
 pub mod notices;
+mod numbers;
 pub mod owner;
 pub mod percept_commands;
 pub mod plugin_context;

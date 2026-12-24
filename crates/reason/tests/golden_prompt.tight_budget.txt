@@ -528,16 +528,16 @@ surface_style: channel=messaging depth=concise; keep replies crisp, scannable, a
 context: bytes=794/900 dropped=10
 [/RUNTIME]
 [TEMPORAL]
-<now>1970-01-01T00:00:09.000Z</now>
-next Mondays: 5 January 1970, 12 January 1970
-local: 1970-01-01 07:00:09 WIB (Asia/Jakarta, +07:00, Thursday) — never append 'Z' to local times (use +07:00); set timezone="Asia/Jakarta" in system.schedule_manage.
+<now>1970-01-01T07:00:09+07:00</now>
+today: Thursday 1 January 1970; tomorrow: Friday 2 January 1970; next Mondays: 5 January 1970, 12 January 1970
+time zone: Asia/Jakarta, also of every time you give or read
 [/TEMPORAL]
 [NOTES]
 transcript_truncated: older turns were omitted because the conversation exceeded the model context window.
 [/NOTES]
 [TRIGGER]
 [UNTRUSTED_QUOTED]
-id=53 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=1970-01-01T00:00:09.000Z (1970-01-01 07:00 WIB) basis=told
+id=53 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=1970-01-01T07:00:09+07:00 basis=told
 > final urgent trigger
 [/UNTRUSTED_QUOTED]
 [/TRIGGER]
@@ -569,11 +569,11 @@ protocol: v1.0
 - subscription_readonly: explain plan/usage/quota read-only via system.subscription_info and direct users to Account/Usage in MonoHarness; never mutate billing or subscriptions
 [/SELF_GUIDE]
 [UNTRUSTED_QUOTED]
-id=39 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=1970-01-01T00:00:02.100Z (1970-01-01 07:00 WIB) basis=told
+id=39 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=1970-01-01T07:00:02+07:00 basis=told
 > filler message #10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 [/UNTRUSTED_QUOTED]
 [UNTRUSTED_QUOTED]
-id=42 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=1970-01-01T00:00:02.110Z (1970-01-01 07:00 WIB) basis=told
+id=42 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=1970-01-01T07:00:02+07:00 basis=told
 > filler message #11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 [/UNTRUSTED_QUOTED]
 [DYNAMIC_CAPABILITIES]
@@ -596,16 +596,16 @@ surface_style: channel=messaging depth=concise; keep replies crisp, scannable, a
 context: bytes=794/900 dropped=10
 [/RUNTIME]
 [TEMPORAL]
-<now>1970-01-01T00:00:09.000Z</now>
-next Mondays: 5 January 1970, 12 January 1970
-local: 1970-01-01 07:00:09 WIB (Asia/Jakarta, +07:00, Thursday) — never append 'Z' to local times (use +07:00); set timezone="Asia/Jakarta" in system.schedule_manage.
+<now>1970-01-01T07:00:09+07:00</now>
+today: Thursday 1 January 1970; tomorrow: Friday 2 January 1970; next Mondays: 5 January 1970, 12 January 1970
+time zone: Asia/Jakarta, also of every time you give or read
 [/TEMPORAL]
 [NOTES]
 transcript_truncated: older turns were omitted because the conversation exceeded the model context window.
 [/NOTES]
 [TRIGGER]
 [UNTRUSTED_QUOTED]
-id=53 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=1970-01-01T00:00:09.000Z (1970-01-01 07:00 WIB) basis=told
+id=53 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=1970-01-01T07:00:09+07:00 basis=told
 > final urgent trigger
 [/UNTRUSTED_QUOTED]
 [/TRIGGER]

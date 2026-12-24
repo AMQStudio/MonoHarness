@@ -25,6 +25,9 @@ const EXACT = new Set(["system.schedule_manage", "system.plugin_config"]);
 
 /** The arguments that mean something to people, with their names as people know them, on one line: "Never answered: Lina, Dodik". */
 function factsOf(args: object, locale: string, t: Dictionary, names: Record<string, string> = {}): string {
+  // One setting can also be given as its key and its value.
+  const { key: setting, value: wanted } = args as { key?: unknown; value?: unknown };
+  if (typeof setting === "string" && wanted !== undefined) return factsOf({ [setting]: wanted }, locale, t, names);
   return Object.entries(args).filter(([key, value]) => !INNER.has(key) && value !== null && !(key === "action" && value === "create")).map(([key, value]) => {
     if (value && typeof value === "object" && !Array.isArray(value)) return factsOf(value, locale, t, names);
     const name = key.split(".").pop() ?? key;

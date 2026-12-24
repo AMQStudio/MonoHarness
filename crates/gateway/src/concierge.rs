@@ -537,6 +537,14 @@ async fn execute_request(owner: &GatewayOwner, params: Value) -> RpcAnswer {
     .expect("ActionExecuteResult serializes"))
 }
 
+/// Whether a call can say which people have which rights, by their phone numbers.
+pub(crate) fn names_people(action: &monoharness_protocol::Action) -> bool {
+    matches!(
+        action.capability_id.as_str(),
+        CAP_CONFIG_SET | CAP_HARNESS_CHANGE | CAP_PEOPLE_MANAGE
+    )
+}
+
 /// Executes one built-in concierge capability against `owner`, returning `(ReceiptOutcome,
 /// optional reason_code, structured JSON detail)`.
 pub async fn execute_concierge_action(

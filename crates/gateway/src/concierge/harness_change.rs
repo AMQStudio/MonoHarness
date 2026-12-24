@@ -83,7 +83,7 @@ pub(super) async fn handle_memory_search(
             "messages": hits.iter().map(|hit| json!({
                 "chat": name_of_target(owner, &hit.place),
                 "from": if hit.soul_id == "person" { "person".to_owned() } else { owner.soul_display_name(&hit.soul_id) },
-                "at": monoharness_reason::format_absolute_utc(monoharness_protocol::Time::from_millis(hit.timestamp_ms)),
+                "at": owner.when(asker, hit.timestamp_ms),
                 "text": hit.text,
             })).collect::<Vec<_>>(),
         })),

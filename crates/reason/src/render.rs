@@ -65,9 +65,26 @@ pub fn format_absolute_utc(time: Time) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
 }
 
-/// The next two Mondays, `28 December 2026, 4 January 2027`: from these a model finds the day of any
-/// near date, which it otherwise guesses.
-fn next_mondays(time: Time, tz_name: &str) -> Option<String> {
+/// A moment as a person who lives in `tz_name` would write it, `2026-12-25T05:23:19+07:00`; in UTC when
+/// the time zone is not known. Everything a model reads uses it: a model that sees two clocks takes the
+/// day from the wrong one.
+#[must_use]
+pub fn format_when(time: Time, tz_name: Option<&str>) -> String {
+    let local = |tz: &str| {
+        let ms = i64::try_from(time.as_millis()).ok()?;
+        let zoned = jiff::Timestamp::from_millisecond(ms)
+            .ok()?
+            .to_zoned(jiff::tz::TimeZone::get(tz.trim()).ok()?);
+        Some(zoned.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string())
+    };
+    tz_name
+        .and_then(local)
+        .unwrap_or_else(|| format_absolute_utc(time))
+}
+
+/// Today, tomorrow and the next two Mondays by name: from these a model finds the day of any near
+/// date, which it otherwise guesses.
+fn days_ahead(time: Time, tz_name: &str) -> Option<String> {
     let tz = jiff::tz::TimeZone::get(tz_name.trim()).ok()?;
     let ms = i64::try_from(time.as_millis()).ok()?;
     let today = jiff::Timestamp::from_millisecond(ms)
@@ -76,57 +93,16 @@ fn next_mondays(time: Time, tz_name: &str) -> Option<String> {
         .date();
     let monday = today.nth_weekday(1, jiff::civil::Weekday::Monday).ok()?;
     let after = monday.nth_weekday(1, jiff::civil::Weekday::Monday).ok()?;
+    let named = |date: jiff::civil::Date| date.strftime("%A %-d %B %Y").to_string();
     let day = |date: jiff::civil::Date| date.strftime("%-d %B %Y").to_string();
-    Some(format!("{}, {}", day(monday), day(after)))
-}
-
-/// Formats an epoch-millisecond [`Time`] in an explicit IANA timezone (e.g. `"Asia/Jakarta"`)
-/// deterministically without reading ambient OS timezone.
-///
-/// Example output: `2026-12-05 10:42:17 WIB (Asia/Jakarta, +07:00, Saturday)`.
-#[must_use]
-pub fn format_local_datetime(time: Time, tz_name: &str) -> Option<String> {
-    let tz_clean = tz_name.trim();
-    if tz_clean.is_empty() {
-        return None;
-    }
-    let tz = jiff::tz::TimeZone::get(tz_clean).ok()?;
-    let ms = i64::try_from(time.as_millis()).ok()?;
-    let ts = jiff::Timestamp::from_millisecond(ms).ok()?;
-    let zoned = ts.to_zoned(tz);
-    let wall = zoned.strftime("%Y-%m-%d %H:%M:%S %Z").to_string();
-    let offset = zoned.strftime("%:z").to_string();
-    let weekday = zoned.strftime("%A").to_string();
     Some(format!(
-        "{wall} ({}, {offset}, {weekday})",
-        sanitize_single_line(tz_clean)
+        "today: {}; tomorrow: {}; next Mondays: {}, {}\ntime zone: {}, also of every time you give or read",
+        named(today),
+        named(today.tomorrow().ok()?),
+        day(monday),
+        day(after),
+        sanitize_single_line(tz_name),
     ))
-}
-
-fn format_local_iso8601(time: Time, tz_name: &str) -> Option<(String, String)> {
-    let tz_clean = tz_name.trim();
-    if tz_clean.is_empty() {
-        return None;
-    }
-    let tz = jiff::tz::TimeZone::get(tz_clean).ok()?;
-    let ms = i64::try_from(time.as_millis()).ok()?;
-    let ts = jiff::Timestamp::from_millisecond(ms).ok()?;
-    let zoned = ts.to_zoned(tz);
-    let iso = zoned.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string();
-    let offset = zoned.strftime("%:z").to_string();
-    Some((iso, offset))
-}
-
-fn format_local_short(time: Time, tz_name: &str) -> Option<String> {
-    let tz_clean = tz_name.trim();
-    if tz_clean.is_empty() {
-        return None;
-    }
-    let tz = jiff::tz::TimeZone::get(tz_clean).ok()?;
-    let ms = i64::try_from(time.as_millis()).ok()?;
-    let ts = jiff::Timestamp::from_millisecond(ms).ok()?;
-    let zoned = ts.to_zoned(tz);
-    Some(zoned.strftime("%Y-%m-%d %H:%M %Z").to_string())
 }
 
 /// Returns the opening and closing Spotlighting delimiters for `kind` (`R-43`).
@@ -406,6 +382,15 @@ pub struct RenderExtras {
 }
 
 impl RenderExtras {
+    /// The time zone of the assistant, when one is known.
+    fn time_zone(&self) -> Option<&str> {
+        self.timezone
+            .as_deref()
+            .or_else(|| self.runtime.as_ref()?.soul_timezone.as_deref())
+            .map(str::trim)
+            .filter(|tz| !tz.is_empty())
+    }
+
     /// Populates `event_payloads` from `store` strictly for `EventId`s already present in `plan`.
     pub fn populate_payloads_from_store(
         &mut self,
@@ -837,7 +822,7 @@ pub fn render_context_plan_for_purpose(
     if !sections.commitments.is_empty() {
         slots_in_order.push(ContextSlotKind::Commitments);
         dynamic_context.push('\n');
-        dynamic_context.push_str(&render_commitments(&sections.commitments));
+        dynamic_context.push_str(&render_commitments(&sections.commitments, extras));
     }
 
     // Structured Working Memory (pinned ahead of the rolling trigger, immune to tail eviction)
@@ -1338,7 +1323,7 @@ fn render_source_cards(cards: &[SourceLedgerCard]) -> String {
     out
 }
 
-fn render_commitments(commitments: &[CommitmentSlotItem]) -> String {
+fn render_commitments(commitments: &[CommitmentSlotItem], extras: &RenderExtras) -> String {
     let mut out = String::new();
     out.push_str("[COMMITMENTS]\n");
     if commitments.is_empty() {
@@ -1375,8 +1360,8 @@ fn render_commitments(commitments: &[CommitmentSlotItem]) -> String {
                     } else {
                         "active"
                     },
-                    format_absolute_utc(c.due_ms),
-                    format_absolute_utc(c.expiry_ms),
+                    format_when(c.due_ms, extras.time_zone()),
+                    format_when(c.expiry_ms, extras.time_zone()),
                     places.join(","),
                     people.join(","),
                 );
@@ -1391,8 +1376,8 @@ fn render_commitments(commitments: &[CommitmentSlotItem]) -> String {
                     } else {
                         "active"
                     },
-                    format_absolute_utc(c.due_ms),
-                    format_absolute_utc(c.expiry_ms),
+                    format_when(c.due_ms, extras.time_zone()),
+                    format_when(c.expiry_ms, extras.time_zone()),
                     places.join(","),
                     people.join(","),
                     sanitize_single_line(&c.condition),
@@ -1414,15 +1399,7 @@ fn render_working_memory(wm: &WorkingMemoryState, extras: &RenderExtras) -> Stri
     let updated_disp = if wm.updated_at_ms.as_millis() == 0 {
         "none".to_owned()
     } else {
-        let utc = format_absolute_utc(wm.updated_at_ms);
-        match extras
-            .timezone
-            .as_deref()
-            .and_then(|tz| format_local_short(wm.updated_at_ms, tz))
-        {
-            Some(local) => format!("{utc} ({local})"),
-            None => utc,
-        }
+        format_when(wm.updated_at_ms, extras.time_zone())
     };
     let _ = writeln!(
         out,
@@ -2212,33 +2189,10 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
 fn render_temporal(sections: &ContextSections, extras: &RenderExtras) -> String {
     let mut out = String::new();
     out.push_str("[TEMPORAL]\n");
-    let _ = writeln!(out, "<now>{}</now>", format_absolute_utc(sections.now_ms));
-    let tz_clean = extras
-        .timezone
-        .as_deref()
-        .or_else(|| {
-            extras
-                .runtime
-                .as_ref()
-                .and_then(|r| r.soul_timezone.as_deref())
-        })
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(tz) = tz_clean
-        && let Some(local) = format_local_datetime(sections.now_ms, tz)
-    {
-        let tz_s = sanitize_single_line(tz);
-        if let Some(mondays) = next_mondays(sections.now_ms, tz) {
-            let _ = writeln!(out, "next Mondays: {mondays}");
-        }
-        if let Some((_local_iso, offset)) = format_local_iso8601(sections.now_ms, tz) {
-            let _ = writeln!(
-                out,
-                "local: {local} — never append 'Z' to local times (use {offset}); set timezone=\"{tz_s}\" in system.schedule_manage."
-            );
-        } else {
-            let _ = writeln!(out, "local: {local}");
-        }
+    let tz = extras.time_zone();
+    let _ = writeln!(out, "<now>{}</now>", format_when(sections.now_ms, tz));
+    if let Some(days) = tz.and_then(|tz| days_ahead(sections.now_ms, tz)) {
+        let _ = writeln!(out, "{days}");
     }
     if let Some(cutoff) = &sections.knowledge_cutoff
         && !cutoff.trim().is_empty()
@@ -2286,9 +2240,10 @@ pub fn render_segment(
     let id_str = seg
         .event_id
         .map_or_else(|| "none".to_owned(), |id| id.to_string());
-    let time_str = seg
-        .timestamp_ms
-        .map_or_else(|| "unknown".to_owned(), format_absolute_utc);
+    let time_str = seg.timestamp_ms.map_or_else(
+        || "unknown".to_owned(),
+        |at| format_when(at, extras.time_zone()),
+    );
     let basis_str = match seg.basis {
         Some(MemoryBasis::Observed) => "observed",
         Some(MemoryBasis::Told) => "told",
@@ -2336,17 +2291,9 @@ pub fn render_segment(
         None => String::new(),
     };
 
-    let time_with_local = match (seg.timestamp_ms, extras.timezone.as_deref()) {
-        (Some(ts), Some(tz)) => match format_local_short(ts, tz) {
-            Some(local_short) => format!("{time_str} ({local_short})"),
-            None => time_str,
-        },
-        _ => time_str,
-    };
-
     let _ = write!(
         out,
-        "id={id_str} by={by_label}{place_part} taint={taint_str} frame={frame_str} time={time_with_local} basis={basis_str}",
+        "id={id_str} by={by_label}{place_part} taint={taint_str} frame={frame_str} time={time_str} basis={basis_str}",
     );
 
     if seg.slot == monoharness_core::ContextSlotKind::Recalled {
@@ -2421,11 +2368,19 @@ mod tests {
     use monoharness_protocol::Time;
 
     #[test]
-    fn the_next_mondays_are_named_across_the_year() {
+    fn the_days_ahead_are_named_across_the_year() {
         // Friday 25 December 2026, 04:42 in Jakarta.
         let now = Time::from_millis(1_798_148_520_000);
-        let mondays = next_mondays(now, "Asia/Jakarta").expect("zone");
-        assert_eq!(mondays, "28 December 2026, 4 January 2027");
+        let days = days_ahead(now, "Asia/Jakarta").expect("zone");
+        assert!(days.starts_with("today: Friday 25 December 2026; tomorrow: Saturday 26 December 2026; next Mondays: 28 December 2026, 4 January 2027"), "{days}");
+        assert_eq!(
+            format_when(now, Some("Asia/Jakarta")),
+            "2026-12-25T04:42:00+07:00"
+        );
+        assert_eq!(
+            format_when(now, Some("Mars/Olympus")),
+            "2026-12-24T21:42:00.000Z"
+        );
     }
 
     #[test]
@@ -2458,9 +2413,7 @@ mod tests {
             "native mode must guide direct tool calling"
         );
         assert!(
-            rendered
-                .dynamic_context
-                .contains("timezone=\"Asia/Jakarta\""),
+            rendered.dynamic_context.contains("time zone: Asia/Jakarta"),
             "dynamic context must include soul timezone: {}",
             rendered.dynamic_context
         );

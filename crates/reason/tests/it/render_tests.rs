@@ -1717,20 +1717,13 @@ fn render_unwraps_whatsapp_and_telegram_text_envelopes_and_says_media_in_words()
 
 #[test]
 fn recalled_wa_segment_in_tg_turn_preserves_place_provenance_timezone_and_anchor_hygiene() {
-    use monoharness_reason::{ActorRenderMeta, RuntimeRenderSnapshot, format_local_datetime};
+    use monoharness_reason::{ActorRenderMeta, RuntimeRenderSnapshot, format_when};
 
-    // 2026-12-05T03:42:17.000Z = 1_796_442_137_000 ms -> 2026-12-05 10:42:17 WIB (+07:00, Saturday)
     let now_utc = t(1_796_442_137_000);
-    let formatted_local =
-        format_local_datetime(now_utc, "Asia/Jakarta").expect("valid Asia/Jakarta timezone");
-    assert!(
-        formatted_local.contains("2026-12-05 10:42:17")
-            && formatted_local.contains("Asia/Jakarta")
-            && formatted_local.contains("+07:00")
-            && formatted_local.contains("Saturday"),
-        "unexpected local datetime formatting: {formatted_local}"
+    assert_eq!(
+        format_when(now_utc, Some("Asia/Jakarta")),
+        "2026-12-05T10:42:17+07:00"
     );
-    assert!(format_local_datetime(now_utc, "Mars/Olympus").is_none());
 
     let mut plan = sample_plan(true, None);
     plan.place = Some(PlaceId::new("tg:dm:456"));
@@ -1805,13 +1798,13 @@ fn recalled_wa_segment_in_tg_turn_preserves_place_provenance_timezone_and_anchor
     assert!(
         rendered
             .dynamic_context
-            .contains("local: 2026-12-05 10:42:17"),
+            .contains("<now>2026-12-05T10:42:17+07:00</now>\ntoday: Saturday 5 December 2026; tomorrow: Sunday 6 December 2026"),
         "[TEMPORAL] must render Asia/Jakarta local wall-clock:\n{}",
         rendered.dynamic_context
     );
     assert!(
-        rendered.dynamic_context.contains("(2026-12-05 10:42 "),
-        "segment time must include local wall-clock alongside UTC"
+        !rendered.dynamic_context.contains("2026-12-05T03:42"),
+        "nothing may show the clock of another time zone"
     );
     assert!(
         rendered.dynamic_context.contains(

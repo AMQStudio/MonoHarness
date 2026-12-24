@@ -221,7 +221,6 @@ impl<'a> Contact<'a> {
     }
 
     fn answer(&self, task: &DelegationTask, asked: AskedItem) -> Outcome {
-        let date = monoharness_protocol::Time::from_millis(task.updated_at_ms);
         done(json!({
             "reused": asked.reused,
             "pair_place": self.place,
@@ -233,7 +232,7 @@ impl<'a> Contact<'a> {
                 .map(|r| crate::runtime::extract_plain_message_text(r.result.as_bytes())),
             "error": task.error_message,
             "source_task_id": task.task_id,
-            "source_date": monoharness_reason::format_absolute_utc(date),
+            "source_date": self.owner.when(&self.from, task.updated_at_ms),
             "asked": asked,
         }))
     }

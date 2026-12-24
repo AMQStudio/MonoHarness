@@ -834,7 +834,7 @@ impl GatewayOwner {
             let is_theirs = |person: &&crate::config::PersonMappingConfig| {
                 person.accounts.iter().any(|account| {
                     account.body_id.as_str() == crate::config::ANY_APP
-                        && crate::identity::is_number_of(&account.account_id, place)
+                        && monoharness_valve::phone::is_number_of(&account.account_id, place)
                 })
             };
             cfg.persons.iter().find(is_theirs)?.name.clone()
@@ -861,6 +861,26 @@ impl GatewayOwner {
     #[must_use]
     pub fn soul_settings(&self) -> crate::config::SoulConfig {
         self.with_config(|cfg| cfg.soul.clone())
+    }
+
+    /// The time zone an assistant lives in: its own, else the one of all.
+    pub(crate) fn time_zone_of(&self, soul_id: &str) -> String {
+        let known = |tz: &str| jiff::tz::TimeZone::get(tz).is_ok();
+        let own = (soul_id != crate::souls::DEFAULT_SOUL_ID)
+            .then(|| self.config_get_soul(&json!({ "soul_id": soul_id })).ok())
+            .flatten()
+            .and_then(|v| {
+                let tz = v.pointer("/soul_config/soul/timezone")?.as_str()?.trim();
+                known(tz).then(|| tz.to_owned())
+            });
+        own.or_else(|| Some(self.soul_settings().timezone).filter(|tz| known(tz)))
+            .unwrap_or_else(|| "UTC".to_owned())
+    }
+
+    /// A moment as this assistant and its people write it.
+    pub(crate) fn when(&self, soul_id: &str, ms: u64) -> String {
+        let zone = self.time_zone_of(soul_id);
+        monoharness_reason::format_when(monoharness_protocol::Time::from_millis(ms), Some(&zone))
     }
 
     /// `[model]` settings: the active alias, budget, limits and prices.

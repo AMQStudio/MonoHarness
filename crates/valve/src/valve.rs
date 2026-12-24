@@ -89,14 +89,9 @@ fn is_meant(entry: &str, percept: &Percept) -> bool {
     if ids.contains(&entry) {
         return true;
     }
-    let digits: String = entry.chars().filter(char::is_ascii_digit).collect();
-    if digits.len() >= 7 && !entry.chars().any(char::is_alphabetic) {
-        // 0812… at home is 62812… in the id.
-        let number = digits.trim_start_matches('0');
-        return ids.iter().any(|id| {
-            id.split(|c: char| !c.is_ascii_digit())
-                .any(|n| n.ends_with(number))
-        });
+    let digits = entry.chars().filter(char::is_ascii_digit).count();
+    if digits >= 7 && !entry.chars().any(char::is_alphabetic) {
+        return ids.iter().any(|id| crate::phone::is_number_of(entry, id));
     }
     serde_json::from_slice::<serde_json::Value>(percept.payload.as_bytes())
         .ok()

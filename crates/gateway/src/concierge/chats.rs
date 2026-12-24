@@ -235,8 +235,9 @@ pub(super) async fn handle_chats_read(
         heard.sort_by_key(|m| m.at_ms);
     }
     let heard = heard.into_iter().filter(|m| m.at_ms >= since);
+    let zone = owner.time_zone_of(asker);
     let at = |ms: u64| {
-        monoharness_reason::format_absolute_utc(monoharness_protocol::Time::from_millis(ms))
+        monoharness_reason::format_when(monoharness_protocol::Time::from_millis(ms), Some(&zone))
     };
     if words.is_some() || chat.is_some() {
         let found: Vec<Heard> = heard

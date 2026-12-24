@@ -414,25 +414,6 @@ fn local_day(sched: &PersistedSchedule) -> Option<String> {
     (sched.watch.is_none()).then(|| zoned.strftime("%A %-d %B %Y %H:%M").to_string())
 }
 
-fn soul_default_timezone(owner: &GatewayOwner, soul_id: &str) -> String {
-    if soul_id != crate::souls::DEFAULT_SOUL_ID
-        && let Ok(v) = owner.config_get_soul(&json!({ "soul_id": soul_id }))
-        && let Some(tz) = v
-            .pointer("/soul_config/soul/timezone")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && jiff::tz::TimeZone::get(s).is_ok())
-    {
-        return tz.to_owned();
-    }
-    let tz = owner.soul_settings().timezone;
-    if jiff::tz::TimeZone::get(&tz).is_ok() {
-        tz
-    } else {
-        "UTC".to_owned()
-    }
-}
-
 pub(super) async fn handle_schedule_manage(
     owner: &GatewayOwner,
     payload: &[u8],
@@ -488,7 +469,7 @@ pub(super) async fn handle_schedule_manage(
                     );
                 }
                 Some(raw) => raw.to_owned(),
-                None => soul_default_timezone(owner, &soul_id),
+                None => owner.time_zone_of(&soul_id),
             };
             let place = place
                 .map(ToOwned::to_owned)

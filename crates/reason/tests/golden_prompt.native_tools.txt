@@ -422,13 +422,13 @@ surface_style: channel=messaging depth=concise; keep replies crisp, scannable, a
 context: bytes=367/unlimited dropped=0
 [/RUNTIME]
 [TEMPORAL]
-<now>1970-01-01T00:00:02.000Z</now>
-next Mondays: 5 January 1970, 12 January 1970
-local: 1970-01-01 07:00:02 WIB (Asia/Jakarta, +07:00, Thursday) — never append 'Z' to local times (use +07:00); set timezone="Asia/Jakarta" in system.schedule_manage.
+<now>1970-01-01T07:00:02+07:00</now>
+today: Thursday 1 January 1970; tomorrow: Friday 2 January 1970; next Mondays: 5 January 1970, 12 January 1970
+time zone: Asia/Jakarta, also of every time you give or read
 [/TEMPORAL]
 [TRIGGER]
 [UNTRUSTED_QUOTED]
-id=8 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=1970-01-01T00:00:02.000Z (1970-01-01 07:00 WIB) basis=told
+id=8 by=owner place=room:main [Living room] taint=untrusted frame=[UNTRUSTED_PERCEPT] time=1970-01-01T07:00:02+07:00 basis=told
 > Please write a note that the plants need water.
 [/UNTRUSTED_QUOTED]
 [/TRIGGER]

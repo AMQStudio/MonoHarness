@@ -212,6 +212,7 @@ pub struct ValveDoorController {
     conversation: Option<(ActionId, Option<PlaceId>)>,
     /// `[[person]]` actors last applied to the snapshot, so a removed person stops being known.
     config_persons: std::collections::BTreeSet<ActorId>,
+    written_numbers: crate::numbers::WrittenNumbers,
 }
 
 impl fmt::Debug for ValveDoorController {
@@ -247,6 +248,7 @@ impl ValveDoorController {
             conversation: None,
             denial_receipts: BTreeMap::new(),
             config_persons,
+            written_numbers: crate::numbers::WrittenNumbers::default(),
         }
     }
 
@@ -307,6 +309,8 @@ impl ValveDoorController {
 
 impl Doors for ValveDoorController {
     fn inbound(&mut self, percept: &mut Percept) -> DoorDecision {
+        let said = crate::runtime::extract_plain_message_text(percept.payload.as_bytes());
+        self.written_numbers.note(&said);
         self.valve.inbound(percept)
     }
 
@@ -354,6 +358,18 @@ impl Doors for ValveDoorController {
             return DoorDecision::Refuse {
                 rule: "config.unknown_key".to_owned(),
                 reason,
+            };
+        }
+        if crate::concierge::names_people(action)
+            && let Some((given, written)) = self
+                .written_numbers
+                .mistyped(&String::from_utf8_lossy(action.payload.as_bytes()))
+        {
+            return DoorDecision::Refuse {
+                rule: "number.mistyped".to_owned(),
+                reason: format!(
+                    "{given} is one digit off the number that was written, {written}: copy it digit by digit and call again"
+                ),
             };
         }
         let grants_before = self.valve.approval_manager().grants().len();
@@ -617,6 +633,10 @@ impl DoorController for ValveDoorController {
         self.denial_receipts.clear();
         self.pending_events.clear();
         self.valve.replay_from_events(events);
+        for said in events.iter().filter(|e| e.kind == EventKind::Percept) {
+            let said = crate::runtime::extract_plain_message_text(said.payload.as_bytes());
+            self.written_numbers.note(&said);
+        }
         let (_, projected) = monoharness_valve::project_pending_approvals_from_events(
             events,
             self.valve.snapshot().owner_actor_id.as_ref(),

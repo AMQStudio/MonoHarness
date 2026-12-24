@@ -5,6 +5,7 @@
 
 pub mod approvals;
 pub mod config;
+pub mod phone;
 pub mod policy;
 pub mod quiet_hours;
 pub mod rbac;

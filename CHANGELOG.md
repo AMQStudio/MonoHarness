@@ -112,6 +112,10 @@
   turns are then untrusted, so that risky actions in them ask. The limit of a few questions an hour holds only for turns
   that others began.
 - The assistant is told the dates of the next Mondays, and a new schedule answers with its day of the week.
+- The model reads one clock: `<now>`, message times, plans and `chats.read` are in the time zone of the assistant, with today
+  and tomorrow by name. `monoharness_reason::format_when` replaces `format_local_datetime`.
+- A phone number that is one digit off the one somebody wrote is refused before a card asks for it.
+- A late answer stays above one that has not been written yet; a plugin installed a moment ago names its settings on cards.
 - Several tabs no longer block each other: a tab nobody looks at lets its connections go and catches up when it is seen
   again; one of them keeps listening for notifications.
 - The Scheduled page shows a schedule that waits for messages in a chat. Runs that ended without a word are left out of
