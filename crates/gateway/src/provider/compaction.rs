@@ -26,6 +26,7 @@ const SUMMARY_INSTRUCTIONS: &str = concat!(
 );
 
 const MAX_SUMMARY_DEPTH: usize = 4;
+const MAX_SUMMARY_WORDS: u64 = 1_500;
 
 /// Compaction record produced during a model execution and persisted by the owner loop before
 /// handling the model result.
@@ -187,13 +188,40 @@ fn summary_input_budget(context_window: Option<u64>) -> Option<usize> {
     )
 }
 
-fn build_summary_request(base: &ModelRequest, source_text: String) -> ModelRequest {
+/// The most words a summary should have: it is read again with every step.
+fn summary_words(context_window: Option<u64>) -> u64 {
+    context_window
+        .filter(|&w| w > 0)
+        .map_or(MAX_SUMMARY_WORDS, |w| {
+            (w / 16).clamp(200, MAX_SUMMARY_WORDS)
+        })
+}
+
+/// True when the older part holds enough that no summary covers yet. Without that, every step of a
+/// long turn would only write the summary of the summary again.
+fn worth_a_summary(older: &[ModelMessage], context_window: Option<u64>) -> bool {
+    let fresh: usize = older
+        .iter()
+        .filter(|m| {
+            m.meta
+                .as_ref()
+                .is_none_or(|meta| meta.prior_source_ids.is_empty())
+        })
+        .map(msg_tokens)
+        .sum();
+    fresh > 0 && fresh as u64 >= context_window.unwrap_or(0) / 10
+}
+
+fn build_summary_request(base: &ModelRequest, source_text: String, max_words: u64) -> ModelRequest {
+    let instructions = format!(
+        "{SUMMARY_INSTRUCTIONS} Use at most {max_words} words: open work and decisions first, and only the outcome of what is finished."
+    );
     ModelRequest {
         request_id: base.request_id,
         purpose: ModelPurpose::Consolidate,
         model: base.model.clone(),
         messages: vec![
-            ModelMessage::text(MessageRole::System, SUMMARY_INSTRUCTIONS),
+            ModelMessage::text(MessageRole::System, instructions),
             ModelMessage::text(MessageRole::User, source_text),
         ],
         response_schema: ResponseSchemaMode::None,
@@ -212,19 +240,20 @@ fn build_summary_request(base: &ModelRequest, source_text: String) -> ModelReque
 fn summarize_text_in_pieces(
     base: &ModelRequest,
     pieces: Vec<String>,
-    input_budget_tokens: Option<usize>,
+    context_window: Option<u64>,
     depth: usize,
     summarize: &mut dyn FnMut(&ModelRequest) -> Option<String>,
 ) -> Option<String> {
     if pieces.is_empty() || depth > MAX_SUMMARY_DEPTH {
         return None;
     }
+    let words = summary_words(context_window);
     let joined = pieces.join("\n");
-    let Some(budget) = input_budget_tokens else {
-        return summarize(&build_summary_request(base, joined));
+    let Some(budget) = summary_input_budget(context_window) else {
+        return summarize(&build_summary_request(base, joined, words));
     };
     if estimate_prompt_tokens(&joined) <= budget || pieces.len() == 1 {
-        return summarize(&build_summary_request(base, joined));
+        return summarize(&build_summary_request(base, joined, words));
     }
 
     let mut chunks: Vec<String> = Vec::new();
@@ -244,15 +273,15 @@ fn summarize_text_in_pieces(
         chunks.push(current);
     }
     if chunks.len() == 1 {
-        return summarize(&build_summary_request(base, chunks.remove(0)));
+        return summarize(&build_summary_request(base, chunks.remove(0), words));
     }
 
     let mut partials: Vec<String> = Vec::with_capacity(chunks.len());
     for chunk in chunks {
-        let partial = summarize(&build_summary_request(base, chunk))?;
+        let partial = summarize(&build_summary_request(base, chunk, words))?;
         partials.push(partial);
     }
-    summarize_text_in_pieces(base, partials, input_budget_tokens, depth + 1, summarize)
+    summarize_text_in_pieces(base, partials, context_window, depth + 1, summarize)
 }
 
 /// Builds a compacted version of `req` by summarising older complete turns (or older finished
@@ -281,6 +310,13 @@ pub(super) fn compact_request(
         return None;
     }
 
+    let total_tokens: usize = req.messages.iter().map(msg_tokens).sum();
+    let may_wait = !allow_cut_without_summary
+        && context_window.is_some_and(|win| total_tokens <= win as usize);
+    if may_wait && !worth_a_summary(&split.older, context_window) {
+        return None;
+    }
+
     let kept_event_ids = collect_event_ids(&split.kept, false);
     let mut source_event_ids = collect_event_ids(&split.older, true);
     source_event_ids.retain(|id| !kept_event_ids.contains(id));
@@ -290,18 +326,9 @@ pub(super) fn compact_request(
         .iter()
         .map(|msg| format!("{}: {}", msg.role.as_str(), message_text(msg)))
         .collect();
-    let summary_text = summarize_text_in_pieces(
-        req,
-        pieces,
-        summary_input_budget(context_window),
-        0,
-        summarize,
-    );
-    if summary_text.is_none() && !allow_cut_without_summary {
-        let total_tokens: usize = req.messages.iter().map(msg_tokens).sum();
-        if context_window.is_some_and(|win| total_tokens <= win as usize) {
-            return None;
-        }
+    let summary_text = summarize_text_in_pieces(req, pieces, context_window, 0, summarize);
+    if summary_text.is_none() && may_wait {
+        return None;
     }
 
     let mut messages = Vec::with_capacity(
@@ -492,6 +519,42 @@ mod tests {
             split.recent[2].meta.as_ref().unwrap().event_ids,
             vec![EventId::new(5)]
         );
+    }
+
+    #[test]
+    fn a_summary_is_not_written_again_without_news() {
+        let summary = TranscriptMessageMeta {
+            prior_source_ids: vec![EventId::new(1), EventId::new(2)],
+            ..meta(3, false)
+        };
+        let older_step = |words: usize| {
+            let text = "news ".repeat(words);
+            vec![
+                ModelMessage::with_meta(MessageRole::User, "old ".repeat(300), summary.clone()),
+                ModelMessage::with_meta(MessageRole::User, "ask", meta(4, true)),
+                ModelMessage::with_meta(MessageRole::Assistant, text, meta(5, false)),
+                ModelMessage::with_meta(MessageRole::User, "next", meta(6, true)),
+            ]
+        };
+        for (words, forced, expected) in [(5, false, 0), (400, false, 1), (5, true, 1)] {
+            let mut calls = 0;
+            let done = compact_request(
+                &make_req(older_step(words)),
+                4,
+                Some(3_000),
+                forced,
+                &mut |request| {
+                    calls += 1;
+                    assert!(message_text(&request.messages[0]).contains("at most 200 words"));
+                    Some("notes".to_owned())
+                },
+            );
+            assert_eq!(
+                (calls, done.is_some()),
+                (expected, expected == 1),
+                "{words} {forced}"
+            );
+        }
     }
 
     #[test]
