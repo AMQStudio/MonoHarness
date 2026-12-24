@@ -181,7 +181,7 @@ activity.en = { running = "Preparing the attachment", done = "Prepared the attac
 activity.id = { running = "Menyiapkan lampiran", done = "Menyiapkan lampiran" }
 
 [contributes.capabilities."workspace.export_blob"]
-kind = "write"
+kind = "read"
 spill = false
 label = "Export Attachment Blob"
 subject = "path"
@@ -189,7 +189,7 @@ activity.en = { running = "Attaching {subject}", done = "Attached {subject}" }
 activity.id = { running = "Melampirkan {subject}", done = "Melampirkan {subject}" }
 
 [contributes.capabilities."pdf.index"]
-kind = "write"
+kind = "read"
 spill = false
 label = "Index PDFs"
 subject = "path"

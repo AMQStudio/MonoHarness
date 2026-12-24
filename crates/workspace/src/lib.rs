@@ -134,6 +134,7 @@ const UNDOABLE_TOOLS: &[&str] = &[
     "artifact.version",
     "artifact.write",
     "workspace.edit",
+    "workspace.stage_blob",
     "workspace.write",
     "workspace.write_binary",
 ];
@@ -1448,13 +1449,25 @@ impl WorkspaceBody {
         }))
     }
 
-    /// Keeps what a file holds now, so that the change that follows can be undone. Refuses when that
-    /// is not possible, and for Git's own files: Git runs some of them, and Undo does not cover them.
-    fn keep_for_undo(
+    /// Writes a file and records what it held before, so that the change can be undone. Refuses when
+    /// that is not possible, and for Git's own files: Git runs some of them, and Undo does not cover
+    /// them. Returns the path as the model and the person see it.
+    fn write_file(
         &self,
         actor_root: &Path,
         target: &Path,
-    ) -> Result<Option<changes::FileSnapshot>, OpError> {
+        bytes: &[u8],
+        payload: &Value,
+        quota_bytes: u64,
+    ) -> Result<String, OpError> {
+        let max_bytes = self.config.max_file_bytes;
+        check_write_limits(
+            actor_root,
+            target,
+            bytes.len() as u64,
+            max_bytes,
+            quota_bytes,
+        )?;
         let rel = display_relative(actor_root, target);
         if rel.split('/').any(|part| part.eq_ignore_ascii_case(".git")) {
             return Err(OpError::refused(
@@ -1462,17 +1475,34 @@ impl WorkspaceBody {
                 format!("'{rel}' belongs to Git; change it with a git command"),
             ));
         }
-        let kept = self
+        let before = self
             .changes
             .capture_file(target)
             .map_err(|e| SandboxError::Io(format!("cannot keep the former '{rel}': {e:?}")))?;
-        if kept.as_ref().is_some_and(|before| !before.stored) {
-            return Err(OpError::refused(
-                "ERR_NOT_UNDOABLE",
-                format!("'{rel}' is too large to keep for Undo; write to a new file"),
-            ));
-        }
-        Ok(kept)
+        let kind = match &before {
+            None => changes::ChangeKind::Created,
+            Some(file) if file.stored => changes::ChangeKind::Changed,
+            Some(_) => {
+                return Err(OpError::refused(
+                    "ERR_NOT_UNDOABLE",
+                    format!("'{rel}' is too large to keep for Undo; write to a new file"),
+                ));
+            }
+        };
+        write_atomic(target, bytes)?;
+        let after = self.changes.capture_file(target).ok().flatten();
+        let _ = self.changes.record_change(
+            &task_id_of(payload),
+            actor_key_of(actor_root),
+            actor_root,
+            &rel,
+            None,
+            kind,
+            before,
+            after,
+            self.current_timestamp_ms(),
+        );
+        Ok(rel)
     }
 
     fn cap_write(
@@ -1503,34 +1533,8 @@ impl WorkspaceBody {
         }
 
         let bytes = text.as_bytes();
-        check_write_limits(
-            actor_root,
-            &target,
-            bytes.len() as u64,
-            self.config.max_file_bytes,
-            quota_bytes,
-        )?;
         let before = display::Before::read(&target, self.config.max_file_bytes);
-        let snap_before = self.keep_for_undo(actor_root, &target)?;
-        write_atomic(&target, bytes)?;
-        let snap_after = self.changes.capture_file(&target).ok().flatten();
-        let rel = display_relative(actor_root, &target);
-        let kind = if snap_before.is_some() {
-            changes::ChangeKind::Changed
-        } else {
-            changes::ChangeKind::Created
-        };
-        let _ = self.changes.record_change(
-            &task_id_of(payload),
-            actor_key_of(actor_root),
-            actor_root,
-            &rel,
-            None,
-            kind,
-            snap_before,
-            snap_after,
-            self.current_timestamp_ms(),
-        );
+        let rel = self.write_file(actor_root, &target, bytes, payload, quota_bytes)?;
         Ok(json!({
             "path": rel,
             "abs_path": target.display().to_string(),
@@ -1593,29 +1597,7 @@ impl WorkspaceBody {
         let (updated, replacements) = apply_smart_edit(text, old, new, replace_all)?;
 
         let out_bytes = updated.as_bytes();
-        check_write_limits(
-            actor_root,
-            &target,
-            out_bytes.len() as u64,
-            self.config.max_file_bytes,
-            quota_bytes,
-        )?;
-        let snap_before = self.keep_for_undo(actor_root, &target)?;
-        write_atomic(&target, out_bytes)?;
-        let snap_after = self.changes.capture_file(&target).ok().flatten();
-
-        let rel = display_relative(actor_root, &target);
-        let _ = self.changes.record_change(
-            &task_id_of(payload),
-            actor_key_of(actor_root),
-            actor_root,
-            &rel,
-            None,
-            changes::ChangeKind::Changed,
-            snap_before,
-            snap_after,
-            self.current_timestamp_ms(),
-        );
+        let rel = self.write_file(actor_root, &target, out_bytes, payload, quota_bytes)?;
         let before = display::Before::Text(text.to_owned());
         Ok(json!({
             "path": rel,
@@ -2102,17 +2084,10 @@ impl WorkspaceBody {
             )
             .into());
         }
-        check_write_limits(
-            actor_root,
-            &target,
-            bytes.len() as u64,
-            self.config.max_file_bytes,
-            quota_bytes,
-        )?;
-        write_atomic(&target, &bytes)?;
+        let rel = self.write_file(actor_root, &target, &bytes, payload, quota_bytes)?;
 
         Ok(json!({
-            "path": display_relative(actor_root, &target),
+            "path": rel,
             "byte_len": bytes.len(),
             "sha256": crate::waist2_io::sha256_hex(&bytes),
         }))
@@ -2561,36 +2536,8 @@ impl WorkspaceBody {
             .decode(trimmed)
             .map_err(|e| OpError::failed("ERR_INVALID_BASE64", format!("invalid base64: {e}")))?;
 
-        check_write_limits(
-            actor_root,
-            &target,
-            bytes.len() as u64,
-            self.config.max_file_bytes,
-            quota_bytes,
-        )?;
         let before = display::Before::read(&target, self.config.max_file_bytes);
-        let snap_before = self.keep_for_undo(actor_root, &target)?;
-        write_atomic(&target, &bytes)?;
-        let snap_after = self.changes.capture_file(&target).ok().flatten();
-        let rel_bin = display_relative(actor_root, &target);
-        let kind = if snap_before.is_some() {
-            changes::ChangeKind::Changed
-        } else {
-            changes::ChangeKind::Created
-        };
-        let _ = self.changes.record_change(
-            &task_id_of(payload),
-            actor_key_of(actor_root),
-            actor_root,
-            &rel_bin,
-            None,
-            kind,
-            snap_before,
-            snap_after,
-            self.current_timestamp_ms(),
-        );
-
-        let rel = display_relative(actor_root, &target);
+        let rel = self.write_file(actor_root, &target, &bytes, payload, quota_bytes)?;
         Ok(json!({
             "display": display::written(&rel, &before, std::str::from_utf8(&bytes).ok()),
             "path": rel,
