@@ -150,9 +150,15 @@ async fn reloaded(env: &Env) -> Vec<(String, String, String)> {
 }
 
 async fn reloads_as(env: &Env, turns: [(&str, &str); 2]) {
-    let expected: Vec<_> = turns
+    let order = turns
         .into_iter()
-        .flat_map(|(turn, status)| [("user", turn, ""), ("assistant", turn, status)])
+        .flat_map(|(turn, status)| [("user", turn, ""), ("assistant", turn, status)]);
+    reloads_in_order(env, order.collect()).await;
+}
+
+async fn reloads_in_order(env: &Env, order: Vec<(&str, &str, &str)>) {
+    let expected: Vec<_> = order
+        .into_iter()
         .map(|(role, turn, status)| (role.to_owned(), turn.to_owned(), status.to_owned()))
         .collect();
     let mut shown = Vec::new();
@@ -164,6 +170,21 @@ async fn reloads_as(env: &Env, turns: [(&str, &str); 2]) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(shown, expected);
+}
+
+/// The answer of a turn that waited is news: it stands last and quotes its question.
+async fn comes_last(env: &Env, turn: &str, beside: &str) {
+    let order = vec![
+        ("user", turn, ""),
+        ("user", beside, ""),
+        ("assistant", beside, "completed"),
+        ("assistant", turn, "completed"),
+    ];
+    reloads_in_order(env, order).await;
+    let history = get(env, &format!("/api/sessions/{PLACE}/messages")).await;
+    let last = history["messages"].as_array().and_then(|m| m.last());
+    let quoted = &last.expect("an answer")["reply_to"]["text"];
+    assert_eq!(quoted, "Remind me every day");
 }
 
 async fn approve(env: &Env) {
@@ -221,8 +242,7 @@ async fn a_message_beside_a_turn_that_waits_for_approval_is_answered_at_once() {
         let body = first.wait_for("the first answer", ended).await;
         assert_eq!(terminal_status(&body).as_deref(), Some("completed"));
         assert!(body.contains(AFTER), "{body}");
-        let now = [(turn.as_str(), "completed"), (&beside, "completed")];
-        reloads_as(&env, now).await;
+        comes_last(&env, &turn, &beside).await;
         env.rt.shutdown().await;
     }
 }
@@ -276,7 +296,6 @@ async fn a_turn_that_waits_for_approval_waits_on_after_a_restart() {
     monoharness_web::routes::resume_interrupted_turns(env.state.clone()).await;
     reloads_as(&env, now).await;
     approve(&env).await;
-    let now = [(turn.as_str(), "completed"), (&beside, "completed")];
-    reloads_as(&env, now).await;
+    comes_last(&env, &turn, &beside).await;
     env.rt.shutdown().await;
 }

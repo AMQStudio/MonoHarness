@@ -872,6 +872,35 @@ pub(crate) fn drop_joined_messages(messages: &mut Vec<Value>, turn_id: &str) {
     messages.retain(|m| m["joined"] != true || m["turn_id"] != turn_id);
 }
 
+/// When people wrote something else while the turn of the question at `asked` waited, its answer is news:
+/// it goes to the end of the chat, with the question quoted. Returns whether it does.
+pub(crate) fn quote_when_late(
+    messages: &[Value],
+    asked: usize,
+    turn_id: &str,
+    answer: &mut Value,
+    at_ms: &Value,
+) -> bool {
+    let late = messages[asked + 1..]
+        .iter()
+        .any(|m| m["role"] == "user" && m["turn_id"] != turn_id);
+    if late {
+        let question = &messages[asked];
+        let id = question["id"]
+            .as_str()
+            .map_or_else(|| question["id"].to_string(), ToOwned::to_owned);
+        let text: String = question["text"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(200)
+            .collect();
+        answer["reply_to"] = json!({ "id": id, "from": "person", "text": text });
+        answer["timestamp_ms"] = at_ms.clone();
+    }
+    late
+}
+
 /// Puts the view of an ended turn on that turn's one assistant message, which is created with
 /// `id` after the user's message when the turn ended before it said anything.
 pub(crate) fn show_ended_turn(
@@ -932,8 +961,15 @@ pub(crate) fn show_ended_turn(
         meta["error"] = error.clone();
     }
     message["meta"] = meta;
+    let late = view["waited"] == true
+        && quote_when_late(out, asked, turn_id, &mut message, &view["finished_at_ms"]);
     out.retain(|m| !of_turn(m, "assistant"));
-    out.insert(answer.unwrap_or(asked + 1), message);
+    let at = if late {
+        out.len()
+    } else {
+        answer.unwrap_or(asked + 1)
+    };
+    out.insert(at, message);
 }
 
 pub fn messages_from_events(events: &[Value], place: &str, owner_actor: &str) -> Vec<Value> {

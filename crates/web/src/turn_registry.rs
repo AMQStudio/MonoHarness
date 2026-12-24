@@ -1523,11 +1523,15 @@ impl ActiveTurnRegistry {
     /// Durable envelope stream and start time of an active or tombstoned turn.
     /// The server does not fold `TurnView`; the client folds these envelopes.
     #[must_use]
-    pub fn live_events(&self, turn_id: &str) -> Option<(Vec<TurnEnvelope>, TurnStatus, u64)> {
-        self.lock()
-            .turns
-            .get(turn_id)
-            .map(|r| (r.log.iter().cloned().collect(), r.status, r.started_at_ms))
+    pub fn live_events(&self, turn_id: &str) -> Option<(Vec<TurnEnvelope>, bool, u64)> {
+        self.lock().turns.get(turn_id).map(|r| {
+            let works_again = r.waited && r.status != TurnStatus::RequiresAction;
+            (
+                r.log.iter().cloned().collect(),
+                works_again,
+                r.started_at_ms,
+            )
+        })
     }
 
     /// What the client was shown of an ended turn, ready to be stored; `None` while it runs.
@@ -1539,6 +1543,7 @@ impl ActiveTurnRegistry {
             json!({
                 "started_at_ms": rec.started_at_ms,
                 "finished_at_ms": rec.finished_at_ms,
+                "waited": rec.waited,
                 "events": rec.compact_events(),
             })
         })

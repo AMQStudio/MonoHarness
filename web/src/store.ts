@@ -292,6 +292,7 @@ async function consumeChatStream(
   let sawSoulMutation = false;
   let terminal = isTerminalStatus(view.status) && view.status !== "queued";
   let routing = false;
+  let waited = view.status === "requires_action";
   let madeProgress = false;
   const seenTools = new Set<string>();
 
@@ -388,6 +389,8 @@ async function consumeChatStream(
       onDurable(env);
       dropJoined();
       render();
+      waited ||= view.status === "requires_action";
+      if (waited && view.status !== "requires_action") set((s) => patchPlaceMessagesState(s, place, (msgs) => lateAnswerLast(msgs, isThisTurn)));
       set((s) => waitingPatch(s, place, waitsForUser(view)));
       if (view.status === "requires_action") {
         // Parked: the stream stays open; only the composer unlocks. A job in the background is still work.
@@ -518,6 +521,16 @@ async function consumeChatStream(
     }
   }
   return { sawContent, turnId, errorDetail: [receivedError ?? "", receivedErrorCode].filter(Boolean).join(" ") };
+}
+
+/** When people wrote something else while its turn waited, an answer is news: it goes last and quotes the question. */
+export function lateAnswerLast(messages: UiMessage[], isAnswer: (m: UiMessage) => boolean): UiMessage[] {
+  const at = messages.findIndex(isAnswer);
+  if (at < 0 || !messages.slice(at + 1).some((m) => m.role === "user" && !m.joining)) return messages;
+  const question = messages.slice(0, at).findLast((m) => m.role === "user");
+  const answer = messages[at].reply_to || !question ? messages[at]
+    : { ...messages[at], reply_to: { id: question.id, from: "person", text: question.text.slice(0, 200) } };
+  return [...messages.slice(0, at), ...messages.slice(at + 1), answer];
 }
 
 /**

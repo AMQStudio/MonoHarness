@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useStore } from "./store";
+import { lateAnswerLast, useStore } from "./store";
 import { setMonoApiClient, type MonoApiClient } from "./kit/client";
 import type { AttachmentInfo, TurnEnvelope, UiMessage } from "./api/types";
 import { completedTurn, ev, frames, replyStream, streamOf } from "./test-utils/turnFrames";
@@ -405,5 +405,22 @@ describe("a message that changes while an answer is written", () => {
     finish();
     await sent;
     await vi.waitFor(() => expect(useStore.getState().messages.map((m) => m.text)).toEqual(["with the card"]));
+  });
+});
+
+describe("an answer that comes late", () => {
+  const say = (id: string, role: "user" | "assistant", more: Partial<UiMessage> = {}): UiMessage => ({ id, role, text: id, ...more });
+  const isAnswer = (m: UiMessage) => m.id === "a1";
+  const order = (messages: UiMessage[]) => lateAnswerLast(messages, isAnswer).map((m) => m.id);
+
+  it("goes last and quotes its question when something else was written since", () => {
+    const messages = [say("q1", "user"), say("a1", "assistant"), say("q2", "user"), say("a2", "assistant")];
+    expect(order(messages)).toEqual(["q1", "q2", "a2", "a1"]);
+    expect(lateAnswerLast(messages, isAnswer).at(-1)?.reply_to).toEqual({ id: "q1", from: "person", text: "q1" });
+  });
+
+  it("stays when nothing was written since, or only a message that joins it", () => {
+    const messages = [say("q1", "user"), say("a1", "assistant"), say("q2", "user", { joining: true })];
+    expect(lateAnswerLast(messages, isAnswer)).toBe(messages);
   });
 });

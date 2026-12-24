@@ -193,6 +193,7 @@ export const MessageItem: FC = memo(function MessageItem() {
   const isLast = actions.isLastAssistant(String(message.id));
   return (
     <Spoken id={String(message.id)} by={raw?.soul_id}>
+      {raw?.reply_to ? <QuoteLine quoted={raw.reply_to} /> : null}
       {raw?.parts || raw?.pending ? (
         <Turn
           message={raw}

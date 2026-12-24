@@ -68,7 +68,8 @@ describe("a chat opened with a turn that waits beside one that works", () => {
     const answers = () => useStore.getState().messages.filter((m) => m.role === "assistant").map((m) => [m.turn_id, m.status, m.text]);
     await waitFor(() => expect(answers()).toEqual([["turn-1", "requires_action", ""], ["turn-2", "completed", "Second answer."]]));
     approve();
-    await waitFor(() => expect(answers()).toEqual([["turn-1", "completed", "First answer."], ["turn-2", "completed", "Second answer."]]));
+    await waitFor(() => expect(answers()).toEqual([["turn-2", "completed", "Second answer."], ["turn-1", "completed", "First answer."]]));
+    expect(useStore.getState().messages.at(-1)?.reply_to?.text).toBe("first");
   });
 });
 

@@ -23,7 +23,7 @@ fn overlay_live_turns(
             }
             continue;
         }
-        let Some((events, _status, started_at)) = turns.live_events(&turn_id) else {
+        let Some((events, works_again, started_at)) = turns.live_events(&turn_id) else {
             continue;
         };
         crate::sse::drop_joined_messages(&mut messages, &turn_id);
@@ -36,27 +36,42 @@ fn overlay_live_turns(
             !drop
         });
         let meta = json!({ "started_at": iso_from_ms(started_at) });
-        if let Some(message) = messages.iter_mut().find(|m| of_turn(m)) {
-            message["events"] = json!(events);
-            message["meta"] = meta;
-            continue;
-        }
-        let answer = json!({
-            "id": format!("turn-{turn_id}"),
-            "role": "assistant",
-            "text": "",
-            "content": "",
-            "kind": "action",
-            "place": place,
-            "turn_id": turn_id,
-            "events": events,
-            "meta": meta,
-            "timestamp_ms": started_at,
-        });
+        let written = messages.iter().position(of_turn);
+        let mut answer = written.map_or_else(
+            || {
+                json!({
+                    "id": format!("turn-{turn_id}"),
+                    "role": "assistant",
+                    "text": "",
+                    "content": "",
+                    "kind": "action",
+                    "place": place,
+                    "turn_id": turn_id,
+                    "timestamp_ms": started_at,
+                })
+            },
+            |at| messages[at].clone(),
+        );
+        answer["events"] = json!(events);
+        answer["meta"] = meta;
         let asked = messages
             .iter()
             .rposition(|m| m["role"] == "user" && m["turn_id"] == json!(turn_id));
-        messages.insert(asked.map_or(messages.len(), |at| at + 1), answer);
+        // A turn that waits stays where it asked; one that works again comes to the end.
+        let last = json!(messages.last().map(|m| m["timestamp_ms"].clone()));
+        let late = works_again
+            && asked.is_some_and(|asked| {
+                crate::sse::quote_when_late(&messages, asked, &turn_id, &mut answer, &last)
+            });
+        if let Some(at) = written {
+            messages.remove(at);
+        }
+        let at = match (late, written, asked) {
+            (true, ..) | (_, None, None) => messages.len(),
+            (_, Some(at), _) => at,
+            (_, None, Some(at)) => at + 1,
+        };
+        messages.insert(at, answer);
     }
     messages
 }
