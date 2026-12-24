@@ -215,9 +215,11 @@ pub(super) async fn handle_assistant_ask(
         return contact.answer(&known, asked);
     }
     let mut body = need;
-    for (key, label) in [("known", "Known so far"), ("decision", "It decides")] {
+    // The person reads this too, in their own language: paragraphs, no labels.
+    for key in ["known", "decision"] {
         if let Some(value) = text(payload, key) {
-            body.push_str(&format!("\n{label}: {value}"));
+            body.push_str("\n\n");
+            body.push_str(value);
         }
     }
     let (task_id, asked) = match contact.send(&body).await {

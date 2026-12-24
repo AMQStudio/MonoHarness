@@ -1067,8 +1067,7 @@ async fn stage3_assistant_ask_peers_off_and_pair_reuse() {
         vec![
             (
                 "soul".to_owned(),
-                "deployment region\nKnown so far: prod cluster\nIt decides: where to deploy"
-                    .to_owned()
+                "deployment region\n\nprod cluster\n\nwhere to deploy".to_owned()
             ),
             (helper_id.clone(), "OK".to_owned()),
         ]
@@ -1228,7 +1227,7 @@ async fn stage4_5_6_proposals_secrets_kept_quiet_and_delegation_fields() {
     let (st, souls) = send_json(&env, "GET", "/api/souls", None).await;
     assert_eq!(st, StatusCode::OK);
     let first = &souls["souls"][0];
-    assert!(first["look"]["icon"].is_string());
+    assert!(first["look"].is_null(), "the app picks a look by itself");
     assert!(first["peers"].is_boolean());
     assert!(first["usage"]["today"].is_number());
     assert!(first.get("trouble").is_some());

@@ -63,7 +63,12 @@ impl CapabilityText {
         );
         Self {
             context_default,
-            kind: kind.or(reads.then_some(CapabilityKind::Read)),
+            // Its card is the consent, so only the words call it a change.
+            kind: if id == "harness.change" {
+                Some(CapabilityKind::Write)
+            } else {
+                kind.or(reads.then_some(CapabilityKind::Read))
+            },
             label: friendly_capability_label_with_declared(
                 id,
                 advertised_label.or(manifest.label.as_deref()),
@@ -137,17 +142,59 @@ fn builtin_activity(id: &str) -> Option<BTreeMap<String, ActivityText>> {
             "Memeriksa sistem",
             "Sistem diperiksa",
         ],
-        "system.config_inspect" => [
+        "system.config_inspect" | "harness.state" => [
             "Looking at settings",
             "Looked at settings",
             "Melihat pengaturan",
             "Pengaturan dilihat",
         ],
-        "system.config_set" => [
+        "system.config_set" | "system.plugin_config" | "harness.change" => [
             "Changing settings",
             "Changed settings",
             "Mengubah pengaturan",
             "Pengaturan diubah",
+        ],
+        "system.plugin_catalog" => [
+            "Looking at plugins",
+            "Looked at plugins",
+            "Melihat plugin",
+            "Plugin dilihat",
+        ],
+        "system.plugin_manage" => [
+            "Managing plugins",
+            "Managed plugins",
+            "Mengurus plugin",
+            "Plugin diurus",
+        ],
+        "system.people_manage" => [
+            "Managing people",
+            "Managed people",
+            "Mengurus orang",
+            "Orang diurus",
+        ],
+        "system.rbac_manage" => [
+            "Managing permissions",
+            "Managed permissions",
+            "Mengurus izin",
+            "Izin diurus",
+        ],
+        "system.subscription_info" => [
+            "Looking at the usage",
+            "Looked at the usage",
+            "Melihat pemakaian",
+            "Pemakaian dilihat",
+        ],
+        "assistant.ask" => [
+            "Asking another assistant",
+            "Asked another assistant",
+            "Bertanya ke asisten lain",
+            "Asisten lain ditanya",
+        ],
+        "assistant.hand_over" => [
+            "Handing over a task",
+            "Handed over a task",
+            "Menyerahkan tugas",
+            "Tugas diserahkan",
         ],
         _ => return None,
     };
@@ -312,6 +359,14 @@ impl CapabilityCache {
 mod tests {
     use super::*;
     use monoharness_protocol::{CapabilityFlags, CapabilityId, CapabilitySchemaHash, PlaceId};
+
+    #[test]
+    fn every_step_of_the_app_itself_has_words_for_a_person() {
+        for capability in crate::concierge::concierge_capabilities() {
+            let id = capability.id.as_str();
+            assert!(builtin_activity(id).is_some(), "{id}");
+        }
+    }
 
     #[test]
     fn curated_and_fallback_capability_labels() {

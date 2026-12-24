@@ -151,7 +151,7 @@ pub(super) fn handle_receipt_input<S: Store>(
     // A tool's output is content from outside (a web page, a file, a plugin) whatever the
     // trust of the turn that asked for it, so a receipt that carries it never inherits the
     // owner's Trusted taint: actions it leads to go through the taint quarantine.
-    // The gateway's own `system.*` tools report only its own state (settings, souls,
+    // The gateway's own tools about itself report only its own state (settings, souls,
     // plan, status), so their receipts are not outside content and do not taint.
     let carries_tool_output = receipt.detail.as_deref().is_some_and(|d| !d.is_empty())
         && !is_gateway_state_capability(receipt.capability_id.as_str())
@@ -962,6 +962,8 @@ const GATEWAY_STATE_CAPABILITIES: &[&str] = &[
     "system.status_diagnose",
     "system.subscription_info",
     "system.soul_manage",
+    "harness.state",
+    "harness.change",
 ];
 
 fn is_gateway_state_capability(capability_id: &str) -> bool {

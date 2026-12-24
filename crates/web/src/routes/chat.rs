@@ -553,6 +553,12 @@ fn spawn_director_wake(
             now,
             monoharness_protocol::OpaquePayload::from_bytes(instruction.as_bytes()),
         );
+        if taint == monoharness_protocol::Taint::Trusted {
+            // Passes on what the owner wrote, so the owner may ask for everything this way too.
+            percept.origin_actor = Some(monoharness_protocol::OriginActor::new(
+                owner.owner_actor().clone(),
+            ));
+        }
         percept.taint = taint;
         percept.addressees = vec![target_actor];
         percept.length = Some(instruction.len() as u64);
@@ -875,7 +881,11 @@ pub async fn chat_handler(
 
         // Non-blocking director path: persist unaddressed message immediately, return
         // `route_pending`, classify off the async worker pool, then wake the chosen member(s).
-        if det_route.is_none() && !director_off {
+        let named = det_route.clone().filter(|_| {
+            explicit_to.is_none()
+                && monoharness_gateway::names_need_reading(&raw_text, &routing_members)
+        });
+        if (det_route.is_none() || named.is_some()) && !director_off {
             let recent = all_events_for_soul(&s.owner, &ch.main)
                 .await
                 .unwrap_or_default();
@@ -966,6 +976,10 @@ pub async fn chat_handler(
                         None,
                     )
                 });
+                let route = match named {
+                    Some(named) if !route.sure => named,
+                    _ => route,
+                };
                 let wake_targets: Vec<String> = if route.in_turn && route.to.len() > 1 {
                     vec![route.to[0].clone()]
                 } else {

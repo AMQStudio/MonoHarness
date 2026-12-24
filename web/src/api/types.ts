@@ -23,8 +23,8 @@ export interface Proposal {
   title: string;
   risk: "light" | "normal" | "risky";
   consequence?: string;
-  /** `name_id` is the name in Indonesian. */
-  rows: { name: string; name_id?: string; from?: string; to: string }[];
+  /** `name_id` and `consequence_id` are the words in Indonesian. */
+  rows: { id?: string; name: string; name_id?: string; /** What it changes: an assistant, a channel. */ of?: string; consequence_id?: string; from?: string; to: string }[];
   secret?: { name: string; hint: string };
   state: "open" | "applied" | "cancelled" | "undone" | "failed";
   /** Why nothing was changed, when it failed. */

@@ -94,6 +94,19 @@ describe("a suggested change", () => {
     expect(api.decideProposal).toHaveBeenLastCalledWith("p", "undo", undefined);
   });
 
+  it("several changes are one card, in the words of the settings pages", () => {
+    mockApi({});
+    show([item({ title: "Rename assistant, Change approval mode", rows: [
+      { id: "soul.approval_mode", name: "Approvals", of: "Riset", from: "ask", to: "never" },
+      { id: "soul.look", name: "Look", of: "Mono", to: "#c4412a" },
+    ] })]);
+    const card = within(screen.getByTestId("proposal-card"));
+    expect(card.getByText("2 changes")).toBeInTheDocument();
+    expect(card.getByText("Strict")).toBeInTheDocument();
+    expect(card.getByText("Always approve")).toBeInTheDocument();
+    expect(card.getByRole("img", { name: "#c4412a" })).toBeInTheDocument();
+  });
+
   it("a secret has its own field and goes only with the decision", async () => {
     const api = mockApi({ decideProposal: undefined });
     show([item({ secret: { name: "OpenRouter key", hint: "sk-…" } })], { loadAssistants: vi.fn(async () => undefined) });

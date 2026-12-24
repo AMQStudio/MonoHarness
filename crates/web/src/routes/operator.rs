@@ -495,7 +495,7 @@ pub async fn rbac_patch_handler(
                 "expected_epoch": epoch,
                 "config_patch": { "rbac": rbac },
             });
-            match s.owner.souls_update(&params) {
+            match s.owner.souls_update(&params).await {
                 Ok(v) => ok_json(json!({ "ok": true, "soul": v })),
                 Err(e) => admin_err(&e),
             }

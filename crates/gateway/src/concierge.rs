@@ -268,13 +268,13 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_HARNESS_CHANGE,
-            "Propose one or more settings or management changes as a single card (owner-only trusted turns; never applies normal/risky/secret changes automatically). JSON payload: {\"changes\": [{\"id\": \"<registry_id>\", \"input\": {...}}], \"why\": \"...\"}.",
+            "Change anything in this app for the person: assistants (name, look, model, character), channels, reminders, memory, plugins, models, appearance. Ids and inputs come from harness.state. Small changes apply at once and can be undone; others become a card that the person applies. JSON payload: {\"changes\": [{\"id\": \"<registry_id>\", \"input\": {...}}]}.",
             false,
             120,
         ),
         make_descriptor(
             CAP_HARNESS_STATE,
-            "Read changeable settings and actions from the registry with live current values and descriptions. JSON payload: {\"area\"?: \"channels|assistants|memory|appearance|notifications|schedules|plugins|providers|people|skills|config\"}.",
+            "What can be changed in this app, with the present values and the ids for harness.change. JSON payload: {\"area\"?: \"channels|assistants|memory|appearance|notifications|schedules|plugins|providers|people|skills|config\"}.",
             false,
             60,
         ),
@@ -283,11 +283,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
     for capability in &mut capabilities {
         capability.flags.on_demand = !matches!(
             capability.id.as_str(),
-            CAP_SCHEDULE_MANAGE
-                | CAP_INTERACTION_REQUEST
-                | CAP_SKILL_READ
-                | CAP_HARNESS_CHANGE
-                | CAP_HARNESS_STATE
+            CAP_SCHEDULE_MANAGE | CAP_INTERACTION_REQUEST | CAP_SKILL_READ
         );
     }
     capabilities
@@ -529,7 +525,7 @@ async fn execute_concierge_action_with_provenance(
         CAP_INTERACTION_REQUEST => handle_interaction_request(owner, payload),
         CAP_RBAC_MANAGE => handle_rbac_manage(owner, payload).await,
         CAP_PEOPLE_MANAGE => handle_people_manage(owner, payload).await,
-        CAP_SOUL_MANAGE => handle_soul_manage(owner, payload),
+        CAP_SOUL_MANAGE => handle_soul_manage(owner, payload).await,
         CAP_SCHEDULE_MANAGE => handle_schedule_manage(owner, payload).await,
         CAP_SUBSCRIPTION_INFO => handle_subscription_info(owner).await,
         CAP_SKILL_READ => handle_skill_read(owner, payload).await,

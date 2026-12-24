@@ -30,11 +30,19 @@ use tower::ServiceExt as _;
 pub const MODELS_REPLY: &str = r#"{"data":[{"id":"alpha"}]}"#;
 
 pub fn serve_fake(chat_reply: &'static str) -> String {
+    serve_fake_seen(chat_reply).0
+}
+
+/// Like [`serve_fake`], and also hands back the body of every chat request it receives.
+pub fn serve_fake_seen(chat_reply: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake provider");
     let addr = listener.local_addr().expect("addr");
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
+            let log = log.clone();
             thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().expect("clone"));
                 let mut line = String::new();
@@ -62,6 +70,9 @@ pub fn serve_fake(chat_reply: &'static str) -> String {
                 let reply = if line.contains("/models") {
                     MODELS_REPLY
                 } else {
+                    log.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&body).into_owned());
                     chat_reply
                 };
                 let resp = format!(
@@ -72,7 +83,7 @@ pub fn serve_fake(chat_reply: &'static str) -> String {
             });
         }
     });
-    format!("http://{addr}")
+    (format!("http://{addr}"), seen)
 }
 
 pub struct Env {

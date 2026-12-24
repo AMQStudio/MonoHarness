@@ -28,15 +28,23 @@
   `POST /api/channels/from-message`, `GET /api/search?q=&limit=` over hot + archived FTS5 shards,
   `POST /api/messages/{id}/route`, `POST /api/proposals/{id}`, `DELETE /api/messages/{id}/kept`, and
   `GET /api/places/{place}/quiet`.
-- Added deterministic + stateless `ModelPurpose::Classify` channel routing, structured
-  `MessageEnvelope`, autonomous peer exchange limits with main summary (no `chain_stopped` or
+- Added deterministic + stateless `ModelPurpose::Classify` channel routing, `@Name` in an answer
+  as the way to call another member, autonomous peer exchange limits with main summary (no `chain_stopped` or
   `/continue`), level-aware speak gating (no raising of hands or `/hand`), and event retraction
   (`message.retracted` verdict).
 - Added built-in `assistant.ask` and `assistant.hand_over` capabilities over the delegation queue
-  with `peers` toggle (`peers_off`) and durable/`valid_until` pair reuse.
+  with `peers` toggle (`peers_off`). `to` takes a name or an id; a question that was answered before
+  in nearly the same words is answered from there, unless `fresh` is set.
 - Added `action_registry` covering every `config_schema` key and domain action, non-`Light`
   proposal enforcement, secret-store routing for proposal secrets, and `title`/`place` fields on
-  `GET /api/delegations` rows.
+  `GET /api/delegations` rows. The card names what it changes (`of`) and shows only what differs.
+- Breaking: the model, approval mode, character, time zone and language of the main assistant are
+  the app's own `[model]`, `[valve]` and `[soul]`; `souls.update` writes them there. An assistant's
+  record no longer keeps a copy that had no effect.
+- Breaking: `look.icon` and `look.color` accept only the eight icons and eight colours that the web
+  app draws; `look` is `null` until somebody chooses one.
+- `config.apply` puts the settings file back when a change is refused, for example an unknown model.
+- The event `preference` tells open pages that an assistant changed the theme or the language.
 - Breaking: deleting a contact (`web:<soul>`) returns `409 main_conversation`; posting to or
   deleting a pair returns `409 read_only`; auto-title generation is skipped on contacts, channels,
   and pairs; default assistant name changed from `"MonoHarness"` to `"Mono"`; web app display name

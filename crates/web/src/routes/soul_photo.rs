@@ -163,7 +163,11 @@ fn find_existing_avatar(
     None
 }
 
-fn update_soul_look_photo(s: &AppState, id: &str, photo: Option<&str>) -> Result<(), AdminError> {
+async fn update_soul_look_photo(
+    s: &AppState,
+    id: &str,
+    photo: Option<&str>,
+) -> Result<(), AdminError> {
     let cur = s.owner.souls_get(&json!({ "soul_id": id }))?;
     let epoch = cur.get("epoch").and_then(Value::as_u64).unwrap_or(0);
     let mut look = cur
@@ -171,18 +175,13 @@ fn update_soul_look_photo(s: &AppState, id: &str, photo: Option<&str>) -> Result
         .and_then(|c| c.get("look"))
         .and_then(Value::as_object)
         .cloned()
-        .unwrap_or_else(|| {
-            let mut m = Map::new();
-            m.insert("icon".to_owned(), json!("bot"));
-            m.insert("color".to_owned(), json!("#4f46e5"));
-            m
-        });
+        .unwrap_or_default();
     match photo {
         Some(url) => {
             look.insert("photo".to_owned(), json!(url));
         }
         None => {
-            look.remove("photo");
+            look.insert("photo".to_owned(), Value::Null);
         }
     }
     let patch = json!({
@@ -191,7 +190,7 @@ fn update_soul_look_photo(s: &AppState, id: &str, photo: Option<&str>) -> Result
         "idempotency_key": format!("photo-{}", &crate::auth::random_hex_32()[..12]),
         "config_patch": { "look": Value::Object(look) },
     });
-    s.owner.souls_update(&patch)?;
+    s.owner.souls_update(&patch).await?;
     Ok(())
 }
 
@@ -226,7 +225,7 @@ pub async fn soul_photo_upload_handler(
     }
     let hash = &sha256_hex(&body)[..12];
     let photo_url = format!("/api/souls/{id}/photo?v={hash}");
-    if let Err(e) = update_soul_look_photo(&s, &id, Some(&photo_url)) {
+    if let Err(e) = update_soul_look_photo(&s, &id, Some(&photo_url)).await {
         return admin_err(&e);
     }
     ok_json(json!({
@@ -285,7 +284,7 @@ pub async fn soul_photo_delete_handler(
             let _ = std::fs::remove_file(p);
         }
     }
-    if let Err(e) = update_soul_look_photo(&s, &id, None) {
+    if let Err(e) = update_soul_look_photo(&s, &id, None).await {
         return admin_err(&e);
     }
     ok_json(json!({ "ok": true, "soul_id": id }))

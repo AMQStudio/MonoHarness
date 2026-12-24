@@ -1,8 +1,9 @@
 //! `harness.change` and `harness.state`: assistant proposal cards and live registry inspection.
 //!
 //! Security invariants enforced here:
-//! - Only a trusted, owner-originated `Person` turn may invoke `harness.change` (never web text,
-//!   files, peers, guests, or schedules).
+//! - Only a turn that the owner started with a message may invoke `harness.change` (never peers,
+//!   guests, or schedules). When the turn read something from outside (a web page, a file), nothing
+//!   applies by itself: every change waits on the card.
 //! - The harness always reads `from` from live state and never trusts a model-supplied `from`.
 //! - No approval mode lets an assistant apply its own `Normal`, `Risky`, or secret-bearing card.
 //! - Multi-change cards apply all-or-nothing (rolling back on error and marking `state = "failed"`).
@@ -21,12 +22,6 @@ fn is_owner_trusted(owner: &GatewayOwner, prov: Option<&ActionProvenance>) -> Re
     let Some(p) = prov else {
         return Err("harness.change requires verified owner turn provenance".to_owned());
     };
-    if p.taint != Taint::Trusted {
-        return Err(
-            "harness.change refused: turn contains untrusted input (web, file, peer, or guest)"
-                .to_owned(),
-        );
-    }
     if !p.from_person_turn {
         return Err(
             "harness.change refused: only a person's direct message may start a change proposal"
@@ -76,27 +71,105 @@ pub(super) fn handle_harness_state(owner: &GatewayOwner, payload: &[u8]) -> Conc
             || entry.id.starts_with("appearance.")
             || entry.id == "notifications.update"
         {
-            read_action_value(owner, &entry.id, &json!({})).unwrap_or(Value::Null)
+            read_action_value(owner, &entry.id, &json!({})).ok()
         } else {
-            Value::Null
+            None
         };
-        entries_out.push(json!({
-            "id": entry.id,
-            "title": entry.title,
-            "title_id": entry.title_id,
-            "area": entry.area,
-            "risk": entry.risk,
-            "consequence": entry.consequence,
-            "input_schema": entry.input_schema,
-            "secret_required": entry.secret_field.is_some(),
-            "current": current,
-        }));
+        let mut line = json!({ "id": entry.id, "does": entry.title, "input": entry.input_schema });
+        if let Some(current) = current.filter(|c| !c.is_null()) {
+            line["current"] = current;
+        }
+        entries_out.push(line);
+    }
+    let mut now = serde_json::Map::new();
+    if area_filter.is_none_or(|a| matches!(a, "assistants" | "channels" | "appearance")) {
+        now.insert("assistants".to_owned(), assistants_now(owner));
+        let channels: Vec<Value> = owner
+            .channels_list()
+            .into_iter()
+            .filter(|c| !c.pair)
+            .map(|c| json!({ "id": c.id, "title": c.title, "members": c.members, "main": c.main, "level": c.level }))
+            .collect();
+        now.insert("channels".to_owned(), json!(channels));
     }
     done(json!({
         "ok": true,
-        "area": area_filter,
+        "now": now,
         "actions": entries_out,
     }))
+}
+
+/// Splits an input into the name of what it changes and the new value.
+fn split_target(owner: &GatewayOwner, input: &Value) -> (Option<String>, Value) {
+    let mut rest = input.as_object().cloned().unwrap_or_default();
+    let mut of = None;
+    for key in ["soul_id", "id", "plugin_id", "provider_id", "schedule_id"] {
+        if rest.len() > 1
+            && let Some(target) = rest.remove(key).as_ref().and_then(Value::as_str)
+        {
+            of = of.or_else(|| Some(name_of_target(owner, target)));
+        }
+    }
+    let to = match rest.len() {
+        1 => rest.into_iter().next().map_or(Value::Null, |(_, v)| v),
+        _ => Value::Object(rest),
+    };
+    (of, to)
+}
+
+/// The part of the present value that a change is about.
+fn only_changed(from: &Value, to: &Value) -> Value {
+    match (from, to) {
+        (Value::Object(from), Value::Object(to)) => Value::Object(
+            from.iter()
+                .filter(|(key, _)| to.contains_key(*key))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        ),
+        _ => from.clone(),
+    }
+}
+
+fn name_of_target(owner: &GatewayOwner, id: &str) -> String {
+    let channel = owner.channel_get(id).or_else(|| owner.channel_by_place(id));
+    match channel {
+        Some(channel) => channel.title,
+        None => owner.soul_display_name(id),
+    }
+}
+
+/// Assistants and channels by the names that the person knows.
+fn with_names(owner: &GatewayOwner, value: &Value) -> Value {
+    match value {
+        Value::String(id) => json!(name_of_target(owner, id)),
+        Value::Array(all) => all.iter().map(|v| with_names(owner, v)).collect(),
+        Value::Object(all) => Value::Object(
+            all.iter()
+                .map(|(key, v)| (key.clone(), with_names(owner, v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Name, look and settings of every assistant, as `harness.change` takes them.
+fn assistants_now(owner: &GatewayOwner) -> Value {
+    let list = owner.souls_list().unwrap_or_default();
+    let of = |s: &Value| {
+        json!({
+            "soul_id": s["soul_id"],
+            "name": s["display_name"],
+            "bio": s["bio"],
+            "look": s["look"],
+            "model": s["config"]["model"]["model"],
+            "peers": s["peers"],
+            "daily_limit": s["daily_limit"],
+        })
+    };
+    list["souls"]
+        .as_array()
+        .map(|all| all.iter().map(of).collect())
+        .unwrap_or_default()
 }
 
 pub(super) async fn handle_harness_change(
@@ -120,13 +193,6 @@ pub(super) async fn handle_harness_change(
     if raw_changes.is_empty() {
         return invalid_params("harness.change requires at least one change");
     }
-    let why = args
-        .get("why")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Requested configuration change");
-
     let mut pending: Vec<PendingChange> = Vec::with_capacity(raw_changes.len());
     let mut rows: Vec<Value> = Vec::with_capacity(raw_changes.len());
     let mut max_risk = ActionRisk::Light;
@@ -164,10 +230,7 @@ pub(super) async fn handle_harness_change(
                 );
             }
         };
-        let to = clean_input_val
-            .get("value")
-            .cloned()
-            .unwrap_or_else(|| clean_input_val.clone());
+        let (of, to) = split_target(owner, &clean_input_val);
 
         if entry.risk > max_risk {
             max_risk = entry.risk;
@@ -180,9 +243,12 @@ pub(super) async fn handle_harness_change(
         }
         rows.push(json!({
             "name": entry.title,
+            "name_id": entry.title_id,
+            "consequence_id": entry.consequence_id,
             "id": action_id,
-            "from": from,
-            "to": if entry.id == "provider.secret" { json!("***") } else { to.clone() },
+            "of": of,
+            "from": with_names(owner, &only_changed(&from, &to)),
+            "to": if entry.id == "provider.secret" { json!("***") } else { with_names(owner, &to) },
         }));
         pending.push(PendingChange {
             id: action_id.to_owned(),
@@ -193,8 +259,7 @@ pub(super) async fn handle_harness_change(
     }
 
     let now_ms = owner.handle().clock().now().as_millis();
-    let hash =
-        monoharness_core::blake3::hash(format!("{now_ms}-{why}-{}", pending.len()).as_bytes());
+    let hash = monoharness_core::blake3::hash(format!("{now_ms}-{rows:?}").as_bytes());
     let proposal_id = format!(
         "prop-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
         hash[0], hash[1], hash[2], hash[3], hash[4], hash[5]
@@ -207,13 +272,18 @@ pub(super) async fn handle_harness_change(
         .map(|p| p.soul_id.clone())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| crate::souls::DEFAULT_SOUL_ID.to_owned());
-    let title = if pending.len() == 1 {
-        find_action(&pending[0].id).map_or_else(|| why.to_owned(), |e| e.title)
-    } else {
-        why.to_owned()
-    };
+    let mut names: Vec<String> = pending
+        .iter()
+        .filter_map(|change| find_action(&change.id).map(|e| e.title))
+        .collect();
+    names.dedup();
+    let title = names.join(", ");
     let consequence = (!consequences.is_empty()).then(|| consequences.join(" "));
 
+    let read_from_outside = prov.is_none_or(|p| p.taint != Taint::Trusted);
+    if read_from_outside {
+        max_risk = max_risk.max(ActionRisk::Normal);
+    }
     let (state, undo_records, error) = if max_risk == ActionRisk::Light && secret_spec.is_none() {
         match Box::pin(apply_changes_atomic(owner, &pending, None)).await {
             Ok(undos) => ("applied".to_owned(), undos, None),
@@ -252,6 +322,7 @@ pub(super) async fn handle_harness_change(
     owner.notify_message_changed(&place, &format!("prop-{proposal_id}"));
     done(json!({
         "ok": stored.state != "failed",
+        "next": "The person sees this as a card under your answer. Say in one short sentence that it is done or waits for them, in their language and by name. Do not repeat the card, ids or internal values.",
         "proposal": {
             "proposal_id": stored.proposal_id,
             "title": stored.title,

@@ -89,6 +89,7 @@ export const en = {
   keptLine: "Remembered: “{text}”",
   takeBack: "Take back",
   applyChange: "Apply",
+  severalChanges: "{n} changes",
   undoChange: "Undo",
   proposalUndone: "Changed back",
   proposalFailed: "This did not work, nothing was changed",

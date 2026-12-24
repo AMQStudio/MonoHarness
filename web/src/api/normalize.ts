@@ -100,7 +100,7 @@ function normProposal(r: Raw): Proposal {
   return {
     ...(r as unknown as Proposal),
     ...(r.error ? { reason: str(r.error) } : {}),
-    rows: arr<Raw>(r.rows).map((row) => ({ name: str(row.name), ...(row.name_id ? { name_id: str(row.name_id) } : {}), ...(shownValue(row.from) ? { from: shownValue(row.from) } : {}), to: shownValue(row.to) })),
+    rows: arr<Raw>(r.rows).map((row) => ({ id: str(row.id), name: str(row.name), ...(row.name_id ? { name_id: str(row.name_id) } : {}), ...(row.of ? { of: str(row.of) } : {}), ...(row.consequence_id ? { consequence_id: str(row.consequence_id) } : {}), ...(shownValue(row.from) ? { from: shownValue(row.from) } : {}), to: shownValue(row.to) })),
   };
 }
 

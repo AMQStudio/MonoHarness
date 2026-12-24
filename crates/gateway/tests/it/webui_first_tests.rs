@@ -281,6 +281,7 @@ async fn webui_first_full_config_roundtrip_and_secret_rejection() {
             "expected_epoch": epoch,
             "config_patch": { "plugins": { "docs": { "config": { "api_key": "x" } } } }
         }))
+        .await
         .expect_err("secret-like plugin config key must reject");
     assert_eq!(rejected.code, -32602);
 

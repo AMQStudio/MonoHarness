@@ -122,6 +122,9 @@ impl GatewayOwner {
         if !soul.name.trim().is_empty() {
             soul_map.insert("name".to_owned(), json!(soul.name));
         }
+        if let Some(instructions) = &soul.instructions {
+            soul_map.insert("instructions".to_owned(), json!(instructions));
+        }
         if let Some(src_soul) = rec_cfg
             .and_then(|c| c.get("soul"))
             .and_then(Value::as_object)
@@ -344,7 +347,23 @@ impl GatewayOwner {
         }
     }
 
+    /// Refuses a model that is not there: the assistant could not answer with it.
+    fn check_model(&self, params: &Value) -> Result<(), AdminError> {
+        let alias = params
+            .pointer("/config_patch/model/alias")
+            .or_else(|| params.pointer("/config_patch/model"))
+            .and_then(Value::as_str);
+        let registry = crate::model_registry::read_registry(&self.config_snapshot().registry);
+        match (alias, registry) {
+            (Some(alias), Some(registry)) if registry.model(alias).is_none() => Err(
+                AdminError::invalid_params(format!("there is no model '{alias}'")),
+            ),
+            _ => Ok(()),
+        }
+    }
+
     pub fn souls_create(&self, params: &Value) -> Result<Value, AdminError> {
+        self.check_model(params)?;
         let now_ms = self.handle.clock().now().as_millis();
         let created = self
             .souls
@@ -372,11 +391,53 @@ impl GatewayOwner {
             .activate_soul(soul_id)
     }
 
-    pub fn souls_update(&self, params: &Value) -> Result<Value, AdminError> {
+    pub(super) fn update_soul_record(&self, params: &Value) -> Result<Value, AdminError> {
         let now_ms = self.handle.clock().now().as_millis();
         self.souls
             .lock_unpoisoned("souls registry lock")
             .update_soul(params, "owner", true, now_ms)
+    }
+
+    /// What the registry knows about an assistant.
+    pub(crate) fn soul_record(&self, soul_id: &str) -> Option<crate::souls::SoulRecord> {
+        self.souls
+            .lock_unpoisoned("souls registry lock")
+            .soul_record(soul_id)
+    }
+
+    /// Tells the open pages that a preference they keep themselves was changed for them.
+    pub(crate) fn notify_preference(&self, name: &str, value: &Value) {
+        let hook = self
+            .channels_changed_hook
+            .lock_unpoisoned("channels changed hook lock")
+            .clone();
+        if let Some(hook) = hook {
+            hook(json!({ "type": "preference", "name": name, "value": value }));
+        }
+    }
+
+    /// Changes an assistant so that its next message uses the change. The main assistant answers
+    /// with the app's own `[model]`, `[valve]` and `[soul]`, so those parts go to the settings file.
+    pub async fn souls_update(&self, params: &Value) -> Result<Value, AdminError> {
+        self.check_model(params)?;
+        let mut params = params.clone();
+        if params["soul_id"] == crate::souls::DEFAULT_SOUL_ID
+            && let Some(patch) = params
+                .get_mut("config_patch")
+                .and_then(Value::as_object_mut)
+        {
+            let mut shared = take_keys(patch, &["model", "valve"]);
+            if let Some(soul) = patch.get_mut("soul").and_then(Value::as_object_mut) {
+                let own = take_keys(soul, &["instructions", "timezone", "language"]);
+                if !own.is_empty() {
+                    shared.insert("soul".to_owned(), Value::Object(own));
+                }
+            }
+            if !shared.is_empty() {
+                self.config_apply(&Value::Object(shared)).await?;
+            }
+        }
+        self.update_soul_record(&params)
     }
 
     pub fn set_channels_changed_hook(&self, hook: OwnerLiveHook) {
@@ -668,4 +729,14 @@ impl GatewayOwner {
             _ => Ok(()),
         }
     }
+}
+
+/// Takes the named entries out of `from`.
+fn take_keys(
+    from: &mut serde_json::Map<String, Value>,
+    keys: &[&str],
+) -> serde_json::Map<String, Value> {
+    keys.iter()
+        .filter_map(|key| Some(((*key).to_owned(), from.remove(*key)?)))
+        .collect()
 }

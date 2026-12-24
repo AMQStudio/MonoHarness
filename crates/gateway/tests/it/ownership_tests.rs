@@ -823,7 +823,7 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
         .config_apply(&json!({ "model": { "alias": "other" } }))
         .await
         .unwrap();
-    assert!(report.provider && !report.valve);
+    assert!(report.provider);
     assert!(report.restart_required.is_empty());
 
     // Live soul.* settings hot-reload without restart_required.
@@ -858,7 +858,6 @@ async fn config_apply_writes_bak_preserves_comments_and_reloads_valve() {
         .await
         .unwrap();
     assert!(!report.provider);
-    assert!(!report.valve);
     assert_eq!(
         report.restart_required,
         vec![

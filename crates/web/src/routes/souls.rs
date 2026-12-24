@@ -215,7 +215,7 @@ pub async fn souls_update_handler(
             params.insert("expected_epoch".to_owned(), json!(epoch));
         }
         let candidate = with_idempotency(Value::Object(params.clone()));
-        match s.owner.souls_update(&candidate) {
+        match s.owner.souls_update(&candidate).await {
             Ok(v) => return ok_json(v),
             Err(e) => {
                 let stale = e.message.contains("epoch mismatch");

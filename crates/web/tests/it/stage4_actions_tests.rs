@@ -32,7 +32,7 @@ impl SequenceProvider {
     fn with_steps(steps: Vec<Step>) -> Self {
         Self {
             steps: Arc::new(Mutex::new(steps)),
-            calls: Arc::new(Mutex::new(Vec::new())),
+            ..Self::default()
         }
     }
 
@@ -238,8 +238,7 @@ async fn harness_change_light_applies_undo_restores_and_external_edit_blocks_und
         harness_change_act(
             "system:gateway",
             json!({
-                "changes": [{ "id": "appearance.language", "input": { "language": "id", "from": "bogus_fake" } }],
-                "why": "Switch UI language to Indonesian"
+                "changes": [{ "id": "appearance.language", "input": { "language": "id", "from": "bogus_fake" } }]
             }),
         ),
         speak_act("web:soul", "Switched language."),
@@ -371,8 +370,7 @@ async fn harness_change_risky_waits_in_yolo_atomic_rollback_and_owner_only() {
         harness_change_act(
             "system:gateway",
             json!({
-                "changes": [{ "id": "soul.approval_mode", "input": { "soul_id": "soul", "approval_mode": "strict" } }],
-                "why": "Tighten approval mode"
+                "changes": [{ "id": "soul.approval_mode", "input": { "soul_id": "soul", "approval_mode": "strict" } }]
             }),
         ),
         speak_act("web:soul", "Proposed approval mode change."),
@@ -383,7 +381,7 @@ async fn harness_change_risky_waits_in_yolo_atomic_rollback_and_owner_only() {
     let (outcome, reason, _) = monoharness_gateway::execute_concierge_action(
         &env.state.owner,
         CAP_HARNESS_CHANGE,
-        json!({ "changes": [{ "id": "appearance.language", "input": { "language": "id" } }], "why": "spoof" })
+        json!({ "changes": [{ "id": "appearance.language", "input": { "language": "id" } }] })
             .to_string()
             .as_bytes(),
     )
@@ -704,4 +702,161 @@ async fn harness_state_volatile_line_trouble_usage_daily_limit_kept_and_photo() 
     assert_eq!(st, StatusCode::OK);
     let (st, _, _) = send_bytes(&env, "GET", "/api/souls/soul/photo", Vec::new()).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+/// What an assistant changes is what the profile and settings pages change: it can be read back,
+/// and undoing it brings the old value back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_setting_changes_and_comes_back() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let cfg = test_config(dir.path(), "");
+    let env = common::finish_boot(cfg, dir, Some(Arc::new(SequenceProvider::default()))).await;
+    let owner = &env.state.owner;
+    let (_, made) = send_raw(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Riset", "model": "alpha" })),
+    )
+    .await;
+    let riset = made["soul_id"].as_str().unwrap().to_owned();
+    let (_, ch) = send_raw(
+        &env,
+        "POST",
+        "/api/channels",
+        Some(json!({ "title": "Rumah", "members": ["soul", riset], "main": "soul" })),
+    )
+    .await;
+    let ch = ch["place"].as_str().unwrap().to_owned();
+
+    let mut changes = vec![
+        ("channel.rename", json!({ "id": ch, "title": "Dapur" })),
+        ("channel.main", json!({ "id": ch, "main": riset })),
+        ("channel.level", json!({ "id": ch, "level": "active" })),
+        ("channel.director", json!({ "id": ch, "director": "off" })),
+        ("channel.members", json!({ "id": ch, "members": ["soul"] })),
+        ("appearance.theme", json!({ "theme": "dark" })),
+        ("appearance.language", json!({ "language": "id" })),
+    ];
+    for sid in ["soul", riset.as_str()] {
+        changes.extend([
+            (
+                "soul.rename",
+                json!({ "soul_id": sid, "display_name": "Baru" }),
+            ),
+            (
+                "soul.look",
+                json!({ "soul_id": sid, "look": { "color": "#c4412a" } }),
+            ),
+            ("soul.model", json!({ "soul_id": sid, "model": "beta" })),
+            (
+                "soul.character",
+                json!({ "soul_id": sid, "instructions": "Be kind." }),
+            ),
+            (
+                "soul.timezone",
+                json!({ "soul_id": sid, "timezone": "Asia/Jakarta" }),
+            ),
+            (
+                "soul.thinking",
+                json!({ "soul_id": sid, "reasoning_effort": "low" }),
+            ),
+            (
+                "soul.approval_mode",
+                json!({ "soul_id": sid, "approval_mode": "auto" }),
+            ),
+            (
+                "soul.daily_limit",
+                json!({ "soul_id": sid, "daily_limit": 2.5 }),
+            ),
+            ("soul.peers", json!({ "soul_id": sid, "peers": false })),
+        ]);
+    }
+    let mut wrong: Vec<String> = Vec::new();
+    for (id, input) in changes {
+        let read = || monoharness_gateway::read_action_value(owner, id, &input);
+        let before = read().unwrap();
+        let applied = match monoharness_gateway::apply_action(owner, id, &input, None).await {
+            Ok(applied) => applied,
+            Err(e) => {
+                wrong.push(format!("{id} {input}: {e}"));
+                continue;
+            }
+        };
+        let after = read().unwrap();
+        if before == after || applied.from != before {
+            wrong.push(format!("{id} {input}: {before} -> {after}"));
+        }
+        let undo = applied.undo.expect("can be undone");
+        if let Err(e) = monoharness_gateway::undo_changes_checked(owner, &[undo]).await {
+            wrong.push(format!("{id} {input}: undo {e}"));
+        } else if read().unwrap() != before {
+            wrong.push(format!(
+                "{id} {input}: undone to {} not {before}",
+                read().unwrap()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    env.rt.shutdown().await;
+}
+
+/// The model and the character of an assistant count from its next message on, also for the main assistant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_model_and_character_count_from_the_next_message() {
+    let (base, seen) = common::serve_fake_seen(
+        r#"{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#,
+    );
+    let dir = common::test_dir("web-new-model-");
+    let text = common::ollama_config(&base, "");
+    let file = dir.path().join("monoharness.toml");
+    std::fs::write(&file, &text).unwrap();
+    let mut cfg = parse_config_str(&text, &file, dir.path()).unwrap();
+    cfg.data_dir = Some(dir.path().to_path_buf());
+    let env = common::finish_boot(cfg, dir, None).await;
+    let (_, made) = send_raw(
+        &env,
+        "POST",
+        "/api/souls",
+        Some(json!({ "display_name": "Riset" })),
+    )
+    .await;
+    for sid in ["soul", made["soul_id"].as_str().unwrap()] {
+        let chat = format!("/api/sessions/web:{sid}/chat");
+        let _ = send_raw(&env, "POST", &chat, Some(json!({ "text": "one" }))).await;
+        let (st, body) = send_raw(
+            &env,
+            "PATCH",
+            &format!("/api/souls/{sid}"),
+            Some(json!({ "model": "beta", "instructions": "Be very kind." })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        seen.lock().unwrap().clear();
+        let answer = send_raw(&env, "POST", &chat, Some(json!({ "text": "two" }))).await;
+        let asked = seen.lock().unwrap().clone();
+        assert!(!asked.is_empty(), "{sid} asked no model: {answer:?}");
+        let (st, body) = send_raw(
+            &env,
+            "PATCH",
+            &format!("/api/souls/{sid}"),
+            Some(json!({ "model": "no-such-model" })),
+        )
+        .await;
+        assert!(
+            st.is_client_error(),
+            "{sid} took a model that is not there: {st} {body}"
+        );
+        let file = std::fs::read_to_string(env.dir.path().join("monoharness.toml")).unwrap();
+        assert!(!file.contains("no-such-model"), "{file}");
+        for request in asked {
+            assert!(
+                request.contains("Be very kind."),
+                "{sid} kept its old character"
+            );
+            let request: Value = serde_json::from_str(&request).unwrap();
+            assert_eq!(request["model"], "up-beta", "{sid}");
+        }
+    }
+    env.rt.shutdown().await;
 }

@@ -1399,6 +1399,7 @@ fn sync_peer_loop_state(state: &monoharness_core::CoreState, doors: &mut dyn Doo
         .iter()
         .filter(|(_, facts)| facts.automated_peer && facts.trusted_origin)
         .map(|(actor, _)| actor.clone())
+        .chain([ActorId::new("director")])
         .collect();
     doors.admit_assistants(of_the_owner);
 }

@@ -2114,6 +2114,7 @@ async fn per_soul_settings_rbac_valve_and_reload_valve() {
                 "model": {"temperature": 0.25, "daily_token_budget": 12345}
             }
         }))
+        .await
         .expect("update with TUI nested settings schema");
     assert_eq!(updated["display_name"], "Jakarta Bot");
 

@@ -2362,14 +2362,23 @@ impl GatewayOwner {
                 )));
             }
         }
+        let before = std::fs::read_to_string(&self.config_path)
+            .map_err(|e| AdminError::server(e.to_string()))?;
         update_config_with_backup(&self.config_path, &self.secrets_path, |doc| {
             merge_table(doc.as_table_mut(), &obj, "")
         })
         .map_err(|e| AdminError::server(e.to_string()))?;
         let new_cfg = load_config_file(&self.config_path, &self.secrets_path)
             .map_err(|e| AdminError::server(e.to_string()))?;
-        self.reload_from_parsed(new_cfg, None, false, "applied")
-            .await
+        let applied = self
+            .reload_from_parsed(new_cfg, None, false, "applied")
+            .await;
+        if applied.is_err() {
+            // What was refused must not wait in the file for the next start.
+            std::fs::write(&self.config_path, before)
+                .map_err(|e| AdminError::server(e.to_string()))?;
+        }
+        applied
     }
 
     /// `config.reload`: re-reads `monoharness.toml` and `secrets.toml` from disk, validates
@@ -2439,7 +2448,7 @@ impl GatewayOwner {
                     "provider",
                     &format!("provider rebuild failed, previous provider kept: {e}"),
                 );
-                return Err(AdminError::server(format!(
+                return Err(AdminError::invalid_params(format!(
                     "provider could not be rebuilt (previous provider kept): {e}"
                 )));
             }
@@ -2468,14 +2477,11 @@ impl GatewayOwner {
             }
         }
 
-        let soul_live_changed = old.soul.name != new_cfg.soul.name
-            || old.soul.language != new_cfg.soul.language
-            || old.soul.timezone != new_cfg.soul.timezone;
         if old.valve != new_cfg.valve
             || old.rbac != new_cfg.rbac
             || old.persons != new_cfg.persons
-            || old.model.daily_token_budget != new_cfg.model.daily_token_budget
-            || soul_live_changed
+            || old.model != new_cfg.model
+            || old.soul != new_cfg.soul
         {
             report.valve = self
                 .handle

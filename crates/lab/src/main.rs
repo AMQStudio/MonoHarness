@@ -2703,7 +2703,7 @@ fn parse_channel_eval_args(
     let mut dataset = PathBuf::from(default_dataset);
     let mut split: Option<String> = None;
     let mut limit: Option<usize> = None;
-    let mut model = String::from("deepseek-chat");
+    let mut model = String::new();
     let mut base_url: Option<String> = None;
     let mut api_key_env = String::from("OPENAI_API_KEY");
     let mut json = false;
@@ -2739,6 +2739,9 @@ fn parse_channel_eval_args(
             other => return Err(format!("unknown argument '{other}'")),
         }
         i += 1;
+    }
+    if model.is_empty() {
+        return Err("--model is required".to_owned());
     }
     Ok((dataset, split, limit, model, base_url, api_key_env, json))
 }

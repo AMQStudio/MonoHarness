@@ -87,6 +87,12 @@ GatewayConfig {
     web: WebConfig {
         dictation: true,
     },
+    channels: ChannelsConfig {
+        director: "auto",
+        exchange_max_answers: 12,
+        exchange_cost_share: 0.25,
+        timing_pause_ms: 20000,
+    },
     persons: [],
     bodies: [],
     plugins: [],
@@ -160,6 +166,12 @@ GatewayConfig {
   },
   "web": {
     "dictation": true
+  },
+  "channels": {
+    "director": "auto",
+    "exchange_max_answers": 12,
+    "exchange_cost_share": 0.25,
+    "timing_pause_ms": 20000
   },
   "roles": {
     "fallback": null

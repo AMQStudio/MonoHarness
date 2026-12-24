@@ -402,7 +402,7 @@ impl GatewayOwner {
             }
             _ => json!({ id: { "enabled": enabled } }),
         };
-        self.souls_update(&json!({
+        self.update_soul_record(&json!({
             "soul_id": sid,
             "expected_epoch": epoch,
             "config_patch": { "plugins": plugins_patch },
@@ -734,7 +734,7 @@ impl GatewayOwner {
                     }
                     _ => json!({ id: { "config": Value::Object(merged_cfg) } }),
                 };
-                self.souls_update(&json!({
+                self.update_soul_record(&json!({
                     "soul_id": sid,
                     "expected_epoch": epoch,
                     "config_patch": { "plugins": plugins_patch },

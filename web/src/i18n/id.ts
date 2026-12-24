@@ -91,6 +91,7 @@ export const id: Dictionary = {
   keptLine: "Diingat: “{text}”",
   takeBack: "Batalkan",
   applyChange: "Terapkan",
+  severalChanges: "{n} perubahan",
   undoChange: "Urungkan",
   proposalUndone: "Dikembalikan seperti semula",
   proposalFailed: "Tidak berhasil, tidak ada yang diubah",

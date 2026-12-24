@@ -949,6 +949,9 @@ export const useStore = create<State>((set, get) => ({
         void get().loadAssistants();
       }
       if (evType === "channels_changed") void get().loadConversations();
+      // An assistant changed for the person what this page keeps itself.
+      if (evType === "preference" && ev.name === "theme" && (ev.value === "light" || ev.value === "dark" || ev.value === "system")) get().setTheme(ev.value);
+      if (evType === "preference" && ev.name === "language" && (ev.value === "id" || ev.value === "en")) get().setLocale(ev.value);
       if (evType === "message_changed" && ev.place === get().activePlace && !selectIsPlaceStreaming(get(), String(ev.place))) {
         const place = String(ev.place);
         void api.listMessages(place).then((msgs) => set((s) => (selectIsPlaceStreaming(s, place) ? {} : patchPlaceMessagesState(s, place, () => msgs))))

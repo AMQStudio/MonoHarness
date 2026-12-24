@@ -95,7 +95,7 @@ pub async fn config_patch_handler(
             if let Some(epoch) = epoch {
                 params["expected_epoch"] = json!(epoch);
             }
-            match s.owner.souls_update(&params) {
+            match s.owner.souls_update(&params).await {
                 Ok(v) => ok_json(json!({ "ok": true, "soul": v })),
                 Err(e) => admin_err(&e),
             }

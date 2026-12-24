@@ -197,6 +197,27 @@ pub fn match_called_members(
     Some((out, RouteWhy::Called))
 }
 
+/// Every `@Name` in a message: where it starts and ends, and whom it calls.
+fn calls_by_name<'a>(text: &str, members: &'a [RoutingMember]) -> Vec<(usize, usize, &'a str)> {
+    let mut names: Vec<(String, &str)> = members
+        .iter()
+        .flat_map(|m| [&m.display_name, &m.soul_id].map(|n| (n.trim().to_lowercase(), &*m.soul_id)))
+        .filter(|(name, _)| !name.is_empty())
+        .collect();
+    names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+    text.match_indices('@')
+        .filter(|(at, _)| is_word_boundary_char(text[..*at].chars().next_back()))
+        .filter_map(|(at, _)| {
+            let rest = &text[at + 1..];
+            let (name, id) = names.iter().find(|(name, _)| {
+                rest.strip_prefix(name.as_str())
+                    .is_some_and(|after| is_word_boundary_char(after.chars().next()))
+            })?;
+            Some((at, at + 1 + name.len(), *id))
+        })
+        .collect()
+}
+
 /// The members that an assistant calls in its message with `@Name`, in the order of the calls.
 /// A name without `@` calls nobody, so that assistants can talk about each other.
 #[must_use]
@@ -205,31 +226,25 @@ pub fn members_called_by_assistant(
     speaker: &str,
     members: &[RoutingMember],
 ) -> Vec<String> {
-    let lower = text.to_lowercase();
-    let mut names: Vec<(String, &str)> = members
-        .iter()
-        .flat_map(|m| [&m.display_name, &m.soul_id].map(|n| (n.trim().to_lowercase(), &*m.soul_id)))
-        .filter(|(name, _)| !name.is_empty())
-        .collect();
-    names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
     let mut out: Vec<String> = Vec::new();
-    for (at, _) in lower.match_indices('@') {
-        if !is_word_boundary_char(lower[..at].chars().next_back()) {
-            continue;
-        }
-        let rest = &lower[at + 1..];
-        let called = names.iter().find(|(name, _)| {
-            rest.strip_prefix(name.as_str())
-                .is_some_and(|after| is_word_boundary_char(after.chars().next()))
-        });
-        if let Some((_, id)) = called
-            && *id != speaker
-            && !out.iter().any(|x| x == id)
-        {
-            out.push((*id).to_owned());
+    for (_, _, id) in calls_by_name(&text.to_lowercase(), members) {
+        if id != speaker && !out.iter().any(|x| x == id) {
+            out.push(id.to_owned());
         }
     }
     out
+}
+
+/// Whether the names in a message are not simply its addressees: "@Mono ask @Riset" names two
+/// but is for one, unlike "@Mono and @Riset, what do you think?".
+#[must_use]
+pub fn names_need_reading(text: &str, members: &[RoutingMember]) -> bool {
+    let lower = text.to_lowercase();
+    calls_by_name(&lower, members).windows(2).any(|pair| {
+        lower[pair[0].1..pair[1].0]
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| !matches!(word, "" | "and" | "dan" | "or" | "atau" | "sama"))
+    })
 }
 
 /// Whether a message ends with a question.
@@ -382,6 +397,7 @@ pub fn build_director_request(
         "You are a stateless message router for a group channel. Return JSON ONLY matching \
          {{\"to\":[\"<soul_id>\"],\"mode\":\"parallel\"|\"sequential\",\"sure\":true|false,\"reason\":\"<short>\",\"task_id\":null|\"<id>\"}}.\n\
          Pick 1 to 3 member soul_ids. Use \"sequential\" when one answer depends on the previous one, else \"parallel\". \
+         When the message asks one member to ask or tell another, pick only the one that acts: it contacts the other itself. \
          Set sure=false when ambiguous. For a contact with running tasks, set task_id only when the message clearly belongs to that running task; otherwise null.\n\n\
          Members:\n{member_lines}{task_block}\nRecent messages:\n{history}\nNew message from person:\n{user_text}"
     );
@@ -880,6 +896,11 @@ mod tests {
             members_called_by_assistant("Alice said so, thanks @alice", "alice", &m).is_empty()
         );
         assert!(members_called_by_assistant("Mono, mail me@mono.id", "alice", &m).is_empty());
+        assert!(names_need_reading("Tolong @mono tanya @Alice berapa", &m));
+        assert!(!names_need_reading(
+            "@Mono, @Alice Smith dan @alice: setuju?",
+            &m
+        ));
         assert!(ends_with_question("Which one do you **want?**\n"));
         assert!(!ends_with_question("Is it? Yes."));
     }

@@ -4,6 +4,7 @@ import type { Asked, Job, Proposal, Quoted, UiMessage } from "../api/types";
 import { chatName } from "../lib/chats";
 import { tint } from "../lib/look";
 import { money } from "../lib/money";
+import { settingWords } from "../lib/settingWords";
 import { showInThread } from "../lib/showInThread";
 import { plainWords } from "../lib/words";
 import { cn, focusRing } from "../lib/utils";
@@ -192,6 +193,14 @@ export function KeptNote({ message }: { message: UiMessage }) {
   );
 }
 
+/** A value of a setting as a person knows it; a colour is shown, not spelled. */
+function SettingValue({ row, value }: { row: Proposal["rows"][number]; value: string }) {
+  const t = useT();
+  return value.split(", ").map((part, i) => /^#[0-9a-f]{6}$/i.test(part)
+    ? <span key={i} role="img" aria-label={part} className="mr-1 inline-block size-4 rounded-full align-[-3px]" style={{ background: part }} />
+    : <span key={i}>{i > 0 ? ", " : ""}{settingWords(row.id ?? "", part, t)}</span>);
+}
+
 /** Settings asked for in words: what changes, before it changes. Only the person applies it. */
 export function ProposalCard({ messageId, proposal }: { messageId: string; proposal: Proposal }) {
   const t = useT();
@@ -204,6 +213,10 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
   const [busy, setBusy] = useState(false);
   const { state, risk } = proposal;
   const open = state === "open";
+  const inIndonesian = locale === "id";
+  const nameOf = (r: Proposal["rows"][number]) => [(inIndonesian && r.name_id) || r.name, r.of].filter(Boolean).join(" · ");
+  const title = proposal.rows.length === 1 ? nameOf(proposal.rows[0]) : t.severalChanges.replace("{n}", String(proposal.rows.length));
+  const consequence = (inIndonesian && proposal.rows.flatMap((r) => r.consequence_id ?? []).join(" ")) || proposal.consequence;
   const decide = async (action: "apply" | "cancel" | "undo") => {
     setBusy(true);
     const ok = await attempt(() => api.decideProposal(proposal.proposal_id, action, action === "apply" ? secret : undefined));
@@ -213,16 +226,16 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
     patch(messageId, { proposal: { ...proposal, state: action === "apply" ? "applied" : action === "undo" ? "undone" : "cancelled" } });
     if (action !== "cancel") void reload();
   };
-  const heading: Record<Proposal["state"], ReactNode> = { open: proposal.title, applied: <><Check aria-hidden="true" className="size-4 shrink-0 text-ok" />{proposal.title}</>, undone: t.proposalUndone, cancelled: t.proposalCancelled, failed: t.proposalFailed };
+  const heading: Record<Proposal["state"], ReactNode> = { open: title, applied: <><Check aria-hidden="true" className="size-4 shrink-0 text-ok" />{title}</>, undone: t.proposalUndone, cancelled: t.proposalCancelled, failed: t.proposalFailed };
   return (
     <form data-testid="proposal-card" className="mt-1.5 w-full max-w-[440px] rounded-2xl bg-surface2 px-4 py-3.5 text-sm" onSubmit={(e: FormEvent) => { e.preventDefault(); void decide("apply"); }}>
       <p key={state} className={cn("mono-swap flex origin-left items-center gap-2 font-semibold", !open && state !== "applied" && "font-normal text-mutedfg")}>{heading[state]}</p>
       <Reveal>{open || state === "applied" ? (
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 pt-2.5">
-          {proposal.rows.map((r) => (
-            <div key={r.name} className="contents">
-              <dt className="text-mutedfg">{(locale === "id" && r.name_id) || r.name}</dt>
-              <dd className="min-w-0 break-words">{r.from ? <><s className="text-mutedfg">{r.from}</s> → </> : null}<span className="font-medium">{r.to}</span></dd>
+          {proposal.rows.map((r, i) => (
+            <div key={i} className="contents">
+              {proposal.rows.length > 1 ? <dt className="text-mutedfg">{nameOf(r)}</dt> : <dt className="sr-only">{nameOf(r)}</dt>}
+              <dd className="min-w-0 break-words">{r.from ? <><s className="text-mutedfg"><SettingValue row={r} value={r.from} /></s> → </> : null}<span className="font-medium"><SettingValue row={r} value={r.to} /></span></dd>
             </div>
           ))}
         </dl>
@@ -230,7 +243,7 @@ export function ProposalCard({ messageId, proposal }: { messageId: string; propo
       <Reveal>{state === "failed" && proposal.reason ? <p className="pt-2 break-words text-err">{proposal.reason}</p> : null}</Reveal>
       <Reveal>{open ? (
         <div className="grid gap-3 pt-3">
-          {proposal.consequence ? <p className={cn("flex gap-2", risk === "risky" ? "text-err" : "text-fg2")}><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />{proposal.consequence}</p> : null}
+          {consequence ? <p className={cn("flex gap-2", risk === "risky" ? "text-err" : "text-fg2")}><CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />{consequence}</p> : null}
           {proposal.secret ? (
             <label className="grid gap-1.5">
               <span className="font-medium">{proposal.secret.name}</span>

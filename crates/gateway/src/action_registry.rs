@@ -229,7 +229,29 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         risk: ActionRisk::Light,
         consequence: None,
         consequence_id: None,
-        schema: r#"{"soul_id":"string","look":{"icon":"string","color":"string","photo?":"string"}}"#,
+        schema: r##"{"soul_id":"string","look":{"icon?":"mono|lens|book|stack|spark|moon|dots|leaf","color?":"#0c7a5b (green)|#0a6fc2 (blue)|#c4412a (red)|#8a5a08 (brown)|#7748bd (purple)|#b02a69 (pink)|#4a6b1d (olive)|#51596a (gray)"}}"##,
+        secret: None,
+    },
+    DomainSpec {
+        id: "soul.character",
+        title: "Change assistant character",
+        title_id: "Ubah karakter asisten",
+        area: "assistants",
+        risk: ActionRisk::Normal,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"soul_id":"string","instructions":"string (the whole new text)"}"#,
+        secret: None,
+    },
+    DomainSpec {
+        id: "soul.timezone",
+        title: "Change assistant time zone",
+        title_id: "Ubah zona waktu asisten",
+        area: "assistants",
+        risk: ActionRisk::Light,
+        consequence: None,
+        consequence_id: None,
+        schema: r#"{"soul_id":"string","timezone":"IANA name"}"#,
         secret: None,
     },
     DomainSpec {
@@ -255,17 +277,6 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         secret: None,
     },
     DomainSpec {
-        id: "soul.folder",
-        title: "Move assistant to folder",
-        title_id: "Pindahkan asisten ke folder",
-        area: "assistants",
-        risk: ActionRisk::Light,
-        consequence: None,
-        consequence_id: None,
-        schema: r#"{"soul_id":"string","folder":"string|null"}"#,
-        secret: None,
-    },
-    DomainSpec {
         id: "soul.approval_mode",
         title: "Change assistant approval mode",
         title_id: "Ubah mode persetujuan asisten",
@@ -275,7 +286,7 @@ const DOMAIN_SPECS: &[DomainSpec] = &[
         consequence_id: Some(
             "Mengubah kapan asisten ini meminta izin sebelum menjalankan tindakan sensitif.",
         ),
-        schema: r#"{"soul_id":"string","approval_mode":"yolo|auto|default|request|strict"}"#,
+        schema: r#"{"soul_id":"string","approval_mode":"ask|auto|never"}"#,
         secret: None,
     },
     DomainSpec {
@@ -684,11 +695,52 @@ fn req_str<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("missing required field '{key}'"))
 }
 
+/// When an assistant asks before it acts, as the profile page offers it.
+#[derive(Clone, Copy)]
+enum ApprovalPreset {
+    Ask,
+    Auto,
+    Never,
+}
+
+impl ApprovalPreset {
+    fn parse(raw: &str) -> Option<Self> {
+        [Self::Ask, Self::Auto, Self::Never]
+            .into_iter()
+            .find(|p| p.id() == raw)
+    }
+
+    fn of(valve: &crate::config::ValveSectionConfig) -> Self {
+        match (valve.mode.as_str(), valve.pending_approval) {
+            ("off", _) => Self::Never,
+            (_, false) => Self::Auto,
+            (_, true) => Self::Ask,
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Auto => "auto",
+            Self::Never => "never",
+        }
+    }
+
+    fn valve(self) -> Value {
+        let mode = match self {
+            Self::Ask => "enforcing",
+            Self::Auto => "partial",
+            Self::Never => "off",
+        };
+        json!({ "mode": mode, "pending_approval": matches!(self, Self::Ask), "chain_brake": false })
+    }
+}
+
 fn current_soul_obj(owner: &GatewayOwner, soul_id: &str) -> Option<Value> {
     owner.souls_get(&json!({ "soul_id": soul_id })).ok()
 }
 
-fn soul_update_patch(
+async fn soul_update_patch(
     owner: &GatewayOwner,
     soul_id: &str,
     config_patch: Value,
@@ -704,6 +756,7 @@ fn soul_update_patch(
             "idempotency_key": format!("reg-{}-{}", soul_id, owner.handle().clock().now().as_millis()),
             "config_patch": config_patch,
         }))
+        .await
         .map_err(|e| e.message)
 }
 
@@ -757,33 +810,40 @@ pub fn read_action_value(owner: &GatewayOwner, id: &str, input: &Value) -> Resul
         }
         "soul.look" => {
             let sid = req_str(input, "soul_id")?;
-            Ok(current_soul_obj(owner, sid)
-                .and_then(|v| v.pointer("/config/look").cloned())
-                .unwrap_or(Value::Null))
+            let record = owner.soul_record(sid);
+            Ok(record.map_or(Value::Null, |r| r.look()))
+        }
+        "soul.character" | "soul.timezone" => {
+            let sid = req_str(input, "soul_id")?;
+            let soul = owner
+                .soul_effective_config(sid)
+                .map_err(|e| e.message)?
+                .soul;
+            Ok(if id == "soul.timezone" {
+                json!(soul.timezone)
+            } else {
+                let own = owner.soul_record(sid).and_then(|r| r.instructions());
+                json!(
+                    soul.instructions
+                        .filter(|_| sid == crate::souls::DEFAULT_SOUL_ID)
+                        .or(own)
+                )
+            })
         }
         "soul.model" => {
             let sid = req_str(input, "soul_id")?;
-            Ok(current_soul_obj(owner, sid)
-                .and_then(|v| v.pointer("/config/model/alias").cloned())
-                .unwrap_or(Value::Null))
+            let config = owner.soul_effective_config(sid).map_err(|e| e.message)?;
+            Ok(json!(config.model.model))
         }
         "soul.thinking" => {
             let sid = req_str(input, "soul_id")?;
-            Ok(current_soul_obj(owner, sid)
-                .and_then(|v| v.pointer("/config/model/reasoning_effort").cloned())
-                .unwrap_or(Value::Null))
-        }
-        "soul.folder" => {
-            let sid = req_str(input, "soul_id")?;
-            Ok(current_soul_obj(owner, sid)
-                .and_then(|v| v.pointer("/config/folder").cloned())
-                .unwrap_or(Value::Null))
+            let config = owner.soul_effective_config(sid).map_err(|e| e.message)?;
+            Ok(json!(config.model.reasoning_effort.map(|e| e.as_str())))
         }
         "soul.approval_mode" => {
             let sid = req_str(input, "soul_id")?;
-            Ok(current_soul_obj(owner, sid)
-                .and_then(|v| v.pointer("/config/valve/mode").cloned())
-                .unwrap_or(Value::Null))
+            let config = owner.soul_effective_config(sid).map_err(|e| e.message)?;
+            Ok(json!(ApprovalPreset::of(&config.valve).id()))
         }
         "soul.daily_limit" => {
             let sid = req_str(input, "soul_id")?;
@@ -1067,6 +1127,7 @@ pub async fn apply_action(
                     "display_name": name,
                     "idempotency_key": format!("reg-{sid}-{}", owner.handle().clock().now().as_millis()),
                 }))
+                .await
                 .map_err(|e| e.message)?;
             let to = json!(name);
             Ok(ActionApplied {
@@ -1083,12 +1144,19 @@ pub async fn apply_action(
         }
         "soul.look" => {
             let sid = req_str(input, "soul_id")?;
-            let look = input
-                .get("look")
-                .filter(|v| v.is_object())
-                .cloned()
-                .ok_or_else(|| "missing object field 'look'".to_owned())?;
-            let res = soul_update_patch(owner, sid, json!({ "look": look }))?;
+            let wish = input.get("look").ok_or("missing field 'look'")?;
+            // Undoing may bring back that nothing was chosen, or that a part was not.
+            let patch = match (wish, input.get("exactly")) {
+                (Value::Object(_), None) => wish.clone(),
+                (Value::Object(all), Some(_)) => ["icon", "color", "photo"]
+                    .into_iter()
+                    .map(|key| (key.to_owned(), all.get(key).cloned().unwrap_or(Value::Null)))
+                    .collect::<Map<_, _>>()
+                    .into(),
+                _ => Value::Null,
+            };
+            let res = soul_update_patch(owner, sid, json!({ "look": patch })).await?;
+            let look = read_action_value(owner, id, input)?;
             Ok(ActionApplied {
                 from: from.clone(),
                 to: look.clone(),
@@ -1097,14 +1165,38 @@ pub async fn apply_action(
                     id: id.to_owned(),
                     read_input: json!({ "soul_id": sid }),
                     applied_to: look,
-                    undo_input: json!({ "soul_id": sid, "look": from }),
+                    undo_input: json!({ "soul_id": sid, "look": from, "exactly": true }),
+                }),
+            })
+        }
+        "soul.character" | "soul.timezone" => {
+            let sid = req_str(input, "soul_id")?;
+            let field = if id == "soul.timezone" {
+                "timezone"
+            } else {
+                "instructions"
+            };
+            let to = input
+                .get(field)
+                .cloned()
+                .ok_or_else(|| format!("missing required field '{field}'"))?;
+            let res = soul_update_patch(owner, sid, json!({ "soul": { field: to } })).await?;
+            Ok(ActionApplied {
+                from: from.clone(),
+                to: to.clone(),
+                result: res,
+                undo: Some(UndoRecord {
+                    id: id.to_owned(),
+                    read_input: json!({ "soul_id": sid }),
+                    applied_to: to,
+                    undo_input: json!({ "soul_id": sid, field: from }),
                 }),
             })
         }
         "soul.model" => {
             let sid = req_str(input, "soul_id")?;
             let model = req_str(input, "model")?;
-            let res = soul_update_patch(owner, sid, json!({ "model": { "alias": model } }))?;
+            let res = soul_update_patch(owner, sid, json!({ "model": { "alias": model } })).await?;
             let to = json!(model);
             Ok(ActionApplied {
                 from: from.clone(),
@@ -1120,12 +1212,16 @@ pub async fn apply_action(
         }
         "soul.thinking" => {
             let sid = req_str(input, "soul_id")?;
-            let effort = req_str(input, "reasoning_effort")?;
+            // Undoing may bring back that nothing was chosen.
+            let effort = input
+                .get("reasoning_effort")
+                .ok_or("missing required field 'reasoning_effort'")?;
             let res = soul_update_patch(
                 owner,
                 sid,
                 json!({ "model": { "reasoning_effort": effort } }),
-            )?;
+            )
+            .await?;
             let to = json!(effort);
             Ok(ActionApplied {
                 from: from.clone(),
@@ -1139,27 +1235,12 @@ pub async fn apply_action(
                 }),
             })
         }
-        "soul.folder" => {
-            let sid = req_str(input, "soul_id")?;
-            let folder = input.get("folder").cloned().unwrap_or(Value::Null);
-            let res = soul_update_patch(owner, sid, json!({ "folder": folder }))?;
-            Ok(ActionApplied {
-                from: from.clone(),
-                to: folder.clone(),
-                result: res,
-                undo: Some(UndoRecord {
-                    id: id.to_owned(),
-                    read_input: json!({ "soul_id": sid }),
-                    applied_to: folder,
-                    undo_input: json!({ "soul_id": sid, "folder": from }),
-                }),
-            })
-        }
         "soul.approval_mode" => {
             let sid = req_str(input, "soul_id")?;
-            let mode = req_str(input, "approval_mode")?;
-            let res = soul_update_patch(owner, sid, json!({ "valve": { "mode": mode } }))?;
-            let to = json!(mode);
+            let preset = ApprovalPreset::parse(req_str(input, "approval_mode")?)
+                .ok_or("approval_mode must be ask, auto or never")?;
+            let res = soul_update_patch(owner, sid, json!({ "valve": preset.valve() })).await?;
+            let to = json!(preset.id());
             Ok(ActionApplied {
                 from: from.clone(),
                 to: to.clone(),
@@ -1175,7 +1256,7 @@ pub async fn apply_action(
         "soul.daily_limit" => {
             let sid = req_str(input, "soul_id")?;
             let limit = input.get("daily_limit").cloned().unwrap_or(Value::Null);
-            let res = soul_update_patch(owner, sid, json!({ "daily_limit": limit }))?;
+            let res = soul_update_patch(owner, sid, json!({ "daily_limit": limit })).await?;
             Ok(ActionApplied {
                 from: from.clone(),
                 to: limit.clone(),
@@ -1194,7 +1275,7 @@ pub async fn apply_action(
                 .get("peers")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| "missing boolean field 'peers'".to_owned())?;
-            let res = soul_update_patch(owner, sid, json!({ "peers": peers }))?;
+            let res = soul_update_patch(owner, sid, json!({ "peers": peers })).await?;
             let to = json!(peers);
             Ok(ActionApplied {
                 from: from.clone(),
@@ -1235,6 +1316,7 @@ pub async fn apply_action(
                 execute_concierge_action(owner, CAP_CONFIG_SET, &payload).await;
             let res = concierge_ok(outcome, detail)?;
             let to = json!(lang);
+            owner.notify_preference("language", &to);
             Ok(ActionApplied {
                 from: from.clone(),
                 to: to.clone(),
@@ -1257,6 +1339,7 @@ pub async fn apply_action(
                 .unwrap_or_else(|e| e.into_inner())
                 .set_pref("appearance.theme", to.clone())
                 .map_err(|e| e.to_string())?;
+            owner.notify_preference("theme", &to);
             Ok(ActionApplied {
                 from: from.clone(),
                 to: to.clone(),

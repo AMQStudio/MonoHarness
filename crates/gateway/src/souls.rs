@@ -106,6 +106,15 @@ fn canonical_json(v: &Value) -> Value {
     }
 }
 
+/// The pictures an assistant can have. The web app draws exactly these.
+pub const LOOK_ICONS: [&str; 8] = [
+    "mono", "lens", "book", "stack", "spark", "moon", "dots", "leaf",
+];
+/// The colours an assistant can have: green, blue, red, brown, purple, pink, olive, gray.
+pub const LOOK_COLORS: [&str; 8] = [
+    "#0c7a5b", "#0a6fc2", "#c4412a", "#8a5a08", "#7748bd", "#b02a69", "#4a6b1d", "#51596a",
+];
+
 fn merge_json_patch(target: &mut Value, patch: &Value) {
     match (target, patch) {
         (Value::Object(t_map), Value::Object(p_map)) => {
@@ -461,9 +470,17 @@ fn allowlist_patch(v: &Value) -> (Value, Vec<String>) {
                     ("peers", Value::Bool(_)) => true,
                     ("daily_limit", Value::Null) => true,
                     ("daily_limit", Value::Number(n)) => n.as_f64().is_some_and(|f| f >= 0.0),
-                    ("look", Value::Object(m)) => m.iter().all(|(lk, lv)| {
-                        matches!(lk.as_str(), "icon" | "color" | "photo")
-                            && lv.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 64)
+                    ("look", Value::Null) => true,
+                    ("look", Value::Object(m)) => m.iter().all(|(key, value)| {
+                        let Some(value) = value.as_str() else {
+                            return value.is_null();
+                        };
+                        match key.as_str() {
+                            "icon" => LOOK_ICONS.contains(&value),
+                            "color" => LOOK_COLORS.contains(&value),
+                            "photo" => !value.is_empty() && value.len() <= 64,
+                            _ => false,
+                        }
                     }),
                     ("language", Value::String(s)) => s == "en" || s == "id",
                     ("timezone", Value::String(s)) => tz_ok(s),
@@ -659,13 +676,14 @@ impl SoulRecord {
             .unwrap_or(true)
     }
 
+    /// The look somebody chose; nothing while the app picks one by itself.
     #[must_use]
     pub fn look(&self) -> Value {
         self.config_redacted
             .get("look")
             .filter(|v| v.is_object())
             .cloned()
-            .unwrap_or_else(|| json!({ "icon": "bot", "color": "#4f46e5" }))
+            .unwrap_or(Value::Null)
     }
 
     #[must_use]

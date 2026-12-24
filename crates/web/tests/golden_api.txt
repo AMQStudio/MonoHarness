@@ -34,6 +34,9 @@
       "display_name": "Mono",
       "bio": null,
       "avatar_url": null,
+      "peers": true,
+      "look": null,
+      "embeddings_count": 0,
       "is_default": true,
       "state": "active",
       "routable": true,
@@ -55,12 +58,6 @@
       "memory_facts": 0,
       "facts_count": 0,
       "memory_embeddings": 0,
-      "embeddings_count": 0,
-      "peers": true,
-      "look": {
-        "icon": "bot",
-        "color": "#4f46e5"
-      },
       "trouble": null,
       "usage": {
         "today": 0.0,
