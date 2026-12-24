@@ -313,8 +313,10 @@ pub async fn conversations_handler(State(s): State<AppState>) -> Response {
                 };
                 // Somebody without a name is known by their number.
                 let number = place.rsplit(':').next().and_then(|id| id.split('@').next());
+                let known_as = s.owner.name_of_person_at(place);
                 let title = meta
                     .title_for(place)
+                    .or(known_as.as_deref())
                     .or(st.title.as_deref())
                     .or(number.filter(|_| kind == "app"))
                     .unwrap_or(place);

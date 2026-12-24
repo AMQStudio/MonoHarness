@@ -295,12 +295,22 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
             false,
             60,
         ),
-        make_descriptor(
-            CAP_OWNER_TELL,
-            "Pass something on to the owner, who reads it in your own chat with them. JSON payload: {\"what\": \"one to three short sentences in the owner's language, as you would say it to them: what the person wants, where and when, and what you need to know from the owner\"}. The name of the person is added; no ids, numbers of chats or labels.",
-            false,
-            60,
-        ),
+        CapabilityDescriptor {
+            parameters: Some(json!({
+                "type": "object",
+                "required": ["what"],
+                "properties": { "what": {
+                    "type": "string",
+                    "description": "One to three short sentences in the owner's language, as you would say it to them: what is wanted, where and when, and what you need to know from the owner."
+                } }
+            })),
+            ..make_descriptor(
+                CAP_OWNER_TELL,
+                "Pass something on to the owner, who reads it in your own chat with them. Above it stands who wrote and when; do not repeat the name, the number or the time, and name no files.",
+                false,
+                60,
+            )
+        },
         make_descriptor(
             CAP_CHATS_READ,
             "Read what people wrote in the chats of connected apps (WhatsApp, Telegram), also from before they were connected. Without chat and words: the chats that have messages. JSON payload: {\"chat\"?: \"id or part of the name\", \"words\"?: \"one to three words to look for\", \"hours\"?: 24, \"limit\"?: 50}.",

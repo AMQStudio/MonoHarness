@@ -2945,6 +2945,12 @@ async fn the_owner_says_what_one_person_may_do_and_takes_it_back() {
         .await
         .expect("allowed");
     assert_eq!(whoever(doni), Some(ActorId::new("per_doni")));
+    let chat = |place| h.owner.name_of_person_at(place);
+    assert_eq!(
+        chat("wa:dm:6281277770002@s.whatsapp.net").as_deref(),
+        Some("Doni")
+    );
+    assert_eq!(chat("wa:dm:6281277770003@s.whatsapp.net"), None);
     assert_eq!(whoever("wa:user:6281277770003@s.whatsapp.net"), None);
     assert_eq!(applied.to["may"], "lihat stok");
     assert_eq!(applied.to["sees"][0]["with"]["path"], "stok.md");

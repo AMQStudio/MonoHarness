@@ -331,8 +331,11 @@ pub(super) async fn handle_owner_tell(
     }
 }
 
-/// The name of a chat of a connected app, as its last message gave it.
+/// The name of a chat of a connected app: the owner's own for that person, or the one its last message gave.
 async fn name_of_chat(owner: &GatewayOwner, soul_id: &str, place: &str) -> String {
+    if let Some(name) = owner.name_of_person_at(place) {
+        return name;
+    }
     let last = owner
         .handle()
         .place_tail_for_soul(

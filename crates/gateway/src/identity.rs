@@ -313,7 +313,7 @@ pub struct IdentityResolver {
 
 /// Whether a phone number, however it is written (`0812…` or `+62 812…`), is in the id of an
 /// account (`wa:user:62812…@s.whatsapp.net`).
-fn is_number_of(number: &str, account_id: &str) -> bool {
+pub(crate) fn is_number_of(number: &str, account_id: &str) -> bool {
     let digits: String = number.chars().filter(char::is_ascii_digit).collect();
     let digits = digits.trim_start_matches('0');
     digits.len() >= 7

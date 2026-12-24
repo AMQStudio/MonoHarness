@@ -823,6 +823,23 @@ impl GatewayOwner {
         self.with_config(|cfg| cfg.persons.clone())
     }
 
+    /// The name the owner gave the person whose private chat `place` is, like a contact in a phone.
+    #[must_use]
+    pub fn name_of_person_at(&self, place: &str) -> Option<String> {
+        if crate::channels::is_group_place(place) {
+            return None;
+        }
+        self.with_config(|cfg| {
+            let is_theirs = |person: &&crate::config::PersonMappingConfig| {
+                person.accounts.iter().any(|account| {
+                    account.body_id.as_str() == crate::config::ANY_APP
+                        && crate::identity::is_number_of(&account.account_id, place)
+                })
+            };
+            cfg.persons.iter().find(is_theirs)?.name.clone()
+        })
+    }
+
     /// Runs `f` against the running gateway's live identity resolver when it is wired, and
     /// otherwise against a resolver opened from the config and the identity log on disk.
     pub(crate) fn with_identity_resolver<T>(
