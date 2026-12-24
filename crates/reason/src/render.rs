@@ -335,6 +335,9 @@ pub struct RuntimeRenderSnapshot {
     /// What the owner lets the person do who writes now, when that is not the owner.
     #[serde(default)]
     pub allowed: Option<String>,
+    /// The cards shown in this chat lately and what the person did with them.
+    #[serde(default)]
+    pub cards: Vec<String>,
 }
 
 /// Local metadata extracted for transcript rendering and compaction lineage.
@@ -1970,6 +1973,12 @@ fn render_runtime(plan: &ContextPlan, extras: &RenderExtras) -> Option<String> {
             }
         }
 
+        if !rt.cards.is_empty() {
+            lines.push(format!(
+                "your cards here: {}",
+                sanitize_single_line(&rt.cards.join("; "))
+            ));
+        }
         if let Some(allowed) = &rt.allowed {
             lines.push(format!("who writes: {}", sanitize_single_line(allowed)));
         }

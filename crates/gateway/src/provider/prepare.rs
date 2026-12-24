@@ -181,6 +181,35 @@ pub(super) fn encode_hex_bytes(bytes: &[u8]) -> String {
 }
 
 impl GatewayModelExecutor {
+    /// The last cards of a chat and what the person did with them, which nobody tells the assistant
+    /// otherwise. Those of more than a day ago are part of the talk by now.
+    fn cards_at(&self, place: &str) -> Vec<String> {
+        const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+        let store = self.channels.read_unpoisoned("channels store lock");
+        let Some(store) = store.as_ref() else {
+            return Vec::new();
+        };
+        let since = self.clock.now().as_millis().saturating_sub(DAY_MS);
+        let mut cards = store
+            .lock_unpoisoned("channels store lock")
+            .proposals_for_place(place);
+        cards.retain(|card| card.at_ms >= since && !card.title.is_empty());
+        cards.sort_by_key(|card| card.at_ms);
+        let last = cards.len().saturating_sub(4);
+        cards[last..]
+            .iter()
+            .map(|card| {
+                let now = match card.state.as_str() {
+                    "open" => "waits for the person",
+                    "cancelled" => "the person said no",
+                    "undone" => "the person took it back",
+                    other => other,
+                };
+                format!("\"{}\" {now}", card.title)
+            })
+            .collect()
+    }
+
     /// Creates a model executor over explicit per-purpose `routes`.
     #[must_use]
     pub fn with_routes(
@@ -923,6 +952,9 @@ impl GatewayModelExecutor {
                 rcfg.valve_answer_everyone,
             ));
             rt_snap.available_catalog_plugins = Vec::new();
+        }
+        if let Some(place) = plan.place.as_ref().filter(|_| caller_is_owner) {
+            rt_snap.cards = self.cards_at(place.as_str());
         }
         extras.runtime = Some(rt_snap);
 

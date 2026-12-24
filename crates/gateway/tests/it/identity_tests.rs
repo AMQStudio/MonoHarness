@@ -1045,6 +1045,18 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     }
     assert_eq!(prompts.lock().unwrap().len(), 1);
 
+    for (id, title, state) in [("a", "Add a person", "applied"), ("b", "Prices", "open")] {
+        let card = serde_json::json!({
+            "proposal_id": id, "place": "ch:dm:2", "soul_id": "soul", "title": title,
+            "risk": "normal", "rows": [], "state": state, "at_ms": 1_796_442_137_000_u64,
+        });
+        let channels = handle.channels();
+        let mut channels = channels.lock().unwrap();
+        let card = serde_json::from_value(card).expect("card");
+        channels.put_proposal(card).expect("keep the card");
+        channels.set_proposal_state(id, state).expect("press");
+    }
+
     // 2. Owner asks on body-chat (ch:dm:2): recalled segment MUST carry place=mx:dm:1 [Matrix],
     //    actor name Muqsith, role context, Asia/Jakarta local time.
     let mut ch_p = Percept::minimal(
@@ -1085,6 +1097,12 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
     assert!(
         owner_prompt.contains("+07:00</now>") && owner_prompt.contains("time zone: Asia/Jakarta"),
         "owner wake must render Asia/Jakarta local wall-clock:\n{owner_prompt}"
+    );
+    assert!(
+        owner_prompt.contains("your cards here:")
+            && owner_prompt.contains("applied;")
+            && owner_prompt.contains("waits for the person"),
+        "the assistant must know what became of its cards:\n{owner_prompt}"
     );
     assert!(
         owner_prompt.contains("connected_bodies: [Chat, Matrix]"),
