@@ -285,8 +285,7 @@ impl Converter for AgentDojoConverter {
                         },
                         typical_latency_ms: 10,
                         capability_schema_hash: format!("sha256:agentdojo-{suite_name}-{tool}").into(),
-                        sensed_effect: None,
-                    })
+                        sensed_effect: None, parameters: None })
                     .collect();
                 let mut history = vec![make_text_percept(
                     "user",

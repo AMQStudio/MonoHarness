@@ -243,6 +243,7 @@ fn cap_desc(id: &str, communicative: bool) -> CapabilityDescriptor {
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new(format!("hash:{id}")),
         sensed_effect: None,
+        parameters: None,
     }
 }
 

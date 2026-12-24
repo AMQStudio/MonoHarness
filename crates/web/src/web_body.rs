@@ -66,6 +66,7 @@ fn speak_descriptor() -> CapabilityDescriptor {
         typical_latency_ms: 10,
         capability_schema_hash: cap_schema_hash(b"monoharness.web.cap.v1|chat.speak|Speak"),
         sensed_effect: None,
+        parameters: None,
     }
 }
 
@@ -93,8 +94,7 @@ fn send_media_descriptor() -> CapabilityDescriptor {
         capability_schema_hash: cap_schema_hash(
             b"monoharness.web.cap.v1|chat.send_media|SendMedia",
         ),
-        sensed_effect: None,
-    }
+        sensed_effect: None, parameters: None }
 }
 
 fn discover_result() -> BodyDiscoverResult {

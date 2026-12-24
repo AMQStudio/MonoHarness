@@ -110,6 +110,7 @@ fn make_valve(with_rbac: bool, turn_taint: Taint) -> Valve {
                 typical_latency_ms: 0,
                 capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new("h"),
                 sensed_effect: None,
+                parameters: None,
             },
         );
     }
@@ -126,6 +127,7 @@ fn make_valve(with_rbac: bool, turn_taint: Taint) -> Valve {
             typical_latency_ms: 0,
             capability_schema_hash: monoharness_protocol::CapabilitySchemaHash::new("h"),
             sensed_effect: None,
+            parameters: None,
         },
     );
     Valve::with_default_policies(cfg, snap).expect("default verified valve")

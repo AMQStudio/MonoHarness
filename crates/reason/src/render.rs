@@ -11,8 +11,7 @@ use monoharness_core::{
     CommitmentSlotItem, ContextPlan, ContextSections, ContextSegment, ContextSlotKind,
     CoreSelfCard, CoreSelfSnapshot, MemoryBasis, ModelPurpose, PrincipleSeverity, ProcedureEntry,
     SimLessonContextItem, SimModelCondition, SourceLedgerCard, Store, StoreError, TrustSegmentKind,
-    ValveSelfSnapshot, WorkingMemoryState, is_web_or_mcp_capability,
-    is_workspace_or_shell_capability, self_guide_template_table,
+    ValveSelfSnapshot, WorkingMemoryState, reads_the_web, runs_commands, self_guide_template_table,
 };
 use monoharness_protocol::{
     ActorId, CapabilityDescriptor, CapabilityId, CapabilitySchemaHash, EventId, ExpectKind,
@@ -1042,11 +1041,10 @@ fn render_capability_discipline(
     let mut has_workspace_or_shell = false;
     let mut has_web_or_mcp = false;
     for cap in static_core_caps.iter().chain(dynamic_caps.iter()) {
-        let id = cap.id.as_str();
-        if is_workspace_or_shell_capability(id) {
+        if runs_commands(cap) {
             has_workspace_or_shell = true;
         }
-        if is_web_or_mcp_capability(id) {
+        if reads_the_web(cap) {
             has_web_or_mcp = true;
         }
     }
@@ -1088,7 +1086,7 @@ fn write_capability_line(out: &mut String, cap: &CapabilityDescriptor) {
         cap.flags.identity_changing,
         cap.flags.irreversible,
         cap.typical_latency_ms,
-        sanitize_single_line(&cap.description),
+        sanitize_single_line(&cap.described()),
     );
 }
 

@@ -68,7 +68,7 @@ pub(super) fn execute_tool_describe_act<S: Store>(
                 lines.push(format!(
                     "{}: {}",
                     descriptor.id.as_str(),
-                    descriptor.description
+                    descriptor.described()
                 ));
             }
             None => lines.push(format!("{wanted}: not available")),

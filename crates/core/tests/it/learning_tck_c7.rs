@@ -52,6 +52,7 @@ fn make_cap(id: &str, schema_hash: &str) -> CapabilityDescriptor {
         typical_latency_ms: 200,
         capability_schema_hash: CapabilitySchemaHash::new(schema_hash),
         sensed_effect: None,
+        parameters: None,
     }
 }
 

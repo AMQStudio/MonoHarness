@@ -804,13 +804,15 @@ pub(super) fn offer_capabilities(
     view: &[monoharness_protocol::CapabilityDescriptor],
     settled: bool,
 ) {
-    let is_active = |id: &monoharness_protocol::CapabilityId| {
-        core.state().capability_catalog.get(id).map(|e| e.active)
+    // A manifest adds to the flags once its plugin has connected.
+    let is_offered = |c: &monoharness_protocol::CapabilityDescriptor| {
+        let known = core.state().capability_catalog.get(&c.id);
+        known.is_some_and(|e| e.active && e.descriptor.flags == c.flags)
     };
     let wanted = |id: &monoharness_protocol::CapabilityId| view.iter().any(|c| &c.id == id);
     let mut changed: Vec<_> = view
         .iter()
-        .filter(|c| is_active(&c.id) != Some(true))
+        .filter(|c| !is_offered(c))
         .map(|c| (c.clone(), true))
         .collect();
     let connected = ctx.router.all_capabilities();

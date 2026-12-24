@@ -103,7 +103,6 @@ fn discover_lists_all_capabilities_sorted_with_hashes() {
         "workspace.read",
         "workspace.write",
         "workspace.list_dir",
-        "workspace.env_info",
         "workspace.run",
     ] {
         let cap = res

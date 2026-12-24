@@ -44,6 +44,7 @@ fn base_snapshot() -> ValveSnapshot {
         typical_latency_ms: 50,
         capability_schema_hash: CapabilitySchemaHash::new("h1"),
         sensed_effect: None,
+        parameters: None,
     });
     snap
 }
@@ -95,6 +96,7 @@ fn every_door_refuses_or_strips_what_policy_forbids() {
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new("h_id"),
         sensed_effect: None,
+        parameters: None,
     });
 
     let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("verified");

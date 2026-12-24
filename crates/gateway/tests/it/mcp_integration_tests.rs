@@ -199,11 +199,12 @@ async fn mcp_servers_register_capabilities_gate_through_valve_and_fail_closed() 
         .iter()
         .find(|c| c.id.as_str() == "mcp.notes.search")
         .expect("mcp.notes.search registered in BodyRouter");
-    assert!(
-        search_cap.description.contains("Search notes") && search_cap.description.contains("\"q\""),
-        "capability description must include tool description and input schema: {}",
-        search_cap.description
-    );
+    assert_eq!(search_cap.description, "Search notes");
+    let schema = search_cap
+        .parameters
+        .as_ref()
+        .expect("the schema of the server");
+    assert!(schema["properties"]["q"].is_object(), "{schema}");
     assert!(
         handle
             .router()

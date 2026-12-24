@@ -50,6 +50,7 @@ fn cap(id: &str, description: &str, hash: &str, communicative: bool) -> Capabili
         typical_latency_ms: 40,
         capability_schema_hash: CapabilitySchemaHash::new(hash),
         sensed_effect: None,
+        parameters: None,
     }
 }
 

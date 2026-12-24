@@ -97,7 +97,7 @@ function Work({ soul }: { soul: Soul }) {
           .concat(managed ? [] : [{ id: MORE_MODELS, label: t.moreModels, hint: t.moreModelsHint, icon: <Plus /> }])}
         onPick={(model) => (model === MORE_MODELS ? setSettings(true, "models", models.find((m) => m.alias === alias)?.provider ?? undefined) : void updateSoul(soul.id, { model }))}
       />
-      {levels.length > 0 ? <Choice testId="profile-effort" icon={<Brain />} title={t.thinking} value={effort} options={levels.map((id) => ({ id, label: effortLabel(id, t) }))} onPick={(next) => void updateSoul(soul.id, { effort: next })} /> : null}
+      {levels.length > 0 ? <Choice testId="profile-effort" icon={<Brain />} title={t.thinking} value={effort ?? t.auto} options={levels.map((id) => ({ id, label: effortLabel(id, t) }))} onPick={(next) => void updateSoul(soul.id, { effort: next })} /> : null}
       <Choice testId="profile-approval" icon={<ShieldCheck />} title={t.approvals} value={OFFERED_PRESETS.find((id) => id === detectPreset(config)) ?? "request"} options={OFFERED_PRESETS.map((id) => ({ id, label: text[id].label, hint: text[id].hint }))} onPick={approve} />
       <Cell icon={<MessagesSquare />} title={t.peers} hint={t.peersHint}><Switch checked={soul.peers !== false} label={t.peers} onChange={() => void updateSoul(soul.id, { peers: soul.peers === false })} /></Cell>
     </List>

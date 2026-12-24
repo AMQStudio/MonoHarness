@@ -62,6 +62,7 @@ fn v2_snapshot(now: Time) -> ValveSnapshot {
         typical_latency_ms: 40,
         capability_schema_hash: CapabilitySchemaHash::new("h_chat"),
         sensed_effect: None,
+        parameters: None,
     });
     snap.register_capability(CapabilityDescriptor {
         id: CapabilityId::new("fs.delete"),
@@ -76,6 +77,7 @@ fn v2_snapshot(now: Time) -> ValveSnapshot {
         typical_latency_ms: 40,
         capability_schema_hash: CapabilitySchemaHash::new("h_del"),
         sensed_effect: None,
+        parameters: None,
     });
     snap.register_capability(CapabilityDescriptor {
         id: CapabilityId::new("soul.self_modify"),
@@ -90,6 +92,7 @@ fn v2_snapshot(now: Time) -> ValveSnapshot {
         typical_latency_ms: 40,
         capability_schema_hash: CapabilitySchemaHash::new("h_self"),
         sensed_effect: None,
+        parameters: None,
     });
     snap.register_capability(CapabilityDescriptor {
         id: CapabilityId::new("actuator.move"),
@@ -104,6 +107,7 @@ fn v2_snapshot(now: Time) -> ValveSnapshot {
         typical_latency_ms: 20,
         capability_schema_hash: CapabilitySchemaHash::new("h_arm"),
         sensed_effect: None,
+        parameters: None,
     });
     snap
 }
@@ -1394,6 +1398,7 @@ fn permission_modes_ask_block_or_check_nothing() {
         typical_latency_ms: 40,
         capability_schema_hash: CapabilitySchemaHash::new("h_write"),
         sensed_effect: None,
+        parameters: None,
     });
 
     let verdicts = |mode: ValveMode, asks: bool| {

@@ -169,133 +169,94 @@ impl PdfReaderBody {
     }
 
     pub fn descriptors(&self) -> Vec<CapabilityDescriptor> {
-        let place_str = self.place.as_str();
-        let mut caps = vec![
-            CapabilityDescriptor {
-                id: CapabilityId::new("pdf.index"),
-                description: "Parse a PDF per page, build overlapping RAG chunks, and return compact document metadata. Payload JSON: {\"path\"?: string, \"blob_ref\"?: string, \"bytes_base64\"?: string, \"doc_id\"?: string, \"title\"?: string}".to_owned(),
-                places: vec![self.place.clone()],
-                flags: CapabilityFlags {
-                    communicative: false,
-                    identity_changing: false,
-                    irreversible: false,
-                    ..CapabilityFlags::default()
-                },
-                typical_latency_ms: 50,
-                capability_schema_hash: capability_schema_hash(&json!({
-                    "capability": "pdf.index",
-                    "place": place_str,
-                    "input": {
-                        "type": "object",
-                        "properties": {
-                            "path": { "type": "string" },
-                            "blob_ref": { "type": "string" },
-                            "bytes_base64": { "type": "string" },
-                            "doc_id": { "type": "string" },
-                            "title": { "type": "string" }
-                        }
+        let specs = [
+            (
+                "pdf.index",
+                "Parse a PDF per page, build overlapping RAG chunks, and return compact document metadata.",
+                50,
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "blob_ref": { "type": "string" },
+                        "bytes_base64": { "type": "string" },
+                        "doc_id": { "type": "string" },
+                        "title": { "type": "string" }
                     }
-                })),
-                sensed_effect: None,
-            },
-            CapabilityDescriptor {
-                id: CapabilityId::new("pdf.search"),
-                description: "Search indexed PDF chunks with BM25 and optional hybrid cosine RRF returning page-cited snippets. Payload JSON: {\"query\": string, \"doc_id\"?: string, \"top_k\"?: int}".to_owned(),
-                places: vec![self.place.clone()],
-                flags: CapabilityFlags {
-                    communicative: false,
-                    identity_changing: false,
-                    irreversible: false,
-                    ..CapabilityFlags::default()
-                },
-                typical_latency_ms: 20,
-                capability_schema_hash: capability_schema_hash(&json!({
-                    "capability": "pdf.search",
-                    "place": place_str,
-                    "input": {
-                        "type": "object",
-                        "required": ["query"],
-                        "properties": {
-                            "query": { "type": "string" },
-                            "doc_id": { "type": "string" },
-                            "top_k": { "type": "integer", "minimum": 1 }
-                        }
+                }),
+            ),
+            (
+                "pdf.search",
+                "Search indexed PDF chunks with BM25 and optional hybrid cosine RRF returning page-cited snippets.",
+                20,
+                json!({
+                    "type": "object",
+                    "required": ["query"],
+                    "properties": {
+                        "query": { "type": "string" },
+                        "doc_id": { "type": "string" },
+                        "top_k": { "type": "integer", "minimum": 1 }
                     }
-                })),
-                sensed_effect: None,
-            },
-            CapabilityDescriptor {
-                id: CapabilityId::new("pdf.read_page"),
-                description: "Read a bounded page range from an indexed PDF document. Payload JSON: {\"doc_id\": string, \"start_page\": int, \"end_page\"?: int}".to_owned(),
-                places: vec![self.place.clone()],
-                flags: CapabilityFlags {
-                    communicative: false,
-                    identity_changing: false,
-                    irreversible: false,
-                    ..CapabilityFlags::default()
-                },
-                typical_latency_ms: 5,
-                capability_schema_hash: capability_schema_hash(&json!({
-                    "capability": "pdf.read_page",
-                    "place": place_str,
-                    "input": {
-                        "type": "object",
-                        "required": ["doc_id", "start_page"],
-                        "properties": {
-                            "doc_id": { "type": "string" },
-                            "start_page": { "type": "integer", "minimum": 1 },
-                            "end_page": { "type": "integer", "minimum": 1 }
-                        }
+                }),
+            ),
+            (
+                "pdf.read_page",
+                "Read a bounded page range from an indexed PDF document.",
+                5,
+                json!({
+                    "type": "object",
+                    "required": ["doc_id", "start_page"],
+                    "properties": {
+                        "doc_id": { "type": "string" },
+                        "start_page": { "type": "integer", "minimum": 1 },
+                        "end_page": { "type": "integer", "minimum": 1 }
                     }
-                })),
-                sensed_effect: None,
-            },
-            CapabilityDescriptor {
-                id: CapabilityId::new("pdf.list"),
-                description: "List indexed PDF documents with page and chunk counts. Payload JSON: {}".to_owned(),
-                places: vec![self.place.clone()],
-                flags: CapabilityFlags {
-                    communicative: false,
-                    identity_changing: false,
-                    irreversible: false,
-                    ..CapabilityFlags::default()
-                },
-                typical_latency_ms: 2,
-                capability_schema_hash: capability_schema_hash(&json!({
-                    "capability": "pdf.list",
-                    "place": place_str,
-                    "input": {
-                        "type": "object",
-                        "properties": {}
+                }),
+            ),
+            (
+                "pdf.list",
+                "List indexed PDF documents with page and chunk counts.",
+                2,
+                json!({
+                    "type": "object",
+                    "properties": {}
+                }),
+            ),
+            (
+                "pdf.delete",
+                "Remove an indexed PDF document and its chunks from the RAG store.",
+                5,
+                json!({
+                    "type": "object",
+                    "required": ["doc_id"],
+                    "properties": {
+                        "doc_id": { "type": "string" }
                     }
-                })),
-                sensed_effect: None,
-            },
-            CapabilityDescriptor {
-                id: CapabilityId::new("pdf.delete"),
-                description: "Remove an indexed PDF document and its chunks from the RAG store. Payload JSON: {\"doc_id\": string}".to_owned(),
-                places: vec![self.place.clone()],
-                flags: CapabilityFlags {
-                    communicative: false,
-                    identity_changing: false,
-                    irreversible: false,
-                    ..CapabilityFlags::default()
-                },
-                typical_latency_ms: 5,
-                capability_schema_hash: capability_schema_hash(&json!({
-                    "capability": "pdf.delete",
-                    "place": place_str,
-                    "input": {
-                        "type": "object",
-                        "required": ["doc_id"],
-                        "properties": {
-                            "doc_id": { "type": "string" }
-                        }
-                    }
-                })),
-                sensed_effect: None,
-            },
+                }),
+            ),
         ];
+        let mut caps: Vec<_> = specs
+            .into_iter()
+            .map(
+                |(id, description, latency_ms, input)| CapabilityDescriptor {
+                    id: CapabilityId::new(id),
+                    description: description.to_owned(),
+                    places: vec![self.place.clone()],
+                    flags: CapabilityFlags {
+                        on_demand: true,
+                        ..CapabilityFlags::default()
+                    },
+                    typical_latency_ms: latency_ms,
+                    capability_schema_hash: capability_schema_hash(&json!({
+                        "capability": id,
+                        "place": self.place.as_str(),
+                        "input": &input,
+                    })),
+                    sensed_effect: None,
+                    parameters: Some(input),
+                },
+            )
+            .collect();
         sort_capabilities(&mut caps);
         caps
     }

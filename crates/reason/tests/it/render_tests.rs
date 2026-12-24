@@ -11,9 +11,9 @@ use monoharness_core::{
 };
 use monoharness_protocol::{
     ActionId, ActorId, Audience, BodyId, BodyState, BodyStatus, CURRENT_PROTOCOL_VERSION,
-    CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilitySchemaHash, EventId, ExpectKind,
-    OpaquePayload, OriginActor, OwnerSigned, Percept, PlaceId, Receipt, ReceiptOutcome, Taint,
-    ThoughtAct, Time, VisibleScope,
+    CapabilityDescriptor, CapabilityFlags, CapabilityId, CapabilityKind, CapabilitySchemaHash,
+    EventId, ExpectKind, OpaquePayload, OriginActor, OwnerSigned, Percept, PlaceId, Receipt,
+    ReceiptOutcome, Taint, ThoughtAct, Time, VisibleScope,
 };
 use monoharness_reason::{
     CapabilityCatalogItem, GenAiDialect, GenAiModelConfig, GenAiModelProvider, ModelOutput,
@@ -52,6 +52,7 @@ fn cap_desc(id: &str, desc: &str, hash: &str, comm: bool) -> CapabilityDescripto
         typical_latency_ms: 40,
         capability_schema_hash: CapabilitySchemaHash::new(hash),
         sensed_effect: None,
+        parameters: None,
     }
 }
 
@@ -1310,6 +1311,7 @@ fn render_contract_reason_classify_and_consolidate_all_carry_trigger_and_capabil
                 typical_latency_ms: 100,
                 capability_schema_hash: CapabilitySchemaHash::new("h-contract"),
                 sensed_effect: None,
+                parameters: None,
             }],
             timestamp_ms: t(100),
         }),
@@ -2326,6 +2328,13 @@ fn working_memory_renders_pinned_ahead_of_rolling_history_and_omits_when_empty()
     assert!(wm_pos < trig_pos && trig_pos < rec_pos);
 }
 
+/// A tool whose plugin declares what it does; its name says nothing.
+fn of_kind(kind: CapabilityKind, id: &str) -> CapabilityDescriptor {
+    let mut desc = cap_desc(id, "a tool", "h-kind", false);
+    desc.flags.kind = Some(kind);
+    desc
+}
+
 #[test]
 fn capability_discipline_is_triggered_strictly_by_active_capabilities_without_role_presets() {
     // 1. Pure chat / non-workspace / non-search plan must NOT emit [CAPABILITY_DISCIPLINE].
@@ -2345,7 +2354,7 @@ fn capability_discipline_is_triggered_strictly_by_active_capabilities_without_ro
     let mut ws_plan = sample_plan(true, None);
     ws_plan.sections.dynamic_caps = vec![
         cap_desc("workspace.read", "read file", "h-ws-r", false),
-        cap_desc("shell.exec", "run shell command", "h-sh", false),
+        of_kind(CapabilityKind::Exec, "shell.exec"),
     ];
     let r_ws = render_context_plan(&ws_plan);
     assert!(r_ws.full_prompt.contains("[CAPABILITY_DISCIPLINE]"));
@@ -2360,7 +2369,7 @@ fn capability_discipline_is_triggered_strictly_by_active_capabilities_without_ro
     // 3. Web-search / MCP capabilities trigger grounding/citation discipline only.
     let mut web_plan = sample_plan(true, None);
     web_plan.sections.dynamic_caps = vec![
-        cap_desc("web.search", "search web", "h-web", false),
+        of_kind(CapabilityKind::Network, "web.search"),
         cap_desc("mcp.context7.query", "query docs", "h-mcp", false),
     ];
     let r_web = render_context_plan(&web_plan);
@@ -2372,8 +2381,8 @@ fn capability_discipline_is_triggered_strictly_by_active_capabilities_without_ro
     // 4. Both capability families present -> both guidance lines emitted; Consolidate omits both.
     let mut both_plan = sample_plan(true, None);
     both_plan.sections.dynamic_caps = vec![
-        cap_desc("fs.write", "write file", "h-fs", false),
-        cap_desc("search.web", "search", "h-search", false),
+        of_kind(CapabilityKind::Exec, "office.run"),
+        of_kind(CapabilityKind::Network, "news.find"),
     ];
     let r_both = render_context_plan(&both_plan);
     assert!(r_both.full_prompt.contains("workspace_discipline:"));

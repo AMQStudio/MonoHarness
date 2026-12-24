@@ -433,6 +433,7 @@ async fn external_chat_sliding_debounce_batches_three_bubbles_into_one_wake_and_
                                 typical_latency_ms: 50,
                                 capability_schema_hash: CapabilitySchemaHash::new("h-ext"),
                                 sensed_effect: None,
+                                parameters: None,
                             }],
                         };
                         let resp = Waist2Response::ok(
@@ -1039,6 +1040,7 @@ async fn soul_language_id_emits_indonesian_failure_notice_on_external_chat() {
                                     typical_latency_ms: 10,
                                     capability_schema_hash: CapabilitySchemaHash::new("h1"),
                                     sensed_effect: None,
+                                    parameters: None,
                                 }],
                             },
                         )).unwrap()),

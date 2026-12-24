@@ -113,6 +113,7 @@ impl MockBodyServer {
                 typical_latency_ms: 5,
                 capability_schema_hash: CapabilitySchemaHash::new("sha256:fixture-z-tool"),
                 sensed_effect: None,
+                parameters: None,
             },
             CapabilityDescriptor {
                 id: CapabilityId::new("a.echo"),
@@ -127,6 +128,7 @@ impl MockBodyServer {
                 typical_latency_ms: 1,
                 capability_schema_hash: CapabilitySchemaHash::new("sha256:fixture-a-echo"),
                 sensed_effect: None,
+                parameters: None,
             },
         ];
         if mode != FixtureMode::UnsortedDiscover {

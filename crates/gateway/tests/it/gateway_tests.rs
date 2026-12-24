@@ -238,6 +238,7 @@ pub(crate) fn spawn_ndjson_mock_body(
                                     typical_latency_ms: 10,
                                     capability_schema_hash: CapabilitySchemaHash::new("h1"),
                                     sensed_effect: None,
+                                    parameters: None,
                                 }],
                                 places: vec![pid.clone()],
                             };

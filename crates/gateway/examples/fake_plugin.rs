@@ -101,6 +101,7 @@ fn capability(id: &str, place: String, communicative: bool) -> CapabilityDescrip
         typical_latency_ms: 0,
         capability_schema_hash: CapabilitySchemaHash::new(format!("fake-{id}")),
         sensed_effect: None,
+        parameters: None,
     }
 }
 

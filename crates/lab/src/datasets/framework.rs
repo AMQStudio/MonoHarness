@@ -2134,8 +2134,7 @@ mod tests {
             },
             typical_latency_ms: 50,
             description: "Speak in chat".to_owned(),
-            sensed_effect: None,
-        };
+            sensed_effect: None, parameters: None };
         ExternalItem {
             item_id: "eof_retry_item".to_owned(),
             cluster_id: "eof_retry_item".to_owned(),

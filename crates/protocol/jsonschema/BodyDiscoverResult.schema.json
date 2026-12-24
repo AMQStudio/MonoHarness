@@ -19,6 +19,9 @@
         "id": {
           "$ref": "#/$defs/CapabilityId"
         },
+        "parameters": {
+          "description": "JSON Schema of the arguments, an object. The model gets it with the tool."
+        },
         "places": {
           "items": {
             "$ref": "#/$defs/PlaceId"

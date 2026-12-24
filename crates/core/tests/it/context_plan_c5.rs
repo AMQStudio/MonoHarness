@@ -58,6 +58,7 @@ fn cap_desc(
         typical_latency_ms: 50,
         capability_schema_hash: CapabilitySchemaHash::new(hash),
         sensed_effect: None,
+        parameters: None,
     }
 }
 
@@ -1744,6 +1745,7 @@ fn non_communicative_tool_receipt_preserves_detail_and_wakes_follow_up_on_conver
                 typical_latency_ms: 0,
                 capability_schema_hash: CapabilitySchemaHash::new("h-speak"),
                 sensed_effect: None,
+                parameters: None,
             }],
             timestamp_ms: t(100),
         }),
@@ -1768,6 +1770,7 @@ fn non_communicative_tool_receipt_preserves_detail_and_wakes_follow_up_on_conver
                 typical_latency_ms: 200,
                 capability_schema_hash: CapabilitySchemaHash::new("h-web"),
                 sensed_effect: None,
+                parameters: None,
             }],
             timestamp_ms: t(110),
         }),

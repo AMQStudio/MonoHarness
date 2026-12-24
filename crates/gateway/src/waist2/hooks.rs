@@ -78,6 +78,9 @@ impl BodyRouter {
                     capability.flags.kind = capability.flags.kind.max(meta.kind);
                 }
             }
+            if let Some(service) = &self.seams.pre_queue_service {
+                service.index_capabilities(body_id, &conn.capabilities);
+            }
         }
         state
             .body_plugins

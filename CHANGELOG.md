@@ -43,6 +43,13 @@
 - Every assistant counts tokens beside dollars (`usage.tokens_today`, `tokens_month`, `unpriced`), kept in
   `soul_usage.json`. Where a model has no known price the page shows tokens and says that a limit in money
   cannot stop it.
+- `CapabilityDescriptor` has an optional `parameters`: the JSON Schema of the arguments. The model gets it
+  with the tool. MCP tools and the workspace tools use it instead of a sentence in the description.
+- When there are more tools than fit, pinned ones stay and every plugin keeps some; before, the last ones
+  by alphabet were cut, which took reading, writing and running away from the assistant.
+- The plan of a task (`working_memory.update`) is offered whenever a plugin declares a tool of kind `exec`
+  or `network`; before, only tools with certain names counted.
+- A server that answers 5xx is asked again for about two and a half minutes, like a busy account.
 - A model that is switched on takes its context size and price from the account (`context_window` and
   `price = { input, cached_input, output }` per million tokens in `models.toml`). `[model.prices]` still
   comes first. Cached input is counted at its own price.

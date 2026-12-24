@@ -402,6 +402,7 @@ fn native_tool_defs_include_skill_read_and_exclude_gateway_internal() {
                 "test:skill.read",
             ),
             sensed_effect: None,
+            parameters: None,
         });
     plan.sections
         .dynamic_caps
@@ -422,6 +423,7 @@ fn native_tool_defs_include_skill_read_and_exclude_gateway_internal() {
                 "test:internal",
             ),
             sensed_effect: None,
+            parameters: None,
         });
     let defs = build_native_tool_defs(&plan).direct;
     let skill = defs
@@ -547,12 +549,19 @@ fn followup_turn_attaches_image_from_history_segment_handle() {
 }
 
 #[tokio::test]
-async fn a_busy_account_without_a_fallback_is_asked_again() {
+async fn a_busy_or_failing_server_without_a_fallback_is_asked_again() {
     let clock = Arc::new(crate::clock::VirtualClock::new(Time::from_millis(10_000)));
     let busy = || err_outcome("openai", "gpt-4o", ProviderFailureClass::RateLimit, "429");
+    let down = || err_outcome("openai", "gpt-4o", ProviderFailureClass::Server, "503");
     let provider = Arc::new(CountingTestProvider::new(
         "openai",
-        [busy(), busy(), busy(), ok_outcome("openai", "gpt-4o", 40)],
+        [
+            busy(),
+            down(),
+            busy(),
+            down(),
+            ok_outcome("openai", "gpt-4o", 40),
+        ],
     ));
     let mut cfg = GatewayConfig::default();
     cfg.registry.fallback.backoff_base_ms = 0;
@@ -1154,6 +1163,7 @@ fn build_native_tool_defs_exposes_all_system_skill_media_and_workspace_caps() {
         typical_latency_ms: 10,
         description: format!("desc {id}"),
         sensed_effect: None,
+        parameters: None,
     };
     for id in [
         "chat.speak",

@@ -113,7 +113,16 @@ pub(super) fn native_tool_description_for(capability_id: &str, fallback: &str) -
 /// Schema of one tool: its payload shape plus the act fields the runtime cannot fill in.
 fn tool_parameters(desc: &CapabilityDescriptor, addressed: bool) -> serde_json::Value {
     let capability_id = desc.id.as_str();
-    let mut schema = native_tool_parameters_for(capability_id);
+    let mut schema = match &desc.parameters {
+        Some(own) if own["type"] == "object" => {
+            let mut own = own.clone();
+            if !own["properties"].is_object() {
+                own["properties"] = serde_json::json!({});
+            }
+            own
+        }
+        _ => native_tool_parameters_for(capability_id),
+    };
     let Some(properties) = schema["properties"].as_object_mut() else {
         return schema;
     };

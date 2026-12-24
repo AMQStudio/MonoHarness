@@ -328,10 +328,9 @@ impl McpRegistry {
 }
 
 fn to_capability_descriptor(tool: &McpToolDescriptor) -> CapabilityDescriptor {
-    let schema = serde_json::to_string(&tool.input_schema).unwrap_or_else(|_| "{}".to_owned());
-    let base = tool.description.as_deref().unwrap_or("MCP tool");
-    let description = format!("{base} Schema: {schema}");
-    let digest = blake3::hash(format!("{}:{description}", tool.capability_id).as_bytes());
+    let description = tool.description.as_deref().unwrap_or("MCP tool").to_owned();
+    let hashed = format!("{}:{description}:{}", tool.capability_id, tool.input_schema);
+    let digest = blake3::hash(hashed.as_bytes());
     CapabilityDescriptor {
         id: CapabilityId::new(&tool.capability_id),
         description,
@@ -347,6 +346,7 @@ fn to_capability_descriptor(tool: &McpToolDescriptor) -> CapabilityDescriptor {
         typical_latency_ms: 250,
         capability_schema_hash: CapabilitySchemaHash::new(digest.to_hex().as_str()),
         sensed_effect: None,
+        parameters: Some(tool.input_schema.clone()),
     }
 }
 

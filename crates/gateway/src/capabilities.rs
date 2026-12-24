@@ -461,6 +461,7 @@ mod tests {
             typical_latency_ms: 10,
             capability_schema_hash: CapabilitySchemaHash::new("h1"),
             sensed_effect: None,
+            parameters: None,
         };
         assert!(cache.update_plugin("telegram", vec![cap.clone()]));
         assert!(!cache.update_plugin("telegram", vec![cap.clone()]));

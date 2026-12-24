@@ -48,7 +48,7 @@ fn publish_retry_phase(
     }
 }
 
-/// How often a call to a busy account is made again when there is no other account; with the
+/// How often a call to a busy account or a failing server is made again when there is no other account; with the
 /// growing pauses that is about two and a half minutes.
 const BUSY_RETRIES: u32 = 8;
 
@@ -354,7 +354,10 @@ pub(super) fn execute_with_failover(
             );
             let problem = account_problem(&result);
             circuit_breakers.record_call(&route.label, problem);
-            // A busy account answers a little later; giving up would lose the work of the turn.
+            // A busy account or a server in trouble answers a little later; giving up would lose the
+            // work of the turn. An address that does not answer at all is reported at once.
+            let passing = problem == Some(ConnectReason::RateLimited)
+                || matches!(&result, Err(f) if f.status_code.is_some_and(|code| code >= 500));
             let delay =
                 std::time::Duration::from_millis(CircuitBreakerRegistry::deterministic_backoff_ms(
                     policy.backoff_base_ms,
@@ -364,7 +367,7 @@ pub(super) fn execute_with_failover(
                 ));
             let in_time =
                 wall_start.elapsed() + delay < std::time::Duration::from_millis(timeout_ms);
-            if problem != Some(ConnectReason::RateLimited)
+            if !passing
                 || policy.max_retries == 0
                 || attempt == BUSY_RETRIES
                 || !in_time

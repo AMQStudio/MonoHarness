@@ -55,7 +55,7 @@ test("pick an alias, reload, the alias stays; payloads carry aliases only", asyn
   await expect(menu, "inherits the current alias by display name").toContainText("Fast One");
 
   await menu.getByRole("button").first().click();
-  await expect(menu.getByRole("radio")).toHaveCount(2);
+  await expect(menu.getByRole("radio"), "both models and the way to more of them").toHaveCount(3);
   await expect(menu, "retired aliases are hidden").not.toContainText("Old Zero");
   await menu.getByText("Deep Two").click();
 

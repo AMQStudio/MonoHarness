@@ -83,6 +83,7 @@ pub(crate) async fn connect_silent_body(
                             typical_latency_ms: 10,
                             capability_schema_hash: CapabilitySchemaHash::new("h1"),
                             sensed_effect: None,
+                            parameters: None,
                         }],
                         places: places.clone(),
                     };

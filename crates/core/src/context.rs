@@ -1332,6 +1332,7 @@ mod tests {
                 typical_latency_ms: 100,
                 capability_schema_hash: CapabilitySchemaHash::new(schema_hash),
                 sensed_effect: None,
+                parameters: None,
             },
             is_static_core: false,
             owner_signed: true,
@@ -1575,6 +1576,7 @@ mod tests {
                     typical_latency_ms: 50,
                     capability_schema_hash: CapabilitySchemaHash::new("h-custom"),
                     sensed_effect: None,
+                    parameters: None,
                 },
                 CapabilityDescriptor {
                     id: CapabilityId::new("chat.speak"),
@@ -1591,6 +1593,7 @@ mod tests {
                     typical_latency_ms: 50,
                     capability_schema_hash: CapabilitySchemaHash::new("h-unflagged"),
                     sensed_effect: None,
+                    parameters: None,
                 },
             ],
             timestamp_ms: Time::from_millis(500),

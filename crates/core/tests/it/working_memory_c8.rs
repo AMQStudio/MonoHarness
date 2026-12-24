@@ -4,8 +4,8 @@ use monoharness_core::{
 };
 use monoharness_protocol::{
     ActionId, ActorId, Audience, CapabilityDescriptor, CapabilityFlags, CapabilityId,
-    CapabilitySchemaHash, ConsolidateOutput, OpaquePayload, Percept, PlaceId, Receipt,
-    ReceiptOutcome, TerminationReason, ThoughtAct, Time,
+    CapabilityKind, CapabilitySchemaHash, ConsolidateOutput, OpaquePayload, Percept, PlaceId,
+    Receipt, ReceiptOutcome, TerminationReason, ThoughtAct, Time,
 };
 
 fn t(ms: u64) -> Time {
@@ -23,11 +23,13 @@ fn cap_entry(id: &str, communicative: bool, pin_static_core: bool) -> Capability
                 identity_changing: false,
                 irreversible: false,
                 pin_static_core,
+                kind: (!communicative).then_some(CapabilityKind::Exec),
                 ..CapabilityFlags::default()
             },
             typical_latency_ms: 10,
             capability_schema_hash: CapabilitySchemaHash::new(format!("hash:{id}")),
             sensed_effect: None,
+            parameters: None,
         },
         is_static_core: pin_static_core,
         owner_signed: true,

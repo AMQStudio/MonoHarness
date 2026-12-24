@@ -128,7 +128,7 @@ pub use turn::{
 pub use working_memory::{
     PlanStep, PlanStepStatus, TouchedArtifact, VerificationEntry, VerificationStatus,
     WorkingMemoryState, WorkingMemoryUpdate, extract_working_memory_update_from_receipt,
-    is_web_or_mcp_capability, is_workspace_or_shell_capability, parse_working_memory_update_json,
+    parse_working_memory_update_json, reads_the_web, runs_commands,
 };
 
 /// All synchronous inputs admitted into [`Core::step`] and [`Core::enqueue`].

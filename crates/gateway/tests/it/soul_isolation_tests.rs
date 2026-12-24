@@ -2577,6 +2577,7 @@ async fn capability_lookup_without_a_soul_never_reaches_another_souls_body() {
                     typical_latency_ms: 10,
                     capability_schema_hash: CapabilitySchemaHash::new("h-ws"),
                     sensed_effect: None,
+                    parameters: None,
                 }],
                 places: vec![place],
             };

@@ -170,6 +170,7 @@ fn make_descriptor(
         typical_latency_ms,
         capability_schema_hash: schema_hash_for(id, description),
         sensed_effect: None,
+        parameters: None,
     }
 }
 

@@ -498,6 +498,20 @@ pub struct CapabilityDescriptor {
     pub capability_schema_hash: CapabilitySchemaHash,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sensed_effect: Option<SensedEffect>,
+    /// JSON Schema of the arguments, an object. The model gets it with the tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<serde_json::Value>,
+}
+
+impl CapabilityDescriptor {
+    /// The description with the shape of the arguments, for a reader that gets text only.
+    #[must_use]
+    pub fn described(&self) -> String {
+        match &self.parameters {
+            Some(schema) => format!("{} Arguments (JSON Schema): {schema}", self.description),
+            None => self.description.clone(),
+        }
+    }
 }
 
 /// Sorts capability descriptors deterministically by capability id and schema hash,

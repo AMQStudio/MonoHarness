@@ -93,6 +93,7 @@ fn base_rbac_snapshot() -> ValveSnapshot {
             typical_latency_ms: 10,
             capability_schema_hash: CapabilitySchemaHash::new("h"),
             sensed_effect: None,
+            parameters: None,
         });
     }
 
@@ -693,6 +694,7 @@ fn rbac_allow_bypasses_spurious_taint_and_r2_holds_and_taint_resets_per_turn() {
         },
         typical_latency_ms: 10,
         sensed_effect: None,
+        parameters: None,
     });
     snap.register_capability(CapabilityDescriptor {
         id: CapabilityId::new("workspace.run"),
@@ -707,6 +709,7 @@ fn rbac_allow_bypasses_spurious_taint_and_r2_holds_and_taint_resets_per_turn() {
         },
         typical_latency_ms: 500,
         sensed_effect: None,
+        parameters: None,
     });
 
     let mut rbac = RbacConfig::default();

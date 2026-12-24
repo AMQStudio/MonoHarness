@@ -912,7 +912,36 @@ pub(crate) fn tool_call_arguments_valid(args: &Value) -> bool {
     }
 }
 
-fn native_act_payload(args: &Value, capability_id: &str) -> String {
+/// Splits the arguments of a call into those for the runtime and those of the tool. A name that
+/// the tool declares itself, such as `domain`, belongs to the tool.
+fn split_native_args(
+    args: &Value,
+    def: Option<&NativeToolDef>,
+    capability_id: &str,
+) -> (Value, serde_json::Map<String, Value>) {
+    let declares = |key: &str| {
+        let declared = def.map(|d| &d.parameters["properties"][key]);
+        capability_id != "chat.speak"
+            && key != "human_prompt"
+            && declared
+                .is_some_and(|p| !p.is_null() && *p != native_tool_parameters()["properties"][key])
+    };
+    let (own, runtime) = args
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .partition::<serde_json::Map<_, _>, _>(|(key, _)| {
+            declares(key) || (key != "payload" && !NATIVE_ACT_META_KEYS.contains(&key.as_str()))
+        });
+    (Value::Object(runtime), own)
+}
+
+fn native_act_payload(
+    args: &Value,
+    own: serde_json::Map<String, Value>,
+    capability_id: &str,
+) -> String {
     // Only `chat.speak` carries plain text; every other capability expects a JSON
     // object payload, so a no-argument tool call must send `"{}"` (never `""`).
     let plain_text = capability_id == "chat.speak";
@@ -943,19 +972,10 @@ fn native_act_payload(args: &Value, capability_id: &str) -> String {
             other => other.to_string(),
         };
     }
-    let remaining: serde_json::Map<String, Value> = args
-        .as_object()
-        .map(|obj| {
-            obj.iter()
-                .filter(|(k, _)| !NATIVE_ACT_META_KEYS.contains(&k.as_str()))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
-    if remaining.is_empty() {
+    if own.is_empty() {
         empty_payload()
     } else {
-        Value::Object(remaining).to_string()
+        Value::Object(own).to_string()
     }
 }
 
@@ -965,7 +985,8 @@ fn native_act_json(
     def: Option<&NativeToolDef>,
     communicative_fallback: bool,
 ) -> Value {
-    let places = native_act_places(args, def, communicative_fallback);
+    let (args, own) = split_native_args(args, def, capability_id);
+    let places = native_act_places(&args, def, communicative_fallback);
     let people: Vec<String> = args
         .get("people")
         .and_then(Value::as_array)
@@ -1002,7 +1023,7 @@ fn native_act_json(
         "capability_id": capability_id,
         "places": places,
         "people": people,
-        "payload": native_act_payload(args, capability_id),
+        "payload": native_act_payload(&args, own, capability_id),
         "motivation": motivation,
         "confidence_0_20": confidence,
         "used_ids": used_ids,
@@ -1396,6 +1417,39 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use super::*;
+
+    #[test]
+    fn names_that_a_tool_declares_reach_the_tool() {
+        let def = |parameters| NativeToolDef {
+            name: "mail_find".to_owned(),
+            capability_id: "mail.find".to_owned(),
+            description: String::new(),
+            parameters,
+            places: vec!["cap:mail".to_owned()],
+            default_place: None,
+        };
+        let args =
+            json!({ "domain": "example.org", "places": ["inbox"], "n": 2, "human_prompt": "ok?" });
+        let own = json!({ "type": "object", "properties": {
+            "domain": { "type": "string" }, "places": { "type": "array" }, "n": { "type": "integer" } } });
+        let act = native_act_json("mail.find", &args, Some(&def(own)), false);
+        assert_eq!(act["places"], json!(["cap:mail"]));
+        assert_eq!(act["human_prompt"], "ok?");
+        assert_eq!(
+            act["payload"],
+            r#"{"domain":"example.org","places":["inbox"],"n":2}"#
+        );
+        let act = native_act_json(
+            "mail.find",
+            &args,
+            Some(&def(native_tool_parameters())),
+            false,
+        );
+        assert_eq!(
+            (&act["places"], &act["payload"]),
+            (&json!(["inbox"]), &json!(r#"{"n":2}"#))
+        );
+    }
 
     #[test]
     fn classify_without_schema_accepts_plain_text_reply() {

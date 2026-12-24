@@ -1173,6 +1173,7 @@ fn tool_selection_respects_static_core_budget_and_excludes_schema_drifted_proced
                 typical_latency_ms: 50,
                 capability_schema_hash: CapabilitySchemaHash::new(format!("hash_{i:02}")),
                 sensed_effect: None,
+                parameters: None,
             },
             is_static_core: i < 2,
             owner_signed: i < 2,

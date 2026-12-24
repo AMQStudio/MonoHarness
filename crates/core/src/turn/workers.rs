@@ -68,6 +68,7 @@ fn descriptor(id: &str, description: &str) -> CapabilityDescriptor {
         typical_latency_ms: 2,
         capability_schema_hash: CapabilitySchemaHash::new(format!("core:{id}")),
         sensed_effect: None,
+        parameters: None,
     }
 }
 

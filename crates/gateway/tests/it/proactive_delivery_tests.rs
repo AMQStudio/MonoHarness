@@ -59,6 +59,7 @@ fn chat_speak_desc() -> CapabilityDescriptor {
         typical_latency_ms: 50,
         capability_schema_hash: CapabilitySchemaHash::new("h-speak"),
         sensed_effect: None,
+        parameters: None,
     }
 }
 

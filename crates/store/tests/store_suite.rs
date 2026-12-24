@@ -1314,6 +1314,7 @@ fn e2e_working_memory_persists_across_segmented_store_snapshot_and_reopen() {
                 typical_latency_ms: 10,
                 capability_schema_hash: CapabilitySchemaHash::new(format!("h:{cap_id}")),
                 sensed_effect: None,
+                parameters: None,
             },
             is_static_core: pin,
             owner_signed: true,

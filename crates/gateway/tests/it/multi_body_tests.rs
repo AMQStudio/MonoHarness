@@ -138,6 +138,7 @@ where
                                     typical_latency_ms: 10,
                                     capability_schema_hash: CapabilitySchemaHash::new("h1"),
                                     sensed_effect: None,
+                                    parameters: None,
                                 }],
                                 places: initial_places.clone(),
                             };
@@ -363,6 +364,7 @@ async fn shutdown_all_completes_when_body_never_answers_and_clock_frozen() {
                     typical_latency_ms: 10,
                     capability_schema_hash: CapabilitySchemaHash::new("h-silent"),
                     sensed_effect: None,
+                    parameters: None,
                 }],
             };
             let resp = Waist2Response::ok(

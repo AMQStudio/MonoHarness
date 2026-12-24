@@ -884,6 +884,7 @@ async fn gateway_render_extras_provenance_isolation_and_zero_llm_status_context_
                                     },
                                     typical_latency_ms: 50,
                                     sensed_effect: None,
+                                    parameters: None,
                                 };
                                 let result_val = serde_json::json!({
                                     "body_id": bid,

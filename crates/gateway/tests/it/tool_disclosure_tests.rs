@@ -66,6 +66,7 @@ pub(crate) fn capability(id: &str, flags: CapabilityFlags) -> CapabilityDescript
         typical_latency_ms: 5,
         capability_schema_hash: CapabilitySchemaHash::new(id),
         sensed_effect: None,
+        parameters: None,
     }
 }
 

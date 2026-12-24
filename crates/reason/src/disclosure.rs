@@ -1,10 +1,12 @@
 //! Which capabilities a model with native tools is given in full and which it is told by name.
 
+use std::collections::BTreeMap;
+
 use monoharness_core::ContextSections;
 use monoharness_protocol::CapabilityDescriptor;
 use serde_json::{Map, Value};
 
-/// Capabilities sent as native tools at most; the rest (last by id) are listed by name.
+/// Capabilities sent as native tools at most; the rest are listed by name.
 pub const MAX_DIRECT_TOOLS: usize = 24;
 /// Above this many listed capabilities, `tool.describe` also searches by free text.
 pub const SEARCHABLE_INDEX_LEN: usize = 100;
@@ -38,7 +40,17 @@ pub fn disclose_tools(sections: &ContextSections) -> ToolDisclosure<'_> {
     let (mut on_demand, mut direct): (Vec<_>, Vec<_>) =
         all.into_iter().partition(|c| c.flags.on_demand);
     if direct.len() > MAX_DIRECT_TOOLS {
+        // Pinned ones stay; the other places are shared evenly between the families (`mail.` of
+        // `mail.send`), so that one with many tools does not push out those of the others.
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        direct.sort_by_cached_key(|c| {
+            let family = c.id.as_str().split('.').next().unwrap_or_default();
+            let nth = seen.entry(family).or_default();
+            *nth += 1;
+            (!c.flags.pin_static_core, *nth, c.id.clone())
+        });
         on_demand.extend(direct.split_off(MAX_DIRECT_TOOLS));
+        direct.sort_by(|a, b| a.id.cmp(&b.id));
         on_demand.sort_by(|a, b| a.id.cmp(&b.id));
     }
     ToolDisclosure { direct, on_demand }
@@ -67,4 +79,45 @@ pub(crate) fn unwrap_tool_call(capability_id: &str, args: &Value) -> Option<(Str
     let mut rest: Map<String, Value> = args.as_object()?.clone();
     let target = rest.remove("id")?.as_str()?.trim().to_owned();
     (!target.is_empty() && target != TOOL_CALL).then_some((target, Value::Object(rest)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monoharness_protocol::{CapabilityFlags, CapabilityId, CapabilitySchemaHash};
+
+    #[test]
+    fn many_tools_of_one_family_leave_room_for_the_others() {
+        let tool = |id: String, pinned| CapabilityDescriptor {
+            description: String::new(),
+            places: Vec::new(),
+            flags: CapabilityFlags {
+                pin_static_core: pinned,
+                ..CapabilityFlags::default()
+            },
+            typical_latency_ms: 1,
+            capability_schema_hash: CapabilitySchemaHash::new(&id),
+            id: CapabilityId::new(id),
+            sensed_effect: None,
+            parameters: None,
+        };
+        let mut caps: Vec<_> = (0..40)
+            .map(|n| tool(format!("big.t{n:02}"), false))
+            .collect();
+        caps.push(tool("big.z".to_owned(), true));
+        caps.extend(["zoo.read", "zoo.run", "zoo.write"].map(|id| tool(id.to_owned(), false)));
+        let sections = ContextSections {
+            dynamic_caps: caps,
+            ..ContextSections::default()
+        };
+        let shown = disclose_tools(&sections);
+        let has = |id: &str| shown.direct.iter().any(|c| c.id.as_str() == id);
+        assert_eq!(shown.direct.len(), MAX_DIRECT_TOOLS);
+        assert_eq!(shown.on_demand.len(), 44 - MAX_DIRECT_TOOLS);
+        assert!(
+            ["zoo.read", "zoo.run", "zoo.write", "big.z", "big.t00"]
+                .iter()
+                .all(|id| has(id))
+        );
+    }
 }

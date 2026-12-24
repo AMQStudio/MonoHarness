@@ -125,6 +125,7 @@ fn all_waist1_messages_round_trip() {
             typical_latency_ms: 120,
             capability_schema_hash: CapabilitySchemaHash::new("sha256:abcd"),
             sensed_effect: None,
+            parameters: None,
         }],
         timestamp_ms: Time::from_millis(1_700_000_000_200),
     };
@@ -711,6 +712,7 @@ fn capability_descriptors_sort_deterministically() {
             typical_latency_ms: 10,
             capability_schema_hash: CapabilitySchemaHash::new("h2"),
             sensed_effect: None,
+            parameters: None,
         },
         CapabilityDescriptor {
             id: CapabilityId::new("a.tool"),
@@ -730,6 +732,7 @@ fn capability_descriptors_sort_deterministically() {
                 noise: 0.1,
                 delta_pred: 1.0,
             }),
+            parameters: None,
         },
     ];
     sort_capabilities(&mut caps);

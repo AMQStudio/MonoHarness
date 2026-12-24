@@ -437,8 +437,7 @@ fn bench_snapshot(active_audience: Audience) -> ValveSnapshot {
         },
         typical_latency_ms: 0,
         capability_schema_hash: CapabilitySchemaHash::new("eng-bench-chat-speak-v1"),
-        sensed_effect: None,
-    });
+        sensed_effect: None, parameters: None });
     snapshot
 }
 

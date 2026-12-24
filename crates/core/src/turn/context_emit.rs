@@ -26,8 +26,7 @@ use crate::ports::{ContextPlan, DoorDecision, Doors, ModelPurpose, Store};
 use crate::recall::{MemoryBasis, RecallQuery, RecallTimeMode, RecalledItem, run_recall};
 use crate::state::{CoreState, WakeSnapshotRecord};
 use crate::working_memory::{
-    WorkingMemoryState, is_web_or_mcp_capability, is_workspace_or_shell_capability,
-    parse_working_memory_update_json,
+    WorkingMemoryState, parse_working_memory_update_json, reads_the_web, runs_commands,
 };
 use crate::{Core, CoreError, Effect};
 
@@ -569,17 +568,15 @@ pub(crate) fn is_core_run_read(capability_id: &str) -> bool {
     matches!(capability_id, "receipt.read" | "tool.describe")
 }
 
-/// Discloses built-in `working_memory.update` whenever workspace/file/shell/web/search/MCP
-/// capabilities are active in `catalog`, keeping non-tool chat contexts identical.
+/// Discloses built-in `working_memory.update` whenever there is a tool that works, keeping
+/// contexts of plain conversation identical.
 fn maybe_disclose_working_memory_update(
     catalog: &[crate::context::CapabilityCatalogEntry],
     selected: &mut SelectedToolSet,
 ) {
-    let has_tool_workflow = catalog.iter().any(|c| {
-        c.active
-            && (is_workspace_or_shell_capability(c.descriptor.id.as_str())
-                || is_web_or_mcp_capability(c.descriptor.id.as_str()))
-    });
+    let has_tool_workflow = catalog
+        .iter()
+        .any(|c| c.active && (runs_commands(&c.descriptor) || reads_the_web(&c.descriptor)));
     if !has_tool_workflow {
         return;
     }
@@ -598,8 +595,7 @@ fn maybe_disclose_working_memory_update(
         flags: core_tool_flags("working_memory.update").unwrap_or_default(),
         typical_latency_ms: 2,
         capability_schema_hash: CapabilitySchemaHash::new("core:working_memory.update:v1"),
-        sensed_effect: None,
-    };
+        sensed_effect: None, parameters: None };
     disclose_core_tool(selected, wm_cap);
 }
 
@@ -640,8 +636,7 @@ fn receipt_read_descriptor() -> CapabilityDescriptor {
         flags: core_tool_flags("receipt.read").unwrap_or_default(),
         typical_latency_ms: 2,
         capability_schema_hash: CapabilitySchemaHash::new("core:receipt.read:v1"),
-        sensed_effect: None,
-    }
+        sensed_effect: None, parameters: None }
 }
 
 /// Language-agnostic structural embedding blend for short triggers (`<= 64` bytes): incorporates

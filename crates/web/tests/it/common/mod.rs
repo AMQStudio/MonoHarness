@@ -392,6 +392,7 @@ pub fn register_fake_workspace_body(owner: Arc<GatewayOwner>, cap_ids: &[&str]) 
             "0000000000000000000000000000000000000000000000000000000000000001",
         ),
         sensed_effect: None,
+        parameters: None,
     };
     let discover = BodyDiscoverResult {
         body_id: BodyId::new("plugin-workspace"),

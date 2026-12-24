@@ -515,6 +515,7 @@ fn generate_capability_catalog(n_caps: usize) -> Vec<CapabilityDescriptor> {
             typical_latency_ms: 25,
             capability_schema_hash: CapabilitySchemaHash::new(schema_hash),
             sensed_effect: None,
+            parameters: None,
         });
     }
     out
@@ -736,6 +737,7 @@ fn tool_rag_to_core_catalog_merges_multi_body_chat_speak_pins_static_core_and_ex
         typical_latency_ms: 10,
         capability_schema_hash: CapabilitySchemaHash::new(format!("h:{id}")),
         sensed_effect: None,
+        parameters: None,
     };
 
     index.index_capabilities(

@@ -117,6 +117,18 @@ use sandbox::{
     write_atomic,
 };
 
+/// Tools the model has in full in every step. The others are listed by name.
+const EVERYDAY_TOOLS: &[&str] = &[
+    "artifact.get",
+    "artifact.version",
+    "artifact.write",
+    "workspace.edit",
+    "workspace.glob",
+    "workspace.grep",
+    "workspace.list_dir",
+    "workspace.read",
+    "workspace.write",
+];
 /// Default Waist-2 body identifier for `plugin-workspace`.
 pub const DEFAULT_BODY_ID: &str = "plugin-workspace";
 
@@ -558,7 +570,7 @@ impl WorkspaceBody {
         let specs = [
             (
                 "artifact.list",
-                "List versioned workspace artifacts stored under .artifacts/ in the actor's sandbox workspace. Payload JSON: {\"soul_id\"?: string, \"place\"?: string}",
+                "List versioned workspace artifacts stored under .artifacts/ in the actor's sandbox workspace.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -578,7 +590,7 @@ impl WorkspaceBody {
             ),
             (
                 "artifact.get",
-                "Fetch a single versioned artifact and its revision history from .artifacts/<id>.json in the actor's sandbox workspace. Payload JSON: {\"id\": string}",
+                "Fetch a single versioned artifact and its revision history from .artifacts/<id>.json in the actor's sandbox workspace.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -597,7 +609,7 @@ impl WorkspaceBody {
             ),
             (
                 "artifact.write",
-                "Create or update a single-file or multi-file project bundle artifact under .artifacts/<id>.json in the actor's sandbox workspace (enforces path confinement and disk quota). Payload JSON: {\"id\"?: string, \"title\"?: string, \"kind\"?: string, \"content\"?: string, \"mime_type\"?: string, \"bundle_kind\"?: \"single\"|\"project\", \"entry_file\"?: string, \"files\"?: [{\"path\": string, \"content\": string, \"mime\"?: string, \"encoding\"?: \"utf8\"|\"base64\"}], \"workspace_dir\"?: string, \"soul_id\"?: string, \"place\"?: string}",
+                "Create or update a single-file or multi-file project bundle artifact under .artifacts/<id>.json in the actor's sandbox workspace (enforces path confinement and disk quota).",
                 json!({
                     "type": "object",
                     "properties": {
@@ -641,7 +653,7 @@ impl WorkspaceBody {
             ),
             (
                 "artifact.preview_info",
-                "Resolve previewable entrypoint, mime, and bundled assets for sandboxed iframe rendering of an artifact (supports single files and multi-file project bundles). Payload JSON: {\"id\": string, \"version\"?: int}",
+                "Resolve previewable entrypoint, mime, and bundled assets for sandboxed iframe rendering of an artifact (supports single files and multi-file project bundles).",
                 json!({
                     "type": "object",
                     "properties": {
@@ -661,7 +673,7 @@ impl WorkspaceBody {
             ),
             (
                 "artifact.rename",
-                "Rename an existing workspace artifact under .artifacts/<id>.json. Payload JSON: {\"id\": string, \"title\": string}",
+                "Rename an existing workspace artifact under .artifacts/<id>.json.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -681,7 +693,7 @@ impl WorkspaceBody {
             ),
             (
                 "artifact.pin",
-                "Pin or unpin an artifact so pinned items appear first in the archive. Payload JSON: {\"id\": string, \"pinned\"?: bool}",
+                "Pin or unpin an artifact so pinned items appear first in the archive.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -701,7 +713,7 @@ impl WorkspaceBody {
             ),
             (
                 "artifact.delete",
-                "Delete a workspace artifact JSON record under .artifacts/<id>.json inside the actor's sandbox workspace. Payload JSON: {\"id\": string}",
+                "Delete a workspace artifact JSON record under .artifacts/<id>.json inside the actor's sandbox workspace.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -720,7 +732,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.stage_blob",
-                "Materialize a Gateway attachment blob (by blob_ref) into the actor's isolated .uploads/ sandbox folder so Python or workspace tools can inspect non-PDF files safely. Payload JSON: {\"blob_ref\": string, \"filename\"?: string, \"path\"?: string}",
+                "Materialize a Gateway attachment blob (by blob_ref) into the actor's isolated .uploads/ sandbox folder so Python or workspace tools can inspect non-PDF files safely.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -741,7 +753,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.export_blob",
-                "Export an existing sandbox file into Gateway attachment staging (blob/put), enforcing size limits and returning {blob_ref, path, filename, mime, size_bytes}. Payload JSON: {\"path\": string, \"mime\"?: string}",
+                "Export an existing sandbox file into Gateway attachment staging (blob/put), enforcing size limits and returning {blob_ref, path, filename, mime, size_bytes}.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -761,7 +773,7 @@ impl WorkspaceBody {
             ),
             (
                 "artifact.version",
-                "Append a new 1-based revision to an existing single-file or multi-file project bundle artifact in .artifacts/<id>.json inside the actor's sandbox workspace. Payload JSON: {\"id\": string, \"content\"?: string, \"files\"?: [...], \"workspace_dir\"?: string, \"entry_file\"?: string, \"mime_type\"?: string, \"kind\"?: string, \"title\"?: string}",
+                "Append a new 1-based revision to an existing single-file or multi-file project bundle artifact in .artifacts/<id>.json inside the actor's sandbox workspace.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -789,7 +801,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.read",
-                "Read lines of a UTF-8 text file inside the actor's sandbox workspace. Payload JSON: {\"path\": string, \"offset\"?: int, \"limit\"?: int}",
+                "Read lines of a UTF-8 text file inside the actor's sandbox workspace.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -811,7 +823,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.write",
-                "Write a UTF-8 text file atomically inside the actor's sandbox workspace. Payload JSON: {\"path\": string, \"text\": string}",
+                "Write a UTF-8 text file atomically inside the actor's sandbox workspace.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -832,7 +844,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.edit",
-                "Replace exact text inside an existing file in the actor's sandbox workspace. Payload JSON: {\"path\": string, \"old\": string, \"new\": string, \"replace_all\"?: bool}",
+                "Replace exact text inside an existing file in the actor's sandbox workspace.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -854,7 +866,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.grep",
-                "Search UTF-8 text files inside the actor's sandbox workspace using a regular expression. Payload JSON: {\"pattern\": string, \"path\"?: string, \"glob\"?: string, \"mode\"?: \"matches\"|\"count\"|\"files\", \"limit\"?: int}",
+                "Search UTF-8 text files inside the actor's sandbox workspace using a regular expression.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -877,7 +889,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.glob",
-                "Recursively list paths matching a glob pattern inside the actor's sandbox workspace. Payload JSON: {\"pattern\": string, \"limit\"?: int}",
+                "Recursively list paths matching a glob pattern inside the actor's sandbox workspace.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -897,7 +909,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.folders",
-                "Browse folders for the folder picker of the user. Only works from that view, not for the assistant. Payload JSON: {\"path\"?: string, \"choose\"?: bool}",
+                "Browse folders for the folder picker of the user. Only works from that view, not for the assistant.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -916,7 +928,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.list_dir",
-                "List files and directories under a relative path inside the actor's sandbox workspace (excludes internal .artifacts/ unless explicitly requested). Payload JSON: {\"path\"?: string, \"include_artifacts\"?: bool}",
+                "List files and directories under a relative path inside the actor's sandbox workspace (excludes internal .artifacts/ unless explicitly requested).",
                 json!({
                     "type": "object",
                     "properties": {
@@ -936,7 +948,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.mkdir",
-                "Create a directory recursively inside the actor's sandbox workspace. Payload JSON: {\"path\": string}",
+                "Create a directory recursively inside the actor's sandbox workspace.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -955,7 +967,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.rename",
-                "Rename or move a file or directory safely inside the actor's sandbox workspace. Payload JSON: {\"from\": string, \"to\": string, \"overwrite\"?: bool}",
+                "Rename or move a file or directory safely inside the actor's sandbox workspace.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -976,7 +988,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.delete",
-                "Delete a file or directory safely inside the actor's sandbox workspace (non-empty directories require recursive: true). Payload JSON: {\"path\": string, \"recursive\"?: bool}",
+                "Delete a file or directory safely inside the actor's sandbox workspace (non-empty directories require recursive: true).",
                 json!({
                     "type": "object",
                     "properties": {
@@ -996,7 +1008,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.read_binary",
-                "Read a binary or text file inside the actor's sandbox workspace as base64 (capped by max_file_bytes). Payload JSON: {\"path\": string}",
+                "Read a binary or text file inside the actor's sandbox workspace as base64 (capped by max_file_bytes).",
                 json!({
                     "type": "object",
                     "properties": {
@@ -1015,7 +1027,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.write_binary",
-                "Write a base64-encoded binary file atomically inside the actor's sandbox workspace (enforces max_file_bytes and disk quota). Payload JSON: {\"path\": string, \"content_base64\": string}",
+                "Write a base64-encoded binary file atomically inside the actor's sandbox workspace (enforces max_file_bytes and disk quota).",
                 json!({
                     "type": "object",
                     "properties": {
@@ -1035,7 +1047,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.env_info",
-                "Inspect workspace environment_mode, OS/arch, execution limits, disk quota usage, proxy availability, and detected runtimes on effective PATH. Payload JSON: {}",
+                "Inspect workspace environment_mode, OS/arch, execution limits, disk quota usage, proxy availability, and detected runtimes on effective PATH.",
                 json!({
                     "type": "object",
                     "properties": {}
@@ -1044,7 +1056,6 @@ impl WorkspaceBody {
                     communicative: false,
                     identity_changing: false,
                     irreversible: false,
-                    pin_static_core: true,
                     ..CapabilityFlags::default()
                 },
                 5u64,
@@ -1052,7 +1063,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.bg_status",
-                "Inspect status and captured stdout/stderr for a background command started with workspace.run (bg: true), or list all background jobs for this actor when job_id is omitted. Payload JSON: {\"job_id\"?: string, \"wait_ms\"?: int}",
+                "Inspect status and captured stdout/stderr for a background command started with workspace.run (bg: true), or list all background jobs for this actor when job_id is omitted.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -1071,7 +1082,7 @@ impl WorkspaceBody {
             ),
             (
                 "workspace.bg_kill",
-                "Terminate a running background command started with workspace.run (bg: true) and its process group. Payload JSON: {\"job_id\": string}",
+                "Terminate a running background command started with workspace.run (bg: true) and its process group.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -1093,10 +1104,11 @@ impl WorkspaceBody {
         let mut descriptors: Vec<CapabilityDescriptor> = specs
             .into_iter()
             .map(
-                |(id, desc, input_schema, flags, latency_ms, long_running)| {
+                |(id, desc, input_schema, mut flags, latency_ms, long_running)| {
+                    flags.on_demand = !EVERYDAY_TOOLS.contains(&id);
                     let schema = json!({
                         "capability": id,
-                        "input": input_schema,
+                        "input": &input_schema,
                         "place": self.place.as_str(),
                         "long_running": long_running,
                         "irreversible": flags.irreversible,
@@ -1109,6 +1121,7 @@ impl WorkspaceBody {
                         typical_latency_ms: latency_ms,
                         capability_schema_hash: capability_schema_hash(&schema),
                         sensed_effect: None,
+                        parameters: Some(input_schema),
                     }
                 },
             )
@@ -1117,7 +1130,7 @@ impl WorkspaceBody {
         let default_timeout = self.config.timeout_secs.max(1);
         let max_timeout = self.config.max_timeout_secs.max(default_timeout);
         let run_description = format!(
-            "Execute a bounded shell command inside the actor's sandbox workspace (environment_mode: {}, timeout: {}s default / {}s max; available runtimes: {}). Commands still running after ~10s automatically move to the background (promoted_to_bg) and return control immediately; pass bg: true to background from the start. You will be notified automatically when a background command finishes — do not poll; use workspace.bg_status only when you need the result before continuing. Payload JSON: {{\"command\": string, \"timeout\"?: int, \"cwd\"?: string, \"bg\"?: bool, \"auto_bg_secs\"?: int}}",
+            "Execute a bounded shell command inside the actor's sandbox workspace (environment_mode: {}, timeout: {}s default / {}s max; available runtimes: {}). Commands still running after ~10s automatically move to the background (promoted_to_bg) and return control immediately; pass bg: true to background from the start. You will be notified automatically when a background command finishes — do not poll; use workspace.bg_status only when you need the result before continuing.",
             self.config.environment_mode,
             default_timeout,
             max_timeout,
@@ -1144,7 +1157,7 @@ impl WorkspaceBody {
         };
         let run_schema = json!({
             "capability": "workspace.run",
-            "input": run_input_schema,
+            "input": &run_input_schema,
             "place": self.place.as_str(),
             "long_running": true,
             "irreversible": run_flags.irreversible,
@@ -1157,6 +1170,7 @@ impl WorkspaceBody {
             typical_latency_ms: 1_000u64,
             capability_schema_hash: capability_schema_hash(&run_schema),
             sensed_effect: None,
+            parameters: Some(run_input_schema),
         });
         sort_capabilities(&mut descriptors);
         descriptors
