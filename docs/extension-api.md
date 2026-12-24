@@ -234,6 +234,9 @@ Guardrails judge a capability only by what it declares, never by its name:
   earlier network result. Mark each argument that decides where the tool goes with
   `"format": "uri"` in its JSON Schema, also a bare host name. A network tool without a schema needs
   approval.
+- `undoable = true` (in the `body/discover` flags): the tool changes only your own storage or the
+  chosen folder, keeps what stood there before, and refuses a change that it cannot undo. The owner is
+  then not asked for it, even after the assistant read outside text.
 - `irreversible`, `identity_changing` and `handles_credentials_or_money` (in the `body/discover`
   flags): the owner approves every use.
 

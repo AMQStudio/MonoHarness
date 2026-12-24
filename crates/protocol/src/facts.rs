@@ -450,6 +450,10 @@ pub struct CapabilityFlags {
     /// `tool.describe` and `tool.call`. A listing preference: it grants and restricts nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_demand: bool,
+    /// Every change is kept with what stood there before, stays in the plugin's own storage or the
+    /// chosen folder, and the person can undo it. The owner is not asked for such a change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undoable: bool,
 }
 
 impl CapabilityFlags {
@@ -472,6 +476,7 @@ impl CapabilityFlags {
                 || other.handles_credentials_or_money,
             // One body that lists it directly is enough to list it directly.
             on_demand: self.on_demand && other.on_demand,
+            undoable: self.undoable && other.undoable,
         }
     }
 }

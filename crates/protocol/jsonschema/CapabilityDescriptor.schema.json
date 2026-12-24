@@ -44,6 +44,10 @@
         "spill": {
           "description": "Hint that long outputs from this capability should be spilled into a readable receipt.",
           "type": "boolean"
+        },
+        "undoable": {
+          "description": "Every change is kept with what stood there before, stays in the plugin's own storage or the\nchosen folder, and the person can undo it. The owner is not asked for such a change.",
+          "type": "boolean"
         }
       },
       "required": [

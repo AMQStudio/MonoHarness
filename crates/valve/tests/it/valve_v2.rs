@@ -164,11 +164,23 @@ fn risk_from_declared_flags() {
         identity_changing: true,
         ..write
     };
+    let undoable = CapabilityFlags {
+        undoable: true,
+        ..write
+    };
+    let forever = CapabilityFlags {
+        irreversible: true,
+        ..undoable
+    };
     // (flags, by the owner, crosses an audience, trusted tier, untrusted tier)
     for (flags, owner, crosses, trusted, untrusted) in [
         (read, false, false, R0, R0),
         (speaks, false, false, R0, R0),
         (write, false, false, R1, R2),
+        (write, true, false, R1, R2),
+        (undoable, true, false, R1, R1),
+        (undoable, false, false, R1, R2),
+        (forever, true, false, R2, R2),
         (declared(Some(CapabilityKind::Exec)), false, false, R1, R2),
         (
             declared(Some(CapabilityKind::Network)),

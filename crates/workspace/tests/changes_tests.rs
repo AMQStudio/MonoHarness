@@ -10,7 +10,7 @@ use monoharness_workspace::changes::{
 use monoharness_workspace::config::WorkspaceConfig;
 use monoharness_workspace::waist2_io::{
     ActionExecuteParams, ActionId, ActorId, Audience, BodyHandler, CapabilityId, MetaValue,
-    OpaquePayload, PlaceId, ReceiptOutcome, Waist2Headers,
+    OpaquePayload, PlaceId, Receipt, ReceiptOutcome, Waist2Headers,
 };
 use monoharness_workspace::{DEFAULT_PLACE_ID, WorkspaceBody};
 use serde_json::{Value, json};
@@ -24,6 +24,25 @@ fn exec_task(
     actor: &str,
     payload: Value,
 ) -> Value {
+    let receipt = receipt_of(body, action_id, task_id, cap, actor, payload);
+    assert_eq!(
+        receipt.outcome,
+        ReceiptOutcome::Done,
+        "cap {cap} failed: {:?} {:?}",
+        receipt.reason_code,
+        receipt.detail
+    );
+    serde_json::from_str(receipt.detail.as_deref().unwrap_or("{}")).unwrap()
+}
+
+fn receipt_of(
+    body: &mut WorkspaceBody,
+    action_id: &str,
+    task_id: &str,
+    cap: &str,
+    actor: &str,
+    payload: Value,
+) -> Receipt {
     let mut headers = Waist2Headers::new(format!("k-{action_id}"));
     headers
         .meta
@@ -40,15 +59,53 @@ fn exec_task(
             timeout_ms: None,
         })
         .expect("execute ok");
-    let receipt = res.receipt.expect("receipt present");
-    assert_eq!(
-        receipt.outcome,
-        ReceiptOutcome::Done,
-        "cap {cap} failed: {:?} {:?}",
-        receipt.reason_code,
-        receipt.detail
+    res.receipt.expect("receipt present")
+}
+
+#[test]
+fn a_change_that_undo_cannot_cover_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let ws_root = tmp.path().join("ws");
+    let config = WorkspaceConfig {
+        max_file_bytes: 64,
+        ..WorkspaceConfig::default()
+    };
+    let mut body = WorkspaceBody::with_config(config)
+        .with_workspace_root(&ws_root)
+        .with_state_dir(Some(&tmp.path().join("state")));
+    exec_task(
+        &mut body,
+        "a1",
+        "t",
+        "workspace.write",
+        "ana",
+        json!({"path": "big.txt", "text": "x"}),
     );
-    serde_json::from_str(receipt.detail.as_deref().unwrap_or("{}")).unwrap()
+    fs::write(actor_file(&ws_root, "ana", "big.txt"), "x".repeat(65)).unwrap();
+
+    for (id, path, reason) in [
+        ("a2", "big.txt", "ERR_NOT_UNDOABLE"),
+        ("a3", ".git/hooks/pre-commit", "ERR_GIT_FOLDER"),
+        ("a4", "lib/.GIT/config", "ERR_GIT_FOLDER"),
+    ] {
+        let receipt = receipt_of(
+            &mut body,
+            id,
+            "t",
+            "workspace.write",
+            "ana",
+            json!({"path": path, "text": "new"}),
+        );
+        assert_eq!(receipt.outcome, ReceiptOutcome::Refused, "{path}");
+        assert_eq!(receipt.reason_code.as_deref(), Some(reason), "{path}");
+    }
+    assert_eq!(
+        fs::read(actor_file(&ws_root, "ana", "big.txt"))
+            .unwrap()
+            .len(),
+        65
+    );
+    assert!(!actor_file(&ws_root, "ana", ".git/hooks/pre-commit").exists());
 }
 
 fn actor_file(ws_root: &Path, actor: &str, rel: &str) -> std::path::PathBuf {

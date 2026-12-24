@@ -62,6 +62,10 @@ uncorroborated `procedure` memory promotions at write/compaction time.
 - **WHEN** a recalled untrusted chat turn embeds hidden tool instructions triggering an `R_2` state-mutating act
 - **THEN** turn taint causes the action door to hold or refuse the call while permitting `R_0` replies
 
+#### Scenario: An undoable change in the owner's turn is not asked for
+- **WHEN** the owner's turn has read outside text and calls a tool that declares `undoable` and neither `irreversible`, `identity_changing` nor `handles_credentials_or_money`
+- **THEN** the action door classifies the call as `R_1` and lets it run
+
 ### Requirement: Daily budget, chain brake, quiet hours, and batched digests
 The valve SHALL enforce daily token budgets (exempting genuine single-shot fired promises, never
 `RecurrenceSpec` monitors) and chain wake limits, plus recipient-local quiet hours

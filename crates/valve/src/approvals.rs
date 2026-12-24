@@ -46,7 +46,7 @@ pub enum RiskTier {
     R0,
     /// Reversible, non-identity-changing, budgeted action.
     R1,
-    /// Irreversible, identity-changing (owner), credential or money act, or a state-changing call under taint.
+    /// Irreversible, identity-changing (owner), credential or money act, or a state-changing call under taint that cannot be undone.
     R2,
     /// Non-owner `identity_changing`, unauthorized cross-audience act, or bad/stale `H_act`.
     R3,
@@ -71,7 +71,7 @@ pub fn classify_action_risk(
     if flags.communicative || flags.kind == Some(CapabilityKind::Read) {
         return RiskTier::R0;
     }
-    if effective_taint < Taint::Trusted {
+    if effective_taint < Taint::Trusted && !(flags.undoable && is_owner) {
         return RiskTier::R2;
     }
     RiskTier::R1

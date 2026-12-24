@@ -129,6 +129,14 @@ const EVERYDAY_TOOLS: &[&str] = &[
     "workspace.read",
     "workspace.write",
 ];
+/// Tools whose changes are recorded with what stood there before, for Undo.
+const UNDOABLE_TOOLS: &[&str] = &[
+    "artifact.version",
+    "artifact.write",
+    "workspace.edit",
+    "workspace.write",
+    "workspace.write_binary",
+];
 /// Default Waist-2 body identifier for `plugin-workspace`.
 pub const DEFAULT_BODY_ID: &str = "plugin-workspace";
 
@@ -1107,6 +1115,7 @@ impl WorkspaceBody {
             .map(
                 |(id, desc, input_schema, mut flags, latency_ms, long_running)| {
                     flags.on_demand = !EVERYDAY_TOOLS.contains(&id);
+                    flags.undoable = UNDOABLE_TOOLS.contains(&id);
                     let schema = json!({
                         "capability": id,
                         "input": &input_schema,
@@ -1439,6 +1448,33 @@ impl WorkspaceBody {
         }))
     }
 
+    /// Keeps what a file holds now, so that the change that follows can be undone. Refuses when that
+    /// is not possible, and for Git's own files: Git runs some of them, and Undo does not cover them.
+    fn keep_for_undo(
+        &self,
+        actor_root: &Path,
+        target: &Path,
+    ) -> Result<Option<changes::FileSnapshot>, OpError> {
+        let rel = display_relative(actor_root, target);
+        if rel.split('/').any(|part| part.eq_ignore_ascii_case(".git")) {
+            return Err(OpError::refused(
+                "ERR_GIT_FOLDER",
+                format!("'{rel}' belongs to Git; change it with a git command"),
+            ));
+        }
+        let kept = self
+            .changes
+            .capture_file(target)
+            .map_err(|e| SandboxError::Io(format!("cannot keep the former '{rel}': {e:?}")))?;
+        if kept.as_ref().is_some_and(|before| !before.stored) {
+            return Err(OpError::refused(
+                "ERR_NOT_UNDOABLE",
+                format!("'{rel}' is too large to keep for Undo; write to a new file"),
+            ));
+        }
+        Ok(kept)
+    }
+
     fn cap_write(
         &self,
         actor_root: &Path,
@@ -1475,7 +1511,7 @@ impl WorkspaceBody {
             quota_bytes,
         )?;
         let before = display::Before::read(&target, self.config.max_file_bytes);
-        let snap_before = self.changes.capture_file(&target).ok().flatten();
+        let snap_before = self.keep_for_undo(actor_root, &target)?;
         write_atomic(&target, bytes)?;
         let snap_after = self.changes.capture_file(&target).ok().flatten();
         let rel = display_relative(actor_root, &target);
@@ -1564,7 +1600,7 @@ impl WorkspaceBody {
             self.config.max_file_bytes,
             quota_bytes,
         )?;
-        let snap_before = self.changes.capture_file(&target).ok().flatten();
+        let snap_before = self.keep_for_undo(actor_root, &target)?;
         write_atomic(&target, out_bytes)?;
         let snap_after = self.changes.capture_file(&target).ok().flatten();
 
@@ -2533,7 +2569,7 @@ impl WorkspaceBody {
             quota_bytes,
         )?;
         let before = display::Before::read(&target, self.config.max_file_bytes);
-        let snap_before = self.changes.capture_file(&target).ok().flatten();
+        let snap_before = self.keep_for_undo(actor_root, &target)?;
         write_atomic(&target, &bytes)?;
         let snap_after = self.changes.capture_file(&target).ok().flatten();
         let rel_bin = display_relative(actor_root, &target);
