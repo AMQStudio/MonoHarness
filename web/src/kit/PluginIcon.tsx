@@ -1,4 +1,4 @@
-import { Puzzle } from "lucide-react";
+import { Calendar, ChartColumn, Code, Database, File, FileCode, Folder, Globe, Image, Layers, Link, List, Mail, Map, MessageSquare, Paperclip, Puzzle, Search, Table, Terminal, Users, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "../lib/utils";
 
@@ -47,8 +47,17 @@ export function getPluginDisplayName(plugin: {
   return humanizePluginName(candidate) || plugin.id;
 }
 
+/** The symbols a plugin may name for one of its pages (`icon = "folder"`). */
+const SYMBOLS: Record<string, LucideIcon> = {
+  calendar: Calendar, chart: ChartColumn, code: Code, database: Database, "file-code": FileCode, file: File, folder: Folder,
+  globe: Globe, image: Image, layers: Layers, link: Link, list: List, mail: Mail, map: Map, message: MessageSquare,
+  paperclip: Paperclip, search: Search, table: Table, terminal: Terminal, users: Users,
+};
+
 export interface PluginIconProps {
   id: string;
+  /** A symbol of the page itself; it comes before the logo of the plugin. */
+  symbol?: string;
   name?: string;
   displayName?: string;
   iconUrl?: string;
@@ -85,6 +94,7 @@ export function sanitizeSvgToDataUri(rawSvg?: string): string | null {
  */
 export function PluginIcon({
   id,
+  symbol,
   name,
   displayName,
   iconUrl,
@@ -97,6 +107,9 @@ export function PluginIcon({
   const svgDataUri = sanitizeSvgToDataUri(iconSvg);
   const trimmedUrl = iconUrl?.trim();
   const fallbackUrl = trimmedUrl && !failedUrls.includes(trimmedUrl) ? trimmedUrl : null;
+
+  const Symbol = symbol ? SYMBOLS[symbol] : undefined;
+  if (Symbol) return <Symbol aria-hidden="true" style={{ width: size, height: size }} className={cn("shrink-0", className)} />;
 
   if (svgDataUri) {
     // Render inline SVG icons via CSS mask + bg-current so stroke="currentColor"

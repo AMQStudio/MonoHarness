@@ -164,7 +164,7 @@ function Director() {
   const value = change.wanted?.value ?? (config.channels as { director?: string } | undefined)?.director ?? "auto";
   return (
     <Section title={t.channels}>
-      <SettingRow label={t.director} hint={value === "off" ? t.directorOffHint : t.directorHint} error={change.error}>
+      <SettingRow stack label={t.director} hint={value === "off" ? t.directorOffHint : t.directorHint} error={change.error}>
         <Select aria-label={t.director} value={value} disabled={change.busy} className="w-auto max-w-56" data-testid="default-director"
           onChange={(e) => { const next = e.target.value; void change.run(next, () => save({ channels: { director: next } })); }}>
           <option value="auto">{t.directorAuto}</option>

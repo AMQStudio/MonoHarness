@@ -222,7 +222,7 @@ function BottomNav() {
   const item = (label: string, icon: ReactNode, on: boolean, run: () => void) => (
     <button key={label} type="button" aria-current={on ? "page" : undefined} onClick={go(run)} className={cn(NAV, on && "bg-canvas text-fg")}>{icon}<span className="max-w-full truncate">{label}</span></button>
   );
-  const view = (v: PluginContribution) => ({ label: v.title, icon: <PluginIcon id={v.plugin_id} name={v.plugin_name} size={20} />, on: panel === panelKey(v), run: () => openPanel(panelKey(v)) });
+  const view = (v: PluginContribution) => ({ label: v.title, icon: <PluginIcon id={v.plugin_id} name={v.plugin_name} symbol={v.icon} size={20} />, on: panel === panelKey(v), run: () => openPanel(panelKey(v)) });
   const first = views.length === 1 ? view(views[0]) : null;
   return (
     <div role="navigation" aria-label={t.settings} className="flex gap-0.5 pt-2">

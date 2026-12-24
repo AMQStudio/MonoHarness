@@ -50,6 +50,8 @@
 - The plan of a task (`working_memory.update`) is offered whenever a plugin declares a tool of kind `exec`
   or `network`; before, only tools with certain names counted.
 - A server that answers 5xx is asked again for about two and a half minutes, like a busy account.
+- There are three approval modes. The mode that also stopped long chains is gone; `valve.chain_brake` stays a setting.
+- The `icon` of a plugin page is shown (`folder`, `layers`, `chart`, `calendar` and others).
 - A model that is switched on takes its context size and price from the account (`context_window` and
   `price = { input, cached_input, output }` per million tokens in `models.toml`). `[model.prices]` still
   comes first. Cached input is counted at its own price.

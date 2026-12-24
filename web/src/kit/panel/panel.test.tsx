@@ -39,7 +39,7 @@ describe("the profile of an assistant", () => {
     const options = open("profile-approval").getAllByRole("radio");
     expect(options.map((o) => o.textContent)).toEqual([expect.stringContaining("Strict"), expect.stringMatching(/Approve for me.*blocked/), expect.stringContaining("Always approve")]);
     fireEvent.click(options[2]);
-    await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith({ valve: { mode: "off", pending_approval: false, chain_brake: false } }, "sushi"));
+    await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith({ valve: { mode: "off", pending_approval: false } }, "sushi"));
   });
 });
 

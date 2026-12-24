@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import type { PersonAbilities } from "../../api/types";
 import { cn } from "../../lib/utils";
 import { useStore } from "../../store";
-import { APPROVAL_PRESETS, detectPreset, presetText, valveValue, type ApprovalPreset } from "../approvalMode";
+import { APPROVAL_PRESETS, OFFERED_PRESETS, detectPreset, presetText, valveValue, type ApprovalPreset } from "../approvalMode";
 import { useMonoApi } from "../MonoClientProvider";
 import { useConfig } from "../useConfig";
 import { Button } from "../ui/button";
@@ -11,8 +11,6 @@ import { Input } from "../ui/field";
 import { moveFocus } from "../ui/keys";
 import { useT } from "../useT";
 import { Empty, Page, Section, SettingRow, SwitchRow, useChange, useManaged } from "./parts";
-
-const PRESETS: ApprovalPreset[] = ["request", "auto", "strict", "never_ask"];
 
 function Mode({ config, save }: Pick<ReturnType<typeof useConfig>, "config" | "save">) {
   const t = useT();
@@ -22,13 +20,13 @@ function Mode({ config, save }: Pick<ReturnType<typeof useConfig>, "config" | "s
   return (
     <Section title={t.permissionTitle}>
       <div role="radiogroup" aria-label={t.permissionTitle} className="divide-y divide-border" onKeyDown={(e) => moveFocus(e, "button")?.click()}>
-        {PRESETS.map((id) => (
+        {OFFERED_PRESETS.map((id) => (
           <button
             key={id}
             type="button"
             role="radio"
             aria-checked={current === id}
-            tabIndex={current === id || (current === null && id === PRESETS[0]) ? 0 : -1}
+            tabIndex={current === id || (current === null && id === OFFERED_PRESETS[0]) ? 0 : -1}
             disabled={busy}
             data-testid={`approval-mode-${id}`}
             onClick={() => { if (current !== id) void run(id, () => save({ valve: { ...APPROVAL_PRESETS[id] } })); }}

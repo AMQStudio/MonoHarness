@@ -1,7 +1,7 @@
 import type { Dictionary } from "../i18n";
 
-export type ApprovalPreset = "never_ask" | "auto" | "request" | "strict";
-type ValvePresetPatch = { mode: string; pending_approval: boolean; chain_brake: boolean };
+export type ApprovalPreset = "never_ask" | "auto" | "request";
+type ValvePresetPatch = { mode: string; pending_approval: boolean };
 
 /**
  * Presets of the `[valve]` section. A held action asks only while `pending_approval` is on; without
@@ -9,10 +9,9 @@ type ValvePresetPatch = { mode: string; pending_approval: boolean; chain_brake: 
  * `mode = "off"` nothing is checked at all.
  */
 export const APPROVAL_PRESETS: Record<ApprovalPreset, ValvePresetPatch> = {
-  never_ask: { mode: "off", pending_approval: false, chain_brake: false },
-  auto: { mode: "partial", pending_approval: false, chain_brake: false },
-  request: { mode: "enforcing", pending_approval: true, chain_brake: false },
-  strict: { mode: "enforcing", pending_approval: true, chain_brake: true },
+  never_ask: { mode: "off", pending_approval: false },
+  auto: { mode: "partial", pending_approval: false },
+  request: { mode: "enforcing", pending_approval: true },
 };
 
 /** The modes a person chooses from. */
@@ -31,11 +30,10 @@ export function valveValue(config: Record<string, unknown>, key: string): unknow
 export function detectPreset(config: Record<string, unknown>): ApprovalPreset | null {
   const mode = valveValue(config, "mode");
   const pending = valveValue(config, "pending_approval");
-  const chain = valveValue(config, "chain_brake");
   if (typeof mode !== "string") return null;
-  for (const id of ["never_ask", "auto", "request", "strict"] as const) {
+  for (const id of OFFERED_PRESETS) {
     const p = APPROVAL_PRESETS[id];
-    if (mode === p.mode && pending === p.pending_approval && chain === p.chain_brake) return id;
+    if (mode === p.mode && pending === p.pending_approval) return id;
   }
   return null;
 }
@@ -46,6 +44,5 @@ export function presetText(t: Dictionary): Record<ApprovalPreset, { label: strin
     request: { label: t.permAsk, short: t.permAskShort, hint: t.permAskHint },
     auto: { label: t.permBlock, short: t.permBlockShort, hint: t.permBlockHint },
     never_ask: { label: t.permNever, short: t.permNeverShort, hint: t.permNeverHint },
-    strict: { label: t.permStrict, short: t.permAskShort, hint: t.permStrictHint },
   };
 }

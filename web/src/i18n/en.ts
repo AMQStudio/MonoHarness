@@ -476,8 +476,6 @@ export const en = {
   permNever: "Always approve",
   permNeverShort: "Always approve",
   permNeverHint: "Runs everything without any check, also what a web page or a stranger tells it to do. Use with care.",
-  permStrict: "Strict, and stops long chains",
-  permStrictHint: "As Strict, and assistants that keep waking each other are stopped.",
   askRun: "{name} wants to run a command",
   askChange: "{name} wants to make a change",
   askRead: "{name} wants to read something",

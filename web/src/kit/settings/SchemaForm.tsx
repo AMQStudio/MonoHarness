@@ -1,3 +1,5 @@
+import { DICTS } from "../../i18n";
+import { SETTING_GROUPS } from "../../i18n/id";
 import { useEffect, useMemo, useState } from "react";
 import type { SettingDescriptor } from "../../api/types";
 import { useStore, type SettingsSection } from "../../store";
@@ -146,7 +148,7 @@ export function SchemaForm({ query }: { query: string }) {
       {shown.length === 0 ? <Empty>{t.noResults}</Empty> : query ? <div className="divide-y divide-border">{shown.map(item)}</div> : groups.map(([name, list]) => (
         <details key={name} className="border-b border-border">
           <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md hover:bg-hover">
-            <span>{name}</span><span className="text-xs text-mutedfg">{list.length}</span>
+            <span>{t === DICTS.id ? SETTING_GROUPS[name] ?? name : name}</span><span className="text-xs text-mutedfg">{list.length}</span>
           </summary>
           <div className="divide-y divide-border pl-3">{list.map(item)}</div>
         </details>

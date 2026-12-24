@@ -96,7 +96,7 @@ describe("a failed save", () => {
     vi.spyOn(api, "patchConfig").mockRejectedValue(new Error("offline"));
     open("permissions");
     await waitFor(() => expect(screen.getByTestId("approval-mode-auto")).toHaveAttribute("aria-checked", "true"));
-    fireEvent.click(screen.getByTestId("approval-mode-strict"));
+    fireEvent.click(screen.getByTestId("approval-mode-request"));
     expect(await screen.findByRole("alert")).toHaveTextContent("Not saved: offline");
     expect(screen.getByTestId("approval-mode-auto")).toHaveAttribute("aria-checked", "true");
   });

@@ -270,7 +270,7 @@ pub fn concierge_capabilities() -> Vec<CapabilityDescriptor> {
         ),
         make_descriptor(
             CAP_HARNESS_CHANGE,
-            "Change anything in this app for the person: assistants (name, look, model, character), channels, reminders, memory, plugins, models, appearance. Ids and inputs come from harness.state. Small changes apply at once and can be undone; others become a card that the person applies. JSON payload: {\"changes\": [{\"id\": \"<registry_id>\", \"input\": {...}}]}.",
+            "Change anything in this app for the person: assistants (name, look, model, character), channels, reminders, memory, plugins, models, appearance. Ids and inputs come from harness.state. Small changes apply at once and can be undone; others become a card that the person applies. Say it in the words of the app: names, never ids. JSON payload: {\"changes\": [{\"id\": \"<registry_id>\", \"input\": {...}}]}.",
             false,
             120,
         ),
