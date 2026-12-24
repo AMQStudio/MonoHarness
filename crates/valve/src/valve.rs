@@ -931,15 +931,18 @@ impl Valve {
         // Going where a person or a result pointed is reading. Nothing leaves with the address.
         let reads = flags.kind == Some(CapabilityKind::Network)
             && self.snapshot.to_known_address.as_ref() == Some(&action.action_id);
-        let tier = classify_action_risk(
-            CapabilityFlags {
-                kind: if reads {
-                    Some(CapabilityKind::Read)
-                } else {
-                    flags.kind
-                },
-                ..flags
+        // The core's own tools touch nothing but the notes and tasks of this turn.
+        let notes = core_tool_flags(action.capability_id.as_str()).is_some();
+        let flags = CapabilityFlags {
+            kind: if reads || notes {
+                Some(CapabilityKind::Read)
+            } else {
+                flags.kind
             },
+            ..flags
+        };
+        let tier = classify_action_risk(
+            flags,
             roles.is_owner,
             unauthorized_cross_audience,
             effective_taint,
@@ -1495,6 +1498,12 @@ impl Doors for Valve {
         );
         rec.target_event_id = percept.reply_to;
         rec.detail = "inbound evaluated".to_owned();
+        if final_decision == DoorDecision::Allow
+            && percept.taint == Taint::Trusted
+            && self.snapshot.is_owner(&percept.actor)
+        {
+            self.approvals.owner_spoke();
+        }
         final_decision
     }
 

@@ -772,6 +772,67 @@ fn approval_after_restart_gives_slot_back() {
 }
 
 #[test]
+fn the_owner_who_writes_again_can_be_asked_again() {
+    let now = t_ms(3_000_000);
+    let mut snap = v2_snapshot(now);
+    snap.turn_taint = Taint::Untrusted;
+    let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("v");
+    let ask = |valve: &mut Valve, i: usize| {
+        let mut act = make_action(
+            &format!("del-{i}"),
+            "fs.delete",
+            "room:main",
+            ("owner:muqsith", &["owner:muqsith"]),
+            Taint::Untrusted,
+            format!(r#"{{"i":{i}}}"#).as_bytes(),
+            now,
+        );
+        let held = matches!(valve.action(&mut act), DoorDecision::Hold { .. });
+        // Nobody answers, and it runs out.
+        valve.snapshot_mut().pending_approvals.clear();
+        held
+    };
+    let asked = (0..MAX_UNTRUSTED_PROMPTS_PER_HOUR + 1)
+        .filter(|&i| ask(&mut valve, i))
+        .count();
+    assert_eq!(asked, MAX_UNTRUSTED_PROMPTS_PER_HOUR);
+
+    let says = |actor: &str, taint| {
+        let mut percept = Percept::minimal(
+            ActorId::new(actor),
+            PlaceId::new("room:main"),
+            Audience::new([ActorId::new(actor)]),
+            now,
+            OpaquePayload::from_bytes(b"go on"),
+        );
+        percept.taint = taint;
+        percept
+    };
+    valve.inbound(&mut says("person:alice", Taint::Untrusted));
+    assert!(!ask(&mut valve, 100), "somebody else wrote");
+    valve.inbound(&mut says("owner:muqsith", Taint::Trusted));
+    assert!(ask(&mut valve, 101), "the owner is here");
+}
+
+#[test]
+fn the_notes_of_the_assistant_never_ask() {
+    let now = t_ms(3_000_000);
+    let mut snap = v2_snapshot(now);
+    snap.turn_taint = Taint::Untrusted;
+    let mut valve = Valve::with_default_policies(ValveConfig::default(), snap).expect("v");
+    let mut act = make_action(
+        "notes",
+        "working_memory.update",
+        "room:main",
+        ("owner:muqsith", &["owner:muqsith"]),
+        Taint::Untrusted,
+        br#"{"active_goal":"x"}"#,
+        now,
+    );
+    assert_eq!(valve.action(&mut act), DoorDecision::Allow);
+}
+
+#[test]
 fn three_door_taint_quarantine_prompt_injection_torture_suite() {
     assert_eq!(
         join_compaction_taint([Taint::Trusted, Taint::Untrusted, Taint::Untrusted]),
@@ -1187,7 +1248,7 @@ fn approval_manager_restart_replay_and_partitioned_untrusted_flood_protection() 
     let cfg = ValveConfig::default();
     let mut valve = Valve::with_default_policies(cfg.clone(), snap.clone()).expect("valve");
 
-    // 1. Untrusted flood triggers R2 holds: capped at MAX_UNTRUSTED_PROMPTS_PER_HOUR = 2
+    // 1. Untrusted flood triggers R2 holds: capped at MAX_UNTRUSTED_PROMPTS_PER_HOUR
     for i in 0..3 {
         let mut untrusted_act = make_action(
             &format!("untrusted-flood-{i}"),

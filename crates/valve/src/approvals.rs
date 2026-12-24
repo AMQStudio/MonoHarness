@@ -25,6 +25,7 @@ pub const MAX_PROMPTS_PER_HOUR: usize = 6;
 /// Minimum hourly slots reserved exclusively for `Taint::Trusted` owner-originated chains (`2/h`).
 pub const MIN_TRUSTED_SLOTS_PER_HOUR: usize = 2;
 /// Maximum hourly approval prompts permitted for untrusted (`Taint < Trusted` or non-owner) chains (`2/h`).
+/// Prompts the owner answered do not count, and a message of the owner starts the count anew.
 pub const MAX_UNTRUSTED_PROMPTS_PER_HOUR: usize = 2;
 /// Latency threshold below which an approval resolution is classified as rubber-stamped (`500 ms`).
 pub const RUBBER_STAMP_LATENCY_MS: u64 = 500;
@@ -655,8 +656,8 @@ fn is_read_only_manage_action(payload: &[u8]) -> bool {
 /// Evaluates whether a concierge action deterministically requires mandatory out-of-band
 /// Owner Approval (`PendingApproval`) even for a `Trusted` owner with RBAC `Allow`.
 ///
-/// Reading actions on any `*_manage` capability never ask for approval; missing, unknown,
-/// or unparseable actions still ask.
+/// Reading never asks for approval. An unknown or unparseable action asks, and so does a missing
+/// one unless the capability only reads without it.
 ///
 /// Returns `Some(human_readable_summary)` when mandatory approval is required, or `None`
 /// when the action may proceed without an approval hold.
@@ -686,6 +687,8 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             match action {
+                // The handler then lists the plugins.
+                None if !obj.contains_key("op") && !obj.contains_key("action") => None,
                 Some("stop" | "restart" | "disable" | "setup" | "pair") => None,
                 Some("enable") => Some(match plugin_id {
                     Some(id) => sanitize_approval_summary(&format!(
@@ -731,6 +734,8 @@ pub fn requires_mandatory_owner_approval(capability_id: &str, payload: &[u8]) ->
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             match action {
+                // The handler then only reads.
+                None if !obj.contains_key("op") && !obj.contains_key("action") => None,
                 Some("inspect") => None,
                 Some("set") => Some(match plugin_id {
                     Some(id) => sanitize_approval_summary(&format!(
@@ -1333,6 +1338,14 @@ impl ApprovalManager {
         self.held_prompt_slots
             .insert(action_id.clone(), (ts, is_trusted_owner_chain));
         self.prompts_emitted_total = self.prompts_emitted_total.saturating_add(1);
+    }
+
+    /// The owner is here and sees what waits, so the limits on unanswered prompts start anew.
+    pub fn owner_spoke(&mut self) {
+        self.prompt_timestamps_ms.clear();
+        self.trusted_prompt_timestamps_ms.clear();
+        self.untrusted_prompt_timestamps_ms.clear();
+        self.held_prompt_slots.clear();
     }
 
     fn release_prompt_slot(&mut self, action_id: &ActionId) {

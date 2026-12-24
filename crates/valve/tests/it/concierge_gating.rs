@@ -573,6 +573,12 @@ fn generic_plugin_lifecycle_config_and_interaction_valve_gating() {
             json!({"action": "set", "plugin_id": "demo-robot", "patch": {"speed_limit": 2}}),
             "demo-robot",
         ),
+        (
+            "act_pcfg_op",
+            "system.plugin_config",
+            json!({"op": "set", "plugin_id": "demo-robot", "patch": {"speed_limit": 2}}),
+            "plugin_config",
+        ),
     ] {
         let mut valve = make_valve(true, Taint::Trusted);
         let mut act = make_action(id, cap, owner_actor(), Taint::Trusted, payload);
@@ -614,6 +620,7 @@ fn generic_plugin_lifecycle_config_and_interaction_valve_gating() {
             "system.plugin_config",
             json!({"action": "inspect", "plugin_id": "demo-robot"}),
         ),
+        ("system.plugin_config", json!({"plugin_id": "demo-robot"})),
         (
             "system.interaction_request",
             json!({

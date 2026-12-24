@@ -624,6 +624,8 @@ export const en = {
   failWithheldBody: "It may have contained something that must not be shared here. Change your message and send it again.",
   failRestarted: "The app restarted during this",
   failRestartedBody: "It restarted twice without getting further, so this was stopped. Try again.",
+  failUnanswered: "Questions are waiting for you",
+  failUnansweredBody: "The assistant asked for approval several times and got no answer. Continue when you are ready to answer.",
   failStuck: "Mono got stuck",
   failStuckBody: "It kept trying the same step without success. Continue, or explain it differently.",
   failUndelivered: "The answer could not be delivered",

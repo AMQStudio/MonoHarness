@@ -21,6 +21,7 @@ const MODEL: Failure = { title: "failModel", body: "failModelBody", action: "mod
 const UNREADABLE: Failure = { title: "failUnreadable", body: "failUnreadableBody", action: "again", other: "model" };
 const WITHHELD: Failure = { title: "failWithheld", body: "failWithheldBody", action: "edit", other: "again" };
 const STUCK: Failure = { title: "failStuck", body: "failStuckBody", action: "continue", other: "edit" };
+const UNANSWERED: Failure = { title: "failUnanswered", body: "failUnansweredBody", action: "continue" };
 const RESTARTED: Failure = { title: "failRestarted", body: "failRestartedBody", action: "again" };
 const UNDELIVERED: Failure = { title: "failUndelivered", body: "failUndeliveredBody", action: "again" };
 const UNKNOWN: Failure = { title: "failUnknown", body: "failUnknownBody", action: "again", other: "model" };
@@ -43,6 +44,7 @@ const BY_CODE: Record<string, Failure> = {
   reply_withheld: WITHHELD,
   door_refused: WITHHELD,
   action_refused: WITHHELD,
+  unanswered_questions: UNANSWERED,
   doom_loop: STUCK,
   tool_failed: STUCK,
   restart_loop: RESTARTED,

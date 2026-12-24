@@ -961,6 +961,7 @@ const GATEWAY_STATE_CAPABILITIES: &[&str] = &[
     "system.config_inspect",
     "system.status_diagnose",
     "system.subscription_info",
+    "system.plugin_config",
     "system.soul_manage",
     "harness.state",
     "harness.change",

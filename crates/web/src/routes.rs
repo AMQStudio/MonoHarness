@@ -717,6 +717,19 @@ mod tests {
         let b_err = extract_turn_error(&budget, "web:soul").expect("budget error");
         assert_eq!(b_err.code, "daily_token_budget_exhausted");
 
+        // Too many unanswered questions is not the daily limit.
+        let unanswered = vec![json!({
+            "place": "web:soul",
+            "kind": "door_verdict",
+            "detail": {
+                "detail_kind": "door_verdict",
+                "rule": "valve.approval.untrusted_prompts_per_hour",
+                "verdict": "refuse: oversight_budget_exhausted"
+            }
+        })];
+        let u_err = extract_turn_error(&unanswered, "web:soul").expect("unanswered questions");
+        assert_eq!(u_err.code, "unanswered_questions");
+
         let failed_budget = vec![json!({
             "place": "web:soul",
             "kind": "verdict",

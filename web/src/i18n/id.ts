@@ -626,6 +626,8 @@ export const id: Dictionary = {
   failWithheldBody: "Mungkin ada isi yang tidak boleh dibagikan di sini. Ubah pesanmu lalu kirim lagi.",
   failRestarted: "Aplikasi dimulai ulang di tengah jalan",
   failRestartedBody: "Aplikasi dimulai ulang dua kali tanpa ada kemajuan, jadi ini dihentikan. Coba lagi.",
+  failUnanswered: "Ada pertanyaan yang belum kamu jawab",
+  failUnansweredBody: "Asisten sudah beberapa kali minta izin dan belum dijawab. Lanjutkan kalau kamu siap menjawabnya.",
   failStuck: "Mono tersendat",
   failStuckBody: "Langkah yang sama terus dicoba tanpa hasil. Lanjutkan, atau jelaskan dengan cara lain.",
   failUndelivered: "Jawaban tidak bisa dikirim",

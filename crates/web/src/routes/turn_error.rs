@@ -114,6 +114,16 @@ pub(super) fn turn_error_from_admin(e: &AdminError) -> TurnError {
     }
 }
 
+/// The guardrails stopped asking because earlier questions have no answer.
+fn unanswered_questions(detail: impl Into<String>) -> TurnError {
+    TurnError::new(
+        "unanswered_questions",
+        "Earlier requests for approval have no answer yet.",
+        detail,
+        None,
+    )
+}
+
 /// Classifies a free-text failure detail into a structured turn error.
 pub(super) fn classify_turn_error(detail: &str) -> TurnError {
     let lower = detail.to_ascii_lowercase();
@@ -182,6 +192,8 @@ pub(super) fn classify_turn_error(detail: &str) -> TurnError {
             detail,
             status,
         )
+    } else if has("oversight") {
+        unanswered_questions(detail)
     } else if has("budget") {
         TurnError::new(
             "budget_exhausted",
@@ -399,6 +411,9 @@ pub(super) fn extract_turn_error(events: &[Value], place: &str) -> Option<TurnEr
                 } else {
                     format!("{rule}: {verdict}")
                 };
+                if verdict.contains("oversight") {
+                    return Some(unanswered_questions(detail));
+                }
                 if verdict.contains("budget_exhausted") {
                     return Some(TurnError::new(
                         "daily_token_budget_exhausted",

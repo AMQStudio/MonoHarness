@@ -942,6 +942,8 @@ Web sign-in:
 
 ### Fixed
 
+- Reading the settings of a plugin does not ask for approval, and the assistant keeps its own notes without asking after it read a web page.
+- The limit on questions counts only those since your last message, and a turn that reaches it says that questions wait for an answer. It named the daily limit before.
 - After reading a web page, the assistant opens addresses that a person or a web result named without asking. Addresses it wrote itself still need approval, since they could carry private data out.
 - A message sent while the call to the model fails gets its own attempt. It was dropped without an answer.
 - A message to a channel no longer shows twice when another member wrote it down before the main assistant.
