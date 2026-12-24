@@ -1516,3 +1516,58 @@ fn background_job_output_does_not_inherit_the_owner_trusted_taint() -> Result<()
     assert_eq!(next.taint, Taint::Untrusted);
     Ok(())
 }
+
+#[test]
+fn news_beside_a_later_tool_is_said_and_a_repeat_is_not() -> Result<(), CoreError> {
+    let mut core = boot(&[("chat.speak", true), ("workspace.read", false)])?;
+    let mut doors = NoopDoors;
+    let mut wake = wake_request(&core.step(
+        Input::Percept(Box::new(user_percept("fix it", Some("turn-news"), 100))),
+        t(100),
+        &mut doors,
+    )?)
+    .expect("initial wake");
+    let steps: [(&str, Option<&str>); 4] = [
+        ("I will look at the tests first.", Some("opening")),
+        ("First I will look at the tests.", None),
+        (
+            "Two of them fail because of a wrong date.",
+            Some("progress"),
+        ),
+        ("Two of them fail because of the wrong date.", None),
+    ];
+    let mut now = 200;
+    for (step, (text, role)) in steps.into_iter().enumerate() {
+        let before = count_label(&core, "turn.speech");
+        let read = format!(r#"{{"path":"{step}.txt"}}"#);
+        let batch = core.step(
+            Input::ModelResult {
+                request_id: wake,
+                acts: vec![
+                    act("chat.speak", text.as_bytes(), &[wake]),
+                    act("workspace.read", read.as_bytes(), &[wake]),
+                ],
+            },
+            t(now),
+            &mut doors,
+        )?;
+        let said: Vec<_> = markers(&core)
+            .into_iter()
+            .filter(|(label, _)| label == "turn.speech")
+            .skip(before)
+            .map(|(_, data)| data["speech_role"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(said, role.into_iter().collect::<Vec<_>>(), "{text}");
+        for action in dispatches(&batch) {
+            now += 50;
+            let effects = core.step(
+                Input::Receipt(done_receipt(&action, Some("ok"), now)),
+                t(now),
+                &mut doors,
+            )?;
+            wake = wake_request(&effects).unwrap_or(wake);
+        }
+        now += 100;
+    }
+    Ok(())
+}

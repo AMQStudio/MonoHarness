@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { Approval } from "../api/types";
 import { actionSentence, sentenceText } from "../lib/steps";
 import { cn, focusRing } from "../lib/utils";
+import { asLines } from "../lib/words";
 import { useStore } from "../store";
 import { Button } from "./ui/button";
 import { Reveal } from "./ui/stay";
@@ -36,7 +37,7 @@ export function ApprovalCard({ approval, waiting }: { approval: Approval; waitin
     setBusy(true);
     void resolveApproval(approval.id, decision).finally(() => setBusy(false));
   };
-  const everything = <pre data-testid="approval-arguments" tabIndex={0} aria-label={t.askEverything} className={cn(focusRing, CODE)}>{JSON.stringify(request?.arguments, null, 2)}</pre>;
+  const everything = <pre data-testid="approval-arguments" tabIndex={0} aria-label={t.askEverything} className={cn(focusRing, CODE)}>{asLines(request?.arguments)}</pre>;
   return (
     <section aria-label={title} data-testid="approval-request" className="space-y-2.5 p-4 text-sm">
       <div className="flex items-baseline justify-between gap-3">

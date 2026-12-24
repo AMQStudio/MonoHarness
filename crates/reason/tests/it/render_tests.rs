@@ -323,7 +323,7 @@ fn reason_prompt_is_tool_oriented_with_single_preamble_and_inline_first_skill_ru
         "communication must allow exactly one opening preamble per turn"
     );
     assert!(
-        prompt.contains("emit ONLY the next tool acts"),
+        prompt.contains("NEVER repeat or rephrase an earlier line"),
         "later tool steps must not repeat the opening preamble"
     );
     assert!(

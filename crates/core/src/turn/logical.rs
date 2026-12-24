@@ -1,6 +1,6 @@
 //! Turn continuity derived from the initiating percept and its durable events.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::mini_json::{Value, b, obj, opt_s, opt_string, s, u};
 use monoharness_protocol::{
@@ -583,6 +583,19 @@ impl LogicalTurn {
 pub(super) const DISPATCHED: &str = "turn.dispatched";
 pub(super) const SETTLED: &str = "turn.settled";
 
+/// True when most words of `text` stand in one thing the turn has said before.
+fn says_again(said: &BTreeSet<String>, text: &str) -> bool {
+    fn words(text: &str) -> BTreeSet<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    }
+    let new = words(text);
+    said.iter()
+        .any(|earlier| words(earlier).intersection(&new).count() * 5 >= new.len() * 3)
+}
+
 impl TurnProgress {
     fn apply(&mut self, phase: &str, data: &Value, event: EventId) {
         let action = data.get("action_id").and_then(Value::as_str);
@@ -935,6 +948,7 @@ pub(super) fn classify_speech(
             "final"
         }
         None if batch_has_work && !state.opening => "opening",
+        None if batch_has_work && !says_again(&state.speech, text) => "progress",
         None if !batch_has_work && !state.pending() => "final",
         // An answer while a job of the turn still runs.
         Some("final" | "opening" | "progress") | None

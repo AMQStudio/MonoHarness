@@ -942,6 +942,8 @@ Web sign-in:
 
 ### Fixed
 
+- What an assistant says beside its tools while it works, such as a finding, now stays in the chat. Before, it appeared for a moment and went again. Repeats are still left out.
+- The request card lists what will change as plain lines instead of JSON.
 - **Security:** a key that you type in a card of the assistant goes to the secrets file only. Before, it was taken as an ordinary answer: it stood in the chat and its log, was sent to the model, and was not saved as a secret. The field now also hides what you type. Change keys that you gave this way.
 - A message that you write while a card waits stays a message in the chat; before, it went into the card. A card for a key is skipped then. Cards of an earlier run of the app no longer get in the way of new ones.
 - An answer that had to wait for you, while the chat went on, now comes at the end of the chat and quotes its question. Before, it changed far above, where nobody saw it.

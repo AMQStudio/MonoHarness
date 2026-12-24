@@ -199,7 +199,7 @@ describe("a request", () => {
 
   it("never hides other arguments: short ones are shown, long ones are announced by a button", () => {
     const first = show(waiting, { approvals: [request({ subject: "make", arguments: { command: "make", env: { TARGET: "wipe" } } })] });
-    expect(screen.getByTestId("approval-arguments")).toHaveTextContent('"TARGET": "wipe"');
+    expect(screen.getByTestId("approval-arguments")).toHaveTextContent("TARGET: wipe");
     first.unmount();
     show(waiting, { approvals: [request({ kind: "write", subject: "a.md", arguments: { path: "a.md", text: "y".repeat(900) } })] });
     expect(screen.queryByTestId("approval-arguments")).toBeNull();
@@ -209,7 +209,7 @@ describe("a request", () => {
 
   it("shows every argument when there is no subject", () => {
     show(waiting, { approvals: [request({ subject: undefined, arguments: { path: "a.md", content: "hello" } })] });
-    expect(screen.getByTestId("approval-arguments")).toHaveTextContent('"content": "hello"');
+    expect(screen.getByTestId("approval-arguments")).toHaveTextContent("content: hello");
   });
 
   it("is answered by the buttons", async () => {
