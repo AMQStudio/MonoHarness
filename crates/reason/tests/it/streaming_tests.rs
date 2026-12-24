@@ -287,3 +287,41 @@ fn gemini_streamed_call_equals_blocking_call() {
         "/v1beta/models/test-model:streamGenerateContent?alt=sse"
     );
 }
+
+/// A provider can keep a connection alive for hours without ever answering.
+#[test]
+fn a_stream_of_only_signs_of_life_is_asked_again() {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for answers in [false, true] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0_u8; 65_536]).unwrap();
+            let head =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            stream.write_all(head.as_bytes()).unwrap();
+            if answers {
+                for event in chat_events() {
+                    stream
+                        .write_all(format!("data: {event}\n\n").as_bytes())
+                        .unwrap();
+                }
+            } else {
+                while stream.write_all(b": ping\n\n").is_ok() {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+    });
+    let mut config = GenAiModelConfig::new(GenAiDialect::OpenAiChat, url, None);
+    config.silent_stream_ms = 60;
+    config.max_retries = 1;
+    let provider = GenAiModelProvider::new(config).unwrap();
+    let mut text = String::new();
+    provider
+        .invoke_streaming(&request(), &mut |delta| text.push_str(delta))
+        .expect("the second try answers");
+    assert_eq!(text, OUTPUT);
+    server.join().unwrap();
+}

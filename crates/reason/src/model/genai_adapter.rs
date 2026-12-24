@@ -5,7 +5,7 @@
 
 use core::fmt;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -92,6 +92,10 @@ pub struct GenAiModelConfig {
     pub key_header: Option<String>,
     pub default_timeout_ms: u64,
     pub stream_idle_timeout_ms: u64,
+    /// How long a stream may send nothing but signs of life in the middle of an answer. Before the
+    /// first part of an answer it may take four times as long, unless this provider is known to
+    /// send its thoughts.
+    pub silent_stream_ms: u64,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub extra_headers: Vec<(String, ExtraHeaderValue)>,
     pub output_limit_param: String,
@@ -160,6 +164,7 @@ impl GenAiModelConfig {
             key_header: None,
             default_timeout_ms: 120_000,
             stream_idle_timeout_ms: DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+            silent_stream_ms: 300_000,
             reasoning_effort: None,
             extra_headers: Vec::new(),
             output_limit_param: DEFAULT_OUTPUT_LIMIT_PARAM.to_owned(),
@@ -232,6 +237,8 @@ pub struct GenAiModelProvider {
     rate_limit_hits: AtomicU64,
     /// Endpoints that answered a streaming request with one ordinary JSON body.
     not_streaming: Arc<Mutex<BTreeSet<String>>>,
+    /// Set once the provider has sent thoughts: it is then never silent for long.
+    sends_thoughts: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for GenAiModelProvider {
@@ -345,6 +352,7 @@ impl GenAiModelProvider {
             retries_total: AtomicU64::new(0),
             rate_limit_hits: AtomicU64::new(0),
             not_streaming: Arc::default(),
+            sends_thoughts: Arc::default(),
         })
     }
 
@@ -470,6 +478,8 @@ struct ExecutionContext {
     config_reasoning_effort: Option<ReasoningEffort>,
     default_timeout_ms: u64,
     stream_idle_timeout_ms: u64,
+    silent_stream_ms: u64,
+    sends_thoughts: Arc<AtomicBool>,
     max_retries: u32,
     honor_x_should_retry: bool,
     honor_retry_after: bool,
@@ -537,6 +547,11 @@ enum AttemptResult {
         emitted_text: bool,
         detail: String,
     },
+    /// The connection lives, but no part of the answer came for a long time.
+    Silent {
+        emitted_text: bool,
+        minutes: u64,
+    },
 }
 
 impl GenAiModelProvider {
@@ -585,6 +600,8 @@ impl GenAiModelProvider {
             config_reasoning_effort: self.config.reasoning_effort,
             default_timeout_ms: self.config.default_timeout_ms,
             stream_idle_timeout_ms: self.config.stream_idle_timeout_ms,
+            silent_stream_ms: self.config.silent_stream_ms,
+            sends_thoughts: Arc::clone(&self.sends_thoughts),
             max_retries: self.config.max_retries,
             honor_x_should_retry: self.config.honor_x_should_retry,
             honor_retry_after: self.config.honor_retry_after,
@@ -817,16 +834,7 @@ async fn execute_request_async(
         );
 
         let attempt = if streaming {
-            run_streaming_attempt(
-                &ctx.client,
-                spec,
-                model_label,
-                chat_req,
-                chat_opts,
-                remaining,
-                tx,
-            )
-            .await
+            run_streaming_attempt(&ctx, spec, model_label, chat_req, chat_opts, remaining, tx).await
         } else {
             run_blocking_attempt(&ctx.client, spec, chat_req, chat_opts, remaining).await
         };
@@ -902,6 +910,20 @@ async fn execute_request_async(
                     }
                 }
                 return Err(fail(ProviderFailureClass::Server, None, &detail));
+            }
+            AttemptResult::Silent {
+                emitted_text,
+                minutes,
+            } => {
+                if !emitted_text && let Some(delay) = retry.plan_retry_delay(None) {
+                    tokio::time::sleep(delay).await;
+                    if retry.commit_retry() {
+                        retries_delta.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                }
+                let detail = format!("the provider sent no part of the answer for {minutes} min");
+                return Err(fail(ProviderFailureClass::Server, Some(504), &detail));
             }
             AttemptResult::TimedOut {
                 emitted_text,
@@ -992,7 +1014,7 @@ async fn run_blocking_attempt(
 }
 
 async fn run_streaming_attempt(
-    client: &Client,
+    ctx: &ExecutionContext,
     spec: ModelSpec,
     default_model: String,
     chat_req: ChatRequest,
@@ -1001,16 +1023,47 @@ async fn run_streaming_attempt(
     tx: &std::sync::mpsc::Sender<StreamBridgeMsg>,
 ) -> AttemptResult {
     let stream_fut = async move {
-        let mut chat_stream_res = client
-            .exec_chat_stream(spec, chat_req, Some(&chat_opts))
-            .await?;
+        let silent = |answer_began: bool| {
+            let known = answer_began || ctx.sends_thoughts.load(Ordering::Relaxed);
+            Duration::from_millis(ctx.silent_stream_ms * if known { 1 } else { 4 })
+        };
+        let no_answer = |emitted_text: bool, limit: Duration| {
+            Ok(AttemptResult::Silent {
+                emitted_text,
+                minutes: limit.as_secs() / 60,
+            })
+        };
+        let first = silent(false);
+        let opened = ctx
+            .client
+            .exec_chat_stream(spec, chat_req, Some(&chat_opts));
+        let Ok(opened) = tokio::time::timeout(first, opened).await else {
+            return no_answer(false, first);
+        };
+        let mut chat_stream_res = opened?;
         let mut draft_text = String::new();
         let mut draft_reasoning = String::new();
         let mut writing = String::new();
         let mut emitted_text = false;
         let mut terminal_end = None;
 
-        while let Some(item) = chat_stream_res.stream.next().await {
+        let mut answer_began = false;
+        let mut last_part = tokio::time::Instant::now();
+        loop {
+            let limit = silent(answer_began);
+            let next = chat_stream_res.stream.next();
+            let item = match tokio::time::timeout_at(last_part + limit, next).await {
+                Ok(Some(item)) => item,
+                Ok(None) => break,
+                Err(_) => return no_answer(emitted_text, limit),
+            };
+            if !matches!(
+                item,
+                Ok(ChatStreamEvent::Start | ChatStreamEvent::Heartbeat)
+            ) {
+                answer_began = true;
+                last_part = tokio::time::Instant::now();
+            }
             match item {
                 Ok(ChatStreamEvent::Start) => {}
                 Ok(ChatStreamEvent::Heartbeat) => {
@@ -1032,6 +1085,7 @@ async fn run_streaming_attempt(
                 Ok(ChatStreamEvent::ReasoningChunk(chunk)) => {
                     if !chunk.content.is_empty() {
                         draft_reasoning.push_str(&chunk.content);
+                        ctx.sends_thoughts.store(true, Ordering::Relaxed);
                         if tx.send(StreamBridgeMsg::Reasoning(chunk.content)).is_err() {
                             return Ok(AttemptResult::StreamAborted {
                                 emitted_text,
